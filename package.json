@@ -1,0 +1,58 @@
+{
+  "name": "vscode-ext-opencode",
+  "displayName": "OpenCode",
+  "description": "Native VS Code UI for OpenCode.",
+  "version": "0.0.0",
+  "publisher": "KingOfKalk",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KingOfKalk/vscode-ext-opencode.git"
+  },
+  "engines": {
+    "vscode": "^1.95.0",
+    "node": "^26"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "opencode.showVersion",
+        "title": "Show Version",
+        "category": "OpenCode"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:smoke": "node tests/smoke/run.mjs",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
+    "package": "node scripts/package.mjs",
+    "check:vsix": "node scripts/check-vsix.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

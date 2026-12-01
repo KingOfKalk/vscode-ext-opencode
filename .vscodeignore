@@ -1,0 +1,8 @@
+# What vsce leaves out of the .vsix: everything except the files below (no sources, no maps, no
+# node_modules). scripts/check-vsix.mjs checks the result.
+**
+!package.json
+!README.md
+!LICENSE
+!CHANGELOG.md
+!dist/extension.js
