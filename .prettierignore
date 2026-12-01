@@ -4,3 +4,4 @@ dist/
 .opencode-test/
 package-lock.json
 *.md
+src/api/schema.d.ts
