@@ -389,7 +389,12 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     );
     expect(connection.state).toBe('connecting');
     expect(took).toBeLessThan(1000);
-    expect(store.serverStatus(id)).toBe('idle');
+    // The stream ends first; the instance manager reports the exit a moment later.
+    await until(
+      'the end of the instance reaches the store',
+      () => store.serverStatus(id) === 'idle',
+      1000,
+    );
     expect(lastAssistant(setup, id)).toMatchObject({ incomplete: true });
 
     // The manager starts a new process (SPEC-INST-06); the connection follows and resyncs.
