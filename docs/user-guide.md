@@ -14,7 +14,7 @@ The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This
 
 The extension runs where the workspace is: in a DevContainer it runs inside the container, and so does OpenCode. Nothing runs on your local machine.
 
-1. Install OpenCode **inside the container**, for example in the Dockerfile or a `postCreateCommand`, so that `opencode` is on the `PATH` of the container user. Otherwise set **OpenCode: Binary Path** (`opencode.binaryPath`) in the remote settings of the container.
+1. Install OpenCode **inside the container**, for example in the Dockerfile or a `postCreateCommand`, so that `opencode` is on the `PATH` of the container user. Otherwise set **OpenCode: Binary Path** (`opencode.binaryPath`) in the remote settings of the container. Note that `devcontainer.json` decides which binary runs: `customizations.vscode.settings` can set `opencode.binaryPath` and `remoteEnv` can change `PATH`, so open only DevContainer configurations you trust.
 2. Install the `.vsix` into the container: open the container window and run **Extensions: Install from VSIX...** there. VS Code installs it on the container side.
 3. The OpenCode server listens on a random port on the container's loopback address and needs a password, so it is not reachable from outside. To stop VS Code from forwarding that port, add this to `devcontainer.json`:
 

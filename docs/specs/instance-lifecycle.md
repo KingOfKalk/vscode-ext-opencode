@@ -45,7 +45,7 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 
 **Traces:** FR-CON-06, NFR-COMP-01, NFR-ENV-02
 
-- The binary is `opencode.binaryPath` if set, else `opencode` from `PATH` of the extension host (on Windows also `opencode.exe` and `opencode.cmd`). The setting has `machine` scope: it is set in user or remote settings, so a workspace's `.vscode/settings.json` cannot point it at a file of the repository. A leading `~` is the home directory; a bare name is searched in `PATH`.
+- The binary is `opencode.binaryPath` if set, else `opencode` from `PATH` of the extension host (on Windows also `opencode.exe` and `opencode.cmd`). The setting has `machine` scope: it is set in user or remote settings, so a workspace's `.vscode/settings.json` cannot point it at a file of the repository. A leading `~` is the home directory; a bare name is searched in `PATH`. In a DevContainer, `devcontainer.json` can still choose the binary (`customizations.vscode.settings` sets remote settings, `remoteEnv` can change `PATH`); the user guide says so. A `.cmd` path with `%` or `"` is rejected ("unsafePath"): the Windows shell would interpret them.
 - The extension runs `<binary> --version` (timeout 10 s) and parses the first semantic version in the output.
 - Version policy, constants in the extension build:
   - `MIN_SUPPORTED = 2.4.1`, `TESTED_RANGE = >=2.4.1 <2.5.0` (initial pin, NFR-COMP-04).
@@ -103,7 +103,8 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
   - The user guide (section "Set up OpenCode") also names the paths without a login: provider keys in environment variables, and the import of an existing `auth.json` when a new database is created.
 
 - Readiness: the first stdout line must be JSON `{"url": "http://127.0.0.1:<port>"}` within 15 s. The extension then calls `GET /api/info` with Basic auth `opencode:<password>`; success means Running.
-- The host in `url` must be a loopback address (`127.0.0.1`, `::1`, `localhost`); otherwise the extension kills the process and fails with an error (defence against a changed default).
+- The `url` must be `http://` with an IP loopback literal (`127.0.0.1` or `[::1]`) and a port, and nothing else: no user info, path, query or fragment. The extension uses its origin. `localhost` is rejected: 2.4.1–2.4.3 print `127.0.0.1` (`baseline` "serves /api/info with Basic auth only, on loopback (SPEC-INST-03 AC-1)"), and a name depends on name resolution. Otherwise the extension ends the process (as below) and fails with an error (defence against a changed default).
+- Any start failure (timeout, exit, bad URL line, `/api/info`) closes stdin first and then kills the process tree (SPEC-INST-05), and reports the failure once the process has exited. `deactivate()` during a check or start aborts it and waits until its process has ended.
 - The password exists only in memory of the extension host. It is never logged, written to disk, put into settings or secret storage, or sent to the webview.
 
 **Acceptance criteria**
@@ -129,7 +130,8 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 
 **Traces:** FR-CON-07, NFR-REL-07.1
 
-- Normal end: `deactivate()` closes stdin; if the process has not exited after 2 s, it sends SIGTERM (Windows: `process.kill()`), and after another 2 s SIGKILL.
+- Normal end: `deactivate()` closes stdin; if the process has not exited after 2 s, it sends SIGTERM, and after another 2 s SIGKILL.
+- Process tree: on Linux and macOS the instance leads its own process group (`detached`; the stdin lease does not depend on it). Signals go to the whole group, and when the instance exits, the rest of its group gets SIGKILL, so a launcher script cannot leave OpenCode behind. On Windows the SIGTERM step is `taskkill /PID <pid> /T /F`, which also ends the `cmd.exe` of a `.cmd` and its child.
 - Abnormal end (extension host crash or kill): the OS closes the pipe, OpenCode sees stdin EOF and exits within about 100 ms, taking its PTY children with it (spike F1). No extra watchdog is needed on Linux and macOS.
 - Windows: stdin EOF on parent death is expected but not spike-tested [VERIFY in CI on Windows]. Fallback if it fails: the extension writes the child PID to `<storageUri>/opencode/instance.pid` and kills a stale PID on the next start after checking that its command line is `opencode serve --stdio`.
 - Running work is cancelled by the process end; sessions stay stored in the DB (OpenCode persists durably).
