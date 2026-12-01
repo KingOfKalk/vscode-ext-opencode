@@ -40,8 +40,8 @@ export class InstanceHost implements vscode.Disposable {
     this.logger = new Logger(this.channel);
     this.manager = new InstanceManager({
       isTrusted: () => vscode.workspace.isTrusted,
-      check: () => this.check(),
-      spawn: (binary) => this.spawn(binary),
+      check: (signal) => this.check(signal),
+      spawn: (binary, signal) => this.spawn(binary, signal),
       log: this.logger,
     });
     this.disposables.push(
@@ -90,9 +90,14 @@ export class InstanceHost implements vscode.Disposable {
     return this.server;
   }
 
-  private async check(): Promise<CheckOutcome> {
+  private async check(signal: AbortSignal): Promise<CheckOutcome> {
     const configured = vscode.workspace.getConfiguration().get<string>(SETTINGS.binaryPath, '');
-    const outcome = await checkBinary({ configured, envPath: process.env.PATH, env: process.env });
+    const outcome = await checkBinary({
+      configured,
+      envPath: process.env.PATH,
+      env: process.env,
+      signal,
+    });
     if (outcome.ok) {
       this.logger.info(`OpenCode ${outcome.version} found at ${outcome.path}`);
       if (outcome.verdict === 'newer') this.warnNewer(outcome.version);
@@ -109,7 +114,7 @@ export class InstanceHost implements vscode.Disposable {
     }
   }
 
-  private async spawn(binary: CheckedBinary): Promise<RunningInstance> {
+  private async spawn(binary: CheckedBinary, signal: AbortSignal): Promise<RunningInstance> {
     const cwd = sessionRoot(
       vscode.workspace.workspaceFolders?.map((folder) => folder.uri),
       homedir(),
@@ -117,32 +122,31 @@ export class InstanceHost implements vscode.Disposable {
     const db = databasePath(this.context.storageUri?.fsPath, this.context.globalStorageUri.fsPath);
     mkdirSync(dirname(db), { recursive: true });
     const password = newPassword();
-    const forget = this.logger.addSecret(password);
+    // Kept for the life of the extension host: crash tails, late stderr lines and Notifications of
+    // this instance are redacted after it has ended too. The passwords are random, so the set
+    // stays small and hides nothing else.
+    this.logger.addSecret(password);
     const server = this.serverChannel();
     this.logger.info(`Starting OpenCode in ${cwd}, database ${db}`);
-    try {
-      const instance = await spawnInstance({
-        binary,
-        cwd,
-        db,
-        env: process.env,
-        password,
-        logLevel: opencodeLogLevel(this.channel.logLevel),
-        onLine: (line) => server[serverLineLevel(line)](this.logger.redact(line)),
-      });
-      void instance.exited.then(forget);
-      return instance;
-    } catch (error) {
-      forget();
-      throw error;
-    }
+    return spawnInstance({
+      binary,
+      cwd,
+      db,
+      env: process.env,
+      password,
+      logLevel: opencodeLogLevel(this.channel.logLevel),
+      signal,
+      onLine: (line) => server[serverLineLevel(line)](this.logger.redact(line)),
+    });
   }
 
   private async showFailure(failure: InstanceFailure): Promise<void> {
     const actions = failureActions(failure);
     const labels = actions.map((action) => actionLabel(action, t));
+    // The Notification shows the last server lines (SPEC-INST-03 AC-4); the "OpenCode" log only
+    // the reason, the server lines are in "OpenCode Server" (SPEC-PLAT-04).
+    this.logger.error(failureMessage(failure, t, false));
     const message = this.logger.redact(failureMessage(failure, t));
-    this.logger.error(message);
     const picked = await vscode.window.showErrorMessage(message, ...labels);
     const action = actions[labels.indexOf(picked ?? '')];
     if (action) await this.run(action, failure);
@@ -163,7 +167,8 @@ export class InstanceHost implements vscode.Disposable {
         await this.retry();
         return;
       case 'showLog':
-        (failure.kind === 'crashed' ? this.serverChannel() : this.channel).show();
+        // Start failures and crashes are explained by the server log, if there is one.
+        (this.server ?? this.channel).show();
         return;
     }
   }

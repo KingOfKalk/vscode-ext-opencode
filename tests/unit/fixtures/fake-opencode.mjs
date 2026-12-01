@@ -8,6 +8,8 @@
 //   FAKE_IGNORE_STDIN     1: does not end when stdin closes
 //   FAKE_IGNORE_TERM      1: ignores SIGTERM
 //   FAKE_RECORD           a file: argv, cwd, pid and the OPENCODE_* variables as JSON
+//   FAKE_LEAK             1: writes its password to stderr and, after the URL line, to stdout
+//   FAKE_STDERR_TEXT      one more stderr line with this text
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
@@ -53,6 +55,8 @@ if (args[0] === '--version') {
     process.stdin.resume();
   }
   for (let line = 1; line <= 25; line++) log('INFO', `starting line ${line}`);
+  if (env.FAKE_LEAK === '1') log('INFO', `leak ${env.OPENCODE_PASSWORD ?? ''}`);
+  if (env.FAKE_STDERR_TEXT) log('INFO', env.FAKE_STDERR_TEXT);
   if (mode === 'exit') {
     log('ERROR', 'database is locked');
     process.exit(3);
@@ -81,6 +85,7 @@ if (args[0] === '--version') {
       const host = mode === 'remote' ? '0.0.0.0' : '127.0.0.1';
       process.stdout.write(`${JSON.stringify({ url: `http://${host}:${port}` })}\n`);
       process.stdout.write('after the url line\n');
+      if (env.FAKE_LEAK === '1') process.stdout.write(`leak ${password}\n`);
     });
   }
 } else {
