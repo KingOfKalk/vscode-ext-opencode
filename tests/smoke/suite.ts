@@ -1,0 +1,105 @@
+// Runs in the extension host of a real VS Code, next to the installed .vsix. Bundled by run.mjs
+// into the temporary directory of the run.
+import assert from 'node:assert/strict';
+import { renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, sep } from 'node:path';
+import * as vscode from 'vscode';
+import { COMMANDS, EXTENSION_ID } from '../../src/ids';
+import type { CheckResult } from './results.mjs';
+
+/** The suite is in `driver/` of the directory that run.mjs made for this run. */
+const DIR = dirname(__dirname);
+const EXTENSIONS = join(DIR, 'extensions');
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Rejects if `action` does not finish in time. */
+async function within<T>(seconds: number, what: string, action: PromiseLike<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${what} did not finish within ${seconds} s`));
+    }, seconds * 1000);
+  });
+  try {
+    return await Promise.race([action, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function until(what: string, condition: () => boolean, seconds = 15): Promise<void> {
+  const end = Date.now() + seconds * 1000;
+  while (!condition()) {
+    if (Date.now() > end) {
+      throw new Error(`waited ${seconds} s, but this did not happen: ${what}`);
+    }
+    await sleep(50);
+  }
+}
+
+function extension(): vscode.Extension<unknown> {
+  const found = vscode.extensions.getExtension(EXTENSION_ID);
+  assert.ok(found, `${EXTENSION_ID} is not installed`);
+  return found;
+}
+
+function installed(): Promise<void> {
+  const { extensionPath } = extension();
+  assert.ok(
+    extensionPath.startsWith(`${EXTENSIONS}${sep}`),
+    `${extensionPath} is not in the extensions directory of this run (${EXTENSIONS})`,
+  );
+  return Promise.resolve();
+}
+
+async function commandListed(): Promise<void> {
+  const commands = await within(10, 'the list of commands', vscode.commands.getCommands(true));
+  assert.ok(commands.includes(COMMANDS.showVersion), `${COMMANDS.showVersion} is not registered`);
+}
+
+async function activates(): Promise<void> {
+  await within(
+    30,
+    `the command ${COMMANDS.showVersion}`,
+    vscode.commands.executeCommand(COMMANDS.showVersion),
+  );
+  await until('the extension is active', () => extension().isActive);
+}
+
+const CHECKS: [name: string, check: () => Promise<void>][] = [
+  ['is installed from the .vsix', installed],
+  ['activates when its command runs', activates],
+  ['registers the command', commandListed],
+];
+
+/** Called by VS Code. The results go to a file, also while a check hangs. */
+export async function run(): Promise<void> {
+  const results = CHECKS.map(([name]): CheckResult => ({ name, status: 'pending' }));
+  const save = () => {
+    const file = join(DIR, 'results.json');
+    // Renamed: a VS Code that ends in between never leaves half a file.
+    writeFileSync(`${file}.part`, JSON.stringify(results));
+    renameSync(`${file}.part`, file);
+  };
+  for (const [index, [name, check]] of CHECKS.entries()) {
+    results[index] = { name, status: 'running' };
+    save();
+    try {
+      await within(60, 'the check', check());
+      results[index] = { name, status: 'passed' };
+    } catch (error) {
+      const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      results[index] = { name, status: 'failed', error: text };
+      // Without the extension the others can only fail, too.
+      if (index === 0) break;
+    } finally {
+      save();
+    }
+  }
+  // VS Code logs an unhandled rejection only after a second.
+  await sleep(2000);
+  if (results.some(({ status }) => status !== 'passed')) {
+    throw new Error('not all checks passed');
+  }
+}
