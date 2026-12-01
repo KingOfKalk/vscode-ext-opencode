@@ -116,6 +116,18 @@ export class InstanceManager {
     return this.track(this.checkAndLaunch());
   }
 
+  /**
+   * The API answered 401 to the password of the running instance (SPEC-API-01): it is not the
+   * instance we started. It is ended, and its exit counts as a crash (SPEC-INST-06): a restart
+   * with back-off, and Failed after 3 within 2 minutes, so a 401 never loops for ever.
+   */
+  credentialsRejected(): void {
+    const running = this.running;
+    if (!running || this.disposed) return;
+    this.deps.log.warn('OpenCode rejected the credentials of the running instance; ending it');
+    void running.stop();
+  }
+
   /** `workspace.onDidGrantWorkspaceTrust`: back to Idle; the next use starts (SPEC-INST-10). */
   trustGranted(): void {
     if (this.current === 'untrusted' && this.deps.isTrusted()) this.setState('idle');

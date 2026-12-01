@@ -96,7 +96,7 @@ describe('statusBarView (SPEC-SES-03)', () => {
     const text = CASES.map(([, status]) => statusBarView(status, inGerman).text);
     expect(text).toEqual([
       ICON,
-      `${ICON} verbinde`,
+      `${ICON} verbindet`,
       `${ICON} getrennt`,
       `${ICON} Fehler: nicht vertrauenswürdig`,
       `${ICON} Fehler`,
@@ -122,6 +122,9 @@ class FakeSource implements InstanceSource {
   onDidChangeState(listener: (change: StateChange) => void) {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
+  }
+  credentialsRejected(): void {
+    // Not needed here.
   }
   set(state: InstanceState, failure?: InstanceFailure): void {
     this.state = state;

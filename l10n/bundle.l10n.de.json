@@ -25,7 +25,7 @@
   "OpenCode Login": "OpenCode-Anmeldung",
   "The path {0} contains % or \", which the Windows shell would interpret. Move OpenCode to a folder without these characters.": "Der Pfad {0} enthält % oder \", die die Windows-Shell auswerten würde. Verschieben Sie OpenCode in einen Ordner ohne diese Zeichen.",
   "Starting OpenCode was cancelled.": "Der Start von OpenCode wurde abgebrochen.",
-  "connecting": "verbinde",
+  "connecting": "verbindet",
   "disconnected": "getrennt",
   "error": "Fehler",
   "error: untrusted": "Fehler: nicht vertrauenswürdig",

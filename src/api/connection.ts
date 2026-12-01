@@ -9,6 +9,7 @@ import type { SessionStore } from '../store/store';
 import { ApiClient, type ApiLog } from './client';
 import { OpenCodeError } from './errors';
 import { type ApiEvent, EventStream, type StreamLog } from './events';
+import { type Json, str } from './json';
 
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'error';
 
@@ -31,6 +32,11 @@ export interface InstanceSource {
   readonly instance: RunningInstance | undefined;
   readonly failure: InstanceFailure | undefined;
   onDidChangeState(listener: (change: StateChange) => void): { dispose(): void };
+  /**
+   * The API answered 401 to the password of the instance (SPEC-API-01): the instance manager ends
+   * it and starts a new one like after a crash (SPEC-INST-06).
+   */
+  credentialsRejected(): void;
 }
 
 export interface ConnectionLog extends ApiLog, StreamLog {
@@ -63,6 +69,11 @@ export class Connection {
   private buffer: ApiEvent[] = [];
   private syncing = false;
   private syncRun = 0;
+  /** The running resync; resolves when it is over, for whatever reason. */
+  private resyncing: Promise<void> | undefined;
+  /** Histories being fetched for chat editors, and the events of their sessions meanwhile. */
+  private readonly loads = new Map<string, Promise<void>>();
+  private readonly loading = new Map<string, ApiEvent[]>();
   private disposed = false;
 
   constructor(private readonly options: ConnectionOptions) {
@@ -96,22 +107,57 @@ export class Connection {
   retry(): void {
     if (!this.stream) return;
     this.options.log.info('Retrying the connection');
+    // A resync of the connection that is ended now must not report on the next one.
+    this.syncRun++;
+    this.syncing = false;
+    this.buffer = [];
     this.setState({ state: 'connecting', ...this.versionOf(this.attached) }, true);
     this.stream.retryNow();
   }
 
   /**
    * The chat editor of a session opened (or its history may lack a message): fetches its messages
-   * and inbox into the store. A resync does this for every registered open session (SPEC-API-05).
+   * and inbox into the store. A resync does this for every registered open session (SPEC-API-05),
+   * so a call during one waits for it. The events of the session that arrive while the history is
+   * on its way are held and replayed on top of it, so a turn that starts meanwhile is not lost.
    */
-  async loadHistory(sessionID: string): Promise<void> {
+  loadHistory(sessionID: string): Promise<void> {
+    const running = this.loads.get(sessionID);
+    if (running) return running;
+    const load = this.fetchHistory(sessionID).finally(() => this.loads.delete(sessionID));
+    this.loads.set(sessionID, load);
+    return load;
+  }
+
+  private async fetchHistory(sessionID: string): Promise<void> {
+    while (this.syncing && this.resyncing) await this.resyncing;
     const client = this.apiClient;
     if (!client) return;
-    const [messages, inbox] = await Promise.all([
-      client.messages(sessionID),
-      client.inbox(sessionID),
-    ]);
-    if (client === this.apiClient) this.options.store.applyHistory(sessionID, messages, inbox);
+    const run = this.syncRun;
+    const held: ApiEvent[] = [];
+    this.loading.set(sessionID, held);
+    const store = this.options.store;
+    try {
+      const [messages, inbox] = await Promise.all([
+        client.messages(sessionID),
+        client.inbox(sessionID),
+      ]);
+      // A resync that started meanwhile fetches this session too and supersedes this answer.
+      if (client !== this.apiClient || run !== this.syncRun) return;
+      this.loading.delete(sessionID);
+      store.batch(() => {
+        store.applyHistory(sessionID, messages, inbox);
+        for (const event of held) store.applyEvent(event);
+      });
+    } catch (error) {
+      this.loading.delete(sessionID);
+      if (client === this.apiClient && run === this.syncRun) {
+        for (const event of held) store.applyEvent(event);
+      }
+      throw error;
+    } finally {
+      if (this.loading.get(sessionID) === held) this.loading.delete(sessionID);
+    }
   }
 
   dispose(): void {
@@ -194,6 +240,7 @@ export class Connection {
     this.syncRun++;
     this.syncing = false;
     this.buffer = [];
+    this.loading.clear();
     this.stream?.stop();
     this.stream = undefined;
     this.apiClient?.stop();
@@ -203,13 +250,23 @@ export class Connection {
     this.disconnectTimer = undefined;
   }
 
-  /** 401: the instance was replaced (SPEC-API-01). Follow the manager to the new one, or reconnect. */
+  /**
+   * 401 (SPEC-API-01): the instance was replaced. If the instance manager has a new one, follow
+   * it. Otherwise this one refuses the password it was started with: stop talking to it (client
+   * and stream end, so nothing loops) and ask the manager to end and restart it. The state is
+   * "connecting" until the manager reports the new instance, and the usual 30 s rule applies.
+   */
   private unauthorized(client: ApiClient): void {
     if (client !== this.apiClient || this.disposed) return;
-    this.options.log.warn('OpenCode rejected the credentials: the instance was replaced');
-    const { instance } = this.options.source;
-    if (instance && instance !== this.attached) this.attach(instance);
-    else this.stream?.fail('the instance rejected the credentials (401)');
+    const { source, log } = this.options;
+    log.warn('OpenCode rejected the credentials: the instance was replaced');
+    const { instance } = source;
+    if (instance && instance !== this.attached) {
+      this.attach(instance);
+      return;
+    }
+    this.end({ state: 'connecting' });
+    source.credentialsRejected();
   }
 
   // The stream
@@ -218,11 +275,18 @@ export class Connection {
     if (client !== this.apiClient) return;
     this.syncing = true;
     this.buffer = [];
-    void this.resync(client, ++this.syncRun);
+    this.loading.clear();
+    this.resyncing = this.resync(client, ++this.syncRun);
   }
 
   private received(event: ApiEvent): void {
-    if (this.syncing) this.buffer.push(event);
+    if (this.syncing) {
+      this.buffer.push(event);
+      return;
+    }
+    const sessionID = str(event.data.sessionID);
+    const held = sessionID === undefined ? undefined : this.loading.get(sessionID);
+    if (held) held.push(event);
     else this.options.store.applyEvent(event);
   }
 
@@ -250,24 +314,32 @@ export class Connection {
         client.permissionRequests(),
         client.forms(),
       ]);
-      const open = store.openSessions();
-      const messages = new Map<string, Awaited<ReturnType<ApiClient['messages']>>>();
-      const inbox = new Map<string, Awaited<ReturnType<ApiClient['inbox']>>>();
-      await Promise.all(
-        open.map(async (sessionID) => {
-          try {
-            const [history, queued] = await Promise.all([
-              client.messages(sessionID),
-              client.inbox(sessionID),
-            ]);
-            messages.set(sessionID, history);
-            inbox.set(sessionID, queued);
-          } catch (error) {
-            // A session deleted in the meantime has no history; anything else fails the resync.
-            if (!(error instanceof OpenCodeError) || error.status !== 404) throw error;
-          }
-        }),
-      );
+      // The open sessions are read when the snapshot is applied, not when the resync began: a chat
+      // editor that opened meanwhile is fetched too, or its history would be cleared.
+      const messages = new Map<string, Json[]>();
+      const inbox = new Map<string, Json[]>();
+      const gone = new Set<string>();
+      for (let round = 0; round < 5; round++) {
+        const missing = store.openSessions().filter((id) => !messages.has(id) && !gone.has(id));
+        if (missing.length === 0) break;
+        await Promise.all(
+          missing.map(async (sessionID) => {
+            try {
+              const [history, queued] = await Promise.all([
+                client.messages(sessionID),
+                client.inbox(sessionID),
+              ]);
+              messages.set(sessionID, history);
+              inbox.set(sessionID, queued);
+            } catch (error) {
+              // A session deleted in the meantime has no history; anything else fails the resync.
+              if (!(error instanceof OpenCodeError) || error.status !== 404) throw error;
+              gone.add(sessionID);
+            }
+          }),
+        );
+        if (!current()) return;
+      }
       if (!current()) return;
       store.batch(() => {
         store.applySnapshot({ sessions, active, permissions, forms, messages, inbox });
@@ -275,14 +347,20 @@ export class Connection {
       });
       this.buffer = [];
       this.syncing = false;
-      for (const sessionID of store.takeStaleSessions()) {
-        if (open.includes(sessionID)) await this.loadHistory(sessionID).catch(() => undefined);
-      }
-      if (!current()) return;
       clearTimeout(this.disconnectTimer);
       this.disconnectTimer = undefined;
+      // Satisfied: from here a lost connection starts the back-off over (SPEC-API-02).
+      this.stream?.healthy();
       log.info(`Connected to OpenCode, ${String(sessions.length)} sessions`);
       this.setState({ state: 'connected', ...this.versionOf(this.attached) });
+      // Histories that miss a message come after "connected": the Status Bar must not wait for them.
+      for (const sessionID of store.takeStaleSessions()) {
+        this.loadHistory(sessionID).catch((error: unknown) => {
+          log.warn(
+            `The history of a session could not be fetched: ${error instanceof OpenCodeError ? `${error.type} (${String(error.status)})` : String(error)}`,
+          );
+        });
+      }
     } catch (error) {
       if (!current()) return;
       log.warn(
