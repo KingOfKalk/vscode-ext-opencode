@@ -36,12 +36,38 @@ function channel(name: string): FakeChannel {
 
 const disposable = { dispose: () => undefined };
 
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class MarkdownString {
+  isTrusted: boolean | { enabledCommands: readonly string[] } | undefined;
+  constructor(readonly value: string) {}
+}
+
+export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
+
+export interface FakeStatusBarItem {
+  alignment: number;
+  priority: number | undefined;
+  name: string | undefined;
+  text: string;
+  tooltip: MarkdownString | string | undefined;
+  accessibilityInformation: { label: string } | undefined;
+  backgroundColor: ThemeColor | undefined;
+  command: string | undefined;
+  visible: boolean;
+  show(): void;
+  dispose(): void;
+}
+
 export const mock = {
   logLevel: 3,
   trusted: true,
   settings: new Map<string, unknown>(),
   folders: undefined as { uri: { scheme: string; fsPath: string } }[] | undefined,
   channels: new Map<string, FakeChannel>(),
+  statusBarItems: [] as FakeStatusBarItem[],
   notifications: [] as { kind: 'error' | 'warning' | 'info'; message: string; items: string[] }[],
   terminals: [] as unknown[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
@@ -52,6 +78,7 @@ export const mock = {
     mock.settings.clear();
     mock.folders = undefined;
     mock.channels.clear();
+    mock.statusBarItems.length = 0;
     mock.notifications.length = 0;
     mock.terminals.length = 0;
     mock.commands.clear();
@@ -75,6 +102,27 @@ export const window = {
     const created = channel(name);
     mock.channels.set(name, created);
     return created;
+  },
+  createStatusBarItem: (alignment: number, priority?: number) => {
+    const item: FakeStatusBarItem = {
+      alignment,
+      priority,
+      name: undefined,
+      text: '',
+      tooltip: undefined,
+      accessibilityInformation: undefined,
+      backgroundColor: undefined,
+      command: undefined,
+      visible: false,
+      show: () => {
+        item.visible = true;
+      },
+      dispose: () => {
+        item.visible = false;
+      },
+    };
+    mock.statusBarItems.push(item);
+    return item;
   },
   showErrorMessage: notify('error'),
   showWarningMessage: notify('warning'),
