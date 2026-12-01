@@ -185,10 +185,10 @@ describe('crashes and automatic restart (SPEC-INST-06)', () => {
     }
     expect(delays).toEqual([1000, 5000, 15_000, 15_000]);
     expect(fakes.log.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'OpenCode exited unexpectedly (exit code 1). Last lines of its log:\nline of 0',
-      ),
+      'OpenCode exited unexpectedly (exit code 1); its last lines are in the "OpenCode Server" log',
     );
+    // The server output stays out of the extension log (SPEC-PLAT-04).
+    expect(JSON.stringify(fakes.log.error.mock.calls)).not.toContain('line of');
   });
 
   it('starts the delays again after a run of 2 minutes', async () => {
@@ -261,6 +261,21 @@ describe('Workspace Trust (SPEC-INST-10)', () => {
   });
 });
 
+describe('retry and Workspace Trust (SPEC-INST-10)', () => {
+  it('does not check or spawn from Failed while the workspace is not trusted', async () => {
+    fakes.outcome = { ok: false, failure: { kind: 'notFound', configured: '' } };
+    const manager = fakes.manager();
+    await manager.start();
+    expect(manager.state).toBe('failed');
+    fakes.trusted = false;
+    fakes.outcome = { ok: true, ...BINARY };
+    expect(await manager.retry()).toBeUndefined();
+    expect(manager.state).toBe('untrusted');
+    expect(fakes.checks).toBe(1);
+    expect(fakes.instances).toEqual([]);
+  });
+});
+
 describe('dispose (SPEC-INST-05)', () => {
   it('stops the instance, is not a crash, and starts nothing afterwards', async () => {
     const manager = fakes.manager();
@@ -293,10 +308,71 @@ describe('dispose (SPEC-INST-05)', () => {
     });
     const starting = manager.start();
     await settle();
-    const disposed = manager.dispose();
+    let done = false;
+    const disposed = manager.dispose().then(() => (done = true));
+    await settle();
+    // deactivate() waits for the start in progress.
+    expect(done).toBe(false);
     finish(instance);
     expect(await starting).toBeUndefined();
     await disposed;
     expect(instance.stopped).toBe(true);
+    expect(manager.state).toBe('stopped');
+  });
+
+  it('aborts a start in progress and waits until it has ended (Starting)', async () => {
+    let aborted = false;
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      spawn: (_binary, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            // The real spawn ends the process before it rejects.
+            setTimeout(() => {
+              aborted = true;
+              reject(new StartError({ kind: 'aborted' }));
+            }, 500);
+          });
+        }),
+    });
+    const changes: unknown[] = [];
+    manager.onDidChangeState((change) => changes.push(change));
+    const starting = manager.start();
+    await settle();
+    expect(manager.state).toBe('starting');
+    let done = false;
+    const disposed = manager.dispose().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await disposed;
+    expect(aborted).toBe(true);
+    expect(await starting).toBeUndefined();
+    // An abort on dispose is no failure: no Notification.
+    expect(changes.some((change) => (change as { state: string }).state === 'failed')).toBe(false);
+  });
+
+  it('aborts a check in progress and starts nothing (Checking)', async () => {
+    let spawned = false;
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      check: (signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () =>
+            resolve({ ok: false, failure: { kind: 'versionTimeout', path: '/bin/opencode' } }),
+          );
+        }),
+      spawn: () => {
+        spawned = true;
+        return Promise.reject(new Error('no spawn expected'));
+      },
+    });
+    const starting = manager.start();
+    await settle();
+    expect(manager.state).toBe('checking');
+    await manager.dispose();
+    expect(await starting).toBeUndefined();
+    expect(spawned).toBe(false);
+    expect(manager.state).toBe('stopped');
   });
 });

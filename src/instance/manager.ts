@@ -18,10 +18,13 @@ export const CRASH_WINDOW_MS = 120_000;
 
 export interface ManagerDeps {
   isTrusted(): boolean;
-  /** Resolves the binary and checks its version (SPEC-INST-01). */
-  check(): Promise<CheckOutcome>;
-  /** Spawns and waits until the instance runs (SPEC-INST-03); throws a StartError. */
-  spawn(binary: CheckedBinary): Promise<RunningInstance>;
+  /** Resolves the binary and checks its version (SPEC-INST-01); `signal` aborts on dispose. */
+  check(signal: AbortSignal): Promise<CheckOutcome>;
+  /**
+   * Spawns and waits until the instance runs (SPEC-INST-03); throws a StartError. `signal` aborts
+   * on dispose: the process is ended before the promise settles.
+   */
+  spawn(binary: CheckedBinary, signal: AbortSignal): Promise<RunningInstance>;
   log: {
     info(message: string): void;
     warn(message: string): void;
@@ -50,6 +53,7 @@ export class InstanceManager {
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
   private cancelRestart: (() => void) | undefined;
   private disposed = false;
+  private readonly abort = new AbortController();
 
   constructor(private readonly deps: ManagerDeps) {
     // No I/O at activation (SPEC-INST-02): only the trust state is read.
@@ -101,6 +105,10 @@ export class InstanceManager {
   retry(): Promise<RunningInstance | undefined> {
     if (this.disposed) return Promise.resolve(undefined);
     if (this.current !== 'failed') return this.start();
+    if (!this.deps.isTrusted()) {
+      this.setState('untrusted');
+      return Promise.resolve(undefined);
+    }
     this.crashes = [];
     this.streak = 0;
     this.lastFailure = undefined;
@@ -113,11 +121,16 @@ export class InstanceManager {
     if (this.current === 'untrusted' && this.deps.isTrusted()) this.setState('idle');
   }
 
-  /** `deactivate()`: ends the instance as in SPEC-INST-05 and stops all restarts. */
+  /**
+   * `deactivate()`: ends the instance as in SPEC-INST-05 and stops all restarts. A check or start
+   * in progress is aborted, and dispose resolves only once its process has ended too.
+   */
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelRestart?.();
+    this.abort.abort();
+    await this.pending?.catch(() => undefined);
     const running = this.running;
     this.running = undefined;
     if (running) {
@@ -138,7 +151,7 @@ export class InstanceManager {
 
   private async checkAndLaunch(): Promise<RunningInstance | undefined> {
     this.setState('checking');
-    const outcome = await this.deps.check();
+    const outcome = await this.deps.check(this.abort.signal);
     if (this.disposed) return undefined;
     if (!outcome.ok) {
       this.fail(outcome.failure);
@@ -158,7 +171,7 @@ export class InstanceManager {
     this.setState('starting');
     let instance: RunningInstance;
     try {
-      instance = await this.deps.spawn(binary);
+      instance = await this.deps.spawn(binary, this.abort.signal);
     } catch (error) {
       if (this.disposed) return undefined;
       if (error instanceof StartError) {
@@ -196,9 +209,10 @@ export class InstanceManager {
     if (this.disposed || this.running !== instance) return;
     this.running = undefined;
     const tail = instance.stderrTail();
+    // The server output itself stays in "OpenCode Server" (SPEC-PLAT-04, SPEC-INST-13).
     this.deps.log.error(
-      `OpenCode exited unexpectedly (${exit.signal ?? `exit code ${String(exit.code)}`}). ` +
-        `Last lines of its log:\n${tail.join('\n')}`,
+      `OpenCode exited unexpectedly (${exit.signal ?? `exit code ${String(exit.code)}`}); ` +
+        'its last lines are in the "OpenCode Server" log',
     );
     const now = Date.now();
     if (now - this.runningSince >= CRASH_WINDOW_MS) this.streak = 0;
