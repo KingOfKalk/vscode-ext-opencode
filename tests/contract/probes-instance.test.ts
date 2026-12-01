@@ -178,6 +178,37 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
     expect(mock.turns().some(both(fromUser('TOOLS'), afterTool))).toBe(false);
   });
 
+  // The user guide ("Tools that ask for permission") tells users to decide .env reads up front
+  // until v0.3.0 answers permission requests.
+  it.each(['allow', 'deny'])(
+    'SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request',
+    async (effect) => {
+      const rules = ['*.env', '*.env.*'].map((resource) => ({ action: 'read', resource, effect }));
+      const { mock, sandbox } = await prepare({ config: { permissions: rules } });
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+      const session = await createSession(instance, sandbox.work);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('ENVREAD'), notAfterTool),
+          calls: [{ name: 'read', args: { path: '.env' } }],
+        },
+        { kind: 'text', when: both(fromUser('ENVREAD'), afterTool), text: 'Done.' },
+      );
+      expect((await runTurn(instance, stream, session.id, 'ENVREAD')).type).toBe(
+        'session.execution.succeeded',
+      );
+      const types = eventsOf(stream, session.id).map((event) => event.type);
+      expect(types).not.toContain('permission.asked');
+      expect(types).toContain(effect === 'allow' ? 'session.tool.success' : 'session.tool.failed');
+      const result = mock.turns().find(both(fromUser('ENVREAD'), afterTool));
+      if (effect === 'allow') expect(result?.text).toContain('TOKEN=contract');
+      else expect(result?.text).not.toContain('TOKEN=contract');
+    },
+  );
+
   it('SPEC-PERM: /api/agent entries carry `permissions` without the rules of the user config', async () => {
     const rule = { action: 'edit', resource: 'secret/*', effect: 'deny' };
     const { sandbox } = await prepare({ config: { permissions: [rule] } });
