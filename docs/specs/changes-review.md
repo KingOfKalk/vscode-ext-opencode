@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -175,7 +175,7 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 - Modes: `perChange`, `perTask`, `none`; picker in the chat editor header (SPEC-CHAT-02) and command `opencode.session.setReviewMode`.
 - **Default (FR-CHG-17.1):** new root sessions start with `opencode.reviewMode.default` (default `perTask`) and approval mode "as configured". Extension point FR-CHG-13 (Should): `opencode.reviewMode.byAgent` and `opencode.reviewMode.byModel` maps override the default.
 - **Change during a session:** takes effect for the next edit-tool call. Switching away from `perChange` while edit cards are pending leaves those cards in place (they still need an answer).
-- **Child sessions (FR-CHG-17.2):** inherit the parent's review and approval modes. OpenCode copies `Session.metadata` to children [VERIFY OS-1]; on `session.created` with a `parentID`, the extension checks the child's metadata and writes the parent's modes if missing. Mode changes on a parent apply to its running children too.
+- **Child sessions (FR-CHG-17.2):** inherit the parent's review and approval modes. OpenCode copies `Session.metadata` into a child when it creates it and never updates that copy (OS-1; 2.4.1–2.4.3, `probes-session` "OS-1: a child session copies the metadata of its parent at creation and keeps its own copy"). On `session.created` with a `parentID`, the extension checks the child's metadata and writes the parent's modes if missing. Mode changes on a parent apply to its running children too: the extension writes them to each child itself (`PATCH /api/session/{sessionID}`), because OpenCode does not.
 - **Persistence (FR-CHG-17.3):** modes are stored in `Session.metadata["vscodeExt.modes"] = {review, approval}` via `PATCH /api/session/{sessionID}`, so they survive reloads and restarts.
 
 **Acceptance criteria**

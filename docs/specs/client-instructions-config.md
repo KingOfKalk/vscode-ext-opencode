@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -144,7 +144,7 @@ relates_to: [overview.md, instance-lifecycle.md]
 **Traces:** FR-CFG-13
 
 - After start and after every credential or provider change, the extension checks whether at least one model of a logged-in provider exists. IF none, THEN:
-  - the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Open terminal" (a terminal in the session folder, where the user can run OpenCode's login command [VERIFY command name in 2.4.x]; the terminal targets this instance's DB if OS-5 shows credentials live there);
+  - the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Open terminal" (a terminal in the session folder, where the user can run OpenCode's login command `opencode auth login`; OS-5 shows that credentials live in the database, so the terminal targets this instance, for example with `--server <url>` and the password in the terminal's `OPENCODE_PASSWORD`, see SPEC-INST-03; 2.4.1–2.4.3, `probes-instance` "names the login command `opencode auth login` (SPEC-CFG-09)". How the extension offers the login follows the owner's OS-5 decision);
   - Send is disabled with that hint; drafts are kept.
 
 **Acceptance criteria**

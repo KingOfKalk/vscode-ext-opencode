@@ -58,17 +58,18 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 
 ## Checks
 
-[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All five checks must pass:
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All six checks must pass:
 
 | Check | Runs |
 | --- | --- |
 | `Lint` | format check, ESLint, `tsc --noEmit` |
 | `Test` | Vitest unit tests (after `Lint`) |
-| `Build` | `npm run package`, `check:vsix`, uploads the `.vsix` as an artifact for 14 days (after `Test`) |
+| `Contract` | `npm run test:contract`: the released OpenCode binaries of `opencode-versions.json` against a mock LLM (after `Lint`) |
+| `Build` | `npm run package`, `check:vsix`, uploads the `.vsix` as an artifact for 14 days (after `Test` and `Contract`) |
 | `Smoke (1.95.0)` | installs the `.vsix` into the minimum VS Code of `engines.vscode` under Xvfb (after `Build`) |
 | `Smoke (stable)` | the same in the latest stable VS Code (after `Build`) |
 
-Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` needs Xvfb, see [AGENTS.md](AGENTS.md#build-and-test).
+Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` needs Xvfb and `npm run test:contract` Linux x64 or arm64, see [AGENTS.md](AGENTS.md#build-and-test).
 
 ## Releases
 

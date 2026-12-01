@@ -6,7 +6,7 @@ version: "0.1"
 status: accepted
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 traces: [NFR-ENV-01, NFR-ENV-02]
 relates_to: [../overview.md]
 ---
@@ -23,7 +23,7 @@ The specs use: `LogOutputChannel`, `vscode.l10n`, `TreeView.badge`, webview pane
 
 ## Consequences
 
-- All listed APIs are stable in 1.95 [VERIFY `vscode.changes` in 1.95 in the integration test; if missing, raise the minimum].
+- All listed APIs are stable in 1.95. The command `vscode.changes` exists in 1.95.0 and in the latest stable VSCode (smoke check "has the built-in command vscode.changes (ADR-4)" in `tests/smoke/suite.ts`, checks `Smoke (1.95.0)` and `Smoke (stable)`, 2026-12-01).
 - DevContainer and Codespaces users on older VSCode builds must update.
 
 ## Alternatives considered

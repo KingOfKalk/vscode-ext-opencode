@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -24,7 +24,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 - Public GitHub repository from the first commit, MIT license (`LICENSE`), `README.md`, `CONTRIBUTING.md`, `docs/` for the user guide, the PRD (`docs/prd/`) and the specs (`docs/specs/`).
 - Conventional Commits, branch names `<type>/<slug>`, pull requests as drafts first (ADR-1).
-- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions, package build.
+- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build.
 
 ## SPEC-DIST-02 Release package
 
@@ -62,11 +62,11 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 **Traces:** NFR-COMP-04, NFR-COMP-01, NFR-COMP-02
 
-- `opencode-versions.json` in the repo lists the tested versions (initially `2.4.1`, `2.4.2`), the minimum (`2.4.1`) and the tested range (`>=2.4.1 <2.5.0`). SPEC-INST-01 reads its constants from this file at build time.
-- **Contract tests** run the real released OpenCode binary of each listed version (downloaded from npm `@opencode/cli-<platform>@<version>`) as a private `serve --stdio` instance with isolated HOME and XDG dirs, and a local mock LLM (OpenAI-compatible, scripted answers and usage, as in the spike). They cover:
+- `opencode-versions.json` in the repo lists the tested versions (initially `2.4.1`, `2.4.2`; `2.4.3` added after it passed), the minimum (`2.4.1`), the tested range (`>=2.4.1 <2.5.0`) and, per version, the npm `dist.integrity` of each platform package the tests download (`linux-x64` for CI, `linux-arm64` for local runs). SPEC-INST-01 reads its constants from this file at build time.
+- **Contract tests** (`tests/contract/`, `npm run test:contract`, one version with `OPENCODE_VERSION`) run the real released OpenCode binary of each listed version (downloaded from npm `@opencode/cli-<platform>@<version>` by `scripts/opencode.mjs`, which checks the pinned integrity before use) as a private `serve --stdio` instance with isolated HOME and XDG dirs, and a local mock LLM (OpenAI-compatible, scripted answers and usage, as in the spike). They cover:
   - every route in the API baseline (SPEC overview section 4) with the fields the extension reads;
   - the event mapping table (SPEC-API-03);
-  - the `[VERIFY]` items of all specs (OS-1 to OS-3, metadata inheritance, edit rule construction, child race, folder URLs, log level values).
+  - the `[VERIFY]` items of all specs (OS-1 to OS-3, metadata inheritance, edit rule construction, child race, folder URLs, log level values). Settled items name the versions and the test (overview §2); still open: the child race of SPEC-PERM-06.
 - Specs and code comments cite OpenCode release tags (`v2.4.1`), never `main` or unreleased commits.
 - Raising the range is a pull request that adds the version to the file and passes the contract tests.
 - An optional live job (manual trigger) runs the token-sum and instruction checks against a real provider, like spike F4.

@@ -5,7 +5,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -33,7 +33,7 @@ Compound PRD rows are split here into sub-IDs. The PRD text is unchanged; the sp
 | FR-CHAT-07.2 | Built-ins OpenCode leaves to the client (/undo, /redo, /compact, /models, /agents, /new) are implemented by the extension |
 | FR-CHAT-16.1 | Todo list shown live with item status and reachable without scrolling back |
 | FR-CHAT-16.2 | Todo tool enabled in the own instance unless the user's config explicitly disables it |
-| FR-CHAT-16.3 | With an existing instance (FR-CON-03) and the todo tool disabled, say how to enable it |
+| FR-CHAT-16.3 | With an existing instance (FR-CON-03) and the todo tool disabled, say how to enable it. N/A in v1: it needs FR-CON-03 (Should); SPEC-CFG-02 is its extension point |
 | FR-CHG-15.1 | A change rejected in "per change" is not written and the rejection is reported to the agent |
 | FR-CHG-15.2 | A change discarded after the write is restored and the discard is reported to the agent |
 | FR-CHG-17.1 | New sessions start with review "per task" and approval "as configured" unless another default review mode is set |
@@ -90,7 +90,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-13 | Must | SPEC-CHAT-10 | specified |
 | FR-CHAT-14 | Rejected | - | rejected |
 | FR-CHAT-15 | Could | - | extension point (chat-editor) |
-| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3) | specified |
+| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3, N/A in v1) | specified |
 | FR-CHAT-17 | Must | SPEC-CHAT-15 | specified |
 | FR-CHAT-18 | Should | - | extension point (chat-editor) |
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |
@@ -221,6 +221,14 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-REL-05 | Should | - | extension point (i18n-a11y-logging) |
 | NFR-REL-06 | Should | - | extension point (i18n-a11y-logging) |
 | NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
+
+## Errata
+
+Deviations from the PRD wording that the owner accepted. The PRD text is unchanged; the spec named here is the reference.
+
+| PRD ID | Erratum | Decided | Spec |
+| --- | --- | --- | --- |
+| NFR-SEC-06 | "Inline styles only where diagram rendering requires them" cannot be enforced: a content security policy cannot limit inline styles to the diagram elements. The chat editor page allows `style-src 'unsafe-inline'` as a whole, because Mermaid injects inline styles (spike F3); scripts stay nonce-only. Accepted risk: CSS injection only, mitigated by escaped HTML, Mermaid strict mode and DOMPurify. No sandboxed iframe per diagram (OS-6) | 2026-11-29 | SPEC-CHAT-11 |
 
 ## Tests
 

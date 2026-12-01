@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -47,7 +47,7 @@ The permission broker receives every `permission.asked` and `form.created` event
   - **Allow for this session:** reply `once`, and store a session grant `{action, patterns}` where `patterns` are the request's `save` patterns (or its `resources` if `save` is empty). Later requests of the same session whose action matches and whose resources all match a stored pattern are answered `once` automatically and shown as a one-line note "Allowed for this session: <target>". Grants are kept in `Session.metadata["vscodeExt.grants"]` and apply to that session only, not to its child sessions (FR-PERM-01.2).
   - The card shows the exact patterns a session grant or saved approval would cover (from `save`), not only the requested target.
   - **Save for this project:** a secondary option under "Allow for this session" ("Allow always and save for this project"): reply `always`; OpenCode stores it as a saved approval (project-scoped, in OpenCode's database, not the config file). The tooltip says so.
-  - **Deny:** reply `reject` (with optional feedback text, SPEC-PERM-08).
+  - **Deny:** reply `reject` (with optional feedback text, SPEC-PERM-08). The reply body is `{decision, message?}`. In 2.4.1–2.4.3 a reject with feedback fails only that tool call (`session.tool.failed` with error `{type: "permission.rejected", message}`) and the turn goes on; a reject without feedback declines the call (`aborted`, "The user declined this tool call") and ends the execution as `interrupted` (`probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected", `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run").
 - Edit requests in review mode "per change" are shown as review cards instead (SPEC-CHG-09) and never offer "always" options. Edit requests in other review modes (when the user's config asks for edits) offer "Allow for this session" but not "save for this project", because a saved edit approval would later bypass "per change" (SPEC-PERM-06).
 
 **Acceptance criteria**
@@ -109,11 +109,11 @@ Everything else waits for the user. OpenCode's own allow rules and saved approva
 
 Goal: every edit-tool call waits for the user, without weakening any deny rule.
 
-- **Rule construction:** when a session enters "per change" (and on agent switch, and for each new child session), the broker builds rules for action `edit` from the effective rules of the session's agent (`GET /api/agent` entry, field `permission` or equivalent [VERIFY field name in 2.4.x]):
+- **Rule construction:** when a session enters "per change" (and on agent switch, and for each new child session), the broker builds rules for action `edit` from the effective rules of the session's agent (`GET /api/agent` entry, field `permissions`: ordered `{action, resource, effect}` rules; 2.4.1–2.4.3, `probes-instance` "SPEC-PERM: /api/agent entries carry `permissions` without the rules of the user config"):
   1. `{action: "edit", resource: "*", effect: "ask"}` (covers the base `allow`);
   2. then each config and agent rule whose action is `edit` or `*`, in its original order, re-appended **with the action rewritten to `edit`**, `allow` changed to `ask`, `ask` and `deny` unchanged. Rules for other actions are never re-appended, so shell, web and other tools keep their configured effect (FR-PERM-05).
   Appended after the existing rules with last match wins, this yields min(original effect, ask) per resource for `edit` only: allow becomes ask, deny stays deny.
-- Whether the `GET /api/agent` entry already contains the config-level rules is [VERIFY]; if not, the broker merges the config rules (`GET /api/config` `permission`) before the agent rules in OpenCode's own order.
+- The `GET /api/agent` entry does not contain the config-level rules (same test). The broker merges the `permissions` of the config documents that `GET /api/config` lists (lowest priority first) before the agent rules, in OpenCode's own order.
 - The broker writes these rules with `PATCH /api/session/{sessionID}` `{permissions: <session rules without broker rules> + <broker rules>}`, and remembers which rules are its own (marker in `Session.metadata["vscodeExt.ruleCount"]`) so leaving "per change" restores the previous session rules exactly.
 - **Child sessions:** a child inherits the parent's session rules, which were computed for the parent's agent and could turn a child agent's edit `deny` into `ask`. Therefore, on `session.created` with a `parentID` whose modes say "per change", the broker computes rules for the child's agent and patches the child at once, replacing the inherited broker rules. Until that patch is confirmed, the broker evaluates edit requests of the child client-side against the child agent's own rules and replies `reject` ("Edits are not allowed for this agent.") where they deny edit. Race: the child could run an edit before the patch lands [VERIFY timing in contract test]. Any edit-tool success in a "per change" session without a preceding held request is flagged in the change list as "Written without review" and the session shows "waiting for review" for it.
 - **Saved approvals:** when a session enters "per change", the broker reads `GET /api/permission/saved`. IF saved approvals for `edit` exist, THEN the header shows a warning "Saved edit approvals bypass review" with "Show" and "Remove" (`DELETE /api/permission/saved`, after confirmation).
@@ -144,9 +144,9 @@ Goal: every edit-tool call waits for the user, without weakening any deny rule.
 
 **Traces:** FR-PERM-10, FR-PERM-11
 
-- **Answered in another client:** on `permission.replied`, `permission.rejected`, `form.replied` or `form.cancelled` for a shown prompt, the card is removed and a short note "Answered in another client" (or "Withdrawn") stays in the stream. Requests missing after a resync are removed the same way (SPEC-API-05).
+- **Answered in another client:** on `permission.replied` (any reply, including `reject`; 2.4.x has no `permission.rejected`), `form.replied` or `form.cancelled` for a shown prompt, the card is removed and a short note "Answered in another client" (or "Withdrawn") stays in the stream. Requests missing after a resync are removed the same way (SPEC-API-05).
 - **Several pending:** all pending cards of a session (and its children, SPEC-SUB-03) are shown in arrival order, each answerable on its own. The pending area shows a count when more than three are pending and scrolls.
-- **Deny cascade:** before sending `reject` (from a permission card or a review card's Reject, SPEC-CHG-09), the broker checks for other pending requests with the same assistant message ID [VERIFY the field in `permission.asked` in 2.4.x]. IF there are any, THEN the Deny button turns into an inline confirmation: "Denying also rejects 2 other pending requests of this step: <targets>." with "Deny all 3" and "Cancel". Feedback text entered on the card is sent as `message`.
+- **Deny cascade:** before sending `reject` (from a permission card or a review card's Reject, SPEC-CHG-09), the broker checks for other pending requests with the same assistant message ID (`source.messageID` in `permission.asked`; requests of one step share it, 2.4.1–2.4.3, `probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected"). IF there are any, THEN the Deny button turns into an inline confirmation: "Denying also rejects 2 other pending requests of this step: <targets>." with "Deny all 3" and "Cancel". Feedback text entered on the card is sent as `message`.
 - **Always cascade:** after a `always` reply, requests that OpenCode settles as a consequence disappear with the note "Allowed by your saved approval".
 
 **Acceptance criteria**

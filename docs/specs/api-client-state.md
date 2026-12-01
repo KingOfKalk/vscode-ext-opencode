@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -56,24 +56,23 @@ The store reduces events by type. All events carry `sessionID` where they concer
 
 | Event types (v2.4.x) | Store effect |
 | --- | --- |
-| `session.created`, `session.updated`, `session.renamed`, `session.deleted`, `session.archived`, `session.forked`, `session.moved`, `session.metadata.updated`, `session.permissions` | Upsert or remove the session record |
-| `session.status`, `session.idle`, `session.retry.scheduled` | Server status `idle`, `busy`, `retry` |
+| `session.created`, `session.renamed`, `session.deleted`, `session.archived`, `session.forked`, `session.moved`, `session.metadata.updated`, `session.permissions` | Upsert or remove the session record |
+| `session.execution.started`; `session.execution.succeeded`, `.failed`, `.interrupted`; `session.retry.scheduled` | Server status: `busy` from the start, `idle` from a terminal event, `retry` from a scheduled retry until the next step event. `session.status` and `session.idle` are in the event schema, but 2.4.1–2.4.3 do not send them (`baseline` "streams a turn with reasoning, text, usage and a durable history") |
 | `session.execution.started`, `.succeeded`, `.failed`, `.interrupted` | Turn outcome; drives done, error, cancelled |
 | `session.step.started`, `.first-token`, `.streamed`, `.ended`, `.failed` | Step lifecycle, timings, tokens, files changed (`step.ended.files`) |
 | `session.text.started`, `.delta`, `.ended`; `session.reasoning.*` | Streaming text and reasoning parts |
 | `session.tool.input.started`, `.delta`, `.ended`; `session.tool.called`, `.progress`, `.success`, `.failed` | Tool call parts (incl. `subagent`, `todowrite`) |
-| `session.message`, `session.message.content.updated` | Durable message upsert |
-| `session.usage.recorded`, `session.usage.updated` | Session tokens and cost |
+| `session.usage.updated` | Session tokens and cost |
 | `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages |
 | `session.compaction.started`, `.delta`, `.ended`, `.failed` | Compaction progress |
 | `session.agent.selected`, `session.model.selected` | Active agent and model |
-| `permission.asked`, `permission.replied`, `permission.rejected` | Pending permission requests |
+| `permission.asked`, `permission.replied` (a reject is `reply: "reject"`) | Pending permission requests |
 | `form.created`, `form.replied`, `form.cancelled` | Pending questions and forms |
 | `mcp.status.changed` | MCP server status (SPEC-CFG-08) |
 | `filesystem.changed` | Changed paths for the review manager (SPEC-CHG) |
 | anything else | Ignored, logged once per type at debug level |
 
-The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04).
+The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04). 2.4.1–2.4.3 have no `session.updated`, `session.message`, `session.message.content.updated`, `session.usage.recorded` or `permission.rejected` (`baseline` "documents every route of the API baseline and every mapped event type in /openapi.json"): durable messages come from the `.ended` events of their parts and from `GET /api/session/{sessionID}/message`.
 
 ## SPEC-API-04 Connection state
 
