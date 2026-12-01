@@ -42,6 +42,29 @@ describe('redact', () => {
     ['x-api-key: abcdef', `x-api-key: ${REDACTED}`],
     ['password: hunter22', `password: ${REDACTED}`],
     ['sent Bearer abcdefghij1234 upstream', `sent Bearer ${REDACTED} upstream`],
+    // OAuth records and the usual key names.
+    [
+      '{"type":"oauth","access":"at-1","refresh":"rt-2","expires":1}',
+      `{"type":"oauth","access":"${REDACTED}","refresh":"${REDACTED}","expires":1}`,
+    ],
+    ['access=at-1 refresh=rt-2', `access=${REDACTED} refresh=${REDACTED}`],
+    [
+      '{"api_key":"k","accessToken":"a","refreshToken":"r"}',
+      `{"api_key":"${REDACTED}","accessToken":"${REDACTED}","refreshToken":"${REDACTED}"}`,
+    ],
+    // Values that are no strings.
+    [
+      '{"token": 123456, "secret": true, "apiKey": null}',
+      `{"token": "${REDACTED}", "secret": "${REDACTED}", "apiKey": "${REDACTED}"}`,
+    ],
+    // Provider keys by prefix, anywhere.
+    ['key sk-proj-abcdefghijklmnop1234 used', `key ${REDACTED} used`],
+    ['sk-ant-api03-abcdefghijklmnopqrst', REDACTED],
+    ['xai-abcdefghijklmnopqrstuv', REDACTED],
+    ['ghp_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['gho_abcdefghijklmnopqrstuvwxyz0123456789', REDACTED],
+    ['github_pat_11ABCDEFG0123456789_abcdefghij', REDACTED],
+    ['AIzaSyA-abcdefghijklmnopqrstuvwxyz12345', REDACTED],
   ])('redacts %s', (input, output) => {
     expect(redact(input)).toBe(output);
   });
@@ -49,6 +72,17 @@ describe('redact', () => {
   it('keeps lines without secrets as they are', () => {
     const line =
       'timestamp=2026-12-01T10:00:00Z level=INFO message="session created" sessionID=ses_1';
+    expect(redact(line)).toBe(line);
+  });
+
+  it.each([
+    'task-abcdefghijklmnopqrstuvwxyz',
+    'risk-assessment-for-the-whole-project',
+    'sk-short',
+    '{"tokens": 120, "maxTokens": 4096, "accessible": true}',
+    'access denied for no_access=1',
+    'AIza',
+  ])('keeps %s', (line) => {
     expect(redact(line)).toBe(line);
   });
 
