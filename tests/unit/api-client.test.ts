@@ -203,6 +203,24 @@ describe('timeout and retry (SPEC-API-01)', () => {
     expect(await failing).toMatchObject({ status: 0, type: 'TimeoutError' });
   });
 
+  it('ends a call in flight, and an open event stream, when it is stopped', async () => {
+    const hang = (signal: AbortSignal | undefined): Promise<Response> =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    const { api, calls } = client([hang, hang]);
+    const call = api.request('GET', '/api/info').catch((e: unknown) => e);
+    const stream = api.openEventStream(new AbortController().signal).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toHaveLength(2);
+    api.stop();
+    expect(await call).toMatchObject({ type: 'AbortError', status: 0 });
+    expect(await stream).toMatchObject({ type: 'AbortError' });
+    // Not retried either: no wait of 1 s, no second call.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toHaveLength(2);
+  });
+
   it('fails every call at once after stop', async () => {
     const { api, calls } = client([json(200, {})]);
     api.stop();

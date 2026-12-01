@@ -135,22 +135,60 @@ describe('reconnecting (SPEC-API-02)', () => {
     stream.stop();
   });
 
-  it('starts the back-off over once an event arrived', async () => {
+  it('starts the back-off over when the owner says the connection is healthy, not when an event arrived', async () => {
     const { stream, bodies, opened } = setup();
     stream.start();
     await tick();
-    bodies[0]!.end(); // no event yet: the server closed at once
+    bodies[0]!.end();
     await tick(500);
+    // Events on every connection, but the owner is never satisfied (its resync keeps failing).
+    bodies[1]!.send(event('server.connected'));
+    await tick();
     bodies[1]!.end();
     await tick(1000);
     expect(bodies).toHaveLength(3);
     bodies[2]!.send(event('server.connected'));
     await tick();
     bodies[2]!.end();
-    await tick(500);
+    await tick(1999);
+    expect(bodies).toHaveLength(3);
+    await tick(1);
     expect(bodies).toHaveLength(4);
-    expect(opened.slice(1).map((time, index) => time - opened[index]!)).toEqual([500, 1000, 500]);
+    // Now the owner is satisfied: the next wait is 0.5 s again.
+    bodies[3]!.send(event('server.connected'));
+    await tick();
+    stream.healthy();
+    bodies[3]!.end();
+    await tick(500);
+    expect(bodies).toHaveLength(5);
+    expect(opened.slice(1).map((time, index) => time - opened[index]!)).toEqual([
+      500, 1000, 2000, 500,
+    ]);
     stream.stop();
+  });
+
+  it('delivers nothing after stop or retryNow, also not the rest of a chunk', async () => {
+    for (const interrupt of ['stop', 'retryNow'] as const) {
+      const delivered: string[] = [];
+      const bodies: FakeBody[] = [];
+      const stream: EventStream = new EventStream({
+        open: () => {
+          const body = new FakeBody();
+          bodies.push(body);
+          return Promise.resolve(body.stream);
+        },
+        onEvent: (e) => {
+          delivered.push(e.type);
+          if (delivered.length === 1) stream[interrupt]();
+        },
+      });
+      stream.start();
+      await tick();
+      bodies[0]!.send(event('first') + event('second') + event('third'));
+      await tick();
+      expect(delivered, interrupt).toEqual(['first']);
+      stream.stop();
+    }
   });
 
   it('retryNow connects at once and starts the back-off over', async () => {

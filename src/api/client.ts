@@ -59,6 +59,8 @@ export class ApiClient {
   private readonly timeoutMs: number;
   private readonly retryDelayMs: number;
   private stopped = false;
+  /** Aborted by `stop`: ends every call in flight and the event stream. */
+  private readonly lifetime = new AbortController();
 
   constructor(private readonly options: ClientOptions) {
     this.origin = options.origin;
@@ -68,9 +70,13 @@ export class ApiClient {
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
   }
 
-  /** Calls after this fail at once; the owner replaces the client when the instance changes. */
+  /**
+   * Ends the calls in flight (they fail with an `AbortError`), and every later call fails at once;
+   * the owner replaces the client when the instance changes.
+   */
   stop(): void {
     this.stopped = true;
+    this.lifetime.abort();
   }
 
   /** The headers of a request, for the event stream which does its own fetch. */
@@ -115,6 +121,7 @@ export class ApiClient {
     }, this.timeoutMs);
     const onAbort = () => controller.abort();
     options.signal?.addEventListener('abort', onAbort, { once: true });
+    this.lifetime.signal.addEventListener('abort', onAbort, { once: true });
     const started = performance.now();
     let response: Response;
     let text: string;
@@ -130,6 +137,9 @@ export class ApiClient {
       text = await response.text();
     } catch (error) {
       this.options.log?.apiCall(method, path, 0, performance.now() - started);
+      if (this.stopped) {
+        throw new OpenCodeError(0, 'AbortError', 'The connection was closed.', undefined);
+      }
       if (timedOut) {
         throw new OpenCodeError(
           0,
@@ -150,6 +160,7 @@ export class ApiClient {
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener('abort', onAbort);
+      this.lifetime.signal.removeEventListener('abort', onAbort);
     }
     this.options.log?.apiCall(method, path, response.status, performance.now() - started);
     const body = decode(text);
@@ -176,13 +187,14 @@ export class ApiClient {
     try {
       response = await this.fetchImpl(`${this.origin}/api/event`, {
         headers: this.headers({ accept: 'text/event-stream' }),
-        signal,
+        // `stop` ends the stream too.
+        signal: AbortSignal.any([signal, this.lifetime.signal]),
       });
     } catch (error) {
       this.options.log?.apiCall('GET', '/api/event', 0, performance.now() - started);
       throw new OpenCodeError(
         0,
-        signal.aborted ? 'AbortError' : 'NetworkError',
+        signal.aborted || this.stopped ? 'AbortError' : 'NetworkError',
         error instanceof Error ? error.message : String(error),
         undefined,
       );

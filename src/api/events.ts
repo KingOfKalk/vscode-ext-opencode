@@ -56,7 +56,7 @@ export class EventStream {
   private attempt: Attempt | undefined;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private reconnect: ReturnType<typeof setTimeout> | undefined;
-  /** Failed or empty attempts in a row: picks the wait of the next one. */
+  /** Attempts since the last `healthy` in a row: picks the wait of the next one. */
   private failures = 0;
   private running = false;
   private generation = 0;
@@ -99,6 +99,15 @@ export class EventStream {
     if (!this.attempt || this.attempt.endedBy !== undefined) return;
     this.attempt.endedBy = reason;
     this.attempt.controller.abort();
+  }
+
+  /**
+   * The owner is satisfied with the connection (its resync worked): the back-off starts over. An
+   * event alone does not count, or a server whose snapshot routes fail would be asked again every
+   * 0.5 s for ever.
+   */
+  healthy(): void {
+    this.failures = 0;
   }
 
   /** "Retry": an attempt now instead of after the wait; the back-off starts over. */
@@ -169,6 +178,8 @@ export class EventStream {
         if (this.generation !== attempt.generation) return 'stopped';
         this.arm(attempt);
         for (const message of parser.push(decoder.decode(value, { stream: true }))) {
+          // A callback may have stopped or restarted the stream: nothing is delivered after that.
+          if (this.generation !== attempt.generation) return 'stopped';
           this.deliver(message.data);
         }
       }
@@ -202,7 +213,6 @@ export class EventStream {
       this.options.log?.warn('Dropped an event without a type');
       return;
     }
-    this.failures = 0;
     const event: ApiEvent = {
       type: parsed.type,
       data: isRecord(parsed.data) ? parsed.data : {},
