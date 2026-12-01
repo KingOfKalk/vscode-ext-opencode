@@ -28,7 +28,7 @@ All OpenCode traffic goes through one API client in the extension host. One sess
 - List calls page with `limit` and `cursor` (`{data, cursor: {next}}`): the client asks for 200 per page and follows `cursor.next` until it is empty (`GET /api/session`); history pages hold 50 messages (SPEC-API-10).
 - Timeouts: 30 s for normal calls; none for the SSE stream. No automatic retry for non-idempotent calls (`POST`, `PATCH`, `DELETE`); `GET` retries once after 1 s.
 - Errors are mapped to `OpenCodeError { status, type, message, raw }`, where `type` is taken from the body (`_tag`, `type` or `name`, first present). Callers show `message` to the user and log `raw` at debug level.
-- HTTP 401 means the instance was replaced; the client stops and asks the instance manager to resync (SPEC-INST-06).
+- HTTP 401 means the instance was replaced; the client stops (calls in flight end, later calls fail at once) and the connection asks the instance manager (SPEC-INST-06): if it has a new instance, the connection follows it; if it is the same one, the manager ends it and restarts it like after a crash (back-off, Failed after 3 within 2 minutes), so a 401 never loops.
 
 **Acceptance criteria**
 
@@ -41,7 +41,7 @@ All OpenCode traffic goes through one API client in the extension host. One sess
 
 - One `GET /api/event` SSE connection per instance, parsed line by line (`event:`, `data:`, `id:`), each `data` as one JSON event `{id, created, type, data}`; the payload is `data`, and `data.sessionID` names the session (2.4.1–2.4.3, `baseline` "streams a turn with reasoning, text, usage and a durable history"). Events that are saved by OpenCode also carry `durable: {aggregateID, seq, version}`; deltas, `usage.updated` and `tool.progress` do not.
 - OpenCode sends a `server.connected` event (`data: {}`) on connect and a heartbeat about every 15 s, as the SSE comment `: heartbeat`; a comment counts as data for the 45 s rule (2.4.1, observed with a raw `GET /api/event`). If no event or heartbeat arrives for 45 s, the client treats the stream as dead and reconnects.
-- Reconnect back-off: 0.5 s, 1 s, 2 s, 4 s, then every 8 s.
+- Reconnect back-off: 0.5 s, 1 s, 2 s, 4 s, then every 8 s. It starts over only after a successful resync, not when an event arrives: a server whose snapshot routes keep failing is asked every 8 s, not every 0.5 s. A line or message above 32 MB ends the stream like any other failure.
 - The stream has no replay. Every (re)connect is followed by a resync (SPEC-API-05). Live deltas missed during a gap are not recovered; the durable messages fetched by the resync replace them.
 
 **Acceptance criteria**
@@ -108,6 +108,7 @@ After every (re)connect, in this order:
 6. Withdraw prompts for permissions and forms that are no longer pending (FR-PERM-10).
 
 - Unsent input lives in the webview (SPEC-CHAT-06) and is never touched by a resync.
+- Only sessions with an open chat editor (registered with the store) keep messages and parts: events of other sessions update their record, status, permissions and forms, and a chat editor loads the history when it opens. The open sessions are read when the snapshot is applied, so an editor that opened during the resync is fetched too. Events of a session whose history is on its way are held and replayed over it, so a turn that starts meanwhile is not lost.
 - Sessions without an open chat editor keep no history across a resync (SPEC-API-07). A user message that was delivered without its enqueued item being known (it came in before the stream opened) makes the connection fetch that session's history again.
 - A turn that ends during the disconnect (the session was working before the snapshot, is idle with outcome `succeeded` after it) ends as "done" like any other (SPEC-API-06).
 
@@ -172,7 +173,7 @@ The store derives one display status per session (glossary "Session status"), hi
 **Traces:** NFR-REL-01
 
 - Durable content (messages, parts, tool results) is stored by OpenCode in its DB and survives any crash.
-- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming (the instance manager reports Restarting, Stopped or Failed), the store keeps that text, marks the part and its message `incomplete` and sets every server status to idle; a resync keeps the longer of the streamed and the saved text, and keeps a half answer that was never saved; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message.
+- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming (the instance manager reports Restarting, Stopped or Failed), the store keeps that text, marks the part and its message `incomplete` and sets every server status to idle; a resync keeps the longer of the streamed and the saved text, and keeps a half answer that was never saved. If only the stream dropped (the instance runs on), deltas were missed: the text streamed so far is dropped, because appending later deltas to it would glue text ("Hel" + "ld" for "Hello world"), and the part is marked `gap` until its `.ended` event brings the whole text. A part that is first seen as a delta, or in a history read mid-step, is `gap` too; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message.
 - If the extension host crashes, the webview's own state (SPEC-CHAT-06) holds the rendered history of the open chat editors, so the restored editor shows it at once, then replaces it with the resynced history.
 
 **Acceptance criteria**
