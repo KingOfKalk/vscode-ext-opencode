@@ -67,10 +67,17 @@ async function activates(): Promise<void> {
   await until('the extension is active', () => extension().isActive);
 }
 
+/** ADR-4: the review (SPEC-CHG) opens its multi-file diff with this built-in command. */
+async function changesCommand(): Promise<void> {
+  const commands = await within(10, 'the list of commands', vscode.commands.getCommands(true));
+  assert.ok(commands.includes('vscode.changes'), 'vscode.changes is not a command of this VS Code');
+}
+
 const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['is installed from the .vsix', installed],
   ['activates when its command runs', activates],
   ['registers the command', commandListed],
+  ['has the built-in command vscode.changes (ADR-4)', changesCommand],
 ];
 
 /** Called by VS Code. The results go to a file, also while a check hangs. */
