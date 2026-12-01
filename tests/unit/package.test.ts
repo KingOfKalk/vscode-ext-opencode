@@ -131,3 +131,57 @@ describe('setup action', () => {
     expect(commands).toEqual(['npm ci --ignore-scripts --allow-git=none']);
   });
 });
+
+describe('release workflow', () => {
+  const workflow = readFileSync(join(REPOSITORY, '.github/workflows/release-please.yml'), 'utf8');
+  const withoutComments = (text: string) => text.replaceAll(/^ *#.*$/gm, '');
+  const job = (name: string) => {
+    const match = new RegExp(`\\n {2}${name}:\\n(.+?)(?:\\n {2}[a-z-]+:\\n|$)`, 's').exec(workflow);
+    return withoutComments(match?.[1] ?? '');
+  };
+
+  // `npm run` and `npx` put the commands of all installed packages first on PATH.
+  it('builds and tests the .vsix without npm run', () => {
+    const code = job('package');
+    expect(code).toContain('node scripts/package.mjs');
+    expect(code).toContain('node scripts/check-vsix.mjs');
+    expect(code).toContain('node tests/smoke/run.mjs');
+    expect(code).not.toMatch(/\b(npm|npx|node_modules)\b/);
+  });
+
+  it('runs the smoke tests in the minimum and the latest stable VS Code', () => {
+    const code = job('package');
+    expect(code).toContain('node scripts/vscode-version.mjs min');
+    expect(code).toContain('node scripts/vscode-version.mjs stable');
+    expect(code.match(/node tests\/smoke\/run\.mjs/g)).toHaveLength(2);
+  });
+
+  it('downloads VS Code instead of taking it from a cache', () => {
+    const code = job('package');
+    expect(code).not.toContain('actions/cache');
+    expect(code).toMatch(/cache: 'false'/);
+  });
+
+  it('names the .vsix like the package', () => {
+    const name = (
+      JSON.parse(readFileSync(join(REPOSITORY, 'package.json'), 'utf8')) as {
+        name: string;
+      }
+    ).name;
+    expect(job('find-release')).toContain(`${name}-\${tag#v}.vsix`);
+    expect(job('package')).toContain(`${name}-\${TAG#v}.vsix`);
+    expect(job('publish')).toContain(`${name}-\${TAG#v}.vsix`);
+  });
+
+  it('attaches the .vsix in a job without checkout and npm', () => {
+    const code = job('publish');
+    expect(code).toContain('gh release upload');
+    expect(code).not.toMatch(/\b(checkout|setup|npm|npx|node|node_modules)\b/);
+  });
+
+  it('lets only the publish job write to the contents', () => {
+    expect(withoutComments(workflow).match(/^ +contents: write$/gm)).toHaveLength(1);
+    expect(job('publish')).toMatch(/^ +contents: write$/m);
+    expect(withoutComments(workflow)).toMatch(/^permissions: \{\}$/m);
+  });
+});
