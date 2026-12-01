@@ -30,4 +30,10 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 
 ## Build and test
 
-The extension code does not exist yet. The build and test commands, and the definition of done that uses them, are added with the project scaffold (issue #4).
+Node `^26` (see `engines.node`), npm. Install with `npm ci --ignore-scripts --allow-git=none`.
+
+- `npm run check`: format check, lint, typecheck, unit tests, build. Run it before every push.
+- `npm run format`: fix formatting. `npm run package` builds `vscode-ext-opencode-<version>.vsix`; `npm run check:vsix -- <file>` checks its contents.
+- `npm run test:smoke -- [--vscode <min|stable|X.Y.Z>] [<file.vsix>]`: installs the `.vsix` into a real VS Code under Xvfb. Needs Xvfb and the system packages of `scripts/install-system-deps.sh`; run it on Linux or leave it to CI.
+- Done means: `npm run check` passes locally, the draft PR has every CI check green (`Lint`, `Test`, `Build`, `Smoke (1.95.0)`, `Smoke (stable)`), and the PR body lists the versions of changed dependencies and where you checked them.
+- Keep `--ignore-scripts`. Bump `engines.vscode` and `@types/vscode` together.
