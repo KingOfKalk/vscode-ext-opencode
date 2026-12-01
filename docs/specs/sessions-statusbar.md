@@ -63,6 +63,7 @@ relates_to: [overview.md, api-client-state.md, subagents.md]
 **Traces:** FR-UI-08, FR-UI-11, FR-CON-04, FR-PERM-02
 
 - One `StatusBarItem`, alignment left, priority 100, always shown from `onStartupFinished` (SPEC-INST-02), also in untrusted workspaces, where it shows "error: untrusted" with the trust action in the tooltip.
+- **Icon:** until the icon assets exist (SPEC-SES-01), the item uses the codicon `$(hubot)` in place of `$(opencode-icon)`.
 - **Text:** `$(opencode-icon) <connection>` plus counts when connected: `$(window) 3  $(sync) 1  $(bell) 2  $(organization) 1` = sessions with an open chat editor, sessions working, sessions waiting for the user (waiting for permission, answer or review), running subagents. Zero counts are hidden except the open-editor count. Connection text: none when connected, "connecting", "disconnected", "error" otherwise (FR-CON-04).
 - **Colors:** waiting count > 0 uses `statusBarItem.warningBackground`; error state uses `statusBarItem.errorBackground`.
 - **Tooltip (FR-UI-11):** Markdown table, one row per session with an open chat editor or a non-idle status: title, status, number of running subagents; plus connection state and OpenCode version. In `disconnected`, it contains the Retry link (`command:opencode.instance.retry`).

@@ -24,7 +24,8 @@ All OpenCode traffic goes through one API client in the extension host. One sess
 **Traces:** NFR-COMP-02, NFR-SEC-02
 
 - Thin hand-written client over the global `fetch` of the extension host's Node runtime (Node 20 in VSCode 1.95, ADR-4), see ADR-2. Base URL from SPEC-INST-03, header `Authorization: Basic base64("opencode:" + password)` on every request.
-- Types are generated from the OpenAPI document of the pinned version (`/api/reference` or the published `openapi.json` at tag `v2.4.1`) as TypeScript types only. No runtime schema validation; responses are decoded leniently (SPEC-API-08).
+- Types are generated from the OpenAPI document of the pinned version (`/openapi.json` of the running 2.4.1 binary) with `openapi-typescript` as TypeScript types only: `src/api/schema.d.ts`, made by `npm run api-types` and committed; the `Contract` job fails if it differs from a fresh run. No runtime schema validation; responses are decoded leniently (SPEC-API-08).
+- List calls page with `limit` and `cursor` (`{data, cursor: {next}}`): the client asks for 200 per page and follows `cursor.next` until it is empty (`GET /api/session`); history pages hold 50 messages (SPEC-API-10).
 - Timeouts: 30 s for normal calls; none for the SSE stream. No automatic retry for non-idempotent calls (`POST`, `PATCH`, `DELETE`); `GET` retries once after 1 s.
 - Errors are mapped to `OpenCodeError { status, type, message, raw }`, where `type` is taken from the body (`_tag`, `type` or `name`, first present). Callers show `message` to the user and log `raw` at debug level.
 - HTTP 401 means the instance was replaced; the client stops and asks the instance manager to resync (SPEC-INST-06).
@@ -38,8 +39,8 @@ All OpenCode traffic goes through one API client in the extension host. One sess
 
 **Traces:** FR-CON-05, FR-SES-05, NFR-COMP-03
 
-- One `GET /api/event` SSE connection per instance, parsed line by line (`event:`, `data:`, `id:`), each `data` as one JSON event with a `type` field.
-- OpenCode sends a `server.connected` event on connect and a heartbeat about every 15 s. If no event or heartbeat arrives for 45 s, the client treats the stream as dead and reconnects.
+- One `GET /api/event` SSE connection per instance, parsed line by line (`event:`, `data:`, `id:`), each `data` as one JSON event `{id, created, type, data}`; the payload is `data`, and `data.sessionID` names the session (2.4.1–2.4.3, `baseline` "streams a turn with reasoning, text, usage and a durable history"). Events that are saved by OpenCode also carry `durable: {aggregateID, seq, version}`; deltas, `usage.updated` and `tool.progress` do not.
+- OpenCode sends a `server.connected` event (`data: {}`) on connect and a heartbeat about every 15 s, as the SSE comment `: heartbeat`; a comment counts as data for the 45 s rule (2.4.1, observed with a raw `GET /api/event`). If no event or heartbeat arrives for 45 s, the client treats the stream as dead and reconnects.
 - Reconnect back-off: 0.5 s, 1 s, 2 s, 4 s, then every 8 s.
 - The stream has no replay. Every (re)connect is followed by a resync (SPEC-API-05). Live deltas missed during a gap are not recovered; the durable messages fetched by the resync replace them.
 
@@ -60,10 +61,10 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | `session.execution.started`; `session.execution.succeeded`, `.failed`, `.interrupted`; `session.retry.scheduled` | Server status: `busy` from the start, `idle` from a terminal event, `retry` from a scheduled retry until the next step event. `session.status` and `session.idle` are in the event schema, but 2.4.1–2.4.3 do not send them (`baseline` "streams a turn with reasoning, text, usage and a durable history") |
 | `session.execution.started`, `.succeeded`, `.failed`, `.interrupted` | Turn outcome; drives done, error, cancelled |
 | `session.step.started`, `.first-token`, `.streamed`, `.ended`, `.failed` | Step lifecycle, timings, tokens, files changed (`step.ended.files`) |
-| `session.text.started`, `.delta`, `.ended`; `session.reasoning.*` | Streaming text and reasoning parts |
+| `session.text.started`, `.delta`, `.ended`; `session.reasoning.*` | Streaming text and reasoning parts. `ordinal` counts per kind within the assistant message (text 0, reasoning 0), `.ended` carries the whole text |
 | `session.tool.input.started`, `.delta`, `.ended`; `session.tool.called`, `.progress`, `.success`, `.failed` | Tool call parts (incl. `subagent`, `todowrite`) |
-| `session.usage.updated` | Session tokens and cost |
-| `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages |
+| `session.usage.updated` | Session tokens and cost, as totals of the session (set, not added) |
+| `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages. A delivered user item is the user message, with the inbox ID as message ID: the store creates it from the enqueued item |
 | `session.compaction.started`, `.delta`, `.ended`, `.failed` | Compaction progress |
 | `session.agent.selected`, `session.model.selected` | Active agent and model |
 | `permission.asked`, `permission.replied` (a reject is `reply: "reject"`) | Pending permission requests |
@@ -73,6 +74,8 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | anything else | Ignored, logged once per type at debug level |
 
 The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04). 2.4.1–2.4.3 have no `session.updated`, `session.message`, `session.message.content.updated`, `session.usage.recorded` or `permission.rejected` (`baseline` "documents every route of the API baseline and every mapped event type in /openapi.json"): durable messages come from the `.ended` events of their parts and from `GET /api/session/{sessionID}/message`.
+
+Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `session.viewed`, `session.synthetic`, ...) are "anything else": logged once per type at debug. The types of this table that later sub-issues reduce (compaction, MCP, filesystem, catalog changes) are ignored without a log line until then.
 
 ## SPEC-API-04 Connection state
 
@@ -101,10 +104,12 @@ After every (re)connect, in this order:
 2. Fetch in parallel: `GET /api/session` (all sessions of the instance; filter roots and children client-side by `parentID`), `GET /api/session/active`, `GET /api/permission/request` (all pending permissions), `GET /api/form` (all pending forms).
 3. For each session with an open chat editor: `GET /api/session/{sessionID}/message` (latest page) and `GET /api/session/{sessionID}/inbox`.
 4. Replace the store's server-derived state with the snapshot, keeping client-only state (review state, unattended flag, interrupted flag, unsent input).
-5. Apply buffered events whose effect is newer than the snapshot (dedupe by event `id` or by entity `time.updated`), then switch to live reduction.
+5. Apply the buffered events in order (dedupe by event `id`), then switch to live reduction. The replay is safe without a time filter: every reducer sets absolute state (totals, `.ended` texts, last status), and the deltas of a step in flight are not in the snapshot, because OpenCode saves a part when it ends (2.4.1, a message read during a stream has empty text parts).
 6. Withdraw prompts for permissions and forms that are no longer pending (FR-PERM-10).
 
 - Unsent input lives in the webview (SPEC-CHAT-06) and is never touched by a resync.
+- Sessions without an open chat editor keep no history across a resync (SPEC-API-07). A user message that was delivered without its enqueued item being known (it came in before the stream opened) makes the connection fetch that session's history again.
+- A turn that ends during the disconnect (the session was working before the snapshot, is idle with outcome `succeeded` after it) ends as "done" like any other (SPEC-API-06).
 
 **Acceptance criteria**
 
@@ -116,7 +121,7 @@ After every (re)connect, in this order:
 
 **Traces:** FR-SES-04, FR-SES-08, FR-UI-08
 
-The store derives one display status per session (glossary "Session status"), highest first:
+The store derives one display status per session (glossary "Session status"), highest first. The review and interrupted rows are client flags (`setFlag`) that the review manager and the instance manager set; v0.2.0 only reads them:
 
 | Display status | Condition |
 | --- | --- |
@@ -167,7 +172,7 @@ The store derives one display status per session (glossary "Session status"), hi
 **Traces:** NFR-REL-01
 
 - Durable content (messages, parts, tool results) is stored by OpenCode in its DB and survives any crash.
-- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming, the store keeps that text and marks the part `incomplete`; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message.
+- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming (the instance manager reports Restarting, Stopped or Failed), the store keeps that text, marks the part and its message `incomplete` and sets every server status to idle; a resync keeps the longer of the streamed and the saved text, and keeps a half answer that was never saved; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message.
 - If the extension host crashes, the webview's own state (SPEC-CHAT-06) holds the rendered history of the open chat editors, so the restored editor shows it at once, then replaces it with the resynced history.
 
 **Acceptance criteria**

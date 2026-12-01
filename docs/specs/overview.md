@@ -139,8 +139,8 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | Route / event | Used for | Specs | Note |
 | --- | --- | --- | --- |
 | `GET /api/info` | Version check, health | INST | |
-| `GET /api/event` (SSE) | All live updates | API | No replay; resync after reconnect |
-| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID") |
+| `GET /api/event` (SSE) | All live updates | API | No replay; resync after reconnect. Events are `{id, created, type, data}` (`data.sessionID`); `server.connected` comes first, the heartbeat is the SSE comment `: heartbeat` every 15 s (2.4.1–2.4.3, `store` "reduces a full turn to the expected store state, and logs no prompt text") |
+| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List pages with `limit` and `cursor` (`cursor.next`). List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID") |
 | `GET /api/session/active` | Running sessions | API, SES | `{data: {<sessionID>: {type: "running"}}}`; only executions of this process (`probes-instance` "do not see, stop or resume each other's turns, and both can run the same session") |
 | `GET /api/session/{sessionID}/message` | History, paged | API, CHAT | |
 | `POST /api/session/{sessionID}/prompt` | Send, queue (`delivery`) | CHAT | |
