@@ -1,0 +1,87 @@
+---
+title: "Spec: Localization, accessibility, logging and privacy"
+doc_type: spec
+spec_id: SPEC-PLAT
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [NFR-UX-01, NFR-UX-02, FR-UI-02, NFR-REL-02, NFR-REL-03, NFR-SEC-03, NFR-SEC-04]
+extension_points: [NFR-REL-05, NFR-REL-06]
+relates_to: [overview.md, chat-editor.md]
+---
+
+# Spec: Localization, accessibility, logging and privacy
+
+## SPEC-PLAT-01 Localization
+
+**Traces:** NFR-UX-02, FR-UI-02
+
+- Languages: English (source) and German. `package.nls.json` and `package.nls.de.json` for contributions (commands, settings, views); `l10n/bundle.l10n.json` and `l10n/bundle.l10n.de.json` for runtime strings via `vscode.l10n.t`.
+- VSCode's display language decides (`env.language`); `de` and `de-*` use German, every other language English.
+- Webview strings are resolved by the host and sent in `init` (SPEC-CHAT-17); the webview has no own language logic. Dates and numbers use `Intl` with the display language.
+- Not translated: model output, OpenCode error messages (shown as received, with a translated lead-in), the model-facing client instructions.
+- A test fails if a key exists in one bundle but not the other.
+
+**Acceptance criteria**
+
+- AC-1 Given display language German, then commands, views, settings, Notifications and chat editor controls are German.
+- AC-2 Given display language French, then all UI is English.
+
+## SPEC-PLAT-02 Keyboard operation
+
+**Traces:** NFR-UX-01.1, FR-UI-01
+
+- Native parts (tree view, Quick Pick, Status Bar, Notifications, diff editors) are keyboard operable by VSCode.
+- In the chat editor every control is reachable with Tab in visual order, operable with Enter or Space, and has a visible focus outline (`--vscode-focusBorder`). Popups (mentions, slash commands, pickers) use arrow keys, Enter and Escape, and return focus to the input.
+- Shortcuts inside the chat editor are commands with `when` clauses (SPEC-SES-06), so users can rebind them. The history is a focusable region; Page Up and Page Down scroll it; `opencode.pending.focusNext` jumps to the next pending card.
+
+**Acceptance criteria**
+
+- AC-1 A keyboard-only test walks through: open session, type and send, expand a tool block, answer a permission card, open a diff, switch review mode, without a mouse.
+
+## SPEC-PLAT-03 Accessible names and announcements
+
+**Traces:** NFR-UX-01.2, NFR-UX-01.3
+
+- Every button, picker, chip and card has an accessible name (`aria-label` from the l10n bundle); icons alone never carry meaning. Status icons have text alternatives.
+- Semantic structure: the history is a `role="log"` list of `article` elements (one per message) with headings for user and agent turns; tool blocks are disclosure buttons (`aria-expanded`).
+- **Announcements:** a polite live region announces "Agent is answering", the end of an answer with a short summary ("Answer finished, 2 files changed"), and errors. An assertive live region announces new pending requests ("Permission needed: shell npm test"). Streaming deltas are not announced token by token. With `vscode-using-screen-reader` on the body, the finished answer text is announced once.
+- Native views set `accessibilityInformation` (Status Bar, SPEC-SES-03) and tree item labels with the status in words.
+- Motion: with `vscode-reduce-motion`, spinners and auto-scroll animations are off.
+
+**Acceptance criteria**
+
+- AC-1 An automated axe check of the chat editor (rendered fixture session) reports no critical violations.
+- AC-2 With a screen reader (NVDA on Windows, VoiceOver on macOS; release checklist), a new permission request is announced without moving focus.
+
+## SPEC-PLAT-04 Extension log channel
+
+**Traces:** NFR-REL-02, NFR-REL-03
+
+- `window.createOutputChannel("OpenCode", {log: true})` gives a `LogOutputChannel` that follows VSCode's log level for the extension (Developer: Set Log Level) with trace, debug, info, warning, error.
+- Logged: instance lifecycle, API calls (method, route, status, duration) at debug, events by type at trace, errors with stack at error.
+- **Not logged by default:** prompt text, model output, file contents, tool inputs and outputs, form answers, the instance password, credentials. Routes are logged with IDs but without query values that contain user text.
+- A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization` before writing a line.
+- Commands `opencode.logs.show` and `opencode.logs.showServer` (SPEC-INST-13).
+- Extension points: NFR-REL-05 (Should) `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar; NFR-REL-06 (Should) "Collect bug report" bundles logs and versions with redaction.
+
+**Acceptance criteria**
+
+- AC-1 Given log level trace and a session with a prompt "secret plan", then the "OpenCode" channel does not contain "secret plan".
+
+## SPEC-PLAT-05 Credentials and telemetry
+
+**Traces:** NFR-SEC-03, NFR-SEC-04
+
+- Provider credentials stay in OpenCode (its own credential store). The extension stores no credentials in v1; the instance password is ephemeral and in memory only (SPEC-INST-03). If a later feature needs to store a secret (e.g. FR-CON-03 password), it uses `ExtensionContext.secrets`.
+- No telemetry in v1. No network calls by the extension itself other than to its own OpenCode instance. If telemetry is added later, it requires `opencode.telemetry.enabled` (default `false`) and VSCode's `telemetry.telemetryLevel`.
+
+**Acceptance criteria**
+
+- AC-1 A network test (extension host with a proxy that records connections) shows connections only to the instance's loopback port during a full session.

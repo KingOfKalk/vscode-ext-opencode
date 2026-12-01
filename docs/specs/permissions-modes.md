@@ -1,0 +1,155 @@
+---
+title: "Spec: Permissions, approval and review modes"
+doc_type: spec
+spec_id: SPEC-PERM
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-PERM-01, FR-PERM-02, FR-PERM-03, FR-PERM-04, FR-PERM-05, FR-PERM-06, FR-PERM-07, FR-PERM-08, FR-PERM-09, FR-PERM-10, FR-PERM-11, FR-CHG-21]
+extension_points: [FR-PERM-12]
+relates_to: [overview.md, changes-review.md, subagents.md]
+---
+
+# Spec: Permissions, approval and review modes
+
+The permission broker receives every `permission.asked` and `form.created` event, decides whether it may answer automatically, and otherwise shows a prompt. It also installs the session rules that make review mode "per change" hold edits.
+
+## OpenCode semantics this spec relies on (v2.4.x)
+
+- OpenCode's base policy allows almost everything (`* * allow`); config and agent rules can set `ask` or `deny` per action and resource. A `deny` never produces a request (see the OpenCode permissions docs).
+- Session rules (`PATCH /api/session/{sessionID}` `permissions`) are appended after agent and config rules, last match wins, re-read on every check, and inherited by child sessions unless the child gets its own.
+- Reply decisions: `once`, `always` (saves a durable, project-scoped approval in OpenCode's database), `reject` with optional `message`. A `reject` also rejects the other pending requests of the same assistant message; an `always` may settle other pending requests that it now allows.
+- Edit tools (`edit`, `write`, `patch`) ask with action `edit` before writing; the request metadata carries the diff; one `patch` call is one request.
+
+## SPEC-PERM-01 Mode controls
+
+**Traces:** FR-PERM-06
+
+- The chat editor header shows four controls, always visible: model, agent, approval mode, review mode. Each opens a picker in place (webview dropdown with keyboard support) and has a command for the Command Palette: `opencode.session.selectModel`, `opencode.session.selectAgent`, `opencode.session.setApprovalMode`, `opencode.session.setReviewMode` (FR-UI-01).
+- Model and agent switching: SPEC-CFG-07. Review mode: SPEC-CHG-11. Approval mode: SPEC-PERM-04.
+
+**Acceptance criteria**
+
+- AC-1 Given any chat editor, then the four current values are visible without scrolling or opening a menu, and each can be changed with keyboard only.
+
+## SPEC-PERM-02 Permission prompt
+
+**Traces:** FR-PERM-01.1, FR-PERM-01.2
+
+- Card in the pending area (SPEC-CHAT-02) with: tool or action, target (command, path or URL from `resources`), the asking session (child sessions show the subagent name, SPEC-SUB-03), and the buttons:
+  - **Allow once:** reply `once`.
+  - **Allow for this session:** reply `once`, and store a session grant `{action, patterns}` where `patterns` are the request's `save` patterns (or its `resources` if `save` is empty). Later requests of the same session whose action matches and whose resources all match a stored pattern are answered `once` automatically and shown as a one-line note "Allowed for this session: <target>". Grants are kept in `Session.metadata["vscodeExt.grants"]` and apply to that session only, not to its child sessions (FR-PERM-01.2).
+  - The card shows the exact patterns a session grant or saved approval would cover (from `save`), not only the requested target.
+  - **Save for this project:** a secondary option under "Allow for this session" ("Allow always and save for this project"): reply `always`; OpenCode stores it as a saved approval (project-scoped, in OpenCode's database, not the config file). The tooltip says so.
+  - **Deny:** reply `reject` (with optional feedback text, SPEC-PERM-08).
+- Edit requests in review mode "per change" are shown as review cards instead (SPEC-CHG-09) and never offer "always" options. Edit requests in other review modes (when the user's config asks for edits) offer "Allow for this session" but not "save for this project", because a saved edit approval would later bypass "per change" (SPEC-PERM-06).
+
+**Acceptance criteria**
+
+- AC-1 Given a shell request `npm test`, then the card shows "shell", the command, and the three buttons plus the save option.
+- AC-2 Given "Allow for this session" on `npm test`, when the agent asks for `npm test` again in that session, then it is allowed without a card and a note is shown; in another session it is asked again.
+- AC-3 Given "Allow always and save for this project", then `GET /api/permission/saved` lists the approval and `opencode.json` is unchanged.
+
+## SPEC-PERM-03 No automatic grants by default
+
+**Traces:** FR-PERM-03
+
+The broker answers a request without the user only in these cases:
+
+1. A session grant matches (SPEC-PERM-02), and the request is not an edit request while the review mode is "per change" (grants never answer held edits, FR-PERM-09).
+2. The session's approval mode is "unattended" and the request is not an edit request held for review (SPEC-PERM-04).
+
+Everything else waits for the user. OpenCode's own allow rules and saved approvals are OpenCode's decision and never reach the broker. A request that arrives while the extension is disconnected simply waits (fail-safe).
+
+**Acceptance criteria**
+
+- AC-1 Given approval mode "as configured", no grants, and a config rule `shell: ask`, when the agent runs a command, then the extension shows a card and sends no reply until the user acts.
+
+## SPEC-PERM-04 Approval modes
+
+**Traces:** FR-PERM-05, FR-PERM-07, FR-PERM-09
+
+- **"As configured"** (default): the extension adds no rules for non-edit actions. Every request OpenCode asks about is shown.
+- **"Unattended":** the broker replies `once` to every request of the session that OpenCode asks about, immediately and one by one, except edit requests held for review in "per change" (FR-PERM-09: those are always asked, regardless of the approval mode). It never replies `always`, never adds allow rules to the session or to OpenCode, and so never overrides deny rules (FR-PERM-07). Each auto-approval is shown in the stream as "Approved automatically (unattended): <tool> <target>" and logged at info level with tool name and request ID only; the target is logged only at trace level while debug logging (NFR-REL-05) is on (SPEC-PLAT-04).
+- Forms and questions are never answered automatically in either mode; they notify the user (SPEC-PERM-07).
+- **Visible marking (FR-PERM-07):** while unattended, the chat editor header shows an "Unattended" badge in warning color, the Sessions view row shows an "unattended" icon, and the Status Bar tooltip lists the session as unattended.
+- Child sessions inherit the approval mode (SPEC-CHG-11).
+- Switching mode applies to the next request; switching to "unattended" also answers currently pending non-edit requests of that session `once` after a confirmation ("Approve 2 pending requests now?").
+- Extension point FR-PERM-12 (Should): a third mode "ask always" that requires the optional companion plugin; the picker shows it only when the plugin reports itself (`GET /api/plugin`).
+
+**Acceptance criteria**
+
+- AC-1 Given "unattended", when the agent asks for three shell commands, then all three run without a card, each with a note in the stream.
+- AC-2 Given "unattended" and a config rule `webfetch: deny`, then web fetches stay denied (no request reaches the extension).
+- AC-3 Given "unattended" and review mode "per change", then edit requests still show a review card.
+
+## SPEC-PERM-05 Questions and forms
+
+**Traces:** FR-PERM-04
+
+- On `form.created` (tool `question` or any other form source), the session's chat editor shows a form card in the pending area and in the stream position where it was asked.
+- Field types (v2.4.x `Form` schema): `string` (text field, multi-line if marked), `number`, `integer` (numeric input with validation), `boolean` (checkbox), `multiselect` (checkboxes; single choice if `max = 1`), `external` (shows the field's description and a link if given; answered outside). `when` conditions hide or show fields live.
+- "Submit" sends `POST /api/session/{sessionID}/form/{formID}/reply` with the answer; "Dismiss" sends `DELETE /api/session/{sessionID}/form/{formID}?message=<optional reason>`.
+- Validation errors from OpenCode are shown at the field.
+
+**Acceptance criteria**
+
+- AC-1 Given the agent asks a question with options A, B, C, then the card shows three choices; choosing B and Submit continues the agent with answer B.
+- AC-2 Given a form with a boolean that shows a text field when checked, then the text field appears only when checked.
+
+## SPEC-PERM-06 Review mode "per change" (broker side)
+
+**Traces:** FR-CHG-21, FR-PERM-09
+
+Goal: every edit-tool call waits for the user, without weakening any deny rule.
+
+- **Rule construction:** when a session enters "per change" (and on agent switch, and for each new child session), the broker builds rules for action `edit` from the effective rules of the session's agent (`GET /api/agent` entry, field `permission` or equivalent [VERIFY field name in 2.4.x]):
+  1. `{action: "edit", resource: "*", effect: "ask"}` (covers the base `allow`);
+  2. then each config and agent rule whose action is `edit` or `*`, in its original order, re-appended **with the action rewritten to `edit`**, `allow` changed to `ask`, `ask` and `deny` unchanged. Rules for other actions are never re-appended, so shell, web and other tools keep their configured effect (FR-PERM-05).
+  Appended after the existing rules with last match wins, this yields min(original effect, ask) per resource for `edit` only: allow becomes ask, deny stays deny.
+- Whether the `GET /api/agent` entry already contains the config-level rules is [VERIFY]; if not, the broker merges the config rules (`GET /api/config` `permission`) before the agent rules in OpenCode's own order.
+- The broker writes these rules with `PATCH /api/session/{sessionID}` `{permissions: <session rules without broker rules> + <broker rules>}`, and remembers which rules are its own (marker in `Session.metadata["vscodeExt.ruleCount"]`) so leaving "per change" restores the previous session rules exactly.
+- **Child sessions:** a child inherits the parent's session rules, which were computed for the parent's agent and could turn a child agent's edit `deny` into `ask`. Therefore, on `session.created` with a `parentID` whose modes say "per change", the broker computes rules for the child's agent and patches the child at once, replacing the inherited broker rules. Until that patch is confirmed, the broker evaluates edit requests of the child client-side against the child agent's own rules and replies `reject` ("Edits are not allowed for this agent.") where they deny edit. Race: the child could run an edit before the patch lands [VERIFY timing in contract test]. Any edit-tool success in a "per change" session without a preceding held request is flagged in the change list as "Written without review" and the session shows "waiting for review" for it.
+- **Saved approvals:** when a session enters "per change", the broker reads `GET /api/permission/saved`. IF saved approvals for `edit` exist, THEN the header shows a warning "Saved edit approvals bypass review" with "Show" and "Remove" (`DELETE /api/permission/saved`, after confirmation).
+- **Answering:** never `always` for edit requests (SPEC-CHG-09). Exactly one card per request, so one decision per edit-tool call.
+- Extension point FR-PERM-12 (Should): with the companion plugin, its `permission` `evaluate` hook replaces the rule construction and closes the child race.
+
+**Acceptance criteria**
+
+- AC-1 Given agent Plan (edit denied) in "per change", then edits stay denied and no review card appears.
+- AC-2 Given agent Build (edit allowed) in "per change", then each `edit` call produces one review card and waits.
+- AC-3 Given the session leaves "per change", then `GET /api/session/{sessionID}` shows the same `permissions` as before it entered.
+
+## SPEC-PERM-07 Notifications
+
+**Traces:** FR-PERM-08
+
+- Events: task finished (SPEC-SUB-04), turn failed, and "needs input" (permission request, form, review hold, waiting for review after a task) of the session or one of its children.
+- A Notification is shown IF the session's chat editor is not visible (`WebviewPanel.visible` false, or the window is not focused), and ALWAYS for unattended sessions.
+- Text: "<session title>: finished", "... failed: <cause>", "... needs your approval", "... asks a question", "... waits for review". Action "Open" reveals the chat editor and focuses the pending card. One Notification per session at a time; a newer one replaces the older.
+- Child sessions notify with the parent's title and the subagent name.
+
+**Acceptance criteria**
+
+- AC-1 Given the chat editor is in a background tab, when the task finishes, then a Notification "<title>: finished" with "Open" appears.
+- AC-2 Given an unattended session whose chat editor is visible, when it finishes, then the Notification appears anyway.
+
+## SPEC-PERM-08 Answered elsewhere, withdrawn, several pending
+
+**Traces:** FR-PERM-10, FR-PERM-11
+
+- **Answered in another client:** on `permission.replied`, `permission.rejected`, `form.replied` or `form.cancelled` for a shown prompt, the card is removed and a short note "Answered in another client" (or "Withdrawn") stays in the stream. Requests missing after a resync are removed the same way (SPEC-API-05).
+- **Several pending:** all pending cards of a session (and its children, SPEC-SUB-03) are shown in arrival order, each answerable on its own. The pending area shows a count when more than three are pending and scrolls.
+- **Deny cascade:** before sending `reject` (from a permission card or a review card's Reject, SPEC-CHG-09), the broker checks for other pending requests with the same assistant message ID [VERIFY the field in `permission.asked` in 2.4.x]. IF there are any, THEN the Deny button turns into an inline confirmation: "Denying also rejects 2 other pending requests of this step: <targets>." with "Deny all 3" and "Cancel". Feedback text entered on the card is sent as `message`.
+- **Always cascade:** after a `always` reply, requests that OpenCode settles as a consequence disappear with the note "Allowed by your saved approval".
+
+**Acceptance criteria**
+
+- AC-1 Given a permission card, when the TUI connected to the same instance answers it, then the card disappears within 1 s.
+- AC-2 Given two pending requests of the same step, when the user clicks Deny on one, then the confirmation names the other before anything is sent.

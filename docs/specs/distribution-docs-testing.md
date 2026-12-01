@@ -1,0 +1,91 @@
+---
+title: "Spec: Distribution, documentation and testing"
+doc_type: spec
+spec_id: SPEC-DIST
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [NFR-DIST-02, NFR-DIST-03, NFR-DOC-01, NFR-DOC-02, NFR-COMP-01, NFR-COMP-04]
+extension_points: [NFR-DIST-01, NFR-ENV-04, NFR-DOC-03, NFR-PERF-01, NFR-PERF-02, NFR-PERF-03]
+relates_to: [overview.md, adr/repository-and-tooling.md]
+---
+
+# Spec: Distribution, documentation and testing
+
+## SPEC-DIST-01 Repository and license
+
+**Traces:** NFR-DIST-02
+
+- Public GitHub repository from the first commit, MIT license (`LICENSE`), `README.md`, `CONTRIBUTING.md`, `docs/` for the user guide, the PRD (`docs/prd/`) and the specs (`docs/specs/`).
+- Conventional Commits, branch names `<type>/<slug>`, pull requests as drafts first (ADR-1).
+- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions, package build.
+
+## SPEC-DIST-02 Release package
+
+**Traces:** NFR-DIST-03
+
+- Each release builds one platform-independent `.vsix` with `@vscode/vsce package` and attaches it to a GitHub Release (tag `vX.Y.Z`). The extension contains no native code; the OpenCode binary is not bundled (A-3).
+- Install: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, locally or inside a DevContainer (e.g. in `postCreateCommand` after downloading the release asset).
+- Extension points: NFR-DIST-01 (Could) publishes the same VSIX to the Marketplace and Open VSX; NFR-ENV-04 (Should) then uses `customizations.vscode.extensions`.
+
+**Acceptance criteria**
+
+- AC-1 Given a fresh DevContainer with OpenCode 2.4.x, when the VSIX from the release is installed with `code --install-extension`, then the extension activates and the smoke test (SPEC-INST-15) passes.
+
+## SPEC-DIST-03 User guide
+
+**Traces:** NFR-DOC-01, NFR-DOC-02, FR-CON-09.2, NFR-REL-07.3
+
+- `docs/user-guide.md`, English, short. Required sections:
+  1. Install (local; DevContainer, including the `.vsix` step and `otherPortsAttributes` note, SPEC-INST-15)
+  2. Set up OpenCode (supported versions, NFR-COMP-01; provider login)
+  3. Sessions and the TUI (own server and database per window, SPEC-INST-11)
+  4. Client instructions (levels, order, project file, Workspace Trust)
+  5. Approval and review modes (what each mode does and does not do, including "unattended" never overriding deny rules and the per-change limits: one decision per edit call, formatters, saved approvals)
+  6. Known pitfalls (Workspace Trust; files outside the mounted folder in a DevContainer are not visible to the agent; subagents keep running unless cancelled from the extension)
+  7. Troubleshooting (log channels, restart server, version warnings)
+  8. Removing the extension (files list, SPEC-INST-14)
+- **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User-visible behaviour changed: user guide updated"; release notes are generated from Conventional Commits, and a release with `feat` or `fix` commits touching `src/` but no change under `docs/` needs an explicit "docs: none needed" line in the release PR.
+- Extension point NFR-DOC-03 (Should): `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`.
+
+**Acceptance criteria**
+
+- AC-1 The release checklist confirms each of the 8 sections exists and matches the released behaviour.
+
+## SPEC-DIST-04 Version pinning and contract tests
+
+**Traces:** NFR-COMP-04, NFR-COMP-01, NFR-COMP-02
+
+- `opencode-versions.json` in the repo lists the tested versions (initially `2.4.1`, `2.4.2`), the minimum (`2.4.1`) and the tested range (`>=2.4.1 <2.5.0`). SPEC-INST-01 reads its constants from this file at build time.
+- **Contract tests** run the real released OpenCode binary of each listed version (downloaded from npm `@opencode/cli-<platform>@<version>`) as a private `serve --stdio` instance with isolated HOME and XDG dirs, and a local mock LLM (OpenAI-compatible, scripted answers and usage, as in the spike). They cover:
+  - every route in the API baseline (SPEC overview section 4) with the fields the extension reads;
+  - the event mapping table (SPEC-API-03);
+  - the `[VERIFY]` items of all specs (OS-1 to OS-3, metadata inheritance, edit rule construction, child race, folder URLs, log level values).
+- Specs and code comments cite OpenCode release tags (`v2.4.1`), never `main` or unreleased commits.
+- Raising the range is a pull request that adds the version to the file and passes the contract tests.
+- An optional live job (manual trigger) runs the token-sum and instruction checks against a real provider, like spike F4.
+
+**Acceptance criteria**
+
+- AC-1 CI fails when a route or event field the extension reads is missing in any listed version.
+
+## SPEC-DIST-05 Test strategy
+
+**Traces:** all specs (acceptance criteria)
+
+| Level | Tool | Scope |
+| --- | --- | --- |
+| Unit | Vitest | Store reducers, status derivation, usage sums, rule construction, version parsing, redaction |
+| Webview | Vitest + Testing Library in jsdom; Playwright (Chromium) for CSP, Mermaid and axe | Rendering, streaming, popups, CSP, accessibility |
+| Contract | Vitest + real OpenCode binary + mock LLM | SPEC-DIST-04 |
+| Integration | `@vscode/test-electron` | Activation, views, commands, serializer, diff editor, Notifications, with a real instance and mock LLM |
+| Manual release checklist | | Environments (SPEC-INST-15), screen readers, Windows end-of-host behaviour |
+
+- Every acceptance criterion `AC-n` in the specs maps to at least one automated test or a release checklist line; the mapping is kept in `traceability.md` (column "Test").
+- Guidelines NFR-PERF-01 to -03 are measured after v1 with a fixture session of 500 messages and activation timing; they do not block v1.

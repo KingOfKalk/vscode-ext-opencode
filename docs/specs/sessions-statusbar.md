@@ -1,0 +1,109 @@
+---
+title: "Spec: Sessions view, Status Bar and commands"
+doc_type: spec
+spec_id: SPEC-SES
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-SES-01, FR-SES-02, FR-SES-06, FR-SES-08, FR-SES-09, FR-SES-11, FR-UI-01, FR-UI-06, FR-UI-08, FR-UI-09, FR-UI-10, FR-UI-11, FR-PERM-02, FR-CON-04, FR-SUB-05]
+extension_points: [FR-SES-03, FR-SES-07, FR-UI-03, FR-UI-05, FR-UI-07]
+relates_to: [overview.md, api-client-state.md, subagents.md]
+---
+
+# Spec: Sessions view, Status Bar and commands
+
+## SPEC-SES-01 View container and Sessions view
+
+**Traces:** FR-UI-06, FR-SES-08, FR-SES-01, FR-SUB-05
+
+- `contributes.viewsContainers.activitybar`: id `opencode`, title "OpenCode", icon `media/opencode.svg` (monochrome, theme-able). It opens in the Primary Sidebar.
+- `contributes.views.opencode`: `opencode.sessions` "Sessions" (`TreeView`).
+- **Content:** root sessions of the workspace folder in use (SPEC-INST-12), sorted: working and waiting sessions first, then all others by last activity (`time.updated`) descending. Child sessions appear as children of their parent (FR-SUB-05, SPEC-SUB-02), sorted by start time.
+- **Row:** label = title; description = relative time of last activity ("5 min ago", localized); icon = display status (SPEC-API-06) with a distinct codicon and color per status; tooltip (Markdown) = title, status, last activity (absolute), model, agent, modes, folder.
+- **Status icons:** idle `circle-outline`, working `sync~spin`, waiting for permission `shield`, waiting for answer `question`, waiting for review `diff`, done `check`, cancelled `circle-slash`, interrupted `debug-disconnect`, error `error`. An unattended session adds the `eye-closed` icon as a decoration in the tooltip and description prefix.
+- `TreeView.description` shows the folder name in multi-root workspaces.
+- Welcome content (`viewsWelcome`) for: untrusted workspace (SPEC-INST-10), OpenCode not found or too old (SPEC-INST-01), no provider usable (SPEC-CFG-09), no sessions yet ("Start a session" button).
+- Row click opens the chat editor (SPEC-CHAT-01).
+
+**Acceptance criteria**
+
+- AC-1 Given sessions A (idle, 1 h ago), B (working), C (idle, 5 min ago), then the order is B, C, A.
+- AC-2 Each row shows title and time of last activity; the status icon has an accessible label.
+
+## SPEC-SES-02 Session actions
+
+**Traces:** FR-SES-02, FR-SES-11, FR-SES-06, FR-SES-09
+
+| Action | Where | OpenCode call |
+| --- | --- | --- |
+| New session | Sessions view title bar (`view/title`, `+` icon), command `opencode.session.new`, `/new` | `POST /api/session` `{location: {directory}, agent?, model?}` then open the chat editor |
+| Open | row click, command `opencode.session.open` (Quick Pick) | none |
+| Rename | row context menu, F2 in the view, chat editor title click | `PATCH /api/session/{sessionID}` `{title}` |
+| Delete | row context menu, Delete key in the view | `DELETE /api/session/{sessionID}` after confirmation |
+| Compact | row context menu, chat editor header menu, `/compact` | `POST /api/session/{sessionID}/compact` |
+
+- **Delete confirmation (FR-SES-11):** a modal warning "Delete session "<title>"? Its messages and child sessions are deleted too. Files are not changed." with "Delete" and "Cancel". Open chat editors of the session and its children close after deletion.
+- Delete and compact are disabled while the session works (OpenCode rejects with `SessionBusyError` otherwise).
+- Extension points: FR-SES-03 fork (Should) adds "Fork from here" on user messages (`POST .../fork {before}`); FR-SES-07 export/import (Could) uses the experimental routes.
+
+**Acceptance criteria**
+
+- AC-1 Given the user clicks `+` in the Sessions view title bar, then a new session is created and its chat editor opens with focus in the input.
+- AC-2 Given the user deletes a session, then a modal asks first; "Cancel" keeps it.
+- AC-3 Given a long session, when the user runs Compact, then the chat editor shows compaction progress and the context fill drops afterwards.
+
+## SPEC-SES-03 Status Bar item
+
+**Traces:** FR-UI-08, FR-UI-11, FR-CON-04, FR-PERM-02
+
+- One `StatusBarItem`, alignment left, priority 100, always shown from `onStartupFinished` (SPEC-INST-02), also in untrusted workspaces, where it shows "error: untrusted" with the trust action in the tooltip.
+- **Text:** `$(opencode-icon) <connection>` plus counts when connected: `$(window) 3  $(sync) 1  $(bell) 2  $(organization) 1` = sessions with an open chat editor, sessions working, sessions waiting for the user (waiting for permission, answer or review), running subagents. Zero counts are hidden except the open-editor count. Connection text: none when connected, "connecting", "disconnected", "error" otherwise (FR-CON-04).
+- **Colors:** waiting count > 0 uses `statusBarItem.warningBackground`; error state uses `statusBarItem.errorBackground`.
+- **Tooltip (FR-UI-11):** Markdown table, one row per session with an open chat editor or a non-idle status: title, status, number of running subagents; plus connection state and OpenCode version. In `disconnected`, it contains the Retry link (`command:opencode.instance.retry`).
+- **Accessibility:** `accessibilityInformation.label` spells the counts out ("OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running").
+
+**Acceptance criteria**
+
+- AC-1 Given 2 open chat editors, 1 working session, 1 session waiting for permission and 1 running subagent, then the item shows those four numbers and the tooltip lists the sessions.
+- AC-2 Given the connection drops, then the item text shows "connecting" within 1 s.
+
+## SPEC-SES-04 Quick Pick of sessions
+
+**Traces:** FR-UI-09
+
+- Clicking the Status Bar item runs `opencode.session.quickPick`: a Quick Pick with all root and child sessions of the workspace, sessions waiting for the user first (oldest wait first), then working, then the rest by last activity. Items show status icon, title, subagent name for children, and relative time.
+- Choosing an item opens its chat editor; for a waiting session it also focuses the pending card.
+
+**Acceptance criteria**
+
+- AC-1 Given one waiting session among five, when the user clicks the Status Bar item, then the waiting session is the first item, and Enter opens it with the pending card focused.
+
+## SPEC-SES-05 Activity Bar badge
+
+**Traces:** FR-UI-10, FR-PERM-02
+
+- `TreeView.badge` of `opencode.sessions` = `{value: n, tooltip: "n sessions waiting for you"}`, where n counts sessions (root and child) in a waiting status. VSCode shows it on the Activity Bar icon. `value: 0` removes the badge.
+
+**Acceptance criteria**
+
+- AC-1 Given a permission request arrives, then the badge shows 1 until it is answered.
+
+## SPEC-SES-06 Commands and keybindings
+
+**Traces:** FR-UI-01
+
+- Every action of the views and chat editors is a contributed command with category "OpenCode". Webview buttons call the same commands through the `command` message (SPEC-CHAT), passing the session ID; when invoked from the Command Palette without an argument, commands act on the active chat editor or ask with a Quick Pick.
+- Initial command set (ids `opencode.*`): `session.new`, `session.open`, `session.quickPick`, `session.rename`, `session.delete`, `session.compact`, `session.selectModel`, `session.selectAgent`, `session.setApprovalMode`, `session.setReviewMode`, `chat.send`, `chat.cancel`, `chat.focusInput`, `chat.jumpToLatest`, `chat.revertToMessage`, `chat.undoRevert`, `chat.retry`, `chat.continueInterrupted`, `chat.toggleBlock`, `chat.copyCode`, `chat.copyDiagramSource`, `chat.toggleDiagramSource`, `changes.show`, `changes.openDiff`, `changes.accept`, `changes.discard`, `changes.toggleWholeFile`, `changes.openAll`, `changes.acceptAll`, `changes.discardAll`, `pending.focusNext`, `pending.allowOnce`, `pending.allowSession`, `pending.allowAndSave`, `pending.deny`, `pending.acceptChange`, `pending.rejectChange`, `pending.submitForm`, `pending.dismissForm`, `queue.edit`, `queue.remove`, `sendSelection`, `instructions.edit`, `instructions.showCombined`, `instructions.reset`, `instance.stop`, `instance.restart`, `instance.retry`, `logs.show`, `logs.showServer`.
+- Default keybindings (all rebindable): `chat.send` Enter and `chat.cancel` Escape in the chat input; `sendSelection` Ctrl+Alt+O / Cmd+Alt+O in a text editor with a selection; `pending.focusNext` Ctrl+Alt+P / Cmd+Alt+P. Final key choices are checked against VSCode defaults before release.
+- A test enumerates every webview action and fails if it has no command (FR-UI-01).
+- Extension point FR-UI-03 (Should): `editor/context`, `explorer/context` menus and a `CodeActionProvider` "Fix with OpenCode" on diagnostics; FR-UI-05 and FR-UI-07 (Could) add commands only.
+
+**Acceptance criteria**
+
+- AC-1 Given the Command Palette filtered by "OpenCode", then every action named above is listed, and each can be assigned a keybinding in the Keyboard Shortcuts editor.

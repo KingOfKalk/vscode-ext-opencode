@@ -1,0 +1,319 @@
+---
+title: "Spec: Chat editor"
+doc_type: spec
+spec_id: SPEC-CHAT
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
+extension_points: [FR-CHAT-09, FR-CHAT-15, FR-CHAT-18, FR-CHAT-19, FR-CTX-03, FR-CTX-04, FR-CTX-06]
+relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-modes.md, subagents.md, adr/webview-stack.md]
+---
+
+# Spec: Chat editor
+
+The chat editor is one `WebviewPanel` per session in an editor tab. The webview app renders the session from store snapshots and patches (SPEC-API-10) and sends user actions back to the extension host. It never talks to OpenCode.
+
+## SPEC-CHAT-01 Panel lifecycle
+
+**Traces:** FR-CHAT-01, FR-SES-10, FR-CON-11
+
+- View type `opencode.chat`. Opening a session reveals its existing panel if one is open, else creates a panel in the active editor group. Any number of panels can be open at once; each shows exactly one session.
+- Tab title: session title (truncated to 40 characters); tab icon: the icon of the session's display status (SPEC-API-06), falling back to the OpenCode icon; the tab tooltip shows title and status.
+- `retainContextWhenHidden: false`. A hidden panel keeps no DOM; when it becomes visible again, the host sends a fresh `init` from the store and the webview restores scroll position and draft from its saved state (SPEC-CHAT-06).
+- `registerWebviewPanelSerializer("opencode.chat")` restores panels after reload; the saved state contains `{protocol, sessionID, draft, contextItems, scrollAnchor}`.
+- If the session no longer exists (deleted elsewhere), the panel shows "This session was deleted." and offers "Close".
+
+**Acceptance criteria**
+
+- AC-1 Given session A is open in a chat editor, when the user opens A again from the Sessions view, then the existing tab is focused and no second tab opens.
+- AC-2 Given sessions A and B, then both can be open side by side in two editor groups and stream at the same time.
+- AC-3 No terminal is created and no TUI process is started for any of this.
+
+## SPEC-CHAT-02 Layout
+
+**Traces:** FR-CHAT-10, FR-PERM-06, FR-CHAT-08, FR-CHAT-16.1
+
+From top to bottom:
+
+1. **Header bar** (fixed): session title, folder (multi-root only, SPEC-INST-12), connection state when not `connected`, the four mode controls (model, agent, approval mode, review mode; SPEC-PERM-01 and SPEC-CFG-07), the usage summary (SPEC-CHAT-14), an "unattended" marker when active (SPEC-PERM-04).
+2. **Todo panel** (fixed, collapsible, only when the session has a todo list): SPEC-CHAT-13.
+3. **History** (scrolls): messages, parts, tool blocks, subagent blocks, prompts, result summaries.
+4. **Pending area** (fixed above the input, only when needed): permission requests, questions, review holds (SPEC-PERM), queued messages (SPEC-CHAT-05).
+5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups.
+
+**Acceptance criteria**
+
+- AC-1 Given a session with 200 messages, when the user scrolls the history, then the header and the input box stay visible.
+
+## SPEC-CHAT-03 History rendering
+
+**Traces:** FR-CHAT-03, FR-CHAT-22, NFR-PERF-02 (guideline)
+
+- Markdown: CommonMark plus GFM tables, task lists and strikethrough, rendered in the webview by a bundled renderer (ADR-3). Raw HTML in model output is escaped, not rendered.
+- Code blocks: syntax highlighting with token colors mapped to VSCode theme variables (ADR-3); each block has a "Copy" button (copies the raw code, no line numbers) and shows the language name.
+- User messages show their text, context chips (read-only) and mentioned agents.
+- Virtualized list: only messages near the viewport are in the DOM; older pages load when the top is reached (SPEC-API-10).
+- **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. When the user scrolls up beyond that, pinning stops and a "Jump to latest" button appears at the bottom right; clicking it, or sending a message, pins again.
+
+**Acceptance criteria**
+
+- AC-1 Given an answer with a fenced `ts` block, then it is highlighted and "Copy" puts exactly the block's code on the clipboard.
+- AC-2 Given streaming output and the user scrolled up 300 px, then the view does not move and "Jump to latest" is visible.
+- AC-3 Given model output `<img src=x onerror=alert(1)>` as plain text, then it is shown as text.
+
+## SPEC-CHAT-04 Streaming parts and tool blocks
+
+**Traces:** FR-CHAT-02, FR-CHAT-04, NFR-COMP-02
+
+- Text parts stream character deltas as they arrive. Reasoning parts stream into a "Thinking" block, expanded while streaming and collapsed when the step ends.
+- Each tool call is one block: icon, tool name, target, status (running, done, failed), duration. Collapsed by default; expanded it shows input and output (output truncated after 200 lines with "Show all").
+- Target per known tool (v2.4.x names; unknown tools use the generic rule):
+
+| Tool | Target shown |
+| --- | --- |
+| `read`, `edit`, `write`, `list` | path (clickable, SPEC-CHAT-12) |
+| `patch` | number of files and first path |
+| `shell` / `bash` | command (first line) |
+| `grep`, `glob` | pattern and path |
+| `webfetch` | URL |
+| `websearch` | query |
+| `skill` | skill name |
+| `todowrite` | "Todo list updated" (renders SPEC-CHAT-13) |
+| `subagent` | subagent block instead (SPEC-SUB-01) |
+| `question` | form block instead (SPEC-PERM-05) |
+| generic | tool name; target = first string field of the input named `path`, `file`, `url`, `command` or `query`, else none |
+
+- Edit, write and patch blocks show the compact diff of their change inline (SPEC-CHG-03).
+
+**Acceptance criteria**
+
+- AC-1 Given the agent reads a file, then a collapsed block "read src/a.ts" appears; expanding it shows the tool input and the result.
+- AC-2 Given reasoning is streamed, then the "Thinking" block is expanded during the step and collapsed afterwards.
+
+## SPEC-CHAT-05 Sending and queueing
+
+**Traces:** FR-CHAT-06, FR-CTX-05
+
+- Enter sends; Shift+Enter inserts a newline (keybindings via `when` clause `activeWebviewPanelId == 'opencode.chat'` and focus in the input, rebindable, FR-UI-01).
+- Send = `POST /api/session/{sessionID}/prompt` with `text`, `files` (context items, SPEC-CHAT-09) and `agents` (mentioned subagents, SPEC-CHAT-09).
+- While the session is working, the input stays enabled. Sending then uses `delivery: "queue"`; the message appears as a queued chip in the pending area with "Edit" (`PATCH .../inbox/{inboxID}`) and "Remove" (`DELETE .../inbox/{inboxID}`), and moves into the history when `session.inbox.delivered` arrives.
+- Before sending, all attached context items are visible as chips (FR-CTX-05); nothing is attached that is not shown.
+- Sending is blocked with a hint when no provider is usable (SPEC-CFG-09) or the connection is not `connected`; the draft is kept.
+
+**Acceptance criteria**
+
+- AC-1 Given the agent is working, when the user sends "also add tests", then a queued chip appears, and after the current turn the message is delivered and answered.
+- AC-2 Given a queued message, when the user removes it, then it is never delivered.
+
+## SPEC-CHAT-06 Draft and view state
+
+**Traces:** FR-CON-05, NFR-REL-01
+
+- The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` 300 ms after the last change and on `visibilitychange`.
+- The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
+
+**Acceptance criteria**
+
+- AC-1 Given a draft and two context chips, when the window reloads, then the restored chat editor shows the same draft and chips.
+
+## SPEC-CHAT-07 Cancel
+
+**Traces:** FR-CHAT-05, FR-CHAT-21
+
+- While the session or one of its child sessions works, the Send button turns into "Stop"; command `opencode.chat.cancel`, default keybinding Escape in the input (when nothing popup-like is open).
+- Cancel runs SPEC-SUB-05 (interrupt running child sessions, then the session), then:
+  - pending forms are cancelled by OpenCode (`form.cancelled`); pending permission requests are re-listed and prompts for requests that are gone are withdrawn, because an interrupt emits no `permission.replied`;
+  - changes already written stay listed in the review manager (SPEC-CHG-01);
+  - the turn shows "Cancelled" and the session status becomes `cancelled`.
+- Queued messages must not restart the agent on their own after a cancel. Whether OpenCode delivers the inbox right after an interrupt is [VERIFY]; if it does, the extension removes the queued items from the inbox before interrupting and keeps them as held drafts in the pending area. Either way the pending area shows "2 queued messages held" with "Send now" and "Remove all".
+
+**Acceptance criteria**
+
+- AC-1 Given a parent working with one running subagent and a pending permission, when the user presses Stop, then both sessions end, the permission prompt disappears, the turn shows "Cancelled", and files changed before stay in the changed-files list.
+
+## SPEC-CHAT-08 Slash commands
+
+**Traces:** FR-CHAT-07.1, FR-CHAT-07.2
+
+- Typing `/` at the start of the input opens a filtered list. Entries:
+  - **Client built-ins** (implemented by the extension, FR-CHAT-07.2):
+
+| Command | Action |
+| --- | --- |
+| `/new` | New session (SPEC-SES-02), opened in a new chat editor |
+| `/undo` | Revert the session to before the last user message (SPEC-CHG-07) |
+| `/redo` | Undo the last revert (SPEC-CHG-07) |
+| `/compact` | Compact the session (`POST .../compact`) |
+| `/models` | Model picker (SPEC-CFG-07) |
+| `/agents` | Agent picker (SPEC-CFG-07) |
+
+  - **OpenCode commands** from `GET /api/command` (built-in server commands, config and plugin commands), with description and source; run with `POST /api/session/{sessionID}/command` `{command, arguments}` where `arguments` is the rest of the input line.
+- If an OpenCode command has the same name as a client built-in, the built-in wins and the OpenCode command is listed as `/<name>` with its source label under "OpenCode", selectable only from the list.
+- Tab or Enter completes; unknown `/xyz` is sent as plain text.
+
+**Acceptance criteria**
+
+- AC-1 Given a custom command `review` in `.opencode/commands`, when the user types `/rev`, then `/review` is offered with its description, and selecting it plus "src" runs the command with argument `src`.
+- AC-2 `/undo`, `/redo`, `/compact`, `/models`, `/agents`, `/new` work without OpenCode handling them as commands.
+
+## SPEC-CHAT-09 Context items and mentions
+
+**Traces:** FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SUB-06
+
+- **Kinds:** file, folder, selection (file plus line range), subagent.
+- **@-mention:** typing `@` opens a popup with two groups, "Files and folders" and "Subagents" (agent icon, FR-SUB-06). Files come from `workspace.findFiles` with a fuzzy match on the typed text (max 50 results, respecting `files.exclude`); folders are derived from the matched paths. Subagents come from `GET /api/agent` with mode `subagent` or `all`, not hidden.
+- Choosing a file or folder inserts `@path` into the text and adds a chip; choosing a subagent inserts `@name` and adds it to `agents` in the prompt (does not switch the session's agent).
+- **Send to OpenCode (FR-CTX-01):** command `opencode.sendSelection` on an editor selection adds a selection chip (path, lines `start-end`, content) to the input of the most recently active chat editor and focuses it. IF no chat editor is open, THEN it creates a new session, opens its chat editor and adds the chip there. Without a selection, it adds the whole file as a file chip.
+- **Prompt encoding:** file = `files: [{url: "file://<abs path>"}]`; selection = `file://<abs path>?start=<line>&end=<line>` when the document is saved. IF the document has unsaved changes, THEN the selection is sent inline as a fenced block with path and line range in the prompt text (OpenCode reads the disk), and the chip says "unsaved, sent as text". The same applies to file chips of dirty documents; folder = `file://<abs dir>` [VERIFY folder URLs in 2.4.x; fallback: send the folder as a mention in the text only].
+- **Ignored files (FR-CTX-07):** the extension never adds context on its own in v1 (FR-CTX-03 is Should). When the user references a file matched by the repository's ignore rules, the chip and the popup entry show an "ignored" badge with the tooltip "Ignored by the repository's ignore rules; sent because you added it." Check via the built-in Git extension API `Repository.checkIgnore()`, fallback `git check-ignore --stdin`, no check outside a Git repository.
+- Each chip has a remove button and an accessible name ("Remove context src/a.ts lines 3-10").
+
+**Acceptance criteria**
+
+- AC-1 Given lines 3-10 of `src/a.ts` selected and chat editor B was last active, when the user runs "Send to OpenCode", then B shows a chip `src/a.ts:3-10` and has focus.
+- AC-2 Given no chat editor open, when the user runs "Send to OpenCode", then a new session opens with the chip.
+- AC-3 Given `.env` is in `.gitignore`, when the user mentions `@.env`, then the chip shows the "ignored" badge.
+- AC-4 Given subagent `reviewer`, when the user types `@rev`, then `reviewer` appears in the "Subagents" group, visibly distinct from files.
+
+## SPEC-CHAT-10 Mermaid diagrams
+
+**Traces:** FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, NFR-SEC-06
+
+- Mermaid is bundled, version pinned (11.x, tested with 11.17.2 in the spike), `mermaid.initialize({startOnLoad: false, securityLevel: "strict", theme: "base", themeVariables})`.
+- `themeVariables` are computed from VSCode CSS variables (`--vscode-editor-background`, `--vscode-editor-foreground`, `--vscode-focusBorder`, `--vscode-editorWidget-background`, `--vscode-charts-*`). On a theme change (body class `vscode-light`, `vscode-dark`, `vscode-high-contrast`, `vscode-high-contrast-light` changes) all visible diagrams re-render.
+- A fenced block with language `mermaid`:
+  - still open (no closing fence yet): source shown as code with the notice "Diagram is still being written."
+  - closed: `mermaid.parse()`; valid: rendered SVG; invalid: source shown with "Diagram could not be rendered: <parser message>."
+- Every diagram block has "Show source" (toggles SVG and source) and "Copy source".
+- Diagrams render lazily when they come into view.
+
+**Acceptance criteria**
+
+- AC-1 Given an answer with a valid flowchart, then a rendered SVG in theme colors appears; switching to a light theme re-renders it in light colors.
+- AC-2 Given the diagram is streaming, then the source and notice are shown until the closing fence arrives, then the SVG.
+- AC-3 Given invalid syntax, then source and error notice are shown, no empty box.
+- AC-4 Given a rendered diagram, "Copy source" copies the exact fenced content.
+- AC-5 Given a label `<img src=x onerror=...>`, then no script runs (spike F3 probe as automated test).
+
+## SPEC-CHAT-11 Content security policy
+
+**Traces:** NFR-SEC-06
+
+- Policy (meta tag, per panel nonce):
+
+```
+default-src 'none';
+script-src 'nonce-{nonce}';
+style-src {cspSource} 'unsafe-inline';
+img-src {cspSource} data:;
+font-src {cspSource};
+connect-src 'none';
+```
+
+- `'unsafe-inline'` for styles only, because Mermaid injects inline styles (spike F3); scripts stay nonce-only, never `'unsafe-inline'` or `'unsafe-eval'`.
+- **Accepted deviation from NFR-SEC-06 wording:** CSP cannot limit inline styles to diagram elements, so the allowance applies to the whole chat editor page. The risk is CSS injection only (no script execution), mitigated by escaped HTML (SPEC-CHAT-03), Mermaid strict mode and DOMPurify. Decided 2026-11-29 (OS-6): accepted; no sandboxed iframe per diagram.
+- `localResourceRoots`: the extension's `dist/webview` folder only. `enableScripts: true`, `enableCommandUris: false`, `enableForms: false`.
+- Links in rendered content are intercepted: `http(s)` links open with `env.openExternal` after VSCode's own link confirmation; file links per SPEC-CHAT-12; all other schemes are inert text.
+
+**Acceptance criteria**
+
+- AC-1 An automated test loads the webview HTML in a browser with the policy and checks: no CSP violation for scripts during a normal session render, and a violation (blocked) for an injected inline script.
+
+## SPEC-CHAT-12 Clickable file paths
+
+**Traces:** FR-UI-04
+
+- In rendered text and inline code, the webview detects path candidates: relative or absolute paths with a file extension or a slash, optionally followed by `:line` or `:line:col` or `#Lline`.
+- Candidates are sent to the host in one batch per message; the host resolves them against the session folder and returns those that exist. Only existing paths become links (no broken links).
+- Click: `vscode.open` with `selection` at the line (and column), in the editor group beside the chat editor if the chat editor is in the only group, else in the last active text editor group.
+- Tool block targets (SPEC-CHAT-04) are links by the same rule.
+
+**Acceptance criteria**
+
+- AC-1 Given the answer contains `src/app.ts:42`, when the user clicks it, then `src/app.ts` opens with the cursor on line 42.
+- AC-2 Given the answer contains `src/missing.ts`, which does not exist, then it is plain text.
+
+## SPEC-CHAT-13 Todo list
+
+**Traces:** FR-CHAT-16.1
+
+Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
+
+- Source: `todowrite` tool results (`metadata.todos`, items `{content, status, priority?}`; statuses `pending`, `in_progress`, `completed`, `cancelled`).
+- In the stream, each `todowrite` call renders as a compact block "Todo list updated" with the changed items.
+- The todo panel under the header always shows the latest list: collapsed it shows "Todo 3/7" and the current in-progress item; expanded it lists all items with status icons (pending, in progress, done, cancelled). It is visible without scrolling the history (FR-CHAT-16.1). It updates live on each new `todowrite` result.
+
+**Acceptance criteria**
+
+- AC-1 Given the agent writes a list of 5 items and later marks 2 completed, then the panel shows "Todo 2/5" without the user scrolling, and the stream shows both updates.
+
+## SPEC-CHAT-14 Session usage
+
+**Traces:** FR-CHAT-08
+
+- **Totals including subagents:** two recursive sums, `tokens(s) = s.tokens + sum(tokens(c) for every child c of s)` (summed per token kind) and `cost(s) = s.cost + sum(cost(c) for every child c of s)`, using `Session.tokens` and `Session.cost` as reported by OpenCode (not re-summed from messages; spike F4). Live updates on `session.usage.updated` for any session in the tree.
+- **Displayed tokens:** input, output, reasoning, cache read, cache write; the header shows the sum as "12.6k tokens", cost as "$0.0116".
+- **Context fill (own session only):** tokens of the session's last assistant message (input + output + reasoning + cache read + cache write) divided by `limit.context` of that message's model (`GET /api/model`), shown as "context 34 %". Unknown limit: "context n/a".
+- Tooltip: breakdown "this session" vs "subagents (n)", per token kind.
+- Extension points: FR-CHAT-18 (Should) warns at a threshold from the same fill value; FR-CHAT-19 (Could) uses `/api/experimental/session/stats`.
+
+**Acceptance criteria**
+
+- AC-1 Given a parent with own totals 8600/393 tokens and one child with 4056/331, then the header shows the tree total and the tooltip shows both parts (spike F4 numbers as a fixture test).
+
+## SPEC-CHAT-15 Metrics per answer
+
+**Traces:** FR-CHAT-17
+
+- One "answer" = all assistant messages and steps of one user message (a turn).
+- Footer under each answer, collapsed to one line ("mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s"), expandable to:
+  - model(s) used (more than one if switched mid-turn),
+  - input, output, reasoning, cache read, cache write tokens (sums of the turn's steps),
+  - cost (sum),
+  - time to first output = first `time.firstToken` of the turn minus the user message's `time.created`,
+  - total response time = last `time.completed` of the turn minus the user message's `time.created`.
+
+**Acceptance criteria**
+
+- AC-1 Given a turn with three steps, then the footer sums their tokens and cost, and both times are computed as above (fixture test).
+
+## SPEC-CHAT-16 Errors and retry
+
+**Traces:** FR-CHAT-20
+
+- On `session.step.failed` or `session.execution.failed`, the turn shows an error block with a readable cause and OpenCode's message:
+
+| OpenCode error type | Cause shown |
+| --- | --- |
+| `provider.auth` | Authentication with the provider failed |
+| `provider.rate-limit` | Rate limit reached |
+| `provider.quota` | Quota exceeded |
+| `provider.transport`, `provider.timeout` | Network failure or timeout |
+| context overflow (type [VERIFY OS-3]) | Context window exceeded; compaction suggested |
+| other | "OpenCode reported an error" plus the type |
+
+- The block offers "Retry": the same user message (text, files, agents) is sent again as a new prompt. For context overflow it also offers "Compact and retry".
+- While OpenCode retries by itself (`retry` status), the turn shows "Retrying in N s (attempt n)".
+
+**Acceptance criteria**
+
+- AC-1 Given an invalid API key, when the user sends a message, then the chat editor shows "Authentication with the provider failed" with OpenCode's message and a Retry button.
+
+## SPEC-CHAT-17 Theme, font and language
+
+**Traces:** FR-UI-02, NFR-UX-02
+
+- All colors come from `--vscode-*` CSS variables; no hard-coded colors except Mermaid fallbacks. Font family and size follow `--vscode-font-family`, `--vscode-font-size`, code uses `--vscode-editor-font-family` and `--vscode-editor-font-size`.
+- UI strings in the webview come from the `init` message, localized by the host with `vscode.l10n` (SPEC-PLAT-01).
+- High contrast themes: focus outlines and borders use `--vscode-contrastBorder` and `--vscode-focusBorder`.
+
+**Acceptance criteria**
+
+- AC-1 Given the user changes the color theme or editor font size, then open chat editors update without reopening.
