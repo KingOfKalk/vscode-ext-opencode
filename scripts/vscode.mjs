@@ -91,7 +91,7 @@ const RETRIES = 2;
  * @param {string} url
  * @param {number} retryDelayMs the pause before the first retry
  */
-async function get(url, retryDelayMs) {
+export async function get(url, retryDelayMs) {
   for (let attempt = 0; ; attempt++) {
     /** @type {Error} */
     let failure;
