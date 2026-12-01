@@ -1,0 +1,101 @@
+// User-facing texts of the instance manager (SPEC-INST-01, -03, -06, -10). Every text goes through
+// `t`, which is `vscode.l10n.t` in the extension (SPEC-PLAT-01); the unit tests pass a formatter.
+import type { InstanceFailure } from './manager';
+
+export type Translate = (message: string, ...args: (string | number | boolean)[]) => string;
+
+/** The fix actions a failure Notification offers (SPEC-INST-01, SPEC-INST-06). */
+export type FixAction = 'installGuide' | 'setPath' | 'retry' | 'restart' | 'showLog';
+
+function tail(lines: string[], t: Translate): string {
+  return lines.length === 0
+    ? t('OpenCode wrote nothing to its log.')
+    : `${t('Last lines of its log:')}\n${lines.join('\n')}`;
+}
+
+export function failureMessage(failure: InstanceFailure, t: Translate): string {
+  switch (failure.kind) {
+    case 'notFound':
+      return failure.configured.trim() === ''
+        ? t('OpenCode was not found on PATH. Install it or set its path.')
+        : t('OpenCode was not found at {0}. Install it or correct its path.', failure.configured);
+    case 'versionTimeout':
+      return t('{0} --version did not answer within 10 s.', failure.path);
+    case 'versionFailed':
+      return t('{0} --version failed: {1}', failure.path, failure.detail);
+    case 'versionUnreadable':
+      return t('{0} --version printed no version: {1}', failure.path, failure.output);
+    case 'tooOld':
+      return t(
+        'OpenCode {0} is older than the supported minimum {1}.',
+        failure.version,
+        failure.minimum,
+      );
+    case 'spawnFailed':
+      return t('OpenCode could not be started: {0}', failure.detail);
+    case 'startTimeout':
+      return `${t('OpenCode did not start within 15 s.')}\n${tail(failure.stderrTail, t)}`;
+    case 'exitedEarly':
+      return `${t('OpenCode exited while starting ({0}).', failure.signal ?? String(failure.code))}\n${tail(failure.stderrTail, t)}`;
+    case 'badUrlLine':
+      return `${t('OpenCode did not report its address.')}\n${tail(failure.stderrTail, t)}`;
+    case 'notLoopback':
+      return t(
+        'OpenCode listens on {0}, which is not a loopback address. It was stopped.',
+        failure.url,
+      );
+    case 'infoFailed':
+      return t('OpenCode started but does not answer: {0}', failure.detail);
+    case 'crashed':
+      return t('OpenCode stopped unexpectedly.');
+  }
+}
+
+/** Binary problems offer the three fix actions; a start failure the log; a crash "Restart". */
+export function failureActions(failure: InstanceFailure): FixAction[] {
+  switch (failure.kind) {
+    case 'notFound':
+    case 'versionTimeout':
+    case 'versionFailed':
+    case 'versionUnreadable':
+    case 'tooOld':
+      return ['installGuide', 'setPath', 'retry'];
+    case 'crashed':
+      return ['restart', 'showLog'];
+    default:
+      return ['showLog', 'retry'];
+  }
+}
+
+export function actionLabel(action: FixAction, t: Translate): string {
+  switch (action) {
+    case 'installGuide':
+      return t('Open install guide');
+    case 'setPath':
+      return t('Set path');
+    case 'retry':
+      return t('Retry');
+    case 'restart':
+      return t('Restart');
+    case 'showLog':
+      return t('Show log');
+  }
+}
+
+/** The one-time warning per version above the tested range (SPEC-INST-01 AC-3). */
+export function newerVersionMessage(version: string, range: string, t: Translate): string {
+  return t(
+    'OpenCode {0} is newer than the tested range {1}; some features may not work.',
+    version,
+    range,
+  );
+}
+
+/** SPEC-INST-10: for commands that need the instance in an untrusted workspace. */
+export function untrustedMessage(t: Translate): string {
+  return t('OpenCode needs a trusted workspace because the agent can run code from this folder.');
+}
+
+export function manageTrustLabel(t: Translate): string {
+  return t('Manage Workspace Trust');
+}

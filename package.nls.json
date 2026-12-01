@@ -1,0 +1,9 @@
+{
+  "capabilities.untrustedWorkspaces.description": "OpenCode runs an agent that can read and change files and run commands. It starts only in trusted workspaces.",
+  "command.showVersion.title": "Show Version",
+  "command.logs.show.title": "Show Log",
+  "command.logs.showServer.title": "Show Server Log",
+  "command.instance.retry.title": "Retry Starting the Server",
+  "command.auth.login.title": "Log In to a Model Provider",
+  "config.binaryPath.markdownDescription": "Path to the `opencode` binary. Leave empty to use `opencode` from `PATH`. Set it in your user or remote settings; workspace settings cannot change it.\n\nThe extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server."
+}

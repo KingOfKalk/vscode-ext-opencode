@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 /** Entries as vsce writes them into the archive. */
 export const REQUIRED_FILES = [
   'extension/package.json',
+  'extension/package.nls.json',
+  'extension/package.nls.de.json',
+  'extension/l10n/bundle.l10n.json',
+  'extension/l10n/bundle.l10n.de.json',
+  'extension/docs/user-guide.md',
   'extension/dist/extension.js',
   'extension/readme.md',
   'extension/LICENSE.txt',

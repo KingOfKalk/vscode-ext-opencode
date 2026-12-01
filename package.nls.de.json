@@ -1,0 +1,9 @@
+{
+  "capabilities.untrustedWorkspaces.description": "OpenCode führt einen Agenten aus, der Dateien lesen und ändern und Befehle ausführen kann. Es startet nur in vertrauenswürdigen Arbeitsbereichen.",
+  "command.showVersion.title": "Version anzeigen",
+  "command.logs.show.title": "Protokoll anzeigen",
+  "command.logs.showServer.title": "Serverprotokoll anzeigen",
+  "command.instance.retry.title": "Serverstart wiederholen",
+  "command.auth.login.title": "Bei einem Modellanbieter anmelden",
+  "config.binaryPath.markdownDescription": "Pfad zur `opencode`-Programmdatei. Leer lassen, um `opencode` aus `PATH` zu verwenden. Legen Sie ihn in den Benutzer- oder Remote-Einstellungen fest; Arbeitsbereichseinstellungen können ihn nicht ändern.\n\nDie Erweiterung startet pro Fenster einen eigenen OpenCode-Server mit eigener Sitzungsdatenbank. Hier erstellte Sitzungen sind in einer separat gestarteten OpenCode-TUI nicht sichtbar; eine TUI sieht sie nur, wenn sie sich mit diesem Server verbindet."
+}
