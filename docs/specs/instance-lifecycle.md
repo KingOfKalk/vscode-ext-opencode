@@ -45,7 +45,7 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 
 **Traces:** FR-CON-06, NFR-COMP-01, NFR-ENV-02
 
-- The binary is `opencode.binaryPath` if set, else `opencode` from `PATH` of the extension host (on Windows also `opencode.exe` and `opencode.cmd`).
+- The binary is `opencode.binaryPath` if set, else `opencode` from `PATH` of the extension host (on Windows also `opencode.exe` and `opencode.cmd`). The setting has `machine` scope: it is set in user or remote settings, so a workspace's `.vscode/settings.json` cannot point it at a file of the repository. A leading `~` is the home directory; a bare name is searched in `PATH`.
 - The extension runs `<binary> --version` (timeout 10 s) and parses the first semantic version in the output.
 - Version policy, constants in the extension build:
   - `MIN_SUPPORTED = 2.4.1`, `TESTED_RANGE = >=2.4.1 <2.5.0` (initial pin, NFR-COMP-04).
@@ -91,13 +91,16 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 | `OPENCODE_DISABLE_AUTOUPDATE` | `1` | Keep the pinned, checked version during the session. No effect on `serve` in 2.4.1–2.4.3: it runs no update check with or without the variable (the updater runs in the TUI and `opencode upgrade` only; `probes-instance` "SPEC-INST-03: serve runs no update check, with or without OPENCODE_DISABLE_AUTOUPDATE"). Kept as a guard for later versions |
 | `OPENCODE_LOG_LEVEL` | Mapped from VSCode's log level (SPEC-INST-13) | |
 
-- **Credentials and the own DB (OS-5, finding 2026-12-01; decision by the owner pending):** OpenCode 2.4.1–2.4.3 keeps saved API keys and OAuth tokens in the database (table `credential`; MCP OAuth tokens use the same store, source `core/src/mcp/oauth.ts` at tag `v2.4.1`). Contract tests in `probes-instance`, describe "OS-5: credentials" and "OS-5: two --stdio instances on one database":
+- **Credentials and the own DB (OS-5, finding 2026-12-01):** OpenCode 2.4.1–2.4.3 keeps saved API keys and OAuth tokens in the database (table `credential`; MCP OAuth tokens use the same store, source `core/src/mcp/oauth.ts` at tag `v2.4.1`). Contract tests in `probes-instance`, describe "OS-5: credentials" and "OS-5: two --stdio instances on one database":
   - An instance with another `OPENCODE_DB` does not see a login saved in the first one ("keeps provider credentials in the database: another OPENCODE_DB does not see a login"). The own DB therefore hides the user's existing logins.
   - A legacy `auth.json` in the OpenCode data directory is imported only when a database is created ("imports a legacy auth.json into a new database only").
   - Provider keys in environment variables (for example `ANTHROPIC_API_KEY`) work with any database and are not stored ("uses provider keys from the environment with any database, without storing them").
   - The login command is `opencode auth login`; it targets this instance with `--server <url>` and the password in `OPENCODE_PASSWORD`, or a database with `OPENCODE_DB=<path>` and `--standalone` (same tests, and "names the login command `opencode auth login` (SPEC-CFG-09)").
   - `GET /api/credential` returns the secrets in clear text: the extension never logs its responses.
   - Two `--stdio` instances on one database share sessions and parallel writes are safe, but each sees only its own running turns and events, cannot interrupt the other's turn, and both can run the same session at the same time ("share sessions and take parallel writes", "do not see, stop or resume each other's turns, and both can run the same session").
+- **OS-5 decision (owner, 2026-12-01): one database per workspace plus a guided login.** No shared database: it would show running turns of another window as interrupted (SPEC-INST-07) and let "Continue" run them twice.
+  - Command `opencode.auth.login` ("OpenCode: Log In to a Model Provider") starts the instance if needed (with the Workspace Trust gate) and opens a terminal that runs the binary itself, not a shell: `<binary> auth login --server <url>`, with `OPENCODE_PASSWORD` in the terminal's environment only, working directory the session root folder, `isTransient` so VSCode does not restore it after a reload. The login is stored in this workspace's database.
+  - The user guide (section "Set up OpenCode") also names the paths without a login: provider keys in environment variables, and the import of an existing `auth.json` when a new database is created.
 
 - Readiness: the first stdout line must be JSON `{"url": "http://127.0.0.1:<port>"}` within 15 s. The extension then calls `GET /api/info` with Basic auth `opencode:<password>`; success means Running.
 - The host in `url` must be a loopback address (`127.0.0.1`, `::1`, `localhost`); otherwise the extension kills the process and fails with an error (defence against a changed default).
@@ -141,8 +144,8 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 
 **Traces:** FR-CON-05, FR-CON-07, FR-CON-10
 
-- An exit while Running that the extension did not request is a crash. The extension logs the exit code and the last stderr lines, and restarts automatically with back-off 1 s, 5 s, 15 s.
-- After 3 crashes within 2 minutes, the state becomes Failed with "OpenCode stopped unexpectedly" and actions "Restart" and "Show log".
+- An exit while Running that the extension did not request is a crash. The extension logs the exit code and the last stderr lines, and restarts automatically with back-off 1 s, 5 s, 15 s: the n-th crash since the last run of 2 minutes or longer waits the n-th delay, every later one 15 s.
+- After 3 crashes within 2 minutes, the state becomes Failed with "OpenCode stopped unexpectedly" and actions "Restart" (`opencode.instance.retry`: check and start again, with a new crash count) and "Show log" (the "OpenCode Server" channel). A failure while restarting (for example a start timeout) ends in Failed with its own error.
 - After every restart, SPEC-API-05 resync runs and SPEC-INST-07 marks interrupted sessions.
 
 **Acceptance criteria**
@@ -239,7 +242,7 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 **Traces:** NFR-REL-04, NFR-REL-03
 
 - A `LogOutputChannel` "OpenCode Server" receives the instance's stderr and any stdout after the first line, line by line, unchanged except for redaction of the password string if it ever appears.
-- `OPENCODE_LOG_LEVEL` is set from `env.logLevel` of the extension (trace and debug map to `DEBUG`, info to `INFO`, warning to `WARN`, error to `ERROR`). OpenCode 2.4.1–2.4.3 accepts exactly `DEBUG`, `INFO`, `WARN` and `ERROR`, in any case; any other value means `INFO` (`probes-instance` "OPENCODE_LOG_LEVEL=%s logs %j in a normal turn"). At `WARN` and `ERROR` a normal turn writes no line, so AC-1 holds only from `INFO` down. A change of VSCode's log level applies at the next instance start.
+- `OPENCODE_LOG_LEVEL` is set from the log level of the "OpenCode" channel (SPEC-PLAT-04), which follows VSCode's log level for the extension (trace and debug map to `DEBUG`, info to `INFO`, warning to `WARN`, error and off to `ERROR`). OpenCode 2.4.1–2.4.3 accepts exactly `DEBUG`, `INFO`, `WARN` and `ERROR`, in any case; any other value means `INFO` (`probes-instance` "OPENCODE_LOG_LEVEL=%s logs %j in a normal turn"). At `WARN` and `ERROR` a normal turn writes no line, so AC-1 holds only from `INFO` down. A change of VSCode's log level applies at the next instance start.
 - The channel exists only while the extension uses its own instance.
 
 **Acceptance criteria**
@@ -253,8 +256,8 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 - Processes: VSCode stops the extension host before uninstall; the lease ends the instance (SPEC-INST-05). No other processes exist.
 - OpenCode configuration: the extension never writes `opencode.json`, `~/.config/opencode/*`, AGENTS.md or OpenCode saved approvals unless the user chose "save" in a permission prompt (SPEC-PERM-02; this is user data the user created, not a configuration change).
 - Files the extension creates, listed in the user guide section "Removing the extension":
-  - `<globalStorageUri>`: default override and user-level client instructions, `opencode/no-workspace.db` and `instructions/no-workspace-combined.md` (empty window).
-  - `<storageUri>` per workspace: `opencode/opencode.db` (sessions), workspace-level client instructions, `instructions/combined.md`, `instance.pid` (Windows fallback only).
+  - `<globalStorageUri>`: default override and user-level client instructions, `opencode/no-workspace.db` (sessions and logins) and `instructions/no-workspace-combined.md` (empty window).
+  - `<storageUri>` per workspace: `opencode/opencode.db` (sessions, and the logins made with `opencode.auth.login`, OS-5), workspace-level client instructions, `instructions/combined.md`, `instance.pid` (Windows fallback only).
   - In the repository, only if the user created it: `.opencode/vscode-instructions.md` (SPEC-CFG-03).
 - No `vscode:uninstall` script is needed for v1; VSCode removes extension storage on uninstall [VERIFY for `storageUri`; if not removed, the guide says how to delete it].
 
