@@ -63,8 +63,11 @@ export class InstanceHost implements vscode.Disposable {
    * untrusted workspace (with the SPEC-INST-10 Notification) or after a failure.
    */
   async ensureInstance(): Promise<RunningInstance | undefined> {
+    // A failure from before is shown again with its fix actions; a new one shows by itself.
+    const earlier = this.manager.state === 'failed' ? this.manager.failure : undefined;
     const instance = await this.manager.start();
     if (this.manager.state === 'untrusted') void this.showUntrusted();
+    if (earlier) void this.showFailure(earlier);
     return instance;
   }
 
