@@ -22,5 +22,7 @@
   "OpenCode {0} is newer than the tested range {1}; some features may not work.": "OpenCode {0} ist neuer als der getestete Bereich {1}; manche Funktionen arbeiten eventuell nicht.",
   "OpenCode needs a trusted workspace because the agent can run code from this folder.": "OpenCode braucht einen vertrauenswürdigen Arbeitsbereich, weil der Agent Code aus diesem Ordner ausführen kann.",
   "Manage Workspace Trust": "Vertrauensstellung des Arbeitsbereichs verwalten",
-  "OpenCode Login": "OpenCode-Anmeldung"
+  "OpenCode Login": "OpenCode-Anmeldung",
+  "The path {0} contains % or \", which the Windows shell would interpret. Move OpenCode to a folder without these characters.": "Der Pfad {0} enthält % oder \", die die Windows-Shell auswerten würde. Verschieben Sie OpenCode in einen Ordner ohne diese Zeichen.",
+  "Starting OpenCode was cancelled.": "Der Start von OpenCode wurde abgebrochen."
 }

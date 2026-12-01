@@ -27,6 +27,7 @@ export interface CheckedBinary extends Command {
 
 export type CheckFailure =
   | { kind: 'notFound'; configured: string }
+  | { kind: 'unsafePath'; path: string }
   | { kind: 'versionFailed'; path: string; detail: string }
   | { kind: 'versionTimeout'; path: string }
   | { kind: 'versionUnreadable'; path: string; output: string }
@@ -87,7 +88,18 @@ export function resolveBinary(options: ResolveOptions): Command | undefined {
   return undefined;
 }
 
-/** Quotes a path for a Windows shell; only used for `.cmd` files. */
+/**
+ * Why a `.cmd` path cannot go through the Windows shell, if it cannot: inside the quotes, `"`
+ * would end the quoting and `%` expands variables. Undefined for a path that is safe or needs no
+ * shell.
+ */
+export function shellPathProblem(binary: Command): string | undefined {
+  return binary.shell && /[%"]/.test(binary.path)
+    ? `${binary.path} contains % or ", which the Windows shell would interpret`
+    : undefined;
+}
+
+/** Quotes a path for a Windows shell; only used for `.cmd` files, checked by shellPathProblem. */
 function shellPath(binary: Command): string {
   return binary.shell ? `"${binary.path}"` : binary.path;
 }
@@ -97,17 +109,25 @@ export type VersionRun =
   | { ok: false; timeout: true }
   | { ok: false; timeout: false; detail: string };
 
-/** Runs `<binary> --version` with a timeout. */
+/** Runs `<binary> --version` with a timeout; `signal` cancels it. */
 export function runVersion(
   binary: Command,
   env: NodeJS.ProcessEnv,
   timeoutMs = VERSION_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<VersionRun> {
   return new Promise((done) => {
     execFile(
       shellPath(binary),
       ['--version'],
-      { env, timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, shell: binary.shell },
+      {
+        env,
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        windowsHide: true,
+        shell: binary.shell,
+        signal,
+      },
       (error, stdout, stderr) => {
         if (!error) {
           done({ ok: true, output: `${stdout}\n${stderr}` });
@@ -129,13 +149,16 @@ export interface CheckOptions extends ResolveOptions {
   timeoutMs?: number;
   minimum?: string;
   tested?: string;
+  signal?: AbortSignal;
 }
 
 /** Resolves the binary and applies the version policy (SPEC-INST-01). Starts no server. */
 export async function checkBinary(options: CheckOptions): Promise<CheckOutcome> {
   const binary = resolveBinary(options);
   if (!binary) return { ok: false, failure: { kind: 'notFound', configured: options.configured } };
-  const run = await runVersion(binary, options.env, options.timeoutMs);
+  if (shellPathProblem(binary))
+    return { ok: false, failure: { kind: 'unsafePath', path: binary.path } };
+  const run = await runVersion(binary, options.env, options.timeoutMs, options.signal);
   if (!run.ok) {
     return {
       ok: false,

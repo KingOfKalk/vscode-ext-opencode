@@ -118,6 +118,15 @@ describe('checkBinary', () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
+  it('rejects a Windows .cmd path with % or " that the shell would interpret', async () => {
+    const odd = join(dir, 'odd%dir');
+    mkdirSync(odd);
+    writeFileSync(join(odd, 'opencode.cmd'), '');
+    expect(await checkBinary({ configured: '', envPath: odd, env: {}, platform: 'win32' })).toEqual(
+      { ok: false, failure: { kind: 'unsafePath', path: join(odd, 'opencode.cmd') } },
+    );
+  });
+
   it('fails on output without a version and on a failing --version', async () => {
     expect(await check({ FAKE_VERSION_MODE: 'garbage' })).toEqual({
       ok: false,

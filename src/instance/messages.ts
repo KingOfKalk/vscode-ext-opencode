@@ -7,18 +7,28 @@ export type Translate = (message: string, ...args: (string | number | boolean)[]
 /** The fix actions a failure Notification offers (SPEC-INST-01, SPEC-INST-06). */
 export type FixAction = 'installGuide' | 'setPath' | 'retry' | 'restart' | 'showLog';
 
-function tail(lines: string[], t: Translate): string {
-  return lines.length === 0
-    ? t('OpenCode wrote nothing to its log.')
-    : `${t('Last lines of its log:')}\n${lines.join('\n')}`;
-}
-
-export function failureMessage(failure: InstanceFailure, t: Translate): string {
+/**
+ * The text of a failure. With `withLog` (the Notification, SPEC-INST-03 AC-4) it ends with the last
+ * lines of the server log; without (the "OpenCode" channel, SPEC-PLAT-04) server output stays in
+ * the "OpenCode Server" channel.
+ */
+export function failureMessage(failure: InstanceFailure, t: Translate, withLog = true): string {
+  const tail = (lines: string[]) =>
+    !withLog
+      ? ''
+      : lines.length === 0
+        ? `\n${t('OpenCode wrote nothing to its log.')}`
+        : `\n${t('Last lines of its log:')}\n${lines.join('\n')}`;
   switch (failure.kind) {
     case 'notFound':
       return failure.configured.trim() === ''
         ? t('OpenCode was not found on PATH. Install it or set its path.')
         : t('OpenCode was not found at {0}. Install it or correct its path.', failure.configured);
+    case 'unsafePath':
+      return t(
+        'The path {0} contains % or ", which the Windows shell would interpret. Move OpenCode to a folder without these characters.',
+        failure.path,
+      );
     case 'versionTimeout':
       return t('{0} --version did not answer within 10 s.', failure.path);
     case 'versionFailed':
@@ -34,11 +44,11 @@ export function failureMessage(failure: InstanceFailure, t: Translate): string {
     case 'spawnFailed':
       return t('OpenCode could not be started: {0}', failure.detail);
     case 'startTimeout':
-      return `${t('OpenCode did not start within 15 s.')}\n${tail(failure.stderrTail, t)}`;
+      return `${t('OpenCode did not start within 15 s.')}${tail(failure.stderrTail)}`;
     case 'exitedEarly':
-      return `${t('OpenCode exited while starting ({0}).', failure.signal ?? String(failure.code))}\n${tail(failure.stderrTail, t)}`;
+      return `${t('OpenCode exited while starting ({0}).', failure.signal ?? String(failure.code))}${tail(failure.stderrTail)}`;
     case 'badUrlLine':
-      return `${t('OpenCode did not report its address.')}\n${tail(failure.stderrTail, t)}`;
+      return `${t('OpenCode did not report its address.')}${tail(failure.stderrTail)}`;
     case 'notLoopback':
       return t(
         'OpenCode listens on {0}, which is not a loopback address. It was stopped.',
@@ -46,6 +56,8 @@ export function failureMessage(failure: InstanceFailure, t: Translate): string {
       );
     case 'infoFailed':
       return t('OpenCode started but does not answer: {0}', failure.detail);
+    case 'aborted':
+      return t('Starting OpenCode was cancelled.');
     case 'crashed':
       return t('OpenCode stopped unexpectedly.');
   }
@@ -55,6 +67,7 @@ export function failureMessage(failure: InstanceFailure, t: Translate): string {
 export function failureActions(failure: InstanceFailure): FixAction[] {
   switch (failure.kind) {
     case 'notFound':
+    case 'unsafePath':
     case 'versionTimeout':
     case 'versionFailed':
     case 'versionUnreadable':

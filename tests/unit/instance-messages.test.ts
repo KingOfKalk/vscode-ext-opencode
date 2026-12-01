@@ -37,6 +37,11 @@ const FAILURES: [InstanceFailure, string][] = [
   ],
   [{ kind: 'spawnFailed', detail: 'EACCES' }, 'OpenCode could not be started: EACCES'],
   [
+    { kind: 'unsafePath', path: 'C:\\a%b\\opencode.cmd' },
+    'The path C:\\a%b\\opencode.cmd contains % or ", which the Windows shell would interpret. Move OpenCode to a folder without these characters.',
+  ],
+  [{ kind: 'aborted' }, 'Starting OpenCode was cancelled.'],
+  [
     { kind: 'startTimeout', stderrTail: [] },
     'OpenCode did not start within 15 s.\nOpenCode wrote nothing to its log.',
   ],
@@ -62,6 +67,23 @@ const FAILURES: [InstanceFailure, string][] = [
 describe('failureMessage', () => {
   it.each(FAILURES)('%j', (failure, message) => {
     expect(failureMessage(failure, format)).toBe(message);
+  });
+});
+
+describe('failureMessage without the log (the "OpenCode" channel, SPEC-PLAT-04)', () => {
+  it('leaves the server lines out', () => {
+    const failure: InstanceFailure = { kind: 'startTimeout', stderrTail: ['server line 1'] };
+    expect(failureMessage(failure, format, false)).toBe('OpenCode did not start within 15 s.');
+    expect(
+      failureMessage(
+        { kind: 'exitedEarly', code: 1, signal: null, stderrTail: ['x'] },
+        format,
+        false,
+      ),
+    ).toBe('OpenCode exited while starting (1).');
+    expect(failureMessage({ kind: 'badUrlLine', stderrTail: ['x'] }, format, false)).toBe(
+      'OpenCode did not report its address.',
+    );
   });
 });
 

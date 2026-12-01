@@ -1,12 +1,12 @@
 // SPEC-INST-03 and SPEC-INST-05 against a fake `opencode`: spawn, readiness, loopback check, end.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { failureMessage } from '../../src/instance/messages';
 import {
   basicAuthorization,
-  isLoopbackUrl,
+  loopbackOrigin,
   parseUrlLine,
   type RunningInstance,
   type SpawnOptions,
@@ -17,6 +17,7 @@ import {
 import { format } from './l10n-format';
 
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-opencode.mjs');
+const WRAPPER = join(import.meta.dirname, 'fixtures', 'fake-wrapper.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'opencode-process-'));
 const started = new Set<RunningInstance>();
 afterEach(async () => {
@@ -54,14 +55,21 @@ async function failure(
   throw new Error('started');
 }
 
+/** Whether a process exists and is no zombie (an orphan in a container may stay one). */
 const alive = (pid: number | undefined) => {
   try {
-    process.kill(pid ?? 0, 0);
-    return true;
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
   } catch {
     return false;
   }
 };
+
+/** The PID the fake recorded in `file`, once it has written it. */
+async function recordedPid(file: string): Promise<number> {
+  await until(() => existsSync(file));
+  return (JSON.parse(readFileSync(file, 'utf8')) as { pid: number }).pid;
+}
 
 async function until(condition: () => boolean, ms = 3000): Promise<void> {
   const end = Date.now() + ms;
@@ -198,16 +206,117 @@ describe('stop (SPEC-INST-05)', () => {
   });
 });
 
-describe('isLoopbackUrl', () => {
-  it('accepts 127.0.0.1, ::1 and localhost over http only', () => {
-    expect(isLoopbackUrl('http://127.0.0.1:4096')).toBe(true);
-    expect(isLoopbackUrl('http://[::1]:4096')).toBe(true);
-    expect(isLoopbackUrl('http://localhost:4096')).toBe(true);
-    expect(isLoopbackUrl('http://0.0.0.0:4096')).toBe(false);
-    expect(isLoopbackUrl('http://192.168.1.2:4096')).toBe(false);
-    expect(isLoopbackUrl('http://127.0.0.1.example.com:4096')).toBe(false);
-    expect(isLoopbackUrl('https://127.0.0.1:4096')).toBe(false);
-    expect(isLoopbackUrl('not a url')).toBe(false);
+describe('loopbackOrigin (SPEC-INST-03)', () => {
+  it('accepts http with 127.0.0.1 or [::1] and a port, as its origin', () => {
+    expect(loopbackOrigin('http://127.0.0.1:4096')).toBe('http://127.0.0.1:4096');
+    expect(loopbackOrigin('http://127.0.0.1:4096/')).toBe('http://127.0.0.1:4096');
+    expect(loopbackOrigin('http://[::1]:4096')).toBe('http://[::1]:4096');
+  });
+
+  it.each([
+    ['localhost', 'http://localhost:4096'],
+    ['0.0.0.0', 'http://0.0.0.0:4096'],
+    ['a LAN address', 'http://192.168.1.2:4096'],
+    ['a name that starts like loopback', 'http://127.0.0.1.example.com:4096'],
+    ['user info', 'http://user:pass@127.0.0.1:4096'],
+    ['user info without password', 'http://evil.example@127.0.0.1:4096'],
+    ['a path', 'http://127.0.0.1:4096/api'],
+    ['a query', 'http://127.0.0.1:4096?x=1'],
+    ['an empty query', 'http://127.0.0.1:4096/?'],
+    ['a fragment', 'http://127.0.0.1:4096#x'],
+    ['no port', 'http://127.0.0.1'],
+    ['https', 'https://127.0.0.1:4096'],
+    ['no URL', 'not a url'],
+  ])('rejects %s', (_, url) => {
+    expect(loopbackOrigin(url)).toBeUndefined();
+  });
+});
+
+describe('process tree (SPEC-INST-05)', () => {
+  it('a failed start leaves no process behind, also behind a wrapper that ignores signals and stdin EOF', async () => {
+    const record = join(dir, 'wrapped-remote.json');
+    const result = await failure(
+      {
+        FAKE_SERVE_MODE: 'remote',
+        FAKE_IGNORE_STDIN: '1',
+        FAKE_IGNORE_TERM: '1',
+        FAKE_RECORD: record,
+      },
+      { binary: { path: WRAPPER, shell: false } },
+    );
+    expect(result.kind).toBe('notLoopback');
+    const inner = await recordedPid(record);
+    await until(() => !alive(inner));
+  });
+
+  it('a start timeout behind a wrapper leaves no process behind', async () => {
+    const record = join(dir, 'wrapped-silent.json');
+    const result = await failure(
+      {
+        FAKE_SERVE_MODE: 'silent',
+        FAKE_IGNORE_STDIN: '1',
+        FAKE_IGNORE_TERM: '1',
+        FAKE_RECORD: record,
+      },
+      { binary: { path: WRAPPER, shell: false }, readyTimeoutMs: 1000 },
+    );
+    expect(result.kind).toBe('startTimeout');
+    const inner = await recordedPid(record);
+    await until(() => !alive(inner));
+  });
+
+  it('stop ends a wrapper and its child that ignore stdin EOF and SIGTERM', async () => {
+    const record = join(dir, 'wrapped-stop.json');
+    const instance = await start(
+      { FAKE_IGNORE_STDIN: '1', FAKE_IGNORE_TERM: '1', FAKE_RECORD: record },
+      { binary: { path: WRAPPER, shell: false }, graceMs: 200 },
+    );
+    const inner = await recordedPid(record);
+    expect(await instance.stop()).toEqual({ code: null, signal: 'SIGKILL' });
+    await until(() => !alive(inner));
+  });
+
+  it('ends the rest of the group when the instance exits on stdin EOF without its child', async () => {
+    const record = join(dir, 'wrapped-eof.json');
+    const instance = await start(
+      {
+        FAKE_WRAPPER_EXIT_ON_EOF: '1',
+        FAKE_IGNORE_STDIN: '1',
+        FAKE_IGNORE_TERM: '1',
+        FAKE_RECORD: record,
+      },
+      { binary: { path: WRAPPER, shell: false } },
+    );
+    const inner = await recordedPid(record);
+    expect(await instance.stop()).toEqual({ code: 0, signal: null });
+    await until(() => !alive(inner));
+  });
+
+  it('an abort while starting ends the process and reports `aborted`', async () => {
+    const record = join(dir, 'aborted.json');
+    const controller = new AbortController();
+    const pending = failure(
+      { FAKE_SERVE_MODE: 'silent', FAKE_RECORD: record },
+      { signal: controller.signal },
+    );
+    const pid = await recordedPid(record);
+    const begin = Date.now();
+    controller.abort();
+    expect(await pending).toEqual({ kind: 'aborted' });
+    expect(Date.now() - begin).toBeLessThan(2000);
+    await until(() => !alive(pid));
+  });
+
+  it('does not start with a signal that is already aborted', async () => {
+    expect(await failure({}, { signal: AbortSignal.abort() })).toEqual({ kind: 'aborted' });
+  });
+
+  it('rejects a Windows .cmd path with % or " before spawning', async () => {
+    const result = await failure(
+      {},
+      { binary: { path: 'C:\\Tools\\%PATH%\\opencode.cmd', shell: true } },
+    );
+    expect(result.kind).toBe('spawnFailed');
   });
 });
 
