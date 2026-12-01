@@ -65,7 +65,9 @@ export class SessionStore {
   private readonly seen = new Set<string>();
   private batchDepth = 0;
 
-  constructor(private readonly log: StoreLog) {}
+  constructor(private readonly log: StoreLog) {
+    this.state.isOpen = (sessionID) => this.isOpen(sessionID);
+  }
 
   // Reading
 
@@ -163,6 +165,14 @@ export class SessionStore {
   registerOpenSessions(provider: () => Iterable<string>): { dispose(): void } {
     this.openProviders.add(provider);
     return { dispose: () => this.openProviders.delete(provider) };
+  }
+
+  /** Whether a chat editor has the session open: the store keeps messages of these only. */
+  isOpen(sessionID: string): boolean {
+    for (const provider of this.openProviders) {
+      for (const id of provider()) if (id === sessionID) return true;
+    }
+    return false;
   }
 
   /** The sessions with an open chat editor, once each. */
@@ -298,6 +308,7 @@ export class SessionStore {
           rawMessages,
           snapshot.inbox.get(sessionID) ?? [],
           isRecord(snapshot.active[sessionID]),
+          true,
           previous.get(sessionID),
         );
       }
@@ -316,7 +327,10 @@ export class SessionStore {
     });
   }
 
-  /** The history of one session, fetched when its chat editor opens or after a missed message. */
+  /**
+   * The history of one session, fetched when its chat editor opens or after a missed message.
+   * No event was missed: the caller replays the session's events from the time of the request.
+   */
   applyHistory(sessionID: string, rawMessages: Json[], rawInbox: Json[]): void {
     this.batch(() => {
       this.replaceHistory(
@@ -324,6 +338,7 @@ export class SessionStore {
         rawMessages,
         rawInbox,
         this.serverStatus(sessionID) !== 'idle',
+        false,
         this.state.messages.get(sessionID),
       );
     });
@@ -339,6 +354,7 @@ export class SessionStore {
     rawMessages: Json[],
     rawInbox: Json[],
     running: boolean,
+    lost: boolean,
     earlier: MessageLog | undefined,
   ): void {
     const { state } = this;
@@ -348,7 +364,7 @@ export class SessionStore {
       .filter((message): message is Message => message !== undefined)
       .reverse()
       .sort((a, b) => a.time.created - b.time.created);
-    state.replaceMessages(sessionID, durable, running, earlier);
+    state.replaceMessages(sessionID, durable, running, lost, earlier);
     const items = new Map<string, InboxItem>();
     for (const raw of rawInbox) {
       const id = str(raw.id);

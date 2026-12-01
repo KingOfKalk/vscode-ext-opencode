@@ -52,6 +52,12 @@ export interface TextPart {
   ordinal: number;
   text: string;
   state: PartState;
+  /**
+   * Deltas may be missing (the part began while the extension was not listening, or the stream
+   * dropped in between): `text` is then only what arrived after the gap. The `.ended` event
+   * brings the whole text and clears it. Never set means no gap.
+   */
+  gap?: boolean;
 }
 
 export type ToolStatus = 'streaming' | 'running' | 'completed' | 'error';
@@ -65,6 +71,8 @@ export interface ToolPart {
   state: PartState;
   /** The input as streamed (a string) until the call is known, then the decoded object. */
   input: unknown;
+  /** As for `TextPart`: the streamed `input` may lack its beginning. */
+  gap?: boolean;
   /** The result: a list of `{type: "text" | "file", ...}`, as OpenCode sends it. */
   content?: unknown;
   error?: { type: string; message: string };

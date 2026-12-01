@@ -144,6 +144,8 @@ function ofMessage(
 ): Reducer {
   return ofSession((context, _session, sessionID) => {
     const id = need(context, 'assistantMessageID', str(context.data.assistantMessageID));
+    // Only sessions with an open chat editor keep messages; the others a chat editor loads when it opens.
+    if (!context.state.isOpen(sessionID)) return;
     apply(context, context.state.assistant(sessionID, id, context.now), sessionID);
     context.state.touch('messages', sessionID);
   });
@@ -152,13 +154,15 @@ function ofMessage(
 function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'ended'): Reducer {
   return ofMessage((context, message) => {
     const ordinal = need(context, 'ordinal', num(context.data.ordinal));
-    const part = context.state.textPart(message, kind, ordinal);
+    const part = context.state.textPart(message, kind, ordinal, stage === 'delta');
     if (stage === 'delta') {
-      part.text += need(context, 'delta', str(context.data.delta));
-      part.state = 'streaming';
+      const delta = need(context, 'delta', str(context.data.delta));
+      // A part that ended (a snapshot may have it already) takes no more deltas.
+      if (part.state === 'streaming') part.text += delta;
     } else if (stage === 'ended') {
       part.text = str(context.data.text) ?? part.text;
       part.state = 'done';
+      delete part.gap;
     }
   });
 }
@@ -168,7 +172,15 @@ function toolEvent(
 ): Reducer {
   return ofMessage((context, message) => {
     const id = need(context, 'id', str(context.data.id));
-    apply(context, context.state.toolPart(message, id, str(context.data.name)));
+    apply(
+      context,
+      context.state.toolPart(
+        message,
+        id,
+        str(context.data.name),
+        context.event.type === 'session.tool.input.delta',
+      ),
+    );
   });
 }
 
@@ -181,6 +193,12 @@ function inboxEvent(
     context.state.touch('inbox', sessionID);
   };
 }
+
+const stepStarted = ofMessage((context, message) => {
+  message.agent = str(context.data.agent) ?? message.agent;
+  message.model = modelOf(context.data.model) ?? message.model;
+  message.time.created = num(context.data.started) ?? message.time.created;
+});
 
 const REDUCERS: Record<string, Reducer> = {
   'session.created': createSession,
@@ -245,16 +263,15 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.touch('status', sessionID);
   }),
 
-  'session.step.started': ofMessage((context, message, sessionID) => {
-    message.agent = str(context.data.agent) ?? message.agent;
-    message.model = modelOf(context.data.model) ?? message.model;
-    message.time.created = num(context.data.started) ?? message.time.created;
-    // A retry ends with the next step (SPEC-API-03).
-    if (context.state.status.get(sessionID) === 'retry') {
+  'session.step.started': (context) => {
+    // A retry ends with the next step (SPEC-API-03), whether or not the messages are kept.
+    const sessionID = sessionIDOf(context);
+    if (context.state.sessions.has(sessionID) && context.state.status.get(sessionID) === 'retry') {
       context.state.status.set(sessionID, 'busy');
       context.state.touch('status', sessionID);
     }
-  }),
+    stepStarted(context);
+  },
   'session.step.first-token': ofMessage((context, message) => {
     message.time.firstToken = context.now;
   }),
@@ -295,10 +312,13 @@ const REDUCERS: Record<string, Reducer> = {
   }),
   'session.tool.input.delta': toolEvent((context, part) => {
     const delta = need(context, 'delta', str(context.data.delta));
-    part.input = (typeof part.input === 'string' ? part.input : '') + delta;
+    if (part.state === 'streaming' && part.status === 'streaming') {
+      part.input = (typeof part.input === 'string' ? part.input : '') + delta;
+    }
   }),
   'session.tool.input.ended': toolEvent((context, part) => {
     part.input = str(context.data.text) ?? part.input;
+    delete part.gap;
   }),
   'session.tool.called': toolEvent((context, part) => {
     part.input = context.data.input ?? part.input;
@@ -332,6 +352,7 @@ const REDUCERS: Record<string, Reducer> = {
     const item: InboxItem | undefined = items.get(inboxID);
     items.delete(inboxID);
     context.state.clearIncomplete(sessionID);
+    if (!context.state.isOpen(sessionID)) return;
     if (!item) {
       context.state.stale.add(sessionID);
     } else if (item.type === 'user' && item.text !== undefined) {

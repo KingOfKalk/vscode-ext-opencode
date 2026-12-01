@@ -75,6 +75,12 @@ export class StoreState {
   activeSession: string | undefined;
   /** Sessions whose history may lack a message (a `delivered` for an unknown inbox item). */
   readonly stale = new Set<string>();
+  /**
+   * Whether the messages of a session are kept (it has an open chat editor). Events of other
+   * sessions update their record and status only, so memory does not grow with every session
+   * that ever ran. Replaced by the store.
+   */
+  isOpen: (sessionID: string) => boolean = () => true;
 
   private kinds = new Set<ChangeKind>();
   private touched = new Set<string>();
@@ -146,16 +152,23 @@ export class StoreState {
     return created;
   }
 
-  textPart(message: AssistantMessage, kind: TextPart['kind'], ordinal: number): TextPart {
+  /** The text part, created if missing; `gapIfNew`: a delta created it, so earlier ones were missed. */
+  textPart(
+    message: AssistantMessage,
+    kind: TextPart['kind'],
+    ordinal: number,
+    gapIfNew = false,
+  ): TextPart {
     for (const part of message.parts) {
       if (part.kind === kind && part.ordinal === ordinal) return part;
     }
     const created: TextPart = { kind, ordinal, text: '', state: 'streaming' };
+    if (gapIfNew) created.gap = true;
     message.parts.push(created);
     return created;
   }
 
-  toolPart(message: AssistantMessage, id: string, name = 'unknown'): ToolPart {
+  toolPart(message: AssistantMessage, id: string, name = 'unknown', gapIfNew = false): ToolPart {
     for (const part of message.parts) if (part.kind === 'tool' && part.id === id) return part;
     const created: ToolPart = {
       kind: 'tool',
@@ -165,6 +178,7 @@ export class StoreState {
       state: 'streaming',
       input: '',
     };
+    if (gapIfNew) created.gap = true;
     message.parts.push(created);
     return created;
   }
@@ -226,14 +240,20 @@ export class StoreState {
 
   /**
    * Replaces the messages of a session with the durable ones of a snapshot, oldest first
-   * (SPEC-API-05 step 4). Streamed text the snapshot does not have yet stays: OpenCode saves a
-   * part only when it ends, so the text of a step in flight exists only in the deltas
-   * (SPEC-API-09). `running` is whether the instance still executes the session.
+   * (SPEC-API-05 step 4). OpenCode saves a part only when it ends, so the text of a step in flight
+   * exists only in the deltas, and what happens to it depends on why we read the snapshot:
+   * - `lost`, the event stream dropped and came back to the same instance: deltas were missed, so
+   *   text that was streaming is dropped (appending the later deltas would glue text) and the
+   *   part is marked `gap` until its `.ended` brings the whole text;
+   * - text marked `incomplete` (the instance ended, SPEC-API-09) stays, the longer of the two;
+   * - otherwise (a history fetched for a chat editor) streamed text is complete and stays.
+   * `running` is whether the instance still executes the session.
    */
   replaceMessages(
     sessionID: string,
     durable: Message[],
     running: boolean,
+    lost: boolean,
     old = this.messages.get(sessionID),
   ): void {
     const next = new MessageLog();
@@ -241,7 +261,7 @@ export class StoreState {
       const local = old?.get(message.id);
       next.set(
         message.kind === 'assistant' && local?.kind === 'assistant'
-          ? mergeAssistant(local, message, running)
+          ? mergeAssistant(local, message, running, lost)
           : message.kind === 'assistant'
             ? settle(message, running)
             : message,
@@ -256,10 +276,24 @@ export class StoreState {
   }
 }
 
+/**
+ * A part that streams in a message we only know from a snapshot: its deltas so far were not seen
+ * (OpenCode saves a part when it ends), so what arrives later is only the rest.
+ */
+function unseen(part: Part): Part {
+  if (part.kind === 'tool') {
+    return part.state === 'streaming' && part.status === 'streaming'
+      ? { ...part, gap: true }
+      : part;
+  }
+  if (part.kind === 'unknown') return part;
+  return part.state === 'streaming' && part.text === '' ? { ...part, gap: true } : part;
+}
+
 /** A snapshot message in flight: streaming while the instance runs it, else incomplete. */
 function settle(message: AssistantMessage, running: boolean): AssistantMessage {
   if (message.complete) return message;
-  if (running) return message;
+  if (running) return { ...message, parts: message.parts.map(unseen) };
   for (const part of message.parts) {
     if ('state' in part && part.state === 'streaming') part.state = 'incomplete';
   }
@@ -268,13 +302,14 @@ function settle(message: AssistantMessage, running: boolean): AssistantMessage {
 }
 
 /**
- * The durable message wins once it is complete. While it is not, text and tool input that the
- * deltas accumulated stay if they are longer than what was saved.
+ * The durable message wins once it is complete. While it is not, each part is merged with the
+ * local one as described at `replaceMessages`.
  */
 function mergeAssistant(
   local: AssistantMessage,
   durable: AssistantMessage,
   running: boolean,
+  lost: boolean,
 ): AssistantMessage {
   if (durable.complete) return durable;
   const localParts = new Map(local.parts.map((part) => [partKey(part), part]));
@@ -282,23 +317,51 @@ function mergeAssistant(
   const parts: Part[] = durable.parts.map((part) => {
     const key = partKey(part);
     const kept = key === '' ? undefined : localParts.get(key);
-    if (!kept) return part;
+    if (!kept) return unseen(part);
     used.add(key);
-    if (part.kind === 'tool' && kept.kind === 'tool') return furtherTool(part, kept);
+    if (part.kind === 'tool' && kept.kind === 'tool') return mergeTool(part, kept, lost);
     if (part.kind !== 'tool' && part.kind !== 'unknown' && kept.kind === part.kind) {
-      return {
-        ...part,
-        text: kept.text.length > part.text.length ? kept.text : part.text,
-        state: part.state === 'done' ? 'done' : kept.state,
-      };
+      return mergeText(part, kept, lost);
     }
     return part;
   });
   for (const part of local.parts) {
     const key = partKey(part);
-    if (key !== '' && !used.has(key)) parts.push(part);
+    if (key === '' || used.has(key)) continue;
+    // Not saved yet: what streamed locally stays, unless we missed deltas.
+    if (lost && 'state' in part && part.state === 'streaming') {
+      parts.push(
+        part.kind === 'tool' ? { ...part, input: '', gap: true } : { ...part, text: '', gap: true },
+      );
+    } else {
+      parts.push(part);
+    }
   }
   return settle({ ...durable, parts, incomplete: local.incomplete }, running);
+}
+
+function mergeText(durable: TextPart, local: TextPart, lost: boolean): TextPart {
+  if (durable.state === 'done') return durable;
+  if (local.state === 'done') return local;
+  const longer = local.text.length > durable.text.length;
+  if (local.state === 'incomplete') {
+    const merged: TextPart = {
+      ...durable,
+      text: longer ? local.text : durable.text,
+      state: 'incomplete',
+    };
+    if (local.gap) merged.gap = true;
+    return merged;
+  }
+  // The local part is still streaming.
+  if (lost) return { ...durable, state: 'streaming', gap: true };
+  const merged: TextPart = {
+    ...durable,
+    text: longer ? local.text : durable.text,
+    state: 'streaming',
+  };
+  if (longer && local.gap) merged.gap = true;
+  return merged;
 }
 
 const RANK: Record<ToolPart['status'], number> = {
@@ -309,6 +372,15 @@ const RANK: Record<ToolPart['status'], number> = {
 };
 
 /** The part that is further along: the durable record saves a tool only when it moves on. */
-function furtherTool(durable: ToolPart, local: ToolPart): ToolPart {
-  return RANK[local.status] > RANK[durable.status] ? { ...local } : durable;
+function mergeTool(durable: ToolPart, local: ToolPart, lost: boolean): ToolPart {
+  if (RANK[local.status] > RANK[durable.status]) return { ...local };
+  if (RANK[durable.status] > RANK[local.status] || durable.status !== 'streaming') return durable;
+  // Both still stream their input.
+  if (lost) return { ...durable, gap: true };
+  const merged: ToolPart = { ...durable };
+  if (typeof local.input === 'string' && local.input.length > String(durable.input).length) {
+    merged.input = local.input;
+    if (local.gap) merged.gap = true;
+  }
+  return merged;
 }

@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import type { AssistantMessage, ToolPart } from '../../src/store/model';
+import type { AssistantMessage, TextPart, ToolPart } from '../../src/store/model';
 import { type Snapshot, type StoreChange, SessionStore } from '../../src/store/store';
 
 const anyNumber = expect.any(Number) as number;
@@ -118,14 +118,22 @@ const sessionJson = (id: string, extra: Json = {}): Json => ({
   ...extra,
 });
 
+const textPart = () => assistant('msg_a').parts[0] as TextPart;
+
 const assistant = (id: string): AssistantMessage => {
   const message = store.messages('ses_1').find((m) => m.id === id);
   if (message?.kind !== 'assistant') throw new Error(`no assistant message ${id}`);
   return message;
 };
 
+/** The sessions with an open chat editor: only their messages are kept. */
+const open = new Set(['ses_1', 'ses_2', 'ses_3']);
+
 beforeEach(() => {
+  open.clear();
+  for (const id of ['ses_1', 'ses_2', 'ses_3']) open.add(id);
   store = new SessionStore(log);
+  store.registerOpenSessions(() => open);
   log.debug.mockClear();
   log.warn.mockClear();
   counter = 0;
@@ -661,11 +669,14 @@ describe('subscribing', () => {
   });
 
   it('asks the registered chat editors for their open sessions', () => {
-    const a = store.registerOpenSessions(() => ['ses_1', 'ses_2']);
-    store.registerOpenSessions(() => ['ses_2', 'ses_3']);
-    expect(store.openSessions().sort()).toEqual(['ses_1', 'ses_2', 'ses_3']);
+    const own = new SessionStore(log);
+    const a = own.registerOpenSessions(() => ['ses_1', 'ses_2']);
+    own.registerOpenSessions(() => ['ses_2', 'ses_3']);
+    expect(own.openSessions().sort()).toEqual(['ses_1', 'ses_2', 'ses_3']);
+    expect(own.isOpen('ses_3')).toBe(true);
+    expect(own.isOpen('ses_4')).toBe(false);
     a.dispose();
-    expect(store.openSessions().sort()).toEqual(['ses_2', 'ses_3']);
+    expect(own.openSessions().sort()).toEqual(['ses_2', 'ses_3']);
   });
 });
 
@@ -828,23 +839,22 @@ describe('a snapshot replaces the server state (SPEC-API-05)', () => {
     });
   });
 
-  it('keeps streamed text the snapshot does not have yet, while the instance still runs the session', () => {
+  it('after a gap, drops the text that streamed before it: later deltas must not be glued to it', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
     apply(
       create('ses_1'),
       ev('session.execution.started', { sessionID: 'ses_1' }),
       ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
-      ev('session.text.delta', {
-        sessionID: 'ses_1',
-        assistantMessageID: 'msg_a',
-        ordinal: 0,
-        delta: 'Streamed so far',
-      }),
+      ev('session.text.started', base),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
     );
+    expect(textPart()).toMatchObject({ text: 'Hel', state: 'streaming' });
+    expect(textPart().gap).toBeUndefined();
+    // The stream drops; "lo wor" is lost; the snapshot has no text of the part (not saved yet).
     store.applySnapshot(
       emptySnapshot({
         sessions: [sessionJson('ses_1')],
         active: { ses_1: { type: 'running' } },
-        // OpenCode saves a part when it ends: the partial message has an empty text part.
         messages: new Map([
           [
             'ses_1',
@@ -861,20 +871,193 @@ describe('a snapshot replaces the server state (SPEC-API-05)', () => {
       }),
     );
     expect(store.serverStatus('ses_1')).toBe('busy');
-    expect(assistant('msg_a')).toMatchObject({
-      incomplete: false,
-      parts: [{ kind: 'text', text: 'Streamed so far', state: 'streaming' }],
-    });
-    // The rest of the step arrives live.
+    expect(assistant('msg_a')).toMatchObject({ incomplete: false });
+    expect(textPart()).toMatchObject({ text: '', state: 'streaming', gap: true });
+    // The buffered delta is replayed: only the rest, marked as having a gap, never "Helld".
+    apply(ev('session.text.delta', { ...base, delta: 'ld' }));
+    expect(textPart()).toMatchObject({ text: 'ld', state: 'streaming', gap: true });
+    // The end of the part brings the whole text and clears the gap.
+    apply(ev('session.text.ended', { ...base, text: 'Hello world' }));
+    expect(textPart()).toEqual({ kind: 'text', ordinal: 0, text: 'Hello world', state: 'done' });
+  });
+
+  it('after a gap, an interrupted turn shows the rest only, marked, never glued text', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
     apply(
-      ev('session.text.delta', {
-        sessionID: 'ses_1',
-        assistantMessageID: 'msg_a',
-        ordinal: 0,
-        delta: ' and more',
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        active: { ses_1: { type: 'running' } },
+        messages: new Map([
+          ['ses_1', [{ id: 'msg_a', type: 'assistant', time: { created: 5 }, content: [] }]],
+        ]),
       }),
     );
-    expect((assistant('msg_a').parts[0] as { text: string }).text).toBe('Streamed so far and more');
+    apply(
+      ev('session.text.delta', { ...base, delta: 'ld' }),
+      ev('session.step.failed', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        error: { type: 'aborted', message: 'Step interrupted' },
+      }),
+      ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'ld', state: 'done', gap: true });
+  });
+
+  it('after a gap, text of an instance that ended in the meantime stays, the longer of the two', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.started', base),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    store.instanceEnded();
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 5 },
+                content: [{ type: 'text', text: '' }],
+              },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(textPart()).toMatchObject({ text: 'Hel', state: 'incomplete' });
+    expect(textPart().gap).toBeUndefined();
+  });
+
+  it('marks a part gap when its first event is a delta, or when it streams in a message known from a snapshot only', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a' };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.text.delta', { ...base, ordinal: 0, delta: 'tail' }),
+      ev('session.tool.input.delta', { ...base, id: 'call_1', delta: 'put":1}' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'tail', gap: true });
+    expect(assistant('msg_a').parts[1]).toMatchObject({ kind: 'tool', gap: true });
+    apply(ev('session.tool.input.ended', { ...base, id: 'call_1', text: '{"input":1}' }));
+    expect(assistant('msg_a').parts[1]).toMatchObject({ input: '{"input":1}' });
+    expect((assistant('msg_a').parts[1] as { gap?: boolean }).gap).toBeUndefined();
+
+    // A session opened in the middle of a step: its history has the part, empty.
+    const own = new SessionStore(log);
+    own.registerOpenSessions(() => ['ses_2']);
+    own.applyEvent(create('ses_2'));
+    own.applyEvent(ev('session.execution.started', { sessionID: 'ses_2' }));
+    own.applyHistory(
+      'ses_2',
+      [
+        {
+          id: 'msg_b',
+          type: 'assistant',
+          time: { created: 5 },
+          content: [{ type: 'text', text: '' }],
+        },
+      ],
+      [],
+    );
+    expect(own.messages('ses_2')[0]).toMatchObject({ parts: [{ text: '', gap: true }] });
+  });
+
+  it('ignores a delta for a part that ended already, as a replay after a snapshot may bring', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.ended', { ...base, text: 'Hello' }),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'Hello', state: 'done' });
+  });
+});
+
+describe('only sessions with an open chat editor keep messages', () => {
+  it('keeps record, status, permissions and display status of every session, and no messages of the others', () => {
+    open.delete('ses_2');
+    apply(create('ses_1'), create('ses_2'));
+    apply(...turn('ses_2', 'msg_b', 'Not kept'));
+    apply(...turn('ses_1', 'msg_a', 'Kept'));
+    expect(store.session('ses_2')).toMatchObject({ outcome: 'succeeded', cost: 0.0002 });
+    expect(store.displayStatus('ses_2')).toBe('done');
+    expect(store.messages('ses_2')).toEqual([]);
+    expect(store.messages('ses_1')).toHaveLength(2);
+    // A retry still ends with the next step, and a turn is busy, in a session without an editor.
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_2' }),
+      ev('session.retry.scheduled', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_c',
+        attempt: 1,
+      }),
+    );
+    expect(store.serverStatus('ses_2')).toBe('retry');
+    apply(
+      ev('session.step.started', { sessionID: 'ses_2', assistantMessageID: 'msg_c', started: 9 }),
+    );
+    expect(store.serverStatus('ses_2')).toBe('busy');
+    expect(store.messages('ses_2')).toEqual([]);
+    apply(
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_2', action: 'read', resources: [] }),
+    );
+    expect(store.displayStatus('ses_2')).toBe('waiting-permission');
+  });
+
+  it('shows the history once the editor opened, and then the live events', () => {
+    open.delete('ses_2');
+    apply(create('ses_2'), ev('session.execution.started', { sessionID: 'ses_2' }));
+    apply(
+      ev('session.step.started', { sessionID: 'ses_2', assistantMessageID: 'msg_b', started: 5 }),
+      ev('session.text.delta', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'Not kept',
+      }),
+    );
+    expect(store.messages('ses_2')).toEqual([]);
+    open.add('ses_2');
+    store.applyHistory(
+      'ses_2',
+      [
+        {
+          id: 'msg_b',
+          type: 'assistant',
+          time: { created: 5 },
+          content: [{ type: 'text', text: '' }],
+        },
+      ],
+      [],
+    );
+    expect(store.messages('ses_2')).toMatchObject([{ id: 'msg_b' }]);
+    apply(
+      ev('session.text.delta', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'Live',
+      }),
+    );
+    expect((store.messages('ses_2')[0] as AssistantMessage).parts[0]).toMatchObject({
+      text: 'Live',
+      gap: true,
+    });
   });
 });
 
