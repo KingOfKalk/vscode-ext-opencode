@@ -72,13 +72,20 @@ Each job writes a summary. Run `npm run check` locally first; `npm run test:smok
 
 ## Releases
 
-[release-please](https://github.com/googleapis/release-please-action) keeps a release PR (`chore(main): release X.Y.Z`) up to date on every push to `main`: the version bump and `CHANGELOG.md`. The first release is `0.1.0`. The workflow arrives with the release setup (#5).
+[release-please](https://github.com/googleapis/release-please-action) ([`release-please.yml`](.github/workflows/release-please.yml)) keeps a release PR (`chore(main): release X.Y.Z`) up to date on every push to `main`: the version bump and `CHANGELOG.md`. The first release is `0.1.0`.
 
 - Merging the release PR (squash, title unchanged) tags `vX.Y.Z` and creates the GitHub release.
-- The release workflow attaches `vscode-ext-opencode-X.Y.Z.vsix` to the GitHub release.
+- The workflow then checks that `package.json` matches the tag, packages, checks (`check:vsix`) and smoke-tests the `.vsix` in the minimum VS Code and the latest stable one, and attaches `vscode-ext-opencode-X.Y.Z.vsix` to the release. That job must not run the auto-merged tools: it has no `npm run check` (the tree passed the required checks) and calls the scripts with `node`, not with `npm run` or `npx`. A rerun of the workflow adds a missing file.
 - Nothing is published to a marketplace. Users install the `.vsix` by hand (`code --install-extension vscode-ext-opencode-X.Y.Z.vsix`).
 - Do not tag, bump versions or edit `CHANGELOG.md` by hand.
+- The workflows use a GitHub App (secrets `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`), so that release PRs and auto-merges start the other workflows.
+- The release workflow runs on pushes to `main` only, not on pull requests.
 
 ## Dependencies
 
-Dependabot configuration is added with the release setup (#5). Dependabot PRs wait for the owner: do not push to their branches and do not enable auto-merge.
+[Dependabot](.github/dependabot.yml) checks npm and GitHub Actions weekly (7-day cooldown), with `chore(deps)` titles.
+
+- Minor and patch updates of npm and GitHub Actions are auto-merged after the required checks, but only if every commit in the PR is a verified Dependabot commit ([`dependabot-automerge.mjs`](scripts/dependabot-automerge.mjs)). The decision shows as a notice in the run.
+- Left for the owner's review: major updates, and `esbuild`, `typescript`, `@vscode/vsce`, `actions/create-github-app-token`, `actions/download-artifact`, `dependabot/fetch-metadata` and `googleapis/release-please-action`. They wait for the owner; do not merge or update them on your own.
+- Behind `main`: comment `@dependabot rebase` on the Dependabot PR, not "Update branch". That button adds a commit that is not Dependabot's, and auto-merge stops.
+- `@types/vscode` is ignored by Dependabot; it and `engines.vscode` are raised together by hand. TypeScript 6.1 and newer is ignored until typescript-eslint supports it.

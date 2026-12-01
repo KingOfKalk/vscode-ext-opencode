@@ -10,7 +10,7 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 - Commits and PR titles are Conventional Commits; the type drives the release version.
 - Never commit or push to `main`. Work on a branch, open a draft PR, push only to `origin`.
 - Never edit `CHANGELOG.md` or `.release-please-manifest.json`; the release PR owns them. Never tag or bump `version` by hand.
-- Never push to a Dependabot branch and never enable auto-merge. Merging is the owner's job.
+- Never push to a Dependabot branch and never enable auto-merge yourself. The Dependabot workflow auto-merges eligible updates; the owner merges everything else.
 - This repo is public: no tokens, local paths, personal data, gists, forks or visibility changes.
 - No publishing to any marketplace: no publish script, token or step.
 - Dependencies: look up the latest stable version at its source, never take it from memory; pin it exactly; actions by full commit SHA with a `# vX.Y.Z` comment. Name the versions in the PR.
