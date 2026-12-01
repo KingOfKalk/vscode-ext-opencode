@@ -1,0 +1,270 @@
+---
+title: "Spec: Instance lifecycle"
+doc_type: spec
+spec_id: SPEC-INST
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-CON-01, FR-CON-02, FR-CON-06, FR-CON-07, FR-CON-09, FR-CON-10, FR-CON-11, FR-CON-12, FR-CON-14, NFR-SEC-01, NFR-SEC-02, NFR-SEC-05, NFR-ENV-01, NFR-ENV-02, NFR-ENV-03, NFR-COMP-01, NFR-REL-04, NFR-REL-07, NFR-PERF-03]
+extension_points: [FR-CON-03, FR-CON-08]
+relates_to: [overview.md, api-client-state.md, client-instructions-config.md]
+---
+
+# Spec: Instance lifecycle
+
+The instance manager owns the OpenCode child process of one window: finding and checking the binary, starting it with its own database, keeping it alive, ending it with the extension host, and recovering sessions that were running when the previous instance ended.
+
+## State model
+
+```mermaid
+stateDiagram-v2
+  [*] --> Idle
+  Idle --> Untrusted: workspace not trusted
+  Untrusted --> Idle: trust granted
+  Idle --> Checking: first use (view container or session opened)
+  Checking --> Failed: binary missing or too old
+  Checking --> Starting: binary ok
+  Starting --> Running: url line received, /api/info ok
+  Starting --> Failed: timeout or exit
+  Running --> Restarting: unexpected exit (auto) or restart command
+  Restarting --> Starting
+  Running --> Stopped: stop command
+  Stopped --> Starting: any use or restart command
+  Failed --> Checking: retry
+```
+
+The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting; `connected` while Running and the event stream is up; `error` while Failed or Untrusted; `disconnected` while Stopped).
+
+## SPEC-INST-01 Binary resolution and version check
+
+**Traces:** FR-CON-06, NFR-COMP-01, NFR-ENV-02
+
+- The binary is `opencode.binaryPath` if set, else `opencode` from `PATH` of the extension host (on Windows also `opencode.exe` and `opencode.cmd`).
+- The extension runs `<binary> --version` (timeout 10 s) and parses the first semantic version in the output.
+- Version policy, constants in the extension build:
+  - `MIN_SUPPORTED = 2.4.1`, `TESTED_RANGE = >=2.4.1 <2.5.0` (initial pin, NFR-COMP-04).
+  - Below `MIN_SUPPORTED`: state Failed, error "OpenCode <v> is older than the supported minimum <min>".
+  - Above the tested range: start anyway, show a one-time warning per version ("OpenCode <v> is newer than the tested range <range>; some features may not work"), and log it.
+  - The supported range is also stated in the user guide and the extension README (NFR-COMP-01).
+- When the instance runs, the version is re-read from `GET /api/info` and must match; a mismatch is logged as a warning.
+
+**Fix actions** offered with every failure Notification: "Open install guide" (user guide section, opens the Markdown preview), "Set path" (opens the `opencode.binaryPath` setting), "Retry".
+
+**Acceptance criteria**
+
+- AC-1 Given no `opencode` on `PATH` and no path set, when the user opens the OpenCode view container, then an error Notification says OpenCode was not found and offers the three fix actions, and the Sessions view shows welcome content with the same actions.
+- AC-2 Given OpenCode 2.3.2, when the instance is checked, then the error names 2.3.2 and the minimum 2.4.1, and no process is started.
+- AC-3 Given OpenCode 2.5.0, when the instance starts, then a warning naming 2.5.0 and the tested range is shown once, and the instance runs.
+
+## SPEC-INST-02 Lazy start
+
+**Traces:** FR-CON-02, NFR-PERF-03
+
+- Activation events: `onStartupFinished` (registers contributions and shows the Status Bar item only, no I/O, so FR-CON-04 holds from the start), `onView:opencode.sessions`, `onWebviewPanel:opencode.chat`; contributed commands activate implicitly. No `*` activation.
+- The instance starts on the first of: the Sessions view becoming visible, a chat editor being opened or restored, a command that needs the instance (e.g. "Send to OpenCode").
+- Activation itself does no I/O beyond registering contributions; the binary check starts only on first use.
+
+**Acceptance criteria**
+
+- AC-1 Given a fresh window with the extension installed and no OpenCode UI open, then no OpenCode process runs and the Status Bar item shows "disconnected".
+- AC-2 Given that window, when the user clicks the OpenCode icon in the Activity Bar, then the instance starts and the Sessions view fills once it runs.
+
+## SPEC-INST-03 Spawn
+
+**Traces:** FR-CON-02, FR-CON-09.1, FR-CON-12, NFR-SEC-01, NFR-ENV-03
+
+- Command: `<binary> serve --stdio --port 0 --print-logs` [VERIFY flag in 2.4.x], spawned with `child_process.spawn` in the extension host (so it runs on the workspace side, NFR-SEC-01). `stdio: ["pipe", "pipe", "pipe"]`; the extension keeps stdin open as the lease and never writes to it.
+- Working directory: the session root folder (SPEC-INST-12).
+- Environment: the extension host environment plus:
+
+| Variable | Value | Why |
+| --- | --- | --- |
+| `OPENCODE_PASSWORD` | 32 random bytes, base64url, new per spawn | Basic auth (NFR-SEC-02); the server removes it from its own env so tools do not inherit it (spike F1) |
+| `OPENCODE_DB` | `<storageUri>/opencode/opencode.db`; without a workspace `<globalStorageUri>/opencode/no-workspace.db` | Own database (FR-CON-02, spike F1 option 1) |
+| `OPENCODE_CONFIG_CONTENT` | JSON built by SPEC-CFG-01 | Todo tool and client instructions without touching user config |
+| `OPENCODE_DISABLE_AUTOUPDATE` | `1` | Keep the pinned, checked version during the session [VERIFY effect in 2.4.x] |
+| `OPENCODE_LOG_LEVEL` | Mapped from VSCode's log level (SPEC-INST-13) | |
+
+- **Credentials and the own DB [VERIFY OS-5]:** it is not yet verified whether OpenCode 2.4.x keeps provider credentials, OAuth and MCP tokens in the database or in separate files. If they are in the database, the own DB hides the user's existing logins; then the extension's login path (SPEC-CFG-09) must target this instance (terminal with `OPENCODE_DB` set, or `opencode --server <url>`), and the user guide must say so. A contract test decides this before implementation of SPEC-CFG-09.
+
+- Readiness: the first stdout line must be JSON `{"url": "http://127.0.0.1:<port>"}` within 15 s. The extension then calls `GET /api/info` with Basic auth `opencode:<password>`; success means Running.
+- The host in `url` must be a loopback address (`127.0.0.1`, `::1`, `localhost`); otherwise the extension kills the process and fails with an error (defence against a changed default).
+- The password exists only in memory of the extension host. It is never logged, written to disk, put into settings or secret storage, or sent to the webview.
+
+**Acceptance criteria**
+
+- AC-1 Given a trusted workspace and OpenCode 2.4.x, when the instance starts, then `GET /api/info` without auth returns 401 and with the password returns 200 (contract test).
+- AC-2 Given the instance runs, then the DB file exists under the extension's workspace storage and `~/.local/share/opencode/opencode.db` was not modified by this instance (contract test with isolated HOME).
+- AC-3 Given the instance runs, when the agent runs `env` in a shell tool, then the output contains no `OPENCODE_PASSWORD`.
+- AC-4 Given the first stdout line does not arrive within 15 s, then the process is killed, the state is Failed and the error shows the last 20 lines of stderr.
+
+## SPEC-INST-04 One instance per window, not shared
+
+**Traces:** FR-CON-09.1, NFR-SEC-02
+
+- Each window's extension host spawns its own instance; there is no discovery of, or registration for, other windows. Two windows on two workspaces have two processes, two ports, two passwords and two databases.
+- The extension does not use `opencode serve --service` and does not start or join the shared OpenCode background service.
+- Consequence documented in SPEC-INST-11: the TUI and other clients see these sessions only if they connect to this instance.
+
+**Acceptance criteria**
+
+- AC-1 Given two windows with different workspaces, when both have the OpenCode view open, then two OpenCode processes run with different ports, and stopping one (SPEC-INST-08) leaves the other running.
+
+## SPEC-INST-05 Ending with the extension host
+
+**Traces:** FR-CON-07, NFR-REL-07.1
+
+- Normal end: `deactivate()` closes stdin; if the process has not exited after 2 s, it sends SIGTERM (Windows: `process.kill()`), and after another 2 s SIGKILL.
+- Abnormal end (extension host crash or kill): the OS closes the pipe, OpenCode sees stdin EOF and exits within about 100 ms, taking its PTY children with it (spike F1). No extra watchdog is needed on Linux and macOS.
+- Windows: stdin EOF on parent death is expected but not spike-tested [VERIFY in CI on Windows]. Fallback if it fails: the extension writes the child PID to `<storageUri>/opencode/instance.pid` and kills a stale PID on the next start after checking that its command line is `opencode serve --stdio`.
+- Running work is cancelled by the process end; sessions stay stored in the DB (OpenCode persists durably).
+
+**Acceptance criteria**
+
+- AC-1 Given a running turn, when the extension host process is killed with SIGKILL, then the OpenCode process and its shell children are gone within 1 s (Linux, macOS).
+- AC-2 Given a window is closed normally, then no OpenCode process of that window remains after 5 s.
+- AC-3 Given the window reopens, then all sessions of the workspace are listed again.
+
+## SPEC-INST-06 Unexpected exit and automatic restart
+
+**Traces:** FR-CON-05, FR-CON-07, FR-CON-10
+
+- An exit while Running that the extension did not request is a crash. The extension logs the exit code and the last stderr lines, and restarts automatically with back-off 1 s, 5 s, 15 s.
+- After 3 crashes within 2 minutes, the state becomes Failed with "OpenCode stopped unexpectedly" and actions "Restart" and "Show log".
+- After every restart, SPEC-API-05 resync runs and SPEC-INST-07 marks interrupted sessions.
+
+**Acceptance criteria**
+
+- AC-1 Given the instance runs, when the OpenCode process is killed externally, then the Status Bar shows "connecting", a new process is spawned within 2 s and the Sessions view shows the same sessions.
+- AC-2 Given the process is killed three times within 2 minutes, then no fourth restart happens and an error Notification offers "Restart" and "Show log".
+
+## SPEC-INST-07 Interrupted sessions after an instance end
+
+**Traces:** FR-CON-10, FR-CON-11
+
+OpenCode keeps an execution claim for a turn that ended by shutdown, and no API releases it (spike F1). With the own DB, no other server resumes these turns. The extension detects them itself:
+
+- **Running set:** the extension keeps the IDs of sessions with status `busy` or `retry` in `workspaceState` (`opencode.runningSessions`), updated on every status change.
+- **Fallback check:** because `workspaceState` can lose its last write on a crash, the extension also treats a root session as running if its last assistant message has no `time.completed` and no failure.
+- **On Running** (first start, restart, reload): for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with the "cancelled" icon, glossary "Session status") and clears the ID from the set.
+- **Offer to continue:** the session's row in the Sessions view and its chat editor show "Interrupted when OpenCode stopped" with an action "Continue". "Continue" sends the message `Continue where you left off.` (localized label, English prompt text) with `POST /api/session/{sessionID}/prompt`. The user can instead type their own message; any new message clears `interrupted`.
+- Pending permissions and forms of interrupted sessions are not shown; the extension expects them to be gone after the restart [VERIFY] and withdraws any that the resync still returns for an interrupted session.
+
+**Acceptance criteria**
+
+- AC-1 Given a session is working, when the window reloads, then after the reload the session shows "Interrupted" in the Sessions view and in its restored chat editor, with a "Continue" action.
+- AC-2 Given an interrupted session, when the user clicks "Continue", then a new turn starts and the status changes to working. [VERIFY OS-2: the old claim does not block or duplicate the new turn]
+- AC-3 Given an idle session before the reload, then it is not marked interrupted.
+
+## SPEC-INST-08 Stop and restart commands
+
+**Traces:** FR-CON-14.1, FR-CON-14.2
+
+- Commands `opencode.instance.stop` ("OpenCode: Stop Server") and `opencode.instance.restart` ("OpenCode: Restart Server").
+- IF any session of this instance is working (status `busy` or `retry`, including child sessions), THEN a modal warning lists how many sessions are working and asks "Stop and cancel their work?" with "Stop" / "Restart" and "Cancel".
+- On confirmation: the extension interrupts each working session (SPEC-SUB-05 order: children first), waits up to 3 s for `session.execution.interrupted`, then ends the process as in SPEC-INST-05. Sessions cancelled this way are shown as "cancelled", not "interrupted": the extension clears their IDs from the running set before ending the process, also when the 3 s wait times out.
+- Restart = stop, then start (SPEC-INST-03); chat editors stay open and resync.
+- While Stopped, any use starts the instance again (as in SPEC-INST-02).
+
+**Acceptance criteria**
+
+- AC-1 Given no session works, when the user runs "Stop Server", then the process ends without a prompt and the Status Bar shows "disconnected".
+- AC-2 Given two sessions work, when the user runs "Restart Server", then a modal names 2 sessions; on "Cancel" nothing changes; on "Restart" both sessions end as cancelled and a new instance runs.
+
+## SPEC-INST-09 Window reload and extension update
+
+**Traces:** FR-CON-11
+
+- A reload or extension update ends the old extension host and with it the instance (SPEC-INST-05).
+- The new extension host restores chat editors through `registerWebviewPanelSerializer("opencode.chat", ...)` (SPEC-CHAT-01); restoring a chat editor triggers the lazy start (SPEC-INST-02).
+- Sessions that were working are handled by SPEC-INST-07.
+- Extension point FR-CON-03 (Should): with a configured existing instance, reload only reconnects; the running set is not used for interrupt detection, because the instance kept running.
+
+**Acceptance criteria**
+
+- AC-1 Given three chat editors open in two editor groups, when the window reloads, then the three chat editors reopen in the same groups and show their history.
+
+## SPEC-INST-10 Workspace Trust gate
+
+**Traces:** NFR-SEC-05, FR-CFG-16 (see SPEC-CFG-04)
+
+- `package.json`: `"capabilities": {"untrustedWorkspaces": {"supported": "limited", "description": "OpenCode runs an agent that can read and change files and run commands. It starts only in trusted workspaces."}}`.
+- While `workspace.isTrusted` is false: no binary check, no spawn, no connection. The Sessions view shows welcome content "OpenCode needs a trusted workspace because the agent can run code from this folder." with a button for `workbench.trust.manage`. Commands that need the instance show the same text as an info Notification.
+- On `workspace.onDidGrantWorkspaceTrust`, the state returns to Idle; the next use starts the instance.
+
+**Acceptance criteria**
+
+- AC-1 Given a workspace in restricted mode, when the user opens the OpenCode view container, then no OpenCode process starts and the welcome content explains why with a "Manage Workspace Trust" button.
+- AC-2 Given the user then trusts the workspace, when the view is visible, then the instance starts without a reload.
+
+## SPEC-INST-11 Stating where sessions are visible
+
+**Traces:** FR-CON-09.2, FR-UI-05 (Could)
+
+- The `markdownDescription` of `opencode.binaryPath` (the first setting of the extension) and the user guide section "Sessions and the TUI" state: "The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server."
+- Extension point FR-UI-05 (Could): a command can open the TUI connected to this instance (`opencode --server <url>` with the password in the terminal's env).
+
+**Acceptance criteria**
+
+- AC-1 Given the settings UI filtered to "OpenCode", then the text above is visible without expanding anything.
+- AC-2 The user guide contains the section (checked in release review, SPEC-DIST).
+
+## SPEC-INST-12 Session root folder
+
+**Traces:** FR-CON-12, FR-CON-01
+
+- Single folder: that folder. Multi-root: the first folder of `workspace.workspaceFolders` (FR-CON-12). No folder (empty window): the instance starts in the user's home directory, and a notice in the Sessions view says sessions are not tied to a project.
+- The folder in use is shown as the `description` of the Sessions view (SPEC-SES-01) and in the chat editor header (SPEC-CHAT-02) when the workspace has more than one folder.
+- New sessions are created with `location.directory` = that folder.
+- Extension point FR-CON-08 (Should): a folder picker before "New session" sets `location.directory`; the instance is unchanged.
+
+**Acceptance criteria**
+
+- AC-1 Given a multi-root workspace with folders `api` and `web`, when the user creates a session, then it runs in `api` and the Sessions view description shows `api`.
+
+## SPEC-INST-13 OpenCode server log channel
+
+**Traces:** NFR-REL-04, NFR-REL-03
+
+- A `LogOutputChannel` "OpenCode Server" receives the instance's stderr and any stdout after the first line, line by line, unchanged except for redaction of the password string if it ever appears.
+- `OPENCODE_LOG_LEVEL` is set from `env.logLevel` of the extension (trace and debug map to `DEBUG`, info to `INFO`, warning to `WARN`, error to `ERROR`) [VERIFY accepted values in 2.4.x]. A change of VSCode's log level applies at the next instance start.
+- The channel exists only while the extension uses its own instance.
+
+**Acceptance criteria**
+
+- AC-1 Given the instance starts, then at least one line from OpenCode appears in the "OpenCode Server" output channel (proves log output reaches the channel).
+
+## SPEC-INST-14 Uninstall leaves nothing running or changed
+
+**Traces:** NFR-REL-07.1, NFR-REL-07.2, NFR-REL-07.3
+
+- Processes: VSCode stops the extension host before uninstall; the lease ends the instance (SPEC-INST-05). No other processes exist.
+- OpenCode configuration: the extension never writes `opencode.json`, `~/.config/opencode/*`, AGENTS.md or OpenCode saved approvals unless the user chose "save" in a permission prompt (SPEC-PERM-02; this is user data the user created, not a configuration change).
+- Files the extension creates, listed in the user guide section "Removing the extension":
+  - `<globalStorageUri>`: default override and user-level client instructions, `opencode/no-workspace.db` and `instructions/no-workspace-combined.md` (empty window).
+  - `<storageUri>` per workspace: `opencode/opencode.db` (sessions), workspace-level client instructions, `instructions/combined.md`, `instance.pid` (Windows fallback only).
+  - In the repository, only if the user created it: `.opencode/vscode-instructions.md` (SPEC-CFG-03).
+- No `vscode:uninstall` script is needed for v1; VSCode removes extension storage on uninstall [VERIFY for `storageUri`; if not removed, the guide says how to delete it].
+
+**Acceptance criteria**
+
+- AC-1 Given the extension was used in a workspace, when it is uninstalled, then no `opencode` process started by it remains and `~/.config/opencode` is byte-identical to before first use (contract test with isolated HOME).
+
+## SPEC-INST-15 Environment support
+
+**Traces:** FR-CON-01, NFR-ENV-01, NFR-ENV-02, NFR-ENV-03, NFR-SEC-01
+
+- `"extensionKind": ["workspace"]`. The extension host, and with it the instance, runs where the workspace is: local, DevContainer, Remote-SSH, WSL, Codespaces.
+- Local: Linux, macOS, Windows (x64, arm64 where OpenCode ships builds). Remote side: Linux only (NFR-ENV-02).
+- No port forwarding: the instance is reached on loopback from the extension host on the same side; the webview uses `postMessage` only.
+- DevContainer auto-forwarding: VSCode may auto-forward a detected listening port to the host. The port is random and password-protected; the user guide and example devcontainer.json (NFR-DOC-03, SPEC-DIST) set `"otherPortsAttributes": {"onAutoForward": "ignore"}` [VERIFY that VSCode detects loopback-only ports in containers; if not, the note is informational].
+
+**Acceptance criteria**
+
+- AC-1 For each of local Linux, local macOS, local Windows, DevContainer, Remote-SSH, WSL and Codespaces (browser client): the smoke test "open view, new session, send prompt, receive answer" passes without any port setting by the user (release checklist, SPEC-DIST).

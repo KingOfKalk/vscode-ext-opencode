@@ -1,0 +1,152 @@
+---
+title: "Spec: Client instructions, models, agents and OpenCode configuration"
+doc_type: spec
+spec_id: SPEC-CFG
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-CFG-01, FR-CFG-02, FR-CFG-03, FR-CFG-04, FR-CFG-06, FR-CFG-07, FR-CFG-08, FR-CFG-09, FR-CFG-11, FR-CFG-12, FR-CFG-13, FR-CFG-14, FR-CFG-15, FR-CFG-16, FR-CFG-17, FR-CHAT-16]
+extension_points: [FR-CFG-05, FR-CFG-10]
+relates_to: [overview.md, instance-lifecycle.md]
+---
+
+# Spec: Client instructions, models, agents and OpenCode configuration
+
+## SPEC-CFG-01 Instance configuration
+
+**Traces:** FR-CFG-03, FR-CFG-09, FR-CHAT-16.2, FR-CFG-06.2
+
+- OpenCode loads the user's global and project configuration itself (FR-CFG-03). The extension has no OpenCode configuration of its own and never writes the user's files.
+- At spawn, `OPENCODE_CONFIG_CONTENT` (SPEC-INST-03) contains only keys the extension owns:
+
+```json
+{
+  "instructions": ["<storageUri>/instructions/combined.md (empty window: <globalStorageUri>/instructions/no-workspace-combined.md)"],
+  "experimental": { "todo": true }
+}
+```
+
+- This layer ranks above user and project config; `instructions` arrays of all layers are unioned, so the user's own instructions stay (spike F2, FR-CFG-09).
+- **Todo (FR-CHAT-16.2):** `experimental.todo` is set only if the user's configuration does not set it to `false` explicitly. Before spawn, the extension reads the OpenCode config files that 2.4.x loads (global `opencode.json`/`opencode.jsonc` in the OpenCode config dir, the file in `OPENCODE_CONFIG` if set, project `opencode.json`/`opencode.jsonc` and `.opencode/` in the folder) with a JSONC parser [VERIFY the exact file list at tag v2.4.1 `core/src/config.ts`]. If any sets `experimental.todo: false`, the key is omitted. Parse errors mean "not set".
+- After start, `GET /api/config` is read and logged at debug level (effective `instructions` and `experimental.todo`) to support troubleshooting.
+
+**Acceptance criteria**
+
+- AC-1 Given a user config with `instructions: ["mine.md"]`, then the model receives both `mine.md` and the client instructions, and the user config file is byte-identical afterwards (contract test with mock LLM, as in spike F2).
+- AC-2 Given a user config with `experimental.todo: false`, then the instance has no `todowrite` tool.
+- AC-3 Given no setting for todo, then parent and child sessions have the `todowrite` tool.
+
+## SPEC-CFG-02 Todo with an existing instance
+
+**Traces:** FR-CHAT-16.3
+
+- Applies only once FR-CON-03 (Should) is implemented. With a user-configured instance, the extension reads `GET /api/config`; IF `experimental.todo` is not `true`, THEN the chat editor shows once per workspace: "The agent's todo list is off in this OpenCode server. Set `experimental.todo: true` in your OpenCode config to see it here." with "Open guide".
+
+## SPEC-CFG-03 Instruction levels and storage
+
+**Traces:** FR-CFG-07, FR-CFG-08
+
+| Level | Stored in | Edited by | Disable |
+| --- | --- | --- | --- |
+| Default | Shipped in the extension (`dist/instructions/default.md`); optional override in `<globalStorageUri>/instructions/default.override.md` | "Edit default" creates the override from the shipped text | `opencode.instructions.default.enabled` (application scope) |
+| User | `<globalStorageUri>/instructions/user.md` | "Edit user instructions" | `opencode.instructions.user.enabled` (application scope) |
+| Workspace | `<storageUri>/instructions/workspace.md` (not committed) | "Edit workspace instructions" | `opencode.instructions.workspace.enabled` (workspace scope) |
+| Project | `.opencode/vscode-instructions.md` in the session folder (committable) | "Edit project instructions" (creates the file with a header comment if missing) | `opencode.instructions.project.enabled` (workspace scope) |
+
+- Editing opens the file in a normal text editor; saving triggers SPEC-CFG-04.
+- **Updates (FR-CFG-08):** extension updates replace only the shipped default; override, user, workspace and project files are never touched by an update.
+- **Reset (FR-CFG-08):** "Reset default instructions" deletes the override after confirmation; the shipped default applies again. If the shipped default changed since the override was created, the editor of the override shows a notice "A newer default is available" with "Compare" (diff shipped vs override).
+- Commands: `opencode.instructions.edit` (Quick Pick of the levels), `opencode.instructions.reset`, `opencode.instructions.showCombined`.
+
+**Acceptance criteria**
+
+- AC-1 Given the user edits the user level and the extension updates, then the user level text is unchanged.
+- AC-2 Given an override of the default, when the user resets, then the combined instructions contain the shipped default again.
+- AC-3 Given the project level is disabled in workspace settings, then its text is not in the combined instructions.
+
+## SPEC-CFG-04 Combined instructions file
+
+**Traces:** FR-CFG-14, FR-CFG-06.2, FR-CFG-09, FR-CFG-16
+
+- The extension writes `<storageUri>/instructions/combined.md` (the single path in `instructions`, SPEC-CFG-01): enabled levels in the order default, user, workspace, project, each preceded by a heading `## VSCode client instructions: <level>`. A disabled level is left out. All disabled: the file contains one comment line, so the path stays valid.
+- **Project level and trust (FR-CFG-16):** the project level is included only while `workspace.isTrusted`. (While untrusted the instance does not run at all, SPEC-INST-10; the rule also guards the file content if trust is revoked later.)
+- Rewritten on: start, save of any level file (a `FileSystemWatcher` covers the project file, including changes by Git checkout), a change of the enable settings, trust changes.
+- OpenCode reads the file again for the next message without a restart, for root and child sessions (spike F2). So changes apply from the next message, including child sessions (FR-CFG-14).
+
+**Acceptance criteria**
+
+- AC-1 Given all four levels with text, then `combined.md` has them in the order default, user, workspace, project.
+- AC-2 Given the user edits the workspace level between two messages, then the second message's model request contains the new text, without an instance restart (contract test with mock LLM).
+- AC-3 Given a subagent runs, then its model request contains the combined instructions.
+
+## SPEC-CFG-05 Shipped default content
+
+**Traces:** FR-CFG-06.1, FR-CFG-15
+
+- The shipped default tells the model, at least:
+  - it works inside VSCode through the extension, not the TUI;
+  - Markdown is rendered; fenced `mermaid` blocks are rendered as diagrams (prefer them for flows and architecture);
+  - file paths written as `path` or `path:line` relative to the project root become clickable links;
+  - the user sees tool calls, diffs and a todo list (when enabled) in the editor, and reviews changes according to the session's review mode.
+- **Only existing capabilities (FR-CFG-15):** each statement in `default.md` is marked with a capability tag comment, e.g. `<!-- cap:mermaid -->`. A build test fails if a tag is not in the extension's capability registry (a constant list maintained with the features). The tags are stripped when writing `combined.md`.
+- Language: English (model-facing), independent of the UI language.
+
+**Acceptance criteria**
+
+- AC-1 The build test fails when `default.md` contains a tag that is not registered.
+
+## SPEC-CFG-06 Viewing the combined instructions
+
+**Traces:** FR-CFG-17
+
+- `opencode.instructions.showCombined` opens a read-only virtual document `opencode-instructions:/combined.md` with the exact text OpenCode receives, plus a header block listing each level with its state (enabled, disabled, empty, not trusted) and a link to edit it.
+
+**Acceptance criteria**
+
+- AC-1 Given the user level is disabled, then the combined view shows "user: disabled" and its text is absent.
+
+## SPEC-CFG-07 Model and agent per session
+
+**Traces:** FR-CFG-01, FR-CFG-02, FR-CFG-11, FR-CFG-12, FR-PERM-06
+
+- **Model picker:** models from `GET /api/model`, grouped by provider, only providers that are usable (SPEC-CFG-09); shows name, context limit and cost per million tokens where known. **Agent picker:** agents from `GET /api/agent` with mode `primary` or `all`, not hidden, with description.
+- **New session (FR-CFG-11):** model = the user's pick in the new-session flow if any, else the chosen agent's configured model, else `GET /api/model/default`. Agent = OpenCode's default agent unless picked. Both are passed to `POST /api/session`.
+- **Switch during a session (FR-CFG-12):** `POST /api/session/{sessionID}/model` and `POST /api/session/{sessionID}/agent`. OpenCode applies them from the next model step, also within a running turn; the picker tooltip says "Applies from the next model step." The header updates on `session.model.selected` and `session.agent.selected`, so changes from other clients show too.
+- An agent switch in review mode "per change" recomputes the edit rules (SPEC-PERM-06).
+
+**Acceptance criteria**
+
+- AC-1 Given agent `plan` has model X in config, when the user starts a session with agent `plan`, then the header shows model X.
+- AC-2 Given a running session, when the user switches the model, then the next step's assistant message reports the new model (SPEC-CHAT-15).
+
+## SPEC-CFG-08 MCP servers and provider logins
+
+**Traces:** FR-CFG-04
+
+- A second view `opencode.status` "Status" in the OpenCode view container (collapsed by default) with two groups:
+  - **MCP servers:** from `GET /api/mcp`, live via `mcp.status.changed`: name, status (connected, connecting, failed, disabled, needs authentication), error message in the tooltip.
+  - **Providers:** from `GET /api/provider` with `GET /api/integration` and `GET /api/credential`: name, logged in or not, auth kind (key, OAuth, env).
+- The chat editor header's model picker marks models of providers that are not logged in as unavailable.
+- Extension points: FR-CFG-05 (Could) adds "Log in" actions via `/api/integration/{integrationID}/connect/*`; FR-CFG-10 (Should) adds a third group "Instructions, skills, agents, commands" with origin.
+
+**Acceptance criteria**
+
+- AC-1 Given an MCP server that fails to start, then the Status view shows it as failed with the error in the tooltip, and the state updates live when it reconnects.
+
+## SPEC-CFG-09 No usable provider
+
+**Traces:** FR-CFG-13
+
+- After start and after every credential or provider change, the extension checks whether at least one model of a logged-in provider exists. IF none, THEN:
+  - the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Open terminal" (a terminal in the session folder, where the user can run OpenCode's login command [VERIFY command name in 2.4.x]; the terminal targets this instance's DB if OS-5 shows credentials live there);
+  - Send is disabled with that hint; drafts are kept.
+
+**Acceptance criteria**
+
+- AC-1 Given an OpenCode without credentials, when the user opens a new session, then the hint is shown before they type, and Send is disabled.

@@ -1,0 +1,184 @@
+---
+title: "Spec: API client, event stream and session store"
+doc_type: spec
+spec_id: SPEC-API
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-CON-04, FR-CON-05, FR-CON-13, FR-SES-04, FR-SES-05, NFR-COMP-02, NFR-COMP-03, NFR-REL-01, NFR-PERF-01, NFR-PERF-02]
+relates_to: [overview.md, instance-lifecycle.md, adr/api-client.md]
+---
+
+# Spec: API client, event stream and session store
+
+All OpenCode traffic goes through one API client in the extension host. One session store holds the state every view renders. Views never call OpenCode directly.
+
+## SPEC-API-01 HTTP client
+
+**Traces:** NFR-COMP-02, NFR-SEC-02
+
+- Thin hand-written client over the global `fetch` of the extension host's Node runtime (Node 20 in VSCode 1.95, ADR-4), see ADR-2. Base URL from SPEC-INST-03, header `Authorization: Basic base64("opencode:" + password)` on every request.
+- Types are generated from the OpenAPI document of the pinned version (`/api/reference` or the published `openapi.json` at tag `v2.4.1`) as TypeScript types only. No runtime schema validation; responses are decoded leniently (SPEC-API-08).
+- Timeouts: 30 s for normal calls; none for the SSE stream. No automatic retry for non-idempotent calls (`POST`, `PATCH`, `DELETE`); `GET` retries once after 1 s.
+- Errors are mapped to `OpenCodeError { status, type, message, raw }`, where `type` is taken from the body (`_tag`, `type` or `name`, first present). Callers show `message` to the user and log `raw` at debug level.
+- HTTP 401 means the instance was replaced; the client stops and asks the instance manager to resync (SPEC-INST-06).
+
+**Acceptance criteria**
+
+- AC-1 Given OpenCode returns 409 with `{"_tag":"SessionBusyError","message":"..."}`, then the caller receives `type = "SessionBusyError"` and the message.
+- AC-2 Given a response with extra unknown fields, then decoding succeeds and the known fields are used.
+
+## SPEC-API-02 Event stream
+
+**Traces:** FR-CON-05, FR-SES-05, NFR-COMP-03
+
+- One `GET /api/event` SSE connection per instance, parsed line by line (`event:`, `data:`, `id:`), each `data` as one JSON event with a `type` field.
+- OpenCode sends a `server.connected` event on connect and a heartbeat about every 15 s. If no event or heartbeat arrives for 45 s, the client treats the stream as dead and reconnects.
+- Reconnect back-off: 0.5 s, 1 s, 2 s, 4 s, then every 8 s.
+- The stream has no replay. Every (re)connect is followed by a resync (SPEC-API-05). Live deltas missed during a gap are not recovered; the durable messages fetched by the resync replace them.
+
+**Acceptance criteria**
+
+- AC-1 Given the stream is connected, when no data arrives for 45 s, then the client reconnects and a resync runs.
+- AC-2 Given two clients on the same instance (extension and a TUI connected via `--server`), when the TUI renames a session, then the new title shows in the Sessions view within 1 s (FR-SES-05).
+
+## SPEC-API-03 Event mapping
+
+**Traces:** FR-SES-04, FR-SES-05, NFR-COMP-02
+
+The store reduces events by type. All events carry `sessionID` where they concern a session; events of all sessions (parents and children) arrive on the one stream.
+
+| Event types (v2.4.x) | Store effect |
+| --- | --- |
+| `session.created`, `session.updated`, `session.renamed`, `session.deleted`, `session.archived`, `session.forked`, `session.moved`, `session.metadata.updated`, `session.permissions` | Upsert or remove the session record |
+| `session.status`, `session.idle`, `session.retry.scheduled` | Server status `idle`, `busy`, `retry` |
+| `session.execution.started`, `.succeeded`, `.failed`, `.interrupted` | Turn outcome; drives done, error, cancelled |
+| `session.step.started`, `.first-token`, `.streamed`, `.ended`, `.failed` | Step lifecycle, timings, tokens, files changed (`step.ended.files`) |
+| `session.text.started`, `.delta`, `.ended`; `session.reasoning.*` | Streaming text and reasoning parts |
+| `session.tool.input.started`, `.delta`, `.ended`; `session.tool.called`, `.progress`, `.success`, `.failed` | Tool call parts (incl. `subagent`, `todowrite`) |
+| `session.message`, `session.message.content.updated` | Durable message upsert |
+| `session.usage.recorded`, `session.usage.updated` | Session tokens and cost |
+| `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages |
+| `session.compaction.started`, `.delta`, `.ended`, `.failed` | Compaction progress |
+| `session.agent.selected`, `session.model.selected` | Active agent and model |
+| `permission.asked`, `permission.replied`, `permission.rejected` | Pending permission requests |
+| `form.created`, `form.replied`, `form.cancelled` | Pending questions and forms |
+| `mcp.status.changed` | MCP server status (SPEC-CFG-08) |
+| `filesystem.changed` | Changed paths for the review manager (SPEC-CHG) |
+| anything else | Ignored, logged once per type at debug level |
+
+The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04).
+
+## SPEC-API-04 Connection state
+
+**Traces:** FR-CON-04, FR-CON-13
+
+- States: `connecting`, `connected`, `disconnected`, `error`.
+  - `connecting`: instance starting or the event stream reconnecting.
+  - `connected`: instance Running and stream open after a successful resync.
+  - `disconnected`: instance Stopped, or reconnecting failed for 30 s.
+  - `error`: instance Failed or workspace untrusted; carries the reason.
+- After 30 s in `connecting` during a reconnect, the state becomes `disconnected` and a "Retry" action appears (Status Bar tooltip, Sessions view welcome content, open chat editors). Automatic attempts continue every 8 s in the background; "Retry" forces an immediate attempt, including an instance restart if the process is gone.
+- The state is published to the Status Bar item (SPEC-SES-03) and to every chat editor (SPEC-CHAT-02).
+
+**Acceptance criteria**
+
+- AC-1 Given the stream drops and every reconnect fails, then the Status Bar shows "connecting" for 30 s, then "disconnected" with a Retry action.
+- AC-2 Given the state is `disconnected`, when the user clicks Retry and the instance is reachable, then the state becomes `connected` after the resync.
+
+## SPEC-API-05 Resync
+
+**Traces:** FR-CON-05, FR-SES-05, NFR-REL-01
+
+After every (re)connect, in this order:
+
+1. Open the event stream and buffer incoming events.
+2. Fetch in parallel: `GET /api/session` (all sessions of the instance; filter roots and children client-side by `parentID`), `GET /api/session/active`, `GET /api/permission/request` (all pending permissions), `GET /api/form` (all pending forms).
+3. For each session with an open chat editor: `GET /api/session/{sessionID}/message` (latest page) and `GET /api/session/{sessionID}/inbox`.
+4. Replace the store's server-derived state with the snapshot, keeping client-only state (review state, unattended flag, interrupted flag, unsent input).
+5. Apply buffered events whose effect is newer than the snapshot (dedupe by event `id` or by entity `time.updated`), then switch to live reduction.
+6. Withdraw prompts for permissions and forms that are no longer pending (FR-PERM-10).
+
+- Unsent input lives in the webview (SPEC-CHAT-06) and is never touched by a resync.
+
+**Acceptance criteria**
+
+- AC-1 Given the user typed text in a chat editor, when the connection drops and comes back, then the text is still in the input box.
+- AC-2 Given a permission request was answered in another client during a disconnect, when the resync finishes, then the extension no longer shows that request.
+- AC-3 Given a turn finished during a disconnect, then after the resync the chat editor shows the final answer.
+
+## SPEC-API-06 Session status
+
+**Traces:** FR-SES-04, FR-SES-08, FR-UI-08
+
+The store derives one display status per session (glossary "Session status"), highest first:
+
+| Display status | Condition |
+| --- | --- |
+| waiting for permission | at least one pending permission request for the session |
+| waiting for answer | at least one pending form for the session |
+| waiting for review | review manager has unresolved changes (SPEC-CHG-06) |
+| working | server status `busy` or `retry` |
+| error | last turn outcome `failed` |
+| cancelled | last turn outcome `interrupted` by the user or by a stop command |
+| interrupted | client flag from SPEC-INST-07 |
+| done | last turn outcome `succeeded` and the chat editor has not been the active editor since |
+| idle | otherwise |
+
+- **Counts and cascades use the server status, not the display status:** a session counts as "working" (FR-UI-08), as a running subagent, and as a target of cancel cascades and stop confirmations while its server status is `busy` or `retry`, even if its display status is a waiting status. "Waiting for the user" counts use the three waiting statuses. So a busy session waiting for permission counts in both.
+- Statuses of child sessions are derived the same way; a parent additionally exposes `runningChildren` (SPEC-SUB-04).
+
+**Acceptance criteria**
+
+- AC-1 Given a working session with a pending permission, then its status is "waiting for permission".
+- AC-2 Given a session finished while its chat editor was in a background tab, then it shows "done" until the user activates the tab, then "idle".
+
+## SPEC-API-07 Several sessions and clients at once
+
+**Traces:** FR-SES-04, NFR-COMP-03
+
+- The store holds any number of sessions; events are routed by `sessionID`. Streaming in one session never blocks another.
+- The extension makes no assumption that it is the only client: it never caches server state across a resync, sends prompts through `POST .../prompt` (OpenCode's inbox orders concurrent prompts), and treats permission and form replies from others as normal events.
+
+**Acceptance criteria**
+
+- AC-1 Given three sessions streaming at once, then each chat editor shows only its own output and all three statuses update independently.
+
+## SPEC-API-08 Lenient decoding and unknown content
+
+**Traces:** NFR-COMP-02
+
+- Events and responses are plain JSON objects. Each reducer reads only the fields it needs, with defaults for missing optional fields. A missing required field drops that one event and logs a warning with the event type; the stream continues.
+- Unknown event types: ignored (SPEC-API-03).
+- Unknown message parts or tool names: stored as `{kind: "unknown", type, raw}` and rendered by the generic block in SPEC-CHAT-04 (type name, collapsed JSON).
+
+**Acceptance criteria**
+
+- AC-1 Given an event `{"type":"session.future.thing", ...}`, then nothing fails and the log has one debug line.
+- AC-2 Given a tool call with tool name `newtool`, then the chat editor shows a generic tool block "newtool" with its input and output.
+
+## SPEC-API-09 Keeping displayed content
+
+**Traces:** NFR-REL-01
+
+- Durable content (messages, parts, tool results) is stored by OpenCode in its DB and survives any crash.
+- Live-only content: text, reasoning and tool-input deltas of a step that has not ended. The store keeps the accumulated delta text per part. If the instance ends while a part is still streaming, the store keeps that text and marks the part `incomplete`; after the resync it is shown under the durable history with the note "Incomplete: OpenCode stopped before this was saved." until the session receives a new message.
+- If the extension host crashes, the webview's own state (SPEC-CHAT-06) holds the rendered history of the open chat editors, so the restored editor shows it at once, then replaces it with the resynced history.
+
+**Acceptance criteria**
+
+- AC-1 Given an answer is half streamed, when the OpenCode process is killed, then after the automatic restart the half answer is still visible, marked incomplete.
+
+## SPEC-API-10 Delivery to views
+
+**Traces:** NFR-PERF-01 (guideline), NFR-PERF-02 (guideline)
+
+- Store changes for a chat editor are coalesced and posted as one `patch` message at most every 50 ms (and immediately for the first token of a step and for prompts).
+- Message history is loaded per page (`GET /api/session/{sessionID}/message` with cursor, 50 messages per page); older pages load when the user scrolls to the top. The webview renders messages in a virtualized list (SPEC-CHAT-03).
+- Native views (Sessions tree, Status Bar) are refreshed at most every 250 ms.

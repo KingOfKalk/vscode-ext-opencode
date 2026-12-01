@@ -1,0 +1,102 @@
+---
+title: "Spec: Subagents and child sessions"
+doc_type: spec
+spec_id: SPEC-SUB
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-SUB-01, FR-SUB-02, FR-SUB-03, FR-SUB-04, FR-SUB-05, FR-SUB-06, FR-SUB-07, FR-CHAT-21, FR-CHG-11]
+relates_to: [overview.md, chat-editor.md, changes-review.md, permissions-modes.md, sessions-statusbar.md]
+---
+
+# Spec: Subagents and child sessions
+
+In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` = parent). The `subagent` tool returns at once; the child runs in the background and its result reaches the parent as a `<background-result kind="subagent">` message each time the child goes idle. Interrupting the parent does not stop children (see the OpenCode agents docs).
+
+## SPEC-SUB-01 Session tree
+
+**Traces:** FR-SUB-05, FR-SUB-03
+
+- The store keeps `children(sessionID)` from `parentID` of all sessions (the session list has no `parentID` filter in 2.4.1; the store filters client-side) and updates it on `session.created` and `session.deleted`.
+- Child events are routed like any session's (SPEC-API-07); each child has its own messages, status, usage, changes and pending prompts.
+- Depth is not limited by the extension (OpenCode's `experimental.subagent_depth` defaults to 1); all functions work recursively.
+
+## SPEC-SUB-02 Subagent block in the parent stream
+
+**Traces:** FR-SUB-01, FR-SUB-02
+
+- A `subagent` tool call renders as a subagent block instead of a generic tool block: agent name (from input `agent`), task (input `description`, with the full `prompt` behind "Show prompt"), status (`starting`, `working`, `waiting for you`, `done`, `failed`, `cancelled`, derived from the child session's display status), duration, usage of the child tree (SPEC-CHAT-14 formula), and the result.
+- The result is the text of the matching `<background-result kind="subagent">` message in the parent (collapsed after 10 lines). Background-result messages are not shown a second time as separate user messages; they appear inside their block.
+- "Open" (and a click on the agent name) opens the child session in its own chat editor tab (SPEC-CHAT-01); the child's ID comes from the tool's result metadata `sessionID` or the first `session.tool.progress` event.
+- In the Sessions view, the child appears under its parent (SPEC-SES-01).
+
+**Acceptance criteria**
+
+- AC-1 Given the agent calls subagent `explore` with task "find config loading", then the parent stream shows a block "explore: find config loading, working", which turns "done" with the result text when the child finishes.
+- AC-2 Given that block, when the user clicks "Open", then a new tab shows the child session streaming live.
+
+## SPEC-SUB-03 Child prompts shown in the parent
+
+**Traces:** FR-SUB-04, FR-SUB-07.1
+
+- Permission requests, forms and review holds of any descendant session are shown in the pending area of the root session's chat editor (and of every open ancestor), labelled "from subagent <name>", and in the child's own chat editor.
+- Answers go to the child's routes (`/api/session/{childID}/permission/{requestID}/reply`, `/api/session/{childID}/form/{formID}/reply`). After an answer in either place, the other card is removed by the normal event flow (SPEC-PERM-08).
+
+**Acceptance criteria**
+
+- AC-1 Given a subagent asks to run `rm -rf build`, then the parent chat editor shows the card labelled with the subagent's name; allowing it there lets the child continue, and the child's chat editor no longer shows the card.
+
+## SPEC-SUB-04 Task end
+
+**Traces:** FR-CHG-11, FR-PERM-08
+
+- A task of root session R starts with a user message to R and ends when all of these hold: R and every descendant have server status `idle`; R has no undelivered inbox entry (`GET /api/session/{sessionID}/inbox` empty, which includes background results waiting for delivery [VERIFY that background results go through the inbox in 2.4.x]); no `session.execution.started` arrived for R or a descendant after the last idle; and this has held for 1 s.
+- A task can span several turns of R: the first one and each follow-up turn started by a `<background-result>`. All of them belong to the task.
+- At task end the review manager builds the result summary (SPEC-CHG-10), the session gets "done" or "waiting for review", and notifications fire (SPEC-PERM-07).
+- The store exposes `runningChildren(R)` = number of descendants with server status `busy` or `retry` (SPEC-API-06); the Status Bar counts running subagents as the sum over all root sessions (SPEC-SES-03).
+
+**Acceptance criteria**
+
+- AC-1 Given the parent turn ends while a subagent still works, then no result summary appears; it appears 1 s after the subagent and the parent's follow-up turn are both idle.
+
+## SPEC-SUB-05 Cancel including children
+
+**Traces:** FR-CHAT-21, FR-SUB-07.3
+
+- Cancel on a session S (SPEC-CHAT-07, SPEC-INST-08):
+  1. Interrupt S with `POST /api/session/{sessionID}/interrupt`, so it cannot start new subagents.
+  2. Collect all descendants of S with server status `busy` or `retry` (including those waiting for permission, an answer or review, SPEC-API-06) and interrupt them, deepest first.
+  3. Re-check after 2 s: interrupt S again if it started a new turn (for example, from a background result of an interrupted child), and interrupt any descendant that is busy again or new [VERIFY whether 2.4.x starts a parent turn on an interrupted child].
+- Cancel in a child's chat editor interrupts only that child and its descendants; the parent continues and receives OpenCode's notification.
+
+**Acceptance criteria**
+
+- AC-1 Given a parent with two working subagents, when the user cancels the parent, then within 3 s all three sessions are no longer working and each shows "cancelled".
+
+## SPEC-SUB-06 Child session chat editor
+
+**Traces:** FR-SUB-07.1, FR-SUB-07.2, FR-SUB-07.3, FR-SUB-07.4, FR-SUB-02
+
+- A child's chat editor is a normal chat editor (SPEC-CHAT) with these differences:
+  - Header shows "Subagent <name> of <parent title>" with a link to the parent.
+  - Pending area: its own permission requests, forms and review holds, answerable there (FR-SUB-07.1).
+  - Changes: its change lists and diffs, accept and discard (FR-SUB-07.2); its changes also appear in the parent's result summary.
+  - Stop: cancels the child (SPEC-SUB-05, FR-SUB-07.3).
+  - Input box: read-only while the child is working, with the placeholder "The subagent is working. You can answer its requests above." (FR-SUB-07.4). When the child is idle, the input is enabled; a message is sent to the child session, and the placeholder says "Messages go to this subagent session."
+- Mode controls show the inherited modes; changing them affects only the child.
+
+**Acceptance criteria**
+
+- AC-1 Given a working child, then its input box cannot be typed in, while its permission cards can be answered and Stop works.
+
+## SPEC-SUB-07 Subagents in the mention list
+
+**Traces:** FR-SUB-06
+
+- Specified in SPEC-CHAT-09: separate "Subagents" group, agent icon, sent as `agents` in the prompt.

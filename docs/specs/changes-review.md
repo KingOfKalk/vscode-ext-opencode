@@ -1,0 +1,185 @@
+---
+title: "Spec: Changes and review"
+doc_type: spec
+spec_id: SPEC-CHG
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+traces: [FR-CHG-01, FR-CHG-02, FR-CHG-03, FR-CHG-04, FR-CHG-05, FR-CHG-06, FR-CHG-07, FR-CHG-08, FR-CHG-09, FR-CHG-10, FR-CHG-11, FR-CHG-12, FR-CHG-15, FR-CHG-16, FR-CHG-17, FR-CHG-18, FR-CHG-19, FR-CHG-20, FR-CHG-21]
+extension_points: [FR-CHG-13, FR-CHG-14]
+relates_to: [overview.md, permissions-modes.md, subagents.md]
+---
+
+# Spec: Changes and review
+
+The review manager lists what the agent changed, shows it as diffs, lets the user accept or discard per file, and drives revert. Review mode "per change" holds edits before they are written; that hold is implemented in the permission broker (SPEC-PERM-06), and this spec covers what the user sees and does with changes.
+
+## Terms
+
+- **Turn:** the work on one user message in one session (OpenCode's diff unit, `GET /api/session/{sessionID}/diff` "from the first prompt after the session was last idle until its next idle marker").
+- **Task:** a turn of a root session plus all turns its child sessions ran until the root is idle and no child runs (PRD glossary; detection in SPEC-SUB-04).
+- **Change:** one file's difference within a turn or task. Kinds: `added`, `modified`, `deleted` (OpenCode `FileDiff.status`). Renames appear as `deleted` plus `added`.
+- **Review state per change:** `pending` (held, not yet written; "per change" only), `unreviewed`, `accepted`, `discarded`, `rejected`.
+
+## SPEC-CHG-01 Change model and sources
+
+**Traces:** FR-CHG-01
+
+- When a step ends with files (`session.step.ended` with `files`), the review manager fetches `GET /api/session/{sessionID}/diff` for the current turn twice: with `context=3` (compact) and without `context` (full-file patch). Results are cached per (session, turn, path).
+- For a held edit ("per change"), the change comes from the permission request's `metadata` (`files: [FileDiff]` for `edit`/`write`, `diff` plus `files` for `patch`) before anything is written.
+- Both sides of each change are reconstructed from the full-file patch, so no extra file reads of OpenCode's snapshots are needed.
+- Review states are stored in `Session.metadata["vscodeExt.review"]` as `{[turnID]: {[path]: state}}` so they survive reloads (SPEC-CHG-11).
+
+**Acceptance criteria**
+
+- AC-1 Given the agent edits two files in one turn, then the chat editor lists both files under that answer, and the session's "Changes" list shows them grouped by message.
+
+## SPEC-CHG-02 Change lists in the chat editor
+
+**Traces:** FR-CHG-01, FR-CHG-08, FR-CHG-18
+
+- **Per message:** under each answer that changed files, a "Changed files (n)" block lists path, kind and `+added -removed` line counts; each entry expands to the compact diff (SPEC-CHG-03).
+- **Per session:** a header button "Changes (n)" opens a panel with all changed files of the session grouped by message, newest first, with their review state.
+- **Non-text changes (FR-CHG-18):** IF a change is a binary file (NUL byte in the first 8 KB of either side), larger than `opencode.diff.maxTextSizeKB` (default 512), deleted, or part of a rename pair, THEN it is listed with its kind and size (`workspace.fs.stat`; size of the removed file for deletions) and no text diff is rendered. Accept and discard still work.
+
+**Acceptance criteria**
+
+- AC-1 Given the agent adds a 2 MB PNG, then the list shows "added, binary, 2.0 MB" without a diff.
+- AC-2 Given the agent deletes `old.ts`, then the list shows "deleted, 1.2 KB" and "Discard" restores the file.
+
+## SPEC-CHG-03 Compact diff and whole-file view
+
+**Traces:** FR-CHG-08, FR-CHG-09
+
+- The first view of every change is a compact diff in the chat editor: only changed hunks with three lines of context around each, colored with `--vscode-diffEditor-insertedTextBackground` and `--vscode-diffEditor-removedTextBackground`, with line numbers of both sides.
+- One button "Whole file" switches that change in place to the whole new file with added and changed lines highlighted and removed lines shown struck through at their position; the same button ("Compact") switches back.
+- A second button "Open diff" opens the native diff editor (SPEC-CHG-04).
+
+**Acceptance criteria**
+
+- AC-1 Given a 400-line file with one changed line, then the compact diff shows 8 lines (3 context, the removed and the added line, 3 context) or fewer at file edges.
+- AC-2 One click on "Whole file" shows the whole file with the change highlighted; one click on "Compact" restores the compact view.
+
+## SPEC-CHG-04 Native diff editor
+
+**Traces:** FR-CHG-02, FR-CHG-11
+
+- A `TextDocumentContentProvider` for the scheme `opencode-before` serves the before side: `opencode-before:/<path>?session=<id>&turn=<id>` (or `task=<id>`).
+- "Open diff" runs `vscode.diff(beforeUri, fileUri, "<name> (before agent change) vs. current")`. The right side is the real workspace file, so the user can edit it there.
+- For a held change ("per change"), the right side is a read-only `opencode-after:` document with the proposed content, because the file is not written yet.
+- For a set of changes (result summary, session list), "Open all" runs `vscode.changes(title, [[fileUri, beforeUri, afterUri], ...])` (multi-file diff editor).
+
+**Acceptance criteria**
+
+- AC-1 Given a modified file, when the user clicks "Open diff", then VSCode's diff editor opens with the before content left and the current file right.
+- AC-2 Given a result summary with 4 files, when the user clicks "Open all", then the multi-file diff editor lists the 4 files.
+
+## SPEC-CHG-05 Accept and discard per file
+
+**Traces:** FR-CHG-03, FR-CHG-15.2
+
+- **Accept:** sets the state `accepted`; no file operation.
+- **Discard (after the write):** reverts only this change: the extension applies the reverse of the change's patch to the current file with a `WorkspaceEdit` (works for open and closed files, undoable with VSCode's undo), then saves it. IF the reverse patch does not apply cleanly (a later turn or the user changed the same lines), THEN a modal offers "Restore the content before this change (overwrites later changes)" or "Cancel". IF the file has unsaved changes in an editor, THEN discard is blocked with "Save or revert your unsaved changes to <name> first." (FR-CHG-07). Added files are deleted; deleted files are recreated. Then the extension tells the agent with `POST /api/session/{sessionID}/synthetic` `{text: "The user discarded your changes to <path>; the file is back to its content before your change.", resume: false}`. State becomes `discarded`.
+- When accept and discard are offered depends on the review mode (FR-CHG-03): "per change" before the write (SPEC-CHG-09), "per task" in the result summary after the task, "none" at any time in the change lists (never required).
+- Discard while the session works is allowed for files whose change is complete; the synthetic message is queued by OpenCode for the next step.
+- Extension point FR-CHG-14 (Should): discard per hunk after the write via the same `WorkspaceEdit` path.
+
+**Acceptance criteria**
+
+- AC-1 Given an unreviewed modified file, when the user discards it, then the file has its old content on disk, an open editor shows it, and the session's next model request contains the synthetic note (contract test).
+- AC-2 Given a discarded file, when the user presses Ctrl+Z in its editor, then VSCode's undo brings back the agent's version.
+
+## SPEC-CHG-06 Waiting for review
+
+**Traces:** FR-CHG-16
+
+- "Per change": the session is "waiting for review" while any held edit request of the session or its children is unanswered.
+- "Per task": the session is "waiting for review" from task end until every change in the result summary is `accepted` or `discarded`.
+- "None": never "waiting for review".
+- The status feeds SPEC-API-06 and so the Sessions view, badge, Status Bar and notifications.
+
+**Acceptance criteria**
+
+- AC-1 Given "per task" and a finished task with 3 changed files, then the session shows "waiting for review" until all 3 are accepted or discarded, then "done" or "idle".
+
+## SPEC-CHG-07 Revert and undo revert
+
+**Traces:** FR-CHG-04, FR-CHG-05, FR-CHG-19, FR-CHG-20
+
+- Each user message has the action "Revert to before this message" (also `/undo` for the last one, SPEC-CHAT-08).
+- **Pre-check (FR-CHG-19):** the extension collects the files changed in this and all later turns (including child sessions started in them) and compares each file's current content with the agent's last after state. IF any differ (the user or another tool changed them), THEN a modal lists them: "Reverting will overwrite changes not made by the agent in: a.ts, b.ts" with "Revert anyway" and "Cancel". It also lists files OpenCode cannot restore: ignored files, untracked files over 2 MiB, files outside the session folder (OpenCode snapshot limits), with "These files will not be restored."
+- **Revert:** `POST /api/session/{sessionID}/revert/stage` `{messageID, files: true}`. Later messages are shown dimmed with a banner "Reverted to before this message. Undo revert". The revert is committed by OpenCode with the next prompt (or `revert/commit`).
+- **Undo revert (FR-CHG-05):** "Undo revert" (also `/redo`) calls `DELETE /api/session/{sessionID}/revert`; available until the next message is sent.
+- IF OpenCode rejects the revert (error response), THEN the extension shows "Revert not possible: <reason>" with OpenCode's message and changes nothing.
+- **While working (FR-CHG-20):** all revert actions are disabled while the session or any of its descendants has server status `busy` or `retry`, with the tooltip "Stop the agent first to revert." OpenCode's `SessionBusyError` is handled the same way if it still occurs.
+
+**Acceptance criteria**
+
+- AC-1 Given three turns, when the user reverts to before turn 2, then the files are back to the state before turn 2, turns 2 and 3 are dimmed, and "Undo revert" restores everything.
+- AC-2 Given the user edited `a.ts` after turn 3, when they revert, then the modal names `a.ts` before anything changes.
+- AC-3 Given the session is working, then "Revert" is disabled.
+
+## SPEC-CHG-08 Files changed under open editors
+
+**Traces:** FR-CHG-06, FR-CHG-07
+
+- **No unsaved changes:** VSCode reloads a non-dirty document from disk when the file changes; the extension does nothing that blocks this (no own document model for workspace files). The editor shows the new content without a dialog.
+- **Unsaved changes:** on `filesystem.changed` (or a `FileSystemWatcher` event) for a path that has a dirty `TextDocument` and is in a change of the agent, the extension shows a warning Notification "OpenCode changed <name>, which has unsaved changes." with "Compare" (`workbench.files.action.compareWithSaved` on that document), "Keep my version" (no action; VSCode's save conflict handling applies on save) and "Use agent's version" (`workbench.action.files.revert` on that document). Neither version is discarded without a user action.
+- In "per change", the hold prompt for such a file shows "This file has unsaved changes in the editor." before the user accepts.
+
+**Acceptance criteria**
+
+- AC-1 Given `a.ts` is open and saved, when the agent edits it, then the editor shows the new content without a dialog.
+- AC-2 Given `a.ts` has unsaved edits, when the agent edits it, then the Notification appears, the buffer keeps the user's text, and the disk has the agent's text.
+
+## SPEC-CHG-09 Review mode "per change" (user side)
+
+**Traces:** FR-CHG-21, FR-CHG-15.1, FR-PERM-09
+
+- The permission broker turns every edit-tool call into a held request (SPEC-PERM-06). The pending area shows one "Review change" card per request: tool, file(s), compact diff of each file (a `patch` call can hold several files), "Accept", "Reject", and a feedback field.
+- **Accept:** reply `once`. The file is written by OpenCode; state `accepted`. The extension never replies `always` to an edit request.
+- **Reject (FR-CHG-15.1):** if other requests of the same step are pending, the cascade confirmation of SPEC-PERM-08 is shown first (FR-PERM-11). Then reply `reject` with `message` = the user's feedback, or "The user rejected this change." if empty. Nothing is written; OpenCode returns the feedback to the model. State `rejected`.
+- Formatters can change the written content after approval; the change list then shows the actual written diff, and differences from the approved preview are marked "changed by formatter".
+- Shell commands that change files are not held; they fall under the approval mode (SPEC-PERM-04).
+
+**Acceptance criteria**
+
+- AC-1 Given "per change", when the agent calls `edit` on `a.ts`, then the file is unchanged on disk until the user clicks Accept, and is written right after.
+- AC-2 Given a `patch` call on 3 files, then one card shows 3 diffs and one decision covers all 3.
+- AC-3 Given the user rejects with "use a map instead", then `a.ts` is unchanged and the next model request contains that feedback.
+
+## SPEC-CHG-10 Result summary
+
+**Traces:** FR-CHG-11, FR-CHG-10
+
+- At task end (SPEC-SUB-04), the chat editor of the root session appends a "Task result" block: the agent's final answer (last assistant text of the last root turn of the task, collapsed after 10 lines) and the combined change set of the task.
+- **Combined set:** union of the changed files of all root turns of the task (the first turn and the follow-ups after background results) and of every child session turn that ran during the task. Per file, before = the earliest before state in the task, after = the current working copy. A file changed by parent and child appears once.
+- Actions: per file "Accept", "Discard", "Open diff"; for all "Accept all", "Discard all", "Open all" (SPEC-CHG-04).
+- In "per task" and "none", the agent is never held for review (FR-CHG-10): the summary is informative, the next message can be sent at once. In "none" the block is shown too; its files stay reviewable and revertible later.
+
+**Acceptance criteria**
+
+- AC-1 Given a task where the parent edits `a.ts` and a subagent edits `a.ts` and `b.ts`, then the result summary lists `a.ts` once and `b.ts`, each diffed from the state before the task.
+- AC-2 Given "per task", then the user can send a new message while the summary has unreviewed files; the session stays "waiting for review" in the Sessions view until reviewed.
+
+## SPEC-CHG-11 Review mode per session and defaults
+
+**Traces:** FR-CHG-12, FR-CHG-17.1, FR-CHG-17.2, FR-CHG-17.3
+
+- Modes: `perChange`, `perTask`, `none`; picker in the chat editor header (SPEC-CHAT-02) and command `opencode.session.setReviewMode`.
+- **Default (FR-CHG-17.1):** new root sessions start with `opencode.reviewMode.default` (default `perTask`) and approval mode "as configured". Extension point FR-CHG-13 (Should): `opencode.reviewMode.byAgent` and `opencode.reviewMode.byModel` maps override the default.
+- **Change during a session:** takes effect for the next edit-tool call. Switching away from `perChange` while edit cards are pending leaves those cards in place (they still need an answer).
+- **Child sessions (FR-CHG-17.2):** inherit the parent's review and approval modes. OpenCode copies `Session.metadata` to children [VERIFY OS-1]; on `session.created` with a `parentID`, the extension checks the child's metadata and writes the parent's modes if missing. Mode changes on a parent apply to its running children too.
+- **Persistence (FR-CHG-17.3):** modes are stored in `Session.metadata["vscodeExt.modes"] = {review, approval}` via `PATCH /api/session/{sessionID}`, so they survive reloads and restarts.
+
+**Acceptance criteria**
+
+- AC-1 Given a new session and no setting changed, then its header shows "Review: per task" and "Approval: as configured".
+- AC-2 Given a parent in "per change", when it starts a subagent, then the subagent's edits are held too.
+- AC-3 Given a session set to "none", when the window reloads, then it is still "none".

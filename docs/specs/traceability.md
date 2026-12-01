@@ -1,0 +1,227 @@
+---
+title: "Traceability: PRD v0.6 to specs"
+doc_type: traceability
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-11-29
+updated: 2026-11-29
+language: en
+derived_from:
+  prd: ../prd/prd-opencode-vscode-extension.md
+  prd_version: "0.6"
+coverage:
+  requirements: 161
+  must: 126
+  must_without_spec: 0
+generated_by: "script over the specs' Traces lines and extension_points frontmatter"
+---
+
+# Traceability: PRD v0.6 to specs
+
+## Split PRD rows
+
+Compound PRD rows are split here into sub-IDs. The PRD text is unchanged; the specs trace to the sub-IDs. Rows of FR-WT-06 (Could, after v1) are not split yet.
+
+| Sub-ID | Part of the PRD row |
+| --- | --- |
+| FR-CON-09.1 | Each window uses its own instance, not shared with other windows |
+| FR-CON-09.2 | Settings and user guide state that sessions in the own database are visible only in a TUI connected to this instance |
+| FR-CON-14.1 | Commands to stop and to restart the own instance |
+| FR-CON-14.2 | Confirmation before working sessions are cancelled |
+| FR-CHAT-07.1 | OpenCode slash commands (built-in and custom) with autocompletion in the input box |
+| FR-CHAT-07.2 | Built-ins OpenCode leaves to the client (/undo, /redo, /compact, /models, /agents, /new) are implemented by the extension |
+| FR-CHAT-16.1 | Todo list shown live with item status and reachable without scrolling back |
+| FR-CHAT-16.2 | Todo tool enabled in the own instance unless the user's config explicitly disables it |
+| FR-CHAT-16.3 | With an existing instance (FR-CON-03) and the todo tool disabled, say how to enable it |
+| FR-CHG-15.1 | A change rejected in "per change" is not written and the rejection is reported to the agent |
+| FR-CHG-15.2 | A change discarded after the write is restored and the discard is reported to the agent |
+| FR-CHG-17.1 | New sessions start with review "per task" and approval "as configured" unless another default review mode is set |
+| FR-CHG-17.2 | Child sessions inherit their parent's modes |
+| FR-CHG-17.3 | Modes persist across window reloads |
+| FR-PERM-01.1 | The request is shown with tool, target and "allow once", "allow always", "deny" |
+| FR-PERM-01.2 | "Allow always" applies to the current session only unless saved as an OpenCode saved approval |
+| FR-CFG-06.1 | Content of the client instructions (VSCode, Mermaid, clickable paths) |
+| FR-CFG-06.2 | Delivery in the own instance as instance configuration (instructions file), applying to child sessions |
+| FR-SUB-07.1 | In a child's chat editor: answer its permission requests and questions |
+| FR-SUB-07.2 | In a child's chat editor: review its changes |
+| FR-SUB-07.3 | In a child's chat editor: cancel it |
+| FR-SUB-07.4 | Its input box is read-only while the subagent works |
+| NFR-UX-01.1 | Fully operable by keyboard |
+| NFR-UX-01.2 | Every control has an accessible name |
+| NFR-UX-01.3 | New agent output and pending requests are announced to screen readers |
+| NFR-REL-07.1 | No running processes left after uninstall |
+| NFR-REL-07.2 | The user's OpenCode configuration is not changed |
+| NFR-REL-07.3 | The user guide lists the files the extension creates and how to remove them |
+
+## Matrix
+
+Status: "specified" = covered by spec items with acceptance criteria; "extension point" = Should/Could, only the plug-in point is described (spec file in brackets); "after v1" = not covered in these specs.
+
+| PRD ID | Prio | Spec items | Status |
+| --- | --- | --- | --- |
+| FR-CON-01 | Must | SPEC-INST-12, SPEC-INST-15 | specified |
+| FR-CON-02 | Must | SPEC-INST-02, SPEC-INST-03 | specified |
+| FR-CON-03 | Should | - | extension point (instance-lifecycle) |
+| FR-CON-04 | Must | SPEC-API-04, SPEC-SES-03 | specified |
+| FR-CON-05 | Must | SPEC-API-02, SPEC-API-05, SPEC-CHAT-06, SPEC-INST-06 | specified |
+| FR-CON-06 | Must | SPEC-INST-01 | specified |
+| FR-CON-07 | Must | SPEC-INST-05, SPEC-INST-06 | specified |
+| FR-CON-08 | Should | - | extension point (instance-lifecycle) |
+| FR-CON-09 | Must | SPEC-DIST-03 (FR-CON-09.2), SPEC-INST-03 (FR-CON-09.1), SPEC-INST-04 (FR-CON-09.1), SPEC-INST-11 (FR-CON-09.2) | specified |
+| FR-CON-10 | Must | SPEC-INST-06, SPEC-INST-07 | specified |
+| FR-CON-11 | Must | SPEC-CHAT-01, SPEC-INST-07, SPEC-INST-09 | specified |
+| FR-CON-12 | Must | SPEC-INST-03, SPEC-INST-12 | specified |
+| FR-CON-13 | Must | SPEC-API-04 | specified |
+| FR-CON-14 | Must | SPEC-INST-08 (FR-CON-14.1), SPEC-INST-08 (FR-CON-14.2) | specified |
+| FR-CHAT-01 | Must | SPEC-CHAT-01 | specified |
+| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified |
+| FR-CHAT-03 | Must | SPEC-CHAT-03 | specified |
+| FR-CHAT-04 | Must | SPEC-CHAT-04 | specified |
+| FR-CHAT-05 | Must | SPEC-CHAT-07 | specified |
+| FR-CHAT-06 | Must | SPEC-CHAT-05 | specified |
+| FR-CHAT-07 | Must | SPEC-CHAT-08 (FR-CHAT-07.1), SPEC-CHAT-08 (FR-CHAT-07.2) | specified |
+| FR-CHAT-08 | Must | SPEC-CHAT-02, SPEC-CHAT-14 | specified |
+| FR-CHAT-09 | Could | - | extension point (chat-editor) |
+| FR-CHAT-10 | Must | SPEC-CHAT-02 | specified |
+| FR-CHAT-22 | Must | SPEC-CHAT-03 | specified |
+| FR-CHAT-11 | Must | SPEC-CHAT-10 | specified |
+| FR-CHAT-12 | Must | SPEC-CHAT-10 | specified |
+| FR-CHAT-13 | Must | SPEC-CHAT-10 | specified |
+| FR-CHAT-14 | Rejected | - | rejected |
+| FR-CHAT-15 | Could | - | extension point (chat-editor) |
+| FR-CHAT-16 | Must | SPEC-CHAT-02 (FR-CHAT-16.1), SPEC-CHAT-13 (FR-CHAT-16.1), SPEC-CFG-01 (FR-CHAT-16.2), SPEC-CFG-02 (FR-CHAT-16.3) | specified |
+| FR-CHAT-17 | Must | SPEC-CHAT-15 | specified |
+| FR-CHAT-18 | Should | - | extension point (chat-editor) |
+| FR-CHAT-19 | Could | - | extension point (chat-editor) |
+| FR-CHAT-20 | Must | SPEC-CHAT-16 | specified |
+| FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
+| FR-CTX-01 | Must | SPEC-CHAT-09 | specified |
+| FR-CTX-02 | Must | SPEC-CHAT-09 | specified |
+| FR-CTX-03 | Should | - | extension point (chat-editor) |
+| FR-CTX-04 | Should | - | extension point (chat-editor) |
+| FR-CTX-05 | Must | SPEC-CHAT-05, SPEC-CHAT-09 | specified |
+| FR-CTX-06 | Could | - | extension point (chat-editor) |
+| FR-CTX-07 | Must | SPEC-CHAT-09 | specified |
+| FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified |
+| FR-CHG-02 | Must | SPEC-CHG-04 | specified |
+| FR-CHG-03 | Must | SPEC-CHG-05 | specified |
+| FR-CHG-04 | Must | SPEC-CHG-07 | specified |
+| FR-CHG-05 | Must | SPEC-CHG-07 | specified |
+| FR-CHG-06 | Must | SPEC-CHG-08 | specified |
+| FR-CHG-07 | Must | SPEC-CHG-08 | specified |
+| FR-CHG-08 | Must | SPEC-CHG-02, SPEC-CHG-03 | specified |
+| FR-CHG-09 | Must | SPEC-CHG-03 | specified |
+| FR-CHG-10 | Must | SPEC-CHG-10 | specified |
+| FR-CHG-11 | Must | SPEC-CHG-04, SPEC-CHG-10, SPEC-SUB-04 | specified |
+| FR-CHG-12 | Must | SPEC-CHG-11 | specified |
+| FR-CHG-21 | Must | SPEC-CHG-09, SPEC-PERM-06 | specified |
+| FR-CHG-13 | Should | - | extension point (changes-review) |
+| FR-CHG-14 | Should | - | extension point (changes-review) |
+| FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified |
+| FR-CHG-16 | Must | SPEC-CHG-06 | specified |
+| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified |
+| FR-CHG-18 | Must | SPEC-CHG-02 | specified |
+| FR-CHG-19 | Must | SPEC-CHG-07 | specified |
+| FR-CHG-20 | Must | SPEC-CHG-07 | specified |
+| FR-PERM-01 | Must | SPEC-PERM-02 (FR-PERM-01.1), SPEC-PERM-02 (FR-PERM-01.2) | specified |
+| FR-PERM-02 | Must | SPEC-SES-03, SPEC-SES-05 | specified |
+| FR-PERM-03 | Must | SPEC-PERM-03 | specified |
+| FR-PERM-04 | Must | SPEC-PERM-05 | specified |
+| FR-PERM-05 | Must | SPEC-PERM-04 | specified |
+| FR-PERM-06 | Must | SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01 | specified |
+| FR-PERM-07 | Must | SPEC-PERM-04 | specified |
+| FR-PERM-08 | Must | SPEC-PERM-07, SPEC-SUB-04 | specified |
+| FR-PERM-09 | Must | SPEC-CHG-09, SPEC-PERM-04, SPEC-PERM-06 | specified |
+| FR-PERM-10 | Must | SPEC-PERM-08 | specified |
+| FR-PERM-11 | Must | SPEC-PERM-08 | specified |
+| FR-PERM-12 | Should | - | extension point (permissions-modes) |
+| FR-SES-01 | Must | SPEC-SES-01 | specified |
+| FR-SES-02 | Must | SPEC-SES-02 | specified |
+| FR-SES-11 | Must | SPEC-SES-02 | specified |
+| FR-SES-03 | Should | - | extension point (sessions-statusbar) |
+| FR-SES-04 | Must | SPEC-API-03, SPEC-API-06, SPEC-API-07 | specified |
+| FR-SES-05 | Must | SPEC-API-02, SPEC-API-03, SPEC-API-05 | specified |
+| FR-SES-06 | Must | SPEC-SES-02 | specified |
+| FR-SES-07 | Could | - | extension point (sessions-statusbar) |
+| FR-SES-08 | Must | SPEC-API-06, SPEC-SES-01 | specified |
+| FR-SES-09 | Must | SPEC-SES-02 | specified |
+| FR-SES-10 | Must | SPEC-CHAT-01 | specified |
+| FR-CFG-01 | Must | SPEC-CFG-07 | specified |
+| FR-CFG-02 | Must | SPEC-CFG-07 | specified |
+| FR-CFG-03 | Must | SPEC-CFG-01 | specified |
+| FR-CFG-04 | Must | SPEC-CFG-08 | specified |
+| FR-CFG-05 | Could | - | extension point (client-instructions-config) |
+| FR-CFG-06 | Must | SPEC-CFG-01 (FR-CFG-06.2), SPEC-CFG-04 (FR-CFG-06.2), SPEC-CFG-05 (FR-CFG-06.1) | specified |
+| FR-CFG-07 | Must | SPEC-CFG-03 | specified |
+| FR-CFG-17 | Must | SPEC-CFG-06 | specified |
+| FR-CFG-08 | Must | SPEC-CFG-03 | specified |
+| FR-CFG-09 | Must | SPEC-CFG-01, SPEC-CFG-04 | specified |
+| FR-CFG-10 | Should | - | extension point (client-instructions-config) |
+| FR-CFG-11 | Must | SPEC-CFG-07 | specified |
+| FR-CFG-12 | Must | SPEC-CFG-07 | specified |
+| FR-CFG-13 | Must | SPEC-CFG-09 | specified |
+| FR-CFG-14 | Must | SPEC-CFG-04 | specified |
+| FR-CFG-15 | Must | SPEC-CFG-05 | specified |
+| FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified |
+| FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06 | specified |
+| FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
+| FR-UI-03 | Should | - | extension point (sessions-statusbar) |
+| FR-UI-04 | Must | SPEC-CHAT-12 | specified |
+| FR-UI-05 | Could | SPEC-INST-11 | specified (beyond v1 scope) |
+| FR-UI-06 | Must | SPEC-SES-01 | specified |
+| FR-UI-10 | Must | SPEC-SES-05 | specified |
+| FR-UI-07 | Could | - | extension point (sessions-statusbar) |
+| FR-UI-08 | Must | SPEC-API-06, SPEC-SES-03 | specified |
+| FR-UI-11 | Must | SPEC-SES-03 | specified |
+| FR-UI-09 | Must | SPEC-SES-04 | specified |
+| FR-SUB-01 | Must | SPEC-SUB-02 | specified |
+| FR-SUB-02 | Must | SPEC-SUB-02, SPEC-SUB-06 | specified |
+| FR-SUB-03 | Must | SPEC-SUB-01 | specified |
+| FR-SUB-04 | Must | SPEC-SUB-03 | specified |
+| FR-SUB-05 | Must | SPEC-SES-01, SPEC-SUB-01 | specified |
+| FR-SUB-06 | Must | SPEC-CHAT-09, SPEC-SUB-07 | specified |
+| FR-SUB-07 | Must | SPEC-SUB-03 (FR-SUB-07.1), SPEC-SUB-05 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.1), SPEC-SUB-06 (FR-SUB-07.2), SPEC-SUB-06 (FR-SUB-07.3), SPEC-SUB-06 (FR-SUB-07.4) | specified |
+| FR-WT-01 | Could | - | after v1, not specified |
+| FR-WT-02 | Could | - | after v1, not specified |
+| FR-WT-03 | Could | - | after v1, not specified |
+| FR-WT-04 | Could | - | after v1, not specified |
+| FR-WT-05 | Could | - | after v1, not specified |
+| FR-WT-06 | Could | - | after v1, not specified |
+| FR-WT-07 | Could | - | after v1, not specified |
+| NFR-SEC-01 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
+| NFR-SEC-02 | Must | SPEC-API-01, SPEC-INST-04 | specified |
+| NFR-SEC-03 | Must | SPEC-PLAT-05 | specified |
+| NFR-SEC-04 | Must | SPEC-PLAT-05 | specified |
+| NFR-SEC-05 | Must | SPEC-INST-10 | specified |
+| NFR-SEC-06 | Must | SPEC-CHAT-10, SPEC-CHAT-11 | specified |
+| NFR-ENV-01 | Must | SPEC-INST-15 | specified |
+| NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified |
+| NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
+| NFR-ENV-04 | Should | - | extension point (distribution-docs-testing) |
+| NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
+| NFR-PERF-02 | Should | SPEC-API-10, SPEC-CHAT-03 | specified (beyond v1 scope) |
+| NFR-PERF-03 | Should | SPEC-INST-02 | specified (beyond v1 scope) |
+| NFR-COMP-01 | Must | SPEC-DIST-04, SPEC-INST-01 | specified |
+| NFR-COMP-04 | Must | SPEC-DIST-04 | specified |
+| NFR-COMP-02 | Must | SPEC-API-01, SPEC-API-03, SPEC-API-08, SPEC-CHAT-04, SPEC-DIST-04 | specified |
+| NFR-COMP-03 | Must | SPEC-API-02, SPEC-API-07 | specified |
+| NFR-UX-01 | Must | SPEC-PLAT-02 (NFR-UX-01.1), SPEC-PLAT-03 (NFR-UX-01.2), SPEC-PLAT-03 (NFR-UX-01.3) | specified |
+| NFR-UX-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
+| NFR-REL-01 | Must | SPEC-API-05, SPEC-API-09, SPEC-CHAT-06 | specified |
+| NFR-REL-02 | Must | SPEC-PLAT-04 | specified |
+| NFR-DIST-01 | Could | - | extension point (distribution-docs-testing) |
+| NFR-DIST-02 | Must | SPEC-DIST-01 | specified |
+| NFR-DIST-03 | Must | SPEC-DIST-02 | specified |
+| NFR-DOC-01 | Must | SPEC-DIST-03 | specified |
+| NFR-DOC-02 | Must | SPEC-DIST-03 | specified |
+| NFR-DOC-03 | Should | - | extension point (distribution-docs-testing) |
+| NFR-REL-03 | Must | SPEC-PLAT-04, SPEC-INST-13 | specified |
+| NFR-REL-04 | Must | SPEC-INST-13 | specified |
+| NFR-REL-05 | Should | - | extension point (i18n-a11y-logging) |
+| NFR-REL-06 | Should | - | extension point (i18n-a11y-logging) |
+| NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
+
+## Tests
+
+The column "Test" (acceptance criterion to automated test or release checklist line, SPEC-DIST-05) is added when the test suites exist.
