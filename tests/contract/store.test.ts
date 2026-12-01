@@ -78,6 +78,8 @@ interface Setup {
   /** A second client of the same instance: the TUI of SPEC-API-02 AC-2. */
   second: () => ApiClient;
   states: ConnectionState[];
+  /** Every change of the connection state, with the time it was published. */
+  transitions: { state: ConnectionState; at: number }[];
 }
 
 /**
@@ -119,8 +121,11 @@ async function connect(binary: string, version: string): Promise<Setup> {
   const network = new Network();
   const connection = new Connection({ source: manager, store, log: logger, fetch: network.fetch });
   const states: ConnectionState[] = [];
+  const transitions: { state: ConnectionState; at: number }[] = [];
   connection.onDidChangeState((status) => {
-    if (states.at(-1) !== status.state) states.push(status.state);
+    if (states.at(-1) === status.state) return;
+    states.push(status.state);
+    transitions.push({ state: status.state, at: Date.now() });
   });
   closers.push(async () => {
     connection.dispose();
@@ -137,6 +142,7 @@ async function connect(binary: string, version: string): Promise<Setup> {
     sandbox,
     lines,
     states,
+    transitions,
     second: () => {
       const instance = manager.instance;
       if (!instance) throw new Error('no instance');
@@ -235,11 +241,36 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     expect(new Set(ignored).size).toBe(ignored.length);
   });
 
+  it('keeps no messages of a session without an editor, and loads its history, marked as having a gap, when the editor opens mid-turn', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection } = setup;
+    const id = await newSession(setup);
+    mock.script({ kind: 'partial', when: fromUser('MID'), text: 'Streaming now' });
+    await connection.client?.prompt(id, { text: 'MID' });
+    await until('the turn works', () => store.serverStatus(id) === 'busy');
+    await until('the model got the request', () => mock.turns().some(fromUser('MID')));
+    await sleep(300);
+    // Status, record and display status are there, messages are not kept.
+    expect(store.displayStatus(id)).toBe('working');
+    expect(store.messages(id)).toEqual([]);
+    store.registerOpenSessions(() => [id]);
+    await connection.loadHistory(id);
+    const messages = store.messages(id);
+    expect(messages.map((message) => message.kind)).toEqual(['user', 'assistant']);
+    // What streamed before the editor opened is not in the history yet: the part says so.
+    expect(lastAssistant(setup, id).parts).toMatchObject([
+      { kind: 'text', state: 'streaming', gap: true },
+    ]);
+    mock.release();
+    await until('the turn ended', idle(setup, id));
+  });
+
   it('shows a rename by a second client within 1 s (SPEC-API-02 AC-2)', async () => {
     const setup = await connect(binary, version);
     const id = await newSession(setup);
-    const started = Date.now();
     await setup.second().updateSession(id, { title: 'Renamed by the TUI' });
+    // The second client's round trip is not part of it: the 1 s run from the answer to the PATCH.
+    const started = Date.now();
     await until(
       'the new title shows',
       () => setup.store.session(id)?.title === 'Renamed by the TUI',
@@ -256,6 +287,7 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
       await newSession(setup),
       await newSession(setup),
     ] as [string, string, string];
+    store.registerOpenSessions(() => [one, two, three]);
     mock.script(
       { kind: 'partial', when: fromUser('ONE'), text: 'First half' },
       { kind: 'text', when: fromUser('TWO'), text: 'Second answer' },
@@ -382,13 +414,14 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     if (!first?.pid) throw new Error('no instance');
 
     process.kill(first.pid, 'SIGKILL');
-    const took = await until(
-      'the connection shows connecting',
-      () => connection.state !== 'connected',
-      1000,
-    );
+    await first.exited;
+    const exitedAt = Date.now();
+    // A slow runner gets time to notice, but the state change itself must be within 1 s of the
+    // process end (SPEC-SES-03 AC-2): the stream breaks with the process.
+    await until('the connection shows connecting', () => connection.state !== 'connected', 10_000);
     expect(connection.state).toBe('connecting');
-    expect(took).toBeLessThan(1000);
+    const changedAt = setup.transitions.findLast((entry) => entry.state === 'connecting')?.at;
+    expect((changedAt ?? Infinity) - exitedAt).toBeLessThan(1000);
     // The stream ends first; the instance manager reports the exit a moment later.
     await until(
       'the end of the instance reaches the store',
@@ -431,7 +464,7 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     if (!first?.pid) throw new Error('no instance');
     const states = setup.states.length;
     process.kill(first.pid, 'SIGKILL');
-    await until('connecting', () => setup.connection.state === 'connecting', 1000);
+    await until('connecting', () => setup.connection.state === 'connecting', 10_000);
     await until('connected again', () => setup.connection.state === 'connected', 30_000);
     expect(setup.states.slice(states)).toEqual(['connecting', 'connected']);
     expect(
