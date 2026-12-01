@@ -1,7 +1,7 @@
 // Runs in the extension host of a real VS Code, next to the installed .vsix. Bundled by run.mjs
 // into the temporary directory of the run.
 import assert from 'node:assert/strict';
-import { renameSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID } from '../../src/ids';
@@ -55,7 +55,42 @@ function installed(): Promise<void> {
 
 async function commandListed(): Promise<void> {
   const commands = await within(10, 'the list of commands', vscode.commands.getCommands(true));
-  assert.ok(commands.includes(COMMANDS.showVersion), `${COMMANDS.showVersion} is not registered`);
+  for (const command of Object.values(COMMANDS)) {
+    assert.ok(commands.includes(command), `${command} is not registered`);
+  }
+}
+
+/** SPEC-INST-02: `onStartupFinished` activates it, before any command runs. */
+async function activatesOnStartup(): Promise<void> {
+  await until('the extension is active', () => extension().isActive, 30);
+}
+
+/** The command lines of the child processes of this extension host. */
+function childProcesses(): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+      const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      if (ppid === process.pid) {
+        found.push(readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ').trim());
+      }
+    } catch {
+      // Gone in between.
+    }
+  }
+  return found;
+}
+
+/** SPEC-INST-02 AC-1: without OpenCode UI, no OpenCode process (here OpenCode is not installed). */
+async function startsNoProcess(): Promise<void> {
+  await sleep(2000);
+  assert.deepEqual(
+    childProcesses().filter((cmdline) => /opencode/i.test(cmdline)),
+    [],
+    'an OpenCode process runs',
+  );
 }
 
 async function activates(): Promise<void> {
@@ -75,8 +110,10 @@ async function changesCommand(): Promise<void> {
 
 const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['is installed from the .vsix', installed],
+  ['activates on startup without OpenCode installed (SPEC-INST-02)', activatesOnStartup],
+  ['starts no OpenCode process (SPEC-INST-02 AC-1)', startsNoProcess],
   ['activates when its command runs', activates],
-  ['registers the command', commandListed],
+  ['registers its commands', commandListed],
   ['has the built-in command vscode.changes (ADR-4)', changesCommand],
 ];
 

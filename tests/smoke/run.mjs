@@ -28,7 +28,7 @@ import {
   startXvfb,
   vscodeFlags,
 } from '../../scripts/vscode-run.mjs';
-import { hostProblems, LOGS, readLog, toReport } from './results.mjs';
+import { hostProblems, LOGS, problems, readChannelLog, readLog, toReport } from './results.mjs';
 
 /** @typedef {import('./results.mjs').CheckResult} CheckResult */
 
@@ -171,6 +171,8 @@ async function main() {
   /** @type {CheckResult[]} none if the suite did not start */
   const results = readJson(join(dir, 'results.json')) ?? [];
   const hostLog = readLog(profile, LOGS.host);
+  // The "OpenCode" channel (SPEC-PLAT-04): activated without OpenCode, it logs no error.
+  const ownLog = readChannelLog(profile, 'OpenCode');
   const outside = [
     ...(results.length === 0 ? ['The suite did not start.'] : []),
     ...(ending !== 'exit 0' && results.every(({ status }) => status !== 'failed')
@@ -178,6 +180,10 @@ async function main() {
       : []),
     ...(hostLog === '' ? ['There is no extension host log.'] : []),
     ...hostProblems(hostLog).map((entry) => `Extension host log: ${entry}`),
+    ...(results.length > 0 && !ownLog.includes('activated; the server starts on first use')
+      ? ['The "OpenCode" log has no activation line.']
+      : []),
+    ...problems(ownLog).map((entry) => `"OpenCode" log: ${entry}`),
   ];
   print(results);
   for (const line of outside) console.error(line);
@@ -189,6 +195,7 @@ async function main() {
 
   if (results.some(({ status }) => status !== 'passed') || outside.length > 0) {
     console.error(`\n--- End of: extension host log ---\n${tail(hostLog)}`);
+    console.error(`\n--- End of: "OpenCode" log ---\n${tail(ownLog)}`);
     console.error(`\n--- End of: output of VS Code ---\n${tail(output)}`);
     console.error(`\nThe smoke tests failed. All files: ${dir}`);
     return 1;

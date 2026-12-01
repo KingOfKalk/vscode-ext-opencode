@@ -7,6 +7,7 @@ import {
   hostProblems,
   LOGS,
   problems,
+  readChannelLog,
   readLog,
   toReport,
   type CheckResult,
@@ -34,6 +35,20 @@ describe('readLog', () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'exthost.log'), 'text\n');
     expect(readLog(profile, LOGS.host)).toBe('text\n');
+  });
+
+  it('finds a channel log of the extension, in any case of its ID, and no other', () => {
+    const ours = join(
+      profile,
+      'logs/20261124T221540/window1/exthost/KingOfKalk.vscode-ext-opencode',
+    );
+    const other = join(profile, 'logs/20261124T221540/window1/exthost/someone.else');
+    mkdirSync(ours, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(ours, 'OpenCode.log'), 'ours\n');
+    writeFileSync(join(other, 'OpenCode.log'), 'theirs\n');
+    expect(readChannelLog(profile, 'OpenCode')).toBe('ours\n');
+    expect(readChannelLog(profile, 'OpenCode Server')).toBe('');
   });
 });
 
