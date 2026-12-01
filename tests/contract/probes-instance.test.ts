@@ -223,6 +223,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       });
       expect(connected.status).toBe(204);
       expect(await credentials(a)).toEqual([{ integrationID: 'anthropic', label: 'contract' }]);
+      // The secret comes back in clear text: never log this route.
+      expect(JSON.stringify((await a.api('GET', '/api/credential')).body)).toContain(
+        'contract-test-not-a-key',
+      );
       await a.stop();
 
       const b = await startOpencode({ binary, sandbox, db: other });

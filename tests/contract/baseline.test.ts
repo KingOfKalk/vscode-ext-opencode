@@ -40,7 +40,134 @@ const asked = (mock: MockLlm, marker: string) =>
     mock.turns().some(fromUser(marker)) ? true : undefined,
   );
 
+/** The routes of the API baseline (overview §4), as in the OpenAPI document. */
+const ROUTES = [
+  'GET /api/info',
+  'GET /api/event',
+  'GET /api/session',
+  'POST /api/session',
+  'GET /api/session/{sessionID}',
+  'PATCH /api/session/{sessionID}',
+  'DELETE /api/session/{sessionID}',
+  'GET /api/session/active',
+  'GET /api/session/{sessionID}/message',
+  'POST /api/session/{sessionID}/prompt',
+  'GET /api/session/{sessionID}/inbox',
+  'PATCH /api/session/{sessionID}/inbox/{inboxID}',
+  'DELETE /api/session/{sessionID}/inbox/{inboxID}',
+  'POST /api/session/{sessionID}/interrupt',
+  'POST /api/session/{sessionID}/command',
+  'GET /api/command',
+  'POST /api/session/{sessionID}/compact',
+  'POST /api/session/{sessionID}/agent',
+  'POST /api/session/{sessionID}/model',
+  'GET /api/session/{sessionID}/diff',
+  'POST /api/session/{sessionID}/revert/stage',
+  'POST /api/session/{sessionID}/revert/commit',
+  'DELETE /api/session/{sessionID}/revert',
+  'POST /api/session/{sessionID}/synthetic',
+  'GET /api/permission/request',
+  'GET /api/session/{sessionID}/permission',
+  'POST /api/session/{sessionID}/permission/{requestID}/reply',
+  'GET /api/permission/saved',
+  'DELETE /api/permission/saved/{id}',
+  'GET /api/form',
+  'GET /api/session/{sessionID}/form',
+  'GET /api/session/{sessionID}/form/{formID}',
+  'POST /api/session/{sessionID}/form/{formID}/reply',
+  'POST /api/session/{sessionID}/fork',
+  'GET /api/agent',
+  'GET /api/model',
+  'GET /api/model/default',
+  'GET /api/provider',
+  'GET /api/mcp',
+  'GET /api/integration',
+  'GET /api/credential',
+  'GET /api/fs/find',
+];
+
+/** The event types of the event mapping (SPEC-API-03). */
+const EVENTS = [
+  'session.created',
+  'session.renamed',
+  'session.deleted',
+  'session.archived',
+  'session.forked',
+  'session.moved',
+  'session.metadata.updated',
+  'session.permissions',
+  'session.retry.scheduled',
+  'session.execution.started',
+  'session.execution.succeeded',
+  'session.execution.failed',
+  'session.execution.interrupted',
+  'session.step.started',
+  'session.step.first-token',
+  'session.step.streamed',
+  'session.step.ended',
+  'session.step.failed',
+  'session.text.started',
+  'session.text.delta',
+  'session.text.ended',
+  'session.reasoning.started',
+  'session.reasoning.delta',
+  'session.reasoning.ended',
+  'session.tool.input.started',
+  'session.tool.input.delta',
+  'session.tool.input.ended',
+  'session.tool.called',
+  'session.tool.progress',
+  'session.tool.success',
+  'session.tool.failed',
+  'session.usage.updated',
+  'session.inbox.enqueued',
+  'session.inbox.delivered',
+  'session.inbox.cancelled',
+  'session.inbox.delivery.changed',
+  'session.compaction.started',
+  'session.compaction.delta',
+  'session.compaction.ended',
+  'session.compaction.failed',
+  'session.agent.selected',
+  'session.model.selected',
+  'permission.asked',
+  'permission.replied',
+  'form.created',
+  'form.replied',
+  'form.cancelled',
+  'mcp.status.changed',
+  'filesystem.changed',
+  'agent.updated',
+  'model.updated',
+  'provider.updated',
+];
+
 describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
+  it('documents every route of the API baseline and every mapped event type in /openapi.json', async () => {
+    const { sandbox } = await prepare();
+    const instance = await startOpencode({ binary, sandbox });
+    const document = await instance.api('GET', '/openapi.json');
+    expect(document.status).toBe(200);
+    const paths = document.body.paths as Record<string, Record<string, unknown>>;
+    const routes = Object.entries(paths).flatMap(([path, operations]) =>
+      Object.keys(operations).map((method) => `${method.toUpperCase()} ${path}`),
+    );
+    expect(routes).toEqual(expect.arrayContaining(ROUTES));
+    const union = document.body.components.schemas.V2Event.anyOf as { $ref: string }[];
+    const events = union.map((entry) => entry.$ref.replace('#/components/schemas/', ''));
+    expect(events).toEqual(expect.arrayContaining(EVENTS));
+    // Named in earlier drafts of SPEC-API-03, absent in 2.4.x.
+    for (const absent of [
+      'session.updated',
+      'session.message',
+      'session.message.content.updated',
+      'session.usage.recorded',
+      'permission.rejected',
+    ]) {
+      expect(events).not.toContain(absent);
+    }
+  });
+
   it('serves /api/info with Basic auth only, on loopback (SPEC-INST-03 AC-1)', async () => {
     const { sandbox } = await prepare();
     const instance = await startOpencode({ binary, sandbox });
@@ -235,6 +362,9 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
     ]) {
       expect(types, type).toContain(type);
     }
+    // In the event schema, but not sent: busy and idle come from session.execution.* (SPEC-API-03).
+    expect(types).not.toContain('session.status');
+    expect(types).not.toContain('session.idle');
     const events = eventsOf(stream, session.id);
     const of = (type: string) => events.find((event) => event.type === type)?.data;
     const started = of('session.step.started');
