@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -79,7 +79,7 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 
 **Traces:** FR-CON-02, FR-CON-09.1, FR-CON-12, NFR-SEC-01, NFR-ENV-03
 
-- Command: `<binary> serve --stdio --port 0 --print-logs` [VERIFY flag in 2.4.x], spawned with `child_process.spawn` in the extension host (so it runs on the workspace side, NFR-SEC-01). `stdio: ["pipe", "pipe", "pipe"]`; the extension keeps stdin open as the lease and never writes to it.
+- Command: `<binary> serve --stdio --port 0 --print-logs`, spawned with `child_process.spawn` in the extension host (so it runs on the workspace side, NFR-SEC-01). `stdio: ["pipe", "pipe", "pipe"]`; the extension keeps stdin open as the lease and never writes to it. Without `--print-logs` OpenCode writes nothing to stderr; with it, one logfmt line per entry (`timestamp=... level=INFO ...`) (2.4.1–2.4.3, `probes-instance` "writes nothing to stderr without --print-logs" and "writes logfmt lines at INFO to stderr with --print-logs").
 - Working directory: the session root folder (SPEC-INST-12).
 - Environment: the extension host environment plus:
 
@@ -88,10 +88,16 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 | `OPENCODE_PASSWORD` | 32 random bytes, base64url, new per spawn | Basic auth (NFR-SEC-02); the server removes it from its own env so tools do not inherit it (spike F1) |
 | `OPENCODE_DB` | `<storageUri>/opencode/opencode.db`; without a workspace `<globalStorageUri>/opencode/no-workspace.db` | Own database (FR-CON-02, spike F1 option 1) |
 | `OPENCODE_CONFIG_CONTENT` | JSON built by SPEC-CFG-01 | Todo tool and client instructions without touching user config |
-| `OPENCODE_DISABLE_AUTOUPDATE` | `1` | Keep the pinned, checked version during the session [VERIFY effect in 2.4.x] |
+| `OPENCODE_DISABLE_AUTOUPDATE` | `1` | Keep the pinned, checked version during the session. No effect on `serve` in 2.4.1–2.4.3: it runs no update check with or without the variable (the updater runs in the TUI and `opencode upgrade` only; `probes-instance` "SPEC-INST-03: serve runs no update check, with or without OPENCODE_DISABLE_AUTOUPDATE"). Kept as a guard for later versions |
 | `OPENCODE_LOG_LEVEL` | Mapped from VSCode's log level (SPEC-INST-13) | |
 
-- **Credentials and the own DB [VERIFY OS-5]:** it is not yet verified whether OpenCode 2.4.x keeps provider credentials, OAuth and MCP tokens in the database or in separate files. If they are in the database, the own DB hides the user's existing logins; then the extension's login path (SPEC-CFG-09) must target this instance (terminal with `OPENCODE_DB` set, or `opencode --server <url>`), and the user guide must say so. A contract test decides this before implementation of SPEC-CFG-09.
+- **Credentials and the own DB (OS-5, finding 2026-12-01; decision by the owner pending):** OpenCode 2.4.1–2.4.3 keeps saved API keys and OAuth tokens in the database (table `credential`; MCP OAuth tokens use the same store, source `core/src/mcp/oauth.ts` at tag `v2.4.1`). Contract tests in `probes-instance`, describe "OS-5: credentials" and "OS-5: two --stdio instances on one database":
+  - An instance with another `OPENCODE_DB` does not see a login saved in the first one ("keeps provider credentials in the database: another OPENCODE_DB does not see a login"). The own DB therefore hides the user's existing logins.
+  - A legacy `auth.json` in the OpenCode data directory is imported only when a database is created ("imports a legacy auth.json into a new database only").
+  - Provider keys in environment variables (for example `ANTHROPIC_API_KEY`) work with any database and are not stored ("uses provider keys from the environment with any database, without storing them").
+  - The login command is `opencode auth login`; it targets this instance with `--server <url>` and the password in `OPENCODE_PASSWORD`, or a database with `OPENCODE_DB=<path>` and `--standalone` (same tests, and "names the login command `opencode auth login` (SPEC-CFG-09)").
+  - `GET /api/credential` returns the secrets in clear text: the extension never logs its responses.
+  - Two `--stdio` instances on one database share sessions and parallel writes are safe, but each sees only its own running turns and events, cannot interrupt the other's turn, and both can run the same session at the same time ("share sessions and take parallel writes", "do not see, stop or resume each other's turns, and both can run the same session").
 
 - Readiness: the first stdout line must be JSON `{"url": "http://127.0.0.1:<port>"}` within 15 s. The extension then calls `GET /api/info` with Basic auth `opencode:<password>`; success means Running.
 - The host in `url` must be a loopback address (`127.0.0.1`, `::1`, `localhost`); otherwise the extension kills the process and fails with an error (defence against a changed default).
@@ -151,15 +157,15 @@ The instance state feeds the connection state in SPEC-API-04 (`connecting` while
 OpenCode keeps an execution claim for a turn that ended by shutdown, and no API releases it (spike F1). With the own DB, no other server resumes these turns. The extension detects them itself:
 
 - **Running set:** the extension keeps the IDs of sessions with status `busy` or `retry` in `workspaceState` (`opencode.runningSessions`), updated on every status change.
-- **Fallback check:** because `workspaceState` can lose its last write on a crash, the extension also treats a root session as running if its last assistant message has no `time.completed` and no failure.
+- **Fallback check:** because `workspaceState` can lose its last write on a crash, the extension also treats a root session as running if its `time.busy` is set and later than its `time.idle` (or `time.idle` is missing). The last assistant message is no reliable sign: after stdin EOF OpenCode marks it `aborted` with `time.completed`, after a kill there may be none (2.4.1–2.4.3, `probes-session` "continues cleanly with a new prompt after the instance ended by stdin EOF" and "... after the instance was killed").
 - **On Running** (first start, restart, reload): for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with the "cancelled" icon, glossary "Session status") and clears the ID from the set.
 - **Offer to continue:** the session's row in the Sessions view and its chat editor show "Interrupted when OpenCode stopped" with an action "Continue". "Continue" sends the message `Continue where you left off.` (localized label, English prompt text) with `POST /api/session/{sessionID}/prompt`. The user can instead type their own message; any new message clears `interrupted`.
-- Pending permissions and forms of interrupted sessions are not shown; the extension expects them to be gone after the restart [VERIFY] and withdraws any that the resync still returns for an interrupted session.
+- Pending permissions and forms of interrupted sessions are not shown. They are gone after the restart (2.4.1–2.4.3, same tests); the extension still withdraws any that the resync returns for an interrupted session.
 
 **Acceptance criteria**
 
 - AC-1 Given a session is working, when the window reloads, then after the reload the session shows "Interrupted" in the Sessions view and in its restored chat editor, with a "Continue" action.
-- AC-2 Given an interrupted session, when the user clicks "Continue", then a new turn starts and the status changes to working. [VERIFY OS-2: the old claim does not block or duplicate the new turn]
+- AC-2 Given an interrupted session, when the user clicks "Continue", then a new turn starts and the status changes to working. (OS-2: the old claim neither blocks nor duplicates the new turn, and `POST .../interrupt` answers `{interrupted: false}` for it; 2.4.1–2.4.3, same tests.)
 - AC-3 Given an idle session before the reload, then it is not marked interrupted.
 
 ## SPEC-INST-08 Stop and restart commands
@@ -233,7 +239,7 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 **Traces:** NFR-REL-04, NFR-REL-03
 
 - A `LogOutputChannel` "OpenCode Server" receives the instance's stderr and any stdout after the first line, line by line, unchanged except for redaction of the password string if it ever appears.
-- `OPENCODE_LOG_LEVEL` is set from `env.logLevel` of the extension (trace and debug map to `DEBUG`, info to `INFO`, warning to `WARN`, error to `ERROR`) [VERIFY accepted values in 2.4.x]. A change of VSCode's log level applies at the next instance start.
+- `OPENCODE_LOG_LEVEL` is set from `env.logLevel` of the extension (trace and debug map to `DEBUG`, info to `INFO`, warning to `WARN`, error to `ERROR`). OpenCode 2.4.1–2.4.3 accepts exactly `DEBUG`, `INFO`, `WARN` and `ERROR`, in any case; any other value means `INFO` (`probes-instance` "OPENCODE_LOG_LEVEL=%s logs %j in a normal turn"). At `WARN` and `ERROR` a normal turn writes no line, so AC-1 holds only from `INFO` down. A change of VSCode's log level applies at the next instance start.
 - The channel exists only while the extension uses its own instance.
 
 **Acceptance criteria**

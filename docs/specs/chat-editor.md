@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -132,7 +132,7 @@ From top to bottom:
   - pending forms are cancelled by OpenCode (`form.cancelled`); pending permission requests are re-listed and prompts for requests that are gone are withdrawn, because an interrupt emits no `permission.replied`;
   - changes already written stay listed in the review manager (SPEC-CHG-01);
   - the turn shows "Cancelled" and the session status becomes `cancelled`.
-- Queued messages must not restart the agent on their own after a cancel. Whether OpenCode delivers the inbox right after an interrupt is [VERIFY]; if it does, the extension removes the queued items from the inbox before interrupting and keeps them as held drafts in the pending area. Either way the pending area shows "2 queued messages held" with "Send now" and "Remove all".
+- Queued messages must not restart the agent on their own after a cancel. OpenCode does not deliver the inbox after an interrupt: queued items (`delivery: "queue"`) stay in the inbox and no turn starts (2.4.1–2.4.3, `probes-session` "SPEC-CHAT-07: queued messages stay in the inbox after an interrupt and do not start a turn"). The extension leaves them there; the pending area shows "2 queued messages held" with "Send now" and "Remove all" (`DELETE /api/session/{sessionID}/inbox/{inboxID}`). How "Send now" starts a turn for a held item on an idle session is not probed yet.
 
 **Acceptance criteria**
 
@@ -171,7 +171,7 @@ From top to bottom:
 - **@-mention:** typing `@` opens a popup with two groups, "Files and folders" and "Subagents" (agent icon, FR-SUB-06). Files come from `workspace.findFiles` with a fuzzy match on the typed text (max 50 results, respecting `files.exclude`); folders are derived from the matched paths. Subagents come from `GET /api/agent` with mode `subagent` or `all`, not hidden.
 - Choosing a file or folder inserts `@path` into the text and adds a chip; choosing a subagent inserts `@name` and adds it to `agents` in the prompt (does not switch the session's agent).
 - **Send to OpenCode (FR-CTX-01):** command `opencode.sendSelection` on an editor selection adds a selection chip (path, lines `start-end`, content) to the input of the most recently active chat editor and focuses it. IF no chat editor is open, THEN it creates a new session, opens its chat editor and adds the chip there. Without a selection, it adds the whole file as a file chip.
-- **Prompt encoding:** file = `files: [{url: "file://<abs path>"}]`; selection = `file://<abs path>?start=<line>&end=<line>` when the document is saved. IF the document has unsaved changes, THEN the selection is sent inline as a fenced block with path and line range in the prompt text (OpenCode reads the disk), and the chip says "unsaved, sent as text". The same applies to file chips of dirty documents; folder = `file://<abs dir>` [VERIFY folder URLs in 2.4.x; fallback: send the folder as a mention in the text only].
+- **Prompt encoding:** file = `files: [{uri: "file://<abs path>"}]` (the field is `uri`; `url` is refused with 400); selection = `file://<abs path>?start=<line>&end=<line>` when the document is saved. IF the document has unsaved changes, THEN the selection is sent inline as a fenced block with path and line range in the prompt text (OpenCode reads the disk), and the chip says "unsaved, sent as text". The same applies to file chips of dirty documents; folder = `file://<abs dir>`. OpenCode attaches a folder as `application/x-directory` with a listing ("Attached directory: <path>") and a line range as just those lines (2.4.1–2.4.3, `probes-session` "SPEC-CHAT-09: attaches folders and line ranges given as file:// URIs in `files[].uri`").
 - **Ignored files (FR-CTX-07):** the extension never adds context on its own in v1 (FR-CTX-03 is Should). When the user references a file matched by the repository's ignore rules, the chip and the popup entry show an "ignored" badge with the tooltip "Ignored by the repository's ignore rules; sent because you added it." Check via the built-in Git extension API `Repository.checkIgnore()`, fallback `git check-ignore --stdin`, no check outside a Git repository.
 - Each chip has a remove button and an accessible name ("Remove context src/a.ts lines 3-10").
 
@@ -218,7 +218,7 @@ connect-src 'none';
 ```
 
 - `'unsafe-inline'` for styles only, because Mermaid injects inline styles (spike F3); scripts stay nonce-only, never `'unsafe-inline'` or `'unsafe-eval'`.
-- **Accepted deviation from NFR-SEC-06 wording:** CSP cannot limit inline styles to diagram elements, so the allowance applies to the whole chat editor page. The risk is CSS injection only (no script execution), mitigated by escaped HTML (SPEC-CHAT-03), Mermaid strict mode and DOMPurify. Decided 2026-11-29 (OS-6): accepted; no sandboxed iframe per diagram.
+- **Accepted deviation from NFR-SEC-06 wording:** CSP cannot limit inline styles to diagram elements, so the allowance applies to the whole chat editor page. The risk is CSS injection only (no script execution), mitigated by escaped HTML (SPEC-CHAT-03), Mermaid strict mode and DOMPurify. Decided 2026-11-29 (OS-6): accepted; no sandboxed iframe per diagram. Recorded as an erratum to NFR-SEC-06 in [traceability.md](traceability.md#errata).
 - `localResourceRoots`: the extension's `dist/webview` folder only. `enableScripts: true`, `enableCommandUris: false`, `enableForms: false`.
 - Links in rendered content are intercepted: `http(s)` links open with `env.openExternal` after VSCode's own link confirmation; file links per SPEC-CHAT-12; all other schemes are inert text.
 
@@ -296,9 +296,10 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 | `provider.rate-limit` | Rate limit reached |
 | `provider.quota` | Quota exceeded |
 | `provider.transport`, `provider.timeout` | Network failure or timeout |
-| context overflow (type [VERIFY OS-3]) | Context window exceeded; compaction suggested |
+| context overflow: `provider.invalid-request` after a `session.compaction.failed` in the same execution | Context window exceeded; compaction suggested |
 | other | "OpenCode reported an error" plus the type |
 
+- What 2.4.1–2.4.3 report (`probes-errors`): an invalid key fails at once with `provider.auth` (status 401); a rate limit is retried by OpenCode (`session.retry.scheduled` with `provider.rate-limit` and `retryAfterMs`); an exhausted quota fails at once with `provider.quota` (status 429); a stalled stream is retried as `provider.transport` "Timed out waiting for response data". A context overflow has no own type (OS-3): OpenCode first compacts (`session.compaction.started` with `reason: "auto"`), and when that fails (`session.compaction.failed`) the execution fails with `provider.invalid-request` (status 400) and the provider's message ("OS-3: a context overflow first tries compaction, then fails with provider.invalid-request"). The extension shows the overflow cause only for that sequence; a `provider.invalid-request` without it is "other".
 - The block offers "Retry": the same user message (text, files, agents) is sent again as a new prompt. For context overflow it also offers "Compact and retry".
 - While OpenCode retries by itself (`retry` status), the turn shows "Retrying in N s (attempt n)".
 

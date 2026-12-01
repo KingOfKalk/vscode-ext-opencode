@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -14,7 +14,7 @@ derived_from:
 inputs:
   - ../prd/spike-results.md
 baseline:
-  opencode: "2.4.x (release tags v2.4.1, v2.4.2)"
+  opencode: "2.4.x (release tags v2.4.1, v2.4.2, v2.4.3)"
   vscode_api: "vscode.d.ts 1.149 (minimum engine: see ADR-4)"
 relates_to:
   - traceability.md
@@ -49,6 +49,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 - **Scope:** Must requirements are specified in full. Should and Could requirements get only an extension point (a sentence on where they plug in), so v1 design does not block them.
 - **OpenCode references** cite release tags (`v2.4.1`, `v2.4.2`), never unreleased commits (NFR-COMP-04). Routes are written as in the OpenAPI document (`/api/session/{sessionID}/...`).
 - **Markers:** `[VERIFY]` = assumption to confirm in implementation (contract test), `[EXPERIMENTAL]` = route or flag under `/api/experimental` or an experimental config key.
+- **Settled items** name the OpenCode versions and the contract test that pins them, e.g. (2.4.1–2.4.3, `probes-session` "OS-1: ..."): the test file in `tests/contract/` and the test title. The test fails when a listed version behaves differently (SPEC-DIST-04).
 
 ## 3. Architecture
 
@@ -112,7 +113,7 @@ flowchart LR
 | State | Owner | Persistence |
 | --- | --- | --- |
 | Sessions, messages, diffs, snapshots, saved approvals | OpenCode | Extension's own OpenCode DB |
-| Approval mode, review mode, review state per change | Extension | `Session.metadata` keys under `vscodeExt.*` (inherited by child sessions) [VERIFY] |
+| Approval mode, review mode, review state per change | Extension | `Session.metadata` keys under `vscodeExt.*`; OpenCode copies the parent's metadata into a child session when it creates it and never updates the copy (2.4.1–2.4.3, `probes-session` "OS-1: a child session copies the metadata of its parent at creation and keeps its own copy") |
 | Session-scoped "allow always" grants | Extension | Memory, plus `Session.metadata` so a reload keeps them |
 | Open chat editors and their scroll/input draft | VSCode | Webview serializer state (`getState`/`setState`) |
 | Client instructions: user level | Extension | File in `globalStorageUri` |
@@ -131,14 +132,16 @@ Typed messages, versioned with a `protocol` number so a restored webview from an
 
 ## 4. OpenCode API baseline (v2.4.x)
 
-Route presence was checked in the released 2.4.2 binary; semantics come from the v2.4.1 spike and source reading at tag `v2.4.1`. The whole V2 HttpApi is labelled "Experimental HttpApi surface for selected instance routes" (A-1), so every route below is covered by contract tests (SPEC-DIST).
+Route presence was checked in the released 2.4.2 binary; semantics come from the v2.4.1 spike and source reading at tag `v2.4.1`. The whole V2 HttpApi is labelled "Experimental HttpApi surface for selected instance routes" (A-1), so every route below is covered by contract tests (SPEC-DIST). The routes and fields v0.2.0 reads are pinned for 2.4.1–2.4.3 in `tests/contract/baseline.test.ts`.
+
+- **Catalog loads lazily:** `GET /api/agent`, `/api/model`, `/api/provider` and `/api/integration` return empty lists (or 404 for one ID) until the instance has loaded the location's catalog in the background; `agent.updated`, `model.updated`, `provider.updated` and `integration.updated` announce it. The extension refetches on these events instead of trusting the first answer (2.4.1–2.4.3, `baseline` "lists the configured provider and model in /api/provider, /api/model and /api/model/default").
 
 | Route / event | Used for | Specs | Note |
 | --- | --- | --- | --- |
 | `GET /api/info` | Version check, health | INST | |
 | `GET /api/event` (SSE) | All live updates | API | No replay; resync after reconnect |
-| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List has no `parentID` filter in 2.4.1; filter client-side |
-| `GET /api/session/active` | Running sessions | API, SES | |
+| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID") |
+| `GET /api/session/active` | Running sessions | API, SES | `{data: {<sessionID>: {type: "running"}}}`; only executions of this process (`probes-instance` "do not see, stop or resume each other's turns, and both can run the same session") |
 | `GET /api/session/{sessionID}/message` | History, paged | API, CHAT | |
 | `POST /api/session/{sessionID}/prompt` | Send, queue (`delivery`) | CHAT | |
 | `GET/PATCH/DELETE /api/session/{sessionID}/inbox[/{inboxID}]` | Queued messages | CHAT | |
@@ -150,15 +153,15 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `GET /api/session/{sessionID}/diff` | Turn diffs, `context=3` | CHG | |
 | `POST /api/session/{sessionID}/revert/stage`, `/revert/commit`, `DELETE .../revert` | Revert, undo revert | CHG | |
 | `POST /api/session/{sessionID}/synthetic` | Tell the agent about a discard | CHG | |
-| `GET /api/permission/request` | All pending permissions (resync) | API | [VERIFY] response shape; fallback `GET /api/session/{sessionID}/permission` per session |
-| `GET /api/session/{sessionID}/permission`, `POST .../permission/{requestID}/reply` | Permission prompts | PERM | `permission.rejected` event and the assistant-message ID in `permission.asked` are [VERIFY] |
+| `GET /api/permission/request` | All pending permissions (resync) | API | `{location, data: [<request as in permission.asked>]}`; per session `GET /api/session/{sessionID}/permission` gives `{data: [...]}` (2.4.1–2.4.3, `baseline` "asks for permissions and takes replies (SPEC-PERM)") |
+| `GET /api/session/{sessionID}/permission`, `POST .../permission/{requestID}/reply` | Permission prompts | PERM | Reply body `{decision: "once" \| "always" \| "reject", message?}`. The assistant message ID is `source.messageID` in `permission.asked`. There is no `permission.rejected` event: a reject is `permission.replied` with `reply: "reject"` (2.4.1–2.4.3, `probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected") |
 | `GET/DELETE /api/permission/saved` | Detect and show saved approvals | PERM | |
 | `GET /api/form`, `/api/session/{sessionID}/form[/{formID}[/reply]]` | Questions and forms | PERM | |
 | `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | |
 | `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | |
 | `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles` |
-| SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged |
+| SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database |
 | `[EXPERIMENTAL]` `experimental.todo` config key | Todo tool | CHAT, CFG | Set via `OPENCODE_CONFIG_CONTENT` |
 | `[EXPERIMENTAL]` `/api/experimental/session/stats`, `/export`, `/import` | Could requirements only | | Not used in v1 |
 
@@ -172,7 +175,6 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 | `opencode.reviewMode.default` | `perTask` | CHG (FR-CHG-17; per model/agent = FR-CHG-13 Should) |
 | `opencode.diff.maxTextSizeKB` | `512` | CHG (FR-CHG-18) |
 | `opencode.instructions.user.enabled`, `.workspace.enabled`, `.project.enabled` | `true` | CFG |
-| `opencode.telemetry.enabled` | `false` | PLAT (NFR-SEC-04) |
 | `opencode.debugLog.enabled` | `false` | PLAT (NFR-REL-05, Should) |
 
 ## 6. Cross-cutting rules
@@ -186,9 +188,9 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 
 | ID | Item | Where |
 | --- | --- | --- |
-| OS-1 | Exact `Session.metadata` inheritance by child sessions in 2.4.x | Contract test, SPEC-PERM |
-| OS-2 | Whether a new prompt on an interrupted session releases the old execution claim cleanly in its own DB | Contract test, SPEC-INST |
-| OS-3 | Error type for a terminal context overflow | SPEC-CHAT |
+| OS-1 | Exact `Session.metadata` inheritance by child sessions in 2.4.x: SETTLED 2026-12-01, copied at child creation, never updated afterwards (2.4.1–2.4.3, `probes-session` "OS-1: ...") | Contract test, SPEC-PERM, SPEC-CHG-11 |
+| OS-2 | Whether a new prompt on an interrupted session releases the old execution claim cleanly in its own DB: SETTLED 2026-12-01, yes; after stdin EOF and after SIGKILL nothing resumes the old turn, pending permissions are gone, and a new prompt runs exactly once (2.4.1–2.4.3, `probes-session` "OS-2: ...") | Contract test, SPEC-INST-07 |
+| OS-3 | Error type for a terminal context overflow: SETTLED 2026-12-01, no own type; OpenCode compacts first (`session.compaction.started`, `.failed`), then fails with `provider.invalid-request` (status 400) (2.4.1–2.4.3, `probes-errors` "OS-3: ...") | SPEC-CHAT-16 |
 | OS-4 | Upstream issue for stdio/service claim conflict: out of scope for these specs | - |
-| OS-5 | Where 2.4.x stores provider credentials, OAuth and MCP tokens (DB or files); decides whether the own DB hides existing logins | Contract test, SPEC-INST-03, SPEC-CFG-09 |
+| OS-5 | Where 2.4.x stores provider credentials, OAuth and MCP tokens (DB or files); decides whether the own DB hides existing logins. FINDING 2026-12-01: in the database (table `credential`, also MCP OAuth tokens), so the own DB hides logins of the user's default DB; details in SPEC-INST-03. Decision by the owner pending | Contract test, SPEC-INST-03, SPEC-CFG-09 |
 | OS-6 | Page-wide `style-src 'unsafe-inline'` for Mermaid: DECIDED 2026-11-29, accepted, no iframe | SPEC-CHAT-11 |

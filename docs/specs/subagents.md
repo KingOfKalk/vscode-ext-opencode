@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-01
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -56,7 +56,7 @@ In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` =
 
 **Traces:** FR-CHG-11, FR-PERM-08
 
-- A task of root session R starts with a user message to R and ends when all of these hold: R and every descendant have server status `idle`; R has no undelivered inbox entry (`GET /api/session/{sessionID}/inbox` empty, which includes background results waiting for delivery [VERIFY that background results go through the inbox in 2.4.x]); no `session.execution.started` arrived for R or a descendant after the last idle; and this has held for 1 s.
+- A task of root session R starts with a user message to R and ends when all of these hold: R and every descendant have server status `idle`; R has no undelivered inbox entry (`GET /api/session/{sessionID}/inbox` empty, which includes background results waiting for delivery: a child's result arrives as `session.inbox.enqueued` with an item of type `synthetic`, text `<background-result kind="subagent" sessionID="..." state="completed" ...>` and `payload.metadata` `{source: "subagent", childID, state}`, and starts a parent turn; 2.4.1–2.4.3, `probes-session` "SPEC-SUB-05: a subagent result reaches the parent through its inbox and starts a parent turn"); no `session.execution.started` arrived for R or a descendant after the last idle; and this has held for 1 s.
 - A task can span several turns of R: the first one and each follow-up turn started by a `<background-result>`. All of them belong to the task.
 - At task end the review manager builds the result summary (SPEC-CHG-10), the session gets "done" or "waiting for review", and notifications fire (SPEC-PERM-07).
 - The store exposes `runningChildren(R)` = number of descendants with server status `busy` or `retry` (SPEC-API-06); the Status Bar counts running subagents as the sum over all root sessions (SPEC-SES-03).
@@ -72,7 +72,7 @@ In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` =
 - Cancel on a session S (SPEC-CHAT-07, SPEC-INST-08):
   1. Interrupt S with `POST /api/session/{sessionID}/interrupt`, so it cannot start new subagents.
   2. Collect all descendants of S with server status `busy` or `retry` (including those waiting for permission, an answer or review, SPEC-API-06) and interrupt them, deepest first.
-  3. Re-check after 2 s: interrupt S again if it started a new turn (for example, from a background result of an interrupted child), and interrupt any descendant that is busy again or new [VERIFY whether 2.4.x starts a parent turn on an interrupted child].
+  3. Re-check after 2 s: interrupt S again if it started a new turn (for example, from a background result of an interrupted child), and interrupt any descendant that is busy again or new. 2.4.1–2.4.3 do start a parent turn on an interrupted child: the child sends a background result with `state="cancelled"` to the parent's inbox (`probes-session` "SPEC-SUB-05: an interrupted child sends a cancelled result to the parent and starts a parent turn"), so this re-check is required.
 - Cancel in a child's chat editor interrupts only that child and its descendants; the parent continues and receives OpenCode's notification.
 
 **Acceptance criteria**
