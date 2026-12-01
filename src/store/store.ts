@@ -1,0 +1,375 @@
+// The session store (SPEC-API-03, -05, -06, -07, -08, -09): one in-memory model of the sessions of
+// the instance, built from REST snapshots plus live events, and the source for every view. Views
+// read it and subscribe to `onDidChange`; only the connection (api/connection.ts) writes to it.
+//
+// For the sub-issues that build on it:
+// - Sessions view (#24): `rootSessions()`, `childrenOf()`, `displayStatus()`, `onDidChange`.
+// - Chat editor (#25 to #27): `registerOpenSessions()` makes a session part of every resync;
+//   `messages()`, `inbox()`, `permissions()`, `forms()` read it; `setActiveSession()` and
+//   `markSeen()` drive "done" (SPEC-API-06 AC-2).
+// - Permission broker, review manager, instance manager: `setFlag()` for the client-only state.
+// No VS Code API here: the unit tests drive it with plain objects.
+import type { ApiEvent } from '../api/events';
+import { isRecord, type Json, str } from '../api/json';
+import {
+  type FormRequest,
+  type InboxItem,
+  type Message,
+  parseForm,
+  parseInboxItem,
+  parseMessage,
+  parsePermission,
+  type PermissionRequest,
+  parseSession,
+  type ServerStatus,
+  type SessionRecord,
+} from './model';
+import { reduce } from './reduce';
+import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
+import { type Flag, type MessageLog, StoreState, type StoreChange } from './state';
+
+export type { ChangeKind, Flag, StoreChange } from './state';
+
+/** What the store needs of the logger. */
+export interface StoreLog {
+  debug(message: string): void;
+  warn(message: string): void;
+}
+
+/** What the connection fetches on every (re)connect (SPEC-API-05 steps 2 and 3). */
+export interface Snapshot {
+  /** `GET /api/session`. */
+  sessions: Json[];
+  /** `GET /api/session/active`: `{<sessionID>: {type: "running"}}`. */
+  active: Json;
+  /** `GET /api/permission/request`. */
+  permissions: Json[];
+  /** `GET /api/form`. */
+  forms: Json[];
+  /** `GET /api/session/{sessionID}/message` of the sessions with an open chat editor, newest first. */
+  messages: ReadonlyMap<string, Json[]>;
+  /** `GET /api/session/{sessionID}/inbox` of the same sessions. */
+  inbox: ReadonlyMap<string, Json[]>;
+}
+
+type Listener = (change: StoreChange) => void;
+
+/** How many event IDs are remembered to drop an event that arrives twice. */
+const SEEN_EVENTS = 2000;
+
+export class SessionStore {
+  private readonly state = new StoreState();
+  private readonly listeners = new Set<Listener>();
+  private readonly openProviders = new Set<() => Iterable<string>>();
+  private readonly unknownTypes = new Set<string>();
+  private readonly seen = new Set<string>();
+  private batchDepth = 0;
+
+  constructor(private readonly log: StoreLog) {}
+
+  // Reading
+
+  session(id: string): SessionRecord | undefined {
+    return this.state.sessions.get(id);
+  }
+
+  /** Every session, root and child. */
+  sessions(): SessionRecord[] {
+    return [...this.state.sessions.values()];
+  }
+
+  rootSessions(): SessionRecord[] {
+    return this.sessions().filter((session) => session.parentID === undefined);
+  }
+
+  childrenOf(id: string): SessionRecord[] {
+    return this.sessions()
+      .filter((session) => session.parentID === id)
+      .sort((a, b) => a.time.created - b.time.created);
+  }
+
+  /** The status OpenCode reports; counts and cascades use this (SPEC-API-06). */
+  serverStatus(id: string): ServerStatus {
+    return this.state.status.get(id) ?? 'idle';
+  }
+
+  displayStatus(id: string): DisplayStatus {
+    return displayStatus({
+      server: this.serverStatus(id),
+      outcome: this.state.sessions.get(id)?.outcome,
+      pendingPermissions: this.permissions(id).length,
+      pendingForms: this.forms(id).length,
+      flags: this.state.flags.get(id) ?? new Set(),
+    });
+  }
+
+  /** Sessions with server status `busy` or `retry` (FR-UI-08): the "working" count. */
+  workingSessions(): string[] {
+    return this.sessions()
+      .filter((session) => this.serverStatus(session.id) !== 'idle')
+      .map((session) => session.id);
+  }
+
+  /** Sessions in a waiting display status (permission, answer or review): the "waiting" count. */
+  waitingSessions(): string[] {
+    return this.sessions()
+      .filter((session) => WAITING_STATUSES.includes(this.displayStatus(session.id)))
+      .map((session) => session.id);
+  }
+
+  /** The messages of a session, oldest first. Live objects: read them, do not change them. */
+  messages(sessionID: string): readonly Message[] {
+    return this.state.messages.get(sessionID)?.list() ?? [];
+  }
+
+  /** The queued messages of a session (`delivery` `queue`) and those not yet delivered. */
+  inbox(sessionID: string): readonly InboxItem[] {
+    return [...(this.state.inbox.get(sessionID)?.values() ?? [])];
+  }
+
+  /** Pending permission requests, of one session or of all. */
+  permissions(sessionID?: string): readonly PermissionRequest[] {
+    return [...this.state.permissions.values()].filter(
+      (request) => sessionID === undefined || request.sessionID === sessionID,
+    );
+  }
+
+  /** Pending forms and questions, of one session or of all. */
+  forms(sessionID?: string): readonly FormRequest[] {
+    return [...this.state.forms.values()].filter(
+      (form) => sessionID === undefined || form.sessionID === sessionID,
+    );
+  }
+
+  hasFlag(sessionID: string, flag: Flag): boolean {
+    return this.state.flags.get(sessionID)?.has(flag) ?? false;
+  }
+
+  // Subscribing
+
+  /**
+   * Calls `listener` after every change, once per event, snapshot or batch. A listener that
+   * throws is logged and does not stop the others.
+   */
+  onDidChange(listener: Listener): { dispose(): void } {
+    this.listeners.add(listener);
+    return { dispose: () => this.listeners.delete(listener) };
+  }
+
+  /**
+   * The hook of SPEC-API-05 step 3: a chat editor registers the sessions it shows, and every
+   * resync fetches their messages and inbox. Dispose it when the editor closes.
+   */
+  registerOpenSessions(provider: () => Iterable<string>): { dispose(): void } {
+    this.openProviders.add(provider);
+    return { dispose: () => this.openProviders.delete(provider) };
+  }
+
+  /** The sessions with an open chat editor, once each. */
+  openSessions(): string[] {
+    return [...new Set([...this.openProviders].flatMap((provider) => [...provider()]))];
+  }
+
+  /** Sessions whose history may lack a message: the connection fetches it again. */
+  takeStaleSessions(): string[] {
+    const stale = [...this.state.stale];
+    this.state.stale.clear();
+    return stale;
+  }
+
+  // Client-only state (kept by a resync)
+
+  setFlag(sessionID: string, flag: Flag, on: boolean): void {
+    const flags = this.state.flags.get(sessionID) ?? new Set<Flag>();
+    if (flags.has(flag) === on) return;
+    if (on) flags.add(flag);
+    else flags.delete(flag);
+    this.state.flags.set(sessionID, flags);
+    this.state.touch('flags', sessionID);
+    this.flush();
+  }
+
+  /** The chat editor of the session is the active editor: its finished turns are not "done". */
+  setActiveSession(sessionID: string | undefined): void {
+    this.state.activeSession = sessionID;
+    if (sessionID !== undefined) this.setFlag(sessionID, 'unseen', false);
+  }
+
+  /** The user has seen the result: "done" becomes "idle" (SPEC-API-06 AC-2). */
+  markSeen(sessionID: string): void {
+    this.setFlag(sessionID, 'unseen', false);
+  }
+
+  // Writing: the connection only
+
+  /** Runs `change` and reports its changes once, at the end. */
+  batch(change: () => void): void {
+    this.batchDepth++;
+    try {
+      change();
+    } finally {
+      this.batchDepth--;
+      this.flush();
+    }
+  }
+
+  /** Reduces one event. Unknown types are logged once at debug, a bad event once per call as a warning. */
+  applyEvent(event: ApiEvent): void {
+    if (event.id !== undefined) {
+      if (this.seen.has(event.id)) return;
+      this.seen.add(event.id);
+      if (this.seen.size > SEEN_EVENTS) {
+        const oldest = this.seen.values().next().value;
+        if (oldest !== undefined) this.seen.delete(oldest);
+      }
+    }
+    const outcome = reduce(this.state, event, Date.now(), (reason) => {
+      this.log.warn(`Dropped an event (${reason})`);
+    });
+    if (outcome === 'unknown' && !this.unknownTypes.has(event.type)) {
+      this.unknownTypes.add(event.type);
+      this.log.debug(`Ignored events of the unknown type ${event.type}`);
+    }
+    this.flush();
+  }
+
+  /**
+   * Replaces the server-derived state with a snapshot (SPEC-API-05 step 4). Client-only state
+   * stays, and so does streamed text the snapshot does not have yet (SPEC-API-09). Permission
+   * requests and forms that are gone are reported as withdrawn (step 6).
+   */
+  applySnapshot(snapshot: Snapshot): void {
+    this.batch(() => {
+      const { state } = this;
+      const sessions = new Map<string, SessionRecord>();
+      for (const raw of snapshot.sessions) {
+        const session = parseSession(raw);
+        if (session) sessions.set(session.id, session);
+      }
+      const earlier = new Map(state.status);
+      state.sessions.clear();
+      state.status.clear();
+      for (const [id, session] of sessions) {
+        state.sessions.set(id, session);
+        const running = isRecord(snapshot.active[id]);
+        state.status.set(id, running ? (earlier.get(id) === 'retry' ? 'retry' : 'busy') : 'idle');
+      }
+      for (const id of [...state.flags.keys()]) if (!sessions.has(id)) state.flags.delete(id);
+      // A turn that ended while we were away still ends as "done" (SPEC-API-06 AC-2).
+      for (const [id, session] of sessions) {
+        if (
+          earlier.get(id) !== undefined &&
+          earlier.get(id) !== 'idle' &&
+          state.status.get(id) === 'idle' &&
+          session.outcome === 'succeeded' &&
+          state.activeSession !== id
+        ) {
+          state.flags.set(id, (state.flags.get(id) ?? new Set()).add('unseen'));
+        }
+      }
+
+      const permissions = new Map<string, PermissionRequest>();
+      for (const raw of snapshot.permissions) {
+        const request = parsePermission(raw);
+        if (request) permissions.set(request.id, request);
+      }
+      const forms = new Map<string, FormRequest>();
+      for (const raw of snapshot.forms) {
+        const form = parseForm(raw);
+        if (form) forms.set(form.id, form);
+      }
+      state.withdraw(
+        [...state.permissions.keys()].filter((id) => !permissions.has(id)),
+        [...state.forms.keys()].filter((id) => !forms.has(id)),
+      );
+      state.permissions.clear();
+      state.forms.clear();
+      for (const [id, request] of permissions) state.permissions.set(id, request);
+      for (const [id, form] of forms) state.forms.set(id, form);
+
+      // Nothing is cached across a resync (SPEC-API-07): sessions without a fetched history lose theirs.
+      const previous = new Map(state.messages);
+      state.messages.clear();
+      state.inbox.clear();
+      for (const [sessionID, rawMessages] of snapshot.messages) {
+        if (!sessions.has(sessionID)) continue;
+        this.replaceHistory(
+          sessionID,
+          rawMessages,
+          snapshot.inbox.get(sessionID) ?? [],
+          isRecord(snapshot.active[sessionID]),
+          previous.get(sessionID),
+        );
+      }
+      state.stale.clear();
+      state.markReset();
+      for (const kind of [
+        'sessions',
+        'status',
+        'permissions',
+        'forms',
+        'messages',
+        'inbox',
+      ] as const) {
+        state.touch(kind);
+      }
+    });
+  }
+
+  /** The history of one session, fetched when its chat editor opens or after a missed message. */
+  applyHistory(sessionID: string, rawMessages: Json[], rawInbox: Json[]): void {
+    this.batch(() => {
+      this.replaceHistory(
+        sessionID,
+        rawMessages,
+        rawInbox,
+        this.serverStatus(sessionID) !== 'idle',
+        this.state.messages.get(sessionID),
+      );
+    });
+  }
+
+  /** The instance ended (SPEC-API-09): streamed text stays, marked incomplete; nothing runs. */
+  instanceEnded(): void {
+    this.batch(() => this.state.endInstance());
+  }
+
+  private replaceHistory(
+    sessionID: string,
+    rawMessages: Json[],
+    rawInbox: Json[],
+    running: boolean,
+    earlier: MessageLog | undefined,
+  ): void {
+    const { state } = this;
+    // The API lists newest first; the store keeps the order they happened in.
+    const durable = rawMessages
+      .map(parseMessage)
+      .filter((message): message is Message => message !== undefined)
+      .reverse()
+      .sort((a, b) => a.time.created - b.time.created);
+    state.replaceMessages(sessionID, durable, running, earlier);
+    const items = new Map<string, InboxItem>();
+    for (const raw of rawInbox) {
+      const id = str(raw.id);
+      if (id !== undefined) items.set(id, parseInboxItem(sessionID, id, raw));
+    }
+    state.inbox.set(sessionID, items);
+    state.touch('inbox', sessionID);
+  }
+
+  private flush(): void {
+    if (this.batchDepth > 0) return;
+    const change = this.state.takeChange();
+    if (!change) return;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(change);
+      } catch (error) {
+        this.log.warn(
+          `A store listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+}

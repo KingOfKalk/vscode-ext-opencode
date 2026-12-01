@@ -1,0 +1,45 @@
+// The display status of a session (SPEC-API-06): one status per session, highest first. Counts and
+// cascades do not use it but the server status (`busy` or `retry`), so a working session that waits
+// for a permission counts as working and as waiting.
+import type { ServerStatus, TurnOutcome } from './model';
+import type { Flag } from './state';
+
+export type DisplayStatus =
+  | 'waiting-permission'
+  | 'waiting-answer'
+  | 'waiting-review'
+  | 'working'
+  | 'error'
+  | 'cancelled'
+  | 'interrupted'
+  | 'done'
+  | 'idle';
+
+export const WAITING_STATUSES: readonly DisplayStatus[] = [
+  'waiting-permission',
+  'waiting-answer',
+  'waiting-review',
+];
+
+export interface StatusInput {
+  server: ServerStatus;
+  /** The outcome of the last turn. */
+  outcome: TurnOutcome | undefined;
+  pendingPermissions: number;
+  pendingForms: number;
+  flags: ReadonlySet<Flag>;
+}
+
+export function displayStatus(input: StatusInput): DisplayStatus {
+  if (input.pendingPermissions > 0) return 'waiting-permission';
+  if (input.pendingForms > 0) return 'waiting-answer';
+  // Set by the review manager while the session has unresolved changes (SPEC-CHG-06).
+  if (input.flags.has('review')) return 'waiting-review';
+  if (input.server === 'busy' || input.server === 'retry') return 'working';
+  if (input.outcome === 'failed') return 'error';
+  if (input.outcome === 'interrupted') return 'cancelled';
+  // Set by the instance manager after an instance end (SPEC-INST-07).
+  if (input.flags.has('interrupted')) return 'interrupted';
+  if (input.outcome === 'succeeded' && input.flags.has('unseen')) return 'done';
+  return 'idle';
+}
