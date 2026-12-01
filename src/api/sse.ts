@@ -11,25 +11,68 @@ export interface SseMessage {
   id?: string;
 }
 
+/** A line or message above this size ends the stream: the server is broken or hostile. */
+export const MAX_SSE_BYTES = 32 * 1024 * 1024;
+
+export class SseLimitError extends Error {
+  constructor(readonly limit: number) {
+    super(`An event stream message is larger than ${String(limit)} characters`);
+    this.name = 'SseLimitError';
+  }
+}
+
 export class SseParser {
-  private buffer = '';
+  /** The pieces of the line that has not ended yet, and their total length. */
+  private pending: string[] = [];
+  private pendingChars = 0;
+  /** The last chunk ended with a \r: a \n at the start of the next one belongs to it. */
+  private skipLineFeed = false;
   private data: string[] = [];
+  private dataSize = 0;
   private event: string | undefined;
   private lastId: string | undefined;
 
-  /** Feeds a chunk of text; returns the messages it completed, in order. */
+  constructor(private readonly maxChars = MAX_SSE_BYTES) {}
+
+  /**
+   * Feeds a chunk of text; returns the messages it completed, in order. Throws `SseLimitError` if
+   * a line or a message grows beyond the limit. The work is linear in the text: each chunk is
+   * searched once, however long the line it belongs to.
+   */
   push(chunk: string): SseMessage[] {
-    this.buffer += chunk;
     const messages: SseMessage[] = [];
-    for (;;) {
-      const end = lineEnd(this.buffer);
-      if (end === undefined) break;
-      const line = this.buffer.slice(0, end.start);
-      this.buffer = this.buffer.slice(end.next);
-      const message = this.line(line);
+    let start = 0;
+    if (this.skipLineFeed && chunk !== '') {
+      if (chunk.charCodeAt(0) === 10) start = 1;
+      this.skipLineFeed = false;
+    }
+    for (let i = start; i < chunk.length; i++) {
+      const code = chunk.charCodeAt(i);
+      if (code !== 10 && code !== 13) continue;
+      const message = this.line(this.take(chunk.slice(start, i)));
       if (message) messages.push(message);
+      if (code === 13) {
+        if (chunk.charCodeAt(i + 1) === 10) i++;
+        else if (i === chunk.length - 1) this.skipLineFeed = true;
+      }
+      start = i + 1;
+    }
+    if (start < chunk.length) {
+      this.pending.push(chunk.slice(start));
+      this.pendingChars += chunk.length - start;
+      if (this.pendingChars > this.maxChars) throw new SseLimitError(this.maxChars);
     }
     return messages;
+  }
+
+  /** The line that ends with `last`. */
+  private take(last: string): string {
+    if (this.pending.length === 0) return last;
+    this.pending.push(last);
+    const line = this.pending.join('');
+    this.pending = [];
+    this.pendingChars = 0;
+    return line;
   }
 
   private line(line: string): SseMessage | undefined {
@@ -37,6 +80,7 @@ export class SseParser {
       const data = this.data;
       const event = this.event;
       this.data = [];
+      this.dataSize = 0;
       this.event = undefined;
       if (data.length === 0) return undefined;
       const message: SseMessage = { data: data.join('\n') };
@@ -49,25 +93,12 @@ export class SseParser {
     const name = colon === -1 ? line : line.slice(0, colon);
     let value = colon === -1 ? '' : line.slice(colon + 1);
     if (value.startsWith(' ')) value = value.slice(1);
-    if (name === 'data') this.data.push(value);
-    else if (name === 'event') this.event = value;
+    if (name === 'data') {
+      this.dataSize += value.length;
+      if (this.dataSize > this.maxChars) throw new SseLimitError(this.maxChars);
+      this.data.push(value);
+    } else if (name === 'event') this.event = value;
     else if (name === 'id' && !value.includes('\0')) this.lastId = value;
     return undefined;
   }
-}
-
-/**
- * The first line terminator (`\r\n`, `\n` or `\r`) of the text. A `\r` at the very end waits for the
- * next chunk: it may be the first half of a `\r\n`.
- */
-function lineEnd(text: string): { start: number; next: number } | undefined {
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === '\n') return { start: i, next: i + 1 };
-    if (char === '\r') {
-      if (i === text.length - 1) return undefined;
-      return { start: i, next: text[i + 1] === '\n' ? i + 2 : i + 1 };
-    }
-  }
-  return undefined;
 }

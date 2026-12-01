@@ -1,6 +1,6 @@
 // SPEC-API-02: the SSE line parser.
 import { describe, expect, it } from 'vitest';
-import { SseParser } from '../../src/api/sse';
+import { SseLimitError, SseParser } from '../../src/api/sse';
 
 describe('SseParser', () => {
   it('reads the data of a message and ignores heartbeat comments', () => {
@@ -30,16 +30,42 @@ describe('SseParser', () => {
   it('accepts \\r\\n and \\r as line ends, also when \\r and \\n arrive in two chunks', () => {
     const parser = new SseParser();
     expect(parser.push('data: x\r\n\r\n')).toEqual([{ data: 'x' }]);
-    // A \r at the end of a chunk waits: it may be the first half of a \r\n.
-    expect(parser.push('data: y\r\r')).toEqual([]);
-    expect(parser.push('data: z\r')).toEqual([{ data: 'y' }]);
-    expect(parser.push('\n\r')).toEqual([]);
-    expect(parser.push('\n')).toEqual([{ data: 'z' }]);
+    // A \n at the start of the next chunk belongs to the \r that ended the last one.
+    expect(parser.push('data: y\r\r')).toEqual([{ data: 'y' }]);
+    expect(parser.push('data: z\r')).toEqual([]);
+    expect(parser.push('\n\r')).toEqual([{ data: 'z' }]);
+    expect(parser.push('\ndata: w\n\n')).toEqual([{ data: 'w' }]);
   });
 
   it('drops a message without data and keeps a value without the space after the colon', () => {
     const parser = new SseParser();
     expect(parser.push('event: x\n\n')).toEqual([]);
     expect(parser.push('data:no-space\n\n')).toEqual([{ data: 'no-space' }]);
+  });
+
+  it('reads a multi-megabyte event that arrives in small chunks in linear time', () => {
+    const parser = new SseParser();
+    const text = `data: {"text":"${'x'.repeat(6 * 1024 * 1024)}"}\n\n`;
+    const started = performance.now();
+    const messages: string[] = [];
+    for (let i = 0; i < text.length; i += 1024) {
+      for (const message of parser.push(text.slice(i, i + 1024))) messages.push(message.data);
+    }
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.length).toBe(6 * 1024 * 1024 + 11);
+    // Quadratic searching of the growing line took many seconds.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it('fails above the size limit, for a line without end and for a message of many lines', () => {
+    const longLine = new SseParser(100);
+    longLine.push('data: ' + 'x'.repeat(90));
+    expect(() => longLine.push('x'.repeat(20))).toThrow(SseLimitError);
+    const manyLines = new SseParser(100);
+    for (let i = 0; i < 10; i++) manyLines.push('data: 0123456789\n');
+    expect(() => manyLines.push('data: 0123456789\n')).toThrow(SseLimitError);
+    // Comments and ended messages do not add up.
+    const fine = new SseParser(100);
+    for (let i = 0; i < 50; i++) expect(fine.push('data: 0123456789\n\n')).toHaveLength(1);
   });
 });
