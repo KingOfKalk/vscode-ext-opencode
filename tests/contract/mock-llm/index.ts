@@ -1,6 +1,6 @@
 // A local OpenAI-compatible chat completions server for the contract tests (SPEC-DIST-04). It
 // answers with scripted streams: text, reasoning, tool calls (a subagent call is a tool call of
-// `subagent`), fixed usage, provider errors and a "hang" mode. It logs every request.
+// `subagent`), fixed usage, provider errors, a half answer and "hang" and "stall" modes. It logs every request.
 //
 // Each request takes the first scripted reply whose `when` matches it; a reply without `when`
 // matches any request. Requests that match no reply get `DEFAULT_REPLY`. Title requests (OpenCode
@@ -23,6 +23,8 @@ export type Reply = (
   | { kind: 'error'; status: number; body: unknown; headers?: Record<string, string> }
   /** Sends the response headers and one chunk, then nothing until the client gives up. */
   | { kind: 'stall' }
+  /** Streams `reasoning` and `text`, then nothing until the client gives up: a half answer. */
+  | { kind: 'partial'; text: string; reasoning?: string }
   /** Accepts the request and never answers until the client gives up. */
   | { kind: 'hang' }
 ) & {
@@ -186,6 +188,12 @@ export async function startMockLlm(): Promise<MockLlm> {
     };
     send({ role: 'assistant', content: '' });
     if (reply.kind === 'stall') {
+      open.add(res);
+      return;
+    }
+    if (reply.kind === 'partial') {
+      if (reply.reasoning) send({ reasoning_content: reply.reasoning });
+      send({ content: reply.text });
       open.add(res);
       return;
     }
