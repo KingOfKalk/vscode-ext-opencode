@@ -1,0 +1,194 @@
+// The VS Code side (host.ts) with a stand-in `vscode` (vscode-mock.ts) and the fake `opencode`:
+// redaction in the channels and Notifications (SPEC-PLAT-04, SPEC-INST-13), what reaches which
+// channel, and deactivate() during a start (SPEC-INST-05).
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as vscode from 'vscode';
+import { SETTINGS } from '../../src/ids';
+import { InstanceHost } from '../../src/instance/host';
+import { mock, Uri } from './vscode-mock';
+
+const FAKE = join(import.meta.dirname, 'fixtures', 'fake-opencode.mjs');
+
+let root: string;
+let host: InstanceHost | undefined;
+
+function context(): vscode.ExtensionContext {
+  const state = new Map<string, unknown>();
+  return {
+    storageUri: Uri.file(join(root, 'storage')),
+    globalStorageUri: Uri.file(join(root, 'global')),
+    extensionUri: Uri.file(root),
+    globalState: {
+      get: <T>(key: string, defaultValue: T) =>
+        state.has(key) ? (state.get(key) as T) : defaultValue,
+      update: (key: string, value: unknown) => {
+        state.set(key, value);
+        return Promise.resolve();
+      },
+    },
+    subscriptions: [],
+  } as unknown as vscode.ExtensionContext;
+}
+
+function createHost(): InstanceHost {
+  host = new InstanceHost(context());
+  return host;
+}
+
+async function until(what: string, condition: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) throw new Error(`not within ${String(ms)} ms: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+interface FakeRecord {
+  args: string[];
+  pid: number;
+  env: Record<string, string>;
+}
+
+/** What the fake recorded for its run with `first` as first argument (`serve`, `--version`). */
+async function recorded(file: string, first = 'serve'): Promise<FakeRecord> {
+  const read = () =>
+    existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as FakeRecord) : undefined;
+  await until(`the fake ran ${first}`, () => read()?.args[0] === first);
+  const found = read();
+  if (!found) throw new Error('no record');
+  return found;
+}
+
+/** Whether a process exists and is no zombie. */
+function alive(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return false;
+  }
+}
+
+/** Every channel line and Notification text so far. */
+const everything = () =>
+  [
+    ...[...mock.channels.values()].flatMap((channel) => channel.lines),
+    ...mock.notifications.map((notification) => notification.message),
+  ].join('\n');
+
+beforeEach(() => {
+  mock.reset();
+  root = mkdtempSync(join(tmpdir(), 'opencode-host-'));
+  mock.settings.set(SETTINGS.binaryPath, FAKE);
+});
+
+afterEach(async () => {
+  await host?.dispose();
+  host = undefined;
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('password redaction (SPEC-PLAT-04, SPEC-INST-13)', () => {
+  it('redacts the password in server lines, and in the logs of a crash after the instance ended', async () => {
+    vi.stubEnv('FAKE_LEAK', '1');
+    const instance = await createHost().ensureInstance();
+    if (!instance) throw new Error('no instance');
+    await until(
+      'both leak lines reached "OpenCode Server"',
+      () => mock.text('OpenCode Server').split('leak [REDACTED]').length === 3,
+    );
+    process.kill(instance.pid ?? 0, 'SIGKILL');
+    await instance.exited;
+    await until('the crash is logged', () => mock.text('OpenCode').includes('exited unexpectedly'));
+    expect(everything()).not.toContain(instance.password);
+  });
+
+  it('redacts the password in the Notification of a start failure, with the last server lines', async () => {
+    const record = join(root, 'record.json');
+    vi.stubEnv('FAKE_LEAK', '1');
+    vi.stubEnv('FAKE_SERVE_MODE', 'exit');
+    vi.stubEnv('FAKE_RECORD', record);
+    expect(await createHost().ensureInstance()).toBeUndefined();
+    const password = (await recorded(record)).env.OPENCODE_PASSWORD ?? '';
+    expect(password.length).toBeGreaterThan(20);
+    await until('the Notification', () => mock.notifications.some(({ kind }) => kind === 'error'));
+    const notification = mock.notifications.find(({ kind }) => kind === 'error');
+    expect(notification?.message).toMatch(/^OpenCode exited while starting \(3\)\.\nLast lines/);
+    expect(notification?.message).toContain('leak [REDACTED]');
+    expect(notification?.items).toEqual(['Show log', 'Retry']);
+    expect(everything()).not.toContain(password);
+  });
+});
+
+describe('what reaches the "OpenCode" channel (SPEC-PLAT-04 AC-1)', () => {
+  it('at trace, server output such as "secret plan" stays in "OpenCode Server", also on a crash', async () => {
+    mock.logLevel = 1;
+    const record = join(root, 'record.json');
+    vi.stubEnv('FAKE_STDERR_TEXT', 'prompt text: secret plan');
+    vi.stubEnv('FAKE_RECORD', record);
+    const instance = await createHost().ensureInstance();
+    if (!instance) throw new Error('no instance');
+    expect((await recorded(record)).env.OPENCODE_LOG_LEVEL).toBe('DEBUG');
+    await until('the line reached "OpenCode Server"', () =>
+      mock.text('OpenCode Server').includes('secret plan'),
+    );
+    process.kill(instance.pid ?? 0, 'SIGKILL');
+    await until('the crash is logged', () => mock.text('OpenCode').includes('exited unexpectedly'));
+    expect(mock.text('OpenCode')).toContain('Instance state: running');
+    expect(mock.text('OpenCode')).not.toContain('secret plan');
+  });
+
+  it('on a start failure, the reason goes to "OpenCode", the server lines do not', async () => {
+    mock.logLevel = 1;
+    vi.stubEnv('FAKE_STDERR_TEXT', 'prompt text: secret plan');
+    vi.stubEnv('FAKE_SERVE_MODE', 'exit');
+    await createHost().ensureInstance();
+    await until('the failure is logged', () =>
+      mock.text('OpenCode').includes('OpenCode exited while starting (3).'),
+    );
+    expect(mock.text('OpenCode')).not.toContain('secret plan');
+    expect(mock.text('OpenCode')).not.toContain('starting line');
+    expect(mock.text('OpenCode Server')).toContain('secret plan');
+  });
+});
+
+describe('deactivate during a start (SPEC-INST-05)', () => {
+  it('Starting: aborts the start, waits for it, and leaves no process', async () => {
+    const record = join(root, 'record.json');
+    vi.stubEnv('FAKE_SERVE_MODE', 'silent');
+    vi.stubEnv('FAKE_RECORD', record);
+    const current = createHost();
+    const starting = current.ensureInstance();
+    const { pid } = await recorded(record);
+    expect(alive(pid)).toBe(true);
+    const begin = Date.now();
+    await current.dispose();
+    host = undefined;
+    expect(Date.now() - begin).toBeLessThan(3000);
+    expect(alive(pid)).toBe(false);
+    expect(await starting).toBeUndefined();
+    expect(mock.notifications).toEqual([]);
+  });
+
+  it('Checking: aborts `--version` and starts nothing', async () => {
+    const record = join(root, 'record.json');
+    vi.stubEnv('FAKE_VERSION_MODE', 'hang');
+    vi.stubEnv('FAKE_RECORD', record);
+    const current = createHost();
+    const starting = current.ensureInstance();
+    const { pid } = await recorded(record, '--version');
+    expect(current.manager.state).toBe('checking');
+    const begin = Date.now();
+    await current.dispose();
+    host = undefined;
+    expect(Date.now() - begin).toBeLessThan(3000);
+    await until('--version is gone', () => !alive(pid));
+    expect(await starting).toBeUndefined();
+    expect(current.manager.state).toBe('stopped');
+    expect(mock.notifications).toEqual([]);
+  });
+});

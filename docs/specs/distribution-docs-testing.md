@@ -51,6 +51,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   6. Known pitfalls (Workspace Trust; files outside the mounted folder in a DevContainer are not visible to the agent; subagents keep running unless cancelled from the extension)
   7. Troubleshooting (log channels, restart server, version warnings)
   8. Removing the extension (files list, SPEC-INST-14)
+- The guide is packaged in the `.vsix` (`docs/user-guide.md`); "Open install guide" (SPEC-INST-01) opens its Markdown preview. Until v0.3.0 answers permission requests, section 2 says which tools ask by default and how to decide them in the OpenCode config: a `permissions` rule with effect `allow` or `deny` decides reads of `.env` files without a request (2.4.1–2.4.3, `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run" and "SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request").
 - **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User-visible behaviour changed: user guide updated"; release notes are generated from Conventional Commits, and a release with `feat` or `fix` commits touching `src/` but no change under `docs/` needs an explicit "docs: none needed" line in the release PR.
 - Extension point NFR-DOC-03 (Should): `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`.
 

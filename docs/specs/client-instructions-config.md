@@ -144,7 +144,7 @@ relates_to: [overview.md, instance-lifecycle.md]
 **Traces:** FR-CFG-13
 
 - After start and after every credential or provider change, the extension checks whether at least one model of a logged-in provider exists. IF none, THEN:
-  - the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Open terminal" (a terminal in the session folder, where the user can run OpenCode's login command `opencode auth login`; OS-5 shows that credentials live in the database, so the terminal targets this instance, for example with `--server <url>` and the password in the terminal's `OPENCODE_PASSWORD`, see SPEC-INST-03; 2.4.1–2.4.3, `probes-instance` "names the login command `opencode auth login` (SPEC-CFG-09)". How the extension offers the login follows the owner's OS-5 decision);
+  - the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Log in" (command `opencode.auth.login`: a terminal in the session folder running OpenCode's login command `opencode auth login --server <url>` against this instance, with the password in the terminal's `OPENCODE_PASSWORD`; OS-5 decision, see SPEC-INST-03; 2.4.1–2.4.3, `probes-instance` "names the login command `opencode auth login` (SPEC-CFG-09)");
   - Send is disabled with that hint; drafts are kept.
 
 **Acceptance criteria**

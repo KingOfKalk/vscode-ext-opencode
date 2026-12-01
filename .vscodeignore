@@ -2,6 +2,11 @@
 # node_modules). scripts/check-vsix.mjs checks the result.
 **
 !package.json
+!package.nls.json
+!package.nls.de.json
+!l10n/bundle.l10n.json
+!l10n/bundle.l10n.de.json
+!docs/user-guide.md
 !README.md
 !LICENSE
 !CHANGELOG.md

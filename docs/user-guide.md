@@ -1,0 +1,111 @@
+# OpenCode for VS Code: user guide
+
+The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This guide covers installing it, setting up OpenCode, and what to do when something goes wrong.
+
+## Install
+
+### Local
+
+1. Install OpenCode and check that `opencode --version` works in a terminal (see [Set up OpenCode](#set-up-opencode) for the supported versions).
+2. Download `vscode-ext-opencode-X.Y.Z.vsix` from the latest [GitHub release](https://github.com/KingOfKalk/vscode-ext-opencode/releases).
+3. Install it: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, or in VS Code run **Extensions: Install from VSIX...**.
+
+### DevContainer (and Remote-SSH, WSL, Codespaces)
+
+The extension runs where the workspace is: in a DevContainer it runs inside the container, and so does OpenCode. Nothing runs on your local machine.
+
+1. Install OpenCode **inside the container**, for example in the Dockerfile or a `postCreateCommand`, so that `opencode` is on the `PATH` of the container user. Otherwise set **OpenCode: Binary Path** (`opencode.binaryPath`) in the remote settings of the container. Note that `devcontainer.json` decides which binary runs: `customizations.vscode.settings` can set `opencode.binaryPath` and `remoteEnv` can change `PATH`, so open only DevContainer configurations you trust.
+2. Install the `.vsix` into the container: open the container window and run **Extensions: Install from VSIX...** there. VS Code installs it on the container side.
+3. The OpenCode server listens on a random port on the container's loopback address and needs a password, so it is not reachable from outside. To stop VS Code from forwarding that port, add this to `devcontainer.json`:
+
+   ```json
+   {
+     "otherPortsAttributes": { "onAutoForward": "ignore" }
+   }
+   ```
+
+   This ignores every port you have not listed in `portsAttributes`; list the ports of your own services there.
+
+## Set up OpenCode
+
+### Supported versions
+
+| | Versions |
+| --- | --- |
+| Minimum | 2.4.1 |
+| Tested | 2.4.1, 2.4.2, 2.4.3 (range `>=2.4.1 <2.5.0`) |
+
+- An older version does not start: the extension shows the version it found and the minimum.
+- A newer version starts, with a warning once per version: some features may not work.
+- The extension uses `opencode` from the `PATH` of VS Code, or the file in **OpenCode: Binary Path** (`opencode.binaryPath`). The setting can be set in user or remote settings only, not per workspace.
+
+### Your OpenCode configuration
+
+The extension starts OpenCode with your normal configuration (for example `~/.config/opencode/opencode.json`): providers, models, agents and permission rules apply as in the TUI. It never writes to that configuration.
+
+### Provider login
+
+The extension keeps its sessions in **its own database per workspace** (see [Sessions and the TUI](#sessions-and-the-tui)). OpenCode stores logins (API keys and OAuth tokens) in its database, so the logins you made in the OpenCode TUI are not visible to the extension. There are three ways to give the extension a provider:
+
+1. **Log in through the extension.** Run **OpenCode: Log In to a Model Provider**. It starts the OpenCode server of this window if needed and opens a terminal with `opencode auth login --server <address of this server>`. Follow the prompts there. The login is stored in this workspace's database: it stays for later sessions of this workspace, and each other workspace needs its own login.
+2. **API keys in environment variables.** OpenCode reads provider keys such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` from the environment of VS Code. These work in every workspace and are not stored. In a DevContainer, set them with `remoteEnv` or `containerEnv` in `devcontainer.json`, not in a committed file.
+3. **An existing `auth.json`.** If your OpenCode data directory (for example `~/.local/share/opencode/auth.json`) holds logins from an older OpenCode version, OpenCode imports them when it creates a new database, so on the first start in each workspace. Changes to the file after that are not picked up.
+
+### Tools that ask for permission
+
+Until version 0.3.0 the extension cannot answer permission requests yet. With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (`*.env`, `*.env.*`; 2.4.3 also asks before loading a skill pinned by digest). Shell commands, edits, writes, other reads and subagents run without asking. A turn that hits a request waits until it is cancelled.
+
+To decide such a request up front, add a rule to your OpenCode configuration (`~/.config/opencode/opencode.json`, or `opencode.json` in the project). Rules are checked in order and the last match wins; `effect` is `allow`, `ask` or `deny`:
+
+```json
+{
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" }
+  ]
+}
+```
+
+Use `"effect": "allow"` instead to let the agent read `.env` files. Rules you add with `"effect": "ask"` also wait until v0.3.0.
+
+## Sessions and the TUI
+
+The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.
+
+- The server starts the first time you use OpenCode in a window, not when VS Code starts, and it ends with the window.
+- It runs in the first folder of the workspace; in a window without a folder it runs in your home directory.
+- Each workspace has its own database, so sessions of one workspace do not show in another.
+
+## Troubleshooting
+
+### Log channels
+
+- **OpenCode: Show Log** opens the "OpenCode" output channel: what the extension does, at the log level of VS Code (**Developer: Set Log Level...**). Prompts, answers, file contents, the server password and credentials are never written to it.
+- **OpenCode: Show Server Log** opens the "OpenCode Server" output channel: the log of the OpenCode server. Its detail follows the same log level (Trace and Debug log at OpenCode's `DEBUG`); a change applies at the next server start.
+
+### OpenCode was not found or is too old
+
+The error offers three actions: **Open install guide** (this page), **Set path** (opens the `opencode.binaryPath` setting) and **Retry**. Install or update OpenCode, or point the setting at the binary, then choose **Retry** or run **OpenCode: Retry Starting the Server**.
+
+### Version warning
+
+"OpenCode X is newer than the tested range" appears once per version. The server runs anyway; if something does not work, install a tested version (see [Supported versions](#supported-versions)).
+
+### OpenCode stopped unexpectedly
+
+When the server exits on its own, the extension restarts it after 1 s, then 5 s, then 15 s. After three crashes within 2 minutes it stops trying and offers **Restart** and **Show log**; the server log shows why it exited.
+
+### OpenCode did not start within 15 s
+
+The error shows the last lines of the server log. Check the OpenCode configuration and the server log, then choose **Retry**.
+
+### Workspace Trust
+
+OpenCode runs an agent that can read and change files and run commands, so it starts only in trusted workspaces. In Restricted Mode the extension starts nothing and offers **Manage Workspace Trust**. Once you trust the workspace, the next use starts the server without a reload.
+
+## Removing the extension
+
+Uninstalling ends the server with the window. The extension never changes your OpenCode configuration. It keeps these files in the extension storage of VS Code:
+
+- per workspace: `opencode/opencode.db`, the sessions and the logins made with **OpenCode: Log In to a Model Provider**;
+- for windows without a folder: `opencode/no-workspace.db` in the global extension storage.

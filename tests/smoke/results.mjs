@@ -28,6 +28,20 @@ export function readLog(profile, pattern) {
 }
 
 /**
+ * The text of a log output channel of the extension (`<name>.log` in a directory named after the
+ * extension, below `logs/`), or '' if there is none.
+ * @param {string} profile
+ * @param {string} name the channel name, e.g. `OpenCode`
+ */
+export function readChannelLog(profile, name) {
+  const cwd = join(profile, 'logs');
+  return globSync(`**/${name}.log`, { cwd })
+    .filter((file) => file.toLowerCase().split(/[\\/]/).includes(EXTENSION_LOG_ID))
+    .map((file) => readFileSync(join(cwd, file), 'utf8'))
+    .join('');
+}
+
+/**
  * The errors and warnings in a log, each with the lines that belong to it.
  * @param {string} text
  */
