@@ -1,0 +1,299 @@
+// The HTTP client of the OpenCode API (SPEC-API-01, ADR-2): the global `fetch`, Basic auth on every
+// request, a 30 s timeout, one retry for `GET`, and `OpenCodeError` for every failure. The types
+// of the requests come from the generated `schema.d.ts`; responses are read leniently (SPEC-API-08)
+// and returned as plain JSON. No VS Code API here: the unit tests drive it with a fake `fetch`.
+import { errorMessage, errorType, OpenCodeError } from './errors';
+import { isRecord, type Json, records, str } from './json';
+import type { operations } from './schema';
+
+/** Normal calls time out after this long (SPEC-API-01); the event stream has no timeout. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** A `GET` that failed is tried once more after this long (SPEC-API-01). */
+export const RETRY_DELAY_MS = 1_000;
+/** The page size of list calls; SPEC-API-10 loads history 50 messages at a time. */
+export const PAGE_SIZE = 200;
+export const HISTORY_PAGE_SIZE = 50;
+/** Guards against a server that never stops giving a `next` cursor. */
+const MAX_PAGES = 100;
+
+export type CreateSessionBody =
+  operations['session.create']['requestBody']['content']['application/json'];
+export type PromptBody = operations['session.prompt']['requestBody']['content']['application/json'];
+export type UpdateSessionBody =
+  operations['session.update']['requestBody']['content']['application/json'];
+
+/** What the client needs of the logger; `Logger` has both methods. */
+export interface ApiLog {
+  apiCall(method: string, route: string, status: number, ms: number): void;
+  debug(message: string): void;
+}
+
+export interface ClientOptions {
+  /** The origin of the instance, e.g. `http://127.0.0.1:4096` (`RunningInstance.url`). */
+  origin: string;
+  /** The `Authorization` header value (`RunningInstance.authorization`); never logged. */
+  authorization: string;
+  fetch?: typeof fetch;
+  log?: ApiLog;
+  timeoutMs?: number;
+  retryDelayMs?: number;
+  /**
+   * A 401 means the instance was replaced (SPEC-API-01): the client stops and this asks the
+   * instance manager's owner to resync. The call itself still fails with the 401.
+   */
+  onUnauthorized?: () => void;
+}
+
+export interface RequestOptions {
+  query?: Record<string, string | number | undefined>;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export class ApiClient {
+  readonly origin: string;
+  private readonly authorization: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+  private readonly retryDelayMs: number;
+  private stopped = false;
+
+  constructor(private readonly options: ClientOptions) {
+    this.origin = options.origin;
+    this.authorization = options.authorization;
+    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+    this.timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+    this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
+  }
+
+  /** Calls after this fail at once; the owner replaces the client when the instance changes. */
+  stop(): void {
+    this.stopped = true;
+  }
+
+  /** The headers of a request, for the event stream which does its own fetch. */
+  headers(extra: Record<string, string> = {}): Record<string, string> {
+    return { authorization: this.authorization, ...extra };
+  }
+
+  /**
+   * One call. `GET` is tried once more after 1 s if it got no answer or a 5xx; `POST`, `PATCH`
+   * and `DELETE` never are (SPEC-API-01). Resolves the decoded JSON body, or `undefined` for an
+   * empty one (204).
+   */
+  async request(method: string, path: string, options: RequestOptions = {}): Promise<unknown> {
+    const attempts = method === 'GET' ? 2 : 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.attempt(method, path, options);
+      } catch (error) {
+        const retryable =
+          error instanceof OpenCodeError &&
+          (error.status === 0 || error.status >= 500) &&
+          error.type !== 'AbortError';
+        if (attempt >= attempts || !retryable || this.stopped) throw error;
+        await sleep(this.retryDelayMs);
+      }
+    }
+  }
+
+  private async attempt(method: string, path: string, options: RequestOptions): Promise<unknown> {
+    if (this.stopped)
+      throw new OpenCodeError(0, 'AbortError', 'The connection was closed.', undefined);
+    const query = Object.entries(options.query ?? {}).filter(([, value]) => value !== undefined);
+    const search =
+      query.length === 0
+        ? ''
+        : `?${new URLSearchParams(query.map(([k, v]) => [k, String(v)])).toString()}`;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    const onAbort = () => controller.abort();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    const started = performance.now();
+    let response: Response;
+    let text: string;
+    try {
+      response = await this.fetchImpl(this.origin + path + search, {
+        method,
+        headers: this.headers(
+          options.body === undefined ? {} : { 'content-type': 'application/json' },
+        ),
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: controller.signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      this.options.log?.apiCall(method, path, 0, performance.now() - started);
+      if (timedOut) {
+        throw new OpenCodeError(
+          0,
+          'TimeoutError',
+          `No answer within ${String(this.timeoutMs / 1000)} s.`,
+          undefined,
+        );
+      }
+      if (options.signal?.aborted) {
+        throw new OpenCodeError(0, 'AbortError', 'The call was cancelled.', undefined);
+      }
+      throw new OpenCodeError(
+        0,
+        'NetworkError',
+        error instanceof Error ? error.message : String(error),
+        undefined,
+      );
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+    this.options.log?.apiCall(method, path, response.status, performance.now() - started);
+    const body = decode(text);
+    if (response.ok) return body;
+    if (response.status === 401) this.options.onUnauthorized?.();
+    throw new OpenCodeError(
+      response.status,
+      errorType(body) ?? `http.${String(response.status)}`,
+      errorMessage(body, response.statusText || `HTTP ${String(response.status)}`),
+      body,
+    );
+  }
+
+  /**
+   * `GET /api/event`: the open SSE response body (SPEC-API-02). No timeout and no retry: the
+   * stream's own watchdog and reconnect take over. Fails with an OpenCodeError on any status
+   * other than 200 and on a network error.
+   */
+  async openEventStream(signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    if (this.stopped)
+      throw new OpenCodeError(0, 'AbortError', 'The connection was closed.', undefined);
+    const started = performance.now();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/event`, {
+        headers: this.headers({ accept: 'text/event-stream' }),
+        signal,
+      });
+    } catch (error) {
+      this.options.log?.apiCall('GET', '/api/event', 0, performance.now() - started);
+      throw new OpenCodeError(
+        0,
+        signal.aborted ? 'AbortError' : 'NetworkError',
+        error instanceof Error ? error.message : String(error),
+        undefined,
+      );
+    }
+    this.options.log?.apiCall('GET', '/api/event', response.status, performance.now() - started);
+    if (response.ok && response.body) return response.body;
+    const body = decode(await response.text().catch(() => ''));
+    if (response.status === 401) this.options.onUnauthorized?.();
+    throw new OpenCodeError(
+      response.status,
+      errorType(body) ?? `http.${String(response.status)}`,
+      errorMessage(body, response.statusText || `HTTP ${String(response.status)}`),
+      body,
+    );
+  }
+
+  // The routes of the API baseline (overview §4) that v0.2.0 uses. The later sub-issues add theirs.
+
+  /** `GET /api/info`. */
+  info(): Promise<unknown> {
+    return this.request('GET', '/api/info');
+  }
+
+  /** `GET /api/session`: every session of the instance, root and child (SPEC-API-05), all pages. */
+  async sessions(): Promise<Json[]> {
+    const all: Json[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const body = await this.request('GET', '/api/session', {
+        query: { limit: PAGE_SIZE, cursor },
+      });
+      all.push(...records(isRecord(body) ? body.data : undefined));
+      cursor = str(isRecord(body) && isRecord(body.cursor) ? body.cursor.next : undefined);
+      if (cursor === undefined) break;
+    }
+    return all;
+  }
+
+  /** `GET /api/session/active`: `{<sessionID>: {type: "running"}}`, the executions of this process. */
+  async activeSessions(): Promise<Json> {
+    const body = await this.request('GET', '/api/session/active');
+    return isRecord(body) && isRecord(body.data) ? body.data : {};
+  }
+
+  /** `GET /api/permission/request`: all pending permission requests of the instance. */
+  async permissionRequests(): Promise<Json[]> {
+    return records(dataOf(await this.request('GET', '/api/permission/request')));
+  }
+
+  /** `GET /api/form`: all pending forms and questions of the instance. */
+  async forms(): Promise<Json[]> {
+    return records(dataOf(await this.request('GET', '/api/form')));
+  }
+
+  /** `GET /api/session/{sessionID}/message`: the latest page, newest first (SPEC-API-10). */
+  async messages(sessionID: string, signal?: AbortSignal): Promise<Json[]> {
+    const body = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionID)}/message`,
+      {
+        query: { limit: HISTORY_PAGE_SIZE },
+        signal,
+      },
+    );
+    return records(dataOf(body));
+  }
+
+  /** `GET /api/session/{sessionID}/inbox`: the queued messages. */
+  async inbox(sessionID: string, signal?: AbortSignal): Promise<Json[]> {
+    const body = await this.request('GET', `/api/session/${encodeURIComponent(sessionID)}/inbox`, {
+      signal,
+    });
+    return records(dataOf(body));
+  }
+
+  /** `POST /api/session`: the new session record. */
+  async createSession(body: CreateSessionBody): Promise<Json | undefined> {
+    const created = dataOf(await this.request('POST', '/api/session', { body }));
+    return isRecord(created) ? created : undefined;
+  }
+
+  /** `POST /api/session/{sessionID}/prompt`: the inbox item. Never retried (SPEC-API-01). */
+  async prompt(sessionID: string, body: PromptBody): Promise<Json | undefined> {
+    const sent = dataOf(
+      await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/prompt`, { body }),
+    );
+    return isRecord(sent) ? sent : undefined;
+  }
+
+  /** `POST /api/session/{sessionID}/interrupt`. */
+  async interrupt(sessionID: string): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`);
+  }
+
+  /** `PATCH /api/session/{sessionID}`: rename, metadata, archive. */
+  async updateSession(sessionID: string, body: UpdateSessionBody): Promise<void> {
+    await this.request('PATCH', `/api/session/${encodeURIComponent(sessionID)}`, { body });
+  }
+}
+
+/** The `data` of a response body. */
+function dataOf(body: unknown): unknown {
+  return isRecord(body) ? body.data : undefined;
+}
+
+/** JSON if the text is JSON, else the text itself, else `undefined` for an empty body. */
+function decode(text: string): unknown {
+  if (text === '') return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
