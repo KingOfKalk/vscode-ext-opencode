@@ -62,6 +62,23 @@ describe('Throttle (SPEC-API-10)', () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it('is not fooled by a change of the wall clock', () => {
+    const run = vi.fn();
+    const throttle = new Throttle(run);
+    throttle.trigger();
+    // The clock jumps back an hour: the next trigger is still due 250 ms after the first.
+    vi.setSystemTime(Date.now() - 3_600_000);
+    vi.advanceTimersByTime(250);
+    throttle.trigger();
+    expect(run).toHaveBeenCalledTimes(2);
+    // The clock jumps forward an hour: a trigger right after a run still waits.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    throttle.trigger();
+    expect(run).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(250);
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
   it('does not run after dispose, also not a trigger that waits', () => {
     const run = vi.fn();
     const throttle = new Throttle(run);
