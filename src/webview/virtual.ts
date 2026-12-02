@@ -169,3 +169,14 @@ export function plan(range: Range, keys: readonly string[], heights: Heights, ke
     after: sum(keep + 1, keys.length),
   };
 }
+
+/**
+ * Before the viewport is known (a webview that has just loaded or was shown again): the last
+ * `count` messages, where the history opens, and a spacer for the others.
+ */
+export function lastRange(keys: readonly string[], heights: Heights, count: number): Range {
+  const start = Math.max(0, keys.length - count);
+  let before = 0;
+  for (let index = 0; index < start; index++) before += heights.get(keys[index] ?? '');
+  return { start, end: keys.length, before, after: 0 };
+}

@@ -7,6 +7,7 @@ import {
   DEFAULT_HEIGHT,
   Heights,
   keyAt,
+  lastRange,
   offsetOf,
   plan,
   sameRange,
@@ -163,5 +164,18 @@ describe('plan', () => {
       items: [48, 49, 50, 51, 52, 53, 54, 55, 56, { gap: 3300 }, 90],
       after: 900,
     });
+  });
+});
+
+describe('lastRange', () => {
+  it('renders the newest messages before the viewport is known, a spacer for the others', () => {
+    const heights = new Heights();
+    expect(lastRange(keys(50), heights, 20)).toEqual({
+      start: 30,
+      end: 50,
+      before: 30 * DEFAULT_HEIGHT,
+      after: 0,
+    });
+    expect(lastRange(keys(5), heights, 20)).toEqual({ start: 0, end: 5, before: 0, after: 0 });
   });
 });

@@ -13,6 +13,7 @@ import type { ChatState, WebviewApi } from './state';
 import {
   all,
   Heights,
+  lastRange,
   keyAt,
   offsetOf,
   plan,
@@ -25,6 +26,8 @@ import {
 export const FOLLOW_PX = 40;
 /** SPEC-API-10: this close to the top, the next older page is asked for. */
 export const OLDER_PX = 200;
+/** Rendered before the viewport is known: the newest messages, where the history opens. */
+export const INITIAL_MESSAGES = 20;
 /** Rendered above and below the viewport, at least: scrolling shows no empty space. */
 const OVERSCAN_PX = 600;
 /** The messages of the history. */
@@ -86,7 +89,7 @@ export function History({ state, api, changed, controls, context }: Props) {
           viewport.height,
           Math.max(OVERSCAN_PX, viewport.height),
         )
-      : all(keys.length);
+      : lastRange(keys, heights, INITIAL_MESSAGES);
   rendered.current = range;
   const focusedIndex = focused.current === undefined ? -1 : keys.indexOf(focused.current);
   const drawn = plan(range, keys, heights, focusedIndex);
@@ -249,12 +252,20 @@ export function History({ state, api, changed, controls, context }: Props) {
         : new ResizeObserver(() => latest.current()),
     [],
   );
+  /** The elements observed: the history and its rendered messages. */
+  const observed = useRef(new Set<Element>());
   useLayoutEffect(() => {
     if (!observer) return;
-    // The rendered messages only: those that left the DOM are no longer observed.
-    observer.disconnect();
-    if (ref.current) observer.observe(ref.current);
-    for (const article of articles()) observer.observe(article);
+    // Only what changed: messages that came are observed, those that left are not any more.
+    const now = new Set<Element>(articles());
+    if (ref.current) now.add(ref.current);
+    for (const element of observed.current) {
+      if (!now.has(element)) observer.unobserve(element);
+    }
+    for (const element of now) {
+      if (!observed.current.has(element)) observer.observe(element);
+    }
+    observed.current = now;
   });
   useLayoutEffect(() => () => observer?.disconnect(), [observer]);
 

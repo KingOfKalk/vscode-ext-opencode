@@ -572,12 +572,59 @@ describe('history rendering', () => {
       expect(middle.some((entry) => entry.includes('Message 0'))).toBe(false);
     });
 
+    it('renders only the newest messages before the viewport is known', async () => {
+      await show(many(200));
+      const rendered = screen.getAllByRole('article');
+      expect(rendered).toHaveLength(20);
+      expect(rendered.at(-1)?.textContent).toContain('Message 199');
+    });
+
+    it('observes the size of rendered messages only, and only those that came or went', async () => {
+      const observed = new Set<Element>();
+      const calls = { observe: 0, unobserve: 0, disconnect: 0 };
+      class FakeResizeObserver {
+        observe(element: Element) {
+          calls.observe++;
+          observed.add(element);
+        }
+        unobserve(element: Element) {
+          calls.unobserve++;
+          observed.delete(element);
+        }
+        disconnect() {
+          calls.disconnect++;
+          observed.clear();
+        }
+      }
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+      try {
+        await show(many(200));
+        const log = screen.getByRole('log');
+        const articles = () => new Set<Element>(screen.getAllByRole('article'));
+        expect(observed).toEqual(new Set([log, ...articles()]));
+        const first = calls.observe;
+        // A patch that changes no rendered message: nothing observed anew.
+        await patch([{ id: 'msg_199', role: 'user', text: 'Message 199 changed' }]);
+        expect(calls.observe).toBe(first);
+        layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+        scrollTo(log, 0);
+        await act(() => undefined);
+        expect(observed).toEqual(new Set([log, ...articles()]));
+        expect(calls.unobserve).toBeGreaterThan(0);
+        expect(calls.disconnect).toBe(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('keeps the message with the focus rendered when it scrolls out of the window (SPEC-PLAT-02)', async () => {
       await show([assistant('msg_000', [tool()]), ...many(199, 1)]);
       const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+      scrollTo(log, 0);
+      await act(() => undefined);
       const button = screen.getByRole('button', { name: /^read src\/a.ts/ });
       button.focus();
-      layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
       scrollTo(log, 12_000);
       await act(() => undefined);
       expect(screen.getAllByRole('article').length).toBeLessThan(40);
@@ -598,6 +645,9 @@ describe('history rendering', () => {
         Number((article.dataset.messageId ?? '').slice(4)) < 100 ? 300 : 100,
       );
       try {
+        // Twice: the first scroll measures the messages, the second lands on the measured layout.
+        scrollTo(log, 2050);
+        await act(() => undefined);
         scrollTo(log, 2050);
         await act(() => undefined);
         const position = (id: string) => {
