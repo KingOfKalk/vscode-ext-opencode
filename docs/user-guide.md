@@ -97,10 +97,10 @@ When the view cannot list sessions it says why and offers the fix; see [Troubles
 A session opens in a chat editor: an editor tab like a file, with the session title (cut after 40 characters) and the icon of its status (see [The Sessions view](#the-sessions-view)).
 
 - **Open:** a click on a session in the Sessions view, **OpenCode: Open Session**, or **+** for a new session. The cursor is in the input box at the bottom. Opening a session that already has a chat editor brings that tab to the front; no second tab opens.
-- **Several at once:** each session has its own chat editor, and any number can be open. Drag a tab to another editor group (or use **View: Split Editor**) to see two sessions side by side.
+- **Several at once:** each session has its own chat editor, and any number can be open. To see two sessions side by side, drag one chat editor tab into another editor group (or to the side of the editor area). A chat editor cannot be split or duplicated: each session has one tab.
 - **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages, then the input box. For now the messages are plain text and the input box keeps a draft only: formatted answers and sending come before the 0.2.0 release.
 - **Theme, font and language:** the chat editor follows the colour theme (high contrast too), the font settings and the display language of VS Code (English or German), without reopening it.
-- **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window.
+- **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window. A chat editor in a background tab loads only when you show it; if you open its session from the Sessions view first, a new tab opens, and the old tab, once shown, adds its draft to the new one and closes.
 - **A deleted session:** if the session is deleted elsewhere, its chat editor says "This session was deleted." and offers **Close**; **OpenCode: Close Chat Editor** does the same for the active chat editor.
 - **Links:** web links (http and https) open in your browser after VS Code asks; other links do nothing.
 

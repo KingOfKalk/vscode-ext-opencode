@@ -1,6 +1,6 @@
 # UI elements
 
-Every part of the extension's UI has a stable ID, so tests, bug reports and the docs can name it. This catalog lists them by area. `tests/webview/ui-elements.test.ts` keeps it in sync with the code.
+Every part of the extension's UI has a stable ID, so tests, bug reports and the docs can name it. This catalog lists them by area. `tests/webview/ui-elements.test.tsx` keeps it in sync with the code.
 
 ## Rules
 

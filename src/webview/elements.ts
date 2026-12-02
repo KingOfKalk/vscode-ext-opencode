@@ -2,7 +2,7 @@
 // renders carries `data-oc-id`: what the element is, never its state. Its current state, if it has
 // one, is `data-oc-state`, one of the values listed here; no state means no attribute. Both are
 // written only through `elementProps`. Renaming an ID or a state is a breaking change; a new element
-// gets a new ID. tests/webview/ui-elements.test.ts keeps this table, the catalog and the rendered
+// gets a new ID. tests/webview/ui-elements.test.tsx keeps this table, the catalog and the rendered
 // DOM in sync.
 
 /** Every element ID of the webview and the states it can have (empty: it has none). */
