@@ -9,7 +9,7 @@ Every part of the extension's UI has a stable ID, so tests, bug reports and the 
 - **State goes into `data-oc-state`.** The allowed values per ID are listed below and in `ELEMENT_STATES` (`src/webview/elements.ts`). No state means no attribute, never a value like "none" or "inactive".
 - **The chat editor webview** sets `data-oc-id` on every element it renders, and `data-oc-state` where the element has a state, only through `elementProps` in `src/webview/elements.ts`.
 - **What VS Code renders** (view container, Sessions view, Status Bar item, commands, settings, notifications, context keys, the chat editor tab) is in the catalog only, with no attribute. Its IDs reuse the existing keys: `command.<command ID>`, `setting.<setting key>`, `view.<view ID>`, `welcome.<welcome key>`, `context.<context key>`.
-- **Tests** query by role first (accessibility), then by `data-oc-id` and `data-oc-state` where a role does not identify the element. They never select by class.
+- **Tests** query by role first (accessibility), then by `data-oc-id` and `data-oc-state` where a role does not identify the element. They never select by class, except the `hljs-*` token classes below, which show that code is highlighted (SPEC-CHAT-03 AC-1).
 
 ### CSS classes
 
