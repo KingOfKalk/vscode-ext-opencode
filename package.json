@@ -122,6 +122,11 @@
       },
       {
         "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'unusable'",
+        "contents": "%viewsWelcome.unusable%"
+      },
+      {
+        "view": "opencode.sessions",
         "when": "opencode.sessions.welcome == 'disconnected'",
         "contents": "%viewsWelcome.disconnected%"
       },

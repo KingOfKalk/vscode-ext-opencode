@@ -9,7 +9,9 @@ import { failureActions, failureMessage, type Translate } from '../instance/mess
 
 /**
  * - `untrusted`: restricted mode, nothing starts (SPEC-INST-10 AC-1).
- * - `notFound`, `tooOld`: the binary check failed; the three fix actions (SPEC-INST-01 AC-1).
+ * - `notFound`, `tooOld`: the binary is missing or too old; the three fix actions (SPEC-INST-01 AC-1).
+ * - `unusable`: the binary check failed for another reason (an unsafe path, `--version` timed out,
+ *   failed or printed no version); the same three fix actions, and the reason above the list.
  * - `disconnected`: no usable server (stopped, crashed, did not start, lost); Retry.
  * - `connecting`: starting or connecting, or the first provider check is on its way.
  * - `noProvider`: connected, but no model of a provider that is set up (SPEC-CFG-09).
@@ -20,6 +22,7 @@ export const WELCOME_STATES = [
   'untrusted',
   'notFound',
   'tooOld',
+  'unusable',
   'disconnected',
   'connecting',
   'noProvider',
@@ -44,8 +47,10 @@ export function welcomeState({ status, instance, provider, rows }: WelcomeInput)
       if (status.reason?.kind === 'untrusted') return 'untrusted';
       if (status.reason?.kind === 'failed') {
         const { failure } = status.reason;
+        if (failure.kind === 'notFound') return 'notFound';
         if (failure.kind === 'tooOld') return 'tooOld';
-        return failureActions(failure)[0] === 'installGuide' ? 'notFound' : 'disconnected';
+        // The other binary problems offer the same fix actions as the two above.
+        return failureActions(failure)[0] === 'installGuide' ? 'unusable' : 'disconnected';
       }
       return 'disconnected';
     // Idle: the view starts the instance as soon as it is visible (SPEC-INST-02 AC-2).

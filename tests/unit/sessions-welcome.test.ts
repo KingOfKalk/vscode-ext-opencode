@@ -43,14 +43,10 @@ describe('welcomeState', () => {
     ).toBe('untrusted');
   });
 
-  it('offers the three fix actions when OpenCode is missing or unusable (SPEC-INST-01 AC-1)', () => {
+  it('offers the three fix actions when OpenCode is missing, too old or unusable (SPEC-INST-01 AC-1)', () => {
     for (const failure of [
       { kind: 'notFound', configured: '' },
       { kind: 'notFound', configured: '/opt/opencode' },
-      { kind: 'unsafePath', path: 'C:\\a%b\\opencode.cmd' },
-      { kind: 'versionTimeout', path: '/x' },
-      { kind: 'versionFailed', path: '/x', detail: 'boom' },
-      { kind: 'versionUnreadable', path: '/x', output: '?' },
     ] satisfies InstanceFailure[]) {
       expect(state(failed(failure), { instance: 'failed' }), failure.kind).toBe('notFound');
     }
@@ -59,6 +55,31 @@ describe('welcomeState', () => {
         instance: 'failed',
       }),
     ).toBe('tooOld');
+  });
+
+  it('does not say "not found" for a binary that exists but cannot be used', () => {
+    for (const failure of [
+      { kind: 'unsafePath', path: 'C:\\a%b\\opencode.cmd' },
+      { kind: 'versionTimeout', path: '/x' },
+      { kind: 'versionFailed', path: '/x', detail: 'boom' },
+      { kind: 'versionUnreadable', path: '/x', output: '?' },
+    ] satisfies InstanceFailure[]) {
+      expect(state(failed(failure), { instance: 'failed' }), failure.kind).toBe('unusable');
+      // The reason is above the list: the welcome text itself is static.
+      expect(
+        treeMessage(
+          {
+            status: failed(failure),
+            instance: 'failed',
+            provider: 'unknown',
+            rows: 0,
+            hasFolder: true,
+          },
+          format,
+        ),
+        failure.kind,
+      ).toBeTruthy();
+    }
   });
 
   it('offers Retry when the server did not start, crashed or was lost', () => {

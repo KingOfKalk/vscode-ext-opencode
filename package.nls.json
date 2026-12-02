@@ -13,8 +13,9 @@
   "viewsWelcome.untrusted": "OpenCode needs a trusted workspace because the agent can run code from this folder.\n[Manage Workspace Trust](command:workbench.trust.manage)",
   "viewsWelcome.notFound": "OpenCode was not found. Install it, or tell the extension where it is.\n[Open install guide](command:opencode.guide.open?%5B%22install%22%5D)\n[Set path](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Retry](command:opencode.instance.retry)",
   "viewsWelcome.tooOld": "The installed OpenCode is older than the supported minimum. Update it, or tell the extension where a newer one is.\n[Open install guide](command:opencode.guide.open?%5B%22set-up-opencode%22%5D)\n[Set path](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Retry](command:opencode.instance.retry)",
-  "viewsWelcome.disconnected": "OpenCode is not running.\n[Retry](command:opencode.instance.retry)\n[Show log](command:opencode.logs.show)",
+  "viewsWelcome.disconnected": "OpenCode does not answer.\n[Retry](command:opencode.instance.retry)\n[Show log](command:opencode.logs.show)",
   "viewsWelcome.connecting": "Connecting to OpenCode...",
   "viewsWelcome.noProvider": "No model provider is set up in OpenCode.\n[How to set one up](command:opencode.guide.open?%5B%22provider-login%22%5D)\n[Log in](command:opencode.auth.login)",
-  "viewsWelcome.empty": "No sessions yet.\n[Start a session](command:opencode.session.new)"
+  "viewsWelcome.empty": "No sessions yet.\n[Start a session](command:opencode.session.new)",
+  "viewsWelcome.unusable": "OpenCode could not be used. Fix the problem named above, or tell the extension where a working OpenCode is.\n[Open install guide](command:opencode.guide.open?%5B%22install%22%5D)\n[Set path](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Retry](command:opencode.instance.retry)"
 }

@@ -242,7 +242,7 @@ describe('Sessions view (SPEC-SES-01)', () => {
   it('offers the three fix actions, Retry, Manage Workspace Trust and Start a session where the specs say so', () => {
     const buttons = (key: string) => links(nls[key]).map(([command]) => command);
     expect(buttons('viewsWelcome.untrusted')).toEqual(['workbench.trust.manage']);
-    for (const key of ['viewsWelcome.notFound', 'viewsWelcome.tooOld']) {
+    for (const key of ['viewsWelcome.notFound', 'viewsWelcome.tooOld', 'viewsWelcome.unusable']) {
       expect(buttons(key)).toEqual([
         COMMANDS.guideOpen,
         'workbench.action.openSettings',
