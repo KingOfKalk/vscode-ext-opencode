@@ -72,6 +72,25 @@ describe('docs/user-guide.md: the Sessions view (SPEC-SES-01)', () => {
   });
 });
 
+describe('docs/user-guide.md: chat editors (SPEC-CHAT-01, SPEC-INST-09)', () => {
+  it('explains opening, several at once, a reload, a deleted session and the localized texts', () => {
+    expect(guide).toMatch(/^## Chat editors$/m);
+    for (const phrase of [
+      '**Open:**',
+      'no second tab opens',
+      '**Several at once:**',
+      'side by side',
+      '**After a reload:**',
+      'This session was deleted.',
+      '**Close**',
+      'English or German',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+    expect(guide).toContain(`**OpenCode: ${nls['command.chat.close.title'] ?? ''}**`);
+  });
+});
+
 describe('docs/user-guide.md', () => {
   it('has the sections the fix actions open', () => {
     // "Open install guide" opens #install, or #set-up-opencode for a version that is too old.

@@ -126,7 +126,7 @@ flowchart LR
 Typed messages, versioned with a `protocol` number so a restored webview from an older extension version can be rebuilt instead of misread.
 
 - Host to webview: `init` (session snapshot, l10n strings, settings), `patch` (batched store deltas), `prompt` (permission, form, review hold), `theme`, `focusInput`.
-- Webview to host: `send`, `cancel`, `command` (FR-UI-01), `reply` (permission/form/review), `openFile`, `openDiff`, `copy`, `stateSaved`.
+- Webview to host: `ready` (loaded, asks for `init`), `send`, `cancel`, `command` (FR-UI-01), `reply` (permission/form/review), `openFile`, `openDiff`, `openLink` (http(s) only, SPEC-CHAT-11), `copy`, `stateSaved`.
 - **Untrusted sender:** the webview renders model output, so the host treats every message as untrusted: `command` accepts only an allowlist of `opencode.*` commands; session, message and request IDs must exist in the store; `openFile` and `openDiff` accept only paths inside the workspace folders that the host resolved itself (SPEC-CHAT-12).
 - Details in SPEC-CHAT.
 
