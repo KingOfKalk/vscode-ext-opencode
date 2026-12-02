@@ -14,7 +14,7 @@ import type {
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
-import { layOut, scrollTo } from './layout';
+import { layOut, scrollTo, stack } from './layout';
 
 const assistant = (
   id: string,
@@ -529,6 +529,40 @@ describe('history rendering', () => {
       const middle = screen.getAllByRole('article').map((article) => article.textContent ?? '');
       expect(middle.some((entry) => entry.includes('Message 100'))).toBe(true);
       expect(middle.some((entry) => entry.includes('Message 0'))).toBe(false);
+    });
+
+    it('keeps the first visible message in place when an older page comes in above it (scroll anchoring)', async () => {
+      await show(many(50, 100), { history: { older: true, loadingOlder: false } });
+      const log = screen.getByRole('log');
+      // The older messages are taller than the estimate the virtualizer has for them.
+      const { undo } = stack(log, (article) =>
+        Number((article.dataset.messageId ?? '').slice(4)) < 100 ? 300 : 100,
+      );
+      try {
+        scrollTo(log, 2050);
+        await act(() => undefined);
+        const position = (id: string) => {
+          const article = log.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+          return article ? article.offsetTop - log.scrollTop : undefined;
+        };
+        expect(position('msg_120')).toBe(-50);
+        // Virtualized: the messages far below are spacer.
+        expect(log.querySelector('[data-message-id="msg_149"]')).toBeNull();
+        await host({
+          type: 'patch',
+          protocol: PROTOCOL,
+          history: { older: true, loadingOlder: false },
+          messages: many(50, 50),
+          order: [...many(50, 50), ...many(50, 100)].map((message) => message.id),
+        });
+        await act(() => undefined);
+        await act(() => undefined);
+        expect(position('msg_120')).toBe(-50);
+        expect(log.scrollTop).toBeGreaterThan(7000);
+        expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeNull();
+      } finally {
+        undo();
+      }
     });
 
     it('asks for the next older page once when the top is reached, and shows that it loads', async () => {

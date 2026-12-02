@@ -171,6 +171,8 @@ export function History({ state, api, changed, controls, context }: Props) {
   const layout = () => {
     const element = ref.current;
     if (!element) return;
+    /** The anchor is not rendered yet: keep it for the next render. */
+    let pending = false;
     const shown = articles();
     shown.forEach((article, index) => {
       const next = shown[index + 1] ?? after.current;
@@ -208,11 +210,13 @@ export function History({ state, api, changed, controls, context }: Props) {
       } else if (target) {
         // Rendered where the heights put it: the view is where the user scrolled to.
       } else if (offset !== undefined && element.clientHeight > 0) {
-        // Older messages came in above: from the heights first, exactly once it is rendered.
+        // Older messages came in above: from the heights first, and the anchor stays, so that
+        // the next render, which has the message, puts it exactly where it was.
         element.scrollTop = listTop() + offset - anchor.top;
+        pending = true;
       }
     }
-    remember();
+    if (!pending) remember();
     reposition();
     loadOlder();
   };
