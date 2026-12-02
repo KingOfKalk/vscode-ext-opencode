@@ -12,6 +12,31 @@ export const COMMANDS = {
   retry: 'opencode.instance.retry',
   /** OS-5: a terminal with `opencode auth login --server <url>` against the own instance. */
   login: 'opencode.auth.login',
+  /** SPEC-SES-02, SPEC-SES-06: `POST /api/session`, then the chat editor opens. */
+  sessionNew: 'opencode.session.new',
+  /** SPEC-SES-02, SPEC-SES-06: a row click, or a Quick Pick without a session ID. */
+  sessionOpen: 'opencode.session.open',
+  /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
+  guideOpen: 'opencode.guide.open',
+} as const;
+
+/** The view container and views (SPEC-SES-01). */
+export const VIEWS = {
+  container: 'opencode',
+  sessions: 'opencode.sessions',
+} as const;
+
+/** Context keys the `when` clauses of the contributions read. */
+export const CONTEXT = {
+  /** Which welcome content the Sessions view shows (SPEC-SES-01), see `welcomeState`. */
+  sessionsWelcome: 'opencode.sessions.welcome',
+} as const;
+
+/** Anchors of docs/user-guide.md that the extension opens. */
+export const GUIDE_SECTIONS = {
+  install: 'install',
+  setUp: 'set-up-opencode',
+  providerLogin: 'provider-login',
 } as const;
 
 /** Settings; every one is also in `contributes.configuration` of package.json. */

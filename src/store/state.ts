@@ -17,7 +17,15 @@ import {
 export type Flag = 'unseen' | 'interrupted' | 'unattended' | 'review';
 
 export type ChangeKind =
-  'sessions' | 'status' | 'messages' | 'inbox' | 'permissions' | 'forms' | 'flags';
+  | 'sessions'
+  | 'status'
+  | 'messages'
+  | 'inbox'
+  | 'permissions'
+  | 'forms'
+  | 'flags'
+  /** Providers, models or credentials changed: the catalog of OpenCode has to be read again. */
+  | 'catalog';
 
 /** What changed, for the views: a batch of changes is reported once. */
 export interface StoreChange {

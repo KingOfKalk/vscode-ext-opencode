@@ -1,0 +1,147 @@
+// The Sessions view (SPEC-SES-01): a tree of the root sessions of the session root folder, drawn
+// from the session store and refreshed at most every 250 ms (SPEC-API-10). It also starts the
+// instance when it becomes visible (SPEC-INST-02 AC-2) and decides, through the context key
+// `opencode.sessions.welcome`, which welcome content of package.json shows (SPEC-INST-01 AC-1,
+// SPEC-INST-10, SPEC-CFG-09). The decisions live in sessionRows.ts and sessionsWelcome.ts.
+import * as vscode from 'vscode';
+import type { Connection } from '../api/connection';
+import type { ProviderCheck } from '../api/providers';
+import { CONTEXT, COMMANDS, VIEWS } from '../ids';
+import type { InstanceManager } from '../instance/manager';
+import type { SessionStore } from '../store/store';
+import { type SessionRow, sessionRows } from './sessionRows';
+import {
+  folderInUse,
+  treeMessage,
+  viewDescription,
+  type WelcomeState,
+  welcomeState,
+} from './sessionsWelcome';
+import { Throttle } from './throttle';
+
+const t = vscode.l10n.t;
+
+/** Relative times ("5 min. ago") move on while nothing else changes. */
+const TIME_REFRESH_MS = 60_000;
+
+export interface SessionsViewDeps {
+  store: SessionStore;
+  connection: Connection;
+  manager: Pick<InstanceManager, 'state' | 'onDidChangeState'>;
+  providers: ProviderCheck;
+  /** The session root folder (SPEC-INST-12). */
+  rootFolder(): string;
+  /** The first use of the instance: starts it unless it runs (SPEC-INST-02). */
+  start(): void;
+}
+
+export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode.Disposable {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private readonly view: vscode.TreeView<SessionRow>;
+  private readonly throttle: Throttle;
+  private readonly disposables: { dispose(): void }[] = [];
+  private current: SessionRow[] = [];
+  private welcome: WelcomeState | undefined;
+  private clock: ReturnType<typeof setInterval> | undefined;
+
+  constructor(private readonly deps: SessionsViewDeps) {
+    this.throttle = new Throttle(() => this.update());
+    this.view = vscode.window.createTreeView(VIEWS.sessions, { treeDataProvider: this });
+    const refresh = () => this.throttle.trigger();
+    this.disposables.push(
+      this.changed,
+      this.view,
+      this.throttle,
+      deps.store.onDidChange((change) => {
+        // Messages, inbox and catalog changes do not show in a row.
+        const shown = ['sessions', 'status', 'permissions', 'forms', 'flags'] as const;
+        if (change.reset || shown.some((kind) => change.kinds.has(kind))) refresh();
+      }),
+      deps.connection.onDidChangeState(refresh),
+      deps.providers.onDidChange(refresh),
+      // The folder in use, its description and the notice about it follow the workspace folders.
+      vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+      deps.manager.onDidChangeState(({ state }) => {
+        // Trust granted (SPEC-INST-10 AC-2): back to idle, and the visible view starts it again.
+        if (state === 'idle') this.startIfVisible();
+        refresh();
+      }),
+      this.view.onDidChangeVisibility(({ visible }) => {
+        this.setClock(visible);
+        if (visible) this.startIfVisible();
+        refresh();
+      }),
+    );
+    this.setClock(this.view.visible);
+    this.update();
+    this.startIfVisible();
+  }
+
+  /** The rows as drawn now, for the Quick Pick of `opencode.session.open`. */
+  get rows(): readonly SessionRow[] {
+    return this.current;
+  }
+
+  getChildren(): SessionRow[] {
+    return this.current;
+  }
+
+  getTreeItem(row: SessionRow): vscode.TreeItem {
+    const item = new vscode.TreeItem(row.label, vscode.TreeItemCollapsibleState.None);
+    item.id = row.id;
+    item.description = row.description;
+    item.iconPath = new vscode.ThemeIcon(
+      row.icon,
+      row.color === undefined ? undefined : new vscode.ThemeColor(row.color),
+    );
+    item.tooltip = new vscode.MarkdownString(row.tooltip);
+    item.accessibilityInformation = { label: row.accessibleLabel };
+    item.contextValue = 'session';
+    item.command = { command: COMMANDS.sessionOpen, title: t('Open Session'), arguments: [row.id] };
+    return item;
+  }
+
+  dispose(): void {
+    this.setClock(false);
+    for (const disposable of this.disposables.splice(0)) disposable.dispose();
+  }
+
+  private startIfVisible(): void {
+    if (this.view.visible) this.deps.start();
+  }
+
+  private setClock(on: boolean): void {
+    clearInterval(this.clock);
+    this.clock = on ? setInterval(() => this.throttle.trigger(), TIME_REFRESH_MS) : undefined;
+  }
+
+  /** Reads the store and redraws: rows, the notices, the description and the welcome content. */
+  private update(): void {
+    const { store, connection, manager, providers } = this.deps;
+    this.current = sessionRows(store, {
+      root: this.deps.rootFolder(),
+      now: Date.now(),
+      language: vscode.env.language,
+      t,
+    });
+    const folders = vscode.workspace.workspaceFolders?.map((folder) => ({
+      name: folder.name,
+      scheme: folder.uri.scheme,
+    }));
+    const input = {
+      status: connection.status,
+      instance: manager.state,
+      provider: providers.state,
+      rows: this.current.length,
+    };
+    const welcome = welcomeState(input);
+    if (welcome !== this.welcome) {
+      this.welcome = welcome;
+      void vscode.commands.executeCommand('setContext', CONTEXT.sessionsWelcome, welcome);
+    }
+    this.view.message = treeMessage({ ...input, hasFolder: folderInUse(folders) !== undefined }, t);
+    this.view.description = viewDescription(folders);
+    this.changed.fire();
+  }
+}

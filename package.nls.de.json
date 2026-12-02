@@ -5,5 +5,17 @@
   "command.logs.showServer.title": "Serverprotokoll anzeigen",
   "command.instance.retry.title": "Serverstart wiederholen",
   "command.auth.login.title": "Bei einem Modellanbieter anmelden",
-  "config.binaryPath.markdownDescription": "Pfad zur `opencode`-Programmdatei. Leer lassen, um `opencode` aus `PATH` zu verwenden. Legen Sie ihn in den Benutzer- oder Remote-Einstellungen fest; Arbeitsbereichseinstellungen können ihn nicht ändern.\n\nDie Erweiterung startet pro Fenster einen eigenen OpenCode-Server mit eigener Sitzungsdatenbank. Hier erstellte Sitzungen sind in einer separat gestarteten OpenCode-TUI nicht sichtbar; eine TUI sieht sie nur, wenn sie sich mit diesem Server verbindet."
+  "config.binaryPath.markdownDescription": "Pfad zur `opencode`-Programmdatei. Leer lassen, um `opencode` aus `PATH` zu verwenden. Legen Sie ihn in den Benutzer- oder Remote-Einstellungen fest; Arbeitsbereichseinstellungen können ihn nicht ändern.\n\nDie Erweiterung startet pro Fenster einen eigenen OpenCode-Server mit eigener Sitzungsdatenbank. Hier erstellte Sitzungen sind in einer separat gestarteten OpenCode-TUI nicht sichtbar; eine TUI sieht sie nur, wenn sie sich mit diesem Server verbindet.",
+  "command.session.new.title": "Neue Sitzung",
+  "command.session.open.title": "Sitzung öffnen",
+  "command.guide.open.title": "Benutzerhandbuch öffnen",
+  "view.sessions.name": "Sitzungen",
+  "viewsWelcome.untrusted": "OpenCode braucht einen vertrauenswürdigen Arbeitsbereich, weil der Agent Code aus diesem Ordner ausführen kann.\n[Vertrauensstellung des Arbeitsbereichs verwalten](command:workbench.trust.manage)",
+  "viewsWelcome.notFound": "OpenCode wurde nicht gefunden. Installieren Sie es, oder teilen Sie der Erweiterung mit, wo es liegt.\n[Installationsanleitung öffnen](command:opencode.guide.open?%5B%22install%22%5D)\n[Pfad festlegen](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Erneut versuchen](command:opencode.instance.retry)",
+  "viewsWelcome.tooOld": "Das installierte OpenCode ist älter als die unterstützte Mindestversion. Aktualisieren Sie es, oder teilen Sie der Erweiterung mit, wo eine neuere Version liegt.\n[Installationsanleitung öffnen](command:opencode.guide.open?%5B%22set-up-opencode%22%5D)\n[Pfad festlegen](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Erneut versuchen](command:opencode.instance.retry)",
+  "viewsWelcome.disconnected": "OpenCode antwortet nicht.\n[Erneut versuchen](command:opencode.instance.retry)\n[Protokoll anzeigen](command:opencode.logs.show)",
+  "viewsWelcome.connecting": "Verbindung zu OpenCode wird hergestellt...",
+  "viewsWelcome.noProvider": "In OpenCode ist kein Modellanbieter eingerichtet.\n[So richten Sie einen ein](command:opencode.guide.open?%5B%22provider-login%22%5D)\n[Anmelden](command:opencode.auth.login)",
+  "viewsWelcome.empty": "Noch keine Sitzungen.\n[Sitzung starten](command:opencode.session.new)",
+  "viewsWelcome.unusable": "OpenCode konnte nicht verwendet werden. Beheben Sie das oben genannte Problem, oder teilen Sie der Erweiterung mit, wo ein funktionierendes OpenCode liegt.\n[Installationsanleitung öffnen](command:opencode.guide.open?%5B%22install%22%5D)\n[Pfad festlegen](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Erneut versuchen](command:opencode.instance.retry)"
 }

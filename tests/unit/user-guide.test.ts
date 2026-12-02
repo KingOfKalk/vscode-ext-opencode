@@ -2,9 +2,75 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import versions from '../../opencode-versions.json';
+import { GUIDE_SECTIONS } from '../../src/ids';
+import type { DisplayStatus } from '../../src/store/status';
+import { statusLabel } from '../../src/ui/sessionRows';
+import { format } from './l10n-format';
 
 const guide = readFileSync(new URL('../../docs/user-guide.md', import.meta.url), 'utf8');
 const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+const nls = JSON.parse(
+  readFileSync(new URL('../../package.nls.json', import.meta.url), 'utf8'),
+) as Record<string, string>;
+
+/** The anchor GitHub and the Markdown preview make of a heading. */
+const anchor = (heading: string) =>
+  heading
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+const anchors = [...guide.matchAll(/^#{1,6} (.+)$/gm)].map((match) => anchor(match[1] ?? ''));
+
+describe('docs/user-guide.md: the Sessions view (SPEC-SES-01)', () => {
+  it('has every section that the extension opens by its anchor (SPEC-INST-01 AC-1, SPEC-CFG-09)', () => {
+    for (const section of Object.values(GUIDE_SECTIONS))
+      expect(anchors, section).toContain(section);
+  });
+
+  it('describes the view, New session and every status in words', () => {
+    expect(guide).toMatch(/^## The Sessions view$/m);
+    expect(guide).toContain('**New session:**');
+    const statuses: DisplayStatus[] = [
+      'idle',
+      'working',
+      'waiting-permission',
+      'waiting-answer',
+      'waiting-review',
+      'done',
+      'cancelled',
+      'interrupted',
+      'error',
+    ];
+    for (const status of statuses) {
+      expect(guide, status).toContain(`| ${statusLabel(status, format)} |`);
+    }
+  });
+
+  it('has a Troubleshooting entry for every welcome state of the view', () => {
+    const states: [key: string, phrase: string][] = [
+      ['viewsWelcome.untrusted', 'OpenCode needs a trusted workspace'],
+      ['viewsWelcome.notFound', 'OpenCode was not found'],
+      ['viewsWelcome.tooOld', 'The installed OpenCode is older than the supported minimum'],
+      ['viewsWelcome.unusable', 'OpenCode could not be used'],
+      ['viewsWelcome.disconnected', 'OpenCode does not answer'],
+      ['viewsWelcome.connecting', 'Connecting to OpenCode'],
+      ['viewsWelcome.noProvider', 'No model provider is set up in OpenCode'],
+      ['viewsWelcome.empty', 'No sessions yet'],
+    ];
+    for (const [key, phrase] of states) {
+      expect(nls[key], key).toContain(phrase);
+      expect(guide, key).toContain(`**${phrase}`);
+    }
+    expect(guide).toContain('**No folder is open**');
+  });
+
+  it('links only to headings that exist', () => {
+    for (const [, target] of guide.matchAll(/\]\(#([^)]+)\)/g)) {
+      expect(anchors, target).toContain(target);
+    }
+  });
+});
 
 describe('docs/user-guide.md', () => {
   it('has the sections the fix actions open', () => {

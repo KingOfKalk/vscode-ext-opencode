@@ -1,0 +1,72 @@
+// What the session commands do, without the VS Code API (SPEC-SES-02): create a session in the
+// session root folder, and hand a session to whoever opens it. The unit tests drive both with fakes;
+// the contract tests run `createSession` against a real OpenCode.
+import type { ApiClient } from '../api/client';
+import { OpenCodeError } from '../api/errors';
+import { str } from '../api/json';
+
+export type CreateOutcome =
+  | { ok: true; id: string }
+  /** OpenCode's own error type and message (SPEC-API-01), or the network error. */
+  | { ok: false; type: string; message: string };
+
+/**
+ * `POST /api/session` with `location.directory` = the session root folder (SPEC-INST-12, FR-CON-12).
+ * Model and agent are left to OpenCode's defaults (SPEC-CFG-07 adds the pickers later). Not retried:
+ * a second POST would create a second session (SPEC-API-01).
+ */
+export async function createSession(
+  client: Pick<ApiClient, 'createSession'>,
+  directory: string,
+): Promise<CreateOutcome> {
+  try {
+    const created = await client.createSession({ location: { directory } });
+    const id = str(created?.id);
+    if (id === undefined) {
+      return { ok: false, type: 'InvalidResponse', message: 'OpenCode returned no session ID.' };
+    }
+    return { ok: true, id };
+  } catch (error) {
+    if (error instanceof OpenCodeError) {
+      return { ok: false, type: error.type, message: error.message };
+    }
+    return {
+      ok: false,
+      type: 'Error',
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** Opens the chat editor of a session. Resolves when it is open. */
+export type SessionOpener = (sessionID: string) => void | Promise<void>;
+
+/**
+ * The seam between the Sessions view and the chat editor (SPEC-SES-02 "Open", SPEC-CHAT-01): the
+ * view and the commands call `open`; the chat editor registers its `SessionOpener` when it exists.
+ * Until then `open` reports that nobody can open the session, and the caller says nothing.
+ */
+export class SessionOpeners {
+  private opener: SessionOpener | undefined;
+
+  /** Replaces any earlier opener; dispose to remove it. */
+  register(opener: SessionOpener): { dispose(): void } {
+    this.opener = opener;
+    return {
+      dispose: () => {
+        if (this.opener === opener) this.opener = undefined;
+      },
+    };
+  }
+
+  get available(): boolean {
+    return this.opener !== undefined;
+  }
+
+  /** False if no chat editor is registered. */
+  async open(sessionID: string): Promise<boolean> {
+    if (!this.opener) return false;
+    await this.opener(sessionID);
+    return true;
+  }
+}

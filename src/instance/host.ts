@@ -6,8 +6,10 @@ import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import { Connection } from '../api/connection';
-import { BUILTIN_COMMANDS, COMMANDS, SETTINGS, STATE, USER_GUIDE } from '../ids';
+import { ProviderCheck } from '../api/providers';
+import { BUILTIN_COMMANDS, COMMANDS, GUIDE_SECTIONS, SETTINGS, STATE, USER_GUIDE } from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
+import { SessionOpeners } from '../sessions/actions';
 import { SessionStore } from '../store/store';
 import { ConnectionStatusBar } from '../ui/statusBar';
 import { type CheckedBinary, type CheckOutcome, checkBinary } from './binary';
@@ -28,9 +30,6 @@ import { databasePath, opencodeLogLevel, sessionRoot } from './workspace';
 
 const t = vscode.l10n.t;
 
-/** Sections of the user guide the fix actions open. */
-const GUIDE_SECTIONS = { install: 'install', setUp: 'set-up-opencode' } as const;
-
 export class InstanceHost implements vscode.Disposable {
   readonly logger: Logger;
   readonly manager: InstanceManager;
@@ -38,6 +37,14 @@ export class InstanceHost implements vscode.Disposable {
   readonly store: SessionStore;
   /** The API client, event stream and connection state of the running instance (SPEC-API). */
   readonly connection: Connection;
+  /**
+   * Whether a provider is set up (SPEC-CFG-09). A hint only, nothing is blocked: the chat editor
+   * shows the same "No model provider is set up" hint as the Sessions view when `providers.state`
+   * is `none`, and subscribes with `onDidChange`.
+   */
+  readonly providers: ProviderCheck;
+  /** The seam to the chat editor: it registers how a session opens (SPEC-SES-02 "Open"). */
+  readonly openers = new SessionOpeners();
   private readonly channel: vscode.LogOutputChannel;
   private server: vscode.LogOutputChannel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -53,9 +60,16 @@ export class InstanceHost implements vscode.Disposable {
     });
     this.store = new SessionStore(this.logger);
     this.connection = new Connection({ source: this.manager, store: this.store, log: this.logger });
+    this.providers = new ProviderCheck({
+      connection: this.connection,
+      store: this.store,
+      directory: () => this.rootFolder(),
+      log: this.logger,
+    });
     this.disposables.push(
       this.channel,
       this.connection,
+      this.providers,
       new ConnectionStatusBar(this.connection),
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
@@ -80,6 +94,23 @@ export class InstanceHost implements vscode.Disposable {
     if (this.manager.state === 'untrusted') void this.showUntrusted();
     if (earlier) void this.showFailure(earlier);
     return instance;
+  }
+
+  /**
+   * The Sessions view became visible (SPEC-INST-02 AC-2): starts the instance unless it runs. No
+   * Notification in an untrusted workspace and none for an earlier failure: the view's welcome
+   * content says why (SPEC-INST-10 AC-1); a new failure shows its Notification by itself.
+   */
+  startForView(): void {
+    void this.manager.start();
+  }
+
+  /** The session root folder (SPEC-INST-12): where the instance runs and new sessions go. */
+  rootFolder(): string {
+    return sessionRoot(
+      vscode.workspace.workspaceFolders?.map((folder) => folder.uri),
+      homedir(),
+    );
   }
 
   /** "Retry" and "Restart" (SPEC-INST-06); in an untrusted workspace the SPEC-INST-10 notice. */
@@ -186,7 +217,8 @@ export class InstanceHost implements vscode.Disposable {
     }
   }
 
-  private async openGuide(section: string): Promise<void> {
+  /** Opens a section of the user guide in the Markdown preview (an empty section: the top). */
+  async openGuide(section: string): Promise<void> {
     const guide = vscode.Uri.joinPath(this.context.extensionUri, USER_GUIDE).with({
       fragment: section,
     });
@@ -220,6 +252,15 @@ export class InstanceHost implements vscode.Disposable {
       env: { OPENCODE_PASSWORD: instance.password },
       isTransient: true,
     });
+    // The provider check reads the catalog again when the terminal closes: the login is done by
+    // then. OpenCode's own `credential.updated` event does the same (debounced, SPEC-CFG-09); this
+    // covers an instance that does not send it.
+    const closed = vscode.window.onDidCloseTerminal((closing) => {
+      if (closing !== terminal) return;
+      closed.dispose();
+      this.providers.refresh();
+    });
+    this.disposables.push(closed);
     terminal.show();
     this.logger.info('Opened the login terminal');
   }

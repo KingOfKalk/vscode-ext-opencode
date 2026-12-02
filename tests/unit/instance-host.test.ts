@@ -192,3 +192,50 @@ describe('deactivate during a start (SPEC-INST-05)', () => {
     expect(mock.notifications).toEqual([]);
   });
 });
+
+describe('the login terminal (OS-5, SPEC-CFG-09)', () => {
+  const login = () => {
+    const run = mock.commands.get('opencode.auth.login');
+    if (!run) throw new Error('opencode.auth.login is not registered');
+    return run();
+  };
+
+  it('runs the binary against this instance with the password in its environment only', async () => {
+    const instance = createHost();
+    await login();
+    expect(mock.terminals).toHaveLength(1);
+    const options = mock.terminals[0]?.options as {
+      shellPath: string;
+      shellArgs: string[];
+      env: Record<string, string>;
+    };
+    const running = await instance.ensureInstance();
+    expect(options.shellPath).toBe(FAKE);
+    expect(options.shellArgs).toEqual(['auth', 'login', '--server', running?.url]);
+    expect(options.env).toEqual({ OPENCODE_PASSWORD: running?.password });
+    expect(options.shellArgs.join(' ')).not.toContain(running?.password ?? 'x');
+    expect(mock.terminals[0]?.shown).toBe(1);
+  });
+
+  it('reads the providers again when the login terminal closes, once, and for no other terminal', async () => {
+    const refresh = vi.spyOn(createHost().providers, 'refresh');
+    await login();
+    const terminal = mock.terminals[0];
+    if (!terminal) throw new Error('no terminal');
+    mock.closeTerminal({ options: {}, shown: 0, show: () => undefined });
+    expect(refresh).not.toHaveBeenCalled();
+    mock.closeTerminal(terminal);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    mock.closeTerminal(terminal);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens no terminal, and listens for none, when the instance does not start', async () => {
+    mock.trusted = false;
+    const refresh = vi.spyOn(createHost().providers, 'refresh');
+    await login();
+    expect(mock.terminals).toEqual([]);
+    mock.closeTerminal({ options: {}, shown: 0, show: () => undefined });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});

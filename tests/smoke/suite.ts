@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { COMMANDS, EXTENSION_ID } from '../../src/ids';
-import type { CheckResult } from './results.mjs';
+import { COMMANDS, EXTENSION_ID, VIEWS } from '../../src/ids';
+import { type CheckResult, VIEW_CHECK } from './results.mjs';
 
 /** The suite is in `driver/` of the directory that run.mjs made for this run. */
 const DIR = dirname(__dirname);
@@ -102,6 +102,51 @@ async function activates(): Promise<void> {
   await until('the extension is active', () => extension().isActive);
 }
 
+/** The text of the "OpenCode" log channel of this run, as far as it is written; '' if there is none. */
+function ownLog(): string {
+  const logs = join(DIR, 'profile', 'logs');
+  try {
+    return readdirSync(logs, { recursive: true, encoding: 'utf8' })
+      .filter(
+        (file) =>
+          file.endsWith(`${sep}OpenCode.log`) &&
+          file.toLowerCase().split(sep).includes(EXTENSION_ID.toLowerCase()),
+      )
+      .map((file) => readFileSync(join(logs, file), 'utf8'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * SPEC-INST-02 AC-2, SPEC-INST-01 AC-1: opening the OpenCode view container shows the Sessions
+ * view, which starts the instance. OpenCode is not installed here, so the binary check runs and
+ * fails; the extension stays active and logs why (run.mjs allows exactly these errors). Before
+ * this check nothing has started the instance (`startsNoProcess`, and no "checking" in the log).
+ */
+async function viewContainerStartsInstance(): Promise<void> {
+  const command = `workbench.view.extension.${VIEWS.container}`;
+  const commands = await within(10, 'the list of commands', vscode.commands.getCommands(true));
+  assert.ok(
+    commands.includes(command),
+    `${command} is not a command: the view container is missing`,
+  );
+  assert.ok(
+    !ownLog().includes('Instance state: checking'),
+    'the instance was started before the view opened',
+  );
+  await within(30, command, vscode.commands.executeCommand(command));
+  await until('the extension is active', () => extension().isActive);
+  await until('the view started the binary check', () =>
+    ownLog().includes('Instance state: checking'),
+  );
+  // `opencode.binaryPath` of this run names no file (run.mjs): the check fails as "not found at".
+  await until('OpenCode is reported as not found', () =>
+    ownLog().includes('OpenCode was not found at'),
+  );
+}
+
 /** ADR-4: the review (SPEC-CHG) opens its multi-file diff with this built-in command. */
 async function changesCommand(): Promise<void> {
   const commands = await within(10, 'the list of commands', vscode.commands.getCommands(true));
@@ -115,6 +160,7 @@ const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['activates when its command runs', activates],
   ['registers its commands', commandListed],
   ['has the built-in command vscode.changes (ADR-4)', changesCommand],
+  [VIEW_CHECK, viewContainerStartsInstance],
 ];
 
 /** Called by VS Code. The results go to a file, also while a check hangs. */

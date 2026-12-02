@@ -1,0 +1,192 @@
+// The rows of the Sessions view (SPEC-SES-01): which sessions, in which order, and the label,
+// description, icon, Markdown tooltip and accessible label of each. No VS Code API here, so the
+// unit tests check the order, the texts in English and German and every status.
+import type { Translate } from '../instance/messages';
+import type { SessionRecord } from '../store/model';
+import type { Flag } from '../store/state';
+import { type DisplayStatus, WAITING_STATUSES } from '../store/status';
+import { escapeMarkdown } from './statusBarText';
+
+/** What the rows need of the session store (`SessionStore` has all of it). */
+export interface RowSource {
+  rootSessions(): SessionRecord[];
+  displayStatus(id: string): DisplayStatus;
+  hasFlag(id: string, flag: Flag): boolean;
+}
+
+export interface SessionRow {
+  id: string;
+  label: string;
+  /** The localized relative time of the last activity. */
+  description: string;
+  status: DisplayStatus;
+  /** The status in words, localized. */
+  statusText: string;
+  /** A codicon ID, with its animation (`sync~spin`). */
+  icon: string;
+  /** A theme colour ID for the icon. */
+  color: string | undefined;
+  /** Markdown, every outside text escaped. */
+  tooltip: string;
+  /** `accessibilityInformation.label`: title, status in words and time (SPEC-SES-01 AC-2). */
+  accessibleLabel: string;
+}
+
+/** The status icons of SPEC-SES-01. */
+const ICONS: Record<DisplayStatus, { icon: string; color?: string }> = {
+  idle: { icon: 'circle-outline' },
+  working: { icon: 'sync~spin', color: 'charts.blue' },
+  'waiting-permission': { icon: 'shield', color: 'list.warningForeground' },
+  'waiting-answer': { icon: 'question', color: 'list.warningForeground' },
+  'waiting-review': { icon: 'diff', color: 'list.warningForeground' },
+  done: { icon: 'check', color: 'testing.iconPassed' },
+  cancelled: { icon: 'circle-slash' },
+  interrupted: { icon: 'debug-disconnect', color: 'charts.orange' },
+  error: { icon: 'error', color: 'testing.iconFailed' },
+};
+
+export function statusIcon(status: DisplayStatus): { icon: string; color: string | undefined } {
+  const { icon, color } = ICONS[status];
+  return { icon, color };
+}
+
+/** The status in words: the accessible alternative of the icon (SPEC-PLAT-03). */
+export function statusLabel(status: DisplayStatus, t: Translate): string {
+  switch (status) {
+    case 'idle':
+      return t('Idle');
+    case 'working':
+      return t('Working');
+    case 'waiting-permission':
+      return t('Waiting for permission');
+    case 'waiting-answer':
+      return t('Waiting for an answer');
+    case 'waiting-review':
+      return t('Waiting for review');
+    case 'done':
+      return t('Done');
+    case 'cancelled':
+      return t('Cancelled');
+    case 'interrupted':
+      return t('Interrupted');
+    case 'error':
+      return t('Error');
+  }
+}
+
+/** A locale `Intl` knows; English if the tag is not one. */
+function locale(language: string): string {
+  try {
+    return new Intl.DateTimeFormat(language).resolvedOptions().locale;
+  } catch {
+    return 'en';
+  }
+}
+
+/**
+ * "5 min. ago", "vor 5 Min." (SPEC-SES-01): by `Intl` with VS Code's display language
+ * (SPEC-PLAT-01). Under a minute it is "now", from a week on a date.
+ */
+export function relativeTime(then: number, now: number, language: string): string {
+  const tag = locale(language);
+  const seconds = Math.max(0, Math.round((now - then) / 1000));
+  const format = new Intl.RelativeTimeFormat(tag, { numeric: 'auto', style: 'short' });
+  if (seconds < 60) return format.format(0, 'second');
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return format.format(-minutes, 'minute');
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return format.format(-hours, 'hour');
+  const days = Math.floor(hours / 24);
+  if (days < 7) return format.format(-days, 'day');
+  return new Intl.DateTimeFormat(tag, { dateStyle: 'medium' }).format(then);
+}
+
+/** The absolute time of the tooltip. */
+export function absoluteTime(time: number, language: string): string {
+  return new Intl.DateTimeFormat(locale(language), {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(time);
+}
+
+const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
+
+/** Whether two folder paths are the same folder; drive letters compare without case. */
+export function sameFolder(a: string, b: string): boolean {
+  const [x, y] = [normalize(a), normalize(b)];
+  return /^[a-z]:/i.test(x) && /^[a-z]:/i.test(y) ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * Working and waiting sessions first, then all others by last activity, newest first
+ * (SPEC-SES-01 AC-1). Within the first group the order is by last activity too.
+ */
+export function sortSessions(
+  sessions: readonly SessionRecord[],
+  statusOf: (id: string) => DisplayStatus,
+): SessionRecord[] {
+  const active = (id: string) => {
+    const status = statusOf(id);
+    return status === 'working' || WAITING_STATUSES.includes(status);
+  };
+  return [...sessions].sort(
+    (a, b) =>
+      Number(active(b.id)) - Number(active(a.id)) ||
+      b.time.updated - a.time.updated ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+export interface RowOptions {
+  /** The session root folder (SPEC-INST-12): only its sessions are listed. */
+  root: string;
+  now: number;
+  /** `vscode.env.language`. */
+  language: string;
+  t: Translate;
+}
+
+export function sessionRows(source: RowSource, options: RowOptions): SessionRow[] {
+  const { root, now, language, t } = options;
+  const sessions = source
+    .rootSessions()
+    // A record without a folder is listed: the database is this workspace's own.
+    .filter(
+      (session) =>
+        !session.archived &&
+        (session.directory === undefined || sameFolder(session.directory, root)),
+    );
+  return sortSessions(sessions, (id) => source.displayStatus(id)).map((session) => {
+    const status = source.displayStatus(session.id);
+    // An empty title (a rename to nothing) is none: the row would have no label.
+    const title = session.title?.trim() ? session.title : t('Untitled session');
+    const words = statusLabel(status, t);
+    const since = relativeTime(session.time.updated, now, language);
+    const lines = [`**${escapeMarkdown(title)}**`, escapeMarkdown(t('Status: {0}', words))];
+    lines.push(
+      escapeMarkdown(t('Last activity: {0}', absoluteTime(session.time.updated, language))),
+    );
+    if (session.model) {
+      lines.push(
+        escapeMarkdown(t('Model: {0}', `${session.model.providerID}/${session.model.id}`)),
+      );
+    }
+    if (session.agent !== undefined) lines.push(escapeMarkdown(t('Agent: {0}', session.agent)));
+    if (session.directory !== undefined) {
+      lines.push(escapeMarkdown(t('Folder: {0}', session.directory)));
+    }
+    if (source.hasFlag(session.id, 'unattended')) {
+      lines.push(escapeMarkdown(t('Runs unattended')));
+    }
+    return {
+      id: session.id,
+      label: title,
+      description: since,
+      status,
+      statusText: words,
+      ...statusIcon(status),
+      tooltip: lines.join('\n\n'),
+      accessibleLabel: t('{0}, {1}, last activity {2}', title, words, since),
+    };
+  });
+}

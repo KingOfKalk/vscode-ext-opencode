@@ -7,15 +7,21 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
+import { judgeCatalog, ProviderCheck } from '../../src/api/providers';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { Logger } from '../../src/log/logger';
+import { createSession } from '../../src/sessions/actions';
 import type { AssistantMessage } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
+import { sessionRows } from '../../src/ui/sessionRows';
+import { welcomeState } from '../../src/ui/sessionsWelcome';
+import { format } from '../unit/l10n-format';
 import {
   cleanUp,
   cliEnvironment,
   eventually,
+  KEY_VARIABLE,
   MODEL,
   PROVIDER,
   prepare,
@@ -70,6 +76,8 @@ interface Setup {
   manager: InstanceManager;
   store: SessionStore;
   connection: Connection;
+  /** The provider check of SPEC-CFG-09 on the same connection and store. */
+  providers: ProviderCheck;
   network: Network;
   mock: MockLlm;
   sandbox: Sandbox;
@@ -86,8 +94,23 @@ interface Setup {
  * The extension's own stack on one OpenCode: the instance manager with the real spawn code, the
  * connection, the store and the logger. Resolves when the connection is connected.
  */
-async function connect(binary: string, version: string): Promise<Setup> {
+async function connect(
+  binary: string,
+  version: string,
+  // `mockKey: false` leaves the environment variable of the mock provider unset. `userConfig`
+  // replaces the user config (`opencode.json`) the sandbox has: it gets the URL of the mock LLM.
+  options: { mockKey?: boolean; userConfig?: (mockUrl: string) => Record<string, unknown> } = {},
+): Promise<Setup> {
   const { mock, sandbox } = await prepare();
+  const env: Record<string, string | undefined> = cliEnvironment(sandbox);
+  if (options.mockKey === false) delete env[KEY_VARIABLE];
+  if (options.userConfig) {
+    mkdirSync(join(sandbox.config, 'opencode'), { recursive: true });
+    writeFileSync(
+      join(sandbox.config, 'opencode', 'opencode.json'),
+      JSON.stringify(options.userConfig(mock.url)),
+    );
+  }
   const lines: string[] = [];
   const logger = new Logger({
     trace: (m) => lines.push(`trace ${m}`),
@@ -109,7 +132,7 @@ async function connect(binary: string, version: string): Promise<Setup> {
         binary: checked,
         cwd: sandbox.work,
         db,
-        env: cliEnvironment(sandbox),
+        env,
         logLevel: 'INFO',
         password,
         signal,
@@ -127,7 +150,14 @@ async function connect(binary: string, version: string): Promise<Setup> {
     states.push(status.state);
     transitions.push({ state: status.state, at: Date.now() });
   });
+  const providers = new ProviderCheck({
+    connection,
+    store,
+    directory: () => sandbox.work,
+    log: logger,
+  });
   closers.push(async () => {
+    providers.dispose();
     connection.dispose();
     await manager.dispose();
   });
@@ -137,6 +167,7 @@ async function connect(binary: string, version: string): Promise<Setup> {
     manager,
     store,
     connection,
+    providers,
     network,
     mock,
     sandbox,
@@ -487,3 +518,175 @@ function lastAssistantText(setup: Setup, id: string): string {
 function writeEnv(sandbox: Sandbox): void {
   writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
 }
+
+describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version }) => {
+  const rowsOf = (setup: Setup, root: string) =>
+    sessionRows(setup.store, { root, now: Date.now(), language: 'en', t: format });
+
+  it('New session creates a session in the session root folder that appears in the store and in the rows (SPEC-SES-02 AC-1, SPEC-INST-12)', async () => {
+    const setup = await connect(binary, version);
+    const { client } = setup.connection;
+    if (!client) throw new Error('no client');
+    const created = await createSession(client, setup.sandbox.work);
+    if (!created.ok) throw new Error(`${created.type}: ${created.message}`);
+    await until('the store knows the session', () => setup.store.session(created.id) !== undefined);
+    expect(setup.store.session(created.id)).toMatchObject({
+      id: created.id,
+      directory: setup.sandbox.work,
+    });
+    expect(rowsOf(setup, setup.sandbox.work).map((row) => [row.id, row.status])).toEqual([
+      [created.id, 'idle'],
+    ]);
+
+    // A session in another folder is the same database's, but not this folder's (SPEC-INST-12).
+    const other = join(setup.sandbox.root, 'other');
+    mkdirSync(other);
+    const elsewhere = await createSession(client, other);
+    if (!elsewhere.ok) throw new Error(`${elsewhere.type}: ${elsewhere.message}`);
+    await until('the store knows it', () => setup.store.session(elsewhere.id) !== undefined);
+    expect(rowsOf(setup, setup.sandbox.work).map((row) => row.id)).toEqual([created.id]);
+    expect(rowsOf(setup, other).map((row) => row.id)).toEqual([elsewhere.id]);
+  });
+
+  it('reports a refused New session with the error type and message of OpenCode (overview §6)', async () => {
+    const setup = await connect(binary, version);
+    const { client } = setup.connection;
+    if (!client) throw new Error('no client');
+    // An empty folder is no location: OpenCode refuses, and the command shows what it said.
+    const refused = await createSession(client, '');
+    expect(refused).toMatchObject({ ok: false, type: expect.any(String) as string });
+    if (refused.ok) throw new Error('OpenCode accepted an empty directory');
+    expect(refused.type).not.toBe('');
+    expect(refused.message).not.toBe('');
+    // Nothing was created.
+    expect(setup.store.sessions()).toEqual([]);
+  });
+
+  // SPEC-CFG-09, probed with the mock LLM and without a network (2.4.1–2.4.3 all show the same):
+  // `/api/provider` lists the active providers, all `enabled`; only a key in an environment
+  // variable or a stored login is a connection of the integration. The built-in `opencode` provider
+  // is listed from the bundled catalog, so no case needs the network.
+  // The catalog of a location settles in stages: first nothing, then (about 60 to 150 ms later,
+  // seen on 2.4.1 under load) the built-in `opencode` provider although the config disables it,
+  // then the final lists. The check can say "ok" on such a stage, so a test that looks at the
+  // catalog waits until it is the one it expects, polling with a bound, and does not read once.
+  type Catalog = NonNullable<Awaited<ReturnType<ApiClient['catalog']>>>;
+  const settled = async (setup: Setup, ready: (catalog: Catalog) => boolean): Promise<Catalog> =>
+    eventually('the catalog has settled', async () => {
+      const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
+      return catalog && ready(catalog) ? catalog : undefined;
+    });
+  const providerIDs = (catalog: Catalog) => catalog.providers.map((provider) => provider.id);
+  const recordOf = (catalog: Catalog, id: string) => ({
+    provider: catalog.providers.find((provider) => provider.id === id),
+    connections: catalog.integrations.find((integration) => integration.id === id)?.connections,
+    models: catalog.models.filter((model) => model.providerID === id),
+  });
+  const PROBE_MODEL = {
+    name: 'M',
+    cost: { input: 1, output: 2 },
+    limit: { context: 1000, output: 100 },
+  };
+  const probeProvider = (extra: Record<string, unknown>) => ({
+    name: 'Probe',
+    package: '@opencode/ai/providers/openai-compatible',
+    models: { m: PROBE_MODEL },
+    ...extra,
+  });
+
+  it('SPEC-CFG-09 (a): a key in an environment variable is a connection, so the check is ok', async () => {
+    const setup = await connect(binary, version);
+    await until('the provider check is ok', () => setup.providers.state === 'ok');
+    expect(
+      welcomeState({
+        status: setup.connection.status,
+        instance: setup.manager.state,
+        provider: setup.providers.state,
+        rows: 0,
+      }),
+    ).toBe('empty');
+    const catalog = await settled(setup, (found) => {
+      const { connections } = recordOf(found, PROVIDER);
+      return Array.isArray(connections) && connections.length === 1;
+    });
+    const { connections, models } = recordOf(catalog, PROVIDER);
+    expect(connections).toEqual([{ type: 'env', name: KEY_VARIABLE }]);
+    expect(models).toEqual(expect.arrayContaining([expect.objectContaining({ id: MODEL })]));
+    expect(judgeCatalog(catalog)).toBe('ok');
+  });
+
+  // The free provider is disabled in these cases, so that rule (c) alone makes the check ok.
+  it.each([
+    [
+      'a provider of the config whose key variable is unset',
+      (url: string) => probeProvider({ env: [KEY_VARIABLE], settings: { baseURL: url } }),
+    ],
+    [
+      'a keyless provider of the config with only a baseURL (a local model)',
+      (url: string) => probeProvider({ settings: { baseURL: url } }),
+    ],
+    [
+      'a provider of the config with an API key in `settings`',
+      (url: string) => probeProvider({ settings: { baseURL: url, apiKey: 'dummy-not-a-key' } }),
+    ],
+    [
+      'a provider of the config with an API key in `options`',
+      (url: string) => probeProvider({ options: { baseURL: url, apiKey: 'dummy-not-a-key' } }),
+    ],
+  ])(
+    'SPEC-CFG-09 (c): %s is listed as enabled without a connection, so the check is ok',
+    async (_name, provider) => {
+      const setup = await connect(binary, version, {
+        mockKey: false,
+        userConfig: (url) => ({
+          disabled_providers: ['opencode'],
+          providers: { probe: provider(url) },
+        }),
+      });
+      // Not "the check is ok" alone: it can be ok on the stage that still lists `opencode`.
+      const catalog = await settled(setup, (found) => providerIDs(found).join() === 'probe');
+      const { provider: listed, connections, models } = recordOf(catalog, 'probe');
+      expect(listed).toMatchObject({ id: 'probe', activation: 'enabled' });
+      // No login of any kind: the rule that counts it is "OpenCode reports it enabled".
+      expect(connections ?? []).toEqual([]);
+      expect(models.length).toBe(1);
+      expect(judgeCatalog(catalog)).toBe('ok');
+      await until('the provider check is ok', () => setup.providers.state === 'ok');
+    },
+  );
+
+  it('SPEC-CFG-09 (b): the free built-in provider with nothing configured is listed offline, so the check is ok', async () => {
+    const setup = await connect(binary, version, { mockKey: false, userConfig: () => ({}) });
+    const catalog = await settled(setup, (found) => providerIDs(found).includes('opencode'));
+    const { provider, connections, models } = recordOf(catalog, 'opencode');
+    expect(provider).toMatchObject({ id: 'opencode', activation: 'enabled' });
+    expect(connections ?? []).toEqual([]);
+    expect(models.length).toBeGreaterThan(0);
+    // Nothing else is listed: no provider of the config, no catalog provider without a login.
+    expect(providerIDs(catalog)).toEqual(['opencode']);
+    expect(judgeCatalog(catalog)).toBe('ok');
+    await until('the provider check is ok', () => setup.providers.state === 'ok');
+  });
+
+  it('SPEC-CFG-09: with the free provider disabled and nothing else configured the catalog stays empty, so the check stays unknown and shows no hint', async () => {
+    const setup = await connect(binary, version, {
+      mockKey: false,
+      userConfig: () => ({ disabled_providers: ['opencode'] }),
+    });
+    // Read again after 1, 2 and 4 s, then it is `unknown`: an empty catalog looks like one that
+    // has not loaded (SPEC-CFG-09), and nothing is blocked.
+    await until('the provider check gave up', () => setup.providers.state === 'unknown', 30_000);
+    // The catalog passes a stage that still lists the disabled `opencode` provider (see
+    // `settled`): wait for the final, empty lists, and for the check to end on `unknown` again.
+    const catalog = await settled(
+      setup,
+      (found) => found.providers.length === 0 && found.models.length === 0,
+    );
+    expect(judgeCatalog(catalog)).toBe('loading');
+    await until(
+      'the provider check ends unknown',
+      () => setup.providers.state === 'unknown',
+      30_000,
+    );
+  });
+});

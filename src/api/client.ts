@@ -22,6 +22,13 @@ export type PromptBody = operations['session.prompt']['requestBody']['content'][
 export type UpdateSessionBody =
   operations['session.update']['requestBody']['content']['application/json'];
 
+/** The lists of `ApiClient.catalog`, as plain JSON records (NFR-COMP-02). */
+export interface Catalog {
+  models: Json[];
+  providers: Json[];
+  integrations: Json[];
+}
+
 /** What the client needs of the logger; `Logger` has both methods. */
 export interface ApiLog {
   apiCall(method: string, route: string, status: number, ms: number): void;
@@ -268,6 +275,28 @@ export class ApiClient {
       signal,
     });
     return records(dataOf(body));
+  }
+
+  /**
+   * What the provider check (SPEC-CFG-09) reads for the location `directory`: `GET /api/model`,
+   * `GET /api/provider` and `GET /api/integration`. The lists are empty until the catalog of the
+   * location has loaded (the first call starts that). The models are listed whether or not the
+   * user is logged in; the `connections` of the integrations say which providers are. Not
+   * `GET /api/credential`: it returns the secrets in clear text (SPEC-INST-03).
+   */
+  async catalog(directory: string, signal?: AbortSignal): Promise<Catalog> {
+    const read = async (path: string) =>
+      records(
+        dataOf(
+          await this.request('GET', path, { query: { 'location[directory]': directory }, signal }),
+        ),
+      );
+    const [models, providers, integrations] = await Promise.all([
+      read('/api/model'),
+      read('/api/provider'),
+      read('/api/integration'),
+    ]);
+    return { models, providers, integrations };
   }
 
   /** `POST /api/session`: the new session record. */

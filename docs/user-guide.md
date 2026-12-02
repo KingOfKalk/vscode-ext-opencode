@@ -68,15 +68,55 @@ To decide such a request up front, add a rule to your OpenCode configuration (`~
 
 Use `"effect": "allow"` instead to let the agent read `.env` files. Rules you add with `"effect": "ask"` also wait until v0.3.0.
 
+## The Sessions view
+
+The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it starts the OpenCode server of the window, and the view lists the sessions of the workspace folder once the server runs.
+
+- **Order:** sessions that are working or waiting for you come first, then all others, newest activity first. Child sessions of subagents are not listed yet.
+- **Row:** the session title, the time of its last activity ("5 min. ago"), and an icon for its status. The tooltip adds the exact time, the model, the agent and the folder. Screen readers read the status as a word.
+- **New session:** the **+** button in the title bar of the view (or **OpenCode: New Session**) creates a session in the workspace folder. If OpenCode refuses, a notification shows OpenCode's error type and message.
+- **Open session:** a click on a row (or **OpenCode: Open Session**, which asks with a Quick Pick) opens the session in a chat editor. The chat editor is not part of this version yet, so nothing opens for now.
+- **Folder:** with several folders in the workspace the view shows the folder in use (the first one) next to its title. Without a folder the view says that sessions are not tied to a project, and the server runs in your home directory.
+
+| Status | Icon | Meaning |
+| --- | --- | --- |
+| Idle | empty circle | Nothing runs; the last turn has no result to show. |
+| Working | spinning arrows | The agent is working on a turn. |
+| Waiting for permission | shield | A tool waits for your permission. |
+| Waiting for an answer | question mark | The agent asked a question. |
+| Waiting for review | diff | Changes wait for your review. |
+| Done | check mark | The last turn finished and you have not looked at it yet. |
+| Cancelled | crossed circle | The last turn was cancelled. |
+| Interrupted | broken plug | The server ended while the turn was running. |
+| Error | cross | The last turn failed. |
+
+When the view cannot list sessions it says why and offers the fix; see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show).
+
 ## Sessions and the TUI
 
 The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.
 
-- The server starts the first time you use OpenCode in a window, not when VS Code starts, and it ends with the window.
+- The server starts the first time you use OpenCode in a window (for example when you open the Sessions view), not when VS Code starts, and it ends with the window.
 - It runs in the first folder of the workspace; in a window without a folder it runs in your home directory.
 - Each workspace has its own database, so sessions of one workspace do not show in another.
 
 ## Troubleshooting
+
+### The Sessions view says it cannot start or has nothing to show
+
+The Sessions view shows one of these messages instead of the list. Each has buttons that fix it.
+
+| The view says | What it means | What to do |
+| --- | --- | --- |
+| **OpenCode needs a trusted workspace** | The workspace is in Restricted Mode, so no server starts. | **Manage Workspace Trust**, then trust the workspace. The server starts without a reload, see [Workspace Trust](#workspace-trust). |
+| **OpenCode was not found** | No `opencode` on the `PATH` of VS Code, or not at the path you set. | **Open install guide**, **Set path** or **Retry**, see [OpenCode was not found or is too old](#opencode-was-not-found-or-is-too-old). |
+| **The installed OpenCode is older than the supported minimum** | The version is below the minimum in [Supported versions](#supported-versions). | Update OpenCode, or **Set path** to a newer one, then **Retry**. |
+| **OpenCode could not be used** | OpenCode exists, but its version could not be read (`--version` failed, timed out or printed no version), or its path contains `%` or `"` on Windows. The message above the list says which. | Fix the problem named there, or **Set path** to a working OpenCode, then **Retry**. |
+| **OpenCode does not answer** | The server stopped, crashed, did not start, or the connection to it was lost. The line above says why, if it failed. | **Retry**, or **Show log** and see [OpenCode stopped unexpectedly](#opencode-stopped-unexpectedly) and [Connection status](#connection-status). |
+| **Connecting to OpenCode...** | The server is starting, or the extension is checking the model providers. | Wait a few seconds. If it stays, see [Connection status](#connection-status). |
+| **No model provider is set up in OpenCode** | The server runs, but OpenCode lists no model of a provider that is set up: none has a key in an environment variable or a login, none is enabled in your OpenCode configuration, and the free built-in provider is off. This is only a hint: nothing is blocked, and you can still create sessions and send messages; OpenCode reports an error if a turn cannot run. | **How to set one up** opens [Provider login](#provider-login); **Log in** opens a terminal with `opencode auth login` for this server. The view updates when the login is saved. |
+| **No sessions yet** | All is well; the workspace has no session. | **Start a session**, or **+** in the title bar. |
+| **No folder is open** (above the list) | The window has no folder; the server runs in your home directory. | Open a folder if you want sessions tied to a project. |
 
 ### Log channels
 

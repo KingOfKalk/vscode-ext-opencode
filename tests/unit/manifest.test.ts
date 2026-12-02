@@ -2,12 +2,26 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { minimumVersion } from '../../scripts/vscode.mjs';
-import { COMMANDS, EXTENSION_ID, SETTINGS } from '../../src/ids';
+import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEWS } from '../../src/ids';
+import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 
 interface Command {
   command: string;
   title: string;
   category?: string;
+  icon?: string;
+}
+
+interface MenuEntry {
+  command: string;
+  when?: string;
+  group?: string;
+}
+
+interface WelcomeEntry {
+  view: string;
+  when: string;
+  contents: string;
 }
 
 interface Setting {
@@ -34,6 +48,10 @@ interface Manifest {
   contributes: {
     commands: Command[];
     configuration: { title: string; properties: Record<string, Setting> };
+    viewsContainers: { activitybar: { id: string; title: string; icon: string }[] };
+    views: Record<string, { id: string; name: string }[]>;
+    viewsWelcome: WelcomeEntry[];
+    menus: Record<string, MenuEntry[]>;
   };
 }
 
@@ -79,7 +97,7 @@ describe('package.json manifest', () => {
     expect(Object.keys(pkg.scripts).filter((s) => s.includes('publish'))).toEqual([]);
   });
 
-  it('leaves everything but the manifest, l10n, user guide, readme, license, changelog and bundle out of the .vsix', () => {
+  it('leaves everything but the manifest, l10n, icon, user guide, readme, license, changelog and bundle out of the .vsix', () => {
     const lines = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8')
       .split('\n')
       .filter((line) => line !== '' && !line.startsWith('#'));
@@ -90,6 +108,7 @@ describe('package.json manifest', () => {
       '!package.nls.de.json',
       '!l10n/bundle.l10n.json',
       '!l10n/bundle.l10n.de.json',
+      '!media/opencode.svg',
       '!docs/user-guide.md',
       '!README.md',
       '!LICENSE',
@@ -99,8 +118,9 @@ describe('package.json manifest', () => {
     expect(pkg).not.toHaveProperty('files');
   });
 
-  it('activates on startup only (SPEC-INST-02): no `*`', () => {
-    expect(pkg.activationEvents).toEqual(['onStartupFinished']);
+  it('activates on startup and when the Sessions view opens (SPEC-INST-02): no `*`', () => {
+    expect(pkg.activationEvents).toEqual(['onStartupFinished', 'onView:opencode.sessions']);
+    expect(pkg.activationEvents).toContain(`onView:${VIEWS.sessions}`);
   });
 
   it('supports untrusted workspaces in limited mode with the SPEC-INST-10 text', () => {
@@ -121,6 +141,15 @@ describe('commands', () => {
       ['opencode.logs.showServer', 'Show Server Log', 'OpenCode'],
       ['opencode.instance.retry', 'Retry Starting the Server', 'OpenCode'],
       ['opencode.auth.login', 'Log In to a Model Provider', 'OpenCode'],
+      ['opencode.session.new', 'New Session', 'OpenCode'],
+      ['opencode.session.open', 'Open Session', 'OpenCode'],
+      ['opencode.guide.open', 'Open User Guide', 'OpenCode'],
+    ]);
+  });
+
+  it('keeps the command that opens a guide section out of the Command Palette', () => {
+    expect(pkg.contributes.menus.commandPalette).toEqual([
+      { command: COMMANDS.guideOpen, when: 'false' },
     ]);
   });
 
@@ -146,6 +175,83 @@ describe('commands', () => {
         .replace(/^\s*\/\/.*$/gm, '');
       expect(code, file).not.toMatch(/['"`]opencode\.(?!(?:db|exe|cmd)['"`])/);
     }
+  });
+});
+
+describe('Sessions view (SPEC-SES-01)', () => {
+  const { contributes } = pkg;
+  const nlsDe = JSON.parse(
+    readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
+  ) as Record<string, string>;
+  const declared = contributes.commands.map((c) => c.command);
+  /** Commands of VS Code itself that the welcome content may run. */
+  const BUILTIN = ['workbench.trust.manage', 'workbench.action.openSettings'];
+  const links = (text: string | undefined) =>
+    [...(text ?? '').matchAll(/\]\(command:([^?)]+)(?:\?([^)]*))?\)/g)].map((m) => [m[1], m[2]]);
+
+  it('has the Activity Bar container `opencode` with a monochrome icon that is in the .vsix', () => {
+    expect(contributes.viewsContainers.activitybar).toEqual([
+      { id: VIEWS.container, title: 'OpenCode', icon: 'media/opencode.svg' },
+    ]);
+    const svg = readFileSync(new URL('../../media/opencode.svg', import.meta.url), 'utf8');
+    expect(svg).toContain('currentColor');
+    // One colour, no embedded images, scripts or outside references.
+    expect(svg).not.toMatch(/<image|<script|href=|#[0-9a-f]{3,6}\b|rgb\(/i);
+  });
+
+  it('has the view `opencode.sessions` named "Sessions" in the container', () => {
+    expect(Object.keys(contributes.views)).toEqual([VIEWS.container]);
+    expect(contributes.views[VIEWS.container]?.map((v) => [v.id, english(v.name)])).toEqual([
+      [VIEWS.sessions, 'Sessions'],
+    ]);
+    expect(nlsDe['view.sessions.name']).toBe('Sitzungen');
+  });
+
+  it('puts `+` (New Session) in the title bar of the view', () => {
+    expect(contributes.menus['view/title']).toEqual([
+      { command: COMMANDS.sessionNew, when: `view == ${VIEWS.sessions}`, group: 'navigation' },
+    ]);
+    const command = contributes.commands.find((c) => c.command === COMMANDS.sessionNew);
+    expect(command?.icon).toBe('$(add)');
+  });
+
+  it('has welcome content for every state that shows it, and no other', () => {
+    const states = contributes.viewsWelcome.map((entry) => {
+      expect(entry.view).toBe(VIEWS.sessions);
+      const match = new RegExp(
+        `^${CONTEXT.sessionsWelcome.replace(/\./g, '\\.')} == '(\\w+)'$`,
+      ).exec(entry.when);
+      expect(match, entry.when).not.toBeNull();
+      return match?.[1];
+    });
+    expect([...states].sort()).toEqual(WELCOME_STATES.filter((state) => state !== 'none').sort());
+  });
+
+  it('gives every welcome text in English and German, with the same buttons, all running known commands', () => {
+    for (const entry of contributes.viewsWelcome) {
+      const key = /^%(.+)%$/.exec(entry.contents)?.[1] ?? '';
+      expect(nls[key], key).toBeTruthy();
+      expect(nlsDe[key], key).toBeTruthy();
+      expect(links(nlsDe[key])).toEqual(links(nls[key]));
+      for (const [command] of links(nls[key])) {
+        expect([...declared, ...BUILTIN], `${key}: ${command ?? ''}`).toContain(command);
+      }
+    }
+  });
+
+  it('offers the three fix actions, Retry, Manage Workspace Trust and Start a session where the specs say so', () => {
+    const buttons = (key: string) => links(nls[key]).map(([command]) => command);
+    expect(buttons('viewsWelcome.untrusted')).toEqual(['workbench.trust.manage']);
+    for (const key of ['viewsWelcome.notFound', 'viewsWelcome.tooOld', 'viewsWelcome.unusable']) {
+      expect(buttons(key)).toEqual([
+        COMMANDS.guideOpen,
+        'workbench.action.openSettings',
+        COMMANDS.retry,
+      ]);
+    }
+    expect(buttons('viewsWelcome.disconnected')).toEqual([COMMANDS.retry, COMMANDS.showLog]);
+    expect(buttons('viewsWelcome.noProvider')).toEqual([COMMANDS.guideOpen, COMMANDS.login]);
+    expect(buttons('viewsWelcome.empty')).toEqual([COMMANDS.sessionNew]);
   });
 });
 

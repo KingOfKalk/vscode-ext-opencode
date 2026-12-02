@@ -22,7 +22,8 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onView:opencode.sessions"
   ],
   "l10n": "./l10n",
   "capabilities": {
@@ -57,6 +58,22 @@
         "command": "opencode.auth.login",
         "title": "%command.auth.login.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.new",
+        "title": "%command.session.new.title%",
+        "category": "OpenCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opencode.session.open",
+        "title": "%command.session.open.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.guide.open",
+        "title": "%command.guide.open.title%",
+        "category": "OpenCode"
       }
     ],
     "configuration": {
@@ -69,6 +86,80 @@
           "markdownDescription": "%config.binaryPath.markdownDescription%"
         }
       }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencode",
+          "title": "OpenCode",
+          "icon": "media/opencode.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencode": [
+        {
+          "id": "opencode.sessions",
+          "name": "%view.sessions.name%"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'untrusted'",
+        "contents": "%viewsWelcome.untrusted%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'notFound'",
+        "contents": "%viewsWelcome.notFound%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'tooOld'",
+        "contents": "%viewsWelcome.tooOld%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'unusable'",
+        "contents": "%viewsWelcome.unusable%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'disconnected'",
+        "contents": "%viewsWelcome.disconnected%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'connecting'",
+        "contents": "%viewsWelcome.connecting%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'noProvider'",
+        "contents": "%viewsWelcome.noProvider%"
+      },
+      {
+        "view": "opencode.sessions",
+        "when": "opencode.sessions.welcome == 'empty'",
+        "contents": "%viewsWelcome.empty%"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opencode.session.new",
+          "when": "view == opencode.sessions",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "opencode.guide.open",
+          "when": "false"
+        }
+      ]
     }
   },
   "scripts": {
