@@ -14,8 +14,10 @@ import type {
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import hljs from 'highlight.js/lib/common';
+import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
 import { OLDER_RETRY_MS } from '../../src/webview/history';
+import { MessageView } from '../../src/webview/parts';
 import { layOut, scrollTo, stack } from './layout';
 
 const assistant = (
@@ -313,19 +315,38 @@ describe('history rendering', () => {
   });
 
   describe('streaming parts and tool blocks (SPEC-CHAT-04)', () => {
-    it('streams text deltas into the same part, rendering only the message that changed', async () => {
-      await show([
-        { id: 'msg_u', role: 'user', text: 'Hi' },
-        assistant('msg_1', [text('Hel', 'streaming')], { streaming: true }),
-      ]);
-      const before = screen.getAllByRole('article')[0];
-      await patch([assistant('msg_1', [text('Hello **wor', 'streaming')], { streaming: true })]);
-      // An emphasis still open is its source until it closes.
-      expect(screen.getByRole('log').textContent).toContain('Hello **wor');
-      await patch([assistant('msg_1', [text('Hello **world**', 'done')])]);
-      expect(screen.getByText('world').tagName).toBe('STRONG');
-      // The user message was not rendered again: the same element.
-      expect(screen.getAllByRole('article')[0]).toBe(before);
+    it('streams text deltas into the same part, rendering only the message and parsing only the part that changed', async () => {
+      const renders = vi.spyOn(MessageView.prototype, 'render');
+      const parses = vi.spyOn(MarkdownIt.prototype, 'parse');
+      const streaming = (delta: string) =>
+        assistant('msg_2', [text('First part, done.'), text(delta, 'streaming')], {
+          streaming: true,
+        });
+      try {
+        await show([
+          { id: 'msg_u', role: 'user', text: 'Hi' },
+          assistant('msg_1', [text('An **earlier** answer.')]),
+          streaming('Hel'),
+        ]);
+        renders.mockClear();
+        parses.mockClear();
+        await patch([streaming('Hello **wor')]);
+        // An emphasis still open is its source until it closes.
+        expect(screen.getByRole('log').textContent).toContain('Hello **wor');
+        await patch([streaming('Hello **world**')]);
+        expect(screen.getByText('world').tagName).toBe('STRONG');
+        const rendered = renders.mock.contexts.map(
+          (view) => (view as MessageView).props.message.id,
+        );
+        expect(rendered).toEqual(['msg_2', 'msg_2']);
+        expect(parses.mock.calls.map(([source]) => source)).toEqual([
+          'Hello **wor',
+          'Hello **world**',
+        ]);
+      } finally {
+        renders.mockRestore();
+        parses.mockRestore();
+      }
     });
 
     it('AC-2: expands "Thinking" while the step runs and collapses it when the step ends', async () => {
