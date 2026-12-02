@@ -55,7 +55,7 @@ const notices = [...packages]
   .map(([name, dir]) => {
     const { version, license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     // The codicons have two: CC-BY-4.0 for the icons (the font) and MIT for the code (the CSS).
-    const files = readdirSync(dir).filter((file) => /^LICENSE(-[A-Z]+)?$/.test(file));
+    const files = readdirSync(dir).filter((file) => /^LICENSE(-[A-Z]+)?(\.(txt|md))?$/.test(file));
     if (files.length === 0) throw new Error(`${name} has no LICENSE file`);
     const text = files.map((file) => readFileSync(join(dir, file), 'utf8').trim()).join('\n\n');
     return `${name} ${version} (${license})\n\n${text}\n`;
