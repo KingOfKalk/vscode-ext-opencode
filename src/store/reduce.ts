@@ -385,6 +385,8 @@ const REDUCERS: Record<string, Reducer> = {
   'integration.updated': catalogChanged,
   'credential.updated': catalogChanged,
   'credential.switched': catalogChanged,
+  // The model catalog (models.dev) was refreshed: a catalog that was empty may be loaded now.
+  'models-dev.refreshed': catalogChanged,
   'form.created': (context) => {
     const form = need(
       context,

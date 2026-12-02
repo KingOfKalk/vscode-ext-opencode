@@ -6,6 +6,8 @@ import type { ApiClient, Catalog } from '../../src/api/client';
 import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import {
+  abortableSleep,
+  DEBOUNCE_MS,
   judgeCatalog,
   ProviderCheck,
   type ProviderState,
@@ -122,8 +124,8 @@ class FakeConnection {
   status: ConnectionStatus = { state: 'disconnected' };
   client: ApiClient | undefined;
   private readonly listeners = new Set<(status: ConnectionStatus) => void>();
-  readonly catalog: Mock<(directory: string) => Promise<Catalog>> =
-    vi.fn<(directory: string) => Promise<Catalog>>();
+  readonly catalog: Mock<(directory: string, signal?: AbortSignal) => Promise<Catalog>> =
+    vi.fn<(directory: string, signal?: AbortSignal) => Promise<Catalog>>();
 
   constructor() {
     this.client = { catalog: this.catalog } as unknown as ApiClient;
@@ -139,6 +141,56 @@ class FakeConnection {
     for (const listener of [...this.listeners]) listener(status);
   }
 }
+
+/** A promise that the test settles by hand. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('abortableSleep', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('waits the time', async () => {
+    const controller = new AbortController();
+    let done = false;
+    void abortableSleep(1000, controller.signal).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+  });
+
+  it('ends at once when the signal aborts, and leaves no timer behind', async () => {
+    const controller = new AbortController();
+    let done = false;
+    void abortableSleep(60_000, controller.signal).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(done).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not wait at all on a signal that is aborted already', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await abortableSleep(60_000, controller.signal);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('ProviderCheck (SPEC-CFG-09)', () => {
   let connection: FakeConnection;
@@ -172,6 +224,12 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     await vi.advanceTimersByTimeAsync(0);
   };
 
+  /** A catalog event, and the time the check waits before it reads. */
+  const catalogEvent = async (type = 'credential.updated') => {
+    store.applyEvent({ type, data: {}, raw: {} });
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+  };
+
   it('knows nothing until the connection is up, and blocks nothing', () => {
     expect(check.state).toBe('unknown');
     expect(check.blocksSending).toBe(false);
@@ -181,7 +239,10 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
   it('is ok when a model of a logged-in provider is listed, read for the session root folder', async () => {
     connection.catalog.mockResolvedValue(catalog());
     await connect();
-    expect(connection.catalog).toHaveBeenCalledExactlyOnceWith('/work/api');
+    expect(connection.catalog).toHaveBeenCalledExactlyOnceWith(
+      '/work/api',
+      expect.any(AbortSignal),
+    );
     expect(states).toEqual(['checking', 'ok']);
     expect(check.blocksSending).toBe(false);
   });
@@ -194,67 +255,160 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     expect(check.blocksSending).toBe(true);
   });
 
-  it('reads an empty catalog again before it counts: the catalog loads in the background', async () => {
-    connection.catalog.mockResolvedValue(LOADING);
-    await connect();
-    for (const delay of RETRY_DELAYS_MS) {
-      expect(check.state).toBe('checking');
-      await vi.advanceTimersByTimeAsync(delay);
-    }
-    expect(connection.catalog).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
-    expect(states).toEqual(['checking', 'none']);
+  describe('a catalog that has not loaded', () => {
+    it('is read again before anything is said, and stays unknown (not none) if it stays empty', async () => {
+      connection.catalog.mockResolvedValue(LOADING);
+      await connect();
+      for (const delay of RETRY_DELAYS_MS) {
+        expect(check.state).toBe('checking');
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      expect(connection.catalog).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+      expect(states).toEqual(['checking', 'unknown']);
+      expect(check.blocksSending).toBe(false);
+    });
+
+    it('is read again when it loads late: models-dev.refreshed and the other catalog events', async () => {
+      connection.catalog.mockResolvedValue(LOADING);
+      await connect();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(check.state).toBe('unknown');
+      connection.catalog.mockResolvedValue(catalog());
+      await catalogEvent('models-dev.refreshed');
+      expect(check.state).toBe('ok');
+    });
+
+    it('can turn out to be none when it loads late without a login', async () => {
+      connection.catalog.mockResolvedValue(LOADING);
+      await connect();
+      await vi.advanceTimersByTimeAsync(10_000);
+      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      await catalogEvent('models-dev.refreshed');
+      expect(check.state).toBe('none');
+    });
+
+    it('does not flash anything when the catalog arrives on a later read', async () => {
+      connection.catalog.mockResolvedValueOnce(LOADING).mockResolvedValue(catalog());
+      await connect();
+      await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
+      expect(states).toEqual(['checking', 'ok']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+    });
   });
 
-  it('does not flash "none" when the catalog arrives on a later read', async () => {
-    connection.catalog.mockResolvedValueOnce(LOADING).mockResolvedValue(catalog());
-    await connect();
-    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
-    expect(states).toEqual(['checking', 'ok']);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(connection.catalog).toHaveBeenCalledTimes(2);
-  });
+  describe('after a credential or provider change', () => {
+    it('reads again, and keeps its answer meanwhile', async () => {
+      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      await connect();
+      expect(check.state).toBe('none');
 
-  it('reads again after a credential or provider change, and keeps its answer meanwhile', async () => {
-    connection.catalog.mockResolvedValue(LOGGED_OUT);
-    await connect();
-    expect(check.state).toBe('none');
+      // The user logs in (the login terminal): OpenCode announces it.
+      connection.catalog.mockResolvedValue(catalog());
+      store.applyEvent({ type: 'credential.updated', data: {}, raw: {} });
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+      expect(check.state).toBe('none');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(check.state).toBe('ok');
+      expect(states).toEqual(['checking', 'none', 'ok']);
 
-    // The user logs in (the login terminal): OpenCode announces it.
-    connection.catalog.mockResolvedValue(catalog());
-    store.applyEvent({ type: 'credential.updated', data: {}, raw: {} });
-    expect(check.state).toBe('none');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(check.state).toBe('ok');
-    expect(states).toEqual(['checking', 'none', 'ok']);
+      // The login is removed again.
+      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      await catalogEvent();
+      expect(check.state).toBe('none');
+    });
 
-    // The login is removed again.
-    connection.catalog.mockResolvedValue(LOGGED_OUT);
-    store.applyEvent({ type: 'credential.updated', data: {}, raw: {} });
-    expect(check.state).toBe('ok');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(check.state).toBe('none');
-  });
-
-  it.each(['model.updated', 'provider.updated', 'integration.updated', 'credential.switched'])(
-    'reads again after %s',
-    async (type) => {
+    it.each([
+      'model.updated',
+      'provider.updated',
+      'integration.updated',
+      'credential.updated',
+      'credential.switched',
+      'models-dev.refreshed',
+    ])('reads again after %s', async (type) => {
       connection.catalog.mockResolvedValue(catalog());
       await connect();
-      store.applyEvent({ type, data: {}, raw: {} });
-      await vi.advanceTimersByTimeAsync(0);
+      await catalogEvent(type);
       expect(connection.catalog).toHaveBeenCalledTimes(2);
-    },
-  );
+    });
 
-  it('does not read on events of sessions, or while not connected', async () => {
-    connection.catalog.mockResolvedValue(catalog());
-    store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(connection.catalog).not.toHaveBeenCalled();
-    await connect();
-    store.applyEvent({ type: 'session.created', data: { sessionID: 'ses_1' }, raw: {} });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(connection.catalog).toHaveBeenCalledTimes(1);
+    it('coalesces a burst of events into one read, after the last of them', async () => {
+      connection.catalog.mockResolvedValue(catalog());
+      await connect();
+      connection.catalog.mockClear();
+      for (let i = 0; i < 20; i++) {
+        store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
+        store.applyEvent({ type: 'model.updated', data: {}, raw: {} });
+        await vi.advanceTimersByTimeAsync(DEBOUNCE_MS / 2);
+      }
+      // 20 x 150 ms of events: no read yet, each event moved the read back.
+      expect(connection.catalog).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not read on events of sessions, or while not connected', async () => {
+      connection.catalog.mockResolvedValue(catalog());
+      await catalogEvent('provider.updated');
+      expect(connection.catalog).not.toHaveBeenCalled();
+      await connect();
+      store.applyEvent({ type: 'session.created', data: { sessionID: 'ses_1' }, raw: {} });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops a read that waits for its debounce when the connection ends', async () => {
+      connection.catalog.mockResolvedValue(catalog());
+      await connect();
+      connection.catalog.mockClear();
+      store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
+      connection.set({ state: 'connecting' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(connection.catalog).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reads that overlap', () => {
+    it('ignores a slow read that ends after a newer one: the newer answer stays', async () => {
+      const slow = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(slow.promise).mockResolvedValue(catalog());
+      await connect();
+      expect(check.state).toBe('checking');
+      // A login arrives while the first read is still on its way.
+      await catalogEvent();
+      expect(check.state).toBe('ok');
+      // The first read now ends with the old, logged-out catalog.
+      slow.resolve(LOGGED_OUT);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(check.state).toBe('ok');
+      expect(states).toEqual(['checking', 'ok']);
+    });
+
+    it('aborts the calls of the older read, and of every read when the connection ends', async () => {
+      const first = deferred<Catalog>();
+      connection.catalog
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValue(new Promise(() => undefined));
+      await connect();
+      const signals = () => connection.catalog.mock.calls.map(([, signal]) => signal?.aborted);
+      expect(signals()).toEqual([false]);
+      await catalogEvent();
+      expect(signals()).toEqual([true, false]);
+      connection.set({ state: 'disconnected' });
+      expect(signals()).toEqual([true, true]);
+    });
+
+    it('leaves no timer behind when the connection ends during the waits', async () => {
+      connection.catalog.mockResolvedValue(LOADING);
+      await connect();
+      expect(vi.getTimerCount()).toBe(1);
+      connection.set({ state: 'disconnected' });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('reads again on every (re)connect, and forgets the answer when the connection ends', async () => {
@@ -265,15 +419,6 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     await connect();
     expect(connection.catalog).toHaveBeenCalledTimes(2);
     expect(check.state).toBe('ok');
-  });
-
-  it('stops reading when the connection ends in the middle of the retries', async () => {
-    connection.catalog.mockResolvedValue(LOADING);
-    await connect();
-    connection.set({ state: 'disconnected' });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(connection.catalog).toHaveBeenCalledTimes(1);
-    expect(check.state).toBe('unknown');
   });
 
   it('does not take a failed call for "none": it stays unknown and logs the error type only', async () => {
@@ -288,7 +433,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     expect(connection.catalog).toHaveBeenCalledTimes(1);
   });
 
-  it('can be asked to read again, for instance after the login terminal', async () => {
+  it('can be asked to read again at once, for instance after the login terminal', async () => {
     connection.catalog.mockResolvedValue(LOGGED_OUT);
     await connect();
     connection.catalog.mockResolvedValue(catalog());
@@ -300,10 +445,13 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
   it('reads nothing after dispose', async () => {
     connection.catalog.mockResolvedValue(LOADING);
     await connect();
+    store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
     check.dispose();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(connection.catalog).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
     store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(connection.catalog).toHaveBeenCalledTimes(1);
   });
 });

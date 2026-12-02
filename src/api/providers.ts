@@ -11,9 +11,10 @@
 //   variable (`type: "env"`) or a stored credential (`type: "credential"`), see
 //   `GET /api/integration`. The integration is `provider.integrationID`, else the provider's own
 //   ID (a provider from the user's config has none).
-// So the check needs the models, the providers and the integrations, and an empty list is read
-// again a few times before it counts. No VS Code API here: the unit tests drive it with fakes and
-// fake timers.
+// So the check needs the models, the providers and the integrations. An empty catalog is read
+// again a few times; if it stays empty the state is `unknown` (nothing is blocked), and the catalog
+// events (`models-dev.refreshed` among them) read it again when it loads late. No VS Code API here:
+// the unit tests drive it with fakes and fake timers.
 import type { StoreChange } from '../store/store';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
@@ -21,13 +22,14 @@ import { OpenCodeError } from './errors';
 import { isRecord, records, str } from './json';
 
 /**
- * `unknown`: not connected, or the last check failed (never blocks anything); `checking`: the
- * first answer of this connection is on its way; `ok`: a model of a logged-in provider exists;
- * `none`: it does not, so the user has to log in (SPEC-CFG-09).
+ * `unknown`: not connected, the last call failed, or the catalog stayed empty (never blocks
+ * anything); `checking`: the first answer of this connection is on its way; `ok`: a model of a
+ * logged-in provider exists; `none`: the catalog is loaded and none does, so the user has to log
+ * in (SPEC-CFG-09).
  */
 export type ProviderState = 'unknown' | 'checking' | 'ok' | 'none';
 
-/** An empty catalog is asked for again after these waits before it counts as "none". */
+/** An empty catalog is asked for again after these waits; then the state is `unknown`. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 /** `loading`: the catalog of the location has not loaded yet (no models or no integrations). */
@@ -74,6 +76,28 @@ export interface ProviderCheckOptions {
   log: { debug(message: string): void; warn(message: string): void };
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
+  /** Catalog events come in bursts (a load sends several); they start one read after this. */
+  debounceMs?: number;
+}
+
+/** Catalog events within this time of each other start one read. */
+export const DEBOUNCE_MS = 300;
+
+/** Waits `ms`, or less: it ends at once when `signal` aborts, and leaves no timer behind. */
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 type Listener = (state: ProviderState) => void;
@@ -81,8 +105,9 @@ type Listener = (state: ProviderState) => void;
 export class ProviderCheck {
   private current: ProviderState = 'unknown';
   private run = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private wake: (() => void) | undefined;
+  /** Ends the calls and the wait of the running read. */
+  private abort = new AbortController();
+  private debounce: ReturnType<typeof setTimeout> | undefined;
   private readonly listeners = new Set<Listener>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
@@ -91,9 +116,9 @@ export class ProviderCheck {
     this.subscriptions = [
       options.connection.onDidChangeState((status) => this.follow(status)),
       options.store.onDidChange((change) => {
-        // After every credential or provider change (SPEC-CFG-09).
+        // After every credential or provider change (SPEC-CFG-09), once per burst of events.
         if (change.kinds.has('catalog') && options.connection.status.state === 'connected') {
-          this.check();
+          this.schedule();
         }
       }),
     ];
@@ -136,12 +161,21 @@ export class ProviderCheck {
     }
   }
 
+  /** Ends the running read (its calls and its wait) and a pending debounced one. */
   private cancel(): void {
     this.run++;
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.wake?.();
-    this.wake = undefined;
+    clearTimeout(this.debounce);
+    this.debounce = undefined;
+    this.abort.abort();
+    this.abort = new AbortController();
+  }
+
+  private schedule(): void {
+    clearTimeout(this.debounce);
+    this.debounce = setTimeout(() => {
+      this.debounce = undefined;
+      this.check();
+    }, this.options.debounceMs ?? DEBOUNCE_MS);
   }
 
   private check(): void {
@@ -149,16 +183,16 @@ export class ProviderCheck {
     const run = this.run;
     // A later check keeps the answer it has until the new one is there: no flicker on a change.
     if (this.current === 'unknown') this.set('checking');
-    void this.read(run);
+    void this.read(run, this.abort.signal);
   }
 
-  private async read(run: number): Promise<void> {
+  private async read(run: number, signal: AbortSignal): Promise<void> {
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
       const client = this.options.connection.client;
       if (!client) return;
       try {
-        const verdict = judgeCatalog(await client.catalog(this.options.directory()));
+        const verdict = judgeCatalog(await client.catalog(this.options.directory(), signal));
         if (run !== this.run) return;
         if (verdict !== 'loading') {
           if (verdict === 'none') {
@@ -178,15 +212,13 @@ export class ProviderCheck {
       }
       const delay = delays[attempt];
       if (delay === undefined) break;
-      await new Promise<void>((resolve) => {
-        this.wake = resolve;
-        this.timer = setTimeout(resolve, delay);
-      });
+      await abortableSleep(delay, signal);
       if (run !== this.run) return;
     }
-    // The catalog never loaded: nothing is offered.
-    this.options.log.debug('OpenCode lists no models');
-    this.set('none');
+    // The catalog is still empty: it may load later (`models-dev.refreshed` and the other catalog
+    // events read it again). That says nothing about the providers, so nothing is blocked.
+    this.options.log.debug('The catalog of OpenCode is still empty');
+    this.set('unknown');
   }
 
   private set(state: ProviderState): void {

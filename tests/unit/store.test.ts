@@ -674,6 +674,7 @@ describe('subscribing', () => {
     'integration.updated',
     'credential.updated',
     'credential.switched',
+    'models-dev.refreshed',
   ])('reports %s as a change of the catalog, without a session (SPEC-CFG-09)', (type) => {
     const changes: StoreChange[] = [];
     store.onDidChange((change) => changes.push(change));
