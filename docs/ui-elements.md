@@ -45,7 +45,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.message-heading` | Message heading | top of a message | "You" or "OpenCode" (level 2 heading) | – |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 | `chat.text-part` | Text part | assistant message | answer text | `streaming`, `done`, `incomplete` |
-| `chat.part-gap` | Gap marker | start of a text, reasoning or tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
+| `chat.part-gap` | Gap marker | first line of a text or reasoning, start of a tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
 | `chat.md-paragraph` | Paragraph | text or reasoning | a Markdown paragraph | – |
 | `chat.md-heading` | Heading | text or reasoning | a Markdown heading, levels 3 to 6 (below the message heading) | – |
 | `chat.md-bullet-list` | Bullet list | text or reasoning | a list | – |

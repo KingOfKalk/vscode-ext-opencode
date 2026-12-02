@@ -390,6 +390,8 @@ describe('history rendering', () => {
       await show([assistant('msg_1', [tool()])]);
       const button = screen.getByRole('button', { name: 'read src/a.ts, Done, 0.12 s' });
       expect(button.getAttribute('aria-expanded')).toBe('false');
+      // Collapsed, the region is not there, and the button does not point to it.
+      expect(button.getAttribute('aria-controls')).toBeNull();
       expect(screen.queryByText('1: export const a = 1;')).toBeNull();
       await click(button);
       expect(button.getAttribute('aria-expanded')).toBe('true');
@@ -446,6 +448,43 @@ describe('history rendering', () => {
       expect(screen.getByText(/"type": "future-part"/)).toBeTruthy();
     });
 
+    it('counts a trailing line break as no line: 200 lines show whole, 201 are cut', async () => {
+      const lines = (count: number) =>
+        `${Array.from({ length: count }, (_, index) => `line ${String(index)}`).join('\n')}\n`;
+      await show([
+        assistant('msg_1', [
+          tool({ id: 'call_a', output: lines(200) }),
+          tool({ id: 'call_b', output: lines(201) }),
+        ]),
+      ]);
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'toggleBlock',
+        block: 'msg_1/tool/call_a',
+      });
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'toggleBlock',
+        block: 'msg_1/tool/call_b',
+      });
+      expect(
+        screen.getAllByRole('button', { name: /^Show all/ }).map((button) => button.textContent),
+      ).toEqual(['Show all 201 lines']);
+    });
+
+    it('gives every expanded region its own ID, also for block keys that differ only in symbols', async () => {
+      await show([
+        assistant('msg_1', [tool({ id: 'a/b' }), tool({ id: 'a-b' }), tool({ id: 'a_b' })]),
+      ]);
+      const buttons = screen.getAllByRole('button', { name: /^read/ });
+      for (const button of buttons) await click(button);
+      const ids = buttons.map((button) => button.getAttribute('aria-controls') ?? '');
+      expect(new Set(ids).size).toBe(3);
+      for (const id of ids) expect(document.getElementById(id)).not.toBeNull();
+    });
+
     it('cuts the output after 200 lines with "Show all"', async () => {
       const output = Array.from({ length: 250 }, (_, index) => `line ${String(index + 1)}`).join(
         '\n',
@@ -483,9 +522,11 @@ describe('history rendering', () => {
           streaming: true,
         }),
       ]);
-      expect(
-        screen.getByRole('img', { name: 'The beginning of this text is missing.' }).textContent,
-      ).toBe('…');
+      const gap = screen.getByRole('img', { name: 'The beginning of this text is missing.' });
+      expect(gap.textContent).toBe('…');
+      // It leads the first line, inside its paragraph.
+      expect(gap.parentElement?.tagName).toBe('P');
+      expect(gap.parentElement?.textContent).toBe('…rest of it');
       await patch([assistant('msg_1', [text('the whole of it')])]);
       expect(
         screen.queryByRole('img', { name: 'The beginning of this text is missing.' }),

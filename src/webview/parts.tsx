@@ -15,7 +15,7 @@ import {
   type WebviewAction,
 } from '../chat/protocol';
 import { type ElementId, elementProps } from './elements';
-import { Markdown, type MarkdownContext } from './markdown';
+import { Gap, Markdown, type MarkdownContext } from './markdown';
 import { format } from './state';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
@@ -48,22 +48,9 @@ export const blockKey = (messageID: string, kind: string, id: string | number): 
   `${messageID}/${kind}/${String(id)}`;
 
 /** An element ID (the `id` attribute) for `aria-controls`, from a block key. */
-const domId = (key: string): string => `oc-block-${key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-
-/** The leading "…" of a part whose beginning is missing (SPEC-API-09). */
-function Gap({ strings }: { strings: ChatStrings }) {
-  return (
-    <span
-      {...elementProps('chat.part-gap')}
-      class="oc-gap"
-      role="img"
-      aria-label={strings.gap}
-      title={strings.gap}
-    >
-      …
-    </span>
-  );
-}
+const domId = (key: string): string =>
+  // Every other character as `_<code point>_`, `_` too: two keys never get the same ID.
+  `oc-block-${key.replace(/[^A-Za-z0-9-]/gu, (char) => `_${(char.codePointAt(0) ?? 0).toString(16)}_`)}`;
 
 /** The button of a block: chevron, then what it shows; `aria-expanded` and the key. */
 function Disclosure({
@@ -89,7 +76,8 @@ function Disclosure({
       type="button"
       aria-label={label}
       aria-expanded={open ? 'true' : 'false'}
-      aria-controls={domId(block)}
+      // The region exists only while expanded: no reference to a missing element.
+      aria-controls={open ? domId(block) : undefined}
       data-block={block}
       onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block })}
     >
@@ -132,7 +120,8 @@ function ToolBlock({
   const { strings } = context;
   const block = blockKey(messageID, 'tool', part.id);
   const open = context.expanded.get(block) ?? false;
-  const lines = part.output?.split('\n') ?? [];
+  // A trailing line break ends the last line; it starts none.
+  const lines = part.output?.replace(/\n$/, '').split('\n') ?? [];
   const cut = lines.length > OUTPUT_LINES && !context.showAll.has(block);
   const duration = part.duration === undefined ? undefined : seconds(part.duration, context);
   // "read src/a.ts, Done, 0.1 s": what the block shows, as one name (SPEC-PLAT-03).
@@ -174,7 +163,7 @@ function ToolBlock({
             {strings.toolInput}
           </p>
           <pre {...elementProps('chat.tool-input')} class="oc-code">
-            {part.gap && <Gap strings={strings} />}
+            {part.gap && <Gap label={strings.gap} />}
             {part.input}
           </pre>
           {part.output !== undefined && (
@@ -230,11 +219,11 @@ function PartView({
     case 'text':
       return (
         <div {...elementProps('chat.text-part', part.state)} class="oc-markdown">
-          {part.gap && <Gap strings={strings} />}
           <Markdown
             source={part.text}
             context={context.markdown}
             streaming={part.state === 'streaming'}
+            gap={part.gap ? strings.gap : undefined}
           />
         </div>
       );
@@ -260,11 +249,11 @@ function PartView({
               class="oc-markdown oc-reasoning-text"
               id={domId(block)}
             >
-              {part.gap && <Gap strings={strings} />}
               <Markdown
                 source={part.text}
                 context={context.markdown}
                 streaming={part.state === 'streaming'}
+                gap={part.gap ? strings.gap : undefined}
               />
             </div>
           )}

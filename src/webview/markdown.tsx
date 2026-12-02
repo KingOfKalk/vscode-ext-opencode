@@ -6,7 +6,7 @@
 // links to their URL for the same reason (the CSP loads no remote image).
 import { tasklist } from '@mdit/plugin-tasklist';
 import MarkdownIt, { type Token } from 'markdown-it';
-import { type ComponentChildren, Component, h } from 'preact';
+import { type ComponentChildren, Component, Fragment, h } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { type ElementId, elementProps } from './elements';
 import { type CodeNode, highlight } from './highlight';
@@ -139,7 +139,12 @@ function block(token: Token, children: ComponentChildren, key: number): Componen
 function leaf(token: Token, context: MarkdownContext, key: number): ComponentChildren {
   switch (token.type) {
     case 'inline':
-      return <Tokens key={key} tokens={token.children ?? []} context={context} />;
+      return (
+        <Fragment key={key}>
+          {LEADS.get(token)}
+          <Tokens tokens={token.children ?? []} context={context} />
+        </Fragment>
+      );
     case 'text':
       return token.content;
     case 'softbreak':
@@ -279,7 +284,27 @@ interface MarkdownProps {
   context: MarkdownContext;
   /** The part still streams: a code block at its end may be open. */
   streaming?: boolean;
+  /** The part lacks its beginning: the accessible name of the leading "…" (SPEC-API-09). */
+  gap?: string;
 }
+
+/** The "…" of a part whose beginning is missing (SPEC-API-09). */
+export function Gap({ label }: { label: string }) {
+  return (
+    <span
+      {...elementProps('chat.part-gap')}
+      class="oc-gap"
+      role="img"
+      aria-label={label}
+      title={label}
+    >
+      …
+    </span>
+  );
+}
+
+/** The leading "…" of the first line of a text, by its inline token. */
+const LEADS = new WeakMap<Token, ComponentChildren>();
 
 /**
  * A Markdown text as elements. Rendered again only when its source changes: while a message
@@ -290,19 +315,29 @@ export class Markdown extends Component<MarkdownProps> {
     return (
       next.source !== this.props.source ||
       next.context !== this.props.context ||
-      next.streaming !== this.props.streaming
+      next.streaming !== this.props.streaming ||
+      next.gap !== this.props.gap
     );
   }
 
   override render() {
     const tokens = parse(this.props.source);
+    // SPEC-API-09: a text whose beginning is missing starts with "…", in its first line.
+    const gap = this.props.gap === undefined ? undefined : <Gap label={this.props.gap} />;
+    const first = tokens.find((token) => token.type === 'inline');
+    if (gap && first) LEADS.set(first, gap);
     // The code block a stream is writing is highlighted once it is followed by more, or the
     // part ended: not again on every delta (SPEC-CHAT-03, highlighting stays bounded).
     const last = tokens.at(-1);
     if (this.props.streaming && (last?.type === 'fence' || last?.type === 'code_block')) {
       OPEN.add(last);
     }
-    return <Tokens tokens={tokens} context={this.props.context} />;
+    return (
+      <>
+        {gap && !first && gap}
+        <Tokens tokens={tokens} context={this.props.context} />
+      </>
+    );
   }
 }
 
