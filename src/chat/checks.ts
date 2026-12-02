@@ -154,3 +154,10 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
 export function savedSessionID(state: unknown): string | undefined {
   return isRecord(state) && isId(state.sessionID) ? state.sessionID : undefined;
 }
+
+/** The draft in the saved state of a restored chat editor, if it has one, whatever its `protocol`. */
+export function savedDraft(state: unknown): string | undefined {
+  return isRecord(state) && isText(state.draft) && state.draft.trim() !== ''
+    ? state.draft
+    : undefined;
+}

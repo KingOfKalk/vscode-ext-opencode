@@ -2,7 +2,7 @@
 // (overview §3.4, SPEC-CHAT): typed messages, versioned with `PROTOCOL`. Shared by both sides, so
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
-// Host to webview: `init`, `patch`, `theme`, `focusInput`.
+// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS } from '../ids';
@@ -153,7 +153,18 @@ export interface FocusInputMessage {
   protocol: number;
 }
 
-export type HostMessage = InitMessage | PatchMessage | ThemeMessage | FocusInputMessage;
+/**
+ * The draft of a second chat editor of the same session, which VS Code restored late (it revives
+ * background tabs only when they are shown): appended to this draft, so no typed text is lost.
+ */
+export interface AddDraftMessage {
+  type: 'addDraft';
+  protocol: number;
+  text: string;
+}
+
+export type HostMessage =
+  InitMessage | PatchMessage | ThemeMessage | FocusInputMessage | AddDraftMessage;
 
 // Webview to host
 

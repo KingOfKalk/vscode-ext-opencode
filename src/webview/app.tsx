@@ -357,8 +357,10 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   };
   const onMessage = (event: MessageEvent) => {
     const known = state.apply(event.data);
-    // The serializer restores a chat editor by the session ID in the saved state: keep it at once.
-    if (known && (event.data as { type?: unknown }).type === 'init') save();
+    const type = (event.data as { type?: unknown }).type;
+    // The serializer restores a chat editor by the session ID in the saved state, and a draft
+    // handed over from another chat editor must survive a reload: keep both at once.
+    if (known && (type === 'init' || type === 'addDraft')) save();
   };
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') save();

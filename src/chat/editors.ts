@@ -12,7 +12,7 @@ import type { SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
-import { checkWebviewMessage, externalUrl, savedSessionID } from './checks';
+import { checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import {
   type HostMessage,
@@ -76,6 +76,8 @@ class ChatPanel {
   ready = false;
   /** Focus the input box once the webview is ready. */
   focusPending = false;
+  /** Drafts of merged chat editors, for the webview once it is ready. */
+  readonly draftsPending: string[] = [];
   /** The store had the session once: when it is gone, it was deleted. */
   seen = false;
   deleted = false;
@@ -199,9 +201,22 @@ export class ChatEditors implements vscode.Disposable {
    */
   private restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
     const sessionID = savedSessionID(state);
-    if (sessionID === undefined || this.panels.has(sessionID)) {
+    if (sessionID === undefined) {
       this.deps.logger.info('Closed a restored chat editor without a session to show');
       panel.dispose();
+      return Promise.resolve();
+    }
+    const live = this.panels.get(sessionID);
+    if (live) {
+      // VS Code revives a background tab only when it is shown, so the session may have opened
+      // in a new tab meanwhile. One tab per session stays (SPEC-CHAT-01 AC-1): the open one,
+      // with the draft of the restored one appended, so no typed text is lost.
+      const draft = savedDraft(state);
+      if (draft !== undefined) this.addDraft(live, draft);
+      this.deps.logger.info('Merged a restored chat editor into the open one of its session');
+      panel.dispose();
+      live.panel.reveal(undefined, false);
+      this.focusInput(live);
       return Promise.resolve();
     }
     panel.webview.options = this.webviewOptions();
@@ -254,6 +269,12 @@ export class ChatEditors implements vscode.Disposable {
         `Loading the history of a chat editor failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
+  }
+
+  /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
+  private addDraft(chat: ChatPanel, text: string): void {
+    if (chat.ready) chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
+    else chat.draftsPending.push(text);
   }
 
   private focusInput(chat: ChatPanel): void {
@@ -401,6 +422,9 @@ export class ChatEditors implements vscode.Disposable {
       theme: themeKind(vscode.window.activeColorTheme.kind),
       ...state,
     });
+    for (const text of chat.draftsPending.splice(0)) {
+      chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
+    }
     if (chat.focusPending) {
       chat.focusPending = false;
       chat.post({ type: 'focusInput', protocol: PROTOCOL });

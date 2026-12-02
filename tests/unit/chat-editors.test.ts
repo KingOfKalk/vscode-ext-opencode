@@ -494,6 +494,64 @@ describe('ChatEditors', () => {
       expect(debug).not.toHaveBeenCalled();
     });
 
+    it('merges a late restored tab into the open chat editor of its session, keeping its draft', async () => {
+      // The session was opened from the Sessions view while its restored tab was in the
+      // background; VS Code revives that tab only when the user shows it.
+      await openers.open('ses_a');
+      const live = panel();
+      live.receive({ type: 'ready' });
+      live.setState({ active: false });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: 'typed before the reload',
+        contextItems: [],
+      });
+      expect(restored.disposed).toBe(true);
+      expect(live.disposed).toBe(false);
+      expect(editors.sessionIDs).toEqual(['ses_a']);
+      expect(live.revealed).toEqual([[undefined, false]]);
+      expect(posted(live).slice(-2)).toEqual([
+        { type: 'addDraft', protocol: 1, text: 'typed before the reload' },
+        { type: 'focusInput', protocol: 1 },
+      ]);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('hands the draft of a late restored tab to a hidden chat editor once it loads', async () => {
+      await openers.open('ses_a');
+      const live = panel();
+      live.receive({ type: 'ready' });
+      live.setState({ visible: false, active: false });
+      await mock.restorePanel('opencode.chat', {
+        protocol: 0,
+        sessionID: 'ses_a',
+        draft: 'old protocol, still kept',
+      });
+      // The reveal shows it again; the webview loads and asks for init.
+      live.receive({ type: 'ready' });
+      const types = posted(live).map((message) => message.type);
+      expect(types.slice(-3)).toEqual(['init', 'addDraft', 'focusInput']);
+      expect(posted(live).at(-2)).toEqual({
+        type: 'addDraft',
+        protocol: 1,
+        text: 'old protocol, still kept',
+      });
+    });
+
+    it('closes a late restored tab without a draft, and sends no draft', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: '  ',
+        contextItems: [],
+      });
+      expect(restored.disposed).toBe(true);
+      expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
+    });
+
     it('closes a restored panel without a session ID', async () => {
       for (const state of [
         undefined,

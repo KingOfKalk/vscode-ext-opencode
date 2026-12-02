@@ -131,6 +131,11 @@ export class ChatState {
       case 'focusInput':
         this.focusRequest.value++;
         return true;
+      case 'addDraft':
+        if (typeof typed.text !== 'string' || typed.text === '') return false;
+        this.draft.value =
+          this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
+        return true;
       default:
         return false;
     }

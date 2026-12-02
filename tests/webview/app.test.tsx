@@ -314,6 +314,17 @@ describe('chat editor webview', () => {
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('kept');
     });
 
+    it('appends a draft handed over from a merged chat editor and keeps it at once', async () => {
+      restored = { protocol: PROTOCOL, sessionID: 'ses_a', draft: 'mine', contextItems: [] };
+      await run();
+      saved = [];
+      await host({ type: 'addDraft', protocol: PROTOCOL, text: 'from the other tab' });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+        'mine\n\nfrom the other tab',
+      );
+      expect(saved).toMatchObject([{ draft: 'mine\n\nfrom the other tab' }]);
+    });
+
     it('keeps only the draft of a state of another protocol', () => {
       const anchor = { messageID: 'msg_1', offset: 3 };
       expect(
