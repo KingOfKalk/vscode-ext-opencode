@@ -6,7 +6,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { RunningInstance } from '../../src/instance/process';
 import type { Logger } from '../../src/log/logger';
 import { SessionOpeners } from '../../src/sessions/actions';
-import { registerSessionCommands } from '../../src/sessions/commands';
+import { escapeCodicons, registerSessionCommands } from '../../src/sessions/commands';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { mock } from './vscode-mock';
 
@@ -145,6 +145,40 @@ describe('session commands', () => {
       expect(createSession).toHaveBeenCalledTimes(1);
       expect(mock.notifications).toEqual([]);
     });
+
+    it('ignores a second call while the first one is in flight (a double click on +)', async () => {
+      let release: (value: unknown) => void = () => undefined;
+      createSession.mockReturnValue(new Promise((resolve) => (release = resolve)));
+      const first = run('opencode.session.new');
+      const second = run('opencode.session.new');
+      const third = run('opencode.session.new');
+      await Promise.resolve();
+      release({ id: 'ses_one' });
+      await Promise.all([first, second, third]);
+      expect(ensureInstance).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(opened).toEqual(['ses_one']);
+    });
+
+    it('creates another one once the first is done, also after a failure', async () => {
+      createSession.mockRejectedValueOnce(new OpenCodeError(500, 'UnknownError', 'boom', {}));
+      await run('opencode.session.new');
+      createSession.mockResolvedValue({ id: 'ses_two' });
+      await run('opencode.session.new');
+      await run('opencode.session.new');
+      expect(createSession).toHaveBeenCalledTimes(3);
+      expect(opened).toEqual(['ses_two', 'ses_two']);
+    });
+
+    it('is free again when the instance cannot be started or throws', async () => {
+      ensureInstance.mockResolvedValueOnce(undefined);
+      await run('opencode.session.new');
+      ensureInstance.mockRejectedValueOnce(new Error('boom'));
+      await expect(run('opencode.session.new')).rejects.toThrow('boom');
+      await run('opencode.session.new');
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(opened).toEqual(['ses_new']);
+    });
   });
 
   describe('opencode.session.open (SPEC-SES-02)', () => {
@@ -180,6 +214,19 @@ describe('session commands', () => {
       ]);
     });
 
+    it('does not draw an icon for a codicon in a title', async () => {
+      rows = [row('a', '$(rocket) Deploy', 'Idle')];
+      await run('opencode.session.open');
+      expect(mock.quickPicks[0]?.items).toEqual([
+        {
+          label: '$(circle-outline) \\$(rocket) Deploy',
+          description: '5 min. ago',
+          detail: 'Idle',
+          id: 'a',
+        },
+      ]);
+    });
+
     it('ignores an argument that is not a session ID, like a TreeItem passed by a menu', async () => {
       mock.pick = (items) => items[0];
       await run('opencode.session.open', { label: 'x' });
@@ -203,5 +250,12 @@ describe('session commands', () => {
       await run('opencode.guide.open');
       expect(openGuide.mock.calls).toEqual([[''], [''], ['']]);
     });
+  });
+});
+
+describe('escapeCodicons', () => {
+  it('keeps `$(` in a title text instead of an icon', () => {
+    expect(escapeCodicons('$(rocket) Deploy $(a)')).toBe('\\$(rocket) Deploy \\$(a)');
+    expect(escapeCodicons('Cost $5 (est.)')).toBe('Cost $5 (est.)');
   });
 });
