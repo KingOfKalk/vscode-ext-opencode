@@ -62,7 +62,14 @@ const notices = [...packages]
   });
 writeFileSync(
   join(ROOT, 'dist/THIRD-PARTY-NOTICES.txt'),
-  `The chat editor of this extension bundles the packages below.\n\n${notices.join('\n---\n\n')}`,
+  [
+    'The chat editor of this extension bundles the packages below.',
+    // CC-BY-4.0 asks to indicate changes.
+    'The tab icons in dist/icons are icons of @vscode/codicons (src/icons), changed: recoloured',
+    "for light and dark themes. The OpenCode tab icon is this extension's own (media/opencode.svg).",
+    '',
+    notices.join('\n---\n\n'),
+  ].join('\n'),
 );
 
 // The tab icons of the chat editor (SPEC-CHAT-01): one per display status, from the codicons, and
