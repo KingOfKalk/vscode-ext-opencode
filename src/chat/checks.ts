@@ -20,7 +20,9 @@ import {
 const MAX_ID_LENGTH = 256;
 /** Longer URLs are not opened. */
 const MAX_URL_LENGTH = 8192;
-const ALLOWED_COMMANDS: ReadonlySet<string> = new Set(Object.values(WEBVIEW_ACTIONS));
+const ALLOWED_COMMANDS: ReadonlySet<string> = new Set(
+  Object.values(WEBVIEW_ACTIONS).map((action) => action.command),
+);
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
 export type DropReason =
@@ -123,7 +125,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         return { ok: false, reason: 'command-not-allowed' };
       }
       // "Close" is what a chat editor of a deleted session offers.
-      const closing = message.type === 'command' && message.command === WEBVIEW_ACTIONS.close;
+      const closing =
+        message.type === 'command' && message.command === WEBVIEW_ACTIONS.close.command;
       if (!closing && !sender.exists(message.sessionID)) {
         return { ok: false, reason: 'unknown-session' };
       }

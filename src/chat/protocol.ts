@@ -224,14 +224,23 @@ export type WebviewMessage =
   | OpenLinkMessage
   | StateSavedMessage;
 
+/** A button of the webview: the command it runs and the element ID of the button. */
+export interface WebviewAction {
+  command: string;
+  /** `data-oc-id` of the button (docs/ui-elements.md). */
+  element: string;
+}
+
 /**
  * Every button of the webview and the command it runs (FR-UI-01): the host accepts `command`
  * messages for these commands only.
  */
 export const WEBVIEW_ACTIONS = {
-  close: COMMANDS.chatClose,
-  retry: COMMANDS.retry,
-} as const;
+  /** Closes the chat editor of a deleted session. */
+  close: { command: COMMANDS.chatClose, element: 'chat.close' },
+  /** Starts or reconnects the instance (SPEC-API-04). */
+  retry: { command: COMMANDS.retry, element: 'chat.retry' },
+} as const satisfies Record<string, WebviewAction>;
 
 /** Texts longer than this (in UTF-16 units) are dropped: a draft, a message, a copy. */
 export const MAX_TEXT_LENGTH = 1_048_576;

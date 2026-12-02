@@ -163,7 +163,8 @@ describe('chat editor webview', () => {
       contributes: { commands: { command: string }[] };
     };
     const contributed = manifest.contributes.commands.map((entry) => entry.command);
-    for (const command of Object.values(WEBVIEW_ACTIONS)) expect(contributed).toContain(command);
+    const actions = Object.values(WEBVIEW_ACTIONS);
+    for (const { command } of actions) expect(contributed).toContain(command);
 
     // Every state that has buttons: disconnected (Retry) and deleted (Close).
     const states = [
@@ -174,16 +175,18 @@ describe('chat editor webview', () => {
     const seen = new Set<string>();
     for (const state of states) {
       await host(state);
-      for (const button of root.querySelectorAll('button')) {
-        const command = button.dataset.command ?? '';
-        expect(Object.values<string>(WEBVIEW_ACTIONS), button.textContent ?? '').toContain(command);
+      for (const button of screen.getAllByRole('button')) {
+        // The button's element ID names its action.
+        const element = button.getAttribute('data-oc-id');
+        const action = actions.find((candidate) => candidate.element === element);
+        expect(action, `${button.textContent ?? ''} (${element ?? ''})`).toBeDefined();
         posted = [];
         fireEvent.click(button);
-        expect(posted).toEqual([{ type: 'command', command, sessionID: 'ses_a' }]);
-        seen.add(command);
+        expect(posted).toEqual([{ type: 'command', command: action?.command, sessionID: 'ses_a' }]);
+        seen.add(action?.command ?? '');
       }
     }
-    expect([...seen].sort()).toEqual(Object.values(WEBVIEW_ACTIONS).sort());
+    expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
   });
 
   it('applies patches: changed messages, the order, the header (SPEC-API-10)', async () => {

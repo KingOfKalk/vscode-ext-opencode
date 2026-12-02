@@ -70,14 +70,13 @@ function Header({ state, api }: Props) {
           <span {...elementProps('chat.connection-text')}>{connection.text}</span>
           {connection.retry && (
             <button
-              {...elementProps('chat.retry')}
+              {...elementProps(WEBVIEW_ACTIONS.retry.element)}
               class="oc-button"
               type="button"
-              data-command={WEBVIEW_ACTIONS.retry}
               onClick={() =>
                 api.postMessage({
                   type: 'command',
-                  command: WEBVIEW_ACTIONS.retry,
+                  command: WEBVIEW_ACTIONS.retry.command,
                   sessionID: session.id,
                 })
               }
@@ -268,14 +267,13 @@ function Deleted({ state, api }: Props) {
     <div {...elementProps('chat.deleted-notice')} class="oc-deleted" role="alert">
       <p {...elementProps('chat.deleted-text')}>{strings.deleted}</p>
       <button
-        {...elementProps('chat.close')}
+        {...elementProps(WEBVIEW_ACTIONS.close.element)}
         class="oc-button"
         type="button"
-        data-command={WEBVIEW_ACTIONS.close}
         onClick={() =>
           api.postMessage({
             type: 'command',
-            command: WEBVIEW_ACTIONS.close,
+            command: WEBVIEW_ACTIONS.close.command,
             sessionID: session.id,
           })
         }

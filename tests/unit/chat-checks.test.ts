@@ -61,7 +61,9 @@ describe('untrusted sender (overview §3.4)', () => {
       ok: false,
       reason: 'wrong-session',
     });
-    expect(check({ type: 'command', sessionID: 'ses_b', command: WEBVIEW_ACTIONS.retry })).toEqual({
+    expect(
+      check({ type: 'command', sessionID: 'ses_b', command: WEBVIEW_ACTIONS.retry.command }),
+    ).toEqual({
       ok: false,
       reason: 'wrong-session',
     });
@@ -83,14 +85,14 @@ describe('untrusted sender (overview §3.4)', () => {
     });
     expect(
       checkWebviewMessage(
-        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.retry },
+        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.retry.command },
         gone,
       ),
     ).toEqual({ ok: false, reason: 'unknown-session' });
     // "Close" is what the chat editor of a deleted session offers (SPEC-CHAT-01).
     expect(
       checkWebviewMessage(
-        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.close },
+        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.close.command },
         gone,
       ).ok,
     ).toBe(true);
@@ -111,7 +113,7 @@ describe('untrusted sender (overview §3.4)', () => {
         reason: 'command-not-allowed',
       });
     }
-    for (const command of Object.values(WEBVIEW_ACTIONS)) {
+    for (const { command } of Object.values(WEBVIEW_ACTIONS)) {
       expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(true);
     }
   });
