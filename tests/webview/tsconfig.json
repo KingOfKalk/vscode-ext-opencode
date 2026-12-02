@@ -1,0 +1,7 @@
+{
+  "extends": "../../src/webview/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [".", "../../src/webview", "../../src/chat/protocol.ts"]
+}

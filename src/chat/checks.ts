@@ -1,0 +1,144 @@
+// The untrusted sender (overview §3.4): the webview renders model output, so the host checks every
+// message it gets from a chat editor before it acts on it.
+// 1. Shape: a known `type` with fields of the right types and sizes; anything else is dropped.
+//    Only the known fields are copied, nothing else of the message is passed on.
+// 2. Session: a session ID must be the one of the chat editor that sent it, and exist in the store.
+// 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`).
+// 4. Link: only http and https URLs open (SPEC-CHAT-11).
+// The caller logs a dropped message at debug level with its type and reason, never its content.
+// No VS Code API here: the unit tests drive it with plain objects.
+import { isRecord } from '../api/json';
+import {
+  MAX_TEXT_LENGTH,
+  type SavedState,
+  type ScrollAnchor,
+  WEBVIEW_ACTIONS,
+  type WebviewMessage,
+} from './protocol';
+
+/** Longer IDs are no OpenCode IDs. */
+const MAX_ID_LENGTH = 256;
+/** Longer URLs are not opened. */
+const MAX_URL_LENGTH = 8192;
+const ALLOWED_COMMANDS: ReadonlySet<string> = new Set(Object.values(WEBVIEW_ACTIONS));
+const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
+
+export type DropReason =
+  'shape' | 'wrong-session' | 'unknown-session' | 'command-not-allowed' | 'scheme-not-allowed';
+
+export type Checked = { ok: true; message: WebviewMessage } | { ok: false; reason: DropReason };
+
+/** What the checks need to know about the chat editor that sent the message. */
+export interface SenderContext {
+  /** The session of the chat editor. */
+  sessionID: string;
+  /** Whether the store has the session. */
+  exists(sessionID: string): boolean;
+}
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
+
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
+
+function scrollAnchor(value: unknown): ScrollAnchor | undefined | false {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || !isId(value.messageID)) return false;
+  const { offset } = value;
+  if (typeof offset !== 'number' || !Number.isFinite(offset)) return false;
+  return { messageID: value.messageID, offset };
+}
+
+/** The saved state of a chat editor, as the webview sends it or the serializer gets it back. */
+export function parseSavedState(value: unknown): SavedState | undefined {
+  if (!isRecord(value)) return undefined;
+  const { protocol, sessionID, draft, contextItems } = value;
+  if (typeof protocol !== 'number' || !Number.isInteger(protocol)) return undefined;
+  if (!isId(sessionID) || !isText(draft) || !Array.isArray(contextItems)) return undefined;
+  const anchor = scrollAnchor(value.scrollAnchor);
+  if (anchor === false) return undefined;
+  const state: SavedState = {
+    protocol,
+    sessionID,
+    draft,
+    contextItems: [...(contextItems as unknown[])],
+  };
+  if (anchor) state.scrollAnchor = anchor;
+  return state;
+}
+
+/** Rule 1: the shape. A copy with the known fields only, or undefined. */
+export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
+  if (!isRecord(raw)) return undefined;
+  switch (raw.type) {
+    case 'ready':
+      return { type: 'ready' };
+    case 'send':
+      return isId(raw.sessionID) && isText(raw.text)
+        ? { type: 'send', sessionID: raw.sessionID, text: raw.text }
+        : undefined;
+    case 'cancel':
+      return isId(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
+    case 'command':
+      return isId(raw.sessionID) && typeof raw.command === 'string' && raw.command.length <= 256
+        ? { type: 'command', command: raw.command, sessionID: raw.sessionID }
+        : undefined;
+    case 'copy':
+      return isText(raw.text) ? { type: 'copy', text: raw.text } : undefined;
+    case 'openLink':
+      return typeof raw.url === 'string' && raw.url.length <= MAX_URL_LENGTH
+        ? { type: 'openLink', url: raw.url }
+        : undefined;
+    case 'stateSaved': {
+      const state = parseSavedState(raw.state);
+      return state ? { type: 'stateSaved', state } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** An http or https URL, normalized; undefined for any other scheme or no URL at all. */
+export function externalUrl(url: string): string | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  return ALLOWED_SCHEMES.has(parsed.protocol) ? parsed.href : undefined;
+}
+
+/** All four rules. */
+export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checked {
+  const message = parseWebviewMessage(raw);
+  if (!message) return { ok: false, reason: 'shape' };
+  switch (message.type) {
+    case 'send':
+    case 'cancel':
+    case 'command': {
+      if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
+      if (message.type === 'command' && !ALLOWED_COMMANDS.has(message.command)) {
+        return { ok: false, reason: 'command-not-allowed' };
+      }
+      // "Close" is what a chat editor of a deleted session offers.
+      const closing = message.type === 'command' && message.command === WEBVIEW_ACTIONS.close;
+      if (!closing && !sender.exists(message.sessionID)) {
+        return { ok: false, reason: 'unknown-session' };
+      }
+      return { ok: true, message };
+    }
+    case 'stateSaved':
+      return message.state.sessionID === sender.sessionID
+        ? { ok: true, message }
+        : { ok: false, reason: 'wrong-session' };
+    case 'openLink':
+      return externalUrl(message.url) === undefined
+        ? { ok: false, reason: 'scheme-not-allowed' }
+        : { ok: true, message };
+    case 'ready':
+    case 'copy':
+      return { ok: true, message };
+  }
+}

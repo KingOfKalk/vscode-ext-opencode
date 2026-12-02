@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { ChatEditors } from './chat/editors';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import { registerSessionCommands } from './sessions/commands';
@@ -23,8 +24,18 @@ export function activate(context: vscode.ExtensionContext): void {
     rootFolder: () => host?.rootFolder() ?? '',
     start: () => host?.startForView(),
   });
+  // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
+  const chats = new ChatEditors({
+    extensionUri: context.extensionUri,
+    store: host.store,
+    connection: host.connection,
+    logger: host.logger,
+    openers: host.openers,
+    start: () => host?.startForView(),
+  });
   context.subscriptions.push(
     sessions,
+    chats,
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,

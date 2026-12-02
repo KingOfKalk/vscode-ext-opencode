@@ -16,5 +16,6 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node", "vscode"]
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests"],
+  "exclude": ["src/webview", "tests/webview"]
 }

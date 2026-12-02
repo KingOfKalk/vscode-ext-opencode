@@ -12,3 +12,8 @@
 !LICENSE
 !CHANGELOG.md
 !dist/extension.js
+!dist/webview/main.js
+!dist/webview/main.css
+!dist/webview/codicon.ttf
+!dist/icons/*.svg
+!dist/THIRD-PARTY-NOTICES.txt

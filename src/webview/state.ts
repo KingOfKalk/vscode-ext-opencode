@@ -1,0 +1,138 @@
+// The state of the webview app: what the host sent (`init`, then `patch`), as signals, plus the
+// view state the webview keeps itself (draft, scroll anchor; SPEC-CHAT-06).
+import { batch, signal } from '@preact/signals';
+import {
+  type ChatStrings,
+  type HostMessage,
+  PROTOCOL,
+  type SavedState,
+  type ScrollAnchor,
+  type ThemeKind,
+  type ViewConnection,
+  type ViewMessage,
+  type ViewSession,
+} from '../chat/protocol';
+
+/** `acquireVsCodeApi()`, as far as the app uses it. */
+export interface WebviewApi {
+  postMessage(message: unknown): void;
+  getState(): unknown;
+  setState(state: unknown): void;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The view state VS Code kept for this webview, if it is one. With another protocol only the draft
+ * stays: the rest is rebuilt from the store (overview §3.4). The draft is the user's text and
+ * comes from no store.
+ */
+export function restoredState(value: unknown): Partial<SavedState> {
+  if (!isRecord(value)) return {};
+  const restored: Partial<SavedState> = {};
+  if (typeof value.draft === 'string') restored.draft = value.draft;
+  if (value.protocol !== PROTOCOL) return restored;
+  const anchor = value.scrollAnchor;
+  if (
+    isRecord(anchor) &&
+    typeof anchor.messageID === 'string' &&
+    typeof anchor.offset === 'number'
+  ) {
+    restored.scrollAnchor = { messageID: anchor.messageID, offset: anchor.offset };
+  }
+  if (Array.isArray(value.contextItems)) restored.contextItems = value.contextItems as unknown[];
+  return restored;
+}
+
+/** `{0}` and on in a text of `ChatStrings`. */
+export function format(template: string, ...args: string[]): string {
+  return template.replace(/\{(\d+)\}/g, (match, index: string) => args[Number(index)] ?? match);
+}
+
+export class ChatState {
+  readonly sessionID = signal<string | undefined>(undefined);
+  readonly strings = signal<ChatStrings | undefined>(undefined);
+  readonly theme = signal<ThemeKind | undefined>(undefined);
+  readonly session = signal<ViewSession | undefined>(undefined);
+  readonly connection = signal<ViewConnection | undefined>(undefined);
+  readonly messages = signal<readonly ViewMessage[]>([]);
+  readonly draft = signal('');
+  readonly contextItems = signal<unknown[]>([]);
+  /** Where to scroll to once the history has rendered; taken by the history. */
+  readonly scrollAnchor = signal<ScrollAnchor | undefined>(undefined);
+  /** The host asked for focus in the input box (`focusInput`), maybe before it exists. */
+  readonly focusRequest = signal(0);
+  /** The display language, for `lang`. */
+  readonly language = signal('en');
+
+  constructor(saved: Partial<SavedState> = {}) {
+    this.draft.value = saved.draft ?? '';
+    this.contextItems.value = saved.contextItems ?? [];
+    this.scrollAnchor.value = saved.scrollAnchor;
+  }
+
+  /** What `setState` keeps; undefined before `init` said which session this is. */
+  saved(anchor: ScrollAnchor | undefined): SavedState | undefined {
+    const sessionID = this.sessionID.value;
+    if (sessionID === undefined) return undefined;
+    const state: SavedState = {
+      protocol: PROTOCOL,
+      sessionID,
+      draft: this.draft.value,
+      contextItems: this.contextItems.value,
+    };
+    if (anchor) state.scrollAnchor = anchor;
+    return state;
+  }
+
+  /** Applies a message of the host; false for one of another protocol or an unknown type. */
+  apply(message: unknown): boolean {
+    if (!isRecord(message) || message.protocol !== PROTOCOL) return false;
+    const typed = message as unknown as HostMessage;
+    switch (typed.type) {
+      case 'init':
+        batch(() => {
+          // Another session's view state is not this one's (a panel only ever shows one).
+          if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
+            this.draft.value = '';
+            this.scrollAnchor.value = undefined;
+          }
+          this.sessionID.value = typed.sessionID;
+          this.language.value = typed.language;
+          this.strings.value = typed.strings;
+          this.theme.value = typed.theme;
+          this.session.value = typed.session;
+          this.connection.value = typed.connection;
+          this.messages.value = typed.messages;
+        });
+        return true;
+      case 'patch':
+        batch(() => {
+          if (typed.session) this.session.value = typed.session;
+          if (typed.connection) this.connection.value = typed.connection;
+          if (typed.messages || typed.order) {
+            const byId = new Map(this.messages.value.map((item) => [item.id, item]));
+            // Without an order the host added nothing; a new message goes last all the same.
+            const order = typed.order ?? [
+              ...byId.keys(),
+              ...(typed.messages ?? []).map((item) => item.id).filter((id) => !byId.has(id)),
+            ];
+            for (const item of typed.messages ?? []) byId.set(item.id, item);
+            this.messages.value = order
+              .map((id) => byId.get(id))
+              .filter((item): item is ViewMessage => item !== undefined);
+          }
+        });
+        return true;
+      case 'theme':
+        this.theme.value = typed.theme;
+        return true;
+      case 'focusInput':
+        this.focusRequest.value++;
+        return true;
+      default:
+        return false;
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "statuses": {
+    "idle": "circle",
+    "working": "sync",
+    "waiting-permission": "shield",
+    "waiting-answer": "question",
+    "waiting-review": "diff",
+    "done": "check",
+    "cancelled": "circle-slash",
+    "interrupted": "debug-disconnect",
+    "error": "error"
+  },
+  "fallback": "opencode",
+  "colors": { "light": "#424242", "dark": "#C5C5C5" }
+}

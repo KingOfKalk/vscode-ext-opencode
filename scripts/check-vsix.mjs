@@ -2,11 +2,27 @@
 // Usage: node scripts/check-vsix.mjs <file.vsix>
 // Exits 1 on any missing or unexpected file, or on any failure to read the archive.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+/** The tab icons of the chat editor that esbuild.mjs writes: per icon a light and a dark one. */
+const icons = JSON.parse(
+  readFileSync(new URL('../src/chat/tab-icons.json', import.meta.url), 'utf8'),
+);
+export const TAB_ICONS = [...new Set([...Object.values(icons.statuses), icons.fallback])]
+  .flatMap((name) => [
+    `extension/dist/icons/${name}-light.svg`,
+    `extension/dist/icons/${name}-dark.svg`,
+  ])
+  .sort();
 
 /** Entries as vsce writes them into the archive. */
 export const REQUIRED_FILES = [
+  'extension/dist/webview/main.js',
+  'extension/dist/webview/main.css',
+  'extension/dist/webview/codicon.ttf',
+  'extension/dist/THIRD-PARTY-NOTICES.txt',
+  ...TAB_ICONS,
   'extension/package.json',
   'extension/package.nls.json',
   'extension/package.nls.de.json',

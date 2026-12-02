@@ -30,6 +30,14 @@ export class Throttle {
     }
   }
 
+  /** Runs now, interval or not; a run that waits for the end of the interval is dropped. */
+  flush(): void {
+    if (this.disposed) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.fire();
+  }
+
   dispose(): void {
     this.disposed = true;
     clearTimeout(this.timer);

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { minimumVersion } from '../../scripts/vscode.mjs';
-import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEWS } from '../../src/ids';
+import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEW_TYPES, VIEWS } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 
 interface Command {
@@ -97,7 +97,7 @@ describe('package.json manifest', () => {
     expect(Object.keys(pkg.scripts).filter((s) => s.includes('publish'))).toEqual([]);
   });
 
-  it('leaves everything but the manifest, l10n, icon, user guide, readme, license, changelog and bundle out of the .vsix', () => {
+  it('leaves everything but the manifest, l10n, icons, user guide, readme, license, changelog, bundles and notices out of the .vsix', () => {
     const lines = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8')
       .split('\n')
       .filter((line) => line !== '' && !line.startsWith('#'));
@@ -114,12 +114,22 @@ describe('package.json manifest', () => {
       '!LICENSE',
       '!CHANGELOG.md',
       '!dist/extension.js',
+      '!dist/webview/main.js',
+      '!dist/webview/main.css',
+      '!dist/webview/codicon.ttf',
+      '!dist/icons/*.svg',
+      '!dist/THIRD-PARTY-NOTICES.txt',
     ]);
     expect(pkg).not.toHaveProperty('files');
   });
 
-  it('activates on startup and when the Sessions view opens (SPEC-INST-02): no `*`', () => {
-    expect(pkg.activationEvents).toEqual(['onStartupFinished', 'onView:opencode.sessions']);
+  it('activates on startup, when the Sessions view opens (SPEC-INST-02) and to restore a chat editor (SPEC-INST-09): no `*`', () => {
+    expect(pkg.activationEvents).toEqual([
+      'onStartupFinished',
+      'onView:opencode.sessions',
+      'onWebviewPanel:opencode.chat',
+    ]);
+    expect(pkg.activationEvents).toContain(`onWebviewPanel:${VIEW_TYPES.chat}`);
     expect(pkg.activationEvents).toContain(`onView:${VIEWS.sessions}`);
   });
 
@@ -144,12 +154,14 @@ describe('commands', () => {
       ['opencode.session.new', 'New Session', 'OpenCode'],
       ['opencode.session.open', 'Open Session', 'OpenCode'],
       ['opencode.guide.open', 'Open User Guide', 'OpenCode'],
+      ['opencode.chat.close', 'Close Chat Editor', 'OpenCode'],
     ]);
   });
 
-  it('keeps the command that opens a guide section out of the Command Palette', () => {
+  it('keeps the command that opens a guide section out of the Command Palette, and offers Close only in a chat editor', () => {
     expect(pkg.contributes.menus.commandPalette).toEqual([
       { command: COMMANDS.guideOpen, when: 'false' },
+      { command: COMMANDS.chatClose, when: `activeWebviewPanelId == '${VIEW_TYPES.chat}'` },
     ]);
   });
 
