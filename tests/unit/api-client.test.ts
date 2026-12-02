@@ -141,6 +141,29 @@ describe('requests (SPEC-API-01)', () => {
     ).toBeUndefined();
   });
 
+  it('reads models, providers and integrations of a location, and only their lists (SPEC-CFG-09)', async () => {
+    const { api, calls } = client([
+      json(200, { location: { directory: '/work/a b' }, data: [{ id: 'm', extra: 1 }, 'junk'] }),
+      json(200, { data: [{ id: 'p' }] }),
+      json(200, { data: [{ id: 'i', connections: [] }] }),
+      json(200, { unexpected: true }),
+      json(200, null),
+      json(200, { data: 'nope' }),
+    ]);
+    expect(await api.catalog('/work/a b')).toEqual({
+      models: [{ id: 'm', extra: 1 }],
+      providers: [{ id: 'p' }],
+      integrations: [{ id: 'i', connections: [] }],
+    });
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://127.0.0.1:4000/api/model?location%5Bdirectory%5D=%2Fwork%2Fa+b',
+      'http://127.0.0.1:4000/api/provider?location%5Bdirectory%5D=%2Fwork%2Fa+b',
+      'http://127.0.0.1:4000/api/integration?location%5Bdirectory%5D=%2Fwork%2Fa+b',
+    ]);
+    // An answer of another shape is an empty list, not an error.
+    expect(await api.catalog('/work')).toEqual({ models: [], providers: [], integrations: [] });
+  });
+
   it('follows the cursor through all pages of the session list', async () => {
     const { api, calls } = client([
       json(200, { data: [{ id: 'a' }], cursor: { next: 'c1' } }),

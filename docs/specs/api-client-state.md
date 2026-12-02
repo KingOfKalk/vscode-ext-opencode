@@ -70,6 +70,7 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | `permission.asked`, `permission.replied` (a reject is `reply: "reject"`) | Pending permission requests |
 | `form.created`, `form.replied`, `form.cancelled` | Pending questions and forms |
 | `mcp.status.changed` | MCP server status (SPEC-CFG-08) |
+| `model.updated`, `provider.updated`, `integration.updated`, `credential.updated`, `credential.switched` | Nothing is kept; the store reports a change of kind `catalog`, and the provider check reads the catalog again (SPEC-CFG-09) |
 | `filesystem.changed` | Changed paths for the review manager (SPEC-CHG) |
 | anything else | Ignored, logged once per type at debug level |
 

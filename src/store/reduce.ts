@@ -52,9 +52,6 @@ const DEFERRED = new Set([
   'mcp.status.changed',
   'filesystem.changed',
   'agent.updated',
-  'model.updated',
-  'provider.updated',
-  'integration.updated',
 ]);
 
 function need<T>({ event }: Context, name: string, value: T | undefined): T {
@@ -381,6 +378,13 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.permissions.delete(id);
     context.state.touch('permissions', str(context.data.sessionID));
   },
+  // The catalog itself is not kept in the store, only its changes are reported: the provider check
+  // reads it again after every credential or provider change (SPEC-CFG-09).
+  'model.updated': catalogChanged,
+  'provider.updated': catalogChanged,
+  'integration.updated': catalogChanged,
+  'credential.updated': catalogChanged,
+  'credential.switched': catalogChanged,
   'form.created': (context) => {
     const form = need(
       context,
@@ -399,6 +403,10 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.touch('forms', str(context.data.sessionID));
   },
 };
+
+function catalogChanged(context: Context): void {
+  context.state.touch('catalog');
+}
 
 /**
  * Applies one event to the state. A bad event is `dropped` (SPEC-API-08): `onDrop` gets the

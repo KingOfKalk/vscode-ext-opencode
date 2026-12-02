@@ -668,6 +668,24 @@ describe('subscribing', () => {
     expect(log.warn).toHaveBeenCalledWith('A store listener failed: broken view');
   });
 
+  it.each([
+    'model.updated',
+    'provider.updated',
+    'integration.updated',
+    'credential.updated',
+    'credential.switched',
+  ])('reports %s as a change of the catalog, without a session (SPEC-CFG-09)', (type) => {
+    const changes: StoreChange[] = [];
+    store.onDidChange((change) => changes.push(change));
+    apply(ev(type, {}));
+    expect(changes).toHaveLength(1);
+    expect([...changes[0]!.kinds]).toEqual(['catalog']);
+    expect([...changes[0]!.sessionIDs]).toEqual([]);
+    // Understood, so not logged as an unknown type (SPEC-API-08).
+    expect(log.debug).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
   it('asks the registered chat editors for their open sessions', () => {
     const own = new SessionStore(log);
     const a = own.registerOpenSessions(() => ['ses_1', 'ses_2']);
