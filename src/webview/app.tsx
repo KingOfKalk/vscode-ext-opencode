@@ -242,6 +242,13 @@ function Input({ state, changed }: Props) {
     state.focusHandled = request;
     ref.current.focus();
   });
+  // Removed while focused (the session was deleted): the deleted notice takes the focus.
+  useLayoutEffect(() => {
+    const input = ref.current;
+    return () => {
+      if (input !== null && document.activeElement === input) state.focusLost = true;
+    };
+  }, [state]);
   if (!strings) return null;
   return (
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
@@ -263,6 +270,12 @@ function Input({ state, changed }: Props) {
 }
 
 function Deleted({ state, api }: Props) {
+  const close = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!state.focusLost) return;
+    state.focusLost = false;
+    close.current?.focus();
+  }, [state]);
   const strings = state.strings.value;
   const session = state.session.value;
   if (!strings || !session) return null;
@@ -271,6 +284,7 @@ function Deleted({ state, api }: Props) {
       <p {...elementProps('chat.deleted-text')}>{strings.deleted}</p>
       <button
         {...elementProps(WEBVIEW_ACTIONS.close.element)}
+        ref={close}
         class="oc-button"
         type="button"
         onClick={() =>

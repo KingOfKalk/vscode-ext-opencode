@@ -269,6 +269,28 @@ describe('chat editor webview', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
   });
 
+  it('moves the focus to Close when the deleted notice replaces the focused input box', async () => {
+    await run();
+    screen.getByRole('textbox').focus();
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, presence: 'deleted' },
+    });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
+  });
+
+  it('leaves the focus alone when the input box did not have it', async () => {
+    await run();
+    screen.getByRole('log').focus();
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, presence: 'deleted' },
+    });
+    expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Close' }));
+  });
+
   it('follows the theme the host sends (SPEC-CHAT-17)', async () => {
     await run();
     expect(document.body.dataset.theme).toBe('dark');

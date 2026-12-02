@@ -65,6 +65,8 @@ export class ChatState {
   readonly focusRequest = signal(0);
   /** The last focus request the input box carried out: each one focuses once, not on a remount. */
   focusHandled = 0;
+  /** The input box had the focus when it went: what replaces it takes the focus. */
+  focusLost = false;
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
