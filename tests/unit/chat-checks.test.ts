@@ -7,7 +7,12 @@ import {
   parseSavedState,
   parseWebviewMessage,
 } from '../../src/chat/checks';
-import { MAX_TEXT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import {
+  MAX_BLOCK_LENGTH,
+  MAX_TEXT_LENGTH,
+  PROTOCOL,
+  WEBVIEW_ACTIONS,
+} from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
 
 const sender = { sessionID: 'ses_a', exists: (id: string) => id === 'ses_a' || id === 'ses_b' };
@@ -129,6 +134,80 @@ describe('untrusted sender (overview §3.4)', () => {
     for (const { command } of Object.values(WEBVIEW_ACTIONS)) {
       expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(true);
     }
+  });
+
+  it('rule 4, command arguments: each action takes exactly its own argument, of the right type and size', () => {
+    const command = (extra: Record<string, unknown>) =>
+      check({ type: 'command', sessionID: 'ses_a', ...extra });
+    expect(command({ command: COMMANDS.chatCopyCode, text: 'const a = 1;' })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.chatCopyCode,
+        text: 'const a = 1;',
+      },
+    });
+    expect(command({ command: COMMANDS.chatToggleBlock, block: 'msg_1/tool/call_1' }).ok).toBe(
+      true,
+    );
+    expect(command({ command: COMMANDS.chatShowAll, block: 'msg_1/tool/call_1' }).ok).toBe(true);
+    for (const extra of [
+      { command: COMMANDS.retry, text: 'x' },
+      { command: COMMANDS.chatJumpToLatest, block: 'b' },
+      { command: COMMANDS.chatCopyCode, block: 'b' },
+      { command: COMMANDS.chatToggleBlock, text: 'x' },
+    ]) {
+      expect(command(extra), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    for (const extra of [
+      { command: COMMANDS.chatCopyCode, text: 1 },
+      { command: COMMANDS.chatCopyCode, text: 'x'.repeat(MAX_TEXT_LENGTH + 1) },
+      { command: COMMANDS.chatToggleBlock, block: { id: 'b' } },
+      { command: COMMANDS.chatToggleBlock, block: 'x'.repeat(MAX_BLOCK_LENGTH + 1) },
+    ]) {
+      expect(command(extra), JSON.stringify(extra).slice(0, 80)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    // The actions on the rendered history touch no session: they work while it loads.
+    const gone = { sessionID: 'ses_gone', exists: () => false };
+    for (const action of [
+      WEBVIEW_ACTIONS.copyCode,
+      WEBVIEW_ACTIONS.toggleBlock,
+      WEBVIEW_ACTIONS.showAll,
+      WEBVIEW_ACTIONS.jumpToLatest,
+    ]) {
+      expect(action.needsSession).toBe(false);
+      expect(
+        checkWebviewMessage(
+          { type: 'command', sessionID: 'ses_gone', command: action.command },
+          gone,
+        ).ok,
+      ).toBe(true);
+    }
+  });
+
+  it('loadOlder (SPEC-API-10): own session, known to the store', () => {
+    expect(check({ type: 'loadOlder', sessionID: 'ses_a', cursor: 'x' })).toEqual({
+      ok: true,
+      message: { type: 'loadOlder', sessionID: 'ses_a' },
+    });
+    expect(check({ type: 'loadOlder', sessionID: 'ses_b' })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(check({ type: 'loadOlder' })).toEqual({ ok: false, reason: 'shape' });
+    expect(
+      checkWebviewMessage(
+        { type: 'loadOlder', sessionID: 'ses_gone' },
+        { sessionID: 'ses_gone', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
   it('rule 5, links (SPEC-CHAT-11): only http and https open, other schemes stay inert', () => {

@@ -18,5 +18,9 @@
   "viewsWelcome.noProvider": "In OpenCode ist kein Modellanbieter eingerichtet.\n[So richten Sie einen ein](command:opencode.guide.open?%5B%22provider-login%22%5D)\n[Anmelden](command:opencode.auth.login)",
   "viewsWelcome.empty": "Noch keine Sitzungen.\n[Sitzung starten](command:opencode.session.new)",
   "viewsWelcome.unusable": "OpenCode konnte nicht verwendet werden. Beheben Sie das oben genannte Problem, oder teilen Sie der Erweiterung mit, wo ein funktionierendes OpenCode liegt.\n[Installationsanleitung öffnen](command:opencode.guide.open?%5B%22install%22%5D)\n[Pfad festlegen](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Erneut versuchen](command:opencode.instance.retry)",
-  "command.chat.close.title": "Chat-Editor schließen"
+  "command.chat.close.title": "Chat-Editor schließen",
+  "command.chat.copyCode.title": "Code kopieren",
+  "command.chat.toggleBlock.title": "Block auf- oder zuklappen",
+  "command.chat.showAll.title": "Gesamte Ausgabe anzeigen",
+  "command.chat.jumpToLatest.title": "Zum Neuesten springen"
 }

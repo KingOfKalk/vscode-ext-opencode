@@ -71,6 +71,9 @@ class FakeServer {
   permissions: Json[] = [];
   forms: Json[] = [];
   histories = new Map<string, Json[]>();
+  /** SPEC-API-10: the `cursor.next` of the latest page of a session, and the pages it points to. */
+  nextCursors = new Map<string, string>();
+  olderPages = new Map<string, Json[]>();
   streams: FakeStream[] = [];
   requests: string[] = [];
   bodies: string[] = [];
@@ -134,7 +137,11 @@ class FakeServer {
       if (this.failHistories || tooMany) return reply(500, { message: 'history broken' });
       if (id === 'ses_deleted')
         return reply(404, { _tag: 'SessionNotFoundError', message: 'gone' });
-      return reply(200, { data: history[2] === 'message' ? (this.histories.get(id) ?? []) : [] });
+      if (history[2] !== 'message') return reply(200, { data: [] });
+      const cursor = url.searchParams.get('cursor');
+      if (cursor !== null) return reply(200, { data: this.olderPages.get(cursor) ?? [] });
+      const next = this.nextCursors.get(id);
+      return reply(200, { data: this.histories.get(id) ?? [], cursor: { next: next ?? null } });
     }
     switch (url.pathname) {
       case '/api/session':
@@ -306,6 +313,35 @@ describe('the resync (SPEC-API-05)', () => {
     expect(server.requests).toContain('GET /api/session/ses_1/inbox');
     expect(store.messages('ses_1')).toMatchObject([{ kind: 'user', text: 'Question' }]);
     expect(store.messages('ses_2')).toEqual([]);
+  });
+
+  it('loads older pages of an open session on request, oldest first in the store (SPEC-API-10)', async () => {
+    server.sessions = [session('ses_1')];
+    const page = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `msg_${String(from - index).padStart(3, '0')}`,
+        type: 'user',
+        text: 'x',
+        time: { created: from - index },
+      }));
+    server.histories.set('ses_1', page(200, 50));
+    server.olderPages.set('cursor-1', page(150, 20));
+    server.nextCursors.set('ses_1', 'cursor-1');
+    store.registerOpenSessions(() => ['ses_1']);
+    start();
+    source.set('running', A);
+    await settle();
+    expect(store.olderCursor('ses_1')).toBe('cursor-1');
+    await connection.loadOlder('ses_1');
+    const ids = store.messages('ses_1').map((message) => message.id);
+    expect(ids).toHaveLength(70);
+    expect(ids[0]).toBe('msg_131');
+    expect(ids.at(-1)).toBe('msg_200');
+    expect(server.requests.filter((request) => request.endsWith('/message'))).toHaveLength(2);
+    // The last page was not full: nothing older, and nothing more to ask.
+    expect(store.olderCursor('ses_1')).toBeUndefined();
+    await connection.loadOlder('ses_1');
+    expect(server.requests.filter((request) => request.endsWith('/message'))).toHaveLength(2);
   });
 
   it('withdraws a permission request that was answered elsewhere during the disconnect (AC-2)', async () => {

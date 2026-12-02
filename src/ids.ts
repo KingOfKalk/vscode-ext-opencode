@@ -23,6 +23,20 @@ export const COMMANDS = {
    * active one. The "Close" button of a deleted session runs it.
    */
   chatClose: 'opencode.chat.close',
+  /**
+   * SPEC-CHAT-03, SPEC-SES-06: copies the code of a code block (arguments: the session ID and
+   * `{text}`); without them, the code block that has the focus in the active chat editor.
+   */
+  chatCopyCode: 'opencode.chat.copyCode',
+  /**
+   * SPEC-CHAT-04, SPEC-SES-06: expands or collapses a block (arguments: the session ID and
+   * `{block}`); without them, the block that has the focus in the active chat editor.
+   */
+  chatToggleBlock: 'opencode.chat.toggleBlock',
+  /** SPEC-CHAT-04: shows the whole output of a tool call; arguments as for `chatToggleBlock`. */
+  chatShowAll: 'opencode.chat.showAll',
+  /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
+  chatJumpToLatest: 'opencode.chat.jumpToLatest',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

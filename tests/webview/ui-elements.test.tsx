@@ -5,13 +5,20 @@ import { act } from '@testing-library/preact';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { HostMessage, InitMessage, ViewMessage, ViewSession } from '../../src/chat/protocol';
+import type {
+  HostMessage,
+  InitMessage,
+  ViewMessage,
+  ViewSession,
+  ViewTool,
+} from '../../src/chat/protocol';
 import { PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { CONTEXT } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 import { start } from '../../src/webview/app';
 import { ELEMENT_STATES, type ElementId } from '../../src/webview/elements';
+import { layOut, scrollTo } from './layout';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const WEBVIEW = join(ROOT, 'src', 'webview');
@@ -68,24 +75,58 @@ const assistant = (id: string, extra: Partial<ViewMessage>): ViewMessage => ({
   parts: [],
   ...extra,
 });
+const tool = (id: string, status: ViewTool['status'], extra: Partial<ViewTool> = {}): ViewTool => ({
+  kind: 'tool',
+  id,
+  name: 'read',
+  status,
+  icon: 'file',
+  input: '{}',
+  ...extra,
+});
+/** Every Markdown element of markdown.tsx. */
+const MARKDOWN = [
+  '### Heading',
+  '',
+  '**bold** *italic* ~~gone~~ `code` [link](https://opencode.ai/) and  ',
+  'a break',
+  '',
+  '- [x] done',
+  '- item',
+  '',
+  '1. first',
+  '',
+  '> quote',
+  '',
+  '| a | b |',
+  '| - | - |',
+  '| 1 | 2 |',
+  '',
+  '---',
+  '',
+  '```ts',
+  'const a = 1;',
+  '```',
+].join('\n');
+const LONG = Array.from({ length: 201 }, () => 'line').join('\n');
 const MESSAGES: ViewMessage[] = [
   { id: 'msg_u', role: 'user', text: 'Hi' },
   assistant('msg_s', {
     streaming: true,
     parts: [
       { kind: 'reasoning', text: 'r', state: 'streaming' },
-      { kind: 'text', text: 't', state: 'streaming' },
-      { kind: 'tool', id: 'c1', name: 'read', status: 'streaming' },
-      { kind: 'tool', id: 'c2', name: 'read', status: 'running' },
+      { kind: 'text', text: 't', state: 'streaming', gap: true },
+      tool('c1', 'streaming'),
+      tool('c2', 'running'),
     ],
   }),
   assistant('msg_c', {
     parts: [
       { kind: 'reasoning', text: 'r', state: 'done' },
-      { kind: 'text', text: 't', state: 'done' },
-      { kind: 'tool', id: 'c3', name: 'read', status: 'completed' },
-      { kind: 'tool', id: 'c4', name: 'read', status: 'error' },
-      { kind: 'unknown', type: 'future' },
+      { kind: 'text', text: MARKDOWN, state: 'done' },
+      tool('c3', 'completed', { target: 'a.ts', output: LONG, duration: 12 }),
+      tool('c4', 'error', { error: 'File not found' }),
+      { kind: 'unknown', type: 'future', json: '{}' },
     ],
   }),
   assistant('msg_i', {
@@ -106,12 +147,29 @@ const init = (extra: Partial<InitMessage>): InitMessage => ({
   theme: 'dark',
   session: session(),
   connection: { state: 'connected', text: '', retry: false },
+  history: { older: true, loadingOlder: true },
   messages: MESSAGES,
   ...extra,
 });
 const STATUSES = ELEMENT_STATES['chat.status'];
-const FIXTURES: HostMessage[] = [
+const expand = (block: string): HostMessage => ({
+  type: 'run',
+  protocol: PROTOCOL,
+  action: 'toggleBlock',
+  block,
+});
+/** Host messages, and what the user does in between. */
+const FIXTURES: (HostMessage | (() => void))[] = [
   init({ session: session({ folder: 'api' }) }),
+  expand('msg_c/tool/c3'),
+  expand('msg_c/tool/c4'),
+  expand('msg_c/unknown/4'),
+  () => {
+    // Scrolled up: Jump to latest shows.
+    const log = document.querySelector<HTMLElement>('[role="log"]');
+    if (log)
+      scrollTo(layOut(log, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 }) && log, 100);
+  },
   ...STATUSES.map((status): HostMessage => ({
     type: 'patch',
     protocol: PROTOCOL,
@@ -133,8 +191,10 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   /** Every ID rendered by the fixtures, with the states it had. */
   const rendered = new Map<string, Set<string>>();
   const unnamed: string[] = [];
-  /** Every class of the rendered elements. */
+  /** Every class of the rendered elements but the highlight.js token classes. */
   const classes = new Set<string>();
+  /** The highlight.js token classes, with the ID of their element. */
+  const tokenClasses = new Set<string>();
 
   beforeEach(async () => {
     root = document.createElement('div');
@@ -146,12 +206,21 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     rendered.clear();
     unnamed.length = 0;
     classes.clear();
-    for (const message of FIXTURES) {
+    tokenClasses.clear();
+    for (const step of FIXTURES) {
       await act(() => {
-        window.dispatchEvent(new MessageEvent('message', { data: message }));
+        if (typeof step === 'function') step();
+        else window.dispatchEvent(new MessageEvent('message', { data: step }));
       });
       for (const element of root.querySelectorAll('*')) {
-        for (const name of element.classList) classes.add(name);
+        for (const name of element.classList) {
+          // The token classes of highlight.js, on code tokens only (docs/ui-elements.md).
+          if (name.startsWith('hljs-')) {
+            tokenClasses.add(`${element.getAttribute('data-oc-id') ?? ''} ${name}`);
+          } else {
+            classes.add(name);
+          }
+        }
         const id = element.getAttribute('data-oc-id');
         if (id === null) {
           unnamed.push(element.outerHTML.slice(0, 80));
@@ -241,9 +310,18 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
         names.add(match[1] ?? '');
       }
     }
-    const own = [...names].filter((name) => name !== 'codicon' && !name.startsWith('codicon-'));
+    const own = [...names].filter(
+      (name) => name !== 'codicon' && !name.startsWith('codicon-') && !name.startsWith('hljs-'),
+    );
     expect(own.length).toBeGreaterThan(10);
     for (const name of own) expect(classState(name), name).toBeUndefined();
+    // highlight.js: its token classes, on code tokens only, and no style sheet selects another.
+    expect(tokenClasses.size).toBeGreaterThan(0);
+    for (const entry of tokenClasses)
+      expect(entry).toMatch(/^chat\.code-token hljs-[a-z_]+(-[a-z_]+)*$/);
+    for (const name of names) {
+      if (name.startsWith('hljs-')) expect(name).toMatch(/^hljs-[a-z_]+(-[a-z_]+)*$/);
+    }
   });
 
   it('finds a class that is not ours or names a state (the check itself)', () => {

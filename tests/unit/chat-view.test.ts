@@ -6,9 +6,12 @@ import type { Json } from '../../src/api/json';
 import { chatStrings } from '../../src/chat/strings';
 import {
   hasContent,
+  type PatchSource,
   PatchTracker,
   tabTitle,
   viewConnection,
+  viewHistory,
+  viewMessage,
   viewMessages,
   viewSession,
   type ViewState,
@@ -135,9 +138,9 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
   });
 });
 
-describe('viewMessages (SPEC-CHAT-02)', () => {
-  it('gives user and assistant messages as plain text and part headers, oldest first', () => {
-    expect(viewMessages(storeWith().messages('ses_a'))).toEqual([
+describe('viewMessages (SPEC-CHAT-02, SPEC-CHAT-04)', () => {
+  it('gives user and assistant messages, Markdown as its source, tool blocks and unknown parts, oldest first', () => {
+    expect(viewMessages(storeWith().messages('ses_a'), format)).toEqual([
       { id: 'msg_1', role: 'user', text: 'Hi' },
       {
         id: 'msg_2',
@@ -145,16 +148,42 @@ describe('viewMessages (SPEC-CHAT-02)', () => {
         parts: [
           { kind: 'reasoning', text: 'hmm', state: 'done' },
           { kind: 'text', text: 'Hello <b>you</b>', state: 'done' },
-          { kind: 'tool', id: 'call_1', name: 'read', status: 'completed' },
-          { kind: 'unknown', type: 'future' },
+          {
+            kind: 'tool',
+            id: 'call_1',
+            name: 'read',
+            status: 'completed',
+            icon: 'file',
+            input: '{}',
+          },
+          { kind: 'unknown', type: 'future', json: '{\n  "type": "future",\n  "x": 1\n}' },
         ],
       },
     ]);
   });
+
+  it('names the files a step changed, for the end-of-answer announcement', () => {
+    const store = storeWith();
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    store.applyEvent(
+      ev('session.step.ended', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_3',
+        finish: 'stop',
+        files: ['a.ts', 'b.ts'],
+      }),
+    );
+    expect(viewMessages(store.messages('ses_a'), format).at(-1)).toMatchObject({
+      id: 'msg_3',
+      files: ['a.ts', 'b.ts'],
+    });
+  });
 });
 
 describe('PatchTracker (SPEC-API-10)', () => {
-  const state = (store: SessionStore): ViewState => ({
+  const head = (store: SessionStore, older = false) => ({
     session: viewSession(store, {
       sessionID: 'ses_a',
       deleted: false,
@@ -162,32 +191,78 @@ describe('PatchTracker (SPEC-API-10)', () => {
       t: format,
     }),
     connection: viewConnection({ state: 'connected' }, format),
-    messages: viewMessages(store.messages('ses_a')),
+    history: viewHistory(older, false),
   });
+  const state = (store: SessionStore): ViewState => ({
+    ...head(store),
+    messages: viewMessages(store.messages('ses_a'), format),
+  });
+  /** The store's messages for a patch; `built` counts the messages built. */
+  const source = (store: SessionStore, built: string[] = []): PatchSource => ({
+    messages: store.messages('ses_a'),
+    version: (id) => store.messageVersion('ses_a', id),
+    view: (message) => {
+      built.push(message.id);
+      return viewMessage(message, format);
+    },
+  });
+  const tracked = (store: SessionStore) => {
+    const tracker = new PatchTracker();
+    tracker.reset(state(store), (id) => store.messageVersion('ses_a', id));
+    return tracker;
+  };
 
   it('sends nothing when nothing changed, and only what changed otherwise', () => {
     const store = storeWith('A');
-    const tracker = new PatchTracker();
-    tracker.reset(state(store));
-    expect(tracker.patch(state(store))).toBeUndefined();
+    const tracker = tracked(store);
+    expect(tracker.patch(head(store), source(store))).toBeUndefined();
 
     store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'B' }));
-    const renamed = tracker.patch(state(store));
+    const renamed = tracker.patch(head(store), source(store));
     expect(renamed?.session?.title).toBe('B');
     expect(renamed?.messages).toBeUndefined();
     expect(renamed?.order).toBeUndefined();
-    expect(tracker.patch(state(store))).toBeUndefined();
+    expect(tracker.patch(head(store), source(store))).toBeUndefined();
+  });
+
+  it('builds and compares only the messages whose store version changed (patch cost)', () => {
+    const store = storeWith('A');
+    const tracker = tracked(store);
+    const built: string[] = [];
+    expect(tracker.patch(head(store), source(store, built))).toBeUndefined();
+    expect(built).toEqual([]);
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    for (const delta of ['He', 'll', 'o']) {
+      store.applyEvent(
+        ev('session.text.delta', {
+          sessionID: 'ses_a',
+          assistantMessageID: 'msg_3',
+          ordinal: 0,
+          delta,
+        }),
+      );
+      tracker.patch(head(store), source(store, built));
+    }
+    // Only the streaming message, once per flush; msg_1 and msg_2 never again.
+    expect(built).toEqual(['msg_3', 'msg_3', 'msg_3']);
+    // A new version with the same view (a step event that shows nothing) is built, not sent.
+    store.applyEvent(
+      ev('session.step.first-token', { sessionID: 'ses_a', assistantMessageID: 'msg_3' }),
+    );
+    expect(tracker.patch(head(store), source(store, built))).toBeUndefined();
+    expect(built).toHaveLength(4);
   });
 
   it('sends a new message with the new order, then only its changes', () => {
     const store = storeWith('A');
-    const tracker = new PatchTracker();
-    tracker.reset(state(store));
+    const tracker = tracked(store);
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
     store.applyEvent(
       ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
     );
-    const started = tracker.patch(state(store));
+    const started = tracker.patch(head(store), source(store));
     expect(started?.order).toEqual(['msg_1', 'msg_2', 'msg_3']);
     expect(started?.messages?.map((message) => message.id)).toEqual(['msg_3']);
     expect(started?.session?.status).toBe('working');
@@ -200,7 +275,7 @@ describe('PatchTracker (SPEC-API-10)', () => {
         delta: 'Hel',
       }),
     );
-    const delta = tracker.patch(state(store));
+    const delta = tracker.patch(head(store), source(store));
     expect(delta?.order).toBeUndefined();
     expect(delta?.messages).toEqual([
       {
@@ -210,6 +285,17 @@ describe('PatchTracker (SPEC-API-10)', () => {
         streaming: true,
       },
     ]);
+  });
+
+  it('sends the paging of the history when it changes (SPEC-API-10)', () => {
+    const store = storeWith('A');
+    const tracker = tracked(store);
+    expect(tracker.patch(head(store, true), source(store))?.history).toEqual({
+      older: true,
+      loadingOlder: false,
+    });
+    expect(tracker.patch(head(store, true), source(store))).toBeUndefined();
+    expect(viewHistory(false, true)).toEqual({ older: false, loadingOlder: false });
   });
 
   it('counts an empty reasoning part as nothing to show, its first delta as the first token', () => {
@@ -231,15 +317,16 @@ describe('PatchTracker (SPEC-API-10)', () => {
       hasContent({
         id: 'm',
         role: 'assistant',
-        parts: [{ kind: 'tool', id: 'c', name: 'read', status: 'streaming' }],
+        parts: [
+          { kind: 'tool', id: 'c', name: 'read', status: 'streaming', icon: 'file', input: '' },
+        ],
       }),
     ).toBe(true);
   });
 
   it('reports the first token of a step once, so it goes out at once', () => {
     const store = storeWith('A');
-    const tracker = new PatchTracker();
-    tracker.reset(state(store));
+    const tracker = tracked(store);
     expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(false);
     store.applyEvent(
       ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
@@ -258,24 +345,33 @@ describe('PatchTracker (SPEC-API-10)', () => {
       }),
     );
     expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(true);
-    tracker.patch(state(store));
+    tracker.patch(head(store), source(store));
     expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(false);
   });
 
   it('sends the new order when a message is gone', () => {
     const store = storeWith('A');
-    const tracker = new PatchTracker();
-    tracker.reset(state(store));
+    const tracker = tracked(store);
     const next = state(store);
-    next.messages = next.messages.slice(1);
-    expect(tracker.patch(next)).toEqual({ type: 'patch', protocol: 1, order: ['msg_2'] });
+    expect(tracker.patch(head(store), next.messages.slice(1))).toEqual({
+      type: 'patch',
+      protocol: 1,
+      order: ['msg_2'],
+    });
   });
 });
 
 describe('chatStrings (SPEC-PLAT-01)', () => {
   it('keeps {0} for the webview to fill in', () => {
     const strings = chatStrings(format);
-    expect(strings.tool).toBe('Tool: {0}');
+    expect(strings.unknownPart).toBe('Unknown content: {0}');
+    expect(strings.showAll).toBe('Show all {0} lines');
+    expect(strings.toolStatus).toEqual({
+      streaming: 'Preparing',
+      running: 'Running',
+      completed: 'Done',
+      error: 'Failed',
+    });
     expect(strings.folder).toBe('Folder: {0}');
     expect(strings.deleted).toBe('This session was deleted.');
   });

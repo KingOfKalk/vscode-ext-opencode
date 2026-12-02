@@ -5,11 +5,18 @@ import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatStrings, HostMessage, InitMessage, ViewMessage } from '../../src/chat/protocol';
+import type {
+  ChatStrings,
+  HostMessage,
+  InitMessage,
+  ViewMessage,
+  ViewTool,
+} from '../../src/chat/protocol';
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { SAVE_DELAY_MS, start } from '../../src/webview/app';
 import { format, restoredState } from '../../src/webview/state';
+import { layOut, scrollTo } from './layout';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const read = (file: string) =>
@@ -30,7 +37,16 @@ const MESSAGES: ViewMessage[] = [
     parts: [
       { kind: 'reasoning', text: 'Look at the log', state: 'done' },
       { kind: 'text', text: '<img src=x onerror=alert(1)> is shown as text', state: 'done' },
-      { kind: 'tool', id: 'call_1', name: 'read', status: 'completed' },
+      {
+        kind: 'tool',
+        id: 'call_1',
+        name: 'read',
+        status: 'completed',
+        icon: 'file',
+        target: 'src/a.ts',
+        input: '{"path": "src/a.ts"}',
+        output: '1: a',
+      },
     ],
   },
 ];
@@ -52,6 +68,7 @@ function init(extra: Partial<InitMessage> = {}): InitMessage {
       presence: 'known',
     },
     connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
     messages: MESSAGES,
     ...extra,
   };
@@ -111,8 +128,8 @@ describe('chat editor webview', () => {
     expect(
       within(articles[1] as HTMLElement).getByRole('heading', { name: 'OpenCode' }),
     ).toBeTruthy();
-    expect(within(log).getByText('Thinking')).toBeTruthy();
-    expect(within(log).getByText('Tool: read')).toBeTruthy();
+    expect(within(log).getByRole('button', { name: 'Thinking' })).toBeTruthy();
+    expect(within(log).getByRole('button', { name: /^read src\/a\.ts/ })).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message to OpenCode' })).toBeTruthy();
     // The input box comes after the history: fixed at the bottom by the grid of the page.
     const textbox = screen.getByRole('textbox');
@@ -149,9 +166,12 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
+    // Retry, the history, the Thinking and the tool block in it, the input box.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
       'BUTTON',
       'log',
+      'BUTTON',
+      'BUTTON',
       'TEXTAREA',
     ]);
     expect(focusable.every((element) => element.tabIndex === 0)).toBe(true);
@@ -166,26 +186,63 @@ describe('chat editor webview', () => {
     const actions = Object.values(WEBVIEW_ACTIONS);
     for (const { command } of actions) expect(contributed).toContain(command);
 
-    // Every state that has buttons: disconnected (Retry) and deleted (Close).
-    const states = [
-      init({ connection: { state: 'disconnected', text: 'x', retry: true } }),
-      init({ session: { ...init().session, presence: 'deleted' } }),
+    // Every state that has buttons: disconnected (Retry), a history with a code block, an
+    // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
+    // to latest), and deleted (Close).
+    const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
+    const messages: ViewMessage[] = [
+      ...MESSAGES,
+      {
+        id: 'msg_3',
+        role: 'assistant',
+        parts: [
+          { kind: 'text', text: '```ts\nconst a = 1;\n```', state: 'done' },
+          { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_2', output: long },
+          { kind: 'unknown', type: 'future', json: '{}' },
+        ],
+      },
     ];
     stop = start(api, root);
     const seen = new Set<string>();
-    for (const state of states) {
-      await host(state);
+    const check = () => {
       for (const button of screen.getAllByRole('button')) {
         // The button's element ID names its action.
-        const element = button.getAttribute('data-oc-id');
-        const action = actions.find((candidate) => candidate.element === element);
-        expect(action, `${button.textContent ?? ''} (${element ?? ''})`).toBeDefined();
+        const element = button.getAttribute('data-oc-id') ?? '';
+        const action = actions.find((candidate) =>
+          (candidate.elements as readonly string[]).includes(element),
+        );
+        expect(action, `${button.textContent ?? ''} (${element})`).toBeDefined();
         posted = [];
         fireEvent.click(button);
-        expect(posted).toEqual([{ type: 'command', command: action?.command, sessionID: 'ses_a' }]);
+        expect(posted).toHaveLength(1);
+        const { text, block, ...rest } = posted[0] as { text?: unknown; block?: unknown };
+        expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
+        // Exactly the argument its action takes.
+        expect(typeof text, element).toBe(
+          action && 'arg' in action && action.arg === 'text' ? 'string' : 'undefined',
+        );
+        expect(typeof block, element).toBe(
+          action && 'arg' in action && action.arg === 'block' ? 'string' : 'undefined',
+        );
         seen.add(action?.command ?? '');
       }
-    }
+    };
+    await host(init({ connection: { state: 'disconnected', text: 'x', retry: true }, messages }));
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'toggleBlock',
+      block: 'msg_3/tool/call_2',
+    });
+    scrollTo(
+      layOut(screen.getByRole('log'), { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 }) &&
+        screen.getByRole('log'),
+      1000,
+    );
+    await act(() => undefined);
+    check();
+    await host(init({ session: { ...init().session, presence: 'deleted' } }));
+    check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
   });
 
@@ -232,7 +289,10 @@ describe('chat editor webview', () => {
 
   it('shows the connection state when not connected, and "This session was deleted." with Close', async () => {
     await run(
-      init({ connection: { state: 'connecting', text: 'OpenCode connecting', retry: false } }),
+      init({
+        connection: { state: 'connecting', text: 'OpenCode connecting', retry: false },
+        messages: [],
+      }),
     );
     expect(screen.getByRole('status').textContent).toBe('OpenCode connecting');
     expect(screen.queryByRole('button')).toBeNull();

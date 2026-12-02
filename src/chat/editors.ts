@@ -20,6 +20,7 @@ import {
   type SendMessage,
   type ThemeKind,
   type WebviewMessage,
+  type WebviewRunAction,
 } from './protocol';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
@@ -28,6 +29,8 @@ import {
   tabTitle,
   type ViewState,
   viewConnection,
+  viewHistory,
+  viewMessage,
   viewMessages,
   viewSession,
 } from './view';
@@ -46,7 +49,7 @@ export interface ChatActions {
 export interface ChatEditorDeps {
   extensionUri: vscode.Uri;
   store: SessionStore;
-  connection: Pick<Connection, 'status' | 'onDidChangeState' | 'loadHistory'>;
+  connection: Pick<Connection, 'status' | 'onDidChangeState' | 'loadHistory' | 'loadOlder'>;
   logger: Pick<Logger, 'debug' | 'info' | 'warn'>;
   openers: SessionOpeners;
   /** The lazy start (SPEC-INST-02), without a Notification for a state the editor shows. */
@@ -54,7 +57,16 @@ export interface ChatEditorDeps {
   actions?: ChatActions;
 }
 
-const TYPES = new Set(['ready', 'send', 'cancel', 'command', 'copy', 'openLink', 'stateSaved']);
+const TYPES = new Set([
+  'ready',
+  'send',
+  'cancel',
+  'command',
+  'copy',
+  'openLink',
+  'stateSaved',
+  'loadOlder',
+]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
   switch (kind) {
@@ -80,6 +92,8 @@ class ChatPanel {
   /** The store had the session once: when it is gone, it was deleted. */
   seen = false;
   deleted = false;
+  /** An older page of the history is on its way (SPEC-API-10). */
+  loadingOlder = false;
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -124,6 +138,20 @@ export class ChatEditors implements vscode.Disposable {
       }),
       vscode.commands.registerCommand(COMMANDS.chatClose, (sessionID?: unknown) =>
         this.close(sessionID),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.chatCopyCode,
+        (sessionID?: unknown, args?: unknown) => this.copyCode(sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.chatToggleBlock,
+        (sessionID?: unknown, args?: unknown) => this.run('toggleBlock', sessionID, args),
+      ),
+      vscode.commands.registerCommand(COMMANDS.chatShowAll, (sessionID?: unknown, args?: unknown) =>
+        this.run('showAll', sessionID, args),
+      ),
+      vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
+        this.run('jumpToLatest', sessionID, undefined),
       ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
       deps.connection.onDidChangeState(() => this.refreshAll()),
@@ -279,12 +307,61 @@ export class ChatEditors implements vscode.Disposable {
     else chat.focusPending = true;
   }
 
+  /** The chat editor of a session (a command's argument), else the active one. */
+  private target(sessionID: unknown): ChatPanel | undefined {
+    return typeof sessionID === 'string'
+      ? this.panels.get(sessionID)
+      : [...this.panels.values()].find((candidate) => candidate.panel.active);
+  }
+
   private close(sessionID: unknown): void {
-    const chat =
-      typeof sessionID === 'string'
-        ? this.panels.get(sessionID)
-        : [...this.panels.values()].find((candidate) => candidate.panel.active);
-    chat?.panel.dispose();
+    this.target(sessionID)?.panel.dispose();
+  }
+
+  /**
+   * `opencode.chat.copyCode` (SPEC-CHAT-03 AC-1): the code the Copy button sends goes to the
+   * clipboard. From the Command Palette or a keybinding, the chat editor copies the code block
+   * that has the focus (it sends the code back with this command).
+   */
+  private async copyCode(sessionID: unknown, args: unknown): Promise<void> {
+    if (isRecord(args) && typeof args.text === 'string') {
+      await vscode.env.clipboard.writeText(args.text);
+      return;
+    }
+    this.run('copyCode', sessionID, undefined);
+  }
+
+  /**
+   * The commands that act in the history (FR-UI-01): the chat editor carries them out, on the
+   * block named in `args`, else on the block that has the focus.
+   */
+  private run(action: WebviewRunAction, sessionID: unknown, args: unknown): void {
+    const chat = this.target(sessionID);
+    if (!chat?.ready) return;
+    const block = isRecord(args) && typeof args.block === 'string' ? args.block : undefined;
+    chat.post(
+      block === undefined
+        ? { type: 'run', protocol: PROTOCOL, action }
+        : { type: 'run', protocol: PROTOCOL, action, block },
+    );
+  }
+
+  /** SPEC-API-10: the webview reached the top of the history; one page at a time. */
+  private loadOlder(chat: ChatPanel): void {
+    if (chat.loadingOlder || this.deps.store.olderCursor(chat.sessionID) === undefined) return;
+    chat.loadingOlder = true;
+    this.refresh(chat);
+    this.deps.connection
+      .loadOlder(chat.sessionID)
+      .catch((error: unknown) => {
+        this.deps.logger.warn(
+          `Loading older messages failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      })
+      .finally(() => {
+        chat.loadingOlder = false;
+        this.refresh(chat);
+      });
   }
 
   /** "done" ends when the user looks at the session (SPEC-API-06 AC-2). */
@@ -328,7 +405,8 @@ export class ChatEditors implements vscode.Disposable {
     );
   }
 
-  private viewState(chat: ChatPanel): ViewState {
+  /** Everything of the view but the messages: the header, the connection and the paging. */
+  private viewHead(chat: ChatPanel): Omit<ViewState, 'messages'> {
     const { store, connection } = this.deps;
     return {
       session: viewSession(store, {
@@ -343,13 +421,27 @@ export class ChatEditors implements vscode.Disposable {
         t,
       }),
       connection: viewConnection(connection.status, t),
-      messages: viewMessages(store.messages(chat.sessionID)),
+      history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
     };
   }
 
+  private viewState(chat: ChatPanel): ViewState {
+    return {
+      ...this.viewHead(chat),
+      messages: viewMessages(this.deps.store.messages(chat.sessionID), t),
+    };
+  }
+
+  /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
-    const patch = chat.tracker.patch(this.viewState(chat));
+    const { store } = this.deps;
+    const { sessionID } = chat;
+    const patch = chat.tracker.patch(this.viewHead(chat), {
+      messages: store.messages(sessionID),
+      version: (id) => store.messageVersion(sessionID, id),
+      view: (message) => viewMessage(message, t),
+    });
     if (patch) chat.post(patch);
   }
 
@@ -387,8 +479,16 @@ export class ChatEditors implements vscode.Disposable {
         else
           this.deps.logger.debug('Dropped a chat editor message of type cancel: not available yet');
         return;
-      case 'command':
-        await vscode.commands.executeCommand(message.command, message.sessionID);
+      case 'command': {
+        const { command, sessionID, text, block } = message;
+        if (text !== undefined) await vscode.commands.executeCommand(command, sessionID, { text });
+        else if (block !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { block });
+        else await vscode.commands.executeCommand(command, sessionID);
+        return;
+      }
+      case 'loadOlder':
+        this.loadOlder(chat);
         return;
       case 'copy':
         await vscode.env.clipboard.writeText(message.text);
@@ -409,7 +509,7 @@ export class ChatEditors implements vscode.Disposable {
   /** The webview (re)loaded: everything from the store, then the focus if it was asked for. */
   private init(chat: ChatPanel): void {
     const state = this.viewState(chat);
-    chat.tracker.reset(state);
+    chat.tracker.reset(state, (id) => this.deps.store.messageVersion(chat.sessionID, id));
     chat.ready = true;
     chat.post({
       type: 'init',

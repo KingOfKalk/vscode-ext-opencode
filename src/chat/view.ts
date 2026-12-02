@@ -1,6 +1,7 @@
 // What a chat editor shows, built from the session store (SPEC-CHAT-01, -02, SPEC-API-10): the tab
-// title, the header, the messages as plain text, and the patch with what changed since the last
-// one. No VS Code API here: the unit tests drive it with a real store.
+// title, the header, the messages (Markdown source, tool blocks; tools.ts), the paging of the
+// history, and the patch with what changed since the last one. No VS Code API here: the unit
+// tests drive it with a real store.
 import type { ConnectionStatus } from '../api/connection';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
@@ -8,8 +9,16 @@ import type { Message, Part } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
 import { statusBarView } from '../ui/statusBarText';
-import type { PatchMessage, ViewConnection, ViewMessage, ViewPart, ViewSession } from './protocol';
+import type {
+  PatchMessage,
+  ViewConnection,
+  ViewHistory,
+  ViewMessage,
+  ViewPart,
+  ViewSession,
+} from './protocol';
 import { PROTOCOL } from './protocol';
+import { displayJson, viewTool } from './tools';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
@@ -69,7 +78,7 @@ export function viewConnection(status: ConnectionStatus, t: Translate): ViewConn
   };
 }
 
-function viewPart(part: Part): ViewPart {
+function viewPart(part: Part, t: Translate): ViewPart {
   switch (part.kind) {
     case 'text':
     case 'reasoning': {
@@ -78,72 +87,95 @@ function viewPart(part: Part): ViewPart {
       return view;
     }
     case 'tool':
-      return { kind: 'tool', id: part.id, name: part.name, status: part.status };
+      return viewTool(part, t);
     case 'unknown':
-      return { kind: 'unknown', type: part.type };
+      return { kind: 'unknown', type: part.type, json: displayJson(part.raw) };
   }
 }
 
 /**
- * The messages the history shows: user and assistant messages. Other durable records (the end of
- * a turn, compaction, shell) come with the next sub-issues.
+ * A message as the history shows it: user and assistant messages; undefined for other durable
+ * records (the end of a turn, compaction, shell), which come with the next sub-issues.
  */
-export function viewMessages(messages: readonly Message[]): ViewMessage[] {
-  const shown: ViewMessage[] = [];
-  for (const message of messages) {
-    if (message.kind === 'user') {
-      shown.push({ id: message.id, role: 'user', text: message.text });
-    } else if (message.kind === 'assistant') {
-      const view: ViewMessage = {
-        id: message.id,
-        role: 'assistant',
-        parts: message.parts.map(viewPart),
-      };
-      if (!message.complete) view.streaming = true;
-      if (message.incomplete) view.incomplete = true;
-      shown.push(view);
-    }
-  }
-  return shown;
+export function viewMessage(message: Message, t: Translate): ViewMessage | undefined {
+  if (message.kind === 'user') return { id: message.id, role: 'user', text: message.text };
+  if (message.kind !== 'assistant') return undefined;
+  const view: ViewMessage = {
+    id: message.id,
+    role: 'assistant',
+    parts: message.parts.map((part) => viewPart(part, t)),
+  };
+  if (!message.complete) view.streaming = true;
+  if (message.incomplete) view.incomplete = true;
+  if (message.files && message.files.length > 0) view.files = [...message.files];
+  return view;
+}
+
+/** The messages the history shows, oldest first. */
+export function viewMessages(messages: readonly Message[], t: Translate): ViewMessage[] {
+  return messages
+    .map((message) => viewMessage(message, t))
+    .filter((view): view is ViewMessage => view !== undefined);
 }
 
 /**
  * Whether an assistant message shows anything yet (its first token has arrived): a tool call, or
  * text, also reasoning. An empty text or reasoning part that has only started is nothing.
  */
-export function hasContent(message: ViewMessage): boolean {
-  return (message.parts ?? []).some(
-    (part) => part.kind === 'tool' || part.kind === 'unknown' || part.text !== '',
-  );
+export function hasContent(message: ViewMessage | Message): boolean {
+  const parts: readonly (ViewPart | Part)[] = 'parts' in message ? (message.parts ?? []) : [];
+  return parts.some((part) => part.kind === 'tool' || part.kind === 'unknown' || part.text !== '');
+}
+
+/** The paging state of the history (SPEC-API-10). */
+export function viewHistory(older: boolean, loadingOlder: boolean): ViewHistory {
+  return { older, loadingOlder: older && loadingOlder };
 }
 
 export interface ViewState {
   session: ViewSession;
   connection: ViewConnection;
+  history: ViewHistory;
   messages: ViewMessage[];
 }
 
+/** The messages of the store for a patch, with what tells which changed. */
+export interface PatchSource {
+  messages: readonly Message[];
+  /** The version of a message in the store (`SessionStore.messageVersion`). */
+  version(messageID: string): number;
+  /** The message as the webview shows it. */
+  view(message: Message): ViewMessage | undefined;
+}
+
 /**
- * What the webview was last sent, to make the next `patch` out of the difference. Messages are
- * compared by their JSON, which is small: plain text and part headers.
+ * What the webview was last sent, to make the next `patch` out of the difference. Only messages
+ * whose version changed since then are built and compared, by their JSON: a flush costs the
+ * changed messages, not the whole session (SPEC-API-10).
  */
 export class PatchTracker {
   private session = '';
   private connection = '';
+  private history = '';
   private order: string[] = [];
   private readonly sent = new Map<string, string>();
+  /** The store version of each message when it was last compared. */
+  private readonly versions = new Map<string, number>();
   /** Assistant messages whose first token was sent. */
   private readonly started = new Set<string>();
 
-  /** The webview got everything (`init`). */
-  reset(state: ViewState): void {
+  /** The webview got everything (`init`); `version` gives the store versions it was built from. */
+  reset(state: ViewState, version?: (messageID: string) => number): void {
     this.session = JSON.stringify(state.session);
     this.connection = JSON.stringify(state.connection);
+    this.history = JSON.stringify(state.history);
     this.order = state.messages.map((message) => message.id);
     this.sent.clear();
+    this.versions.clear();
     this.started.clear();
     for (const message of state.messages) {
       this.sent.set(message.id, JSON.stringify(message));
+      if (version) this.versions.set(message.id, version(message.id));
       if (hasContent(message)) this.started.add(message.id);
     }
   }
@@ -158,45 +190,73 @@ export class PatchTracker {
       const message = messages[index];
       if (message?.kind !== 'assistant') continue;
       if (message.complete) break;
-      const [view] = viewMessages([message]);
-      if (view && hasContent(view) && !this.started.has(message.id)) return true;
+      if (hasContent(message) && !this.started.has(message.id)) return true;
     }
     return false;
   }
 
-  /** The patch from what was sent to `state`, undefined if nothing changed; then it counts as sent. */
-  patch(state: ViewState): PatchMessage | undefined {
+  /** The patch from what was sent to the store's state, undefined if nothing changed; then it counts as sent. */
+  patch(
+    head: Omit<ViewState, 'messages'>,
+    source: PatchSource | ViewMessage[],
+  ): PatchMessage | undefined {
     const patch: PatchMessage = { type: 'patch', protocol: PROTOCOL };
     let changed = false;
-    const session = JSON.stringify(state.session);
+    const session = JSON.stringify(head.session);
     if (session !== this.session) {
       this.session = session;
-      patch.session = state.session;
+      patch.session = head.session;
       changed = true;
     }
-    const connection = JSON.stringify(state.connection);
+    const connection = JSON.stringify(head.connection);
     if (connection !== this.connection) {
       this.connection = connection;
-      patch.connection = state.connection;
+      patch.connection = head.connection;
+      changed = true;
+    }
+    const history = JSON.stringify(head.history);
+    if (history !== this.history) {
+      this.history = history;
+      patch.history = head.history;
       changed = true;
     }
     const messages: ViewMessage[] = [];
-    const ids = new Set<string>();
-    for (const message of state.messages) {
-      ids.add(message.id);
-      const json = JSON.stringify(message);
-      if (this.sent.get(message.id) !== json) {
-        this.sent.set(message.id, json);
-        messages.push(message);
+    const order: string[] = [];
+    const compare = (view: ViewMessage) => {
+      const json = JSON.stringify(view);
+      if (this.sent.get(view.id) !== json) {
+        this.sent.set(view.id, json);
+        messages.push(view);
       }
-      if (hasContent(message)) this.started.add(message.id);
+      if (hasContent(view)) this.started.add(view.id);
+    };
+    if (Array.isArray(source)) {
+      for (const view of source) {
+        order.push(view.id);
+        compare(view);
+      }
+    } else {
+      for (const message of source.messages) {
+        if (message.kind === 'other') continue;
+        order.push(message.id);
+        const version = source.version(message.id);
+        if (this.versions.get(message.id) === version && this.sent.has(message.id)) continue;
+        this.versions.set(message.id, version);
+        const view = source.view(message);
+        if (view) compare(view);
+      }
     }
-    for (const id of [...this.sent.keys()]) if (!ids.has(id)) this.sent.delete(id);
+    const ids = new Set(order);
+    for (const id of [...this.sent.keys()]) {
+      if (ids.has(id)) continue;
+      this.sent.delete(id);
+      this.versions.delete(id);
+      this.started.delete(id);
+    }
     if (messages.length > 0) {
       patch.messages = messages;
       changed = true;
     }
-    const order = state.messages.map((message) => message.id);
     if (order.length !== this.order.length || order.some((id, i) => id !== this.order[i])) {
       this.order = order;
       patch.order = order;

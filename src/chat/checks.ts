@@ -3,17 +3,22 @@
 // 1. Shape: a known `type` with fields of the right types and sizes; anything else is dropped.
 //    Only the known fields are copied, nothing else of the message is passed on.
 // 2. Session: a session ID must be the one of the chat editor that sent it, and exist in the store
-//    (except for the actions that do not need it, `needsSession`: Retry and Close).
-// 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`).
+//    (except for the actions that do not need it, `needsSession`: Retry, Close and the actions on
+//    the rendered history).
+// 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`), each with exactly
+//    the argument its action takes (`arg`), of the right type and size.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
 import {
+  type CommandMessage,
+  MAX_BLOCK_LENGTH,
   MAX_TEXT_LENGTH,
   type SavedState,
   type ScrollAnchor,
   WEBVIEW_ACTIONS,
+  type WebviewAction,
   type WebviewMessage,
 } from './protocol';
 
@@ -21,14 +26,19 @@ import {
 const MAX_ID_LENGTH = 256;
 /** Longer URLs are not opened. */
 const MAX_URL_LENGTH = 8192;
-/** The allowed commands, and whether each needs the session in the store. */
-const ALLOWED_COMMANDS: ReadonlyMap<string, boolean> = new Map(
-  Object.values(WEBVIEW_ACTIONS).map((action) => [action.command, action.needsSession]),
+/** The allowed commands and their actions. */
+const ALLOWED_COMMANDS: ReadonlyMap<string, WebviewAction> = new Map(
+  Object.values(WEBVIEW_ACTIONS).map((action) => [action.command, action]),
 );
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
 export type DropReason =
-  'shape' | 'wrong-session' | 'unknown-session' | 'command-not-allowed' | 'scheme-not-allowed';
+  | 'shape'
+  | 'wrong-session'
+  | 'unknown-session'
+  | 'command-not-allowed'
+  | 'argument-not-allowed'
+  | 'scheme-not-allowed';
 
 export type Checked = { ok: true; message: WebviewMessage } | { ok: false; reason: DropReason };
 
@@ -95,11 +105,32 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         : undefined;
     case 'cancel':
       return isSessionID(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
-    case 'command':
-      return isSessionID(raw.sessionID) &&
-        typeof raw.command === 'string' &&
-        raw.command.length <= 256
-        ? { type: 'command', command: raw.command, sessionID: raw.sessionID }
+    case 'command': {
+      if (
+        !isSessionID(raw.sessionID) ||
+        typeof raw.command !== 'string' ||
+        raw.command.length > 256
+      ) {
+        return undefined;
+      }
+      const command: CommandMessage = {
+        type: 'command',
+        command: raw.command,
+        sessionID: raw.sessionID,
+      };
+      if (raw.text !== undefined) {
+        if (!isText(raw.text)) return undefined;
+        command.text = raw.text;
+      }
+      if (raw.block !== undefined) {
+        if (typeof raw.block !== 'string' || raw.block.length > MAX_BLOCK_LENGTH) return undefined;
+        command.block = raw.block;
+      }
+      return command;
+    }
+    case 'loadOlder':
+      return isSessionID(raw.sessionID)
+        ? { type: 'loadOlder', sessionID: raw.sessionID }
         : undefined;
     case 'copy':
       return isText(raw.text) ? { type: 'copy', text: raw.text } : undefined;
@@ -134,13 +165,20 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
   switch (message.type) {
     case 'send':
     case 'cancel':
+    case 'loadOlder':
     case 'command': {
       if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
-      if (message.type === 'command' && !ALLOWED_COMMANDS.has(message.command)) {
-        return { ok: false, reason: 'command-not-allowed' };
+      const action = message.type === 'command' ? ALLOWED_COMMANDS.get(message.command) : undefined;
+      if (message.type === 'command') {
+        if (!action) return { ok: false, reason: 'command-not-allowed' };
+        // Only the argument of the action, and the action's own: nothing else is passed on.
+        const text = message.text !== undefined;
+        const block = message.block !== undefined;
+        if ((text && action.arg !== 'text') || (block && action.arg !== 'block')) {
+          return { ok: false, reason: 'argument-not-allowed' };
+        }
       }
-      const needsSession =
-        message.type !== 'command' || (ALLOWED_COMMANDS.get(message.command) ?? true);
+      const needsSession = action?.needsSession ?? true;
       if (needsSession && !sender.exists(message.sessionID)) {
         return { ok: false, reason: 'unknown-session' };
       }

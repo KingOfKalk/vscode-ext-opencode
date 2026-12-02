@@ -1,0 +1,304 @@
+// Markdown of model output (SPEC-CHAT-03, ADR-3, NFR-SEC-06): CommonMark plus GFM tables, task
+// lists and strikethrough, parsed by markdown-it with `html: false`, so raw HTML stays text.
+// Nothing here is set as HTML: markdown-it's token stream is turned into Preact elements, every
+// text a text node. Links: only http(s) URLs become links (a click goes to the host, which opens
+// it after VS Code's confirmation, SPEC-CHAT-11); any other URL is plain text. Images become
+// links to their URL for the same reason (the CSP loads no remote image).
+import { tasklist } from '@mdit/plugin-tasklist';
+import MarkdownIt, { type Token } from 'markdown-it';
+import { type ComponentChildren, Component, h } from 'preact';
+import { useMemo } from 'preact/hooks';
+import { type ElementId, elementProps } from './elements';
+import { type CodeNode, highlight } from './highlight';
+
+const markdown = new MarkdownIt('default', {
+  html: false,
+  linkify: false,
+  typographer: false,
+}).use(tasklist, { disabled: true, label: false });
+
+/** What rendering needs from the app: the texts, and how to copy a code block. */
+export interface MarkdownContext {
+  /** The accessible name of a task list checkbox. */
+  task: string;
+  /** The label of a code block without a language. */
+  plainText: string;
+  /** The Copy button's text. */
+  copy: string;
+  copyCode: (code: string) => void;
+}
+
+/** An http or https URL; nothing else is a link in the chat editor. */
+export function isWebUrl(url: string): boolean {
+  return /^https?:\/\/[^\s]/i.test(url);
+}
+
+/** The tokens of a Markdown text. */
+export function parse(source: string): Token[] {
+  return markdown.parse(source, {});
+}
+
+/** Model headings go below the message heading (level 2): `#` is level 3, `####` and on level 6. */
+function headingTag(tag: string): 'h3' | 'h4' | 'h5' | 'h6' {
+  const level = Math.min(6, Number(tag.slice(1)) + 2);
+  return `h${String(level)}` as 'h3' | 'h4' | 'h5' | 'h6';
+}
+
+/** The CSS class of a table cell's alignment. */
+function alignClass(token: Token): string | undefined {
+  const style = String(token.attrGet('style') ?? '');
+  const match = /text-align:\s*(left|center|right)/.exec(style);
+  return match ? `oc-align-${match[1] ?? 'left'}` : undefined;
+}
+
+function Tokens({ tokens, context }: { tokens: readonly Token[]; context: MarkdownContext }) {
+  return <>{renderTokens(tokens, context)}</>;
+}
+
+/** The elements of a run of tokens: an opening token with its content up to its closing one. */
+function renderTokens(tokens: readonly Token[], context: MarkdownContext): ComponentChildren[] {
+  const out: ComponentChildren[] = [];
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (!token) break;
+    if (token.nesting === 1) {
+      let depth = 1;
+      let end = index + 1;
+      while (end < tokens.length && depth > 0) {
+        depth += tokens[end]?.nesting ?? 0;
+        end++;
+      }
+      const inner = renderTokens(tokens.slice(index + 1, depth === 0 ? end - 1 : end), context);
+      out.push(block(token, inner, index));
+      index = end;
+    } else if (token.nesting === 0) {
+      out.push(leaf(token, context, index));
+      index++;
+    } else {
+      // A closing token without an opening one: nothing to show.
+      index++;
+    }
+  }
+  return out;
+}
+
+function block(token: Token, children: ComponentChildren, key: number): ComponentChildren {
+  const tag = (id: ElementId, name: string, extra: Record<string, unknown> = {}) =>
+    h(name, { key, ...elementProps(id), ...extra }, children);
+  switch (token.type) {
+    case 'paragraph_open':
+      // The paragraphs of a tight list are only their text.
+      return token.hidden ? <>{children}</> : tag('chat.md-paragraph', 'p');
+    case 'heading_open':
+      return tag('chat.md-heading', headingTag(token.tag));
+    case 'bullet_list_open':
+      return tag('chat.md-bullet-list', 'ul');
+    case 'ordered_list_open': {
+      const start = Number(token.attrGet('start') ?? 1);
+      return tag(
+        'chat.md-ordered-list',
+        'ol',
+        Number.isFinite(start) && start !== 1 ? { start } : {},
+      );
+    }
+    case 'list_item_open':
+      return tag('chat.md-list-item', 'li');
+    case 'blockquote_open':
+      return tag('chat.md-blockquote', 'blockquote');
+    case 'table_open':
+      return tag('chat.md-table', 'table', { class: 'oc-table' });
+    case 'thead_open':
+      return tag('chat.md-table-head', 'thead');
+    case 'tbody_open':
+      return tag('chat.md-table-body', 'tbody');
+    case 'tr_open':
+      return tag('chat.md-table-row', 'tr');
+    case 'th_open':
+      return tag('chat.md-table-header', 'th', { class: alignClass(token) });
+    case 'td_open':
+      return tag('chat.md-table-cell', 'td', { class: alignClass(token) });
+    case 'strong_open':
+      return tag('chat.md-strong', 'strong');
+    case 'em_open':
+      return tag('chat.md-emphasis', 'em');
+    case 's_open':
+      return tag('chat.md-strikethrough', 's');
+    case 'link_open': {
+      const href = String(token.attrGet('href') ?? '');
+      // Any other scheme (javascript:, data:, command:, file paths) is inert text.
+      if (!isWebUrl(href)) return <>{children}</>;
+      const title = token.attrGet('title');
+      return tag('chat.md-link', 'a', title ? { href, title: String(title) } : { href });
+    }
+    default:
+      return <>{children}</>;
+  }
+}
+
+function leaf(token: Token, context: MarkdownContext, key: number): ComponentChildren {
+  switch (token.type) {
+    case 'inline':
+      return <Tokens key={key} tokens={token.children ?? []} context={context} />;
+    case 'text':
+      return token.content;
+    case 'softbreak':
+      return '\n';
+    case 'hardbreak':
+      return <br key={key} {...elementProps('chat.md-line-break')} />;
+    case 'code_inline':
+      return (
+        <code key={key} {...elementProps('chat.md-inline-code')} class="oc-inline-code">
+          {token.content}
+        </code>
+      );
+    case 'fence':
+    case 'code_block':
+      return (
+        <CodeBlock
+          key={key}
+          code={token.content.replace(/\n$/, '')}
+          language={token.type === 'fence' ? (token.info.trim().split(/\s+/)[0] ?? '') : ''}
+          context={context}
+        />
+      );
+    case 'hr':
+      return <hr key={key} {...elementProps('chat.md-rule')} class="oc-rule" />;
+    case 'image': {
+      const src = String(token.attrGet('src') ?? '');
+      const alt = token.content || src;
+      return isWebUrl(src) ? (
+        <a key={key} {...elementProps('chat.md-link')} href={src}>
+          {alt}
+        </a>
+      ) : (
+        alt
+      );
+    }
+    case 'checkbox_input':
+      return (
+        <input
+          key={key}
+          {...elementProps('chat.md-task-checkbox')}
+          class="oc-task"
+          type="checkbox"
+          checked={token.attrGet('checked') !== null}
+          disabled
+          aria-label={context.task}
+        />
+      );
+    default:
+      // html_inline and html_block cannot occur with `html: false`; whatever comes, its text.
+      return token.children ? (
+        <Tokens key={key} tokens={token.children} context={context} />
+      ) : (
+        token.content
+      );
+  }
+}
+
+/** The tree of highlight.js as elements: token spans with their `hljs-*` classes. */
+function CodeNodes({ nodes }: { nodes: readonly CodeNode[] }) {
+  return (
+    <>
+      {nodes.map((node, index) =>
+        typeof node === 'string' ? (
+          node
+        ) : node.classes.length === 0 ? (
+          <CodeNodes key={index} nodes={node.children} />
+        ) : (
+          <span key={index} {...elementProps('chat.code-token')} class={node.classes.join(' ')}>
+            <CodeNodes nodes={node.children} />
+          </span>
+        ),
+      )}
+    </>
+  );
+}
+
+/** Code of the code blocks, for Copy without a button (a command on the focused block). */
+export const CODE_OF = new WeakMap<Element, string>();
+
+/**
+ * A code block (SPEC-CHAT-03): the language, a Copy button (exactly the code, through the
+ * host: `opencode.chat.copyCode`, AC-1), and the code, highlighted.
+ */
+export function CodeBlock({
+  code,
+  language,
+  context,
+}: {
+  code: string;
+  language: string;
+  context: MarkdownContext;
+}) {
+  const nodes = useMemo(() => highlight(code, language), [code, language]);
+  return (
+    <div
+      {...elementProps('chat.code-block')}
+      class="oc-code-block"
+      data-code-block=""
+      ref={(element) => {
+        if (element) CODE_OF.set(element, code);
+      }}
+    >
+      <div {...elementProps('chat.code-header')} class="oc-code-header">
+        <span {...elementProps('chat.code-language')} class="oc-code-language">
+          {language || context.plainText}
+        </span>
+        <button
+          {...elementProps('chat.copy-code')}
+          class="oc-link-button"
+          type="button"
+          onClick={() => context.copyCode(code)}
+        >
+          {context.copy}
+        </button>
+      </div>
+      <pre {...elementProps('chat.code')} class="oc-code">
+        <code {...elementProps('chat.code-text')}>
+          <CodeNodes nodes={nodes} />
+        </code>
+      </pre>
+    </div>
+  );
+}
+
+interface MarkdownProps {
+  source: string;
+  context: MarkdownContext;
+}
+
+/**
+ * A Markdown text as elements. Rendered again only when its source changes: while a message
+ * streams, only the part that changed is parsed and rendered again (SPEC-CHAT-03).
+ */
+export class Markdown extends Component<MarkdownProps> {
+  override shouldComponentUpdate(next: MarkdownProps): boolean {
+    return next.source !== this.props.source || next.context !== this.props.context;
+  }
+
+  override render() {
+    return <Tokens tokens={parse(this.props.source)} context={this.props.context} />;
+  }
+}
+
+/** A Markdown text as plain text, for an announcement: what a screen reader would read. */
+export function plainText(source: string): string {
+  const parts: string[] = [];
+  const walk = (tokens: readonly Token[]) => {
+    for (const token of tokens) {
+      if (token.children) walk(token.children);
+      else if (token.type === 'text' || token.type === 'code_inline') parts.push(token.content);
+      else if (token.type === 'fence' || token.type === 'code_block') parts.push(token.content);
+      else if (token.type === 'softbreak' || token.type === 'hardbreak') parts.push(' ');
+      else if (token.nesting === -1 && token.block) parts.push('\n');
+    }
+  };
+  walk(parse(source));
+  return parts
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}

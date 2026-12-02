@@ -1,0 +1,299 @@
+// The history of a chat editor (SPEC-CHAT-03, SPEC-API-10, FR-CHAT-22, SPEC-PLAT-02, -03): a
+// `role="log"` region of one `article` per message, virtualized (virtual.ts): only the messages
+// near the viewport are in the DOM, two spacers stand in for the others. While the view is within
+// 40 px of the bottom it follows the newest content; scrolled up further it stays where it is,
+// also when content above it changes (scroll anchoring: the first visible message keeps its
+// place), and "Jump to latest" appears. At the top, the next older page is asked for. Page Up and
+// Page Down scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
+import { elementProps } from './elements';
+import { Codicon, MessageView, type PartsContext } from './parts';
+import type { ChatState, WebviewApi } from './state';
+import { all, Heights, offsetOf, type Range, sameRange, visibleRange } from './virtual';
+
+/** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
+export const FOLLOW_PX = 40;
+/** SPEC-API-10: this close to the top, the next older page is asked for. */
+export const OLDER_PX = 200;
+/** Rendered above and below the viewport, at least: scrolling shows no empty space. */
+const OVERSCAN_PX = 600;
+/** The messages of the history. */
+const MESSAGES = '[data-message-id]';
+
+/** What the app can do with the history. */
+export interface HistoryControls {
+  /** Pins the history to the newest content again (FR-CHAT-22). */
+  jump: () => void;
+  /** The first visible message and how far it is scrolled, for the saved state (SPEC-CHAT-06). */
+  anchor: () => ScrollAnchor | undefined;
+}
+
+interface Props {
+  state: ChatState;
+  api: WebviewApi;
+  /** The scroll position changed: the view state is saved. */
+  changed: () => void;
+  controls: { current: HistoryControls };
+  context: PartsContext;
+}
+
+interface Viewport {
+  /** The scroll position in the coordinates of the list (below the notice of older messages). */
+  top: number;
+  height: number;
+}
+
+export function History({ state, api, changed, controls, context }: Props) {
+  const ref = useRef<HTMLElement>(null);
+  const before = useRef<HTMLDivElement>(null);
+  const after = useRef<HTMLDivElement>(null);
+  /** Following the newest content (FR-CHAT-22). */
+  const follow = useRef(true);
+  const [pinned, setPinned] = useState(true);
+  const [heights] = useState(() => new Heights());
+  const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
+  /** The first visible message and its distance from the top of the viewport. */
+  const first = useRef<{ id: string; top: number } | undefined>(undefined);
+  /** The first message when an older page was asked for: one request per page. */
+  const asked = useRef<string | undefined>(undefined);
+  const rendered = useRef<Range>(all(0));
+
+  const messages = state.messages.value;
+  const history = state.history.value;
+  const { strings } = context;
+  const keys = useMemo(() => messages.map((message) => message.id), [messages]);
+  const range =
+    viewport.height > 0
+      ? visibleRange(
+          keys,
+          heights,
+          viewport.top,
+          viewport.height,
+          Math.max(OVERSCAN_PX, viewport.height),
+        )
+      : all(keys.length);
+  rendered.current = range;
+
+  /** Where the list begins in the scrolled content. */
+  const listTop = () => before.current?.offsetTop ?? 0;
+
+  const articles = (): HTMLElement[] => [
+    ...(ref.current?.querySelectorAll<HTMLElement>(MESSAGES) ?? []),
+  ];
+
+  /** Notes the first visible message and where it is, to keep it there (scroll anchoring). */
+  const remember = () => {
+    const element = ref.current;
+    if (!element) return;
+    const top = element.scrollTop;
+    const visible = articles().find((article) => article.offsetTop + article.offsetHeight > top);
+    first.current = visible
+      ? { id: visible.dataset.messageId ?? '', top: visible.offsetTop - top }
+      : undefined;
+  };
+
+  /** Renders the messages around the scroll position, if they are not the ones rendered. */
+  const reposition = () => {
+    const element = ref.current;
+    if (!element || element.clientHeight === 0) return;
+    const next = { top: element.scrollTop - listTop(), height: element.clientHeight };
+    const candidate = visibleRange(
+      keys,
+      heights,
+      next.top,
+      next.height,
+      Math.max(OVERSCAN_PX, next.height),
+    );
+    if (!sameRange(candidate, rendered.current) || viewport.height === 0) setViewport(next);
+  };
+
+  /** SPEC-API-10: at the top, the next older page, once per page. */
+  const loadOlder = () => {
+    const element = ref.current;
+    const paging = state.history.peek();
+    if (!element || element.clientHeight === 0) return;
+    if (element.scrollTop > OLDER_PX) {
+      asked.current = undefined;
+      return;
+    }
+    if (!paging.older || paging.loadingOlder) return;
+    const oldest = state.messages.peek()[0]?.id;
+    const sessionID = state.sessionID.peek();
+    if (oldest === undefined || sessionID === undefined || asked.current === oldest) return;
+    asked.current = oldest;
+    api.postMessage({ type: 'loadOlder', sessionID });
+  };
+
+  /** Scrolls to the bottom and follows from now on. */
+  const jump = () => {
+    const element = ref.current;
+    follow.current = true;
+    setPinned(true);
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+    reposition();
+  };
+
+  controls.current = {
+    jump,
+    anchor: () => {
+      const element = ref.current;
+      if (!element) return undefined;
+      for (const article of articles()) {
+        if (article.offsetTop + article.offsetHeight > element.scrollTop) {
+          return {
+            messageID: article.dataset.messageId ?? '',
+            offset: element.scrollTop - article.offsetTop,
+          };
+        }
+      }
+      return undefined;
+    },
+  };
+
+  /** Measures the rendered messages, then keeps the view where it belongs. */
+  const layout = () => {
+    const element = ref.current;
+    if (!element) return;
+    const shown = articles();
+    shown.forEach((article, index) => {
+      const next = shown[index + 1] ?? after.current;
+      if (next) heights.set(article.dataset.messageId ?? '', next.offsetTop - article.offsetTop);
+    });
+    heights.keep(new Set(keys));
+
+    const saved = state.scrollAnchor.peek();
+    if (saved) {
+      // Back to the position of the saved state once (SPEC-CHAT-06), also when the message is
+      // not rendered yet: its offset from the heights first, exactly once it is rendered.
+      const target = shown.find((article) => article.dataset.messageId === saved.messageID);
+      const offset = offsetOf(keys, heights, saved.messageID);
+      if (target) {
+        state.scrollAnchor.value = undefined;
+        element.scrollTop = target.offsetTop + saved.offset;
+        follow.current = false;
+        setPinned(false);
+      } else if (offset !== undefined && element.clientHeight > 0) {
+        element.scrollTop = listTop() + offset + saved.offset;
+        follow.current = false;
+        setPinned(false);
+      } else if (keys.length > 0) {
+        state.scrollAnchor.value = undefined;
+      }
+    } else if (follow.current) {
+      element.scrollTop = element.scrollHeight;
+    } else if (first.current) {
+      const anchor = first.current;
+      const target = shown.find((article) => article.dataset.messageId === anchor.id);
+      const offset = offsetOf(keys, heights, anchor.id);
+      if (target) {
+        const delta = target.offsetTop - element.scrollTop - anchor.top;
+        if (delta !== 0) element.scrollTop += delta;
+      } else if (offset !== undefined && element.clientHeight > 0) {
+        // Older messages came in above: from the heights first, exactly once it is rendered.
+        element.scrollTop = listTop() + offset - anchor.top;
+      }
+    }
+    remember();
+    reposition();
+    loadOlder();
+  };
+  const latest = useRef(layout);
+  latest.current = layout;
+
+  // After every render, and when a message or the view changes its size without one (a new
+  // width wraps the text anew).
+  useLayoutEffect(() => latest.current());
+  const observer = useMemo(
+    () =>
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(() => latest.current()),
+    [],
+  );
+  useLayoutEffect(() => {
+    if (!observer) return;
+    // The rendered messages only: those that left the DOM are no longer observed.
+    observer.disconnect();
+    if (ref.current) observer.observe(ref.current);
+    for (const article of articles()) observer.observe(article);
+  });
+  useLayoutEffect(() => () => observer?.disconnect(), [observer]);
+
+  return (
+    <div {...elementProps('chat.history-area')} class="oc-history-area">
+      <section
+        {...elementProps('chat.history')}
+        ref={ref}
+        class="oc-history"
+        role="log"
+        aria-label={strings.history}
+        // Streaming text is not read out token by token (SPEC-PLAT-03): the announcer (app.tsx)
+        // says when an answer starts and ends.
+        aria-live="off"
+        // Focusable, so the keyboard can scroll it (SPEC-PLAT-02).
+        tabIndex={0}
+        onScroll={() => {
+          const element = ref.current;
+          if (!element) return;
+          follow.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_PX;
+          setPinned(follow.current);
+          remember();
+          reposition();
+          loadOlder();
+          changed();
+        }}
+        onKeyDown={(event) => {
+          // SPEC-PLAT-02: Page Up and Page Down scroll the history, also from a button in it.
+          if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
+          const element = ref.current;
+          if (!element) return;
+          event.preventDefault();
+          const step = Math.max(FOLLOW_PX, element.clientHeight * 0.9);
+          element.scrollTop += event.key === 'PageDown' ? step : -step;
+        }}
+      >
+        {history.loadingOlder && (
+          <p {...elementProps('chat.history-older')} class="oc-older">
+            {strings.loadingOlder}
+          </p>
+        )}
+        {messages.length === 0 ? (
+          <p {...elementProps('chat.history-empty')} class="oc-empty">
+            {strings.empty}
+          </p>
+        ) : null}
+        <div
+          {...elementProps('chat.history-spacer-before')}
+          ref={before}
+          class="oc-spacer"
+          aria-hidden="true"
+          style={{ height: `${String(range.before)}px` }}
+        />
+        {messages.slice(range.start, range.end).map((message) => (
+          <MessageView key={message.id} message={message} context={context} />
+        ))}
+        <div
+          {...elementProps('chat.history-spacer-after')}
+          ref={after}
+          class="oc-spacer"
+          aria-hidden="true"
+          style={{ height: `${String(range.after)}px` }}
+        />
+      </section>
+      {!pinned && messages.length > 0 && (
+        <button
+          {...elementProps('chat.jump-to-latest')}
+          class="oc-button oc-jump"
+          type="button"
+          onClick={() => context.command(WEBVIEW_ACTIONS.jumpToLatest)}
+        >
+          <Codicon id="chat.jump-icon" name="arrow-down" />
+          {strings.jumpToLatest}
+        </button>
+      )}
+    </div>
+  );
+}

@@ -252,7 +252,11 @@ describe('a full turn (SPEC-API-03)', () => {
       input: { a: 1 },
       content: [{ type: 'text', text: 'out' }],
       metadata: { pct: 50 },
+      // When it began to stream, ran and ended: the duration of SPEC-CHAT-04.
+      time: { created: anyNumber, ran: anyNumber, completed: anyNumber },
     });
+    const { created = 0, ran = 0, completed = 0 } = part().time;
+    expect(created < ran && ran < completed).toBe(true);
     apply(
       ev('session.tool.input.started', { ...base, id: 'call_2', name: 'read' }),
       ev('session.tool.failed', {
@@ -1175,5 +1179,105 @@ describe('keeping displayed content when the instance ends (SPEC-API-09)', () =>
       incomplete: true,
       parts: [{ state: 'incomplete' }],
     });
+  });
+});
+
+describe('message versions and history pages (SPEC-API-10)', () => {
+  /** User messages, newest first as the API lists them: IDs and times from `from` down. */
+  const page = (from: number, count: number): Json[] =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `msg_${String(from - index).padStart(3, '0')}`,
+      type: 'user',
+      text: 'x',
+      time: { created: from - index },
+    }));
+  const ids = () => store.messages('ses_1').map((message) => message.id);
+
+  it('changes the version of a message with every change of it, and of no other', () => {
+    apply(create('ses_1'), ...turn('ses_1', 'msg_a', 'Hello'));
+    const user = store.messageVersion('ses_1', 'msg_user_msg_a');
+    const before = store.messageVersion('ses_1', 'msg_a');
+    expect(before).toBeGreaterThan(0);
+    apply(ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_b' }));
+    apply(
+      ev('session.text.delta', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'H',
+      }),
+    );
+    const streaming = store.messageVersion('ses_1', 'msg_b');
+    apply(
+      ev('session.text.delta', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'i',
+      }),
+    );
+    expect(store.messageVersion('ses_1', 'msg_b')).toBeGreaterThan(streaming);
+    expect(store.messageVersion('ses_1', 'msg_a')).toBe(before);
+    expect(store.messageVersion('ses_1', 'msg_user_msg_a')).toBe(user);
+    expect(store.messageVersion('ses_1', 'msg_none')).toBe(0);
+    // The instance ends: the message that streamed changes, the finished one does not.
+    store.instanceEnded();
+    expect(store.messageVersion('ses_1', 'msg_a')).toBe(before);
+    expect(store.messageVersion('ses_1', 'msg_b')).toBeGreaterThan(streaming);
+  });
+
+  it('puts an older page before the messages, keeps their versions, and takes the next cursor', () => {
+    apply(create('ses_1'));
+    store.applyHistory('ses_1', page(100, 3), [], 'cursor-1');
+    expect(store.olderCursor('ses_1')).toBe('cursor-1');
+    const version = store.messageVersion('ses_1', 'msg_100');
+    store.prependHistory('ses_1', page(97, 2), 'cursor-2');
+    expect(ids()).toEqual(['msg_096', 'msg_097', 'msg_098', 'msg_099', 'msg_100']);
+    expect(store.messageVersion('ses_1', 'msg_100')).toBe(version);
+    expect(store.olderCursor('ses_1')).toBe('cursor-2');
+    // A page with messages it has already adds only the others; the last page ends the paging.
+    store.prependHistory('ses_1', page(96, 2), undefined);
+    expect(ids()[0]).toBe('msg_095');
+    expect(ids()).toHaveLength(6);
+    expect(store.olderCursor('ses_1')).toBeUndefined();
+  });
+
+  it('keeps the older pages and their cursor when the latest page is read again', () => {
+    apply(create('ses_1'));
+    store.applyHistory('ses_1', page(100, 3), [], 'cursor-1');
+    store.prependHistory('ses_1', page(97, 3), 'cursor-2');
+    // Two new messages: the latest page moved on.
+    store.applyHistory('ses_1', page(102, 3), [], 'cursor-3');
+    expect(ids()).toEqual([
+      'msg_095',
+      'msg_096',
+      'msg_097',
+      'msg_098',
+      'msg_099',
+      'msg_100',
+      'msg_101',
+      'msg_102',
+    ]);
+    expect(store.olderCursor('ses_1')).toBe('cursor-2');
+    // Without older pages loaded, the latest page's cursor.
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_2')],
+        messages: new Map([['ses_2', page(10, 2)]]),
+        older: new Map([['ses_2', 'cursor-b']]),
+      }),
+    );
+    expect(store.olderCursor('ses_2')).toBe('cursor-b');
+    expect(store.olderCursor('ses_1')).toBeUndefined();
+  });
+
+  it('forgets the cursor of a deleted session, and ignores a page of a session without history', () => {
+    apply(create('ses_1'));
+    store.applyHistory('ses_1', page(100, 3), [], 'cursor-1');
+    apply(ev('session.deleted', { sessionID: 'ses_1' }));
+    expect(store.olderCursor('ses_1')).toBeUndefined();
+    store.prependHistory('ses_2', page(10, 2), 'x');
+    expect(store.messages('ses_2')).toEqual([]);
+    expect(store.olderCursor('ses_2')).toBeUndefined();
   });
 });

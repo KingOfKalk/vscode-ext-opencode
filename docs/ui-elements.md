@@ -15,7 +15,7 @@ Every part of the extension's UI has a stable ID, so tests, bug reports and the 
 
 - Classes are for styling only, prefixed `oc-` (`oc-message`, `oc-button`). They are free to rename and not part of this catalog.
 - A class never names a state: a state is styled with `[data-oc-state="…"]`. CSS does not select on `data-oc-id`; that attribute is for tests and this catalog.
-- Exceptions: the icon font's own classes `codicon codicon-*` (including `codicon-modifier-spin`), and the classes VS Code puts on `body` (`vscode-light`, `vscode-reduce-motion`, ...).
+- Exceptions: the icon font's own classes `codicon codicon-*` (including `codicon-modifier-spin`), the classes VS Code puts on `body` (`vscode-light`, `vscode-reduce-motion`, ...), and the token classes of highlight.js (`hljs-keyword`, `hljs-string`, ...), on `chat.code-token` elements only.
 
 ## Chat editor (webview)
 
@@ -35,25 +35,79 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
 | `chat.retry` | Retry | connection state | runs `opencode.instance.retry` | – |
 | `chat.loading` | Loading notice | instead of the history | the session is not known yet | – |
+| `chat.history-area` | History area | middle | the history and Jump to latest | – |
 | `chat.history` | History | middle, scrolls | the messages (`role="log"`) | – |
+| `chat.history-older` | Older messages notice | top of the history | "Loading older messages..." while an older page loads (SPEC-API-10) | – |
 | `chat.history-empty` | Empty history | history | "No messages yet." | – |
+| `chat.history-spacer-before` | Spacer above | history, before the rendered messages | stands in for the messages above that are not rendered (virtualizer) | – |
 | `chat.user-message` | User message | history | one message of the user (`article`) | – |
 | `chat.assistant-message` | Assistant message | history | one step of the agent (`article`) | `streaming`, `complete`, `incomplete` |
 | `chat.message-heading` | Message heading | top of a message | "You" or "OpenCode" (level 2 heading) | – |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 | `chat.text-part` | Text part | assistant message | answer text | `streaming`, `done`, `incomplete` |
+| `chat.part-gap` | Gap marker | start of a text, reasoning or tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
+| `chat.md-paragraph` | Paragraph | text or reasoning | a Markdown paragraph | – |
+| `chat.md-heading` | Heading | text or reasoning | a Markdown heading, levels 3 to 6 (below the message heading) | – |
+| `chat.md-bullet-list` | Bullet list | text or reasoning | a list | – |
+| `chat.md-ordered-list` | Numbered list | text or reasoning | a numbered list | – |
+| `chat.md-list-item` | List item | list | one item | – |
+| `chat.md-task-checkbox` | Task checkbox | list item | a GFM task, read-only | – |
+| `chat.md-blockquote` | Quote | text or reasoning | a block quote | – |
+| `chat.md-table` | Table | text or reasoning | a GFM table | – |
+| `chat.md-table-head` | Table head | table | the header row | – |
+| `chat.md-table-body` | Table body | table | the other rows | – |
+| `chat.md-table-row` | Table row | table head or body | one row | – |
+| `chat.md-table-header` | Header cell | table row | a column heading | – |
+| `chat.md-table-cell` | Cell | table row | one cell | – |
+| `chat.md-rule` | Rule | text or reasoning | a thematic break | – |
+| `chat.md-strong` | Bold | text | strong emphasis | – |
+| `chat.md-emphasis` | Italic | text | emphasis | – |
+| `chat.md-strikethrough` | Strikethrough | text | GFM strikethrough | – |
+| `chat.md-link` | Link | text | an http(s) link, or the http(s) URL of an image; a click opens it through the host (SPEC-CHAT-11). Other URLs are plain text | – |
+| `chat.md-inline-code` | Inline code | text | code in a line | – |
+| `chat.md-line-break` | Line break | text | a hard line break | – |
+| `chat.code-block` | Code block | text or reasoning | a fenced or indented code block (SPEC-CHAT-03) | – |
+| `chat.code-header` | Code block header | top of a code block | language and Copy | – |
+| `chat.code-language` | Language | code block header | the language of the fence, else "Text" | – |
+| `chat.copy-code` | Copy | code block header | runs `opencode.chat.copyCode` with exactly the code | – |
+| `chat.code` | Code | code block | the code (`pre`) | – |
+| `chat.code-text` | Code text | code | the code (`code`) | – |
+| `chat.code-token` | Code token | code text | a highlighted token, with its `hljs-*` classes | – |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |
-| `chat.reasoning-label` | Reasoning label | reasoning part | "Thinking" | – |
+| `chat.reasoning-label` | Reasoning label | reasoning part | the heading (level 3) that holds the Thinking button | – |
+| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it | `expanded` |
+| `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
-| `chat.tool-part` | Tool call | assistant message | a tool call | `streaming`, `running`, `completed`, `error` |
-| `chat.tool-icon` | Tool icon | tool call | the tools codicon | – |
-| `chat.tool-name` | Tool name | tool call | "Tool: name" | – |
-| `chat.unknown-part` | Unknown part | assistant message | a part the editor cannot show yet | – |
+| `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08) | `streaming`, `running`, `completed`, `error` |
+| `chat.tool-toggle` | Tool button | tool call | icon, name, target, status and duration; expands or collapses the call: runs `opencode.chat.toggleBlock` | `expanded` |
+| `chat.tool-icon` | Tool icon | tool button | the codicon of the tool | – |
+| `chat.tool-name` | Tool name | tool button | the name of the tool | – |
+| `chat.tool-target` | Tool target | tool button | what the call works on (SPEC-CHAT-04) | – |
+| `chat.tool-status` | Tool status | tool button | the status in words | – |
+| `chat.tool-status-icon` | Tool status icon | tool status | spinner, check or error | – |
+| `chat.tool-duration` | Duration | tool button | how long the call took, once it ended | – |
+| `chat.tool-details` | Tool details | expanded tool call | input, output and error | – |
+| `chat.tool-input-label` | Input label | tool details | "Input" | – |
+| `chat.tool-input` | Input | tool details | the input as JSON | – |
+| `chat.tool-output-label` | Output label | tool details | "Output" | – |
+| `chat.tool-output` | Output | tool details | the result, cut after 200 lines | – |
+| `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
+| `chat.tool-error-label` | Error label | tool details | "Error" | – |
+| `chat.tool-error` | Error | tool details | the error of a failed call | – |
+| `chat.unknown-part` | Unknown part | assistant message | a part of a type the editor does not know (SPEC-API-08) | – |
+| `chat.unknown-toggle` | Unknown part button | unknown part | "Unknown content: type"; expands or collapses its data: runs `opencode.chat.toggleBlock` | `expanded` |
+| `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
+| `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
+| `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
+| `chat.jump-to-latest` | Jump to latest | bottom right of the history, while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
+| `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |
 | `chat.input-area` | Input area | bottom, fixed | holds the input box | – |
 | `chat.input` | Input box | input area | the draft (SPEC-CHAT-06) | – |
 | `chat.deleted-notice` | Deleted notice | instead of history and input | "This session was deleted." | – |
 | `chat.deleted-text` | Deleted text | deleted notice | the notice in words | – |
 | `chat.close` | Close | deleted notice | runs `opencode.chat.close` | – |
+| `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
+| `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails | – |
 
 ## Chat editor tab
 
@@ -112,6 +166,10 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.open` | OpenCode: Open Session | Command Palette, Sessions view row | opens the chat editor of a session | – |
 | `command.opencode.guide.open` | OpenCode: Open User Guide | welcome content only | opens a section of the user guide | – |
 | `command.opencode.chat.close` | OpenCode: Close Chat Editor | Command Palette in a chat editor, deleted notice | closes a chat editor | – |
+| `command.opencode.chat.copyCode` | OpenCode: Copy Code | Command Palette in a chat editor, Copy of a code block | copies a code block; from the Command Palette the one with the focus, else the last | – |
+| `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
+| `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
+| `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
 
 ## Settings
 

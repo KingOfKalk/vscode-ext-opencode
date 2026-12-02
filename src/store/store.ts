@@ -30,6 +30,15 @@ import { type Flag, type MessageLog, StoreState, type StoreChange } from './stat
 
 export type { ChangeKind, Flag, StoreChange } from './state';
 
+/** Durable messages as the API lists them, newest first, in the order they happened. */
+function durableOf(rawMessages: Json[]): Message[] {
+  return rawMessages
+    .map(parseMessage)
+    .filter((message): message is Message => message !== undefined)
+    .reverse()
+    .sort((a, b) => a.time.created - b.time.created);
+}
+
 /** What the store needs of the logger. */
 export interface StoreLog {
   debug(message: string): void;
@@ -50,6 +59,8 @@ export interface Snapshot {
   messages: ReadonlyMap<string, Json[]>;
   /** `GET /api/session/{sessionID}/inbox` of the same sessions. */
   inbox: ReadonlyMap<string, Json[]>;
+  /** The cursor of the next older page of each of these histories that has one (SPEC-API-10). */
+  older?: ReadonlyMap<string, string>;
 }
 
 type Listener = (change: StoreChange) => void;
@@ -122,6 +133,19 @@ export class SessionStore {
   /** The messages of a session, oldest first. Live objects: read them, do not change them. */
   messages(sessionID: string): readonly Message[] {
     return this.state.messages.get(sessionID)?.list() ?? [];
+  }
+
+  /**
+   * The version of a message, which changes with every change of it (0 for none): a view builds
+   * and compares only the messages whose version it has not seen (SPEC-API-10).
+   */
+  messageVersion(sessionID: string, messageID: string): number {
+    return this.state.messages.get(sessionID)?.version(messageID) ?? 0;
+  }
+
+  /** The cursor of the next older page of the history, if the session has older messages. */
+  olderCursor(sessionID: string): string | undefined {
+    return this.state.older.get(sessionID);
   }
 
   /** The queued messages of a session (`delivery` `queue`) and those not yet delivered. */
@@ -310,8 +334,10 @@ export class SessionStore {
           isRecord(snapshot.active[sessionID]),
           true,
           previous.get(sessionID),
+          snapshot.older?.get(sessionID),
         );
       }
+      for (const id of [...state.older.keys()]) if (!state.messages.has(id)) state.older.delete(id);
       state.stale.clear();
       state.markReset();
       for (const kind of [
@@ -331,7 +357,7 @@ export class SessionStore {
    * The history of one session, fetched when its chat editor opens or after a missed message.
    * No event was missed: the caller replays the session's events from the time of the request.
    */
-  applyHistory(sessionID: string, rawMessages: Json[], rawInbox: Json[]): void {
+  applyHistory(sessionID: string, rawMessages: Json[], rawInbox: Json[], older?: string): void {
     this.batch(() => {
       this.replaceHistory(
         sessionID,
@@ -340,7 +366,21 @@ export class SessionStore {
         this.serverStatus(sessionID) !== 'idle',
         false,
         this.state.messages.get(sessionID),
+        older,
       );
+    });
+  }
+
+  /**
+   * An older page of the history (SPEC-API-10), newest first as the API lists it, goes before the
+   * messages the session has; `older` is the cursor of the page after it, if there is one.
+   */
+  prependHistory(sessionID: string, rawMessages: Json[], older: string | undefined): void {
+    if (!this.state.messages.has(sessionID)) return;
+    this.batch(() => {
+      this.state.prependMessages(sessionID, durableOf(rawMessages));
+      if (older === undefined) this.state.older.delete(sessionID);
+      else this.state.older.set(sessionID, older);
     });
   }
 
@@ -356,15 +396,26 @@ export class SessionStore {
     running: boolean,
     lost: boolean,
     earlier: MessageLog | undefined,
+    older: string | undefined,
   ): void {
     const { state } = this;
-    // The API lists newest first; the store keeps the order they happened in.
-    const durable = rawMessages
-      .map(parseMessage)
-      .filter((message): message is Message => message !== undefined)
-      .reverse()
-      .sort((a, b) => a.time.created - b.time.created);
-    state.replaceMessages(sessionID, durable, running, lost, earlier);
+    const durable = durableOf(rawMessages);
+    // Older pages loaded before stay in front of the latest page, with the cursor after them.
+    const first = durable[0]?.time.created;
+    const ids = new Set(durable.map((message) => message.id));
+    const kept =
+      first === undefined
+        ? []
+        : (earlier?.list() ?? []).filter(
+            (message) =>
+              !ids.has(message.id) &&
+              message.time.created < first &&
+              (message.kind !== 'assistant' || message.complete),
+          );
+    const cursor = kept.length > 0 ? state.older.get(sessionID) : older;
+    state.replaceMessages(sessionID, [...kept, ...durable], running, lost, earlier);
+    if (cursor === undefined) state.older.delete(sessionID);
+    else state.older.set(sessionID, cursor);
     const items = new Map<string, InboxItem>();
     for (const raw of rawInbox) {
       const id = str(raw.id);
