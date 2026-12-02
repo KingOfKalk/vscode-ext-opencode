@@ -12,7 +12,7 @@ import type { SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
-import { checkWebviewMessage, externalUrl } from './checks';
+import { checkWebviewMessage, externalUrl, savedSessionID } from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import {
   type HostMessage,
@@ -190,8 +190,8 @@ export class ChatEditors implements vscode.Disposable {
    * starts the instance.
    */
   private restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
-    const sessionID = isRecord(state) ? state.sessionID : undefined;
-    if (typeof sessionID !== 'string' || sessionID === '' || this.panels.has(sessionID)) {
+    const sessionID = savedSessionID(state);
+    if (sessionID === undefined || this.panels.has(sessionID)) {
       this.deps.logger.info('Closed a restored chat editor without a session to show');
       panel.dispose();
       return Promise.resolve();

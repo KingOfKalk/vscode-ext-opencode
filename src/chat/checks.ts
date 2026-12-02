@@ -142,3 +142,11 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       return { ok: true, message };
   }
 }
+
+/**
+ * The session of a restored chat editor (SPEC-CHAT-01): the ID in its saved state, whatever its
+ * `protocol`. The webview wrote that state, so it is checked like a message.
+ */
+export function savedSessionID(state: unknown): string | undefined {
+  return isRecord(state) && isId(state.sessionID) ? state.sessionID : undefined;
+}
