@@ -2,7 +2,8 @@
  * The chat editor (SPEC-CHAT-02, SPEC-CHAT-17): colours and fonts come only from the --vscode-*
  * variables, so a theme or font change applies at once. Borders and focus outlines use
  * --vscode-contrastBorder and --vscode-focusBorder for the high contrast themes.
- * tests/webview/styles.test.ts fails on a hard-coded colour.
+ * tests/webview/styles.test.ts fails on a hard-coded colour. Classes are for styling only and
+ * prefixed `oc-`; a state is selected with [data-oc-state], never a class (docs/ui-elements.md).
  */
 
 html,
@@ -25,25 +26,25 @@ body {
 }
 
 /* Header and input box stay; only the history scrolls (SPEC-CHAT-02 AC-1). */
-.chat {
+.oc-chat {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100vh;
 }
 
-.header {
+.oc-header {
   padding: 6px 16px;
   border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
 }
 
-.header-line {
+.oc-header-line {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.title {
+.oc-title {
   flex: 1;
   margin: 0;
   overflow: hidden;
@@ -53,15 +54,15 @@ body {
   text-overflow: ellipsis;
 }
 
-.status,
-.folder {
+.oc-status,
+.oc-folder {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   color: var(--vscode-descriptionForeground);
 }
 
-.connection {
+.oc-connection {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -69,30 +70,35 @@ body {
   color: var(--vscode-editorWarning-foreground);
 }
 
-.history {
+/* A state is styled by data-oc-state, never by a class (docs/ui-elements.md). */
+.oc-connection[data-oc-state='error'] {
+  color: var(--vscode-errorForeground);
+}
+
+.oc-history {
   overflow-y: auto;
   padding: 8px 16px;
 }
 
-.message {
+.oc-message {
   margin: 0 0 12px;
   padding: 8px 12px;
   border: 1px solid var(--vscode-contrastBorder, transparent);
   border-radius: 4px;
 }
 
-.message.user {
+.oc-message-user {
   background: var(--vscode-input-background);
 }
 
-.role {
+.oc-role {
   margin: 0 0 4px;
   font-size: 0.9em;
   font-weight: 600;
   color: var(--vscode-descriptionForeground);
 }
 
-.part-label {
+.oc-part-label {
   margin: 0;
   font-size: 0.9em;
   font-weight: normal;
@@ -101,18 +107,18 @@ body {
 }
 
 /* Plain text as written: line breaks stay, long words wrap. */
-.text {
+.oc-text {
   margin: 0 0 6px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.reasoning .text {
+.oc-reasoning .oc-text {
   color: var(--vscode-descriptionForeground);
 }
 
-.tool,
-.unknown {
+.oc-tool,
+.oc-unknown {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -122,22 +128,22 @@ body {
   color: var(--vscode-descriptionForeground);
 }
 
-.empty,
-.loading {
+.oc-empty,
+.oc-loading {
   padding: 8px 16px;
   color: var(--vscode-descriptionForeground);
 }
 
-.deleted {
+.oc-deleted {
   padding: 16px;
 }
 
-.input {
+.oc-input-area {
   padding: 8px 16px;
   border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
 }
 
-textarea {
+.oc-input {
   box-sizing: border-box;
   width: 100%;
   resize: vertical;
@@ -150,11 +156,11 @@ textarea {
   font-size: var(--vscode-font-size);
 }
 
-textarea::placeholder {
+.oc-input::placeholder {
   color: var(--vscode-input-placeholderForeground);
 }
 
-button {
+.oc-button {
   padding: 4px 12px;
   border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
   border-radius: 2px;
@@ -165,14 +171,14 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+.oc-button:hover {
   background: var(--vscode-button-hoverBackground);
 }
 
 /* A visible focus outline on every control (SPEC-PLAT-02). */
 :focus-visible,
-textarea:focus,
-.history:focus {
+.oc-input:focus,
+.oc-history:focus {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }

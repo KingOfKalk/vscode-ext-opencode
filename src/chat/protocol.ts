@@ -107,6 +107,8 @@ export interface ViewMessage {
   parts?: ViewPart[];
   /** The message is not complete yet. */
   streaming?: true;
+  /** The instance ended before the message was saved (SPEC-API-09). */
+  incomplete?: true;
 }
 
 /** `ColorThemeKind` of VS Code, in words. */

@@ -1,6 +1,8 @@
 // The chat editor app (SPEC-CHAT-02): header, history and input box, rendered from what the host
 // sends. Every text from outside (titles, messages) is a text node: Preact escapes it, nothing is
 // set as HTML (SPEC-CHAT-03 AC-3). Buttons run contributed commands through the host (FR-UI-01).
+// Every element carries its stable ID and state (elements.ts, docs/ui-elements.md); classes are
+// for styling only, prefixed `oc-`, and never name a state.
 import { useSignalEffect } from '@preact/signals';
 import { render } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
@@ -11,12 +13,15 @@ import {
   type ViewPart,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
+import { type ElementId, elementProps } from './elements';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the view state is saved this long after the last change. */
 export const SAVE_DELAY_MS = 300;
 /** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
 const FOLLOW_PX = 40;
+/** The messages of the history, for the scroll anchor. */
+const MESSAGES = '[data-message-id]';
 
 interface Props {
   state: ChatState;
@@ -27,11 +32,12 @@ interface Props {
   anchor: { current: () => ScrollAnchor | undefined };
 }
 
-function Codicon({ name }: { name: string }) {
+/** A codicon (the icon font's own `codicon codicon-*` classes); `~spin` spins it. */
+function Codicon({ id, name }: { id: ElementId; name: string }) {
   const [icon, modifier] = name.split('~');
   const classes = ['codicon', `codicon-${icon ?? ''}`];
   if (modifier) classes.push(`codicon-modifier-${modifier}`);
-  return <span class={classes.join(' ')} aria-hidden="true" />;
+  return <span {...elementProps(id)} class={classes.join(' ')} aria-hidden="true" />;
 }
 
 function Header({ state, api }: Props) {
@@ -40,22 +46,32 @@ function Header({ state, api }: Props) {
   const strings = state.strings.value;
   if (!session || !strings) return null;
   return (
-    <header class="header">
-      <div class="header-line">
-        <h1 class="title">{session.title}</h1>
-        <span class="status">
-          <Codicon name={session.icon} />
-          <span>{session.statusText}</span>
+    <header {...elementProps('chat.header')} class="oc-header">
+      <div {...elementProps('chat.header-line')} class="oc-header-line">
+        <h1 {...elementProps('chat.title')} class="oc-title">
+          {session.title}
+        </h1>
+        <span {...elementProps('chat.status', session.status)} class="oc-status">
+          <Codicon id="chat.status-icon" name={session.icon} />
+          <span {...elementProps('chat.status-text')}>{session.statusText}</span>
         </span>
       </div>
       {session.folder !== undefined && (
-        <div class="folder">{format(strings.folder, session.folder)}</div>
+        <div {...elementProps('chat.folder')} class="oc-folder">
+          {format(strings.folder, session.folder)}
+        </div>
       )}
       {connection && connection.state !== 'connected' && (
-        <div class="connection" role="status">
-          <span>{connection.text}</span>
+        <div
+          {...elementProps('chat.connection', connection.state)}
+          class="oc-connection"
+          role="status"
+        >
+          <span {...elementProps('chat.connection-text')}>{connection.text}</span>
           {connection.retry && (
             <button
+              {...elementProps('chat.retry')}
+              class="oc-button"
               type="button"
               data-command={WEBVIEW_ACTIONS.retry}
               onClick={() =>
@@ -78,40 +94,62 @@ function Header({ state, api }: Props) {
 function PartView({ part, strings }: { part: ViewPart; strings: ChatStrings }) {
   switch (part.kind) {
     case 'text':
-      return <p class="text">{part.text}</p>;
+      return (
+        <p {...elementProps('chat.text-part', part.state)} class="oc-text">
+          {part.text}
+        </p>
+      );
     case 'reasoning':
       return (
-        <div class="reasoning">
-          <h3 class="part-label">{strings.thinking}</h3>
-          <p class="text">{part.text}</p>
+        <div {...elementProps('chat.reasoning-part', part.state)} class="oc-reasoning">
+          <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
+            {strings.thinking}
+          </h3>
+          <p {...elementProps('chat.reasoning-text')} class="oc-text">
+            {part.text}
+          </p>
         </div>
       );
     case 'tool':
       return (
-        <p class="tool">
-          <Codicon name="tools" />
-          <span>{format(strings.tool, part.name)}</span>
+        <p {...elementProps('chat.tool-part', part.status)} class="oc-tool">
+          <Codicon id="chat.tool-icon" name="tools" />
+          <span {...elementProps('chat.tool-name')}>{format(strings.tool, part.name)}</span>
         </p>
       );
     case 'unknown':
-      return <p class="unknown">{format(strings.unknownPart, part.type)}</p>;
+      return (
+        <p {...elementProps('chat.unknown-part')} class="oc-unknown">
+          {format(strings.unknownPart, part.type)}
+        </p>
+      );
   }
 }
 
 function MessageView({ message, strings }: { message: ViewMessage; strings: ChatStrings }) {
-  const heading = `heading-${message.id}`;
+  const heading = `oc-heading-${message.id}`;
+  const props =
+    message.role === 'user'
+      ? elementProps('chat.user-message')
+      : elementProps(
+          'chat.assistant-message',
+          message.incomplete ? 'incomplete' : message.streaming ? 'streaming' : 'complete',
+        );
   return (
     <article
-      class={`message ${message.role}`}
-      data-id={message.id}
+      {...props}
+      class={`oc-message oc-message-${message.role}`}
+      data-message-id={message.id}
       aria-labelledby={heading}
       aria-busy={message.streaming ? 'true' : undefined}
     >
-      <h2 class="role" id={heading}>
+      <h2 {...elementProps('chat.message-heading')} class="oc-role" id={heading}>
         {message.role === 'user' ? strings.you : strings.assistant}
       </h2>
       {message.role === 'user' ? (
-        <p class="text">{message.text ?? ''}</p>
+        <p {...elementProps('chat.user-text')} class="oc-text">
+          {message.text ?? ''}
+        </p>
       ) : (
         (message.parts ?? []).map((part, index) => (
           <PartView key={index} part={part} strings={strings} />
@@ -130,10 +168,10 @@ function History({ state, changed, anchor }: Props) {
   anchor.current = () => {
     const history = ref.current;
     if (!history) return undefined;
-    for (const article of history.querySelectorAll<HTMLElement>('article[data-id]')) {
+    for (const article of history.querySelectorAll<HTMLElement>(MESSAGES)) {
       if (article.offsetTop + article.offsetHeight > history.scrollTop) {
         return {
-          messageID: article.dataset.id ?? '',
+          messageID: article.dataset.messageId ?? '',
           offset: history.scrollTop - article.offsetTop,
         };
       }
@@ -147,8 +185,8 @@ function History({ state, changed, anchor }: Props) {
     if (!history) return;
     const saved = state.scrollAnchor.peek();
     if (saved) {
-      const target = [...history.querySelectorAll<HTMLElement>('article[data-id]')].find(
-        (article) => article.dataset.id === saved.messageID,
+      const target = [...history.querySelectorAll<HTMLElement>(MESSAGES)].find(
+        (article) => article.dataset.messageId === saved.messageID,
       );
       if (target) {
         state.scrollAnchor.value = undefined;
@@ -165,8 +203,9 @@ function History({ state, changed, anchor }: Props) {
   if (!strings) return null;
   return (
     <section
+      {...elementProps('chat.history')}
       ref={ref}
-      class="history"
+      class="oc-history"
       role="log"
       aria-label={strings.history}
       // Streaming text is not read out token by token (SPEC-PLAT-03); a later sub-issue adds
@@ -183,7 +222,9 @@ function History({ state, changed, anchor }: Props) {
       }}
     >
       {messages.length === 0 ? (
-        <p class="empty">{strings.empty}</p>
+        <p {...elementProps('chat.history-empty')} class="oc-empty">
+          {strings.empty}
+        </p>
       ) : (
         messages.map((message) => (
           <MessageView key={message.id} message={message} strings={strings} />
@@ -201,9 +242,11 @@ function Input({ state, changed }: Props) {
   });
   if (!strings) return null;
   return (
-    <footer class="input">
+    <footer {...elementProps('chat.input-area')} class="oc-input-area">
       <textarea
+        {...elementProps('chat.input')}
         ref={ref}
+        class="oc-input"
         rows={3}
         aria-label={strings.input}
         placeholder={strings.placeholder}
@@ -222,9 +265,11 @@ function Deleted({ state, api }: Props) {
   const session = state.session.value;
   if (!strings || !session) return null;
   return (
-    <div class="deleted" role="alert">
-      <p>{strings.deleted}</p>
+    <div {...elementProps('chat.deleted-notice')} class="oc-deleted" role="alert">
+      <p {...elementProps('chat.deleted-text')}>{strings.deleted}</p>
       <button
+        {...elementProps('chat.close')}
+        class="oc-button"
         type="button"
         data-command={WEBVIEW_ACTIONS.close}
         onClick={() =>
@@ -252,13 +297,13 @@ export function App(props: Props) {
   });
   if (!session || !strings) return null;
   return (
-    <div class="chat">
+    <div {...elementProps('chat.app')} class="oc-chat">
       <Header {...props} />
       {session.presence === 'deleted' ? (
         <Deleted {...props} />
       ) : session.presence === 'loading' && state.messages.value.length === 0 ? (
         <>
-          <p class="loading" role="status">
+          <p {...elementProps('chat.loading')} class="oc-loading" role="status">
             {strings.loading}
           </p>
           <Input {...props} />

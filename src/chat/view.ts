@@ -95,6 +95,7 @@ export function viewMessages(messages: readonly Message[]): ViewMessage[] {
         parts: message.parts.map(viewPart),
       };
       if (!message.complete) view.streaming = true;
+      if (message.incomplete) view.incomplete = true;
       shown.push(view);
     }
   }

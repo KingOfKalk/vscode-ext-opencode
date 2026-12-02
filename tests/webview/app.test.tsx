@@ -262,7 +262,7 @@ describe('chat editor webview', () => {
       const link = document.createElement('a');
       link.href = href;
       link.textContent = href;
-      root.querySelector('.history')?.append(link);
+      screen.getByRole('log').append(link);
       return link;
     });
     posted = [];
