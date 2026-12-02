@@ -10,7 +10,7 @@ import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
 import { Codicon, MessageView, type PartsContext } from './parts';
 import type { ChatState, WebviewApi } from './state';
-import { all, Heights, offsetOf, type Range, sameRange, visibleRange } from './virtual';
+import { all, Heights, keyAt, offsetOf, type Range, sameRange, visibleRange } from './virtual';
 
 /** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
 export const FOLLOW_PX = 40;
@@ -53,8 +53,11 @@ export function History({ state, api, changed, controls, context }: Props) {
   const [pinned, setPinned] = useState(true);
   const [heights] = useState(() => new Heights());
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
-  /** The first visible message and its distance from the top of the viewport. */
-  const first = useRef<{ id: string; top: number } | undefined>(undefined);
+  /**
+   * The first visible message and its distance from the top of the viewport; `measured` when it
+   * was rendered, else where the heights put it.
+   */
+  const first = useRef<{ id: string; top: number; measured: boolean } | undefined>(undefined);
   /** The first message when an older page was asked for: one request per page. */
   const asked = useRef<string | undefined>(undefined);
   const rendered = useRef<Range>(all(0));
@@ -82,14 +85,26 @@ export function History({ state, api, changed, controls, context }: Props) {
     ...(ref.current?.querySelectorAll<HTMLElement>(MESSAGES) ?? []),
   ];
 
-  /** Notes the first visible message and where it is, to keep it there (scroll anchoring). */
+  /**
+   * Notes the first visible message and where it is, to keep it there (scroll anchoring). When
+   * the viewport shows a spacer only (a fast scroll), the message there by the heights.
+   */
   const remember = () => {
     const element = ref.current;
     if (!element) return;
     const top = element.scrollTop;
     const visible = articles().find((article) => article.offsetTop + article.offsetHeight > top);
-    first.current = visible
-      ? { id: visible.dataset.messageId ?? '', top: visible.offsetTop - top }
+    if (visible) {
+      first.current = {
+        id: visible.dataset.messageId ?? '',
+        top: visible.offsetTop - top,
+        measured: true,
+      };
+      return;
+    }
+    const estimated = keyAt(keys, heights, top - listTop());
+    first.current = estimated
+      ? { id: estimated.key, top: listTop() + estimated.start - top, measured: false }
       : undefined;
   };
 
@@ -187,9 +202,11 @@ export function History({ state, api, changed, controls, context }: Props) {
       const anchor = first.current;
       const target = shown.find((article) => article.dataset.messageId === anchor.id);
       const offset = offsetOf(keys, heights, anchor.id);
-      if (target) {
+      if (target && anchor.measured) {
         const delta = target.offsetTop - element.scrollTop - anchor.top;
         if (delta !== 0) element.scrollTop += delta;
+      } else if (target) {
+        // Rendered where the heights put it: the view is where the user scrolled to.
       } else if (offset !== undefined && element.clientHeight > 0) {
         // Older messages came in above: from the heights first, exactly once it is rendered.
         element.scrollTop = listTop() + offset - anchor.top;

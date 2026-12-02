@@ -6,6 +6,7 @@ import {
   all,
   DEFAULT_HEIGHT,
   Heights,
+  keyAt,
   offsetOf,
   sameRange,
   visibleRange,
@@ -85,6 +86,10 @@ describe('visibleRange', () => {
   it('finds where a message begins, for scroll anchoring', () => {
     expect(offsetOf(keys(100), heights, 'm42')).toBe(4200);
     expect(offsetOf(keys(100), heights, 'gone')).toBeUndefined();
+    // The message at an offset: where a fast scroll into a spacer lands.
+    expect(keyAt(keys(100), heights, 4250)).toEqual({ key: 'm42', start: 4200 });
+    expect(keyAt(keys(100), heights, 1e6)).toEqual({ key: 'm99', start: 9900 });
+    expect(keyAt([], heights, 0)).toBeUndefined();
     expect(sameRange(all(3), { start: 0, end: 3, before: 0, after: 0 })).toBe(true);
     expect(sameRange(all(3), all(4))).toBe(false);
   });

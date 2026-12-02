@@ -114,3 +114,18 @@ export function offsetOf(
   }
   return undefined;
 }
+
+/** The message at `offset` in the list, from the heights, and where it begins; none for an empty list. */
+export function keyAt(
+  keys: readonly string[],
+  heights: Heights,
+  offset: number,
+): { key: string; start: number } | undefined {
+  let start = 0;
+  for (const [index, key] of keys.entries()) {
+    const size = heights.get(key);
+    if (start + size > offset || index === keys.length - 1) return { key, start };
+    start += size;
+  }
+  return undefined;
+}

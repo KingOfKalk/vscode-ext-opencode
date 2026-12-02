@@ -98,11 +98,23 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 
 - **Open:** a click on a session in the Sessions view, **OpenCode: Open Session**, or **+** for a new session. The cursor is in the input box at the bottom. Opening a session that already has a chat editor brings that tab to the front; no second tab opens.
 - **Several at once:** each session has its own chat editor, and any number can be open. To see two sessions side by side, drag one chat editor tab into another editor group (or to the side of the editor area). A chat editor cannot be split or duplicated: each session has one tab.
-- **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages, then the input box. For now the messages are plain text and the input box keeps a draft only: formatted answers and sending come before the 0.2.0 release.
+- **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages (see [Reading answers](#reading-answers)), then the input box. For now the input box keeps a draft only: sending comes before the 0.2.0 release.
 - **Theme, font and language:** the chat editor follows the colour theme (high contrast too), the font settings and the display language of VS Code (English or German), without reopening it.
 - **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window. A chat editor in a background tab loads only when you show it; if you open its session from the Sessions view first, a new tab opens, and the old tab, once shown, adds its draft to the new one and closes.
 - **A deleted session:** if the session is deleted elsewhere, its chat editor says "This session was deleted." and offers **Close**; **OpenCode: Close Chat Editor** does the same for the active chat editor.
 - **Links:** web links (http and https) open in your browser after VS Code asks; other links do nothing.
+
+### Reading answers
+
+Answers appear as OpenCode writes them.
+
+- **Text:** formatted as Markdown: headings, lists, task lists, tables, quotes, bold, italic and strikethrough. HTML in an answer is shown as text, never run. Only web links (http and https) are links; images show as a link to their address.
+- **Code:** each code block shows its language and is highlighted in colours of your theme. **Copy** puts exactly the code on the clipboard; **OpenCode: Copy Code** copies the code block that has the focus (or the last one).
+- **Thinking:** what the model reasons before it answers shows in a **Thinking** block. It is open while the model works on that step and closes when the step is done; click it to open or close it again.
+- **Tool calls:** each tool call is one closed block with its icon, the tool name, what it works on (a file, a command, a pattern, a web address), its status (preparing, running, done, failed) and how long it took. Click it, or press Enter or Space on it, to see the input and the output. Long output shows the first 200 lines and **Show all**. A tool this version does not know yet, and anything else it cannot show, appears as a block with its name and its raw data.
+- **Missing text:** after a reconnect, text whose beginning was missed starts with "…" until OpenCode sends it whole. If OpenCode stopped before it saved an answer, the answer says "Incomplete: OpenCode stopped before this was saved."
+- **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
+- **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once.
 
 ## Sessions and the TUI
 

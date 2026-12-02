@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-02
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -187,4 +187,7 @@ The store derives one display status per session (glossary "Session status"), hi
 
 - Store changes for a chat editor are coalesced and posted as one `patch` message at most every 50 ms (and immediately for the first token of a step and for prompts).
 - Message history is loaded per page (`GET /api/session/{sessionID}/message` with cursor, 50 messages per page); older pages load when the user scrolls to the top. The webview renders messages in a virtualized list (SPEC-CHAT-03).
+  - The API lists newest first, and `cursor.next` gives the next older page. 2.4.1–2.4.3 give a `next` cursor on every page, also on the last one, whose next page is empty; so only a full page has older messages (`rendering` "lists the history newest first; `cursor.next` gives the next older page, also after the last one").
+  - The store keeps the cursor of the next older page per open session. Reading the latest page again (a resync, a missed message) keeps the older pages loaded before, and their cursor.
+  - Each message has a version that changes with every change of it: a patch builds and compares only the messages whose version changed, not the whole session.
 - Native views (Sessions tree, Status Bar) are refreshed at most every 250 ms.

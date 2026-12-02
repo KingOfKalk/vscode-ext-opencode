@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-02
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -68,6 +68,13 @@ From top to bottom:
 - User messages show their text, context chips (read-only) and mentioned agents.
 - Virtualized list: only messages near the viewport are in the DOM; older pages load when the top is reached (SPEC-API-10).
 - **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. When the user scrolls up beyond that, pinning stops and a "Jump to latest" button appears at the bottom right; clicking it, or sending a message, pins again.
+- **How v0.2.0 builds it** (`src/webview/markdown.tsx`, `highlight.ts`, `parts.tsx`, `history.tsx`, `virtual.ts`):
+  - markdown-it (default preset, `html: false`, no linkify) with `@mdit/plugin-tasklist`; its token stream is turned into Preact elements, every text a text node, nothing set as HTML. Only http(s) URLs become links (images too, as a link to their URL: the CSP loads no remote image); other URLs stay text. Model headings start at level 3, below the message heading.
+  - highlight.js with its "common" languages (`highlight.js/lib/common`); its output is read into text and token spans, and anything but escaped text and `<span class="hljs-…">` falls back to the plain code. Token colours map to the `--vscode-symbolIcon-*`, `--vscode-debugTokenExpression-*` and `--vscode-gitDecoration-*` colours (styles.css). Code above 100,000 characters is not highlighted.
+  - Copy runs `opencode.chat.copyCode` with the code through the host (FR-UI-01); the language label is the fence's first word, else "Text".
+  - Each text part renders again only when its source changes, each message only when the patch replaced it: a delta re-renders the streaming part.
+  - The virtualizer measures each rendered message (the distance to the next one) and counts the others with the average; two spacers stand in for them. Scroll anchoring keeps the first visible message in place when content above it changes, including an older page coming in. Without layout (a hidden webview) every message is rendered.
+  - At 200 px from the top, the webview asks for the next older page (`loadOlder`, SPEC-API-10).
 
 **Acceptance criteria**
 
@@ -98,6 +105,11 @@ From top to bottom:
 | generic | tool name; target = first string field of the input named `path`, `file`, `url`, `command` or `query`, else none |
 
 - Edit, write and patch blocks show the compact diff of their change inline (SPEC-CHG-03).
+- **How v0.2.0 builds it** (`src/chat/tools.ts`, `src/webview/parts.tsx`):
+  - The host builds the block (icon, target, input as JSON, output as text, duration from `ran` to `completed`); the webview cuts the output at 200 lines.
+  - Blocks are disclosure buttons with `aria-expanded` and the stable IDs of docs/ui-elements.md; a click runs `opencode.chat.toggleBlock` through the host, which has the chat editor carry it out (`run`); from the Command Palette it acts on the focused block. "Show all" is `opencode.chat.showAll`.
+  - "Thinking" is expanded while its message (the step) is not complete; the user's own choice wins. `subagent` and `question` use the generic rule until v0.6.0 and v0.3.0; targets become file links in v0.4.0 (SPEC-CHAT-12).
+  - Unknown parts show their type and their JSON, collapsed (SPEC-API-08). A part marked `gap` starts with "…" until it ends; an incomplete message ends with the note of SPEC-API-09.
 
 **Acceptance criteria**
 
