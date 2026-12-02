@@ -1,0 +1,584 @@
+// SPEC-CHAT-01, -11, -17, SPEC-INST-09, SPEC-API-10, SPEC-SES-02 AC-1, FR-UI-01: the chat editor
+// controller with the stand-in `vscode` and a real session store.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ConnectionStatus } from '../../src/api/connection';
+import { OpenCodeError } from '../../src/api/errors';
+import type { ApiEvent } from '../../src/api/events';
+import type { Json } from '../../src/api/json';
+import { ChatEditors, PATCH_INTERVAL_MS } from '../../src/chat/editors';
+import { contentSecurityPolicy } from '../../src/chat/html';
+import type { HostMessage, InitMessage, PatchMessage } from '../../src/chat/protocol';
+import { COMMANDS } from '../../src/ids';
+import { SessionOpeners } from '../../src/sessions/actions';
+import { SessionStore } from '../../src/store/store';
+import { type FakeWebviewPanel, mock, Uri } from './vscode-mock';
+
+const EXT = '/ext';
+
+class FakeConnection {
+  status: ConnectionStatus = { state: 'connected' };
+  loadHistory = vi.fn<(sessionID: string) => Promise<void>>(() => Promise.resolve());
+  private readonly listeners = new Set<(status: ConnectionStatus) => void>();
+  onDidChangeState(listener: (status: ConnectionStatus) => void) {
+    this.listeners.add(listener);
+    return { dispose: () => this.listeners.delete(listener) };
+  }
+  set(status: ConnectionStatus): void {
+    this.status = status;
+    for (const listener of [...this.listeners]) listener(status);
+  }
+}
+
+let counter = 0;
+const ev = (type: string, data: Json): ApiEvent => {
+  counter++;
+  return { type, id: `evt_${String(counter)}`, created: 1000 + counter, data, raw: {} };
+};
+
+const session = (id: string, title = `Session ${id}`) => ({
+  id,
+  title,
+  location: { directory: '/work' },
+  time: { created: 1, updated: 2 },
+});
+
+describe('ChatEditors', () => {
+  let store: SessionStore;
+  let connection: FakeConnection;
+  let openers: SessionOpeners;
+  let start: ReturnType<typeof vi.fn<() => void>>;
+  let debug: ReturnType<typeof vi.fn<(message: string) => void>>;
+  let editors: ChatEditors;
+
+  const snapshot = (...sessions: ReturnType<typeof session>[]) =>
+    store.applySnapshot({
+      sessions,
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  const posted = (panel: FakeWebviewPanel) => panel.webview.posted as HostMessage[];
+  const last = (panel: FakeWebviewPanel) => posted(panel).at(-1);
+  const inits = (panel: FakeWebviewPanel) =>
+    posted(panel).filter((message): message is InitMessage => message.type === 'init');
+  const patches = (panel: FakeWebviewPanel) =>
+    posted(panel).filter((message): message is PatchMessage => message.type === 'patch');
+  const panel = (index = 0): FakeWebviewPanel => {
+    const found = mock.panels[index];
+    if (!found) throw new Error(`no panel ${String(index)}`);
+    return found;
+  };
+  /** Lets the promise of a handled message settle. */
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mock.reset();
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    connection = new FakeConnection();
+    openers = new SessionOpeners();
+    start = vi.fn<() => void>();
+    debug = vi.fn<(message: string) => void>();
+    editors = new ChatEditors({
+      extensionUri: new Uri(EXT) as never,
+      store,
+      connection,
+      logger: { debug, info: () => undefined, warn: () => undefined },
+      openers,
+      start,
+    });
+    snapshot(session('ses_a', 'Fix the build'), session('ses_b'));
+  });
+
+  afterEach(() => {
+    editors.dispose();
+    vi.useRealTimers();
+  });
+
+  describe('panel lifecycle (SPEC-CHAT-01)', () => {
+    it('opens a session through the opener seam in a webview panel of type opencode.chat', async () => {
+      expect(openers.available).toBe(true);
+      await openers.open('ses_a');
+      expect(mock.panels).toHaveLength(1);
+      expect(panel().viewType).toBe('opencode.chat');
+      expect(panel().title).toBe('Fix the build');
+      expect(panel().showOptions).toEqual({ viewColumn: -1, preserveFocus: false });
+      expect(connection.loadHistory).toHaveBeenCalledWith('ses_a');
+      expect(store.openSessions()).toEqual(['ses_a']);
+    });
+
+    it('AC-1: opening an open session again reveals its tab, no second one', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_a');
+      expect(mock.panels).toHaveLength(1);
+      expect(panel().revealed).toEqual([[undefined, false]]);
+    });
+
+    it('AC-2: any number of sessions are open at once, each in its own panel', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      expect(mock.panels.map((p) => p.title)).toEqual(['Fix the build', 'Session ses_b']);
+      expect(editors.sessionIDs).toEqual(['ses_a', 'ses_b']);
+      expect(store.openSessions().sort()).toEqual(['ses_a', 'ses_b']);
+    });
+
+    it('cuts the tab title at 40 characters and follows a rename', async () => {
+      await openers.open('ses_a');
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'z'.repeat(50) }));
+      expect(panel().title).toBe(`${'z'.repeat(39)}…`);
+    });
+
+    it('shows the icon of the display status in the tab, the OpenCode icon before the session is known', async () => {
+      await openers.open('ses_a');
+      expect(panel().iconPath).toEqual({
+        light: new Uri(`${EXT}/dist/icons/circle-light.svg`),
+        dark: new Uri(`${EXT}/dist/icons/circle-dark.svg`),
+      });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      expect(panel().iconPath).toMatchObject({ dark: new Uri(`${EXT}/dist/icons/sync-dark.svg`) });
+      await openers.open('ses_new');
+      expect(panel(1).title).toBe('Untitled session');
+      expect(panel(1).iconPath).toMatchObject({
+        light: new Uri(`${EXT}/dist/icons/opencode-light.svg`),
+      });
+    });
+
+    it('is not kept while hidden: a fresh init when the webview loads again', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())).toHaveLength(1);
+      panel().setState({ visible: false, active: false });
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'While hidden' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel())).toHaveLength(0);
+      panel().setState({ visible: true, active: true });
+      panel().receive({ type: 'ready' });
+      await settle();
+      expect(inits(panel())).toHaveLength(2);
+      expect(inits(panel())[1]?.session.title).toBe('While hidden');
+    });
+
+    it('says "This session was deleted." when the session goes, and Close closes it', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await settle();
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.presence).toBe('deleted');
+      expect(panel().iconPath).toMatchObject({
+        dark: new Uri(`${EXT}/dist/icons/opencode-dark.svg`),
+      });
+      panel().receive({ type: 'command', command: COMMANDS.chatClose, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toContainEqual([COMMANDS.chatClose, 'ses_a']);
+      await mock.commands.get(COMMANDS.chatClose)?.('ses_a');
+      expect(panel().disposed).toBe(true);
+      expect(editors.sessionIDs).toEqual([]);
+    });
+
+    it('treats a session missing from a full snapshot, or unknown to OpenCode, as deleted', async () => {
+      await openers.open('ses_b');
+      panel().receive({ type: 'ready' });
+      snapshot(session('ses_a'));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.presence).toBe('deleted');
+
+      connection.loadHistory.mockRejectedValueOnce(new OpenCodeError(404, 'NotFound', 'gone', {}));
+      await openers.open('ses_gone');
+      await settle();
+      panel(1).receive({ type: 'ready' });
+      expect(inits(panel(1))[0]?.session.presence).toBe('deleted');
+    });
+
+    it('waits for a new session to arrive instead of calling it deleted', async () => {
+      await openers.open('ses_new');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.presence).toBe('loading');
+      store.applyEvent(ev('session.created', { sessionID: 'ses_new', title: 'New' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session).toMatchObject({ presence: 'known', title: 'New' });
+    });
+
+    it('Close from the Command Palette closes the active chat editor', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      panel(0).active = false;
+      await mock.commands.get(COMMANDS.chatClose)?.();
+      expect(panel(1).disposed).toBe(true);
+      expect(panel(0).disposed).toBe(false);
+    });
+
+    it('marks the session of the active chat editor as seen ("done" ends, SPEC-API-06 AC-2)', async () => {
+      await openers.open('ses_a');
+      panel().setState({ active: false });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(store.displayStatus('ses_a')).toBe('done');
+      panel().setState({ active: true });
+      expect(store.displayStatus('ses_a')).toBe('idle');
+    });
+  });
+
+  describe('page and options (SPEC-CHAT-11)', () => {
+    it('enables scripts only: no command links, no forms, dist/webview as the only resource root', async () => {
+      await openers.open('ses_a');
+      expect(panel().options).toEqual({
+        enableScripts: true,
+        enableCommandUris: false,
+        enableForms: false,
+        localResourceRoots: [new Uri(`${EXT}/dist/webview`)],
+        retainContextWhenHidden: false,
+        enableFindWidget: true,
+      });
+    });
+
+    it('sets the page with the policy and a nonce of its own per panel', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      const nonces = mock.panels.map(
+        (p) => /<script type="module" nonce="([^"]+)"/.exec(p.webview.html)?.[1],
+      );
+      expect(nonces[0]).toBeTruthy();
+      expect(nonces[0]).not.toBe(nonces[1]);
+      const csp = contentSecurityPolicy('https://webview.test', nonces[0] ?? '').replace(
+        /'/g,
+        '&#39;',
+      );
+      expect(panel().webview.html).toContain(csp);
+      expect(panel().webview.html).toContain('src="https://webview.test/ext/dist/webview/main.js"');
+    });
+  });
+
+  describe('protocol', () => {
+    it('answers ready with init: strings, theme, language, session, connection, messages', async () => {
+      mock.language = 'de';
+      mock.themeKind = 1;
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const init = inits(panel())[0];
+      expect(init).toMatchObject({
+        type: 'init',
+        protocol: 1,
+        sessionID: 'ses_a',
+        language: 'de',
+        theme: 'light',
+        session: { id: 'ses_a', title: 'Fix the build', presence: 'known', statusText: 'Idle' },
+        connection: { state: 'connected', text: '', retry: false },
+        messages: [],
+      });
+      expect(init?.strings.deleted).toBe('This session was deleted.');
+    });
+
+    it('focuses the input after init when it was opened (SPEC-SES-02 AC-1), and on a reveal', async () => {
+      await openers.open('ses_a');
+      expect(posted(panel())).toEqual([]);
+      panel().receive({ type: 'ready' });
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'focusInput']);
+      await openers.open('ses_a');
+      expect(last(panel())).toEqual({ type: 'focusInput', protocol: 1 });
+    });
+
+    it('sends store changes as patches at most every 50 ms (SPEC-API-10)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      // The first change goes at once, the next ones wait for the end of the interval.
+      expect(patches(panel())).toHaveLength(1);
+      for (let i = 0; i < 5; i++) {
+        store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: `T${String(i)}` }));
+        vi.advanceTimersByTime(5);
+      }
+      expect(patches(panel())).toHaveLength(1);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel())).toHaveLength(2);
+      expect(patches(panel())[1]?.session?.title).toBe('T4');
+    });
+
+    it('sends the first token of a step at once (SPEC-API-10)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(
+        ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_1', started: 5 }),
+      );
+      const before = patches(panel()).length;
+      store.applyEvent(
+        ev('session.text.delta', {
+          sessionID: 'ses_a',
+          assistantMessageID: 'msg_1',
+          ordinal: 0,
+          delta: 'H',
+        }),
+      );
+      expect(patches(panel())).toHaveLength(before + 1);
+      expect(patches(panel()).at(-1)?.messages?.[0]?.parts).toEqual([
+        { kind: 'text', text: 'H', state: 'streaming', gap: true },
+      ]);
+      // The next token waits for the interval.
+      store.applyEvent(
+        ev('session.text.delta', {
+          sessionID: 'ses_a',
+          assistantMessageID: 'msg_1',
+          ordinal: 0,
+          delta: 'i',
+        }),
+      );
+      expect(patches(panel())).toHaveLength(before + 1);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel())).toHaveLength(before + 2);
+    });
+
+    it('sends only the changes of its own session', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_b', title: 'Other' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel())).toHaveLength(0);
+    });
+
+    it('shows the connection state with Retry, and Retry runs opencode.instance.retry (SPEC-API-04)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      connection.set({ state: 'disconnected' });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.connection).toEqual({
+        state: 'disconnected',
+        text: 'OpenCode disconnected',
+        retry: true,
+      });
+      panel().receive({ type: 'command', command: COMMANDS.retry, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toContainEqual([COMMANDS.retry, 'ses_a']);
+    });
+
+    it('follows a theme change without reopening (SPEC-CHAT-17 AC-1)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      mock.changeTheme(3);
+      expect(last(panel())).toEqual({ type: 'theme', protocol: 1, theme: 'highContrast' });
+    });
+
+    it('shows the folder in multi-root workspaces only (SPEC-INST-12)', async () => {
+      mock.folders = [{ uri: { scheme: 'file', fsPath: '/work/api' } }];
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.folder).toBeUndefined();
+      mock.changeFolders([
+        { uri: { scheme: 'file', fsPath: '/work/api' } },
+        { uri: { scheme: 'file', fsPath: '/work/web' } },
+      ]);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.folder).toBe('api');
+    });
+  });
+
+  describe('untrusted sender (overview §3.4)', () => {
+    it('drops a message that fails a check and logs only its type and the reason', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'command', command: COMMANDS.login, sessionID: 'ses_a' });
+      panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
+      panel().receive({ type: 'secret plan' });
+      await settle();
+      expect(mock.executed).toEqual([]);
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type command: command-not-allowed',
+        'Dropped a chat editor message of type send: wrong-session',
+        'Dropped a chat editor message of type unknown: shape',
+      ]);
+    });
+
+    it('opens http(s) links with env.openExternal, nothing else', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'openLink', url: 'https://opencode.ai/docs' });
+      panel().receive({ type: 'openLink', url: 'command:opencode.auth.login' });
+      panel().receive({ type: 'openLink', url: 'file:///etc/passwd' });
+      await settle();
+      expect(mock.external).toEqual(['https://opencode.ai/docs']);
+    });
+
+    it('copies text through the host', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'copy', text: 'npm test' });
+      await settle();
+      expect(mock.clipboard).toBe('npm test');
+    });
+
+    it('drops send and cancel until sending exists (next sub-issue)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'hi' });
+      panel().receive({ type: 'cancel', sessionID: 'ses_a' });
+      await settle();
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type send: not available yet',
+        'Dropped a chat editor message of type cancel: not available yet',
+      ]);
+    });
+
+    it('passes checked send and cancel messages to the actions of the next sub-issue', async () => {
+      const send = vi.fn();
+      const cancel = vi.fn();
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        actions: { send, cancel },
+      });
+      await openers.open('ses_a');
+      const opened = mock.panels.at(-1);
+      opened?.receive({ type: 'send', sessionID: 'ses_a', text: 'hi', extra: 1 });
+      opened?.receive({ type: 'cancel', sessionID: 'ses_a' });
+      await settle();
+      expect(send).toHaveBeenCalledWith({ type: 'send', sessionID: 'ses_a', text: 'hi' });
+      expect(cancel).toHaveBeenCalledWith('ses_a');
+    });
+  });
+
+  describe('restore after a reload (SPEC-INST-09)', () => {
+    it('registers the serializer, restores the panel of the saved session and starts the instance', async () => {
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: 'half a thought',
+        contextItems: [],
+      });
+      expect(restored.disposed).toBe(false);
+      expect(restored.webview.options).toEqual({
+        enableScripts: true,
+        enableCommandUris: false,
+        enableForms: false,
+        localResourceRoots: [new Uri(`${EXT}/dist/webview`)],
+      });
+      expect(restored.webview.html).toContain('Content-Security-Policy');
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(connection.loadHistory).toHaveBeenCalledWith('ses_a');
+      restored.receive({ type: 'ready' });
+      expect(inits(restored)[0]?.sessionID).toBe('ses_a');
+      // Restored panels count as open: AC-1 reveals them.
+      await openers.open('ses_a');
+      expect(mock.panels).toHaveLength(1);
+    });
+
+    it('rebuilds a state of an older protocol from the store: only the session ID is read', async () => {
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 0,
+        sessionID: 'ses_b',
+      });
+      expect(restored.disposed).toBe(false);
+      restored.receive({ type: 'ready' });
+      expect(inits(restored)[0]).toMatchObject({ protocol: 1, sessionID: 'ses_b' });
+    });
+
+    it('runs Retry from a restored chat editor whose session is not loaded (start failed)', async () => {
+      snapshot();
+      connection.set({ state: 'disconnected' });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: '',
+        contextItems: [],
+      });
+      restored.receive({ type: 'ready' });
+      expect(inits(restored)[0]).toMatchObject({
+        session: { presence: 'loading' },
+        connection: { state: 'disconnected', retry: true },
+      });
+      restored.receive({ type: 'command', command: COMMANDS.retry, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toContainEqual([COMMANDS.retry, 'ses_a']);
+      expect(debug).not.toHaveBeenCalled();
+    });
+
+    it('merges a late restored tab into the open chat editor of its session, keeping its draft', async () => {
+      // The session was opened from the Sessions view while its restored tab was in the
+      // background; VS Code revives that tab only when the user shows it.
+      await openers.open('ses_a');
+      const live = panel();
+      live.receive({ type: 'ready' });
+      live.setState({ active: false });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: 'typed before the reload',
+        contextItems: [],
+      });
+      expect(restored.disposed).toBe(true);
+      expect(live.disposed).toBe(false);
+      expect(editors.sessionIDs).toEqual(['ses_a']);
+      expect(live.revealed).toEqual([[undefined, false]]);
+      expect(posted(live).slice(-2)).toEqual([
+        { type: 'addDraft', protocol: 1, text: 'typed before the reload' },
+        { type: 'focusInput', protocol: 1 },
+      ]);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('hands the draft of a late restored tab to a hidden chat editor once it loads', async () => {
+      await openers.open('ses_a');
+      const live = panel();
+      live.receive({ type: 'ready' });
+      live.setState({ visible: false, active: false });
+      await mock.restorePanel('opencode.chat', {
+        protocol: 0,
+        sessionID: 'ses_a',
+        draft: 'old protocol, still kept',
+      });
+      // The reveal shows it again; the webview loads and asks for init.
+      live.receive({ type: 'ready' });
+      const types = posted(live).map((message) => message.type);
+      expect(types.slice(-3)).toEqual(['init', 'addDraft', 'focusInput']);
+      expect(posted(live).at(-2)).toEqual({
+        type: 'addDraft',
+        protocol: 1,
+        text: 'old protocol, still kept',
+      });
+    });
+
+    it('closes a late restored tab without a draft, and sends no draft', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: '  ',
+        contextItems: [],
+      });
+      expect(restored.disposed).toBe(true);
+      expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
+    });
+
+    it('closes a restored panel without a valid session ID', async () => {
+      for (const state of [
+        undefined,
+        {},
+        { sessionID: 5 },
+        { sessionID: '' },
+        { sessionID: 'x'.repeat(257) },
+        { sessionID: '../ses_a' },
+      ]) {
+        const restored = await mock.restorePanel('opencode.chat', state);
+        expect(restored.disposed, JSON.stringify(state)).toBe(true);
+      }
+      expect(start).not.toHaveBeenCalled();
+    });
+  });
+
+  it('leaves the tabs open on dispose (a reload restores them) and stops listening (SPEC-INST-09)', async () => {
+    await openers.open('ses_a');
+    panel().receive({ type: 'ready' });
+    editors.dispose();
+    expect(panel().disposed).toBe(false);
+    expect(openers.available).toBe(false);
+    expect(mock.serializers.size).toBe(0);
+    const before = posted(panel()).length;
+    store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Later' }));
+    vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+    expect(posted(panel())).toHaveLength(before);
+    expect(store.openSessions()).toEqual([]);
+  });
+});

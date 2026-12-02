@@ -57,5 +57,17 @@
   "Open Session": "Open Session",
   "The session could not be created: {0} ({1})": "The session could not be created: {0} ({1})",
   "There are no sessions yet.": "There are no sessions yet.",
-  "Select a session to open": "Select a session to open"
+  "Select a session to open": "Select a session to open",
+  "Messages": "Messages",
+  "No messages yet.": "No messages yet.",
+  "You": "You",
+  "OpenCode": "OpenCode",
+  "Thinking": "Thinking",
+  "Tool: {0}": "Tool: {0}",
+  "Not shown yet: {0}": "Not shown yet: {0}",
+  "Message to OpenCode": "Message to OpenCode",
+  "Ask OpenCode": "Ask OpenCode",
+  "This session was deleted.": "This session was deleted.",
+  "Close": "Close",
+  "Loading the session...": "Loading the session..."
 }

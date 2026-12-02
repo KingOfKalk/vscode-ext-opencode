@@ -163,7 +163,39 @@ export const mock = {
   },
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   executed: [] as unknown[][],
+  /** Every webview panel created or restored, in order. */
+  panels: [] as FakeWebviewPanel[],
+  /** `registerWebviewPanelSerializer` by view type. */
+  serializers: new Map<
+    string,
+    { deserializeWebviewPanel(panel: FakeWebviewPanel, state: unknown): Promise<void> }
+  >(),
+  /** VS Code restores a panel of a view type with its saved state, as after a reload. */
+  async restorePanel(viewType: string, state: unknown): Promise<FakeWebviewPanel> {
+    const serializer = mock.serializers.get(viewType);
+    if (!serializer) throw new Error(`no serializer for ${viewType}`);
+    const panel = webviewPanel(viewType, 'restored', undefined, undefined);
+    await serializer.deserializeWebviewPanel(panel, state);
+    return panel;
+  },
+  /** `env.openExternal` calls, as strings. */
+  external: [] as string[],
+  clipboard: '',
+  /** `window.activeColorTheme.kind`. */
+  themeKind: 2 as number,
+  /** Listeners of `window.onDidChangeActiveColorTheme`. */
+  themeChanged: new EventEmitter<{ kind: number }>(),
+  changeTheme(kind: number): void {
+    mock.themeKind = kind;
+    mock.themeChanged.fire({ kind });
+  },
   reset(): void {
+    mock.panels.length = 0;
+    mock.serializers.clear();
+    mock.external.length = 0;
+    mock.clipboard = '';
+    mock.themeKind = 2;
+    mock.themeChanged.dispose();
     mock.logLevel = 3;
     mock.trusted = true;
     mock.settings.clear();
@@ -264,6 +296,22 @@ export const window = {
   onDidCloseTerminal: (listener: (terminal: FakeTerminal) => void) => {
     return mock.terminalClosed.event(listener);
   },
+  createWebviewPanel: (viewType: string, title: string, showOptions: unknown, options: unknown) =>
+    webviewPanel(viewType, title, showOptions, options),
+  registerWebviewPanelSerializer: (
+    viewType: string,
+    serializer: {
+      deserializeWebviewPanel(panel: FakeWebviewPanel, state: unknown): Promise<void>;
+    },
+  ) => {
+    mock.serializers.set(viewType, serializer);
+    return { dispose: () => mock.serializers.delete(viewType) };
+  },
+  get activeColorTheme() {
+    return { kind: mock.themeKind };
+  },
+  onDidChangeActiveColorTheme: (listener: (theme: { kind: number }) => void) =>
+    mock.themeChanged.event(listener),
 };
 
 export const workspace = {
@@ -299,6 +347,16 @@ export const env = {
   get language() {
     return mock.language;
   },
+  openExternal: (uri: Uri) => {
+    mock.external.push(uri.toString());
+    return Promise.resolve(true);
+  },
+  clipboard: {
+    writeText: (text: string) => {
+      mock.clipboard = text;
+      return Promise.resolve();
+    },
+  },
 };
 
 export const l10n = {
@@ -324,4 +382,99 @@ export class Uri {
   with(change: { fragment?: string }): Uri {
     return new Uri(this.fsPath, change.fragment ?? this.fragment, this.scheme);
   }
+
+  /** The stand-in keeps a parsed URI as it is. */
+  static parse(value: string): Uri {
+    return new Uri(value, '', /^([a-z][a-z0-9+.-]*):/i.exec(value)?.[1] ?? 'file');
+  }
+
+  toString(): string {
+    return this.fsPath;
+  }
+}
+
+export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2 } as const;
+
+export const ColorThemeKind = { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 } as const;
+
+export interface FakeWebviewPanel {
+  viewType: string;
+  title: string;
+  /** What `createWebviewPanel` got as show options and options; undefined for a restored one. */
+  showOptions: unknown;
+  options: unknown;
+  iconPath: unknown;
+  active: boolean;
+  visible: boolean;
+  disposed: boolean;
+  revealed: unknown[][];
+  webview: {
+    html: string;
+    options: unknown;
+    cspSource: string;
+    /** Everything the host posted, in order. */
+    posted: unknown[];
+    asWebviewUri(uri: Uri): Uri;
+    postMessage(message: unknown): Promise<boolean>;
+    onDidReceiveMessage: (listener: (message: unknown) => void) => { dispose(): void };
+  };
+  /** The webview sends a message to the host. */
+  receive(message: unknown): void;
+  /** VS Code shows, hides, activates or deactivates the panel. */
+  setState(state: { active?: boolean; visible?: boolean }): void;
+  reveal(...args: unknown[]): void;
+  onDidChangeViewState: (listener: (e: unknown) => void) => { dispose(): void };
+  onDidDispose: (listener: () => void) => { dispose(): void };
+  dispose(): void;
+}
+
+function webviewPanel(viewType: string, title: string, showOptions: unknown, options: unknown) {
+  const received = new EventEmitter<unknown>();
+  const viewState = new EventEmitter<unknown>();
+  const disposed = new EventEmitter<void>();
+  const panel: FakeWebviewPanel = {
+    viewType,
+    title,
+    showOptions,
+    options,
+    iconPath: undefined,
+    active: true,
+    visible: true,
+    disposed: false,
+    revealed: [],
+    webview: {
+      html: '',
+      options,
+      cspSource: 'https://webview.test',
+      posted: [],
+      asWebviewUri: (uri) => new Uri(`https://webview.test${uri.fsPath}`, '', 'https'),
+      postMessage: (message) => {
+        // Like VS Code: a message to a disposed panel goes nowhere.
+        if (!panel.disposed) panel.webview.posted.push(message);
+        return Promise.resolve(!panel.disposed);
+      },
+      onDidReceiveMessage: received.event,
+    },
+    receive: (message) => received.fire(message),
+    setState: (state) => {
+      panel.active = state.active ?? panel.active;
+      panel.visible = state.visible ?? panel.visible;
+      viewState.fire({ webviewPanel: panel });
+    },
+    reveal: (...args) => {
+      panel.revealed.push(args);
+      panel.active = true;
+      panel.visible = true;
+      viewState.fire({ webviewPanel: panel });
+    },
+    onDidChangeViewState: viewState.event,
+    onDidDispose: disposed.event,
+    dispose: () => {
+      if (panel.disposed) return;
+      panel.disposed = true;
+      disposed.fire();
+    },
+  };
+  mock.panels.push(panel);
+  return panel;
 }

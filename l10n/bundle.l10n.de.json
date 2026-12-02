@@ -57,5 +57,17 @@
   "Open Session": "Sitzung öffnen",
   "The session could not be created: {0} ({1})": "Die Sitzung konnte nicht erstellt werden: {0} ({1})",
   "There are no sessions yet.": "Es gibt noch keine Sitzungen.",
-  "Select a session to open": "Wählen Sie eine Sitzung zum Öffnen aus"
+  "Select a session to open": "Wählen Sie eine Sitzung zum Öffnen aus",
+  "Messages": "Nachrichten",
+  "No messages yet.": "Noch keine Nachrichten.",
+  "You": "Sie",
+  "OpenCode": "OpenCode",
+  "Thinking": "Überlegungen",
+  "Tool: {0}": "Werkzeug: {0}",
+  "Not shown yet: {0}": "Noch nicht angezeigt: {0}",
+  "Message to OpenCode": "Nachricht an OpenCode",
+  "Ask OpenCode": "Fragen Sie OpenCode",
+  "This session was deleted.": "Diese Sitzung wurde gelöscht.",
+  "Close": "Schließen",
+  "Loading the session...": "Die Sitzung wird geladen..."
 }

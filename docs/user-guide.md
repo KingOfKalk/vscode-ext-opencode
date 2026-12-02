@@ -75,7 +75,7 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 - **Order:** sessions that are working or waiting for you come first, then all others, newest activity first. Child sessions of subagents are not listed yet.
 - **Row:** the session title, the time of its last activity ("5 min. ago"), and an icon for its status. The tooltip adds the exact time, the model, the agent and the folder. Screen readers read the status as a word.
 - **New session:** the **+** button in the title bar of the view (or **OpenCode: New Session**) creates a session in the workspace folder. If OpenCode refuses, a notification shows OpenCode's error type and message.
-- **Open session:** a click on a row (or **OpenCode: Open Session**, which asks with a Quick Pick) opens the session in a chat editor. The chat editor is not part of this version yet, so nothing opens for now.
+- **Open session:** a click on a row (or **OpenCode: Open Session**, which asks with a Quick Pick) opens the session in a chat editor, see [Chat editors](#chat-editors). A new session opens in one too.
 - **Folder:** with several folders in the workspace the view shows the folder in use (the first one) next to its title. Without a folder the view says that sessions are not tied to a project, and the server runs in your home directory.
 
 | Status | Icon | Meaning |
@@ -91,6 +91,18 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 | Error | cross | The last turn failed. |
 
 When the view cannot list sessions it says why and offers the fix; see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show).
+
+## Chat editors
+
+A session opens in a chat editor: an editor tab like a file, with the session title (cut after 40 characters) and the icon of its status (see [The Sessions view](#the-sessions-view)).
+
+- **Open:** a click on a session in the Sessions view, **OpenCode: Open Session**, or **+** for a new session. The cursor is in the input box at the bottom. Opening a session that already has a chat editor brings that tab to the front; no second tab opens.
+- **Several at once:** each session has its own chat editor, and any number can be open. To see two sessions side by side, drag one chat editor tab into another editor group (or to the side of the editor area). A chat editor cannot be split or duplicated: each session has one tab.
+- **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages, then the input box. For now the messages are plain text and the input box keeps a draft only: formatted answers and sending come before the 0.2.0 release.
+- **Theme, font and language:** the chat editor follows the colour theme (high contrast too), the font settings and the display language of VS Code (English or German), without reopening it.
+- **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window. A chat editor in a background tab loads only when you show it; if you open its session from the Sessions view first, a new tab opens, and the old tab, once shown, adds its draft to the new one and closes.
+- **A deleted session:** if the session is deleted elsewhere, its chat editor says "This session was deleted." and offers **Close**; **OpenCode: Close Chat Editor** does the same for the active chat editor.
+- **Links:** web links (http and https) open in your browser after VS Code asks; other links do nothing.
 
 ## Sessions and the TUI
 

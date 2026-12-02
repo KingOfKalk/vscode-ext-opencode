@@ -3,6 +3,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SESSION_ID } from '../../src/chat/checks';
 import {
   cleanUp,
   createSession,
@@ -279,6 +280,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       title: 'First',
       metadata: { vscodeExt: { reviewMode: 'perTask' } },
     });
+    // The chat editor accepts session IDs of these characters only (src/chat/checks.ts).
+    expect(session.id).toMatch(SESSION_ID);
     expect(session).toMatchObject({
       id: expect.stringMatching(/^ses_/),
       title: 'First',
@@ -696,6 +699,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       'child session.created',
       (event) => event.type === 'session.created' && event.data.parentID === parent.id,
     );
+    expect(created.data.sessionID).toMatch(SESSION_ID);
     expect(created.data).toMatchObject({
       sessionID: expect.stringMatching(/^ses_/),
       parentID: parent.id,

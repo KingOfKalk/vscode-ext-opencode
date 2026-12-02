@@ -1,0 +1,177 @@
+// Overview §3.4 "untrusted sender": the host checks every message of a chat editor webview. One
+// test per rule: shape, own session, session in the store, command allowlist, link scheme.
+import { describe, expect, it } from 'vitest';
+import {
+  checkWebviewMessage,
+  externalUrl,
+  parseSavedState,
+  parseWebviewMessage,
+} from '../../src/chat/checks';
+import { MAX_TEXT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { COMMANDS } from '../../src/ids';
+
+const sender = { sessionID: 'ses_a', exists: (id: string) => id === 'ses_a' || id === 'ses_b' };
+const check = (raw: unknown) => checkWebviewMessage(raw, sender);
+const state = { protocol: PROTOCOL, sessionID: 'ses_a', draft: 'hi', contextItems: [] };
+
+describe('untrusted sender (overview §3.4)', () => {
+  it('rule 1, shape: drops anything that is not a known message with fields of the right types', () => {
+    for (const raw of [
+      undefined,
+      null,
+      'ready',
+      [],
+      {},
+      { type: 'unknown' },
+      { type: 'eval', code: '1' },
+      { type: 'send', sessionID: 'ses_a' },
+      { type: 'send', sessionID: 'ses_a', text: 5 },
+      { type: 'send', sessionID: '', text: 'x' },
+      { type: 'send', sessionID: 'x'.repeat(257), text: 'x' },
+      // Not the characters of an OpenCode session ID.
+      { type: 'send', sessionID: 'ses_a/../x', text: 'x' },
+      { type: 'cancel', sessionID: 'ses a' },
+      { type: 'command', sessionID: 'ses_ä', command: WEBVIEW_ACTIONS.retry.command },
+      { type: 'stateSaved', state: { ...state, sessionID: 'ses_a?x=1' } },
+      { type: 'send', sessionID: 'ses_a', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) },
+      { type: 'cancel' },
+      { type: 'command', sessionID: 'ses_a' },
+      { type: 'command', sessionID: 'ses_a', command: { id: 'x' } },
+      { type: 'copy', text: null },
+      { type: 'openLink', url: 1 },
+      { type: 'openLink', url: `https://a.test/${'x'.repeat(8192)}` },
+      { type: 'stateSaved', state: { ...state, draft: 1 } },
+      { type: 'stateSaved', state: { ...state, contextItems: {} } },
+      // No context chips in protocol 1: a list with items is refused, of any size.
+      { type: 'stateSaved', state: { ...state, contextItems: [{ uri: 'file:///a' }] } },
+      { type: 'stateSaved', state: { ...state, contextItems: new Array(100_000).fill(0) } },
+      { type: 'stateSaved', state: { ...state, draft: 'x'.repeat(MAX_TEXT_LENGTH + 1) } },
+      { type: 'stateSaved', state: { ...state, scrollAnchor: { messageID: 'm', offset: NaN } } },
+      { type: 'stateSaved' },
+    ]) {
+      expect(check(raw), JSON.stringify(raw)).toEqual({ ok: false, reason: 'shape' });
+    }
+  });
+
+  it('rule 1, shape: passes on only the known fields, as a copy', () => {
+    const raw = { type: 'send', sessionID: 'ses_a', text: 'hello', html: '<b>', __proto__x: 1 };
+    const parsed = parseWebviewMessage(raw);
+    expect(parsed).toEqual({ type: 'send', sessionID: 'ses_a', text: 'hello' });
+    expect(parsed).not.toBe(raw);
+    expect(parseWebviewMessage({ type: 'ready', extra: 1 })).toEqual({ type: 'ready' });
+  });
+
+  it('rule 2, own session: a message about another session than the chat editor is dropped', () => {
+    expect(check({ type: 'send', sessionID: 'ses_b', text: 'x' })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(check({ type: 'cancel', sessionID: 'ses_b' })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(
+      check({ type: 'command', sessionID: 'ses_b', command: WEBVIEW_ACTIONS.retry.command }),
+    ).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(check({ type: 'stateSaved', state: { ...state, sessionID: 'ses_b' } })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+  });
+
+  it('rule 3, session in the store: a session ID the store does not have is dropped', () => {
+    const gone = { sessionID: 'ses_gone', exists: () => false };
+    expect(checkWebviewMessage({ type: 'send', sessionID: 'ses_gone', text: 'x' }, gone)).toEqual({
+      ok: false,
+      reason: 'unknown-session',
+    });
+    expect(checkWebviewMessage({ type: 'cancel', sessionID: 'ses_gone' }, gone)).toEqual({
+      ok: false,
+      reason: 'unknown-session',
+    });
+    // Retry is offered when the session is not loaded (a failed start), Close when it was
+    // deleted (SPEC-CHAT-01): neither needs the session in the store. Rule 2 still holds.
+    for (const action of [WEBVIEW_ACTIONS.retry, WEBVIEW_ACTIONS.close]) {
+      expect(action.needsSession).toBe(false);
+      expect(
+        checkWebviewMessage(
+          { type: 'command', sessionID: 'ses_gone', command: action.command },
+          gone,
+        ),
+      ).toEqual({
+        ok: true,
+        message: { type: 'command', sessionID: 'ses_gone', command: action.command },
+      });
+      expect(
+        checkWebviewMessage({ type: 'command', sessionID: 'ses_x', command: action.command }, gone),
+      ).toEqual({ ok: false, reason: 'wrong-session' });
+    }
+    expect(check({ type: 'send', sessionID: 'ses_a', text: 'x' }).ok).toBe(true);
+  });
+
+  it('rule 4, command allowlist: only the commands of the webview buttons run', () => {
+    for (const command of [
+      COMMANDS.sessionNew,
+      COMMANDS.login,
+      'workbench.action.terminal.new',
+      'vscode.open',
+      '_workbench.downloadResource',
+      'opencode.chat.close ',
+    ]) {
+      expect(check({ type: 'command', sessionID: 'ses_a', command }), command).toEqual({
+        ok: false,
+        reason: 'command-not-allowed',
+      });
+    }
+    for (const { command } of Object.values(WEBVIEW_ACTIONS)) {
+      expect(check({ type: 'command', sessionID: 'ses_a', command }).ok, command).toBe(true);
+    }
+  });
+
+  it('rule 5, links (SPEC-CHAT-11): only http and https open, other schemes stay inert', () => {
+    for (const url of [
+      'command:opencode.auth.login',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'vscode://settings',
+      'data:text/html,<script>1</script>',
+      'mailto:a@b.test',
+      '/relative',
+      'not a url',
+      '',
+    ]) {
+      expect(check({ type: 'openLink', url }), url).toEqual({
+        ok: false,
+        reason: 'scheme-not-allowed',
+      });
+    }
+    expect(check({ type: 'openLink', url: 'https://opencode.ai/docs' }).ok).toBe(true);
+    expect(check({ type: 'openLink', url: 'HTTP://Example.test' }).ok).toBe(true);
+    expect(externalUrl('HTTP://Example.test')).toBe('http://example.test/');
+  });
+
+  it('accepts ready, copy and a saved state of its own session', () => {
+    expect(check({ type: 'ready' })).toEqual({ ok: true, message: { type: 'ready' } });
+    expect(check({ type: 'copy', text: 'code' })).toEqual({
+      ok: true,
+      message: { type: 'copy', text: 'code' },
+    });
+    const anchored = { ...state, scrollAnchor: { messageID: 'msg_1', offset: 12 } };
+    expect(check({ type: 'stateSaved', state: anchored })).toEqual({
+      ok: true,
+      message: { type: 'stateSaved', state: anchored },
+    });
+  });
+});
+
+describe('parseSavedState (SPEC-CHAT-01)', () => {
+  it('reads the saved state {protocol, sessionID, draft, contextItems, scrollAnchor}', () => {
+    expect(parseSavedState({ ...state, extra: 1 })).toEqual(state);
+    expect(parseSavedState({ ...state, protocol: '1' })).toBeUndefined();
+    expect(parseSavedState({ ...state, sessionID: undefined })).toBeUndefined();
+    expect(parseSavedState('x')).toBeUndefined();
+  });
+});

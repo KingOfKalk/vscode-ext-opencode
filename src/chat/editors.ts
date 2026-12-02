@@ -1,0 +1,431 @@
+// The chat editor controller (SPEC-CHAT-01, overview §3.2): one webview panel per session in an
+// editor tab, the serializer that brings them back after a reload (SPEC-INST-09), and the host
+// side of the protocol. The decisions live in the modules next to this one: checks.ts (untrusted
+// sender), html.ts (content security policy), view.ts (what the webview shows), strings.ts.
+import * as vscode from 'vscode';
+import type { Connection } from '../api/connection';
+import { OpenCodeError } from '../api/errors';
+import { isRecord } from '../api/json';
+import { COMMANDS, VIEW_TYPES } from '../ids';
+import type { Logger } from '../log/logger';
+import type { SessionOpeners } from '../sessions/actions';
+import type { SessionStore, StoreChange } from '../store/store';
+import { viewDescription } from '../ui/sessionsWelcome';
+import { Throttle } from '../ui/throttle';
+import { checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
+import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
+import {
+  type HostMessage,
+  PROTOCOL,
+  type SendMessage,
+  type ThemeKind,
+  type WebviewMessage,
+} from './protocol';
+import { chatStrings } from './strings';
+import icons from './tab-icons.json';
+import {
+  PatchTracker,
+  tabTitle,
+  type ViewState,
+  viewConnection,
+  viewMessages,
+  viewSession,
+} from './view';
+
+const t = vscode.l10n.t;
+
+/** SPEC-API-10: store changes reach a chat editor at most every 50 ms. */
+export const PATCH_INTERVAL_MS = 50;
+
+/** Sending and cancelling (the next sub-issue); until then the host drops these messages. */
+export interface ChatActions {
+  send(message: SendMessage): void | Promise<void>;
+  cancel(sessionID: string): void | Promise<void>;
+}
+
+export interface ChatEditorDeps {
+  extensionUri: vscode.Uri;
+  store: SessionStore;
+  connection: Pick<Connection, 'status' | 'onDidChangeState' | 'loadHistory'>;
+  logger: Pick<Logger, 'debug' | 'info' | 'warn'>;
+  openers: SessionOpeners;
+  /** The lazy start (SPEC-INST-02), without a Notification for a state the editor shows. */
+  start(): void;
+  actions?: ChatActions;
+}
+
+const TYPES = new Set(['ready', 'send', 'cancel', 'command', 'copy', 'openLink', 'stateSaved']);
+
+function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
+  switch (kind) {
+    case vscode.ColorThemeKind.Light:
+      return 'light';
+    case vscode.ColorThemeKind.HighContrast:
+      return 'highContrast';
+    case vscode.ColorThemeKind.HighContrastLight:
+      return 'highContrastLight';
+    default:
+      return 'dark';
+  }
+}
+
+/** One open chat editor. */
+class ChatPanel {
+  /** The webview loaded and asked for `init`; false again while the panel is hidden. */
+  ready = false;
+  /** Focus the input box once the webview is ready. */
+  focusPending = false;
+  /** Drafts of merged chat editors, for the webview once it is ready. */
+  readonly draftsPending: string[] = [];
+  /** The store had the session once: when it is gone, it was deleted. */
+  seen = false;
+  deleted = false;
+  readonly tracker = new PatchTracker();
+  readonly throttle: Throttle;
+  readonly disposables: vscode.Disposable[] = [];
+  private icon = '';
+
+  constructor(
+    readonly sessionID: string,
+    readonly panel: vscode.WebviewPanel,
+    flush: (chat: ChatPanel) => void,
+  ) {
+    this.throttle = new Throttle(() => flush(this), PATCH_INTERVAL_MS);
+  }
+
+  /** Tab title and icon (SPEC-CHAT-01); set only when they change. */
+  setTab(title: string, icon: string, extensionUri: vscode.Uri): void {
+    const cut = tabTitle(title);
+    if (this.panel.title !== cut) this.panel.title = cut;
+    if (this.icon === icon) return;
+    this.icon = icon;
+    this.panel.iconPath = {
+      light: vscode.Uri.joinPath(extensionUri, 'dist', 'icons', `${icon}-light.svg`),
+      dark: vscode.Uri.joinPath(extensionUri, 'dist', 'icons', `${icon}-dark.svg`),
+    };
+  }
+
+  post(message: HostMessage): void {
+    void this.panel.webview.postMessage(message);
+  }
+}
+
+export class ChatEditors implements vscode.Disposable {
+  private readonly panels = new Map<string, ChatPanel>();
+  private readonly disposables: { dispose(): void }[] = [];
+
+  constructor(private readonly deps: ChatEditorDeps) {
+    this.disposables.push(
+      deps.openers.register((sessionID) => this.open(sessionID)),
+      // SPEC-API-05 step 3: every resync fetches the history of the open chat editors.
+      deps.store.registerOpenSessions(() => this.panels.keys()),
+      vscode.window.registerWebviewPanelSerializer(VIEW_TYPES.chat, {
+        deserializeWebviewPanel: (panel, state) => this.restore(panel, state),
+      }),
+      vscode.commands.registerCommand(COMMANDS.chatClose, (sessionID?: unknown) =>
+        this.close(sessionID),
+      ),
+      deps.store.onDidChange((change) => this.storeChanged(change)),
+      deps.connection.onDidChangeState(() => this.refreshAll()),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
+      vscode.window.onDidChangeActiveColorTheme((theme) => {
+        for (const chat of this.panels.values()) {
+          if (chat.ready)
+            chat.post({ type: 'theme', protocol: PROTOCOL, theme: themeKind(theme.kind) });
+        }
+      }),
+    );
+  }
+
+  /** The sessions with an open chat editor. */
+  get sessionIDs(): string[] {
+    return [...this.panels.keys()];
+  }
+
+  /**
+   * Opens the chat editor of a session (SPEC-CHAT-01): reveals the one that is open (AC-1), else
+   * opens a new one in the active editor group. Either way the input box gets the focus
+   * (SPEC-SES-02 AC-1).
+   */
+  open(sessionID: string): void {
+    const existing = this.panels.get(sessionID);
+    if (existing) {
+      existing.panel.reveal(undefined, false);
+      this.focusInput(existing);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      VIEW_TYPES.chat,
+      tabTitle(this.deps.store.session(sessionID)?.title?.trim() || t('Untitled session')),
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      {
+        ...this.webviewOptions(),
+        // No DOM while hidden: a fresh `init` comes when it shows again.
+        retainContextWhenHidden: false,
+        enableFindWidget: true,
+      },
+    );
+    const chat = this.attach(sessionID, panel);
+    this.focusInput(chat);
+  }
+
+  /**
+   * Stops listening. The panels stay open: on a reload or an update VS Code keeps them and the
+   * serializer of the next extension host restores them (SPEC-INST-09); closing them here would
+   * close the tabs.
+   */
+  dispose(): void {
+    for (const chat of this.panels.values()) {
+      for (const disposable of chat.disposables.splice(0)) disposable.dispose();
+    }
+    this.panels.clear();
+    for (const disposable of this.disposables.splice(0)) disposable.dispose();
+  }
+
+  private webviewOptions(): vscode.WebviewOptions {
+    return {
+      enableScripts: true,
+      enableCommandUris: false,
+      enableForms: false,
+      localResourceRoots: [vscode.Uri.joinPath(this.deps.extensionUri, ...WEBVIEW_DIR)],
+    };
+  }
+
+  /**
+   * The serializer (SPEC-CHAT-01, SPEC-INST-09): the saved state names the session. Only its ID
+   * is read: with another `protocol` the rest of the view is rebuilt from the store. Restoring
+   * starts the instance.
+   */
+  private restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
+    const sessionID = savedSessionID(state);
+    if (sessionID === undefined) {
+      this.deps.logger.info('Closed a restored chat editor without a session to show');
+      panel.dispose();
+      return Promise.resolve();
+    }
+    const live = this.panels.get(sessionID);
+    if (live) {
+      // VS Code revives a background tab only when it is shown, so the session may have opened
+      // in a new tab meanwhile. One tab per session stays (SPEC-CHAT-01 AC-1): the open one,
+      // with the draft of the restored one appended, so no typed text is lost.
+      const draft = savedDraft(state);
+      if (draft !== undefined) this.addDraft(live, draft);
+      this.deps.logger.info('Merged a restored chat editor into the open one of its session');
+      panel.dispose();
+      live.panel.reveal(undefined, false);
+      this.focusInput(live);
+      return Promise.resolve();
+    }
+    panel.webview.options = this.webviewOptions();
+    this.attach(sessionID, panel);
+    this.deps.start();
+    return Promise.resolve();
+  }
+
+  private attach(sessionID: string, panel: vscode.WebviewPanel): ChatPanel {
+    const chat = new ChatPanel(sessionID, panel, (target) => this.flush(target));
+    this.panels.set(sessionID, chat);
+    const { webview } = panel;
+    const base = vscode.Uri.joinPath(this.deps.extensionUri, ...WEBVIEW_DIR);
+    webview.html = chatPage({
+      cspSource: webview.cspSource,
+      nonce: newNonce(),
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(base, WEBVIEW_SCRIPT)).toString(),
+      styleUri: webview.asWebviewUri(vscode.Uri.joinPath(base, WEBVIEW_STYLE)).toString(),
+      language: vscode.env.language,
+    });
+    chat.disposables.push(
+      chat.throttle,
+      webview.onDidReceiveMessage((raw: unknown) => this.received(chat, raw)),
+      panel.onDidChangeViewState(() => {
+        // A hidden panel has no DOM; it says `ready` again when it shows.
+        if (!panel.visible) chat.ready = false;
+        this.activeChanged();
+      }),
+      panel.onDidDispose(() => {
+        if (this.panels.get(sessionID) === chat) this.panels.delete(sessionID);
+        for (const disposable of chat.disposables.splice(0)) disposable.dispose();
+        this.activeChanged();
+      }),
+    );
+    this.updateTab(chat);
+    this.activeChanged();
+    this.loadHistory(chat);
+    return chat;
+  }
+
+  /** The history of a session that was not open; a resync loads it if there is no connection yet. */
+  private loadHistory(chat: ChatPanel): void {
+    this.deps.connection.loadHistory(chat.sessionID).catch((error: unknown) => {
+      if (error instanceof OpenCodeError && error.status === 404) {
+        chat.deleted = true;
+        this.refresh(chat);
+        return;
+      }
+      this.deps.logger.warn(
+        `Loading the history of a chat editor failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+
+  /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
+  private addDraft(chat: ChatPanel, text: string): void {
+    if (chat.ready) chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
+    else chat.draftsPending.push(text);
+  }
+
+  private focusInput(chat: ChatPanel): void {
+    if (chat.ready) chat.post({ type: 'focusInput', protocol: PROTOCOL });
+    else chat.focusPending = true;
+  }
+
+  private close(sessionID: unknown): void {
+    const chat =
+      typeof sessionID === 'string'
+        ? this.panels.get(sessionID)
+        : [...this.panels.values()].find((candidate) => candidate.panel.active);
+    chat?.panel.dispose();
+  }
+
+  /** "done" ends when the user looks at the session (SPEC-API-06 AC-2). */
+  private activeChanged(): void {
+    const active = [...this.panels.values()].find((chat) => chat.panel.active);
+    this.deps.store.setActiveSession(active?.sessionID);
+  }
+
+  private storeChanged(change: StoreChange): void {
+    for (const chat of this.panels.values()) {
+      if (!change.reset && !change.sessionIDs.has(chat.sessionID)) continue;
+      const exists = this.deps.store.session(chat.sessionID) !== undefined;
+      // Gone after it was there, or not in a full snapshot: deleted (SPEC-CHAT-01).
+      chat.deleted = !exists && (chat.deleted || chat.seen || change.reset);
+      if (exists) chat.seen = true;
+      this.updateTab(chat);
+      if (!chat.ready) continue;
+      if (chat.tracker.hasFirstToken(this.deps.store.messages(chat.sessionID)))
+        chat.throttle.flush();
+      else chat.throttle.trigger();
+    }
+  }
+
+  private refreshAll(): void {
+    for (const chat of this.panels.values()) this.refresh(chat);
+  }
+
+  private refresh(chat: ChatPanel): void {
+    this.updateTab(chat);
+    if (chat.ready) chat.throttle.trigger();
+  }
+
+  private updateTab(chat: ChatPanel): void {
+    const record = this.deps.store.session(chat.sessionID);
+    if (record) chat.seen = true;
+    const status = record ? this.deps.store.displayStatus(chat.sessionID) : undefined;
+    chat.setTab(
+      record?.title?.trim() || t('Untitled session'),
+      status && !chat.deleted ? icons.statuses[status] : icons.fallback,
+      this.deps.extensionUri,
+    );
+  }
+
+  private viewState(chat: ChatPanel): ViewState {
+    const { store, connection } = this.deps;
+    return {
+      session: viewSession(store, {
+        sessionID: chat.sessionID,
+        deleted: chat.deleted,
+        folder: viewDescription(
+          vscode.workspace.workspaceFolders?.map((folder) => ({
+            name: folder.name,
+            scheme: folder.uri.scheme,
+          })),
+        ),
+        t,
+      }),
+      connection: viewConnection(connection.status, t),
+      messages: viewMessages(store.messages(chat.sessionID)),
+    };
+  }
+
+  private flush(chat: ChatPanel): void {
+    if (!chat.ready) return;
+    const patch = chat.tracker.patch(this.viewState(chat));
+    if (patch) chat.post(patch);
+  }
+
+  /** A message of the webview: checked first (checks.ts), dropped with a debug line if it fails. */
+  private received(chat: ChatPanel, raw: unknown): void {
+    const checked = checkWebviewMessage(raw, {
+      sessionID: chat.sessionID,
+      exists: (id) => this.deps.store.session(id) !== undefined,
+    });
+    if (!checked.ok) {
+      const type =
+        isRecord(raw) && typeof raw.type === 'string' && TYPES.has(raw.type) ? raw.type : 'unknown';
+      this.deps.logger.debug(`Dropped a chat editor message of type ${type}: ${checked.reason}`);
+      return;
+    }
+    void this.handle(chat, checked.message).catch((error: unknown) => {
+      this.deps.logger.warn(
+        `A chat editor action failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  }
+
+  private async handle(chat: ChatPanel, message: WebviewMessage): Promise<void> {
+    switch (message.type) {
+      case 'ready':
+        this.init(chat);
+        return;
+      case 'send':
+        if (this.deps.actions) await this.deps.actions.send(message);
+        else
+          this.deps.logger.debug('Dropped a chat editor message of type send: not available yet');
+        return;
+      case 'cancel':
+        if (this.deps.actions) await this.deps.actions.cancel(message.sessionID);
+        else
+          this.deps.logger.debug('Dropped a chat editor message of type cancel: not available yet');
+        return;
+      case 'command':
+        await vscode.commands.executeCommand(message.command, message.sessionID);
+        return;
+      case 'copy':
+        await vscode.env.clipboard.writeText(message.text);
+        return;
+      case 'openLink': {
+        const url = externalUrl(message.url);
+        // VS Code asks before it opens a site the user has not trusted.
+        if (url) await vscode.env.openExternal(vscode.Uri.parse(url, true));
+        return;
+      }
+      case 'stateSaved':
+        // Checked, not kept: nothing on the host reads the view state yet (VS Code keeps it for
+        // the serializer). Context chips (a later sub-issue) are the first to need it.
+        return;
+    }
+  }
+
+  /** The webview (re)loaded: everything from the store, then the focus if it was asked for. */
+  private init(chat: ChatPanel): void {
+    const state = this.viewState(chat);
+    chat.tracker.reset(state);
+    chat.ready = true;
+    chat.post({
+      type: 'init',
+      protocol: PROTOCOL,
+      sessionID: chat.sessionID,
+      language: vscode.env.language,
+      strings: chatStrings(t),
+      theme: themeKind(vscode.window.activeColorTheme.kind),
+      ...state,
+    });
+    for (const text of chat.draftsPending.splice(0)) {
+      chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
+    }
+    if (chat.focusPending) {
+      chat.focusPending = false;
+      chat.post({ type: 'focusInput', protocol: PROTOCOL });
+    }
+  }
+}

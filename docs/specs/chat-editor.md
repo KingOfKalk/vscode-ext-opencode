@@ -29,6 +29,13 @@ The chat editor is one `WebviewPanel` per session in an editor tab. The webview 
 - `retainContextWhenHidden: false`. A hidden panel keeps no DOM; when it becomes visible again, the host sends a fresh `init` from the store and the webview restores scroll position and draft from its saved state (SPEC-CHAT-06).
 - `registerWebviewPanelSerializer("opencode.chat")` restores panels after reload; the saved state contains `{protocol, sessionID, draft, contextItems, scrollAnchor}`.
 - If the session no longer exists (deleted elsewhere), the panel shows "This session was deleted." and offers "Close".
+- **How v0.2.0 builds it** (`src/chat/`, `src/webview/`):
+  - The controller (`editors.ts`) registers the `SessionOpeners` opener, the serializer and the command `opencode.chat.close` ("Close" of a deleted session, or the active chat editor). Restoring reads only `sessionID` from the saved state; the webview keeps the draft of an older `protocol` and drops the rest.
+  - VS Code revives a restored tab only when it is shown (the visible tab of each editor group at once, background tabs when clicked), and `window.tabGroups` names a webview tab by view type and title only, so the controller cannot tell which session an unrevived tab holds. Opening that session meanwhile (Sessions view) opens a second tab. When the old tab is revived later, it is merged: the open chat editor stays, gets the old draft appended (`addDraft`) and is revealed; the old tab closes. No typed text is lost, but the old tab's position is.
+  - The webview asks for `init` with a `ready` message when it has loaded (also after it was hidden), because a message posted before its listener exists is lost. Links post `openLink`; the host opens only http(s) (SPEC-CHAT-11).
+  - A session is "deleted" when it was in the store and is gone, when a full snapshot lacks it, or when its history answers 404; until then an unknown session (a new one whose `session.created` has not arrived) shows "Loading the session...".
+  - Tab icons are images built from the codicons of SPEC-SES-01 (`dist/icons`, a light and a dark variant each): a webview tab cannot show a theme icon. The VS Code API has no tooltip for webview panel tabs; the tab shows the title only.
+  - Tab title and icon follow the store at once; the webview gets `patch` messages (SPEC-API-10).
 
 **Acceptance criteria**
 
@@ -116,7 +123,7 @@ From top to bottom:
 
 **Traces:** FR-CON-05, NFR-REL-01
 
-- The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` 300 ms after the last change and on `visibilitychange`.
+- The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` on every change (`setState` is cheap and local, so a reload right after a keystroke keeps it), and reports it to the host (`stateSaved`) 300 ms after the last change and on `visibilitychange`.
 - The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
 
 **Acceptance criteria**

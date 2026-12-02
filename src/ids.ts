@@ -18,6 +18,16 @@ export const COMMANDS = {
   sessionOpen: 'opencode.session.open',
   /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
   guideOpen: 'opencode.guide.open',
+  /**
+   * SPEC-CHAT-01, SPEC-SES-06: closes the chat editor of a session (argument: its ID), else the
+   * active one. The "Close" button of a deleted session runs it.
+   */
+  chatClose: 'opencode.chat.close',
+} as const;
+
+/** The webview panels (SPEC-CHAT-01). */
+export const VIEW_TYPES = {
+  chat: 'opencode.chat',
 } as const;
 
 /** The view container and views (SPEC-SES-01). */

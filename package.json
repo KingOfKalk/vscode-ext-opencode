@@ -23,7 +23,8 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onStartupFinished",
-    "onView:opencode.sessions"
+    "onView:opencode.sessions",
+    "onWebviewPanel:opencode.chat"
   ],
   "l10n": "./l10n",
   "capabilities": {
@@ -73,6 +74,11 @@
       {
         "command": "opencode.guide.open",
         "title": "%command.guide.open.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.close",
+        "title": "%command.chat.close.title%",
         "category": "OpenCode"
       }
     ],
@@ -158,6 +164,10 @@
         {
           "command": "opencode.guide.open",
           "when": "false"
+        },
+        {
+          "command": "opencode.chat.close",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ]
     }
@@ -167,7 +177,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tests/webview",
     "test": "vitest run",
     "test:smoke": "node tests/smoke/run.mjs",
     "test:contract": "vitest run --config vitest.contract.config.mjs",
@@ -178,13 +188,18 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@preact/signals": "2.11.4",
+    "@testing-library/preact": "3.2.6",
     "@types/node": "26.6.11",
     "@types/vscode": "1.95.0",
+    "@vscode/codicons": "0.0.45",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "globals": "17.15.0",
+    "jsdom": "31.0.1",
     "openapi-typescript": "7.13.0",
+    "preact": "11.2.0",
     "prettier": "3.10.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",

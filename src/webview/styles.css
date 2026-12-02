@@ -1,0 +1,205 @@
+/*
+ * The chat editor (SPEC-CHAT-02, SPEC-CHAT-17): colours and fonts come only from the --vscode-*
+ * variables, so a theme or font change applies at once. Borders and focus outlines use
+ * --vscode-contrastBorder and --vscode-focusBorder for the high contrast themes.
+ * tests/webview/styles.test.ts fails on a hard-coded colour. Classes are for styling only and
+ * prefixed `oc-`; a state is selected with [data-oc-state], never a class (docs/ui-elements.md).
+ */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  font-weight: var(--vscode-font-weight);
+}
+
+#root {
+  height: 100%;
+}
+
+/* Header and input box stay; only the history scrolls (SPEC-CHAT-02 AC-1). */
+.oc-chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
+}
+
+.oc-header {
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.oc-header-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.oc-title {
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.1em;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-status,
+.oc-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-connection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  color: var(--vscode-editorWarning-foreground);
+}
+
+/* A state is styled by data-oc-state, never by a class (docs/ui-elements.md). */
+.oc-connection[data-oc-state='error'] {
+  color: var(--vscode-errorForeground);
+}
+
+.oc-history {
+  overflow-y: auto;
+  padding: 8px 16px;
+}
+
+.oc-message {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+  border-radius: 4px;
+}
+
+.oc-message-user {
+  background: var(--vscode-input-background);
+}
+
+.oc-role {
+  margin: 0 0 4px;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-part-label {
+  margin: 0;
+  font-size: 0.9em;
+  font-weight: normal;
+  font-style: italic;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* Plain text as written: line breaks stay, long words wrap. */
+.oc-text {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.oc-reasoning .oc-text {
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-tool,
+.oc-unknown {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 6px;
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-empty,
+.oc-loading {
+  padding: 8px 16px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-deleted {
+  padding: 16px;
+}
+
+.oc-input-area {
+  padding: 8px 16px;
+  border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+.oc-input {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: 2px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+
+.oc-input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+.oc-button {
+  padding: 4px 12px;
+  border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+  border-radius: 2px;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  cursor: pointer;
+}
+
+.oc-button:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+/* A visible focus outline on every control (SPEC-PLAT-02). */
+:focus-visible,
+.oc-input:focus,
+.oc-history:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+a {
+  color: var(--vscode-textLink-foreground);
+}
+
+/* No animation with reduced motion (SPEC-PLAT-03): VS Code's setting or the system's. */
+body.vscode-reduce-motion *,
+body.vscode-reduce-motion *::before {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
