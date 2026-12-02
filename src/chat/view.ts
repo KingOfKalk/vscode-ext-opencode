@@ -105,8 +105,9 @@ export function viewMessage(message: Message, t: Translate): ViewMessage | undef
     role: 'assistant',
     parts: message.parts.map((part) => viewPart(part, t)),
   };
-  if (!message.complete) view.streaming = true;
+  // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.
   if (message.incomplete) view.incomplete = true;
+  else if (!message.complete) view.streaming = true;
   if (message.files && message.files.length > 0) view.files = [...message.files];
   return view;
 }

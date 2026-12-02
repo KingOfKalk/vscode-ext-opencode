@@ -130,11 +130,14 @@ export function toolOutput(content: unknown): string | undefined {
 }
 
 export function viewTool(part: ToolPart, t: Translate): ViewTool {
+  // A call the instance never ended stays so: interrupted, not running (SPEC-API-09).
+  const interrupted =
+    part.state === 'incomplete' && (part.status === 'streaming' || part.status === 'running');
   const view: ViewTool = {
     kind: 'tool',
     id: part.id,
     name: part.name,
-    status: part.status,
+    status: interrupted ? 'interrupted' : part.status,
     icon: toolIcon(part.name),
     input: part.input === undefined ? '' : displayJson(part.input),
   };

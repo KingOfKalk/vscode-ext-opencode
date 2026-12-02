@@ -104,6 +104,7 @@ const STATUS_ICONS: Record<ViewTool['status'], string> = {
   running: 'loading~spin',
   completed: 'check',
   error: 'error',
+  interrupted: 'circle-slash',
 };
 
 /** A duration in seconds with two significant digits, in the display language: "0.32 s". */
@@ -236,7 +237,8 @@ function PartView({
     case 'reasoning': {
       const block = blockKey(message.id, 'reasoning', index);
       // SPEC-CHAT-04 AC-2: expanded while its step runs, collapsed when it ended.
-      const open = context.expanded.get(block) ?? message.streaming === true;
+      const open =
+        context.expanded.get(block) ?? (message.streaming === true && message.incomplete !== true);
       return (
         <div
           {...elementProps('chat.reasoning-part', part.state)}
@@ -314,7 +316,7 @@ export class MessageView extends Component<MessageProps> {
         class={`oc-message oc-message-${message.role}`}
         data-message-id={message.id}
         aria-labelledby={heading}
-        aria-busy={message.streaming ? 'true' : undefined}
+        aria-busy={message.streaming && !message.incomplete ? 'true' : undefined}
       >
         <h2 {...elementProps('chat.message-heading')} class="oc-role" id={heading}>
           {message.role === 'user' ? strings.you : strings.assistant}

@@ -78,7 +78,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it | `expanded` |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
-| `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08) | `streaming`, `running`, `completed`, `error` |
+| `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08) | `streaming`, `running`, `completed`, `error`, `interrupted` |
 | `chat.tool-toggle` | Tool button | tool call | icon, name, target, status and duration; expands or collapses the call: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.tool-icon` | Tool icon | tool button | the codicon of the tool | – |
 | `chat.tool-name` | Tool name | tool button | the name of the tool | – |

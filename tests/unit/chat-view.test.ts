@@ -182,6 +182,32 @@ describe('viewMessages (SPEC-CHAT-02, SPEC-CHAT-04)', () => {
   });
 });
 
+describe('incomplete messages (SPEC-API-09)', () => {
+  it('shows a message the instance never finished as incomplete, no longer streaming', () => {
+    const store = storeWith();
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    store.applyEvent(
+      ev('session.tool.called', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_3',
+        id: 'call_9',
+        name: 'shell',
+        input: { command: 'sleep 9' },
+      }),
+    );
+    expect(viewMessages(store.messages('ses_a'), format).at(-1)).toMatchObject({
+      streaming: true,
+      parts: [{ status: 'running' }],
+    });
+    store.instanceEnded();
+    const view = viewMessages(store.messages('ses_a'), format).at(-1);
+    expect(view).toMatchObject({ incomplete: true, parts: [{ status: 'interrupted' }] });
+    expect(view?.streaming).toBeUndefined();
+  });
+});
+
 describe('PatchTracker (SPEC-API-10)', () => {
   const head = (store: SessionStore, older = false) => ({
     session: viewSession(store, {
@@ -371,6 +397,7 @@ describe('chatStrings (SPEC-PLAT-01)', () => {
       running: 'Running',
       completed: 'Done',
       error: 'Failed',
+      interrupted: 'Interrupted',
     });
     expect(strings.folder).toBe('Folder: {0}');
     expect(strings.deleted).toBe('This session was deleted.');

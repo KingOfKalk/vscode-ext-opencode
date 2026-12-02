@@ -111,7 +111,8 @@ export interface ViewConnection {
   retry: boolean;
 }
 
-export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error';
+/** `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). */
+export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error' | 'interrupted';
 
 /** A tool call as its block shows it (SPEC-CHAT-04). */
 export interface ViewTool {
@@ -158,7 +159,7 @@ export interface ViewMessage {
   text?: string;
   /** The parts of an assistant message. */
   parts?: ViewPart[];
-  /** The message is not complete yet. */
+  /** The message is not complete yet and still streams; never with `incomplete`. */
   streaming?: true;
   /** The instance ended before the message was saved (SPEC-API-09). */
   incomplete?: true;

@@ -135,6 +135,7 @@ const MESSAGES: ViewMessage[] = [
     parts: [
       { kind: 'reasoning', text: 'r', state: 'incomplete' },
       { kind: 'text', text: 't', state: 'incomplete' },
+      tool('c5', 'interrupted'),
     ],
   }),
 ];

@@ -440,13 +440,24 @@ describe('history rendering', () => {
       ).toBeNull();
     });
 
-    it('notes a message OpenCode never saved', async () => {
+    it('notes a message OpenCode never saved, and shows it as no longer streaming', async () => {
       await show([
-        assistant('msg_1', [{ kind: 'text', text: 'half', state: 'incomplete' }], {
-          streaming: true,
-          incomplete: true,
-        }),
+        assistant(
+          'msg_1',
+          [
+            { kind: 'reasoning', text: 'hmm', state: 'incomplete' },
+            { kind: 'text', text: 'half', state: 'incomplete' },
+            tool({ status: 'interrupted', output: undefined, duration: undefined }),
+          ],
+          { incomplete: true },
+        ),
       ]);
+      expect(screen.getByRole('article').getAttribute('aria-busy')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+      expect(screen.getByRole('button', { name: 'read src/a.ts, Interrupted' })).toBeTruthy();
+      expect(root.querySelector('.codicon-modifier-spin')).toBeNull();
       expect(
         within(screen.getByRole('article')).getByText(
           'Incomplete: OpenCode stopped before this was saved.',

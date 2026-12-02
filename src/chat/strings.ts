@@ -23,6 +23,7 @@ export function chatStrings(t: Translate): ChatStrings {
       running: t('Running'),
       completed: t('Done'),
       error: t('Failed'),
+      interrupted: t('Interrupted'),
     },
     seconds: t('{0} s', '{0}'),
     toolInput: t('Input'),

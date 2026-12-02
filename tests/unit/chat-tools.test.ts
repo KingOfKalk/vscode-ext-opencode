@@ -94,6 +94,15 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
       error: 'File not found: missing.txt',
       duration: 250,
     });
+    // A call the instance never ended: interrupted (SPEC-API-09).
+    expect(
+      viewTool({ ...part, status: 'running', state: 'incomplete', error: undefined }, format)
+        .status,
+    ).toBe('interrupted');
+    expect(
+      viewTool({ ...part, status: 'completed', state: 'incomplete', error: undefined }, format)
+        .status,
+    ).toBe('completed');
     // Still running, or the streamed input: no duration, the text as it came.
     expect(
       viewTool(
