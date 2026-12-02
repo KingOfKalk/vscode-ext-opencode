@@ -7,15 +7,21 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
+import { ProviderCheck } from '../../src/api/providers';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { Logger } from '../../src/log/logger';
+import { createSession } from '../../src/sessions/actions';
 import type { AssistantMessage } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
+import { sessionRows } from '../../src/ui/sessionRows';
+import { welcomeState } from '../../src/ui/sessionsWelcome';
+import { format } from '../unit/l10n-format';
 import {
   cleanUp,
   cliEnvironment,
   eventually,
+  KEY_VARIABLE,
   MODEL,
   PROVIDER,
   prepare,
@@ -70,6 +76,8 @@ interface Setup {
   manager: InstanceManager;
   store: SessionStore;
   connection: Connection;
+  /** The provider check of SPEC-CFG-09 on the same connection and store. */
+  providers: ProviderCheck;
   network: Network;
   mock: MockLlm;
   sandbox: Sandbox;
@@ -86,8 +94,16 @@ interface Setup {
  * The extension's own stack on one OpenCode: the instance manager with the real spawn code, the
  * connection, the store and the logger. Resolves when the connection is connected.
  */
-async function connect(binary: string, version: string): Promise<Setup> {
+async function connect(
+  binary: string,
+  version: string,
+  // `mockKey: false` leaves the environment variable of the mock provider unset: no provider is
+  // set up, as for a user who has not logged in (SPEC-CFG-09).
+  options: { mockKey?: boolean } = {},
+): Promise<Setup> {
   const { mock, sandbox } = await prepare();
+  const env: Record<string, string | undefined> = cliEnvironment(sandbox);
+  if (options.mockKey === false) delete env[KEY_VARIABLE];
   const lines: string[] = [];
   const logger = new Logger({
     trace: (m) => lines.push(`trace ${m}`),
@@ -109,7 +125,7 @@ async function connect(binary: string, version: string): Promise<Setup> {
         binary: checked,
         cwd: sandbox.work,
         db,
-        env: cliEnvironment(sandbox),
+        env,
         logLevel: 'INFO',
         password,
         signal,
@@ -127,7 +143,14 @@ async function connect(binary: string, version: string): Promise<Setup> {
     states.push(status.state);
     transitions.push({ state: status.state, at: Date.now() });
   });
+  const providers = new ProviderCheck({
+    connection,
+    store,
+    directory: () => sandbox.work,
+    log: logger,
+  });
   closers.push(async () => {
+    providers.dispose();
     connection.dispose();
     await manager.dispose();
   });
@@ -137,6 +160,7 @@ async function connect(binary: string, version: string): Promise<Setup> {
     manager,
     store,
     connection,
+    providers,
     network,
     mock,
     sandbox,
@@ -487,3 +511,100 @@ function lastAssistantText(setup: Setup, id: string): string {
 function writeEnv(sandbox: Sandbox): void {
   writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
 }
+
+describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version }) => {
+  const rowsOf = (setup: Setup, root: string) =>
+    sessionRows(setup.store, { root, now: Date.now(), language: 'en', t: format });
+
+  it('New session creates a session in the session root folder that appears in the store and in the rows (SPEC-SES-02 AC-1, SPEC-INST-12)', async () => {
+    const setup = await connect(binary, version);
+    const { client } = setup.connection;
+    if (!client) throw new Error('no client');
+    const created = await createSession(client, setup.sandbox.work);
+    if (!created.ok) throw new Error(`${created.type}: ${created.message}`);
+    await until('the store knows the session', () => setup.store.session(created.id) !== undefined);
+    expect(setup.store.session(created.id)).toMatchObject({
+      id: created.id,
+      directory: setup.sandbox.work,
+    });
+    expect(rowsOf(setup, setup.sandbox.work).map((row) => [row.id, row.status])).toEqual([
+      [created.id, 'idle'],
+    ]);
+
+    // A session in another folder is the same database's, but not this folder's (SPEC-INST-12).
+    const other = join(setup.sandbox.root, 'other');
+    mkdirSync(other);
+    const elsewhere = await createSession(client, other);
+    if (!elsewhere.ok) throw new Error(`${elsewhere.type}: ${elsewhere.message}`);
+    await until('the store knows it', () => setup.store.session(elsewhere.id) !== undefined);
+    expect(rowsOf(setup, setup.sandbox.work).map((row) => row.id)).toEqual([created.id]);
+    expect(rowsOf(setup, other).map((row) => row.id)).toEqual([elsewhere.id]);
+  });
+
+  it('reports a refused New session with the error type and message of OpenCode (overview §6)', async () => {
+    const setup = await connect(binary, version);
+    const { client } = setup.connection;
+    if (!client) throw new Error('no client');
+    // An empty folder is no location: OpenCode refuses, and the command shows what it said.
+    const refused = await createSession(client, '');
+    expect(refused).toMatchObject({ ok: false, type: expect.any(String) as string });
+    if (refused.ok) throw new Error('OpenCode accepted an empty directory');
+    expect(refused.type).not.toBe('');
+    expect(refused.message).not.toBe('');
+    // Nothing was created.
+    expect(setup.store.sessions()).toEqual([]);
+  });
+
+  it('lists a model of a provider with a key in the environment, so the provider check is ok (SPEC-CFG-09)', async () => {
+    const setup = await connect(binary, version);
+    await until('the provider check is ok', () => setup.providers.state === 'ok');
+    expect(setup.providers.blocksSending).toBe(false);
+    expect(
+      welcomeState({
+        status: setup.connection.status,
+        instance: setup.manager.state,
+        provider: setup.providers.state,
+        rows: 0,
+      }),
+    ).toBe('empty');
+    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
+    expect(catalog?.models).toEqual(
+      expect.arrayContaining([expect.objectContaining({ providerID: PROVIDER, id: MODEL })]),
+    );
+    expect(catalog?.integrations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: PROVIDER,
+          connections: [{ type: 'env', name: KEY_VARIABLE }],
+        }),
+      ]),
+    );
+  });
+
+  it('lists models but no login without a provider, so the provider check is none and the view says so (SPEC-CFG-09 AC-1)', async () => {
+    const setup = await connect(binary, version, { mockKey: false });
+    await until('the provider check is none', () => setup.providers.state === 'none', 30_000);
+    expect(setup.providers.blocksSending).toBe(true);
+    // The models are listed anyway (the built-in free provider, the configured one): only the
+    // connections of the integrations tell who is logged in.
+    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
+    expect(catalog?.models.length).toBeGreaterThan(0);
+    expect(catalog?.models).toEqual(
+      expect.arrayContaining([expect.objectContaining({ providerID: PROVIDER })]),
+    );
+    expect(
+      catalog?.integrations.filter(
+        (integration) =>
+          Array.isArray(integration.connections) && integration.connections.length > 0,
+      ),
+    ).toEqual([]);
+    expect(
+      welcomeState({
+        status: setup.connection.status,
+        instance: setup.manager.state,
+        provider: setup.providers.state,
+        rows: 0,
+      }),
+    ).toBe('noProvider');
+  });
+});

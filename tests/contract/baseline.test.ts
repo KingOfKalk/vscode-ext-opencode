@@ -140,6 +140,9 @@ const EVENTS = [
   'agent.updated',
   'model.updated',
   'provider.updated',
+  'integration.updated',
+  'credential.updated',
+  'credential.switched',
 ];
 
 describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
