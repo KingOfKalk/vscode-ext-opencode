@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
-import { ProviderCheck } from '../../src/api/providers';
+import { judgeCatalog, ProviderCheck } from '../../src/api/providers';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
 import { Logger } from '../../src/log/logger';
@@ -566,15 +566,22 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
   // `/api/provider` lists the active providers, all `enabled`; only a key in an environment
   // variable or a stored login is a connection of the integration. The built-in `opencode` provider
   // is listed from the bundled catalog, so no case needs the network.
-  const providerRecord = async (setup: Setup, id: string) => {
-    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
-    return {
-      provider: catalog?.providers.find((provider) => provider.id === id),
-      connections: catalog?.integrations.find((integration) => integration.id === id)?.connections,
-      models: catalog?.models.filter((model) => model.providerID === id) ?? [],
-      catalog,
-    };
-  };
+  // The catalog of a location settles in stages: first nothing, then (about 60 to 150 ms later,
+  // seen on 2.4.1 under load) the built-in `opencode` provider although the config disables it,
+  // then the final lists. The check can say "ok" on such a stage, so a test that looks at the
+  // catalog waits until it is the one it expects, polling with a bound, and does not read once.
+  type Catalog = NonNullable<Awaited<ReturnType<ApiClient['catalog']>>>;
+  const settled = async (setup: Setup, ready: (catalog: Catalog) => boolean): Promise<Catalog> =>
+    eventually('the catalog has settled', async () => {
+      const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
+      return catalog && ready(catalog) ? catalog : undefined;
+    });
+  const providerIDs = (catalog: Catalog) => catalog.providers.map((provider) => provider.id);
+  const recordOf = (catalog: Catalog, id: string) => ({
+    provider: catalog.providers.find((provider) => provider.id === id),
+    connections: catalog.integrations.find((integration) => integration.id === id)?.connections,
+    models: catalog.models.filter((model) => model.providerID === id),
+  });
   const PROBE_MODEL = {
     name: 'M',
     cost: { input: 1, output: 2 },
@@ -598,9 +605,14 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
         rows: 0,
       }),
     ).toBe('empty');
-    const { connections, models } = await providerRecord(setup, PROVIDER);
+    const catalog = await settled(setup, (found) => {
+      const { connections } = recordOf(found, PROVIDER);
+      return Array.isArray(connections) && connections.length === 1;
+    });
+    const { connections, models } = recordOf(catalog, PROVIDER);
     expect(connections).toEqual([{ type: 'env', name: KEY_VARIABLE }]);
     expect(models).toEqual(expect.arrayContaining([expect.objectContaining({ id: MODEL })]));
+    expect(judgeCatalog(catalog)).toBe('ok');
   });
 
   // The free provider is disabled in these cases, so that rule (c) alone makes the check ok.
@@ -631,30 +643,29 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
           providers: { probe: provider(url) },
         }),
       });
-      await until('the provider check is ok', () => setup.providers.state === 'ok');
-      const {
-        provider: listed,
-        connections,
-        models,
-        catalog,
-      } = await providerRecord(setup, 'probe');
+      // Not "the check is ok" alone: it can be ok on the stage that still lists `opencode`.
+      const catalog = await settled(setup, (found) => providerIDs(found).join() === 'probe');
+      const { provider: listed, connections, models } = recordOf(catalog, 'probe');
       expect(listed).toMatchObject({ id: 'probe', activation: 'enabled' });
       // No login of any kind: the rule that counts it is "OpenCode reports it enabled".
       expect(connections ?? []).toEqual([]);
       expect(models.length).toBe(1);
-      expect(catalog?.providers.map((entry) => entry.id)).toEqual(['probe']);
+      expect(judgeCatalog(catalog)).toBe('ok');
+      await until('the provider check is ok', () => setup.providers.state === 'ok');
     },
   );
 
   it('SPEC-CFG-09 (b): the free built-in provider with nothing configured is listed offline, so the check is ok', async () => {
     const setup = await connect(binary, version, { mockKey: false, userConfig: () => ({}) });
-    await until('the provider check is ok', () => setup.providers.state === 'ok');
-    const { provider, connections, models, catalog } = await providerRecord(setup, 'opencode');
+    const catalog = await settled(setup, (found) => providerIDs(found).includes('opencode'));
+    const { provider, connections, models } = recordOf(catalog, 'opencode');
     expect(provider).toMatchObject({ id: 'opencode', activation: 'enabled' });
     expect(connections ?? []).toEqual([]);
     expect(models.length).toBeGreaterThan(0);
     // Nothing else is listed: no provider of the config, no catalog provider without a login.
-    expect(catalog?.providers.map((entry) => entry.id)).toEqual(['opencode']);
+    expect(providerIDs(catalog)).toEqual(['opencode']);
+    expect(judgeCatalog(catalog)).toBe('ok');
+    await until('the provider check is ok', () => setup.providers.state === 'ok');
   });
 
   it('SPEC-CFG-09: with the free provider disabled and nothing else configured the catalog stays empty, so the check stays unknown and shows no hint', async () => {
@@ -665,9 +676,17 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
     // Read again after 1, 2 and 4 s, then it is `unknown`: an empty catalog looks like one that
     // has not loaded (SPEC-CFG-09), and nothing is blocked.
     await until('the provider check gave up', () => setup.providers.state === 'unknown', 30_000);
-    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
-    expect(catalog?.providers).toEqual([]);
-    expect(catalog?.models).toEqual([]);
-    expect(setup.providers.state).toBe('unknown');
+    // The catalog passes a stage that still lists the disabled `opencode` provider (see
+    // `settled`): wait for the final, empty lists, and for the check to end on `unknown` again.
+    const catalog = await settled(
+      setup,
+      (found) => found.providers.length === 0 && found.models.length === 0,
+    );
+    expect(judgeCatalog(catalog)).toBe('loading');
+    await until(
+      'the provider check ends unknown',
+      () => setup.providers.state === 'unknown',
+      30_000,
+    );
   });
 });
