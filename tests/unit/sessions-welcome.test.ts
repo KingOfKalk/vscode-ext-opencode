@@ -7,6 +7,7 @@ import type { ConnectionStatus } from '../../src/api/connection';
 import type { ProviderState } from '../../src/api/providers';
 import type { InstanceFailure, InstanceState } from '../../src/instance/manager';
 import {
+  folderInUse,
   treeMessage,
   viewDescription,
   type WelcomeState,
@@ -182,10 +183,26 @@ describe('treeMessage', () => {
   });
 });
 
-describe('viewDescription (SPEC-INST-12 AC-1)', () => {
+describe('folderInUse and viewDescription (SPEC-INST-12 AC-1)', () => {
+  const api = { name: 'api', scheme: 'file' };
+  const web = { name: 'web', scheme: 'file' };
+  const remote = { name: 'remote', scheme: 'vscode-vfs' };
+
+  it('is the first folder, as the instance takes it, if it is on disk', () => {
+    expect(folderInUse([api, web])).toBe(api);
+    expect(folderInUse([remote, api])).toBeUndefined();
+    expect(folderInUse([])).toBeUndefined();
+    expect(folderInUse(undefined)).toBeUndefined();
+  });
+
   it('names the folder in use in a multi-root workspace only', () => {
-    expect(viewDescription(['api', 'web'])).toBe('api');
-    expect(viewDescription(['api'])).toBeUndefined();
+    expect(viewDescription([api, web])).toBe('api');
+    expect(viewDescription([api])).toBeUndefined();
     expect(viewDescription([])).toBeUndefined();
+    expect(viewDescription(undefined)).toBeUndefined();
+  });
+
+  it('names no folder when the first one is not on disk: the instance runs in the home directory', () => {
+    expect(viewDescription([remote, api])).toBeUndefined();
   });
 });

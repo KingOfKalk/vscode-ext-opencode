@@ -10,7 +10,13 @@ import { CONTEXT, COMMANDS, VIEWS } from '../ids';
 import type { InstanceManager } from '../instance/manager';
 import type { SessionStore } from '../store/store';
 import { type SessionRow, sessionRows } from './sessionRows';
-import { treeMessage, viewDescription, type WelcomeState, welcomeState } from './sessionsWelcome';
+import {
+  folderInUse,
+  treeMessage,
+  viewDescription,
+  type WelcomeState,
+  welcomeState,
+} from './sessionsWelcome';
 import { Throttle } from './throttle';
 
 const t = vscode.l10n.t;
@@ -54,6 +60,8 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
       }),
       deps.connection.onDidChangeState(refresh),
       deps.providers.onDidChange(refresh),
+      // The folder in use, its description and the notice about it follow the workspace folders.
+      vscode.workspace.onDidChangeWorkspaceFolders(refresh),
       deps.manager.onDidChangeState(({ state }) => {
         // Trust granted (SPEC-INST-10 AC-2): back to idle, and the visible view starts it again.
         if (state === 'idle') this.startIfVisible();
@@ -117,7 +125,10 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
       language: vscode.env.language,
       t,
     });
-    const folders = vscode.workspace.workspaceFolders;
+    const folders = vscode.workspace.workspaceFolders?.map((folder) => ({
+      name: folder.name,
+      scheme: folder.uri.scheme,
+    }));
     const input = {
       status: connection.status,
       instance: manager.state,
@@ -129,11 +140,8 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
       this.welcome = welcome;
       void vscode.commands.executeCommand('setContext', CONTEXT.sessionsWelcome, welcome);
     }
-    this.view.message = treeMessage(
-      { ...input, hasFolder: folders?.[0]?.uri.scheme === 'file' },
-      t,
-    );
-    this.view.description = viewDescription(folders?.map((folder) => folder.name) ?? []);
+    this.view.message = treeMessage({ ...input, hasFolder: folderInUse(folders) !== undefined }, t);
+    this.view.description = viewDescription(folders);
     this.changed.fire();
   }
 }

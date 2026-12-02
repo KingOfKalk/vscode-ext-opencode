@@ -2,13 +2,21 @@
 // with the stand-in `vscode`: rows from the store, the throttled refresh, the lazy start, the
 // welcome context key and the notices.
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
-import type { Connection, ConnectionStatus } from '../../src/api/connection';
+
 import type { ProviderCheck, ProviderState } from '../../src/api/providers';
-import type { InstanceState, StateChange } from '../../src/instance/manager';
+import { Connection, type ConnectionStatus } from '../../src/api/connection';
+import type { CheckedBinary, CheckOutcome } from '../../src/instance/binary';
+import {
+  type InstanceFailure,
+  InstanceManager,
+  type InstanceState,
+  type StateChange,
+} from '../../src/instance/manager';
+import { type RunningInstance, StartError } from '../../src/instance/process';
 import { SessionStore } from '../../src/store/store';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { SessionsView } from '../../src/ui/sessionsView';
-import { type FakeTreeView, type MarkdownString, mock } from './vscode-mock';
+import { type FakeFolders, type FakeTreeView, type MarkdownString, mock } from './vscode-mock';
 
 const ROOT = '/work/api';
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -19,6 +27,9 @@ class FakeConnection {
   onDidChangeState(listener: (status: ConnectionStatus) => void) {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
+  }
+  get listenerCount(): number {
+    return this.listeners.size;
   }
   set(status: ConnectionStatus): void {
     this.status = status;
@@ -33,6 +44,9 @@ class FakeManager {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
   }
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
   set(state: InstanceState): void {
     this.state = state;
     for (const listener of [...this.listeners]) listener({ state });
@@ -45,6 +59,9 @@ class FakeProviders {
   onDidChange(listener: (state: ProviderState) => void) {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
+  }
+  get listenerCount(): number {
+    return this.listeners.size;
   }
   set(state: ProviderState): void {
     this.state = state;
@@ -245,24 +262,84 @@ describe('SessionsView', () => {
   });
 
   describe('welcome content (context key opencode.sessions.welcome)', () => {
-    it('follows the instance, the connection and the provider check', () => {
-      const connected: ConnectionStatus = { state: 'connected', version: '2.4.2' };
-      manager.set('checking');
-      connection.set({ state: 'connecting' });
-      manager.set('running');
-      connection.set(connected);
-      providers.set('checking');
-      providers.set('ok');
-      providers.set('none');
-      connection.set({ state: 'error', reason: { kind: 'untrusted' } });
-      connection.set({
+    it('follows the instance, the connection and the provider check, with every welcome content on the way', () => {
+      const failure = (kind: InstanceFailure): ConnectionStatus => ({
         state: 'error',
-        reason: { kind: 'failed', failure: { kind: 'notFound', configured: '' } },
+        reason: { kind: 'failed', failure: kind },
       });
-      vi.advanceTimersByTime(1000);
-      // The refresh is throttled: the last state of each 250 ms shows, the key is set on change.
-      expect(welcomes().at(-1)).toBe('notFound');
-      expect(welcomes()[0]).toBe('connecting');
+      const steps: [string, () => void, string][] = [
+        ['idle, before the first use', () => undefined, 'connecting'],
+        [
+          'checking the binary',
+          () => {
+            // As in the extension: the connection follows the manager before the view does.
+            connection.set({ state: 'connecting' });
+            manager.set('checking');
+          },
+          'connecting',
+        ],
+        [
+          'connected, first provider check on its way',
+          () => {
+            manager.set('running');
+            providers.set('checking');
+            connection.set({ state: 'connected', version: '2.4.2' });
+          },
+          'connecting',
+        ],
+        ['a provider is set up', () => providers.set('ok'), 'empty'],
+        ['no provider', () => providers.set('none'), 'noProvider'],
+        [
+          'restricted mode',
+          () => connection.set({ state: 'error', reason: { kind: 'untrusted' } }),
+          'untrusted',
+        ],
+        [
+          'binary not found',
+          () => connection.set(failure({ kind: 'notFound', configured: '' })),
+          'notFound',
+        ],
+        [
+          'binary too old',
+          () =>
+            connection.set(
+              failure({ kind: 'tooOld', path: '/x', version: '2.3.2', minimum: '2.4.1' }),
+            ),
+          'tooOld',
+        ],
+        [
+          'binary unusable',
+          () => connection.set(failure({ kind: 'versionTimeout', path: '/x' })),
+          'unusable',
+        ],
+        [
+          'server crashed',
+          () =>
+            connection.set(
+              failure({ kind: 'crashed', exit: { code: 1, signal: null }, stderrTail: [] }),
+            ),
+          'disconnected',
+        ],
+        ['stream lost', () => connection.set({ state: 'disconnected' }), 'disconnected'],
+        ['connected again', () => connection.set({ state: 'connected' }), 'noProvider'],
+      ];
+      for (const [name, act, expected] of steps) {
+        act();
+        vi.advanceTimersByTime(300);
+        expect(welcomes().at(-1), name).toBe(expected);
+      }
+      // The key is set when it changes: one entry per change of the sequence above.
+      expect(welcomes()).toEqual([
+        'connecting',
+        'empty',
+        'noProvider',
+        'untrusted',
+        'notFound',
+        'tooOld',
+        'unusable',
+        'disconnected',
+        'noProvider',
+      ]);
     });
 
     it('is set once per change, not per refresh', () => {
@@ -310,6 +387,23 @@ describe('SessionsView', () => {
   });
 
   describe('notices and description', () => {
+    const recreate = (folders: FakeFolders, rootFolder = ROOT) => {
+      view.dispose();
+      mock.reset();
+      mock.folders = folders;
+      view = new SessionsView({
+        store,
+        connection: connection as unknown as Connection,
+        manager,
+        providers: providers as unknown as ProviderCheck,
+        rootFolder: () => rootFolder,
+        start,
+      });
+    };
+    const API = { name: 'api', uri: { scheme: 'file', fsPath: '/work/api' } };
+    const WEB = { name: 'web', uri: { scheme: 'file', fsPath: '/work/web' } };
+    const NO_FOLDER = 'No folder is open: sessions are not tied to a project.';
+
     it('says why the server is not usable above the rows', () => {
       manager.set('failed');
       connection.set({
@@ -323,36 +417,13 @@ describe('SessionsView', () => {
     });
 
     it('says that no folder is open, and the sessions are the home directory’s (SPEC-INST-12 AC-1)', () => {
-      view.dispose();
-      mock.reset();
-      mock.folders = undefined;
-      view = new SessionsView({
-        store,
-        connection: connection as unknown as Connection,
-        manager,
-        providers: providers as unknown as ProviderCheck,
-        rootFolder: () => '/home/dev',
-        start,
-      });
-      expect(treeView().message).toBe('No folder is open: sessions are not tied to a project.');
+      recreate(undefined, '/home/dev');
+      expect(treeView().message).toBe(NO_FOLDER);
       expect(treeView().description).toBeUndefined();
     });
 
     it('names the folder in use in a multi-root workspace (SPEC-INST-12 AC-1)', () => {
-      view.dispose();
-      mock.reset();
-      mock.folders = [
-        { name: 'api', uri: { scheme: 'file', fsPath: '/work/api' } },
-        { name: 'web', uri: { scheme: 'file', fsPath: '/work/web' } },
-      ];
-      view = new SessionsView({
-        store,
-        connection: connection as unknown as Connection,
-        manager,
-        providers: providers as unknown as ProviderCheck,
-        rootFolder: () => '/work/api',
-        start,
-      });
+      recreate([API, WEB]);
       expect(treeView().description).toBe('api');
       expect(treeView().message).toBeUndefined();
     });
@@ -361,16 +432,230 @@ describe('SessionsView', () => {
       expect(treeView().description).toBeUndefined();
       expect(treeView().message).toBeUndefined();
     });
+
+    it('names no folder, and says so, when the first folder is not on disk: the instance runs in the home directory', () => {
+      const remote = { name: 'remote', uri: { scheme: 'vscode-vfs', fsPath: '/remote' } };
+      recreate([remote, API], '/home/dev');
+      expect(treeView().description).toBeUndefined();
+      expect(treeView().message).toBe(NO_FOLDER);
+    });
+
+    it('follows the workspace folders when they change', () => {
+      expect(treeView().description).toBeUndefined();
+      mock.changeFolders([API, WEB]);
+      vi.advanceTimersByTime(300);
+      expect(treeView().description).toBe('api');
+      expect(treeView().message).toBeUndefined();
+      mock.changeFolders([WEB, API]);
+      vi.advanceTimersByTime(300);
+      expect(treeView().description).toBe('web');
+      mock.changeFolders(undefined);
+      vi.advanceTimersByTime(300);
+      expect(treeView().description).toBeUndefined();
+      expect(treeView().message).toBe(NO_FOLDER);
+      mock.changeFolders([API]);
+      vi.advanceTimersByTime(300);
+      expect(treeView().message).toBeUndefined();
+    });
   });
 
-  it('disposes the tree view and stops refreshing', () => {
-    const shown = treeView();
+  describe('a view that is visible when it is created', () => {
+    it('starts the instance at once (a restored window with the view open)', () => {
+      view.dispose();
+      mock.reset();
+      mock.viewVisible = true;
+      mock.folders = [{ uri: { scheme: 'file', fsPath: ROOT } }];
+      start.mockClear();
+      view = new SessionsView({
+        store,
+        connection: connection as unknown as Connection,
+        manager,
+        providers: providers as unknown as ProviderCheck,
+        rootFolder: () => ROOT,
+        start,
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      // The relative times move on while it is visible.
+      fill(session('S', NOW));
+      vi.advanceTimersByTime(300);
+      expect(rows()[0]?.description).toBe('now');
+      vi.advanceTimersByTime(60_000);
+      expect(rows()[0]?.description).toBe('1 min. ago');
+    });
+  });
+
+  describe('dispose', () => {
+    it('removes every subscription, not only the throttle, and starts nothing afterwards', () => {
+      view.dispose();
+      mock.reset();
+      mock.folders = [{ uri: { scheme: 'file', fsPath: ROOT } }];
+      const original = store.onDidChange.bind(store);
+      let storeSubscribed = 0;
+      let storeDisposed = 0;
+      vi.spyOn(store, 'onDidChange').mockImplementation((listener) => {
+        storeSubscribed++;
+        const subscription = original(listener);
+        return {
+          dispose: () => {
+            storeDisposed++;
+            subscription.dispose();
+          },
+        };
+      });
+      start.mockClear();
+      const fresh = new SessionsView({
+        store,
+        connection: connection as unknown as Connection,
+        manager,
+        providers: providers as unknown as ProviderCheck,
+        rootFolder: () => ROOT,
+        start,
+      });
+      view = fresh;
+      const shown = treeView();
+      expect([
+        storeSubscribed,
+        connection.listenerCount,
+        manager.listenerCount,
+        providers.listenerCount,
+        shown.visibilityListeners,
+        mock.foldersChanged.listenerCount,
+      ]).toEqual([1, 1, 1, 1, 1, 1]);
+
+      fresh.dispose();
+      expect(shown.disposed).toBe(true);
+      expect(storeDisposed).toBe(1);
+      expect([
+        connection.listenerCount,
+        manager.listenerCount,
+        providers.listenerCount,
+        shown.visibilityListeners,
+        mock.foldersChanged.listenerCount,
+      ]).toEqual([0, 0, 0, 0, 0]);
+
+      // Nothing the view listened to reaches it any more.
+      let refreshes = 0;
+      shown.provider.onDidChangeTreeData(() => refreshes++);
+      shown.setVisible(true);
+      manager.set('idle');
+      connection.set({ state: 'connecting' });
+      providers.set('none');
+      fill(session('S', NOW));
+      vi.advanceTimersByTime(120_000);
+      expect(start).not.toHaveBeenCalled();
+      expect(refreshes).toBe(0);
+    });
+
+    it('can be called twice', () => {
+      view.dispose();
+      expect(() => view.dispose()).not.toThrow();
+    });
+  });
+});
+
+describe('restricted mode (SPEC-INST-10 AC-1, AC-2)', () => {
+  let manager: InstanceManager;
+  let connection: Connection;
+  let view: SessionsView;
+  let trusted: boolean;
+  const check = vi.fn<() => Promise<CheckOutcome>>();
+  const spawn = vi.fn<(binary: CheckedBinary, signal: AbortSignal) => Promise<RunningInstance>>();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mock.reset();
+    mock.folders = [{ uri: { scheme: 'file', fsPath: ROOT } }];
+    trusted = false;
+    check.mockReset();
+    spawn.mockReset();
+    check.mockResolvedValue({
+      ok: true,
+      path: '/opt/opencode',
+      shell: false,
+      version: '2.4.2',
+      verdict: 'supported',
+    });
+    // A start that never ends by itself: only the abort of `dispose` ends it.
+    spawn.mockImplementation(
+      (_binary, signal) =>
+        new Promise<RunningInstance>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new StartError({ kind: 'aborted' })));
+        }),
+    );
+    const log = {
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      debug: () => undefined,
+      apiCall: () => undefined,
+      event: () => undefined,
+    };
+    const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    manager = new InstanceManager({ isTrusted: () => trusted, check, spawn, log });
+    connection = new Connection({ source: manager, store, log });
+    view = new SessionsView({
+      store,
+      connection,
+      manager,
+      providers: new FakeProviders() as unknown as ProviderCheck,
+      rootFolder: () => ROOT,
+      // What the host does for the view: the first use starts the instance.
+      start: () => void manager.start(),
+    });
+  });
+
+  afterEach(async () => {
     view.dispose();
-    expect(shown.disposed).toBe(true);
-    let refreshes = 0;
-    shown.provider.onDidChangeTreeData(() => refreshes++);
-    fill(session('S', NOW));
-    vi.advanceTimersByTime(1000);
-    expect(refreshes).toBe(0);
+    connection.dispose();
+    await manager.dispose();
+    vi.useRealTimers();
+  });
+
+  const welcome = () =>
+    mock.executed
+      .filter(([command, key]) => command === 'setContext' && key === 'opencode.sessions.welcome')
+      .map(([, , value]) => value)
+      .at(-1);
+
+  it('starts no OpenCode process while the workspace is untrusted, and the view says why', async () => {
+    const shown = mock.treeViews[0];
+    shown?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(manager.state).toBe('untrusted');
+    expect(check).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(welcome()).toBe('untrusted');
+    // Opening the view again does not start it either.
+    shown?.setVisible(false);
+    shown?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(check).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    // No Notification for it: the welcome content explains.
+    expect(mock.notifications).toEqual([]);
+  });
+
+  it('starts the instance without a reload once the workspace is trusted and the view is visible (AC-2)', async () => {
+    const shown = mock.treeViews[0];
+    shown?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(spawn).not.toHaveBeenCalled();
+    trusted = true;
+    manager.trustGranted();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(welcome()).toBe('connecting');
+  });
+
+  it('does not start when trust is granted while the view is hidden', async () => {
+    trusted = true;
+    manager.trustGranted();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(check).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    mock.treeViews[0]?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(spawn).toHaveBeenCalledTimes(1);
   });
 });

@@ -74,6 +74,10 @@ export class EventEmitter<T> {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
   };
+  /** How many listeners are subscribed. */
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
   fire(value: T): void {
     for (const listener of [...this.listeners]) listener(value);
   }
@@ -95,6 +99,8 @@ export interface FakeTreeView {
   disposed: boolean;
   /** Shows or hides the view, as VS Code does when the user opens or closes its container. */
   setVisible(visible: boolean): void;
+  /** How many listeners of `onDidChangeVisibility` are subscribed. */
+  readonly visibilityListeners: number;
   onDidChangeVisibility: (listener: (e: { visible: boolean }) => void) => { dispose(): void };
   dispose(): void;
 }
@@ -134,6 +140,8 @@ export const mock = {
   channels: new Map<string, FakeChannel>(),
   statusBarItems: [] as FakeStatusBarItem[],
   treeViews: [] as FakeTreeView[],
+  /** Whether a tree view is visible when it is created (a restored window with the view open). */
+  viewVisible: false,
   /** What the user picks in `showQuickPick`: given the items, the one to pick. */
   pick: undefined as ((items: unknown[]) => unknown) | undefined,
   /** The options and items of every `showQuickPick`. */
@@ -164,6 +172,7 @@ export const mock = {
     mock.channels.clear();
     mock.statusBarItems.length = 0;
     mock.treeViews.length = 0;
+    mock.viewVisible = false;
     mock.pick = undefined;
     mock.quickPicks.length = 0;
     mock.notifications.length = 0;
@@ -221,7 +230,7 @@ export const window = {
     const view: FakeTreeView = {
       id,
       provider: options.treeDataProvider,
-      visible: false,
+      visible: mock.viewVisible,
       message: undefined,
       description: undefined,
       disposed: false,
@@ -230,6 +239,9 @@ export const window = {
         visibility.fire({ visible });
       },
       onDidChangeVisibility: visibility.event,
+      get visibilityListeners() {
+        return visibility.listenerCount;
+      },
       dispose: () => {
         view.disposed = true;
       },

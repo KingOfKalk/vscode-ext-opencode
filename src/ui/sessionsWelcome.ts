@@ -91,7 +91,30 @@ export function treeMessage(input: MessageInput, t: Translate): string | undefin
   return lines.length === 0 ? undefined : lines.join('\n');
 }
 
-/** The folder in use as the view's description, in multi-root workspaces only (SPEC-INST-12). */
-export function viewDescription(folderNames: readonly string[]): string | undefined {
-  return folderNames.length > 1 ? folderNames[0] : undefined;
+/** A workspace folder as the view needs it. */
+export interface WorkspaceFolderInfo {
+  name: string;
+  /** `uri.scheme`: `file` for a folder on disk. */
+  scheme: string;
+}
+
+/**
+ * The folder the instance runs in and new sessions go to (SPEC-INST-12): the first folder, as
+ * `sessionRoot` takes it, if it is on disk; undefined otherwise (the home directory is used).
+ */
+export function folderInUse(
+  folders: readonly WorkspaceFolderInfo[] | undefined,
+): WorkspaceFolderInfo | undefined {
+  const first = folders?.[0];
+  return first?.scheme === 'file' ? first : undefined;
+}
+
+/**
+ * The folder in use as the view's description, in multi-root workspaces only (SPEC-INST-12). It
+ * names the same folder `folderInUse` and the notice "no folder is open" go by.
+ */
+export function viewDescription(
+  folders: readonly WorkspaceFolderInfo[] | undefined,
+): string | undefined {
+  return (folders?.length ?? 0) > 1 ? folderInUse(folders)?.name : undefined;
 }
