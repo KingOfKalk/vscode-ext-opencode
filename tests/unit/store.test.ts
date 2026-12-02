@@ -1271,6 +1271,21 @@ describe('message versions and history pages (SPEC-API-10)', () => {
     expect(store.olderCursor('ses_1')).toBeUndefined();
   });
 
+  it('drops the older pages when the latest page does not reach them: no hole after a long gap', () => {
+    apply(create('ses_1'));
+    store.applyHistory('ses_1', page(100, 50), [], 'cursor-1');
+    store.prependHistory('ses_1', page(50, 50), 'cursor-2');
+    expect(ids()).toHaveLength(100);
+    // A resync after 60 new messages: its latest page (a full one) shares no message with them.
+    store.applyHistory('ses_1', page(160, 50), [], 'cursor-3');
+    expect(ids()).toEqual(
+      page(160, 50)
+        .map((message) => String(message.id))
+        .reverse(),
+    );
+    expect(store.olderCursor('ses_1')).toBe('cursor-3');
+  });
+
   it('forgets the cursor of a deleted session, and ignores a page of a session without history', () => {
     apply(create('ses_1'));
     store.applyHistory('ses_1', page(100, 3), [], 'cursor-1');

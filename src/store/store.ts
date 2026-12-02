@@ -400,11 +400,15 @@ export class SessionStore {
   ): void {
     const { state } = this;
     const durable = durableOf(rawMessages);
-    // Older pages loaded before stay in front of the latest page, with the cursor after them.
+    // Older pages loaded before stay in front of the latest page, with the cursor after them, but
+    // only when the page reaches them (a message in common): after more than a page of new
+    // messages (a long disconnect) they would leave a hole, so they go and the paging starts over.
+    // A page that is not full is the whole history: nothing older to keep either.
     const first = durable[0]?.time.created;
     const ids = new Set(durable.map((message) => message.id));
+    const overlaps = (earlier?.list() ?? []).some((message) => ids.has(message.id));
     const kept =
-      first === undefined
+      first === undefined || !overlaps || older === undefined
         ? []
         : (earlier?.list() ?? []).filter(
             (message) =>
