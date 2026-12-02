@@ -158,7 +158,8 @@ export function sessionRows(source: RowSource, options: RowOptions): SessionRow[
     );
   return sortSessions(sessions, (id) => source.displayStatus(id)).map((session) => {
     const status = source.displayStatus(session.id);
-    const title = session.title ?? t('Untitled session');
+    // An empty title (a rename to nothing) is none: the row would have no label.
+    const title = session.title?.trim() ? session.title : t('Untitled session');
     const words = statusLabel(status, t);
     const since = relativeTime(session.time.updated, now, language);
     const lines = [`**${escapeMarkdown(title)}**`, escapeMarkdown(t('Status: {0}', words))];

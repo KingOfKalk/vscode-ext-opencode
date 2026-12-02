@@ -202,6 +202,17 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
       description: 'jetzt',
     });
   });
+  it('names a session whose title is empty or blank like one without a title', () => {
+    for (const title of ['', '   ']) {
+      const [row] = rows(store([{ id: 'E', title, updated: NOW }]));
+      expect(row, JSON.stringify(title)).toMatchObject({
+        label: 'Untitled session',
+        accessibleLabel: 'Untitled session, Idle, last activity now',
+      });
+      expect(row?.tooltip.startsWith('**Untitled session**')).toBe(true);
+    }
+    expect(rows(store([{ id: 'E', title: ' x ', updated: NOW }]))[0]?.label).toBe(' x ');
+  });
 
   it('mentions an unattended session in the tooltip', () => {
     const unattended = store([{ id: 'U', updated: NOW }]);
