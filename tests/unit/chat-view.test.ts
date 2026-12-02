@@ -67,9 +67,11 @@ describe('tabTitle (SPEC-CHAT-01)', () => {
     expect([...tabTitle('y'.repeat(100))]).toHaveLength(40);
   });
 
-  it('never splits a character made of two UTF-16 units', () => {
-    const title = '😀'.repeat(45);
-    expect(tabTitle(title)).toBe(`${'😀'.repeat(39)}…`);
+  it('never splits a character: emoji, flags, families and accents count as one', () => {
+    expect(tabTitle('😀'.repeat(45))).toBe(`${'😀'.repeat(39)}…`);
+    expect(tabTitle('🇩🇪'.repeat(41))).toBe(`${'🇩🇪'.repeat(39)}…`);
+    expect(tabTitle('👨‍👩‍👧'.repeat(40))).toBe('👨‍👩‍👧'.repeat(40));
+    expect(tabTitle('e\u0301'.repeat(41))).toBe(`${'e\u0301'.repeat(39)}…`);
   });
 });
 

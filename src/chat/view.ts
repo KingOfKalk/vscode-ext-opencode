@@ -14,9 +14,14 @@ import { PROTOCOL } from './protocol';
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
 
-/** The title, cut to 40 characters (code points, so no emoji is split), the last one an ellipsis. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * The title, cut to 40 characters, the last one an ellipsis. Characters are graphemes, so no
+ * emoji, flag or accented letter is split.
+ */
 export function tabTitle(title: string): string {
-  const chars = [...title];
+  const chars = [...graphemes.segment(title)].map((part) => part.segment);
   return chars.length <= TITLE_LENGTH ? title : `${chars.slice(0, TITLE_LENGTH - 1).join('')}…`;
 }
 
