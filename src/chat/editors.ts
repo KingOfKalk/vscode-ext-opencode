@@ -17,7 +17,6 @@ import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from '
 import {
   type HostMessage,
   PROTOCOL,
-  type SavedState,
   type SendMessage,
   type ThemeKind,
   type WebviewMessage,
@@ -81,8 +80,6 @@ class ChatPanel {
   /** The store had the session once: when it is gone, it was deleted. */
   seen = false;
   deleted = false;
-  /** The last view state the webview saved (SPEC-CHAT-06). */
-  lastState: SavedState | undefined;
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -403,7 +400,8 @@ export class ChatEditors implements vscode.Disposable {
         return;
       }
       case 'stateSaved':
-        chat.lastState = message.state;
+        // Checked, not kept: nothing on the host reads the view state yet (VS Code keeps it for
+        // the serializer). Context chips (a later sub-issue) are the first to need it.
         return;
     }
   }
