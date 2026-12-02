@@ -8,6 +8,7 @@ import {
   Heights,
   keyAt,
   offsetOf,
+  plan,
   sameRange,
   visibleRange,
 } from '../../src/webview/virtual';
@@ -137,5 +138,30 @@ describe('highlight.js output (NFR-SEC-06)', () => {
     expect(highlight('x', '')).toEqual(['x']);
     const long = 'a'.repeat(100_001);
     expect(highlight(long, 'ts')).toEqual([long]);
+  });
+});
+
+describe('plan', () => {
+  const heights = new Heights();
+  for (const key of keys(100)) heights.set(key, 100);
+  const range = visibleRange(keys(100), heights, 5000, 500, 200);
+
+  it('renders the range between two spacers, and the focused message where it is', () => {
+    expect(plan(range, keys(100), heights)).toEqual({
+      before: 4800,
+      items: [48, 49, 50, 51, 52, 53, 54, 55, 56],
+      after: 4300,
+    });
+    expect(plan(range, keys(100), heights, 50).items).toHaveLength(9);
+    expect(plan(range, keys(100), heights, 10)).toEqual({
+      before: 1000,
+      items: [10, { gap: 3700 }, 48, 49, 50, 51, 52, 53, 54, 55, 56],
+      after: 4300,
+    });
+    expect(plan(range, keys(100), heights, 90)).toEqual({
+      before: 4800,
+      items: [48, 49, 50, 51, 52, 53, 54, 55, 56, { gap: 3300 }, 90],
+      after: 900,
+    });
   });
 });

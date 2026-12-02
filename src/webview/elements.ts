@@ -92,6 +92,7 @@ export const ELEMENT_STATES = {
   'chat.unknown-toggle': ['expanded'],
   'chat.unknown-json': [],
   'chat.incomplete-note': [],
+  'chat.history-spacer-between': [],
   'chat.history-spacer-after': [],
   'chat.jump-to-latest': [],
   'chat.jump-icon': [],

@@ -171,6 +171,25 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     if (log)
       scrollTo(layOut(log, { scrollHeight: 3000, clientHeight: 500, scrollTop: 0 }) && log, 100);
   },
+  // A long history with the focus in its first message, scrolled to the end: the focused message
+  // stays rendered, a spacer between.
+  init({
+    messages: [
+      assistant('msg_f', { parts: [tool('c9', 'completed')] }),
+      ...Array.from({ length: 60 }, (_, index): ViewMessage => ({
+        id: `msg_x${String(index)}`,
+        role: 'user',
+        text: 'x',
+      })),
+    ],
+  }),
+  () => {
+    const log = document.querySelector<HTMLElement>('[role="log"]');
+    log?.querySelector<HTMLElement>('button[data-block]')?.focus();
+    if (log)
+      scrollTo(layOut(log, { scrollHeight: 8000, clientHeight: 500, scrollTop: 0 }) && log, 7000);
+  },
+  init({ messages: MESSAGES }),
   ...STATUSES.map((status): HostMessage => ({
     type: 'patch',
     protocol: PROTOCOL,

@@ -542,6 +542,24 @@ describe('history rendering', () => {
       expect(middle.some((entry) => entry.includes('Message 0'))).toBe(false);
     });
 
+    it('keeps the message with the focus rendered when it scrolls out of the window (SPEC-PLAT-02)', async () => {
+      await show([assistant('msg_000', [tool()]), ...many(199, 1)]);
+      const log = screen.getByRole('log');
+      const button = screen.getByRole('button', { name: /^read src\/a.ts/ });
+      button.focus();
+      layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+      scrollTo(log, 12_000);
+      await act(() => undefined);
+      expect(screen.getAllByRole('article').length).toBeLessThan(40);
+      expect(button.isConnected).toBe(true);
+      expect(document.activeElement).toBe(button);
+      // Once the focus leaves the history, the message may go.
+      screen.getByRole('textbox').focus();
+      scrollTo(log, 15_000);
+      await act(() => undefined);
+      expect(button.isConnected).toBe(false);
+    });
+
     it('keeps the first visible message in place when an older page comes in above it (scroll anchoring)', async () => {
       await show(many(50, 100), { history: { older: true, loadingOlder: false } });
       const log = screen.getByRole('log');

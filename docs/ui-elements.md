@@ -98,6 +98,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.unknown-toggle` | Unknown part button | unknown part | "Unknown content: type"; expands or collapses its data: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
 | `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
+| `chat.history-spacer-between` | Spacer between | history, between the message with the focus and the rendered ones | stands in for the messages between them, so that the focused message stays rendered (SPEC-PLAT-02) | – |
 | `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
 | `chat.jump-to-latest` | Jump to latest | bottom right of the history, while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
 | `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |

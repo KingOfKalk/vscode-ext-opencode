@@ -10,7 +10,16 @@ import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
 import { Codicon, MessageView, type PartsContext } from './parts';
 import type { ChatState, WebviewApi } from './state';
-import { all, Heights, keyAt, offsetOf, type Range, sameRange, visibleRange } from './virtual';
+import {
+  all,
+  Heights,
+  keyAt,
+  offsetOf,
+  plan,
+  type Range,
+  sameRange,
+  visibleRange,
+} from './virtual';
 
 /** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
 export const FOLLOW_PX = 40;
@@ -61,6 +70,8 @@ export function History({ state, api, changed, controls, context }: Props) {
   /** The first message when an older page was asked for: one request per page. */
   const asked = useRef<string | undefined>(undefined);
   const rendered = useRef<Range>(all(0));
+  /** The message that holds the focus: it stays rendered (SPEC-PLAT-02). */
+  const focused = useRef<string | undefined>(undefined);
 
   const messages = state.messages.value;
   const history = state.history.value;
@@ -77,6 +88,8 @@ export function History({ state, api, changed, controls, context }: Props) {
         )
       : all(keys.length);
   rendered.current = range;
+  const focusedIndex = focused.current === undefined ? -1 : keys.indexOf(focused.current);
+  const drawn = plan(range, keys, heights, focusedIndex);
 
   /** Where the list begins in the scrolled content. */
   const listTop = () => before.current?.offsetTop ?? 0;
@@ -174,10 +187,13 @@ export function History({ state, api, changed, controls, context }: Props) {
     /** The anchor is not rendered yet: keep it for the next render. */
     let pending = false;
     const shown = articles();
-    shown.forEach((article, index) => {
-      const next = shown[index + 1] ?? after.current;
-      if (next) heights.set(article.dataset.messageId ?? '', next.offsetTop - article.offsetTop);
-    });
+    for (const article of shown) {
+      // Up to what follows it: the next message or a spacer.
+      const next = article.nextElementSibling;
+      if (next instanceof HTMLElement) {
+        heights.set(article.dataset.messageId ?? '', next.offsetTop - article.offsetTop);
+      }
+    }
     heights.keep(new Set(keys));
 
     const saved = state.scrollAnchor.peek();
@@ -266,6 +282,16 @@ export function History({ state, api, changed, controls, context }: Props) {
           loadOlder();
           changed();
         }}
+        onFocusIn={(event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          focused.current =
+            target?.closest<HTMLElement>('[data-message-id]')?.dataset.messageId ?? undefined;
+        }}
+        onFocusOut={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && ref.current?.contains(next)) return;
+          focused.current = undefined;
+        }}
         onKeyDown={(event) => {
           // SPEC-PLAT-02: Page Up and Page Down scroll the history, also from a button in it.
           if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
@@ -291,17 +317,31 @@ export function History({ state, api, changed, controls, context }: Props) {
           ref={before}
           class="oc-spacer"
           aria-hidden="true"
-          style={{ height: `${String(range.before)}px` }}
+          style={{ height: `${String(drawn.before)}px` }}
         />
-        {messages.slice(range.start, range.end).map((message) => (
-          <MessageView key={message.id} message={message} context={context} />
-        ))}
+        {drawn.items.map((item) => {
+          if (typeof item !== 'number') {
+            return (
+              <div
+                key="oc-between"
+                {...elementProps('chat.history-spacer-between')}
+                class="oc-spacer"
+                aria-hidden="true"
+                style={{ height: `${String(item.gap)}px` }}
+              />
+            );
+          }
+          const message = messages[item];
+          return message ? (
+            <MessageView key={message.id} message={message} context={context} />
+          ) : null;
+        })}
         <div
           {...elementProps('chat.history-spacer-after')}
           ref={after}
           class="oc-spacer"
           aria-hidden="true"
-          style={{ height: `${String(range.after)}px` }}
+          style={{ height: `${String(drawn.after)}px` }}
         />
       </section>
       {!pinned && messages.length > 0 && (

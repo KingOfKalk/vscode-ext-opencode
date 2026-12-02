@@ -129,3 +129,43 @@ export function keyAt(
   }
   return undefined;
 }
+
+/** What the history renders: a spacer, messages by index and spacers between, a spacer. */
+export interface Plan {
+  before: number;
+  items: (number | { gap: number })[];
+  after: number;
+}
+
+/**
+ * The messages of `range`, plus the one at `keep` (it holds the focus) where it is, with a spacer
+ * between it and the range: a message with the focus is never unmounted by scrolling
+ * (SPEC-PLAT-02).
+ */
+export function plan(range: Range, keys: readonly string[], heights: Heights, keep?: number): Plan {
+  const items: Plan['items'] = [];
+  for (let index = range.start; index < range.end; index++) items.push(index);
+  if (keep === undefined || keep < 0 || keep >= keys.length) {
+    return { before: range.before, items, after: range.after };
+  }
+  if (keep >= range.start && keep < range.end) {
+    return { before: range.before, items, after: range.after };
+  }
+  const sum = (from: number, to: number) => {
+    let total = 0;
+    for (let index = from; index < to; index++) total += heights.get(keys[index] ?? '');
+    return total;
+  };
+  if (keep < range.start) {
+    return {
+      before: sum(0, keep),
+      items: [keep, { gap: sum(keep + 1, range.start) }, ...items],
+      after: range.after,
+    };
+  }
+  return {
+    before: range.before,
+    items: [...items, { gap: sum(range.end, keep) }, keep],
+    after: sum(keep + 1, keys.length),
+  };
+}
