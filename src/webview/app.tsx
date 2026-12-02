@@ -3,7 +3,7 @@
 // set as HTML (SPEC-CHAT-03 AC-3). Buttons run contributed commands through the host (FR-UI-01).
 import { useSignalEffect } from '@preact/signals';
 import { render } from 'preact';
-import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef } from 'preact/hooks';
 import {
   type ChatStrings,
   type ScrollAnchor,
@@ -245,7 +245,8 @@ export function App(props: Props) {
   const { state } = props;
   const session = state.session.value;
   const strings = state.strings.value;
-  useEffect(() => {
+  // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
+  useSignalEffect(() => {
     document.documentElement.lang = state.language.value;
     if (state.theme.value) document.body.dataset.theme = state.theme.value;
   });

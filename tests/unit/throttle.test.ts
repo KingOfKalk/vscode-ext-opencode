@@ -89,4 +89,22 @@ describe('Throttle (SPEC-API-10)', () => {
     throttle.trigger();
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it('flush runs at once inside the interval and drops the run that waited (SPEC-API-10 first token)', () => {
+    const run = vi.fn();
+    const throttle = new Throttle(run, 50);
+    throttle.trigger();
+    throttle.trigger();
+    vi.advanceTimersByTime(10);
+    throttle.flush();
+    expect(run).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(100);
+    expect(run).toHaveBeenCalledTimes(2);
+    // After the interval a trigger runs at once again.
+    throttle.trigger();
+    expect(run).toHaveBeenCalledTimes(3);
+    throttle.dispose();
+    throttle.flush();
+    expect(run).toHaveBeenCalledTimes(3);
+  });
 });

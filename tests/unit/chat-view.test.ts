@@ -1,0 +1,255 @@
+// SPEC-CHAT-01, -02, SPEC-API-10: what a chat editor shows, from a real session store, and the
+// patches with what changed.
+import { describe, expect, it } from 'vitest';
+import type { ApiEvent } from '../../src/api/events';
+import type { Json } from '../../src/api/json';
+import { chatStrings } from '../../src/chat/strings';
+import {
+  PatchTracker,
+  tabTitle,
+  viewConnection,
+  viewMessages,
+  viewSession,
+  type ViewState,
+} from '../../src/chat/view';
+import { SessionStore } from '../../src/store/store';
+import { format } from './l10n-format';
+
+let counter = 0;
+const ev = (type: string, data: Json): ApiEvent => {
+  counter++;
+  return { type, id: `evt_${String(counter)}`, created: 1000 + counter, data, raw: {} };
+};
+
+function storeWith(title?: string): SessionStore {
+  const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+  store.registerOpenSessions(() => ['ses_a']);
+  store.applySnapshot({
+    sessions: [{ id: 'ses_a', title, time: { created: 1, updated: 2 } }],
+    active: {},
+    permissions: [],
+    forms: [],
+    messages: new Map([
+      [
+        'ses_a',
+        [
+          {
+            id: 'msg_2',
+            type: 'assistant',
+            time: { created: 3, completed: 4 },
+            content: [
+              { type: 'reasoning', text: 'hmm', time: { completed: 4 } },
+              { type: 'text', text: 'Hello <b>you</b>' },
+              {
+                type: 'tool',
+                id: 'call_1',
+                name: 'read',
+                state: { status: 'completed', input: {} },
+              },
+              { type: 'future', x: 1 },
+            ],
+          },
+          { id: 'msg_1', type: 'user', text: 'Hi', time: { created: 2 } },
+        ],
+      ],
+    ]),
+    inbox: new Map(),
+  });
+  return store;
+}
+
+describe('tabTitle (SPEC-CHAT-01)', () => {
+  it('cuts the title at 40 characters with an ellipsis', () => {
+    expect(tabTitle('short')).toBe('short');
+    expect(tabTitle('x'.repeat(40))).toBe('x'.repeat(40));
+    expect(tabTitle('x'.repeat(41))).toBe(`${'x'.repeat(39)}…`);
+    expect([...tabTitle('y'.repeat(100))]).toHaveLength(40);
+  });
+
+  it('never splits a character made of two UTF-16 units', () => {
+    const title = '😀'.repeat(45);
+    expect(tabTitle(title)).toBe(`${'😀'.repeat(39)}…`);
+  });
+});
+
+describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
+  it('shows the title, the status in words with its icon, and the folder only when given', () => {
+    const store = storeWith('Fix the build');
+    expect(
+      viewSession(store, { sessionID: 'ses_a', deleted: false, folder: undefined, t: format }),
+    ).toEqual({
+      id: 'ses_a',
+      title: 'Fix the build',
+      status: 'idle',
+      statusText: 'Idle',
+      icon: 'circle-outline',
+      presence: 'known',
+    });
+    expect(
+      viewSession(store, { sessionID: 'ses_a', deleted: false, folder: 'api', t: format }).folder,
+    ).toBe('api');
+  });
+
+  it('names an untitled, an unknown and a deleted session', () => {
+    expect(
+      viewSession(storeWith(' '), {
+        sessionID: 'ses_a',
+        deleted: false,
+        folder: undefined,
+        t: format,
+      }).title,
+    ).toBe('Untitled session');
+    const store = storeWith();
+    expect(
+      viewSession(store, { sessionID: 'ses_x', deleted: false, folder: undefined, t: format })
+        .presence,
+    ).toBe('loading');
+    expect(
+      viewSession(store, { sessionID: 'ses_x', deleted: true, folder: undefined, t: format })
+        .presence,
+    ).toBe('deleted');
+  });
+
+  it('shows the connection state only when not connected, with Retry where the Status Bar has it', () => {
+    expect(viewConnection({ state: 'connected' }, format)).toEqual({
+      state: 'connected',
+      text: '',
+      retry: false,
+    });
+    expect(viewConnection({ state: 'connecting' }, format)).toEqual({
+      state: 'connecting',
+      text: 'OpenCode connecting',
+      retry: false,
+    });
+    expect(viewConnection({ state: 'disconnected' }, format)).toEqual({
+      state: 'disconnected',
+      text: 'OpenCode disconnected',
+      retry: true,
+    });
+    expect(viewConnection({ state: 'error', reason: { kind: 'untrusted' } }, format).retry).toBe(
+      false,
+    );
+  });
+});
+
+describe('viewMessages (SPEC-CHAT-02)', () => {
+  it('gives user and assistant messages as plain text and part headers, oldest first', () => {
+    expect(viewMessages(storeWith().messages('ses_a'))).toEqual([
+      { id: 'msg_1', role: 'user', text: 'Hi' },
+      {
+        id: 'msg_2',
+        role: 'assistant',
+        parts: [
+          { kind: 'reasoning', text: 'hmm', state: 'done' },
+          { kind: 'text', text: 'Hello <b>you</b>', state: 'done' },
+          { kind: 'tool', id: 'call_1', name: 'read', status: 'completed' },
+          { kind: 'unknown', type: 'future' },
+        ],
+      },
+    ]);
+  });
+});
+
+describe('PatchTracker (SPEC-API-10)', () => {
+  const state = (store: SessionStore): ViewState => ({
+    session: viewSession(store, {
+      sessionID: 'ses_a',
+      deleted: false,
+      folder: undefined,
+      t: format,
+    }),
+    connection: viewConnection({ state: 'connected' }, format),
+    messages: viewMessages(store.messages('ses_a')),
+  });
+
+  it('sends nothing when nothing changed, and only what changed otherwise', () => {
+    const store = storeWith('A');
+    const tracker = new PatchTracker();
+    tracker.reset(state(store));
+    expect(tracker.patch(state(store))).toBeUndefined();
+
+    store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'B' }));
+    const renamed = tracker.patch(state(store));
+    expect(renamed?.session?.title).toBe('B');
+    expect(renamed?.messages).toBeUndefined();
+    expect(renamed?.order).toBeUndefined();
+    expect(tracker.patch(state(store))).toBeUndefined();
+  });
+
+  it('sends a new message with the new order, then only its changes', () => {
+    const store = storeWith('A');
+    const tracker = new PatchTracker();
+    tracker.reset(state(store));
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    const started = tracker.patch(state(store));
+    expect(started?.order).toEqual(['msg_1', 'msg_2', 'msg_3']);
+    expect(started?.messages?.map((message) => message.id)).toEqual(['msg_3']);
+    expect(started?.session?.status).toBe('working');
+
+    store.applyEvent(
+      ev('session.text.delta', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_3',
+        ordinal: 0,
+        delta: 'Hel',
+      }),
+    );
+    const delta = tracker.patch(state(store));
+    expect(delta?.order).toBeUndefined();
+    expect(delta?.messages).toEqual([
+      {
+        id: 'msg_3',
+        role: 'assistant',
+        parts: [{ kind: 'text', text: 'Hel', state: 'streaming', gap: true }],
+        streaming: true,
+      },
+    ]);
+  });
+
+  it('reports the first token of a step once, so it goes out at once', () => {
+    const store = storeWith('A');
+    const tracker = new PatchTracker();
+    tracker.reset(state(store));
+    expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(false);
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    store.applyEvent(
+      ev('session.text.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', ordinal: 0 }),
+    );
+    // Started, but nothing to show yet.
+    expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(false);
+    store.applyEvent(
+      ev('session.text.delta', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_3',
+        ordinal: 0,
+        delta: 'H',
+      }),
+    );
+    expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(true);
+    tracker.patch(state(store));
+    expect(tracker.hasFirstToken(store.messages('ses_a'))).toBe(false);
+  });
+
+  it('sends the new order when a message is gone', () => {
+    const store = storeWith('A');
+    const tracker = new PatchTracker();
+    tracker.reset(state(store));
+    const next = state(store);
+    next.messages = next.messages.slice(1);
+    expect(tracker.patch(next)).toEqual({ type: 'patch', protocol: 1, order: ['msg_2'] });
+  });
+});
+
+describe('chatStrings (SPEC-PLAT-01)', () => {
+  it('keeps {0} for the webview to fill in', () => {
+    const strings = chatStrings(format);
+    expect(strings.tool).toBe('Tool: {0}');
+    expect(strings.folder).toBe('Folder: {0}');
+    expect(strings.deleted).toBe('This session was deleted.');
+  });
+});

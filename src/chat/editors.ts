@@ -293,6 +293,7 @@ export class ChatEditors implements vscode.Disposable {
 
   private updateTab(chat: ChatPanel): void {
     const record = this.deps.store.session(chat.sessionID);
+    if (record) chat.seen = true;
     const status = record ? this.deps.store.displayStatus(chat.sessionID) : undefined;
     chat.setTab(
       record?.title?.trim() || t('Untitled session'),
