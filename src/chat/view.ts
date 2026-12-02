@@ -102,9 +102,14 @@ export function viewMessages(messages: readonly Message[]): ViewMessage[] {
   return shown;
 }
 
-/** Whether an assistant message shows anything yet: its first token has arrived. */
+/**
+ * Whether an assistant message shows anything yet (its first token has arrived): a tool call, or
+ * text, also reasoning. An empty text or reasoning part that has only started is nothing.
+ */
 export function hasContent(message: ViewMessage): boolean {
-  return (message.parts ?? []).some((part) => part.kind !== 'text' || part.text !== '');
+  return (message.parts ?? []).some(
+    (part) => part.kind === 'tool' || part.kind === 'unknown' || part.text !== '',
+  );
 }
 
 export interface ViewState {

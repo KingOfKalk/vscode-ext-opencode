@@ -5,6 +5,7 @@ import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { chatStrings } from '../../src/chat/strings';
 import {
+  hasContent,
   PatchTracker,
   tabTitle,
   viewConnection,
@@ -207,6 +208,30 @@ describe('PatchTracker (SPEC-API-10)', () => {
         streaming: true,
       },
     ]);
+  });
+
+  it('counts an empty reasoning part as nothing to show, its first delta as the first token', () => {
+    expect(
+      hasContent({
+        id: 'm',
+        role: 'assistant',
+        parts: [{ kind: 'reasoning', text: '', state: 'streaming' }],
+      }),
+    ).toBe(false);
+    expect(
+      hasContent({
+        id: 'm',
+        role: 'assistant',
+        parts: [{ kind: 'reasoning', text: 'H', state: 'streaming' }],
+      }),
+    ).toBe(true);
+    expect(
+      hasContent({
+        id: 'm',
+        role: 'assistant',
+        parts: [{ kind: 'tool', id: 'c', name: 'read', status: 'streaming' }],
+      }),
+    ).toBe(true);
   });
 
   it('reports the first token of a step once, so it goes out at once', () => {
