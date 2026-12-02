@@ -229,6 +229,11 @@ export interface WebviewAction {
   command: string;
   /** `data-oc-id` of the button (docs/ui-elements.md). */
   element: string;
+  /**
+   * Whether the session must exist in the store. Instance and editor actions work without it:
+   * Retry is offered exactly when the session is not loaded, Close when it was deleted.
+   */
+  needsSession: boolean;
 }
 
 /**
@@ -237,9 +242,9 @@ export interface WebviewAction {
  */
 export const WEBVIEW_ACTIONS = {
   /** Closes the chat editor of a deleted session. */
-  close: { command: COMMANDS.chatClose, element: 'chat.close' },
+  close: { command: COMMANDS.chatClose, element: 'chat.close', needsSession: false },
   /** Starts or reconnects the instance (SPEC-API-04). */
-  retry: { command: COMMANDS.retry, element: 'chat.retry' },
+  retry: { command: COMMANDS.retry, element: 'chat.retry', needsSession: false },
 } as const satisfies Record<string, WebviewAction>;
 
 /** Texts longer than this (in UTF-16 units) are dropped: a draft, a message, a copy. */

@@ -2,7 +2,8 @@
 // message it gets from a chat editor before it acts on it.
 // 1. Shape: a known `type` with fields of the right types and sizes; anything else is dropped.
 //    Only the known fields are copied, nothing else of the message is passed on.
-// 2. Session: a session ID must be the one of the chat editor that sent it, and exist in the store.
+// 2. Session: a session ID must be the one of the chat editor that sent it, and exist in the store
+//    (except for the actions that do not need it, `needsSession`: Retry and Close).
 // 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`).
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
@@ -20,8 +21,9 @@ import {
 const MAX_ID_LENGTH = 256;
 /** Longer URLs are not opened. */
 const MAX_URL_LENGTH = 8192;
-const ALLOWED_COMMANDS: ReadonlySet<string> = new Set(
-  Object.values(WEBVIEW_ACTIONS).map((action) => action.command),
+/** The allowed commands, and whether each needs the session in the store. */
+const ALLOWED_COMMANDS: ReadonlyMap<string, boolean> = new Map(
+  Object.values(WEBVIEW_ACTIONS).map((action) => [action.command, action.needsSession]),
 );
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
@@ -124,10 +126,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       if (message.type === 'command' && !ALLOWED_COMMANDS.has(message.command)) {
         return { ok: false, reason: 'command-not-allowed' };
       }
-      // "Close" is what a chat editor of a deleted session offers.
-      const closing =
-        message.type === 'command' && message.command === WEBVIEW_ACTIONS.close.command;
-      if (!closing && !sender.exists(message.sessionID)) {
+      const needsSession =
+        message.type !== 'command' || (ALLOWED_COMMANDS.get(message.command) ?? true);
+      if (needsSession && !sender.exists(message.sessionID)) {
         return { ok: false, reason: 'unknown-session' };
       }
       return { ok: true, message };

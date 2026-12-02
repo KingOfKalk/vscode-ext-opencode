@@ -474,6 +474,26 @@ describe('ChatEditors', () => {
       expect(inits(restored)[0]).toMatchObject({ protocol: 1, sessionID: 'ses_b' });
     });
 
+    it('runs Retry from a restored chat editor whose session is not loaded (start failed)', async () => {
+      snapshot();
+      connection.set({ state: 'disconnected' });
+      const restored = await mock.restorePanel('opencode.chat', {
+        protocol: 1,
+        sessionID: 'ses_a',
+        draft: '',
+        contextItems: [],
+      });
+      restored.receive({ type: 'ready' });
+      expect(inits(restored)[0]).toMatchObject({
+        session: { presence: 'loading' },
+        connection: { state: 'disconnected', retry: true },
+      });
+      restored.receive({ type: 'command', command: COMMANDS.retry, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toContainEqual([COMMANDS.retry, 'ses_a']);
+      expect(debug).not.toHaveBeenCalled();
+    });
+
     it('closes a restored panel without a session ID', async () => {
       for (const state of [
         undefined,

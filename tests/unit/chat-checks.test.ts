@@ -83,19 +83,23 @@ describe('untrusted sender (overview §3.4)', () => {
       ok: false,
       reason: 'unknown-session',
     });
-    expect(
-      checkWebviewMessage(
-        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.retry.command },
-        gone,
-      ),
-    ).toEqual({ ok: false, reason: 'unknown-session' });
-    // "Close" is what the chat editor of a deleted session offers (SPEC-CHAT-01).
-    expect(
-      checkWebviewMessage(
-        { type: 'command', sessionID: 'ses_gone', command: WEBVIEW_ACTIONS.close.command },
-        gone,
-      ).ok,
-    ).toBe(true);
+    // Retry is offered when the session is not loaded (a failed start), Close when it was
+    // deleted (SPEC-CHAT-01): neither needs the session in the store. Rule 2 still holds.
+    for (const action of [WEBVIEW_ACTIONS.retry, WEBVIEW_ACTIONS.close]) {
+      expect(action.needsSession).toBe(false);
+      expect(
+        checkWebviewMessage(
+          { type: 'command', sessionID: 'ses_gone', command: action.command },
+          gone,
+        ),
+      ).toEqual({
+        ok: true,
+        message: { type: 'command', sessionID: 'ses_gone', command: action.command },
+      });
+      expect(
+        checkWebviewMessage({ type: 'command', sessionID: 'ses_x', command: action.command }, gone),
+      ).toEqual({ ok: false, reason: 'wrong-session' });
+    }
     expect(check({ type: 'send', sessionID: 'ses_a', text: 'x' }).ok).toBe(true);
   });
 
