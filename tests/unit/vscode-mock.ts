@@ -99,6 +99,15 @@ export interface FakeTreeView {
   dispose(): void;
 }
 
+export type FakeFolders = { name?: string; uri: { scheme: string; fsPath: string } }[] | undefined;
+
+export interface FakeTerminal {
+  /** What `createTerminal` got. */
+  options: unknown;
+  shown: number;
+  show(): void;
+}
+
 export const StatusBarAlignment = { Left: 1, Right: 2 } as const;
 
 export interface FakeStatusBarItem {
@@ -119,7 +128,7 @@ export const mock = {
   logLevel: 3,
   trusted: true,
   settings: new Map<string, unknown>(),
-  folders: undefined as { name?: string; uri: { scheme: string; fsPath: string } }[] | undefined,
+  folders: undefined as FakeFolders,
   /** `vscode.env.language`. */
   language: 'en',
   channels: new Map<string, FakeChannel>(),
@@ -130,7 +139,20 @@ export const mock = {
   /** The options and items of every `showQuickPick`. */
   quickPicks: [] as { items: unknown[]; options: unknown }[],
   notifications: [] as { kind: 'error' | 'warning' | 'info'; message: string; items: string[] }[],
-  terminals: [] as unknown[],
+  terminals: [] as FakeTerminal[],
+  /** Listeners of `workspace.onDidChangeWorkspaceFolders`. */
+  foldersChanged: new EventEmitter<unknown>(),
+  /** The user adds, removes or reorders workspace folders. */
+  changeFolders(folders: FakeFolders): void {
+    mock.folders = folders;
+    mock.foldersChanged.fire({});
+  },
+  /** Listeners of `window.onDidCloseTerminal`. */
+  terminalClosed: new EventEmitter<FakeTerminal>(),
+  /** The user (or the process) closes a terminal. */
+  closeTerminal(terminal: FakeTerminal): void {
+    mock.terminalClosed.fire(terminal);
+  },
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   executed: [] as unknown[][],
   reset(): void {
@@ -146,6 +168,8 @@ export const mock = {
     mock.quickPicks.length = 0;
     mock.notifications.length = 0;
     mock.terminals.length = 0;
+    mock.terminalClosed.dispose();
+    mock.foldersChanged.dispose();
     mock.commands.clear();
     mock.executed.length = 0;
   },
@@ -221,8 +245,12 @@ export const window = {
   showWarningMessage: notify('warning'),
   showInformationMessage: notify('info'),
   createTerminal: (options: unknown) => {
-    mock.terminals.push(options);
-    return { show: () => undefined };
+    const terminal: FakeTerminal = { options, shown: 0, show: () => terminal.shown++ };
+    mock.terminals.push(terminal);
+    return terminal;
+  },
+  onDidCloseTerminal: (listener: (terminal: FakeTerminal) => void) => {
+    return mock.terminalClosed.event(listener);
   },
 };
 
@@ -241,6 +269,7 @@ export const workspace = {
       mock.settings.has(key) ? (mock.settings.get(key) as T) : defaultValue,
   }),
   onDidGrantWorkspaceTrust: () => disposable,
+  onDidChangeWorkspaceFolders: mock.foldersChanged.event,
 };
 
 export const commands = {

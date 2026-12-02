@@ -251,6 +251,15 @@ export class InstanceHost implements vscode.Disposable {
       env: { OPENCODE_PASSWORD: instance.password },
       isTransient: true,
     });
+    // The provider check reads the catalog again when the terminal closes: the login is done by
+    // then. OpenCode's own `credential.updated` event does the same (debounced, SPEC-CFG-09); this
+    // covers an instance that does not send it.
+    const closed = vscode.window.onDidCloseTerminal((closing) => {
+      if (closing !== terminal) return;
+      closed.dispose();
+      this.providers.refresh();
+    });
+    this.disposables.push(closed);
     terminal.show();
     this.logger.info('Opened the login terminal');
   }
