@@ -1,4 +1,4 @@
-// The untrusted sender (overview §3.4): the webview renders model output, so the host checks every
+// The untrusted sender (overview Â§3.4): the webview renders model output, so the host checks every
 // message it gets from a chat editor before it acts on it.
 // 1. Shape: a known `type` with fields of the right types and sizes; anything else is dropped.
 //    Only the known fields are copied, nothing else of the message is passed on.
@@ -43,6 +43,15 @@ export interface SenderContext {
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 
+/**
+ * The characters of an OpenCode session ID (`ses_` and letters and digits in 2.4.1–2.4.3, pinned by
+ * the contract test `baseline` "creates, gets, lists, ... sessions"): anything else is no session.
+ */
+export const SESSION_ID = /^[A-Za-z0-9_-]{1,256}$/;
+
+const isSessionID = (value: unknown): value is string =>
+  typeof value === 'string' && SESSION_ID.test(value);
+
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
 
@@ -59,7 +68,7 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   if (!isRecord(value)) return undefined;
   const { protocol, sessionID, draft, contextItems } = value;
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) return undefined;
-  if (!isId(sessionID) || !isText(draft)) return undefined;
+  if (!isSessionID(sessionID) || !isText(draft)) return undefined;
   // Context chips come with a later sub-issue; until then the list is empty (protocol 1).
   if (!Array.isArray(contextItems) || contextItems.length > 0) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
@@ -81,13 +90,15 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
     case 'ready':
       return { type: 'ready' };
     case 'send':
-      return isId(raw.sessionID) && isText(raw.text)
+      return isSessionID(raw.sessionID) && isText(raw.text)
         ? { type: 'send', sessionID: raw.sessionID, text: raw.text }
         : undefined;
     case 'cancel':
-      return isId(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
+      return isSessionID(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
     case 'command':
-      return isId(raw.sessionID) && typeof raw.command === 'string' && raw.command.length <= 256
+      return isSessionID(raw.sessionID) &&
+        typeof raw.command === 'string' &&
+        raw.command.length <= 256
         ? { type: 'command', command: raw.command, sessionID: raw.sessionID }
         : undefined;
     case 'copy':
@@ -154,7 +165,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
  * `protocol`. The webview wrote that state, so it is checked like a message.
  */
 export function savedSessionID(state: unknown): string | undefined {
-  return isRecord(state) && isId(state.sessionID) ? state.sessionID : undefined;
+  return isRecord(state) && isSessionID(state.sessionID) ? state.sessionID : undefined;
 }
 
 /** The draft in the saved state of a restored chat editor, if it has one, whatever its `protocol`. */

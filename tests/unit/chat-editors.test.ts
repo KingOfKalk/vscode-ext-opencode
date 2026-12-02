@@ -552,13 +552,14 @@ describe('ChatEditors', () => {
       expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
     });
 
-    it('closes a restored panel without a session ID', async () => {
+    it('closes a restored panel without a valid session ID', async () => {
       for (const state of [
         undefined,
         {},
         { sessionID: 5 },
         { sessionID: '' },
         { sessionID: 'x'.repeat(257) },
+        { sessionID: '../ses_a' },
       ]) {
         const restored = await mock.restorePanel('opencode.chat', state);
         expect(restored.disposed, JSON.stringify(state)).toBe(true);

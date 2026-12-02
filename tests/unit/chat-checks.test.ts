@@ -28,6 +28,11 @@ describe('untrusted sender (overview §3.4)', () => {
       { type: 'send', sessionID: 'ses_a', text: 5 },
       { type: 'send', sessionID: '', text: 'x' },
       { type: 'send', sessionID: 'x'.repeat(257), text: 'x' },
+      // Not the characters of an OpenCode session ID.
+      { type: 'send', sessionID: 'ses_a/../x', text: 'x' },
+      { type: 'cancel', sessionID: 'ses a' },
+      { type: 'command', sessionID: 'ses_ä', command: WEBVIEW_ACTIONS.retry.command },
+      { type: 'stateSaved', state: { ...state, sessionID: 'ses_a?x=1' } },
       { type: 'send', sessionID: 'ses_a', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) },
       { type: 'cancel' },
       { type: 'command', sessionID: 'ses_a' },
