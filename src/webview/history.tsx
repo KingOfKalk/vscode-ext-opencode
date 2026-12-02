@@ -26,6 +26,8 @@ import {
 export const FOLLOW_PX = 40;
 /** SPEC-API-10: this close to the top, the next older page is asked for. */
 export const OLDER_PX = 200;
+/** SPEC-API-10: an older page that got no answer this long is asked for again on a scroll. */
+export const OLDER_RETRY_MS = 2000;
 /** Rendered before the viewport is known: the newest messages, where the history opens. */
 export const INITIAL_MESSAGES = 20;
 /** Rendered above and below the viewport, at least: scrolling shows no empty space. */
@@ -70,8 +72,13 @@ export function History({ state, api, changed, controls, context }: Props) {
    * was rendered, else where the heights put it.
    */
   const first = useRef<{ id: string; top: number; measured: boolean } | undefined>(undefined);
-  /** The first message when an older page was asked for: one request per page. */
-  const asked = useRef<string | undefined>(undefined);
+  /**
+   * The first message when an older page was asked for, when, and whether that request ended
+   * without the page: one request per page, again only on a scroll.
+   */
+  const asked = useRef<{ oldest: string; at: number; failed: boolean } | undefined>(undefined);
+  /** An older page was loading at the last layout. */
+  const wasLoading = useRef(false);
   const rendered = useRef<Range>(all(0));
   /** The message that holds the focus: it stays rendered (SPEC-PLAT-02). */
   const focused = useRef<string | undefined>(undefined);
@@ -140,7 +147,7 @@ export function History({ state, api, changed, controls, context }: Props) {
   };
 
   /** SPEC-API-10: at the top, the next older page, once per page. */
-  const loadOlder = () => {
+  const loadOlder = (byScroll: boolean) => {
     const element = ref.current;
     const paging = state.history.peek();
     if (!element || element.clientHeight === 0) return;
@@ -151,8 +158,15 @@ export function History({ state, api, changed, controls, context }: Props) {
     if (!paging.older || paging.loadingOlder) return;
     const oldest = state.messages.peek()[0]?.id;
     const sessionID = state.sessionID.peek();
-    if (oldest === undefined || sessionID === undefined || asked.current === oldest) return;
-    asked.current = oldest;
+    if (oldest === undefined || sessionID === undefined) return;
+    const last = asked.current;
+    if (last?.oldest === oldest) {
+      // The same page again only on a scroll of the user: after the request failed, or when it
+      // got no answer for a while (dropped). Never in a loop of renders.
+      const again = last.failed || Date.now() - last.at > OLDER_RETRY_MS;
+      if (!byScroll || !again) return;
+    }
+    asked.current = { oldest, at: Date.now(), failed: false };
     api.postMessage({ type: 'loadOlder', sessionID });
   };
 
@@ -237,7 +251,14 @@ export function History({ state, api, changed, controls, context }: Props) {
     }
     if (!pending) remember();
     reposition();
-    loadOlder();
+    // An older page that stopped loading without coming in failed: asked again on a scroll.
+    const paging = state.history.peek();
+    const request = asked.current;
+    if (request && wasLoading.current && !paging.loadingOlder && request.oldest === keys[0]) {
+      request.failed = true;
+    }
+    wasLoading.current = paging.loadingOlder;
+    loadOlder(false);
   };
   const latest = useRef(layout);
   latest.current = layout;
@@ -290,7 +311,7 @@ export function History({ state, api, changed, controls, context }: Props) {
           setPinned(follow.current);
           remember();
           reposition();
-          loadOlder();
+          loadOlder(true);
           changed();
         }}
         onFocusIn={(event) => {

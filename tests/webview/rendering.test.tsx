@@ -15,6 +15,7 @@ import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import hljs from 'highlight.js/lib/common';
 import { start } from '../../src/webview/app';
+import { OLDER_RETRY_MS } from '../../src/webview/history';
 import { layOut, scrollTo, stack } from './layout';
 
 const assistant = (
@@ -615,6 +616,37 @@ describe('history rendering', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+
+    it('asks for an older page again on a scroll when the request failed or got no answer', async () => {
+      vi.useFakeTimers();
+      await show(many(50, 100), { history: { older: true, loadingOlder: false } });
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 6000, clientHeight: 500, scrollTop: 5500 });
+      const requests = () =>
+        posted.filter((message) => (message as { type?: string }).type === 'loadOlder').length;
+      scrollTo(log, 50);
+      expect(requests()).toBe(1);
+      // It loads, then stops without a page (the request failed): no request until a scroll.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: true, loadingOlder: true },
+      });
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: true, loadingOlder: false },
+      });
+      expect(requests()).toBe(1);
+      scrollTo(log, 40);
+      expect(requests()).toBe(2);
+      // Dropped (no answer at all): again on a scroll after a while, not before.
+      scrollTo(log, 30);
+      expect(requests()).toBe(2);
+      vi.advanceTimersByTime(OLDER_RETRY_MS + 1);
+      scrollTo(log, 20);
+      expect(requests()).toBe(3);
     });
 
     it('keeps the message with the focus rendered when it scrolls out of the window (SPEC-PLAT-02)', async () => {
