@@ -1,0 +1,1160 @@
+// SPEC-API-03, -05, -06, -07, -08, -09: the session store, with plain events as OpenCode 2.4.x
+// sends them (shapes recorded by tests/contract/baseline.test.ts).
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ApiEvent } from '../../src/api/events';
+import type { Json } from '../../src/api/json';
+import type { AssistantMessage, TextPart, ToolPart } from '../../src/store/model';
+import { type Snapshot, type StoreChange, SessionStore } from '../../src/store/store';
+
+const anyNumber = expect.any(Number) as number;
+const log = { debug: vi.fn<(m: string) => void>(), warn: vi.fn<(m: string) => void>() };
+let store: SessionStore;
+let counter = 0;
+
+/** An event as the stream delivers it: `id`, `created`, `type`, `data`. */
+function ev(type: string, data: Json = {}, created = 1_000 + counter): ApiEvent {
+  counter++;
+  return { type, id: `evt_${String(counter)}`, created, data, raw: { type, data } };
+}
+
+const TOKENS = { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
+
+function apply(...events: ApiEvent[]): void {
+  for (const event of events) store.applyEvent(event);
+}
+
+const create = (id: string, extra: Json = {}) =>
+  ev('session.created', {
+    sessionID: id,
+    projectID: 'p',
+    location: { directory: '/work' },
+    slug: 's',
+    ...extra,
+  });
+
+/** The events of a one-step turn that answers `text` (after `session.created`). */
+function turn(id: string, message: string, text: string, reasoning?: string): ApiEvent[] {
+  return [
+    ev('session.inbox.enqueued', {
+      sessionID: id,
+      inboxID: `msg_user_${message}`,
+      item: { type: 'user', payload: { text: 'HELLO' }, delivery: 'steer' },
+    }),
+    ev('session.execution.started', { sessionID: id }),
+    ev('session.inbox.delivered', { sessionID: id, inboxID: `msg_user_${message}` }),
+    ev('session.step.started', {
+      sessionID: id,
+      assistantMessageID: message,
+      agent: 'build',
+      model: { id: 'mock-model', providerID: 'mock' },
+      started: 2_000,
+    }),
+    ev('session.step.first-token', { sessionID: id, assistantMessageID: message }),
+    ...(reasoning
+      ? [
+          ev('session.reasoning.started', {
+            sessionID: id,
+            assistantMessageID: message,
+            ordinal: 0,
+          }),
+          ev('session.reasoning.delta', {
+            sessionID: id,
+            assistantMessageID: message,
+            ordinal: 0,
+            delta: reasoning,
+          }),
+          ev('session.reasoning.ended', {
+            sessionID: id,
+            assistantMessageID: message,
+            ordinal: 0,
+            text: reasoning,
+          }),
+        ]
+      : []),
+    ev('session.text.started', { sessionID: id, assistantMessageID: message, ordinal: 0 }),
+    ev('session.text.delta', {
+      sessionID: id,
+      assistantMessageID: message,
+      ordinal: 0,
+      delta: text.slice(0, 3),
+    }),
+    ev('session.text.delta', {
+      sessionID: id,
+      assistantMessageID: message,
+      ordinal: 0,
+      delta: text.slice(3),
+    }),
+    ev('session.text.ended', { sessionID: id, assistantMessageID: message, ordinal: 0, text }),
+    ev('session.step.streamed', { sessionID: id, assistantMessageID: message }),
+    ev('session.step.ended', {
+      sessionID: id,
+      assistantMessageID: message,
+      finish: 'stop',
+      tokens: TOKENS,
+      cost: 0.0002,
+    }),
+    ev('session.usage.updated', { sessionID: id, cost: 0.0002, tokens: TOKENS }),
+    ev('session.execution.succeeded', { sessionID: id }),
+  ];
+}
+
+const emptySnapshot = (extra: Partial<Snapshot> = {}): Snapshot => ({
+  sessions: [],
+  active: {},
+  permissions: [],
+  forms: [],
+  messages: new Map(),
+  inbox: new Map(),
+  ...extra,
+});
+
+const sessionJson = (id: string, extra: Json = {}): Json => ({
+  id,
+  projectID: 'p',
+  cost: 0,
+  tokens: TOKENS,
+  time: { created: 100, updated: 200 },
+  location: { directory: '/work' },
+  ...extra,
+});
+
+const textPart = () => assistant('msg_a').parts[0] as TextPart;
+
+const assistant = (id: string): AssistantMessage => {
+  const message = store.messages('ses_1').find((m) => m.id === id);
+  if (message?.kind !== 'assistant') throw new Error(`no assistant message ${id}`);
+  return message;
+};
+
+/** The sessions with an open chat editor: only their messages are kept. */
+const open = new Set(['ses_1', 'ses_2', 'ses_3']);
+
+beforeEach(() => {
+  open.clear();
+  for (const id of ['ses_1', 'ses_2', 'ses_3']) open.add(id);
+  store = new SessionStore(log);
+  store.registerOpenSessions(() => open);
+  log.debug.mockClear();
+  log.warn.mockClear();
+  counter = 0;
+});
+
+describe('a full turn (SPEC-API-03)', () => {
+  it('reduces a turn with reasoning and text to the expected state', () => {
+    apply(create('ses_1'), ...turn('ses_1', 'msg_a', 'Hello there.', 'Thinking.'));
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'Mock title' }));
+    expect(store.session('ses_1')).toMatchObject({
+      id: 'ses_1',
+      title: 'Mock title',
+      directory: '/work',
+      outcome: 'succeeded',
+      cost: 0.0002,
+      tokens: TOKENS,
+      archived: false,
+    });
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    expect(store.messages('ses_1')).toEqual([
+      { kind: 'user', id: 'msg_user_msg_a', text: 'HELLO', time: { created: anyNumber } },
+      {
+        kind: 'assistant',
+        id: 'msg_a',
+        agent: 'build',
+        model: { id: 'mock-model', providerID: 'mock' },
+        parts: [
+          { kind: 'reasoning', ordinal: 0, text: 'Thinking.', state: 'done' },
+          { kind: 'text', ordinal: 0, text: 'Hello there.', state: 'done' },
+        ],
+        time: {
+          created: 2_000,
+          firstToken: anyNumber,
+          streamed: anyNumber,
+          completed: anyNumber,
+        },
+        finish: 'stop',
+        tokens: TOKENS,
+        cost: 0.0002,
+        complete: true,
+        incomplete: false,
+      },
+    ]);
+    expect(store.inbox('ses_1')).toEqual([]);
+  });
+
+  it('is busy from the start of the execution until a terminal event, and keeps the outcome', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+    expect(store.serverStatus('ses_1')).toBe('busy');
+    expect(store.workingSessions()).toEqual(['ses_1']);
+    apply(
+      ev('session.execution.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    expect(store.session('ses_1')?.outcome).toBe('failed');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }),
+    );
+    expect(store.session('ses_1')?.outcome).toBe('interrupted');
+  });
+
+  it('is retry from a scheduled retry until the next step event', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+    apply(
+      ev('session.retry.scheduled', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        attempt: 1,
+      }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('retry');
+    expect(store.workingSessions()).toEqual(['ses_1']);
+    apply(
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_b', started: 5 }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('busy');
+  });
+
+  it('keeps tool calls with any tool name, input and output (SPEC-API-08 AC-2)', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a' };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.tool.input.started', { ...base, id: 'call_1', name: 'newtool' }),
+      ev('session.tool.input.delta', { ...base, id: 'call_1', delta: '{"a":' }),
+      ev('session.tool.input.delta', { ...base, id: 'call_1', delta: '1}' }),
+    );
+    const part = () => assistant('msg_a').parts[0] as ToolPart;
+    expect(part()).toMatchObject({
+      kind: 'tool',
+      name: 'newtool',
+      status: 'streaming',
+      input: '{"a":1}',
+    });
+    apply(
+      ev('session.tool.input.ended', { ...base, id: 'call_1', text: '{"a":1}' }),
+      ev('session.tool.called', { ...base, id: 'call_1', input: { a: 1 }, executed: false }),
+    );
+    expect(part()).toMatchObject({ status: 'running', input: { a: 1 }, state: 'streaming' });
+    apply(
+      ev('session.tool.progress', { ...base, id: 'call_1', metadata: { pct: 50 } }),
+      ev('session.tool.success', {
+        ...base,
+        id: 'call_1',
+        content: [{ type: 'text', text: 'out' }],
+        executed: true,
+      }),
+    );
+    expect(part()).toEqual({
+      kind: 'tool',
+      id: 'call_1',
+      name: 'newtool',
+      status: 'completed',
+      state: 'done',
+      input: { a: 1 },
+      content: [{ type: 'text', text: 'out' }],
+      metadata: { pct: 50 },
+    });
+    apply(
+      ev('session.tool.input.started', { ...base, id: 'call_2', name: 'read' }),
+      ev('session.tool.failed', {
+        ...base,
+        id: 'call_2',
+        error: { type: 'tool.execution', message: 'File not found' },
+      }),
+    );
+    expect(assistant('msg_a').parts[1]).toMatchObject({
+      status: 'error',
+      error: { message: 'File not found' },
+    });
+  });
+
+  it('stores the files of a step and the error of a failed step', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a' };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.step.ended', {
+        ...base,
+        finish: 'stop',
+        tokens: TOKENS,
+        cost: 1,
+        files: ['a.ts'],
+      }),
+      ev('session.step.started', { ...base, assistantMessageID: 'msg_b', started: 6 }),
+      ev('session.step.failed', {
+        ...base,
+        assistantMessageID: 'msg_b',
+        error: { type: 'aborted', message: 'Step interrupted' },
+      }),
+    );
+    expect(assistant('msg_a').files).toEqual(['a.ts']);
+    expect(assistant('msg_b')).toMatchObject({
+      complete: true,
+      error: { type: 'aborted', message: 'Step interrupted' },
+    });
+  });
+});
+
+describe('unknown and incomplete events (SPEC-API-08)', () => {
+  it('AC-1: an unknown event type changes nothing and is logged once at debug', () => {
+    apply(create('ses_1'));
+    const before = JSON.stringify(store.sessions());
+    apply(
+      ev('session.future.thing', { sessionID: 'ses_1', x: 1 }),
+      ev('session.future.thing', { sessionID: 'ses_1' }),
+    );
+    expect(JSON.stringify(store.sessions())).toBe(before);
+    expect(log.debug).toHaveBeenCalledOnce();
+    expect(log.debug.mock.calls[0]?.[0]).toContain('session.future.thing');
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it('does not log the event types that later sub-issues reduce', () => {
+    apply(
+      ev('server.connected'),
+      ev('session.compaction.started', { sessionID: 'ses_1' }),
+      ev('mcp.status.changed', { server: 'x' }),
+    );
+    expect(log.debug).not.toHaveBeenCalled();
+  });
+
+  it('drops an event that lacks a required field, with a warning, and goes on', () => {
+    apply(create('ses_1'));
+    apply(
+      ev('session.renamed', { sessionID: 'ses_1' }),
+      ev('session.text.delta', { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 }),
+      ev('session.renamed', {}),
+      ev('permission.asked', { id: 'per_1' }),
+      ev('session.renamed', { sessionID: 'ses_1', title: 'Still works' }),
+    );
+    expect(log.warn.mock.calls.map(([m]) => m)).toEqual([
+      'Dropped an event (session.renamed: missing title)',
+      'Dropped an event (session.text.delta: missing delta)',
+      'Dropped an event (session.renamed: missing sessionID)',
+      'Dropped an event (permission.asked: missing id and sessionID)',
+    ]);
+    expect(store.session('ses_1')?.title).toBe('Still works');
+  });
+
+  it('ignores events of a session it does not know, and an event it saw before', () => {
+    apply(ev('session.renamed', { sessionID: 'ses_x', title: 'T' }));
+    expect(store.sessions()).toEqual([]);
+    apply(create('ses_1'));
+    const delta = ev('session.text.delta', {
+      sessionID: 'ses_1',
+      assistantMessageID: 'm',
+      ordinal: 0,
+      delta: 'a',
+    });
+    apply(delta, delta);
+    expect((assistant('m').parts[0] as { text: string }).text).toBe('a');
+  });
+
+  it('stores a part it does not know as unknown, with its raw JSON', () => {
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'm',
+                type: 'assistant',
+                time: { created: 1, completed: 2 },
+                content: [{ type: 'image', url: 'u' }],
+              },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(assistant('m').parts).toEqual([
+      { kind: 'unknown', type: 'image', raw: { type: 'image', url: 'u' } },
+    ]);
+  });
+});
+
+describe('sessions, children and deletion', () => {
+  it('lists root sessions and the children of a session', () => {
+    apply(
+      create('ses_p'),
+      create('ses_c1', { parentID: 'ses_p', title: 'Child task', agent: 'general' }),
+      create('ses_c2', { parentID: 'ses_p' }),
+    );
+    expect(store.rootSessions().map((s) => s.id)).toEqual(['ses_p']);
+    expect(store.childrenOf('ses_p').map((s) => s.id)).toEqual(['ses_c1', 'ses_c2']);
+    expect(store.session('ses_c1')).toMatchObject({
+      parentID: 'ses_p',
+      title: 'Child task',
+      agent: 'general',
+    });
+  });
+
+  it('applies move, metadata, archive, agent and model events', () => {
+    apply(
+      create('ses_1'),
+      ev('session.moved', { sessionID: 'ses_1', location: { directory: '/other' } }),
+      ev('session.metadata.updated', {
+        sessionID: 'ses_1',
+        metadata: { vscodeExt: { reviewMode: 'perChange' } },
+      }),
+      ev('session.archived', { sessionID: 'ses_1' }),
+      ev('session.agent.selected', { sessionID: 'ses_1', agent: 'plan' }),
+      ev('session.model.selected', { sessionID: 'ses_1', model: { id: 'm', providerID: 'p' } }),
+    );
+    expect(store.session('ses_1')).toMatchObject({
+      directory: '/other',
+      metadata: { vscodeExt: { reviewMode: 'perChange' } },
+      archived: true,
+      agent: 'plan',
+      model: { id: 'm', providerID: 'p' },
+    });
+    apply(ev('session.unarchived', { sessionID: 'ses_1' }));
+    expect(store.session('ses_1')?.archived).toBe(false);
+  });
+
+  it('removes a deleted session with its messages, inbox, requests and forms', () => {
+    apply(create('ses_1'), create('ses_2'), ...turn('ses_1', 'msg_a', 'Hi there'));
+    apply(
+      ev('permission.asked', {
+        id: 'per_1',
+        sessionID: 'ses_1',
+        action: 'read',
+        resources: ['.env'],
+      }),
+      ev('form.created', { form: { id: 'frm_1', sessionID: 'ses_1', title: 'Q', fields: [] } }),
+      ev('session.deleted', { sessionID: 'ses_1' }),
+    );
+    expect(store.sessions().map((s) => s.id)).toEqual(['ses_2']);
+    expect(store.messages('ses_1')).toEqual([]);
+    expect(store.permissions()).toEqual([]);
+    expect(store.forms()).toEqual([]);
+  });
+});
+
+describe('the inbox, permissions and forms', () => {
+  it('queues, changes and cancels inbox items, and turns a delivered one into a user message', () => {
+    apply(create('ses_1'));
+    const enqueue = (id: string, text: string, delivery = 'queue') =>
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_1',
+        inboxID: id,
+        item: { type: 'user', payload: { text }, delivery },
+      });
+    apply(enqueue('i1', 'LATER 1'), enqueue('i2', 'LATER 2'));
+    expect(store.inbox('ses_1')).toEqual([
+      { id: 'i1', sessionID: 'ses_1', type: 'user', delivery: 'queue', text: 'LATER 1' },
+      { id: 'i2', sessionID: 'ses_1', type: 'user', delivery: 'queue', text: 'LATER 2' },
+    ]);
+    apply(
+      ev('session.inbox.delivery.changed', {
+        sessionID: 'ses_1',
+        inboxID: 'i1',
+        delivery: 'steer',
+      }),
+      ev('session.inbox.cancelled', { sessionID: 'ses_1', inboxID: 'i2' }),
+    );
+    expect(store.inbox('ses_1').map((i) => [i.id, i.delivery])).toEqual([['i1', 'steer']]);
+    apply(ev('session.inbox.delivered', { sessionID: 'ses_1', inboxID: 'i1' }));
+    expect(store.inbox('ses_1')).toEqual([]);
+    expect(store.messages('ses_1')).toMatchObject([{ kind: 'user', id: 'i1', text: 'LATER 1' }]);
+  });
+
+  it('marks a session whose delivered message it never saw enqueued', () => {
+    apply(
+      create('ses_1'),
+      ev('session.inbox.delivered', { sessionID: 'ses_1', inboxID: 'unknown' }),
+    );
+    expect(store.messages('ses_1')).toEqual([]);
+    expect(store.takeStaleSessions()).toEqual(['ses_1']);
+    expect(store.takeStaleSessions()).toEqual([]);
+  });
+
+  it('holds pending permission requests and forms until they are replied', () => {
+    apply(
+      create('ses_1'),
+      ev('permission.asked', {
+        id: 'per_1',
+        sessionID: 'ses_1',
+        action: 'read',
+        resources: ['.env'],
+        save: ['*.env'],
+        source: { type: 'tool', messageID: 'msg_a', id: 'call_1' },
+      }),
+      ev('form.created', {
+        form: {
+          id: 'frm_1',
+          sessionID: 'ses_1',
+          title: 'Pick',
+          fields: [{ key: 'k', title: 'Pick' }],
+        },
+      }),
+    );
+    expect(store.permissions('ses_1')).toMatchObject([
+      {
+        id: 'per_1',
+        action: 'read',
+        resources: ['.env'],
+        source: { messageID: 'msg_a', toolID: 'call_1' },
+      },
+    ]);
+    expect(store.forms('ses_1')).toMatchObject([
+      { id: 'frm_1', title: 'Pick', fields: [{ key: 'k', title: 'Pick' }] },
+    ]);
+    expect(store.permissions('ses_2')).toEqual([]);
+    apply(
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'reject' }),
+      ev('form.replied', { id: 'frm_1', sessionID: 'ses_1', answer: { k: 'B' } }),
+    );
+    expect(store.permissions()).toEqual([]);
+    expect(store.forms()).toEqual([]);
+    apply(
+      ev('form.created', { form: { id: 'frm_2', sessionID: 'ses_1', title: 'Q', fields: [] } }),
+      ev('form.cancelled', { id: 'frm_2', sessionID: 'ses_1' }),
+    );
+    expect(store.forms()).toEqual([]);
+  });
+});
+
+describe('the session status (SPEC-API-06)', () => {
+  const working = () =>
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+
+  it('AC-1: a working session with a pending permission is waiting for permission, and still counts as working', () => {
+    working();
+    expect(store.displayStatus('ses_1')).toBe('working');
+    apply(
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('waiting-permission');
+    expect(store.workingSessions()).toEqual(['ses_1']);
+    expect(store.waitingSessions()).toEqual(['ses_1']);
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }));
+    expect(store.displayStatus('ses_1')).toBe('working');
+  });
+
+  it('ranks a pending form below a permission and above working, then the review flag', () => {
+    working();
+    apply(
+      ev('form.created', { form: { id: 'frm_1', sessionID: 'ses_1', title: 'Q', fields: [] } }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('waiting-answer');
+    apply(
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('waiting-permission');
+    apply(
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }),
+      ev('form.cancelled', { id: 'frm_1', sessionID: 'ses_1' }),
+    );
+    store.setFlag('ses_1', 'review', true);
+    expect(store.displayStatus('ses_1')).toBe('waiting-review');
+    store.setFlag('ses_1', 'review', false);
+    expect(store.displayStatus('ses_1')).toBe('working');
+  });
+
+  it('derives error, cancelled, interrupted, done and idle from the last outcome and the client flags', () => {
+    apply(create('ses_1'));
+    expect(store.displayStatus('ses_1')).toBe('idle');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('error');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('cancelled');
+    store.setFlag('ses_1', 'interrupted', true);
+    expect(store.displayStatus('ses_1')).toBe('cancelled');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.succeeded', { sessionID: 'ses_1' }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('interrupted');
+    store.setFlag('ses_1', 'interrupted', false);
+    expect(store.displayStatus('ses_1')).toBe('done');
+  });
+
+  it('AC-2: a session that finished in a background tab is done until the user looks at it', () => {
+    apply(create('ses_1'), create('ses_2'));
+    store.setActiveSession('ses_2');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.succeeded', { sessionID: 'ses_1' }),
+    );
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_2' }),
+      ev('session.execution.succeeded', { sessionID: 'ses_2' }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('done');
+    expect(store.displayStatus('ses_2')).toBe('idle');
+    store.setActiveSession('ses_1');
+    expect(store.displayStatus('ses_1')).toBe('idle');
+  });
+});
+
+describe('several sessions at once (SPEC-API-07 AC-1)', () => {
+  it('routes interleaved events of three sessions to their own sessions', () => {
+    apply(create('ses_1'), create('ses_2'), create('ses_3'));
+    const runs = [
+      turn('ses_1', 'msg_1', 'One one one'),
+      turn('ses_2', 'msg_2', 'Two two two'),
+      turn('ses_3', 'msg_3', 'Three three'),
+    ];
+    const longest = Math.max(...runs.map((run) => run.length));
+    for (let i = 0; i < longest; i++) for (const run of runs) if (run[i]) apply(run[i]!);
+    for (const [id, text] of [
+      ['ses_1', 'One one one'],
+      ['ses_2', 'Two two two'],
+      ['ses_3', 'Three three'],
+    ] as const) {
+      const messages = store.messages(id);
+      expect(messages).toHaveLength(2);
+      expect((messages[1] as AssistantMessage).parts).toEqual([
+        { kind: 'text', ordinal: 0, text, state: 'done' },
+      ]);
+      expect(store.displayStatus(id)).toBe('done');
+    }
+  });
+
+  it('keeps the status of one session while another one streams', () => {
+    apply(
+      create('ses_1'),
+      create('ses_2'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ...turn('ses_2', 'msg_2', 'Done'),
+    );
+    expect(store.serverStatus('ses_1')).toBe('busy');
+    expect(store.serverStatus('ses_2')).toBe('idle');
+  });
+});
+
+describe('subscribing', () => {
+  it('reports each event once, with what changed', () => {
+    const changes: StoreChange[] = [];
+    const subscription = store.onDidChange((change) => changes.push(change));
+    apply(create('ses_1'));
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'T' }));
+    expect(changes).toHaveLength(2);
+    expect([...changes[0]!.kinds].sort()).toEqual(['sessions', 'status']);
+    expect([...changes[1]!.sessionIDs]).toEqual(['ses_1']);
+    expect(changes[1]).toMatchObject({ reset: false });
+    subscription.dispose();
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'U' }));
+    expect(changes).toHaveLength(2);
+  });
+
+  it('reports a batch once, and does not report an ignored event', () => {
+    const changes: StoreChange[] = [];
+    store.onDidChange((change) => changes.push(change));
+    store.batch(() =>
+      apply(create('ses_1'), ev('session.renamed', { sessionID: 'ses_1', title: 'T' })),
+    );
+    expect(changes).toHaveLength(1);
+    apply(ev('session.future.thing', { sessionID: 'ses_1' }));
+    expect(changes).toHaveLength(1);
+  });
+
+  it('keeps going when a listener throws', () => {
+    const seen = vi.fn();
+    store.onDidChange(() => {
+      throw new Error('broken view');
+    });
+    store.onDidChange(seen);
+    apply(create('ses_1'));
+    expect(seen).toHaveBeenCalledOnce();
+    expect(log.warn).toHaveBeenCalledWith('A store listener failed: broken view');
+  });
+
+  it('asks the registered chat editors for their open sessions', () => {
+    const own = new SessionStore(log);
+    const a = own.registerOpenSessions(() => ['ses_1', 'ses_2']);
+    own.registerOpenSessions(() => ['ses_2', 'ses_3']);
+    expect(own.openSessions().sort()).toEqual(['ses_1', 'ses_2', 'ses_3']);
+    expect(own.isOpen('ses_3')).toBe(true);
+    expect(own.isOpen('ses_4')).toBe(false);
+    a.dispose();
+    expect(own.openSessions().sort()).toEqual(['ses_2', 'ses_3']);
+  });
+});
+
+describe('a snapshot replaces the server state (SPEC-API-05)', () => {
+  it('replaces sessions and status, keeps the client-only state of sessions that remain', () => {
+    apply(create('ses_1'), create('ses_gone'));
+    store.setFlag('ses_1', 'unattended', true);
+    store.setFlag('ses_gone', 'unattended', true);
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [
+          sessionJson('ses_1', { title: 'From snapshot', outcome: 'succeeded' }),
+          sessionJson('ses_2'),
+        ],
+        active: { ses_2: { type: 'running' } },
+      }),
+    );
+    expect(store.sessions().map((s) => s.id)).toEqual(['ses_1', 'ses_2']);
+    expect(store.session('ses_1')).toMatchObject({ title: 'From snapshot', outcome: 'succeeded' });
+    expect(store.serverStatus('ses_2')).toBe('busy');
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    expect(store.hasFlag('ses_1', 'unattended')).toBe(true);
+    expect(store.hasFlag('ses_gone', 'unattended')).toBe(false);
+  });
+
+  it('AC-2: withdraws the permission requests and forms that are gone, reports a reset', () => {
+    const changes: StoreChange[] = [];
+    apply(
+      create('ses_1'),
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] }),
+      ev('permission.asked', { id: 'per_2', sessionID: 'ses_1', action: 'read', resources: [] }),
+      ev('form.created', { form: { id: 'frm_1', sessionID: 'ses_1', title: 'Q', fields: [] } }),
+    );
+    store.onDidChange((change) => changes.push(change));
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        permissions: [
+          { id: 'per_2', sessionID: 'ses_1', action: 'read', resources: [] },
+          { id: 'per_3', sessionID: 'ses_1', action: 'edit', resources: [] },
+        ],
+      }),
+    );
+    expect(store.permissions().map((p) => p.id)).toEqual(['per_2', 'per_3']);
+    expect(store.forms()).toEqual([]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({
+      reset: true,
+      withdrawn: { permissions: ['per_1'], forms: ['frm_1'] },
+    });
+  });
+
+  it('keeps the history of a session with a fetched history, oldest first, and drops the others', () => {
+    apply(create('ses_1'), create('ses_2'), ...turn('ses_2', 'msg_b', 'Old news'));
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1'), sessionJson('ses_2')],
+        // Newest first, as the API sends it.
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              { id: 'msg_idle', type: 'idle', outcome: 'succeeded', time: { created: 30 } },
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 20, completed: 25 },
+                content: [
+                  { type: 'reasoning', text: 'R' },
+                  { type: 'text', text: 'Answer' },
+                ],
+                finish: 'stop',
+              },
+              { id: 'msg_u', type: 'user', text: 'Question', time: { created: 10 } },
+            ],
+          ],
+        ]),
+        inbox: new Map([
+          ['ses_1', [{ id: 'i1', type: 'user', delivery: 'queue', payload: { text: 'next' } }]],
+        ]),
+      }),
+    );
+    expect(store.messages('ses_1').map((m) => [m.kind, m.id])).toEqual([
+      ['user', 'msg_u'],
+      ['assistant', 'msg_a'],
+      ['other', 'msg_idle'],
+    ]);
+    expect(assistant('msg_a').parts).toEqual([
+      { kind: 'reasoning', ordinal: 0, text: 'R', state: 'done' },
+      { kind: 'text', ordinal: 0, text: 'Answer', state: 'done' },
+    ]);
+    expect(store.inbox('ses_1')).toMatchObject([{ id: 'i1', delivery: 'queue', text: 'next' }]);
+    expect(store.messages('ses_2')).toEqual([]);
+  });
+
+  it('a turn that ended during the disconnect ends as done, unless its chat editor is the active one', () => {
+    apply(
+      create('ses_1'),
+      create('ses_2'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.started', { sessionID: 'ses_2' }),
+    );
+    store.setActiveSession('ses_2');
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [
+          sessionJson('ses_1', { outcome: 'succeeded' }),
+          sessionJson('ses_2', { outcome: 'succeeded' }),
+        ],
+      }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('done');
+    expect(store.displayStatus('ses_2')).toBe('idle');
+    // A session that was idle before is not "done" because of a snapshot.
+    store.markSeen('ses_1');
+    store.applySnapshot(
+      emptySnapshot({ sessions: [sessionJson('ses_1', { outcome: 'succeeded' })] }),
+    );
+    expect(store.displayStatus('ses_1')).toBe('idle');
+  });
+
+  it('AC-3: a turn that ended during the disconnect is complete after the snapshot', () => {
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 }),
+      ev('session.text.delta', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        ordinal: 0,
+        delta: 'Half',
+      }),
+    );
+    expect(assistant('msg_a').parts[0]).toMatchObject({ text: 'Half', state: 'streaming' });
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1', { outcome: 'succeeded' })],
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 5, completed: 9 },
+                content: [{ type: 'text', text: 'Half and the rest.' }],
+                finish: 'stop',
+              },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    expect(assistant('msg_a')).toMatchObject({
+      complete: true,
+      incomplete: false,
+      parts: [{ kind: 'text', text: 'Half and the rest.', state: 'done' }],
+    });
+  });
+
+  it('after a gap, drops the text that streamed before it: later deltas must not be glued to it', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.started', base),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'Hel', state: 'streaming' });
+    expect(textPart().gap).toBeUndefined();
+    // The stream drops; "lo wor" is lost; the snapshot has no text of the part (not saved yet).
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        active: { ses_1: { type: 'running' } },
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 5 },
+                content: [{ type: 'text', text: '' }],
+              },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('busy');
+    expect(assistant('msg_a')).toMatchObject({ incomplete: false });
+    expect(textPart()).toMatchObject({ text: '', state: 'streaming', gap: true });
+    // The buffered delta is replayed: only the rest, marked as having a gap, never "Helld".
+    apply(ev('session.text.delta', { ...base, delta: 'ld' }));
+    expect(textPart()).toMatchObject({ text: 'ld', state: 'streaming', gap: true });
+    // The end of the part brings the whole text and clears the gap.
+    apply(ev('session.text.ended', { ...base, text: 'Hello world' }));
+    expect(textPart()).toEqual({ kind: 'text', ordinal: 0, text: 'Hello world', state: 'done' });
+  });
+
+  it('after a gap, an interrupted turn shows the rest only, marked, never glued text', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        active: { ses_1: { type: 'running' } },
+        messages: new Map([
+          ['ses_1', [{ id: 'msg_a', type: 'assistant', time: { created: 5 }, content: [] }]],
+        ]),
+      }),
+    );
+    apply(
+      ev('session.text.delta', { ...base, delta: 'ld' }),
+      ev('session.step.failed', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        error: { type: 'aborted', message: 'Step interrupted' },
+      }),
+      ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'ld', state: 'done', gap: true });
+  });
+
+  it('after a gap, text of an instance that ended in the meantime stays, the longer of the two', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.started', base),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    store.instanceEnded();
+    store.applySnapshot(
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 5 },
+                content: [{ type: 'text', text: '' }],
+              },
+            ],
+          ],
+        ]),
+      }),
+    );
+    expect(textPart()).toMatchObject({ text: 'Hel', state: 'incomplete' });
+    expect(textPart().gap).toBeUndefined();
+  });
+
+  it('marks a part gap when its first event is a delta, or when it streams in a message known from a snapshot only', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a' };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.text.delta', { ...base, ordinal: 0, delta: 'tail' }),
+      ev('session.tool.input.delta', { ...base, id: 'call_1', delta: 'put":1}' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'tail', gap: true });
+    expect(assistant('msg_a').parts[1]).toMatchObject({ kind: 'tool', gap: true });
+    apply(ev('session.tool.input.ended', { ...base, id: 'call_1', text: '{"input":1}' }));
+    expect(assistant('msg_a').parts[1]).toMatchObject({ input: '{"input":1}' });
+    expect((assistant('msg_a').parts[1] as { gap?: boolean }).gap).toBeUndefined();
+
+    // A session opened in the middle of a step: its history has the part, empty.
+    const own = new SessionStore(log);
+    own.registerOpenSessions(() => ['ses_2']);
+    own.applyEvent(create('ses_2'));
+    own.applyEvent(ev('session.execution.started', { sessionID: 'ses_2' }));
+    own.applyHistory(
+      'ses_2',
+      [
+        {
+          id: 'msg_b',
+          type: 'assistant',
+          time: { created: 5 },
+          content: [{ type: 'text', text: '' }],
+        },
+      ],
+      [],
+    );
+    expect(own.messages('ses_2')[0]).toMatchObject({ parts: [{ text: '', gap: true }] });
+  });
+
+  it('ignores a delta for a part that ended already, as a replay after a snapshot may bring', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.ended', { ...base, text: 'Hello' }),
+      ev('session.text.delta', { ...base, delta: 'Hel' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'Hello', state: 'done' });
+  });
+});
+
+describe('only sessions with an open chat editor keep messages', () => {
+  it('keeps record, status, permissions and display status of every session, and no messages of the others', () => {
+    open.delete('ses_2');
+    apply(create('ses_1'), create('ses_2'));
+    apply(...turn('ses_2', 'msg_b', 'Not kept'));
+    apply(...turn('ses_1', 'msg_a', 'Kept'));
+    expect(store.session('ses_2')).toMatchObject({ outcome: 'succeeded', cost: 0.0002 });
+    expect(store.displayStatus('ses_2')).toBe('done');
+    expect(store.messages('ses_2')).toEqual([]);
+    expect(store.messages('ses_1')).toHaveLength(2);
+    // A retry still ends with the next step, and a turn is busy, in a session without an editor.
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_2' }),
+      ev('session.retry.scheduled', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_c',
+        attempt: 1,
+      }),
+    );
+    expect(store.serverStatus('ses_2')).toBe('retry');
+    apply(
+      ev('session.step.started', { sessionID: 'ses_2', assistantMessageID: 'msg_c', started: 9 }),
+    );
+    expect(store.serverStatus('ses_2')).toBe('busy');
+    expect(store.messages('ses_2')).toEqual([]);
+    apply(
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_2', action: 'read', resources: [] }),
+    );
+    expect(store.displayStatus('ses_2')).toBe('waiting-permission');
+  });
+
+  it('shows the history once the editor opened, and then the live events', () => {
+    open.delete('ses_2');
+    apply(create('ses_2'), ev('session.execution.started', { sessionID: 'ses_2' }));
+    apply(
+      ev('session.step.started', { sessionID: 'ses_2', assistantMessageID: 'msg_b', started: 5 }),
+      ev('session.text.delta', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'Not kept',
+      }),
+    );
+    expect(store.messages('ses_2')).toEqual([]);
+    open.add('ses_2');
+    store.applyHistory(
+      'ses_2',
+      [
+        {
+          id: 'msg_b',
+          type: 'assistant',
+          time: { created: 5 },
+          content: [{ type: 'text', text: '' }],
+        },
+      ],
+      [],
+    );
+    expect(store.messages('ses_2')).toMatchObject([{ id: 'msg_b' }]);
+    apply(
+      ev('session.text.delta', {
+        sessionID: 'ses_2',
+        assistantMessageID: 'msg_b',
+        ordinal: 0,
+        delta: 'Live',
+      }),
+    );
+    expect((store.messages('ses_2')[0] as AssistantMessage).parts[0]).toMatchObject({
+      text: 'Live',
+      gap: true,
+    });
+  });
+});
+
+describe('keeping displayed content when the instance ends (SPEC-API-09)', () => {
+  const halfAnswer = () =>
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      ev('session.text.delta', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        ordinal: 0,
+        delta: 'Half answer',
+      }),
+    );
+
+  it('marks streaming text incomplete and keeps it, and nothing runs any more', () => {
+    halfAnswer();
+    store.instanceEnded();
+    expect(store.serverStatus('ses_1')).toBe('idle');
+    expect(assistant('msg_a')).toMatchObject({
+      incomplete: true,
+      parts: [{ text: 'Half answer', state: 'incomplete' }],
+    });
+  });
+
+  it('AC-1: the half answer is still there, marked incomplete, after the restart and the resync', () => {
+    halfAnswer();
+    store.instanceEnded();
+    // After a kill the saved message has an empty text part, or none at all.
+    for (const content of [[{ type: 'text', text: '' }], []]) {
+      store.applySnapshot(
+        emptySnapshot({
+          sessions: [sessionJson('ses_1')],
+          messages: new Map([
+            ['ses_1', [{ id: 'msg_a', type: 'assistant', time: { created: 5 }, content }]],
+          ]),
+        }),
+      );
+      expect(assistant('msg_a')).toMatchObject({
+        incomplete: true,
+        parts: [{ kind: 'text', text: 'Half answer', state: 'incomplete' }],
+      });
+    }
+    // Not saved at all: it stays after the history.
+    store.applySnapshot(
+      emptySnapshot({ sessions: [sessionJson('ses_1')], messages: new Map([['ses_1', []]]) }),
+    );
+    expect(assistant('msg_a').incomplete).toBe(true);
+  });
+
+  it('ends the note when the session receives a new message', () => {
+    halfAnswer();
+    store.instanceEnded();
+    apply(
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_1',
+        inboxID: 'i1',
+        item: {
+          type: 'user',
+          payload: { text: 'Continue where you left off.' },
+          delivery: 'steer',
+        },
+      }),
+    );
+    expect(assistant('msg_a').incomplete).toBe(false);
+  });
+
+  it('marks an unfinished saved message incomplete when nothing runs it, and not while something does', () => {
+    const snapshot = (active: Json) =>
+      emptySnapshot({
+        sessions: [sessionJson('ses_1')],
+        active,
+        messages: new Map([
+          [
+            'ses_1',
+            [
+              {
+                id: 'msg_a',
+                type: 'assistant',
+                time: { created: 5 },
+                content: [{ type: 'text', text: '' }],
+              },
+            ],
+          ],
+        ]),
+      });
+    store.applySnapshot(snapshot({ ses_1: { type: 'running' } }));
+    expect(assistant('msg_a')).toMatchObject({
+      incomplete: false,
+      parts: [{ state: 'streaming' }],
+    });
+    store.applySnapshot(snapshot({}));
+    expect(assistant('msg_a')).toMatchObject({
+      incomplete: true,
+      parts: [{ state: 'incomplete' }],
+    });
+  });
+});

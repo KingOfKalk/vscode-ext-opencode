@@ -24,5 +24,15 @@
   "Manage Workspace Trust": "Vertrauensstellung des Arbeitsbereichs verwalten",
   "OpenCode Login": "OpenCode-Anmeldung",
   "The path {0} contains % or \", which the Windows shell would interpret. Move OpenCode to a folder without these characters.": "Der Pfad {0} enthält % oder \", die die Windows-Shell auswerten würde. Verschieben Sie OpenCode in einen Ordner ohne diese Zeichen.",
-  "Starting OpenCode was cancelled.": "Der Start von OpenCode wurde abgebrochen."
+  "Starting OpenCode was cancelled.": "Der Start von OpenCode wurde abgebrochen.",
+  "connecting": "verbindet",
+  "disconnected": "getrennt",
+  "error": "Fehler",
+  "error: untrusted": "Fehler: nicht vertrauenswürdig",
+  "OpenCode connected": "OpenCode verbunden",
+  "OpenCode connecting": "OpenCode stellt die Verbindung her",
+  "OpenCode disconnected": "OpenCode ist nicht verbunden",
+  "OpenCode error": "OpenCode-Fehler",
+  "OpenCode error: untrusted workspace": "OpenCode-Fehler: Arbeitsbereich nicht vertrauenswürdig",
+  "OpenCode version: {0}": "OpenCode-Version: {0}"
 }

@@ -1,0 +1,352 @@
+// The data model of the session store (SPEC-API-03, SPEC-API-06, SPEC-API-08). These are the
+// extension's own plain types, not the generated ones: the store reads OpenCode's JSON leniently
+// and keeps what the views need, with defaults for anything optional (NFR-COMP-02).
+import { isRecord, type Json, num, records, str } from '../api/json';
+
+export interface Tokens {
+  input: number;
+  output: number;
+  reasoning: number;
+  cache: { read: number; write: number };
+}
+
+export const NO_TOKENS: Readonly<Tokens> = {
+  input: 0,
+  output: 0,
+  reasoning: 0,
+  cache: { read: 0, write: 0 },
+};
+
+export type ServerStatus = 'idle' | 'busy' | 'retry';
+export type TurnOutcome = 'succeeded' | 'failed' | 'interrupted';
+
+export interface ModelRef {
+  id: string;
+  providerID: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  /** Set for a child session (a subagent's), not for a fork. */
+  parentID?: string;
+  title?: string;
+  /** `location.directory`. */
+  directory?: string;
+  agent?: string;
+  model?: ModelRef;
+  cost: number;
+  tokens: Tokens;
+  /** The outcome of the last turn (`session.execution.*`). */
+  outcome?: TurnOutcome;
+  archived: boolean;
+  metadata: Json;
+  time: { created: number; updated: number; busy?: number; idle?: number };
+}
+
+/** `streaming` while deltas arrive, `done` once the part ended, `incomplete` if the instance ended first (SPEC-API-09). */
+export type PartState = 'streaming' | 'done' | 'incomplete';
+
+export interface TextPart {
+  kind: 'text' | 'reasoning';
+  /** The index among the parts of the same kind in the message, as in the events. */
+  ordinal: number;
+  text: string;
+  state: PartState;
+  /**
+   * Deltas may be missing (the part began while the extension was not listening, or the stream
+   * dropped in between): `text` is then only what arrived after the gap. The `.ended` event
+   * brings the whole text and clears it. Never set means no gap.
+   */
+  gap?: boolean;
+}
+
+export type ToolStatus = 'streaming' | 'running' | 'completed' | 'error';
+
+export interface ToolPart {
+  kind: 'tool';
+  /** The tool call ID. Any tool name is stored the same way (SPEC-API-08 AC-2). */
+  id: string;
+  name: string;
+  status: ToolStatus;
+  state: PartState;
+  /** The input as streamed (a string) until the call is known, then the decoded object. */
+  input: unknown;
+  /** As for `TextPart`: the streamed `input` may lack its beginning. */
+  gap?: boolean;
+  /** The result: a list of `{type: "text" | "file", ...}`, as OpenCode sends it. */
+  content?: unknown;
+  error?: { type: string; message: string };
+  metadata?: Json;
+}
+
+/** A part type the store does not know (SPEC-API-08): shown by the generic block. */
+export interface UnknownPart {
+  kind: 'unknown';
+  type: string;
+  raw: unknown;
+}
+
+export type Part = TextPart | ToolPart | UnknownPart;
+
+export interface AssistantMessage {
+  kind: 'assistant';
+  id: string;
+  agent?: string;
+  model?: ModelRef;
+  parts: Part[];
+  time: { created: number; firstToken?: number; streamed?: number; completed?: number };
+  finish?: string;
+  tokens?: Tokens;
+  cost?: number;
+  /** Files changed by the step (`step.ended.files`), relative paths. */
+  files?: string[];
+  error?: { type: string; message: string };
+  /** The step ended (`session.step.ended` or `.failed`), or the durable record is completed. */
+  complete: boolean;
+  /** The instance ended before this message was saved (SPEC-API-09). */
+  incomplete: boolean;
+}
+
+export interface UserMessage {
+  kind: 'user';
+  id: string;
+  text: string;
+  time: { created: number };
+}
+
+/** Any other durable message (the end-of-turn marker, compaction, shell, ...): kept as received. */
+export interface OtherMessage {
+  kind: 'other';
+  id: string;
+  type: string;
+  time: { created: number };
+  raw: Json;
+}
+
+export type Message = AssistantMessage | UserMessage | OtherMessage;
+
+export type Delivery = 'steer' | 'queue';
+
+export interface InboxItem {
+  id: string;
+  sessionID: string;
+  type: string;
+  delivery: Delivery;
+  /** The text of a user message. */
+  text?: string;
+}
+
+export interface PermissionRequest {
+  id: string;
+  sessionID: string;
+  action: string;
+  resources: string[];
+  message?: string;
+  /** `source.messageID` and `source.id` of the tool call that asked. */
+  source?: { messageID: string; toolID: string };
+  raw: Json;
+}
+
+export interface FormRequest {
+  id: string;
+  sessionID: string;
+  title: string;
+  metadata?: Json;
+  fields: unknown[];
+  raw: Json;
+}
+
+export const tokensOf = (value: unknown): Tokens | undefined => {
+  if (!isRecord(value)) return undefined;
+  const cache = isRecord(value.cache) ? value.cache : {};
+  return {
+    input: num(value.input) ?? 0,
+    output: num(value.output) ?? 0,
+    reasoning: num(value.reasoning) ?? 0,
+    cache: { read: num(cache.read) ?? 0, write: num(cache.write) ?? 0 },
+  };
+};
+
+export const modelOf = (value: unknown): ModelRef | undefined =>
+  isRecord(value) && str(value.id) !== undefined
+    ? { id: str(value.id) ?? '', providerID: str(value.providerID) ?? '' }
+    : undefined;
+
+export function errorOf(value: unknown): { type: string; message: string } | undefined {
+  if (!isRecord(value)) return undefined;
+  return { type: str(value.type) ?? 'unknown', message: str(value.message) ?? '' };
+}
+
+export const outcomeOf = (value: unknown): TurnOutcome | undefined =>
+  value === 'succeeded' || value === 'failed' || value === 'interrupted' ? value : undefined;
+
+/** A session record from `Session.Info` (`GET /api/session`); undefined without an ID. */
+export function parseSession(raw: Json): SessionRecord | undefined {
+  const id = str(raw.id);
+  if (id === undefined) return undefined;
+  const time = isRecord(raw.time) ? raw.time : {};
+  const created = num(time.created) ?? 0;
+  const record: SessionRecord = {
+    id,
+    cost: num(raw.cost) ?? 0,
+    tokens: tokensOf(raw.tokens) ?? structuredClone(NO_TOKENS),
+    archived: num(time.archived) !== undefined,
+    metadata: isRecord(raw.metadata) ? raw.metadata : {},
+    time: { created, updated: num(time.updated) ?? created },
+  };
+  const parentID = str(raw.parentID);
+  if (parentID !== undefined) record.parentID = parentID;
+  const title = str(raw.title);
+  if (title !== undefined) record.title = title;
+  const directory = isRecord(raw.location) ? str(raw.location.directory) : undefined;
+  if (directory !== undefined) record.directory = directory;
+  const agent = str(raw.agent);
+  if (agent !== undefined) record.agent = agent;
+  const model = modelOf(raw.model);
+  if (model) record.model = model;
+  const outcome = outcomeOf(raw.outcome);
+  if (outcome) record.outcome = outcome;
+  const busy = num(time.busy);
+  if (busy !== undefined) record.time.busy = busy;
+  const idle = num(time.idle);
+  if (idle !== undefined) record.time.idle = idle;
+  return record;
+}
+
+/** A durable message from `GET /api/session/{sessionID}/message`; undefined without an ID. */
+export function parseMessage(raw: Json): Message | undefined {
+  const id = str(raw.id);
+  if (id === undefined) return undefined;
+  const time = isRecord(raw.time) ? raw.time : {};
+  const created = num(time.created) ?? 0;
+  switch (str(raw.type)) {
+    case 'user':
+      return { kind: 'user', id, text: str(raw.text) ?? '', time: { created } };
+    case 'assistant':
+      return parseAssistant(id, raw, time);
+    default:
+      return { kind: 'other', id, type: str(raw.type) ?? 'unknown', time: { created }, raw };
+  }
+}
+
+function parseAssistant(id: string, raw: Json, time: Json): AssistantMessage {
+  const message: AssistantMessage = {
+    kind: 'assistant',
+    id,
+    parts: [],
+    time: { created: num(time.created) ?? 0 },
+    complete: num(time.completed) !== undefined,
+    incomplete: false,
+  };
+  for (const key of ['firstToken', 'streamed', 'completed'] as const) {
+    const value = num(time[key]);
+    if (value !== undefined) message.time[key] = value;
+  }
+  const agent = str(raw.agent);
+  if (agent !== undefined) message.agent = agent;
+  const model = modelOf(raw.model);
+  if (model) message.model = model;
+  const finish = str(raw.finish);
+  if (finish !== undefined) message.finish = finish;
+  const tokens = tokensOf(raw.tokens);
+  if (tokens) message.tokens = tokens;
+  const cost = num(raw.cost);
+  if (cost !== undefined) message.cost = cost;
+  const error = errorOf(raw.error);
+  if (error) message.error = error;
+  const ordinals = { text: 0, reasoning: 0 };
+  const content = records(raw.content);
+  content.forEach((part, index) => {
+    const type = str(part.type);
+    if (type === 'text' || type === 'reasoning') {
+      // In a message that is not complete, the last text part and a reasoning part without an
+      // end time may still be streaming.
+      const last = content.slice(index + 1).every((later) => later.type === 'tool');
+      const ended = isRecord(part.time) && num(part.time.completed) !== undefined;
+      const open = !message.complete && (type === 'text' ? last : !ended);
+      message.parts.push({
+        kind: type,
+        ordinal: ordinals[type]++,
+        text: str(part.text) ?? '',
+        state: open ? 'streaming' : 'done',
+      });
+    } else if (type === 'tool' && str(part.id) !== undefined) {
+      message.parts.push(parseTool(part, message.complete));
+    } else {
+      message.parts.push({ kind: 'unknown', type: type ?? 'unknown', raw: part });
+    }
+  });
+  return message;
+}
+
+function parseTool(raw: Json, complete: boolean): ToolPart {
+  const state = isRecord(raw.state) ? raw.state : {};
+  const status = str(state.status);
+  const known: ToolStatus =
+    status === 'running' || status === 'completed' || status === 'error' ? status : 'streaming';
+  const part: ToolPart = {
+    kind: 'tool',
+    id: str(raw.id) ?? '',
+    name: str(raw.name) ?? 'unknown',
+    status: known,
+    state: !complete && (known === 'streaming' || known === 'running') ? 'streaming' : 'done',
+    input: state.input,
+  };
+  if (state.content !== undefined) part.content = state.content;
+  const error = errorOf(state.error);
+  if (error) part.error = error;
+  if (isRecord(state.metadata)) part.metadata = state.metadata;
+  return part;
+}
+
+export function parseInboxItem(sessionID: string, id: string, item: Json): InboxItem {
+  const payload = isRecord(item.payload) ? item.payload : {};
+  const parsed: InboxItem = {
+    id,
+    sessionID,
+    type: str(item.type) ?? 'unknown',
+    delivery: item.delivery === 'queue' ? 'queue' : 'steer',
+  };
+  const text = str(payload.text);
+  if (text !== undefined) parsed.text = text;
+  return parsed;
+}
+
+export function parsePermission(raw: Json): PermissionRequest | undefined {
+  const id = str(raw.id);
+  const sessionID = str(raw.sessionID);
+  if (id === undefined || sessionID === undefined) return undefined;
+  const request: PermissionRequest = {
+    id,
+    sessionID,
+    action: str(raw.action) ?? '',
+    resources: Array.isArray(raw.resources)
+      ? raw.resources.filter((resource): resource is string => typeof resource === 'string')
+      : [],
+    raw,
+  };
+  const message = str(raw.message);
+  if (message !== undefined) request.message = message;
+  if (isRecord(raw.source) && str(raw.source.messageID) !== undefined) {
+    request.source = {
+      messageID: str(raw.source.messageID) ?? '',
+      toolID: str(raw.source.id) ?? '',
+    };
+  }
+  return request;
+}
+
+export function parseForm(raw: Json): FormRequest | undefined {
+  const id = str(raw.id);
+  const sessionID = str(raw.sessionID);
+  if (id === undefined || sessionID === undefined) return undefined;
+  const form: FormRequest = {
+    id,
+    sessionID,
+    title: str(raw.title) ?? '',
+    fields: Array.isArray(raw.fields) ? (raw.fields as unknown[]) : [],
+    raw,
+  };
+  if (isRecord(raw.metadata)) form.metadata = raw.metadata;
+  return form;
+}

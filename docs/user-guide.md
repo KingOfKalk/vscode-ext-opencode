@@ -99,6 +99,21 @@ When the server exits on its own, the extension restarts it after 1 s, then 5 s,
 
 The error shows the last lines of the server log. Check the OpenCode configuration and the server log, then choose **Retry**.
 
+### Connection status
+
+The Status Bar item on the left shows whether the extension is connected to the OpenCode server of this window. Its tooltip names the state and the OpenCode version.
+
+| Item | Meaning |
+| --- | --- |
+| only the icon | Connected. |
+| **connecting** | The server is starting or restarting, or the connection to it dropped and is being re-established. |
+| **disconnected** | No server runs yet (it starts when you first use OpenCode in the window), it was stopped, or the connection did not come back within 30 s. The extension keeps trying every 8 s. |
+| **error** | The server did not start, or the workspace is not trusted. The tooltip says why. |
+
+- **Retry:** the tooltip of a disconnected or failed server has a **Retry** link, and **OpenCode: Retry Starting the Server** does the same: it starts the server if it is not running and otherwise tries to reconnect at once.
+- **What a reconnect keeps:** after every reconnect the extension reads the sessions, permission requests and questions from the server again, so changes made meanwhile (in another client, or a turn that finished) show up, and requests that were answered elsewhere disappear. Answer text that was being written when the connection dropped is shown only from the point where the connection came back, and in full once the answer part is finished, because the extension cannot know what it missed. If the server itself stopped while an answer was being written, that text is kept and marked as incomplete until the session gets a new message, because OpenCode saves an answer part only when it is finished.
+- The sessions are saved by the server, so they are the same after a restart of the server.
+
 ### Workspace Trust
 
 OpenCode runs an agent that can read and change files and run commands, so it starts only in trusted workspaces. In Restricted Mode the extension starts nothing and offers **Manage Workspace Trust**. Once you trust the workspace, the next use starts the server without a reload.

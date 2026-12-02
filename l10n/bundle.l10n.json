@@ -24,5 +24,15 @@
   "Manage Workspace Trust": "Manage Workspace Trust",
   "OpenCode Login": "OpenCode Login",
   "The path {0} contains % or \", which the Windows shell would interpret. Move OpenCode to a folder without these characters.": "The path {0} contains % or \", which the Windows shell would interpret. Move OpenCode to a folder without these characters.",
-  "Starting OpenCode was cancelled.": "Starting OpenCode was cancelled."
+  "Starting OpenCode was cancelled.": "Starting OpenCode was cancelled.",
+  "connecting": "connecting",
+  "disconnected": "disconnected",
+  "error": "error",
+  "error: untrusted": "error: untrusted",
+  "OpenCode connected": "OpenCode connected",
+  "OpenCode connecting": "OpenCode connecting",
+  "OpenCode disconnected": "OpenCode disconnected",
+  "OpenCode error": "OpenCode error",
+  "OpenCode error: untrusted workspace": "OpenCode error: untrusted workspace",
+  "OpenCode version: {0}": "OpenCode version: {0}"
 }

@@ -5,8 +5,11 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
+import { Connection } from '../api/connection';
 import { BUILTIN_COMMANDS, COMMANDS, SETTINGS, STATE, USER_GUIDE } from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
+import { SessionStore } from '../store/store';
+import { ConnectionStatusBar } from '../ui/statusBar';
 import { type CheckedBinary, type CheckOutcome, checkBinary } from './binary';
 import { InstanceManager, type InstanceFailure } from './manager';
 import {
@@ -31,6 +34,10 @@ const GUIDE_SECTIONS = { install: 'install', setUp: 'set-up-opencode' } as const
 export class InstanceHost implements vscode.Disposable {
   readonly logger: Logger;
   readonly manager: InstanceManager;
+  /** The one session store every view renders (SPEC-API). */
+  readonly store: SessionStore;
+  /** The API client, event stream and connection state of the running instance (SPEC-API). */
+  readonly connection: Connection;
   private readonly channel: vscode.LogOutputChannel;
   private server: vscode.LogOutputChannel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -44,8 +51,12 @@ export class InstanceHost implements vscode.Disposable {
       spawn: (binary, signal) => this.spawn(binary, signal),
       log: this.logger,
     });
+    this.store = new SessionStore(this.logger);
+    this.connection = new Connection({ source: this.manager, store: this.store, log: this.logger });
     this.disposables.push(
       this.channel,
+      this.connection,
+      new ConnectionStatusBar(this.connection),
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
         if (failure) void this.showFailure(failure);
@@ -73,6 +84,8 @@ export class InstanceHost implements vscode.Disposable {
 
   /** "Retry" and "Restart" (SPEC-INST-06); in an untrusted workspace the SPEC-INST-10 notice. */
   async retry(): Promise<RunningInstance | undefined> {
+    // A running instance with a lost connection: the attempt now (SPEC-API-04 AC-2).
+    this.connection.retry();
     const instance = await this.manager.retry();
     if (this.manager.state === 'untrusted') void this.showUntrusted();
     return instance;

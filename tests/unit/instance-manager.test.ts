@@ -163,6 +163,35 @@ describe('failures', () => {
   });
 });
 
+describe('rejected credentials (SPEC-API-01, SPEC-INST-06)', () => {
+  it('ends the instance, restarts it like after a crash, and gives up after 3 within 2 minutes', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    const first = fakes.last;
+    manager.credentialsRejected();
+    await settle();
+    expect(first.stopped).toBe(true);
+    expect(manager.state).toBe('restarting');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.state).toBe('running');
+    expect(fakes.last).not.toBe(first);
+    manager.credentialsRejected();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(manager.state).toBe('running');
+    manager.credentialsRejected();
+    await settle();
+    expect(manager.state).toBe('failed');
+    expect(manager.failure).toMatchObject({ kind: 'crashed' });
+  });
+
+  it('does nothing without a running instance', async () => {
+    const manager = fakes.manager();
+    manager.credentialsRejected();
+    await settle();
+    expect(manager.state).toBe('idle');
+  });
+});
+
 describe('crashes and automatic restart (SPEC-INST-06)', () => {
   it('restarts after 1 s, 5 s and 15 s while the instance keeps crashing', async () => {
     const manager = fakes.manager();

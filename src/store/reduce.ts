@@ -1,0 +1,423 @@
+// The event reducers of the session store (SPEC-API-03, SPEC-API-08): one function per event type
+// of the v0.2.0 rows. Each reads only the fields it needs, with defaults for the optional ones; a
+// missing required field drops that one event (the caller logs a warning), and the stream goes on.
+// The event shapes are those of OpenCode 2.4.1–2.4.3 as recorded by the contract tests.
+import type { ApiEvent } from '../api/events';
+import { isRecord, type Json, num, str } from '../api/json';
+import {
+  errorOf,
+  type InboxItem,
+  modelOf,
+  NO_TOKENS,
+  parseForm,
+  parseInboxItem,
+  parsePermission,
+  type SessionRecord,
+  tokensOf,
+  type TurnOutcome,
+} from './model';
+import type { StoreState } from './state';
+
+/** `unknown`: a type nobody maps (SPEC-API-08 AC-1); `deferred`: mapped by a later sub-issue. */
+export type Outcome = 'applied' | 'deferred' | 'unknown' | 'dropped';
+
+/** An event that lacks a field its reducer needs. */
+export class DroppedEvent extends Error {
+  constructor(
+    readonly eventType: string,
+    readonly field: string,
+  ) {
+    super(`${eventType}: missing ${field}`);
+  }
+}
+
+interface Context {
+  state: StoreState;
+  event: ApiEvent;
+  data: Json;
+  /** When the event happened (its `created`), else now. */
+  now: number;
+}
+
+type Reducer = (context: Context) => void;
+
+/** Types in SPEC-API-03 or the catalog events of overview §4 that later sub-issues reduce. */
+const DEFERRED = new Set([
+  'server.connected',
+  'session.permissions',
+  'session.compaction.started',
+  'session.compaction.delta',
+  'session.compaction.ended',
+  'session.compaction.failed',
+  'mcp.status.changed',
+  'filesystem.changed',
+  'agent.updated',
+  'model.updated',
+  'provider.updated',
+  'integration.updated',
+]);
+
+function need<T>({ event }: Context, name: string, value: T | undefined): T {
+  if (value === undefined) throw new DroppedEvent(event.type, name);
+  return value;
+}
+
+/** The ID of the session an event is about; always required. */
+const sessionIDOf = (context: Context): string =>
+  need(context, 'sessionID', str(context.data.sessionID));
+
+/** A reducer for events of a session the store knows; others are ignored (see `known`). */
+function ofSession(
+  apply: (context: Context, session: SessionRecord, sessionID: string) => void,
+): Reducer {
+  return (context) => {
+    const sessionID = sessionIDOf(context);
+    const session = context.state.sessions.get(sessionID);
+    if (session) apply(context, session, sessionID);
+  };
+}
+
+function touchSession(context: Context, session: SessionRecord): void {
+  session.time.updated = context.now;
+  context.state.touch('sessions', session.id);
+}
+
+function createSession(context: Context): void {
+  const { state, data, now } = context;
+  const id = sessionIDOf(context);
+  // A replayed event (resync) must not overwrite the richer record of the snapshot.
+  if (state.sessions.has(id)) return;
+  const record: SessionRecord = {
+    id,
+    cost: 0,
+    tokens: structuredClone(NO_TOKENS),
+    archived: false,
+    metadata: isRecord(data.metadata) ? data.metadata : {},
+    time: { created: now, updated: now },
+  };
+  const parentID = str(data.parentID);
+  if (parentID !== undefined && context.event.type === 'session.created')
+    record.parentID = parentID;
+  const title = str(data.title);
+  if (title !== undefined) record.title = title;
+  const directory = isRecord(data.location) ? str(data.location.directory) : undefined;
+  if (directory !== undefined) record.directory = directory;
+  const agent = str(data.agent);
+  if (agent !== undefined) record.agent = agent;
+  const model = modelOf(data.model);
+  if (model) record.model = model;
+  state.sessions.set(id, record);
+  if (!state.status.has(id)) state.status.set(id, 'idle');
+  state.touch('sessions', id);
+  state.touch('status', id);
+}
+
+function endExecution(outcome: TurnOutcome): Reducer {
+  return ofSession((context, session, sessionID) => {
+    const { state, now } = context;
+    state.status.set(sessionID, 'idle');
+    session.outcome = outcome;
+    session.time.idle = now;
+    if (outcome === 'succeeded' && state.activeSession !== sessionID) {
+      state.flags.set(sessionID, (state.flags.get(sessionID) ?? new Set()).add('unseen'));
+      state.touch('flags', sessionID);
+    }
+    touchSession(context, session);
+    state.touch('status', sessionID);
+  });
+}
+
+/** Parts that were streaming are final once their step is over. */
+function finishParts(message: ReturnType<StoreState['assistant']>): void {
+  for (const part of message.parts) {
+    if ('state' in part && part.state === 'streaming') part.state = 'done';
+  }
+}
+
+/** `step.*`, `text.*`, `reasoning.*` and `tool.*` events name the assistant message they belong to. */
+function ofMessage(
+  apply: (
+    context: Context,
+    message: ReturnType<StoreState['assistant']>,
+    sessionID: string,
+  ) => void,
+): Reducer {
+  return ofSession((context, _session, sessionID) => {
+    const id = need(context, 'assistantMessageID', str(context.data.assistantMessageID));
+    // Only sessions with an open chat editor keep messages; the others a chat editor loads when it opens.
+    if (!context.state.isOpen(sessionID)) return;
+    apply(context, context.state.assistant(sessionID, id, context.now), sessionID);
+    context.state.touch('messages', sessionID);
+  });
+}
+
+function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'ended'): Reducer {
+  return ofMessage((context, message) => {
+    const ordinal = need(context, 'ordinal', num(context.data.ordinal));
+    const part = context.state.textPart(message, kind, ordinal, stage === 'delta');
+    if (stage === 'delta') {
+      const delta = need(context, 'delta', str(context.data.delta));
+      // A part that ended (a snapshot may have it already) takes no more deltas.
+      if (part.state === 'streaming') part.text += delta;
+    } else if (stage === 'ended') {
+      part.text = str(context.data.text) ?? part.text;
+      part.state = 'done';
+      delete part.gap;
+    }
+  });
+}
+
+function toolEvent(
+  apply: (context: Context, part: ReturnType<StoreState['toolPart']>) => void,
+): Reducer {
+  return ofMessage((context, message) => {
+    const id = need(context, 'id', str(context.data.id));
+    apply(
+      context,
+      context.state.toolPart(
+        message,
+        id,
+        str(context.data.name),
+        context.event.type === 'session.tool.input.delta',
+      ),
+    );
+  });
+}
+
+function inboxEvent(
+  apply: (context: Context, sessionID: string, inboxID: string) => void,
+): Reducer {
+  return (context) => {
+    const sessionID = sessionIDOf(context);
+    apply(context, sessionID, need(context, 'inboxID', str(context.data.inboxID)));
+    context.state.touch('inbox', sessionID);
+  };
+}
+
+const stepStarted = ofMessage((context, message) => {
+  message.agent = str(context.data.agent) ?? message.agent;
+  message.model = modelOf(context.data.model) ?? message.model;
+  message.time.created = num(context.data.started) ?? message.time.created;
+});
+
+const REDUCERS: Record<string, Reducer> = {
+  'session.created': createSession,
+  'session.forked': createSession,
+  'session.renamed': ofSession((context, session) => {
+    session.title = need(context, 'title', str(context.data.title));
+    touchSession(context, session);
+  }),
+  'session.deleted': (context) => {
+    context.state.removeSession(sessionIDOf(context));
+  },
+  'session.archived': ofSession((context, session) => {
+    session.archived = true;
+    touchSession(context, session);
+  }),
+  'session.unarchived': ofSession((context, session) => {
+    session.archived = false;
+    touchSession(context, session);
+  }),
+  'session.moved': ofSession((context, session) => {
+    const directory = isRecord(context.data.location)
+      ? str(context.data.location.directory)
+      : undefined;
+    if (directory !== undefined) session.directory = directory;
+    touchSession(context, session);
+  }),
+  'session.metadata.updated': ofSession((context, session) => {
+    session.metadata = need(
+      context,
+      'metadata',
+      isRecord(context.data.metadata) ? context.data.metadata : undefined,
+    );
+    touchSession(context, session);
+  }),
+  'session.agent.selected': ofSession((context, session) => {
+    session.agent = need(context, 'agent', str(context.data.agent));
+    touchSession(context, session);
+  }),
+  'session.model.selected': ofSession((context, session) => {
+    session.model = need(context, 'model', modelOf(context.data.model));
+    touchSession(context, session);
+  }),
+  'session.usage.updated': ofSession((context, session) => {
+    session.cost = num(context.data.cost) ?? session.cost;
+    session.tokens = tokensOf(context.data.tokens) ?? session.tokens;
+    touchSession(context, session);
+  }),
+
+  'session.execution.started': ofSession((context, session, sessionID) => {
+    context.state.status.set(sessionID, 'busy');
+    session.time.busy = context.now;
+    const flags = context.state.flags.get(sessionID);
+    if (flags?.delete('unseen')) context.state.touch('flags', sessionID);
+    touchSession(context, session);
+    context.state.touch('status', sessionID);
+  }),
+  'session.execution.succeeded': endExecution('succeeded'),
+  'session.execution.failed': endExecution('failed'),
+  'session.execution.interrupted': endExecution('interrupted'),
+  'session.retry.scheduled': ofSession((context, _session, sessionID) => {
+    context.state.status.set(sessionID, 'retry');
+    context.state.touch('status', sessionID);
+  }),
+
+  'session.step.started': (context) => {
+    // A retry ends with the next step (SPEC-API-03), whether or not the messages are kept.
+    const sessionID = sessionIDOf(context);
+    if (context.state.sessions.has(sessionID) && context.state.status.get(sessionID) === 'retry') {
+      context.state.status.set(sessionID, 'busy');
+      context.state.touch('status', sessionID);
+    }
+    stepStarted(context);
+  },
+  'session.step.first-token': ofMessage((context, message) => {
+    message.time.firstToken = context.now;
+  }),
+  'session.step.streamed': ofMessage((context, message) => {
+    message.time.streamed = context.now;
+  }),
+  'session.step.ended': ofMessage((context, message) => {
+    message.finish = str(context.data.finish) ?? message.finish;
+    message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
+    message.cost = num(context.data.cost) ?? message.cost;
+    if (Array.isArray(context.data.files)) {
+      message.files = context.data.files.filter((file): file is string => typeof file === 'string');
+    }
+    message.time.completed = context.now;
+    message.complete = true;
+    finishParts(message);
+  }),
+  'session.step.failed': ofMessage((context, message) => {
+    message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+    message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
+    message.cost = num(context.data.cost) ?? message.cost;
+    message.time.completed = context.now;
+    message.complete = true;
+    finishParts(message);
+  }),
+
+  'session.text.started': textEvent('text', 'started'),
+  'session.text.delta': textEvent('text', 'delta'),
+  'session.text.ended': textEvent('text', 'ended'),
+  'session.reasoning.started': textEvent('reasoning', 'started'),
+  'session.reasoning.delta': textEvent('reasoning', 'delta'),
+  'session.reasoning.ended': textEvent('reasoning', 'ended'),
+
+  'session.tool.input.started': toolEvent((context, part) => {
+    part.name = str(context.data.name) ?? part.name;
+    part.status = 'streaming';
+    part.state = 'streaming';
+  }),
+  'session.tool.input.delta': toolEvent((context, part) => {
+    const delta = need(context, 'delta', str(context.data.delta));
+    if (part.state === 'streaming' && part.status === 'streaming') {
+      part.input = (typeof part.input === 'string' ? part.input : '') + delta;
+    }
+  }),
+  'session.tool.input.ended': toolEvent((context, part) => {
+    part.input = str(context.data.text) ?? part.input;
+    delete part.gap;
+  }),
+  'session.tool.called': toolEvent((context, part) => {
+    part.input = context.data.input ?? part.input;
+    part.status = 'running';
+    part.state = 'streaming';
+  }),
+  'session.tool.progress': toolEvent((context, part) => {
+    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+  }),
+  'session.tool.success': toolEvent((context, part) => {
+    part.status = 'completed';
+    part.state = 'done';
+    part.content = context.data.content;
+    if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
+  }),
+  'session.tool.failed': toolEvent((context, part) => {
+    part.status = 'error';
+    part.state = 'done';
+    part.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+    if (context.data.content !== undefined) part.content = context.data.content;
+  }),
+
+  'session.inbox.enqueued': inboxEvent((context, sessionID, inboxID) => {
+    const item = need(context, 'item', isRecord(context.data.item) ? context.data.item : undefined);
+    context.state.inboxOf(sessionID).set(inboxID, parseInboxItem(sessionID, inboxID, item));
+    // A new message ends the "incomplete" note of the session's earlier answers (SPEC-API-09).
+    context.state.clearIncomplete(sessionID);
+  }),
+  'session.inbox.delivered': inboxEvent((context, sessionID, inboxID) => {
+    const items = context.state.inboxOf(sessionID);
+    const item: InboxItem | undefined = items.get(inboxID);
+    items.delete(inboxID);
+    context.state.clearIncomplete(sessionID);
+    if (!context.state.isOpen(sessionID)) return;
+    if (!item) {
+      context.state.stale.add(sessionID);
+    } else if (item.type === 'user' && item.text !== undefined) {
+      // 2.4.x has no message event: the delivered inbox item is the user message, same ID.
+      context.state
+        .messageLog(sessionID)
+        .set({ kind: 'user', id: inboxID, text: item.text, time: { created: context.now } });
+      context.state.touch('messages', sessionID);
+    }
+  }),
+  'session.inbox.cancelled': inboxEvent((context, sessionID, inboxID) => {
+    context.state.inboxOf(sessionID).delete(inboxID);
+  }),
+  'session.inbox.delivery.changed': inboxEvent((context, sessionID, inboxID) => {
+    const item = context.state.inboxOf(sessionID).get(inboxID);
+    if (item) item.delivery = context.data.delivery === 'queue' ? 'queue' : 'steer';
+  }),
+
+  'permission.asked': (context) => {
+    const request = need(context, 'id and sessionID', parsePermission(context.data));
+    context.state.permissions.set(request.id, request);
+    context.state.touch('permissions', request.sessionID);
+  },
+  'permission.replied': (context) => {
+    const id = need(context, 'requestID', str(context.data.requestID));
+    context.state.permissions.delete(id);
+    context.state.touch('permissions', str(context.data.sessionID));
+  },
+  'form.created': (context) => {
+    const form = need(
+      context,
+      'form',
+      isRecord(context.data.form) ? parseForm(context.data.form) : undefined,
+    );
+    context.state.forms.set(form.id, form);
+    context.state.touch('forms', form.sessionID);
+  },
+  'form.replied': (context) => {
+    context.state.forms.delete(need(context, 'id', str(context.data.id)));
+    context.state.touch('forms', str(context.data.sessionID));
+  },
+  'form.cancelled': (context) => {
+    context.state.forms.delete(need(context, 'id', str(context.data.id)));
+    context.state.touch('forms', str(context.data.sessionID));
+  },
+};
+
+/**
+ * Applies one event to the state. A bad event is `dropped` (SPEC-API-08): `onDrop` gets the
+ * reason, and the state is as before except for what the reducer had done up to the missing field.
+ */
+export function reduce(
+  state: StoreState,
+  event: ApiEvent,
+  now: number,
+  onDrop: (reason: string) => void,
+): Outcome {
+  const reducer = REDUCERS[event.type];
+  if (!reducer) return DEFERRED.has(event.type) ? 'deferred' : 'unknown';
+  try {
+    reducer({ state, event, data: event.data, now: event.created ?? now });
+    return 'applied';
+  } catch (error) {
+    if (!(error instanceof DroppedEvent)) throw error;
+    onDrop(error.message);
+    return 'dropped';
+  }
+}

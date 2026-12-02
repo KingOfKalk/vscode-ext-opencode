@@ -1,0 +1,260 @@
+// SPEC-API-01: the HTTP client, against a fake `fetch`.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiClient } from '../../src/api/client';
+import { OpenCodeError } from '../../src/api/errors';
+import { Logger } from '../../src/log/logger';
+
+interface Call {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: string | undefined;
+}
+
+type Reply = Response | Error | ((signal: AbortSignal | undefined) => Promise<Response>);
+
+/** A `fetch` that answers from `replies` in order and records every call. */
+function fakeFetch(...replies: Reply[]) {
+  const calls: Call[] = [];
+  const impl: typeof fetch = (input, init) => {
+    calls.push({
+      method: init?.method ?? 'GET',
+      url: input instanceof Request ? input.url : String(input),
+      headers: init?.headers as Record<string, string>,
+      body: init?.body as string | undefined,
+    });
+    const reply = replies.shift() ?? json(200, {});
+    if (reply instanceof Error) return Promise.reject(reply);
+    if (typeof reply === 'function') return reply(init?.signal ?? undefined);
+    return Promise.resolve(reply);
+  };
+  return { calls, impl };
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+
+const AUTH = 'Basic b3BlbmNvZGU6c2VjcmV0LXBhc3N3b3Jk';
+
+function client(replies: Reply[], extra: Partial<ConstructorParameters<typeof ApiClient>[0]> = {}) {
+  const fake = fakeFetch(...replies);
+  const api = new ApiClient({
+    origin: 'http://127.0.0.1:4000',
+    authorization: AUTH,
+    fetch: fake.impl,
+    ...extra,
+  });
+  return { api, calls: fake.calls };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('errors (SPEC-API-01)', () => {
+  it('AC-1: a 409 with a _tag gives the type and the message', async () => {
+    const { api } = client([
+      json(409, { _tag: 'SessionBusyError', sessionID: 'ses_1', message: 'Session is busy' }),
+    ]);
+    const error = await api.request('POST', '/api/session/ses_1/compact').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpenCodeError);
+    expect(error).toMatchObject({
+      status: 409,
+      type: 'SessionBusyError',
+      message: 'Session is busy',
+      raw: { _tag: 'SessionBusyError', sessionID: 'ses_1', message: 'Session is busy' },
+    });
+  });
+
+  it('takes the type from _tag, then type, then name, then the status', async () => {
+    const { api } = client([
+      json(400, { type: 'provider.invalid-request', message: 'a' }),
+      json(400, { name: 'SomeError', message: 'b' }),
+      json(500, { message: 'c' }),
+      json(502, 'Bad gateway'),
+    ]);
+    expect(await api.request('POST', '/x').catch((e: unknown) => e)).toMatchObject({
+      type: 'provider.invalid-request',
+    });
+    expect(await api.request('POST', '/x').catch((e: unknown) => e)).toMatchObject({
+      type: 'SomeError',
+    });
+    expect(await api.request('POST', '/x').catch((e: unknown) => e)).toMatchObject({
+      type: 'http.500',
+      message: 'c',
+    });
+    expect(await api.request('POST', '/x').catch((e: unknown) => e)).toMatchObject({
+      type: 'http.502',
+      message: 'Bad gateway',
+    });
+  });
+
+  it('AC-2: a response with unknown extra fields decodes, and the known fields are used', async () => {
+    const { api } = client([
+      json(200, {
+        data: [{ id: 'ses_1', title: 'T', future: { field: 1 }, time: { created: 1, updated: 2 } }],
+        cursor: { next: null, previous: null, extra: true },
+        another: 'thing',
+      }),
+    ]);
+    expect((await api.sessions()).map((session) => session.id)).toEqual(['ses_1']);
+  });
+
+  it('asks for a resync on 401 and still fails the call', async () => {
+    const onUnauthorized = vi.fn();
+    const { api } = client([json(401, { _tag: 'UnauthorizedError', message: 'no' })], {
+      onUnauthorized,
+    });
+    await expect(api.info()).rejects.toMatchObject({ status: 401, type: 'UnauthorizedError' });
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+  });
+});
+
+describe('requests (SPEC-API-01)', () => {
+  it('sends Basic auth, JSON and the query on every request', async () => {
+    const { api, calls } = client([json(200, { data: [] }), json(200, { data: { id: 's' } })]);
+    await api.messages('ses_a/b');
+    await api.createSession({ location: { directory: '/work' } });
+    expect(calls.map((call) => call.headers.authorization)).toEqual([AUTH, AUTH]);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: 'http://127.0.0.1:4000/api/session/ses_a%2Fb/message?limit=50',
+    });
+    expect(calls[1]).toMatchObject({
+      method: 'POST',
+      url: 'http://127.0.0.1:4000/api/session',
+      body: JSON.stringify({ location: { directory: '/work' } }),
+    });
+    expect(calls[1]?.headers['content-type']).toBe('application/json');
+  });
+
+  it('reads an empty answer (204) as undefined', async () => {
+    const { api } = client([json(204, undefined)]);
+    expect(
+      await api.request('PATCH', '/api/session/ses_1', { body: { title: 'x' } }),
+    ).toBeUndefined();
+  });
+
+  it('follows the cursor through all pages of the session list', async () => {
+    const { api, calls } = client([
+      json(200, { data: [{ id: 'a' }], cursor: { next: 'c1' } }),
+      json(200, { data: [{ id: 'b' }], cursor: { next: 'c2' } }),
+      json(200, { data: [{ id: 'c' }], cursor: { next: null } }),
+    ]);
+    expect((await api.sessions()).map((session) => session.id)).toEqual(['a', 'b', 'c']);
+    expect(calls.map((call) => call.url.split('?')[1])).toEqual([
+      'limit=200',
+      'limit=200&cursor=c1',
+      'limit=200&cursor=c2',
+    ]);
+  });
+});
+
+describe('timeout and retry (SPEC-API-01)', () => {
+  it('retries a GET once after 1 s', async () => {
+    const { api, calls } = client([new TypeError('fetch failed'), json(200, { data: {} })]);
+    const result = api.activeSessions();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({});
+    expect(calls).toHaveLength(2);
+  });
+
+  it('retries a GET after a 5xx but not after a 4xx, and only once', async () => {
+    const first = client([json(503, { message: 'x' }), json(503, { message: 'y' })]);
+    const failing = first.api.info().catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await failing).toMatchObject({ status: 503, message: 'y' });
+    expect(first.calls).toHaveLength(2);
+
+    const second = client([json(404, { _tag: 'SessionNotFoundError', message: 'n' })]);
+    await expect(second.api.info()).rejects.toMatchObject({ status: 404 });
+    expect(second.calls).toHaveLength(1);
+  });
+
+  it.each(['POST', 'PATCH', 'DELETE'])('never retries a %s', async (method) => {
+    const { api, calls } = client([json(503, { message: 'x' }), json(200, {})]);
+    await expect(api.request(method, '/api/session/ses_1')).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('gives up on a call after 30 s with a TimeoutError', async () => {
+    const hang = (signal: AbortSignal | undefined): Promise<Response> =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    const { api, calls } = client([hang, hang]);
+    const failing = api.request('POST', '/api/session').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(calls[0]).toBeDefined();
+    let settled = false;
+    void failing.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await failing).toMatchObject({ status: 0, type: 'TimeoutError' });
+  });
+
+  it('ends a call in flight, and an open event stream, when it is stopped', async () => {
+    const hang = (signal: AbortSignal | undefined): Promise<Response> =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    const { api, calls } = client([hang, hang]);
+    const call = api.request('GET', '/api/info').catch((e: unknown) => e);
+    const stream = api.openEventStream(new AbortController().signal).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toHaveLength(2);
+    api.stop();
+    expect(await call).toMatchObject({ type: 'AbortError', status: 0 });
+    expect(await stream).toMatchObject({ type: 'AbortError' });
+    // Not retried either: no wait of 1 s, no second call.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('fails every call at once after stop', async () => {
+    const { api, calls } = client([json(200, {})]);
+    api.stop();
+    await expect(api.info()).rejects.toMatchObject({ type: 'AbortError' });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('logging (SPEC-PLAT-04)', () => {
+  it('logs method, route, status and duration at debug, without query, body or credentials', async () => {
+    const lines: string[] = [];
+    const logger = new Logger({
+      trace: (m) => lines.push(`trace ${m}`),
+      debug: (m) => lines.push(`debug ${m}`),
+      info: (m) => lines.push(`info ${m}`),
+      warn: (m) => lines.push(`warn ${m}`),
+      error: (m) => lines.push(`error ${m}`),
+    });
+    logger.addSecret('secret-password');
+    const { api } = client(
+      [
+        json(200, { data: { id: 'msg_1', type: 'user' } }),
+        json(200, { data: [{ key: 'sk-abcdefghijklmnopqrstuvwxyz' }] }),
+      ],
+      { log: logger },
+    );
+    await api.prompt('ses_1', { text: 'the secret plan' });
+    await api.request('GET', '/api/credential', { query: { search: 'the secret plan' } });
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^debug POST \/api\/session\/ses_1\/prompt 200 \d+ ms$/);
+    expect(lines[1]).toMatch(/^debug GET \/api\/credential 200 \d+ ms$/);
+    const text = lines.join('\n');
+    expect(text).not.toContain('secret plan');
+    expect(text).not.toContain(AUTH);
+    expect(text).not.toContain('sk-abc');
+  });
+});

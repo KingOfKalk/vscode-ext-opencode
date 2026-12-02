@@ -5,7 +5,8 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 ## Rules
 
 - Keep changes minimal and focused. Follow the code that is already there.
-- Never commit secrets, or generated files (`dist/`, `*.vsix`, `node_modules/`).
+- Never commit secrets or build output (`dist/`, `*.vsix`, `node_modules/`). "No generated files" means build output: the API types in `src/api/schema.d.ts` are generated and committed (see `npm run api-types` below).
+- German texts address the user formally ("Sie"), as VS Code does.
 - No AI attribution in commits, pull requests, issues, code or docs. No `Co-Authored-By`.
 - Commits and PR titles are Conventional Commits; the type drives the release version.
 - Never commit or push to `main`. Work on a branch, open a draft PR, push only to `origin`.
@@ -35,6 +36,7 @@ Node `^26` (see `engines.node`), npm. Install with `npm ci --ignore-scripts --al
 - `npm run check`: format check, lint, typecheck, unit tests, build. Run it before every push.
 - `npm run format`: fix formatting. `npm run package` builds `vscode-ext-opencode-<version>.vsix`; `npm run check:vsix -- <file>` checks its contents.
 - `npm run test:smoke -- [--vscode <min|stable|X.Y.Z>] [<file.vsix>]`: installs the `.vsix` into a real VS Code under Xvfb. Needs Xvfb and the system packages of `scripts/install-system-deps.sh`; run it on Linux or leave it to CI.
+- `npm run api-types`: regenerates `src/api/schema.d.ts` with `openapi-typescript` from the OpenAPI document of OpenCode 2.4.1 (types only, ADR-2); `node scripts/api-types.mjs --check` fails if the committed file differs, which the `Contract` job runs. Never edit the file by hand.
 - `npm run test:contract`: contract tests (SPEC-DIST-04) of the OpenCode versions in `opencode-versions.json` against a mock LLM; `OPENCODE_VERSION=X.Y.Z` runs one version. Linux x64 or arm64 only. The first run downloads each binary (about 130 MB per version, 270 MB unpacked) into `.opencode-test/`, or into `$OPENCODE_CACHE_DIR`; no API key or network LLM is used. A new OpenCode version is added to `opencode-versions.json` with the npm `dist.integrity` of `@opencode/cli-linux-x64` and `@opencode/cli-linux-arm64`, and passes `Contract` first.
 - Done means: `npm run check` passes locally, the draft PR has every CI check green (`Lint`, `Test`, `Contract`, `Build`, `Smoke (1.95.0)`, `Smoke (stable)`), and the PR body lists the versions of changed dependencies and where you checked them.
 - Keep `--ignore-scripts`. Bump `engines.vscode` and `@types/vscode` together.

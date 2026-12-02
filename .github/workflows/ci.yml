@@ -125,6 +125,11 @@ jobs:
       - name: Download OpenCode
         id: download
         run: node scripts/opencode.mjs
+      # The committed API types must be what openapi-typescript makes of the OpenAPI document of
+      # OpenCode 2.4.1 (SPEC-API-01, ADR-2).
+      - name: Check the API types
+        id: types
+        run: node scripts/api-types.mjs --check
       - name: Contract tests
         id: contract
         run: >-
@@ -135,12 +140,14 @@ jobs:
         env:
           SETUP_OUTCOME: ${{ steps.setup.outcome }}
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          TYPES_OUTCOME: ${{ steps.types.outcome }}
           CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
         run: |
           # The first step that did not succeed before the tests, or the tests themselves.
           outcome="$CONTRACT_OUTCOME"
           step="Contract tests"
-          for pair in "Set up=$SETUP_OUTCOME" "Download OpenCode=$DOWNLOAD_OUTCOME"; do
+          for pair in "Set up=$SETUP_OUTCOME" "Download OpenCode=$DOWNLOAD_OUTCOME" \
+            "Check the API types=$TYPES_OUTCOME"; do
             if [ "${pair#*=}" != success ]; then
               outcome="${pair#*=}"
               step="${pair%%=*}"

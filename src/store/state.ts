@@ -1,0 +1,386 @@
+// The mutable state behind the session store, and the operations on it that events and snapshots
+// share. Views never touch it: they read through `SessionStore` (store.ts).
+import {
+  type AssistantMessage,
+  type FormRequest,
+  type InboxItem,
+  type Message,
+  type Part,
+  type PermissionRequest,
+  type ServerStatus,
+  type SessionRecord,
+  type TextPart,
+  type ToolPart,
+} from './model';
+
+/** State of a session that only the extension knows; a resync keeps it (SPEC-API-05 step 4). */
+export type Flag = 'unseen' | 'interrupted' | 'unattended' | 'review';
+
+export type ChangeKind =
+  'sessions' | 'status' | 'messages' | 'inbox' | 'permissions' | 'forms' | 'flags';
+
+/** What changed, for the views: a batch of changes is reported once. */
+export interface StoreChange {
+  kinds: ReadonlySet<ChangeKind>;
+  /** The sessions concerned. */
+  sessionIDs: ReadonlySet<string>;
+  /** A resync replaced the server state: read everything again. */
+  reset: boolean;
+  /** Permission requests and forms that a resync found gone (FR-PERM-10): withdraw their prompts. */
+  withdrawn: { permissions: readonly string[]; forms: readonly string[] };
+}
+
+/** The messages of one session in the order they happened. */
+export class MessageLog {
+  private readonly byId = new Map<string, Message>();
+
+  get(id: string): Message | undefined {
+    return this.byId.get(id);
+  }
+
+  /** Adds a message at the end, or replaces the one with the same ID where it is. */
+  set(message: Message): void {
+    this.byId.set(message.id, message);
+  }
+
+  remove(id: string): void {
+    this.byId.delete(id);
+  }
+
+  list(): Message[] {
+    return [...this.byId.values()];
+  }
+
+  get size(): number {
+    return this.byId.size;
+  }
+}
+
+const partKey = (part: Part): string =>
+  part.kind === 'tool'
+    ? `tool:${part.id}`
+    : part.kind === 'unknown'
+      ? ''
+      : `${part.kind}:${String(part.ordinal)}`;
+
+export class StoreState {
+  readonly sessions = new Map<string, SessionRecord>();
+  readonly status = new Map<string, ServerStatus>();
+  readonly messages = new Map<string, MessageLog>();
+  readonly inbox = new Map<string, Map<string, InboxItem>>();
+  readonly permissions = new Map<string, PermissionRequest>();
+  readonly forms = new Map<string, FormRequest>();
+  readonly flags = new Map<string, Set<Flag>>();
+  /** The session of the active chat editor: its turns do not end as "done" (SPEC-API-06 AC-2). */
+  activeSession: string | undefined;
+  /** Sessions whose history may lack a message (a `delivered` for an unknown inbox item). */
+  readonly stale = new Set<string>();
+  /**
+   * Whether the messages of a session are kept (it has an open chat editor). Events of other
+   * sessions update their record and status only, so memory does not grow with every session
+   * that ever ran. Replaced by the store.
+   */
+  isOpen: (sessionID: string) => boolean = () => true;
+
+  private kinds = new Set<ChangeKind>();
+  private touched = new Set<string>();
+  private reset = false;
+  private withdrawn = { permissions: [] as string[], forms: [] as string[] };
+
+  touch(kind: ChangeKind, sessionID?: string): void {
+    this.kinds.add(kind);
+    if (sessionID !== undefined) this.touched.add(sessionID);
+  }
+
+  markReset(): void {
+    this.reset = true;
+  }
+
+  withdraw(permissions: string[], forms: string[]): void {
+    this.withdrawn.permissions.push(...permissions);
+    this.withdrawn.forms.push(...forms);
+  }
+
+  /** The changes since the last call, or undefined if there are none. */
+  takeChange(): StoreChange | undefined {
+    if (this.kinds.size === 0 && !this.reset) return undefined;
+    const change: StoreChange = {
+      kinds: this.kinds,
+      sessionIDs: this.touched,
+      reset: this.reset,
+      withdrawn: this.withdrawn,
+    };
+    this.kinds = new Set();
+    this.touched = new Set();
+    this.reset = false;
+    this.withdrawn = { permissions: [], forms: [] };
+    return change;
+  }
+
+  messageLog(sessionID: string): MessageLog {
+    let log = this.messages.get(sessionID);
+    if (!log) {
+      log = new MessageLog();
+      this.messages.set(sessionID, log);
+    }
+    return log;
+  }
+
+  inboxOf(sessionID: string): Map<string, InboxItem> {
+    let items = this.inbox.get(sessionID);
+    if (!items) {
+      items = new Map();
+      this.inbox.set(sessionID, items);
+    }
+    return items;
+  }
+
+  /** The assistant message `id`, created (from events that arrive without its `step.started`) if missing. */
+  assistant(sessionID: string, id: string, now: number): AssistantMessage {
+    const log = this.messageLog(sessionID);
+    const existing = log.get(id);
+    if (existing?.kind === 'assistant') return existing;
+    const created: AssistantMessage = {
+      kind: 'assistant',
+      id,
+      parts: [],
+      time: { created: now },
+      complete: false,
+      incomplete: false,
+    };
+    log.set(created);
+    return created;
+  }
+
+  /** The text part, created if missing; `gapIfNew`: a delta created it, so earlier ones were missed. */
+  textPart(
+    message: AssistantMessage,
+    kind: TextPart['kind'],
+    ordinal: number,
+    gapIfNew = false,
+  ): TextPart {
+    for (const part of message.parts) {
+      if (part.kind === kind && part.ordinal === ordinal) return part;
+    }
+    const created: TextPart = { kind, ordinal, text: '', state: 'streaming' };
+    if (gapIfNew) created.gap = true;
+    message.parts.push(created);
+    return created;
+  }
+
+  toolPart(message: AssistantMessage, id: string, name = 'unknown', gapIfNew = false): ToolPart {
+    for (const part of message.parts) if (part.kind === 'tool' && part.id === id) return part;
+    const created: ToolPart = {
+      kind: 'tool',
+      id,
+      name,
+      status: 'streaming',
+      state: 'streaming',
+      input: '',
+    };
+    if (gapIfNew) created.gap = true;
+    message.parts.push(created);
+    return created;
+  }
+
+  removeSession(sessionID: string): void {
+    this.sessions.delete(sessionID);
+    this.status.delete(sessionID);
+    this.messages.delete(sessionID);
+    this.inbox.delete(sessionID);
+    this.flags.delete(sessionID);
+    this.stale.delete(sessionID);
+    for (const [id, request] of this.permissions) {
+      if (request.sessionID === sessionID) this.permissions.delete(id);
+    }
+    for (const [id, form] of this.forms) if (form.sessionID === sessionID) this.forms.delete(id);
+    this.touch('sessions', sessionID);
+  }
+
+  /**
+   * The instance ended (SPEC-API-09): text that was still streaming stays, marked `incomplete`;
+   * nothing runs any more.
+   */
+  endInstance(): void {
+    for (const [sessionID, log] of this.messages) {
+      for (const message of log.list()) {
+        if (message.kind !== 'assistant') continue;
+        let open = !message.complete;
+        for (const part of message.parts) {
+          if ('state' in part && part.state === 'streaming') {
+            part.state = 'incomplete';
+            open = true;
+          }
+        }
+        if (open && !message.incomplete) {
+          message.incomplete = true;
+          this.touch('messages', sessionID);
+        }
+      }
+    }
+    for (const [sessionID, status] of this.status) {
+      if (status !== 'idle') {
+        this.status.set(sessionID, 'idle');
+        this.touch('status', sessionID);
+      }
+    }
+  }
+
+  /** A new message arrived: the "incomplete" note of the session's earlier answers ends (SPEC-API-09). */
+  clearIncomplete(sessionID: string): void {
+    const log = this.messages.get(sessionID);
+    if (!log) return;
+    for (const message of log.list()) {
+      if (message.kind === 'assistant' && message.incomplete) {
+        message.incomplete = false;
+        this.touch('messages', sessionID);
+      }
+    }
+  }
+
+  /**
+   * Replaces the messages of a session with the durable ones of a snapshot, oldest first
+   * (SPEC-API-05 step 4). OpenCode saves a part only when it ends, so the text of a step in flight
+   * exists only in the deltas, and what happens to it depends on why we read the snapshot:
+   * - `lost`, the event stream dropped and came back to the same instance: deltas were missed, so
+   *   text that was streaming is dropped (appending the later deltas would glue text) and the
+   *   part is marked `gap` until its `.ended` brings the whole text;
+   * - text marked `incomplete` (the instance ended, SPEC-API-09) stays, the longer of the two;
+   * - otherwise (a history fetched for a chat editor) streamed text is complete and stays.
+   * `running` is whether the instance still executes the session.
+   */
+  replaceMessages(
+    sessionID: string,
+    durable: Message[],
+    running: boolean,
+    lost: boolean,
+    old = this.messages.get(sessionID),
+  ): void {
+    const next = new MessageLog();
+    for (const message of durable) {
+      const local = old?.get(message.id);
+      next.set(
+        message.kind === 'assistant' && local?.kind === 'assistant'
+          ? mergeAssistant(local, message, running, lost)
+          : message.kind === 'assistant'
+            ? settle(message, running)
+            : message,
+      );
+    }
+    // A half answer the instance never saved is not in the snapshot; it stays, marked incomplete.
+    for (const local of old?.list() ?? []) {
+      if (local.kind === 'assistant' && local.incomplete && !next.get(local.id)) next.set(local);
+    }
+    this.messages.set(sessionID, next);
+    this.touch('messages', sessionID);
+  }
+}
+
+/**
+ * A part that streams in a message we only know from a snapshot: its deltas so far were not seen
+ * (OpenCode saves a part when it ends), so what arrives later is only the rest.
+ */
+function unseen(part: Part): Part {
+  if (part.kind === 'tool') {
+    return part.state === 'streaming' && part.status === 'streaming'
+      ? { ...part, gap: true }
+      : part;
+  }
+  if (part.kind === 'unknown') return part;
+  return part.state === 'streaming' && part.text === '' ? { ...part, gap: true } : part;
+}
+
+/** A snapshot message in flight: streaming while the instance runs it, else incomplete. */
+function settle(message: AssistantMessage, running: boolean): AssistantMessage {
+  if (message.complete) return message;
+  if (running) return { ...message, parts: message.parts.map(unseen) };
+  for (const part of message.parts) {
+    if ('state' in part && part.state === 'streaming') part.state = 'incomplete';
+  }
+  message.incomplete = true;
+  return message;
+}
+
+/**
+ * The durable message wins once it is complete. While it is not, each part is merged with the
+ * local one as described at `replaceMessages`.
+ */
+function mergeAssistant(
+  local: AssistantMessage,
+  durable: AssistantMessage,
+  running: boolean,
+  lost: boolean,
+): AssistantMessage {
+  if (durable.complete) return durable;
+  const localParts = new Map(local.parts.map((part) => [partKey(part), part]));
+  const used = new Set<string>();
+  const parts: Part[] = durable.parts.map((part) => {
+    const key = partKey(part);
+    const kept = key === '' ? undefined : localParts.get(key);
+    if (!kept) return unseen(part);
+    used.add(key);
+    if (part.kind === 'tool' && kept.kind === 'tool') return mergeTool(part, kept, lost);
+    if (part.kind !== 'tool' && part.kind !== 'unknown' && kept.kind === part.kind) {
+      return mergeText(part, kept, lost);
+    }
+    return part;
+  });
+  for (const part of local.parts) {
+    const key = partKey(part);
+    if (key === '' || used.has(key)) continue;
+    // Not saved yet: what streamed locally stays, unless we missed deltas.
+    if (lost && 'state' in part && part.state === 'streaming') {
+      parts.push(
+        part.kind === 'tool' ? { ...part, input: '', gap: true } : { ...part, text: '', gap: true },
+      );
+    } else {
+      parts.push(part);
+    }
+  }
+  return settle({ ...durable, parts, incomplete: local.incomplete }, running);
+}
+
+function mergeText(durable: TextPart, local: TextPart, lost: boolean): TextPart {
+  if (durable.state === 'done') return durable;
+  if (local.state === 'done') return local;
+  const longer = local.text.length > durable.text.length;
+  if (local.state === 'incomplete') {
+    const merged: TextPart = {
+      ...durable,
+      text: longer ? local.text : durable.text,
+      state: 'incomplete',
+    };
+    if (local.gap) merged.gap = true;
+    return merged;
+  }
+  // The local part is still streaming.
+  if (lost) return { ...durable, state: 'streaming', gap: true };
+  const merged: TextPart = {
+    ...durable,
+    text: longer ? local.text : durable.text,
+    state: 'streaming',
+  };
+  if (longer && local.gap) merged.gap = true;
+  return merged;
+}
+
+const RANK: Record<ToolPart['status'], number> = {
+  streaming: 0,
+  running: 1,
+  completed: 2,
+  error: 2,
+};
+
+/** The part that is further along: the durable record saves a tool only when it moves on. */
+function mergeTool(durable: ToolPart, local: ToolPart, lost: boolean): ToolPart {
+  if (RANK[local.status] > RANK[durable.status]) return { ...local };
+  if (RANK[durable.status] > RANK[local.status] || durable.status !== 'streaming') return durable;
+  // Both still stream their input.
+  if (lost) return { ...durable, gap: true };
+  const merged: ToolPart = { ...durable };
+  if (typeof local.input === 'string' && local.input.length > String(durable.input).length) {
+    merged.input = local.input;
+    if (local.gap) merged.gap = true;
+  }
+  return merged;
+}

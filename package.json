@@ -82,7 +82,8 @@
     "test:contract": "vitest run --config vitest.contract.config.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
     "package": "node scripts/package.mjs",
-    "check:vsix": "node scripts/check-vsix.mjs"
+    "check:vsix": "node scripts/check-vsix.mjs",
+    "api-types": "node scripts/api-types.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -92,9 +93,15 @@
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "globals": "17.15.0",
+    "openapi-typescript": "7.13.0",
     "prettier": "3.10.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }
