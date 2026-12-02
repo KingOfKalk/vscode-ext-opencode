@@ -52,18 +52,32 @@ export function problems(text) {
     .filter((entry) => /^\S+ \S+ \[(error|warning)\] /.test(entry));
 }
 
+/** The check of suite.ts that opens the view container; run.mjs reads its result. */
+export const VIEW_CHECK =
+  'opening the view container starts the instance without OpenCode installed (SPEC-INST-02 AC-2)';
+
 /**
- * The errors of the "OpenCode" log that the smoke tests cause on purpose: they open the view
- * container without OpenCode installed (SPEC-INST-02 AC-2), so the binary check fails and the
- * extension logs why (SPEC-INST-01 AC-1). Every other problem stays one.
+ * The errors of the "OpenCode" log that the smoke tests cause on purpose: the setting
+ * `opencode.binaryPath` points at a file that does not exist, and opening the view container
+ * (SPEC-INST-02 AC-2) makes the binary check fail and the extension log why (SPEC-INST-01 AC-1).
+ * They are allowed only if that check passed, and each only once: an error that comes twice, or
+ * without the check, is a problem. Every other problem stays one.
  * @param {readonly string[]} entries from `problems`
+ * @param {{ viewChecked: boolean }} options `viewChecked`: the view check passed
  */
-export function withoutExpectedProblems(entries) {
+export function withoutExpectedProblems(entries, { viewChecked }) {
+  if (!viewChecked) return [...entries];
   const expected = [
     /^\S+ \S+ \[error\] OpenCode failed: notFound$/,
-    /^\S+ \S+ \[error\] OpenCode was not found on PATH\. Install it or set its path\.$/,
+    /^\S+ \S+ \[error\] OpenCode was not found at .+\. Install it or correct its path\.$/,
   ];
-  return entries.filter((entry) => !expected.some((pattern) => pattern.test(entry)));
+  const seen = new Set();
+  return entries.filter((entry) => {
+    const index = expected.findIndex((pattern) => pattern.test(entry));
+    if (index < 0 || seen.has(index)) return true;
+    seen.add(index);
+    return false;
+  });
 }
 
 /**

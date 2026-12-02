@@ -11,6 +11,7 @@ import {
   readLog,
   toReport,
   type CheckResult,
+  VIEW_CHECK,
   withoutExpectedProblems,
 } from '../smoke/results.mjs';
 
@@ -72,21 +73,47 @@ describe('problems', () => {
 });
 
 describe('withoutExpectedProblems', () => {
-  it('drops the two errors of opening the view without OpenCode installed, and nothing else', () => {
-    const failed = at('44.000', '[error] OpenCode failed: notFound');
-    const message = at(
-      '44.001',
-      '[error] OpenCode was not found on PATH. Install it or set its path.',
-    );
+  const failed = at('44.000', '[error] OpenCode failed: notFound');
+  const message = at(
+    '44.001',
+    '[error] OpenCode was not found at /tmp/vsx-a/no-opencode/opencode. Install it or correct its path.',
+  );
+  const entries = (...lines: string[]) => problems(lines.join('\n'));
+
+  it('drops the two errors of opening the view with a binary path that names no file, and nothing else', () => {
     const crashed = at('44.002', '[error] OpenCode failed: crashed');
-    const other = at(
+    const onPath = at(
       '44.003',
-      '[error] OpenCode was not found at /x. Install it or correct its path.',
+      '[error] OpenCode was not found on PATH. Install it or set its path.',
     );
     const warning = at('44.004', '[warning] OpenCode failed: notFound');
     expect(
-      withoutExpectedProblems(problems([failed, message, crashed, other, warning].join('\n'))),
-    ).toEqual([crashed, other, warning]);
+      withoutExpectedProblems(entries(failed, message, crashed, onPath, warning), {
+        viewChecked: true,
+      }),
+    ).toEqual([crashed, onPath, warning]);
+  });
+
+  it('allows each of them once: a second one is a problem', () => {
+    const again = at('44.005', '[error] OpenCode failed: notFound');
+    const againMessage = at(
+      '44.006',
+      '[error] OpenCode was not found at /tmp/vsx-a/no-opencode/opencode. Install it or correct its path.',
+    );
+    expect(
+      withoutExpectedProblems(entries(failed, message, again, againMessage), { viewChecked: true }),
+    ).toEqual([again, againMessage]);
+  });
+
+  it('allows nothing when the view check did not pass', () => {
+    expect(withoutExpectedProblems(entries(failed, message), { viewChecked: false })).toEqual([
+      failed,
+      message,
+    ]);
+  });
+
+  it('names the check that run.mjs and suite.ts share', () => {
+    expect(VIEW_CHECK).toContain('opening the view container');
   });
 });
 

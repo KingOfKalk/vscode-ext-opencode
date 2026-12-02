@@ -35,6 +35,7 @@ import {
   readChannelLog,
   readLog,
   toReport,
+  VIEW_CHECK,
   withoutExpectedProblems,
 } from './results.mjs';
 
@@ -158,7 +159,13 @@ async function main() {
   const workspace = join(dir, 'workspace');
   for (const folder of [extensions, home, workspace]) mkdirSync(folder);
   mkdirSync(join(profile, 'User'), { recursive: true });
-  writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(QUIET_SETTINGS));
+  // A binary that does not exist: a machine with OpenCode on its PATH must not start a real
+  // instance when the view container opens, so the binary check fails the same way everywhere.
+  const settings = {
+    ...QUIET_SETTINGS,
+    'opencode.binaryPath': join(dir, 'no-opencode', 'opencode'),
+  };
+  writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(settings));
   installVsix(vscode, vscodeFlags(profile, extensions), vsix, cleanEnv(home));
   await bundleSuite(driver);
 
@@ -181,8 +188,12 @@ async function main() {
   const hostLog = readLog(profile, LOGS.host);
   // The "OpenCode" channel (SPEC-PLAT-04): activated without OpenCode, it logs no error. Only
   // opening the view container (the last check) starts the instance (SPEC-INST-02 AC-2), and
-  // then, as OpenCode is not installed, the extension logs that it was not found (SPEC-INST-01).
+  // then, as `opencode.binaryPath` names no file, the extension logs that it was not found
+  // (SPEC-INST-01); `withoutExpectedProblems` allows exactly that, and only after the check passed.
   const ownLog = readChannelLog(profile, 'OpenCode');
+  const viewChecked = results.some(
+    ({ name, status }) => name === VIEW_CHECK && status === 'passed',
+  );
   const outside = [
     ...(results.length === 0 ? ['The suite did not start.'] : []),
     ...(ending !== 'exit 0' && results.every(({ status }) => status !== 'failed')
@@ -193,7 +204,9 @@ async function main() {
     ...(results.length > 0 && !ownLog.includes('activated; the server starts on first use')
       ? ['The "OpenCode" log has no activation line.']
       : []),
-    ...withoutExpectedProblems(problems(ownLog)).map((entry) => `"OpenCode" log: ${entry}`),
+    ...withoutExpectedProblems(problems(ownLog), { viewChecked }).map(
+      (entry) => `"OpenCode" log: ${entry}`,
+    ),
   ];
   print(results);
   for (const line of outside) console.error(line);

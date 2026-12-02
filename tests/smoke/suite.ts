@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEWS } from '../../src/ids';
-import type { CheckResult } from './results.mjs';
+import { type CheckResult, VIEW_CHECK } from './results.mjs';
 
 /** The suite is in `driver/` of the directory that run.mjs made for this run. */
 const DIR = dirname(__dirname);
@@ -141,8 +141,9 @@ async function viewContainerStartsInstance(): Promise<void> {
   await until('the view started the binary check', () =>
     ownLog().includes('Instance state: checking'),
   );
+  // `opencode.binaryPath` of this run names no file (run.mjs): the check fails as "not found at".
   await until('OpenCode is reported as not found', () =>
-    ownLog().includes('Instance state: failed'),
+    ownLog().includes('OpenCode was not found at'),
   );
 }
 
@@ -159,10 +160,7 @@ const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['activates when its command runs', activates],
   ['registers its commands', commandListed],
   ['has the built-in command vscode.changes (ADR-4)', changesCommand],
-  [
-    'opening the view container starts the instance without OpenCode installed (SPEC-INST-02 AC-2)',
-    viewContainerStartsInstance,
-  ],
+  [VIEW_CHECK, viewContainerStartsInstance],
 ];
 
 /** Called by VS Code. The results go to a file, also while a check hangs. */
