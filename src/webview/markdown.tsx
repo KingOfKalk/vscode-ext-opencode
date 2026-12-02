@@ -160,6 +160,7 @@ function leaf(token: Token, context: MarkdownContext, key: number): ComponentChi
           code={token.content.replace(/\n$/, '')}
           language={token.type === 'fence' ? (token.info.trim().split(/\s+/)[0] ?? '') : ''}
           context={context}
+          highlighted={!OPEN.has(token)}
         />
       );
     case 'hr':
@@ -227,12 +228,18 @@ export function CodeBlock({
   code,
   language,
   context,
+  highlighted = true,
 }: {
   code: string;
   language: string;
   context: MarkdownContext;
+  /** False for a block that may still grow (the end of a streaming part): plain until it ends. */
+  highlighted?: boolean;
 }) {
-  const nodes = useMemo(() => highlight(code, language), [code, language]);
+  const nodes = useMemo(
+    () => (highlighted ? highlight(code, language) : [code]),
+    [code, language, highlighted],
+  );
   return (
     <div
       {...elementProps('chat.code-block')}
@@ -264,9 +271,14 @@ export function CodeBlock({
   );
 }
 
+/** Code blocks at the end of a streaming part: they may still grow, so they are not highlighted. */
+const OPEN = new WeakSet<Token>();
+
 interface MarkdownProps {
   source: string;
   context: MarkdownContext;
+  /** The part still streams: a code block at its end may be open. */
+  streaming?: boolean;
 }
 
 /**
@@ -275,11 +287,22 @@ interface MarkdownProps {
  */
 export class Markdown extends Component<MarkdownProps> {
   override shouldComponentUpdate(next: MarkdownProps): boolean {
-    return next.source !== this.props.source || next.context !== this.props.context;
+    return (
+      next.source !== this.props.source ||
+      next.context !== this.props.context ||
+      next.streaming !== this.props.streaming
+    );
   }
 
   override render() {
-    return <Tokens tokens={parse(this.props.source)} context={this.props.context} />;
+    const tokens = parse(this.props.source);
+    // The code block a stream is writing is highlighted once it is followed by more, or the
+    // part ended: not again on every delta (SPEC-CHAT-03, highlighting stays bounded).
+    const last = tokens.at(-1);
+    if (this.props.streaming && (last?.type === 'fence' || last?.type === 'code_block')) {
+      OPEN.add(last);
+    }
+    return <Tokens tokens={tokens} context={this.props.context} />;
   }
 }
 

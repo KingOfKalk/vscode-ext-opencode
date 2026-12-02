@@ -231,7 +231,11 @@ function PartView({
       return (
         <div {...elementProps('chat.text-part', part.state)} class="oc-markdown">
           {part.gap && <Gap strings={strings} />}
-          <Markdown source={part.text} context={context.markdown} />
+          <Markdown
+            source={part.text}
+            context={context.markdown}
+            streaming={part.state === 'streaming'}
+          />
         </div>
       );
     case 'reasoning': {
@@ -257,7 +261,11 @@ function PartView({
               id={domId(block)}
             >
               {part.gap && <Gap strings={strings} />}
-              <Markdown source={part.text} context={context.markdown} />
+              <Markdown
+                source={part.text}
+                context={context.markdown}
+                streaming={part.state === 'streaming'}
+              />
             </div>
           )}
         </div>

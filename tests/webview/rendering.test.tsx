@@ -13,6 +13,7 @@ import type {
 } from '../../src/chat/protocol';
 import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
+import hljs from 'highlight.js/lib/common';
 import { start } from '../../src/webview/app';
 import { layOut, scrollTo, stack } from './layout';
 
@@ -257,6 +258,35 @@ describe('history rendering', () => {
       expect(commands()).toEqual([
         { type: 'command', command: 'opencode.chat.copyCode', sessionID: 'ses_a', text: CODE },
       ]);
+    });
+
+    it('highlights the code block a stream is writing only once it is followed by more or ends, each block once', async () => {
+      const calls = vi.spyOn(hljs, 'highlight');
+      const streaming = (value: string) =>
+        assistant('msg_1', [text(value, 'streaming')], { streaming: true });
+      const code = () => screen.getByRole('log').querySelector('pre code');
+      try {
+        await show([streaming('```ts\nconst a')]);
+        for (const value of ['```ts\nconst a = 1;', '```ts\nconst a = 1;\nconst b = 2;\n```']) {
+          await patch([streaming(value)]);
+        }
+        // Still at the end of the stream: plain text, never highlighted on a delta.
+        expect(calls).not.toHaveBeenCalled();
+        expect(code()?.querySelector('span')).toBeNull();
+        const closed = '```ts\nconst a = 1;\nconst b = 2;\n```\n\nAnd';
+        await patch([streaming(closed)]);
+        expect(calls).toHaveBeenCalledTimes(1);
+        for (const value of [`${closed} more`, `${closed} more text`]) {
+          await patch([streaming(value)]);
+        }
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(code()?.querySelector('.hljs-keyword')?.textContent).toBe('const');
+        // A block at the end of a part that ended is highlighted.
+        await patch([assistant('msg_1', [text('```ts\nlet c = 3;\n```')])]);
+        expect(calls).toHaveBeenCalledTimes(2);
+      } finally {
+        calls.mockRestore();
+      }
     });
 
     it('shows code of an unknown language plain, labelled "Text" without one', async () => {
