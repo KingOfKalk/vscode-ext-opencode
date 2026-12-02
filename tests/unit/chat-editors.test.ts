@@ -488,4 +488,18 @@ describe('ChatEditors', () => {
       expect(start).not.toHaveBeenCalled();
     });
   });
+
+  it('leaves the tabs open on dispose (a reload restores them) and stops listening (SPEC-INST-09)', async () => {
+    await openers.open('ses_a');
+    panel().receive({ type: 'ready' });
+    editors.dispose();
+    expect(panel().disposed).toBe(false);
+    expect(openers.available).toBe(false);
+    expect(mock.serializers.size).toBe(0);
+    const before = posted(panel()).length;
+    store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Later' }));
+    vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+    expect(posted(panel())).toHaveLength(before);
+    expect(store.openSessions()).toEqual([]);
+  });
 });

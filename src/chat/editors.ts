@@ -170,8 +170,16 @@ export class ChatEditors implements vscode.Disposable {
     this.focusInput(chat);
   }
 
+  /**
+   * Stops listening. The panels stay open: on a reload or an update VS Code keeps them and the
+   * serializer of the next extension host restores them (SPEC-INST-09); closing them here would
+   * close the tabs.
+   */
   dispose(): void {
-    for (const chat of [...this.panels.values()]) chat.panel.dispose();
+    for (const chat of this.panels.values()) {
+      for (const disposable of chat.disposables.splice(0)) disposable.dispose();
+    }
+    this.panels.clear();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 
