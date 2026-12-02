@@ -1,0 +1,1137 @@
+{
+  "opencode": "2.4.2",
+  "answer": "## Result\n\nThe file says **contract**, the shell printed `hello` and *nothing* ~~else~~.\n\n- [x] read `notes.txt`\n- [ ] run the tests\n\n1. first\n2. second\n\n> quoted\n\n| Tool | Status |\n| :--- | ---: |\n| read | done |\n\n```ts\nconst answer: number = 42;\nconsole.log(`<b>${answer}</b>`);\n```\n\n---\n\nSee [the docs](https://opencode.ai/docs), [this](javascript:alert(1)) and\n![a picture](https://opencode.ai/logo.png).  \n<img src=x onerror=alert(1)>",
+  "events": [
+    {
+      "id": "evt_1",
+      "created": 1800000000000,
+      "type": "session.created",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "slug": "stellar-squid",
+        "version": "2.4.2",
+        "projectID": "dcbfca87ac870a52972260fa6b8e4996f9bb3aa9",
+        "location": {
+          "directory": "/workspace"
+        },
+        "subpath": ""
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 0,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_2",
+      "created": 1800000000286,
+      "type": "session.inbox.enqueued",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "inboxID": "msg_1",
+        "sessionID": "ses_1",
+        "item": {
+          "type": "user",
+          "payload": {
+            "text": "RENDER"
+          },
+          "delivery": "steer"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 1,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_3",
+      "created": 1800000000288,
+      "type": "session.execution.started",
+      "data": {
+        "sessionID": "ses_1"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 2,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_4",
+      "created": 1800000000293,
+      "metadata": {
+        "instructions": {
+          "initial": true
+        }
+      },
+      "type": "session.instructions.updated",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "delta": {
+          "core/codemode": "16f5908742f291740137db31af2fae51c7cc57352763b4b0086a8677a0f2ac5e",
+          "core/skill-guidance": "8394362d28c82fa4d13c7a9f5568c05680f6687e07db8f426a0e3c92f3027dc9",
+          "core/date": "28484ce394dd08ccb444d7fc5f1c31ff0fa1867e8a0dae9199707f04e54aef01",
+          "core/environment": "56331e9b3f8ba9cd464f96e3265a8cc5ee361134e767e04b6292ffa44bd38292"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 3,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_5",
+      "created": 1800000000294,
+      "type": "session.inbox.delivered",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "inboxID": "msg_1"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 4,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_6",
+      "created": 1800000000314,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_1",
+        "cost": 0.0002,
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_7",
+      "created": 1800000000314,
+      "type": "session.renamed",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "title": "Mock title"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 6,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_8",
+      "created": 1800000000314,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "assistantMessageID": "msg_2",
+        "started": 1800000000302
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 7,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_9",
+      "created": 1800000000315,
+      "type": "session.step.first-token",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 8,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_10",
+      "created": 1800000000316,
+      "type": "session.tool.input.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2",
+        "id": "call_1",
+        "name": "read"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 9,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_11",
+      "created": 1800000000317,
+      "type": "session.tool.input.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2",
+        "id": "call_1",
+        "text": "{\"path\":\"notes.txt\"}"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 10,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_12",
+      "created": 1800000000318,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2",
+        "id": "call_1",
+        "input": {
+          "path": "notes.txt"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 11,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_13",
+      "created": 1800000000319,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 12,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_14",
+      "created": 1800000000321,
+      "type": "session.tool.success",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2",
+        "id": "call_1",
+        "content": [
+          {
+            "type": "text",
+            "text": "Read file notes.txt, lines 1-2\n1: contract\n2: second line"
+          }
+        ],
+        "metadata": {
+          "truncated": false
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 13,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_15",
+      "created": 1800000000322,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_2",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "cost": 0.0002
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 14,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_16",
+      "created": 1800000000323,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_1",
+        "cost": 0.0004,
+        "tokens": {
+          "input": 200,
+          "output": 20,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_17",
+      "created": 1800000000330,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "assistantMessageID": "msg_3",
+        "started": 1800000000328
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 15,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_18",
+      "created": 1800000000331,
+      "type": "session.step.first-token",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 16,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_19",
+      "created": 1800000000331,
+      "type": "session.tool.input.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_2",
+        "name": "shell"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 17,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_20",
+      "created": 1800000000332,
+      "type": "session.tool.input.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_3",
+        "name": "read"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 18,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_21",
+      "created": 1800000000332,
+      "type": "session.tool.input.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_2",
+        "text": "{\"command\":\"echo hello\"}"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 19,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_22",
+      "created": 1800000000333,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_2",
+        "input": {
+          "command": "echo hello"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 20,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_23",
+      "created": 1800000000333,
+      "type": "session.tool.input.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_3",
+        "text": "{\"path\":\"missing.txt\"}"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 21,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_24",
+      "created": 1800000000334,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_3",
+        "input": {
+          "path": "missing.txt"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 22,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_25",
+      "created": 1800000000334,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 23,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_26",
+      "created": 1800000000337,
+      "type": "session.tool.failed",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_3",
+        "error": {
+          "type": "tool.execution",
+          "message": "File not found: missing.txt"
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 24,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_27",
+      "created": 1800000000417,
+      "type": "session.tool.progress",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_2",
+        "metadata": {
+          "shellID": "sh_1"
+        }
+      }
+    },
+    {
+      "id": "evt_28",
+      "created": 1800000000419,
+      "type": "session.tool.success",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "id": "call_2",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello\n"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 25,
+        "version": 2
+      }
+    },
+    {
+      "id": "evt_29",
+      "created": 1800000000420,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_3",
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "cost": 0.0002
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 26,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_30",
+      "created": 1800000000421,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_1",
+        "cost": 0.0006000000000000001,
+        "tokens": {
+          "input": 300,
+          "output": 30,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_31",
+      "created": 1800000000439,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "assistantMessageID": "msg_4",
+        "started": 1800000000426
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 27,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_32",
+      "created": 1800000000440,
+      "type": "session.step.first-token",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 28,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_33",
+      "created": 1800000000441,
+      "type": "session.reasoning.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "native": {
+          "reasoningField": "reasoning_content"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 29,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_34",
+      "created": 1800000000534,
+      "type": "session.reasoning.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "The file was read and the command ran.\nNow the **answer**."
+      }
+    },
+    {
+      "id": "evt_35",
+      "created": 1800000000534,
+      "type": "session.text.started",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 30,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_36",
+      "created": 1800000000638,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "## Result\n\nThe file says **contract**, the shell printed `hello` and *no"
+      }
+    },
+    {
+      "id": "evt_37",
+      "created": 1800000000741,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "thing* ~~else~~.\n\n- [x] read `notes.txt`\n- [ ] run the tests\n\n1. first\n2"
+      }
+    },
+    {
+      "id": "evt_38",
+      "created": 1800000000849,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": ". second\n\n> quoted\n\n| Tool | Status |\n| :--- | ---: |\n| read | done |\n\n`"
+      }
+    },
+    {
+      "id": "evt_39",
+      "created": 1800000000962,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "``ts\nconst answer: number = 42;\nconsole.log(`<b>${answer}</b>`);\n```\n\n--"
+      }
+    },
+    {
+      "id": "evt_40",
+      "created": 1800000001065,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "-\n\nSee [the docs](https://opencode.ai/docs), [this](javascript:alert(1))"
+      }
+    },
+    {
+      "id": "evt_41",
+      "created": 1800000001177,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": " and\n![a picture](https://opencode.ai/logo.png).  \n<img src=x onerror=al"
+      }
+    },
+    {
+      "id": "evt_42",
+      "created": 1800000001200,
+      "type": "session.reasoning.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "text": "The file was read and the command ran.\nNow the **answer**.",
+        "native": {
+          "reasoningField": "reasoning_content"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 31,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_43",
+      "created": 1800000001205,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "delta": "ert(1)>"
+      }
+    },
+    {
+      "id": "evt_44",
+      "created": 1800000001205,
+      "type": "session.text.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "ordinal": 0,
+        "text": "## Result\n\nThe file says **contract**, the shell printed `hello` and *nothing* ~~else~~.\n\n- [x] read `notes.txt`\n- [ ] run the tests\n\n1. first\n2. second\n\n> quoted\n\n| Tool | Status |\n| :--- | ---: |\n| read | done |\n\n```ts\nconst answer: number = 42;\nconsole.log(`<b>${answer}</b>`);\n```\n\n---\n\nSee [the docs](https://opencode.ai/docs), [this](javascript:alert(1)) and\n![a picture](https://opencode.ai/logo.png).  \n<img src=x onerror=alert(1)>"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 32,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_45",
+      "created": 1800000001208,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 33,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_46",
+      "created": 1800000001210,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/workspace"
+      },
+      "data": {
+        "sessionID": "ses_1",
+        "assistantMessageID": "msg_4",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "cost": 0.0002
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 34,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_47",
+      "created": 1800000001213,
+      "type": "session.usage.updated",
+      "data": {
+        "sessionID": "ses_1",
+        "cost": 0.0008,
+        "tokens": {
+          "input": 400,
+          "output": 40,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "evt_48",
+      "created": 1800000001216,
+      "type": "session.execution.succeeded",
+      "data": {
+        "sessionID": "ses_1"
+      },
+      "durable": {
+        "aggregateID": "ses_1",
+        "seq": 35,
+        "version": 1
+      }
+    }
+  ],
+  "history": {
+    "data": [
+      {
+        "id": "msg_5",
+        "time": {
+          "created": 1800000001216
+        },
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "id": "msg_4",
+        "time": {
+          "created": 1800000000426,
+          "firstToken": 1800000000440,
+          "streamed": 1800000001208,
+          "completed": 1800000001210
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "content": [
+          {
+            "type": "reasoning",
+            "text": "The file was read and the command ran.\nNow the **answer**.",
+            "native": {
+              "reasoningField": "reasoning_content"
+            },
+            "time": {
+              "created": 1800000000441,
+              "completed": 1800000001200
+            }
+          },
+          {
+            "type": "text",
+            "text": "## Result\n\nThe file says **contract**, the shell printed `hello` and *nothing* ~~else~~.\n\n- [x] read `notes.txt`\n- [ ] run the tests\n\n1. first\n2. second\n\n> quoted\n\n| Tool | Status |\n| :--- | ---: |\n| read | done |\n\n```ts\nconst answer: number = 42;\nconsole.log(`<b>${answer}</b>`);\n```\n\n---\n\nSee [the docs](https://opencode.ai/docs), [this](javascript:alert(1)) and\n![a picture](https://opencode.ai/logo.png).  \n<img src=x onerror=alert(1)>"
+          }
+        ],
+        "finish": "stop",
+        "rawFinish": "stop",
+        "cost": 0.0002,
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_3",
+        "time": {
+          "created": 1800000000328,
+          "firstToken": 1800000000331,
+          "streamed": 1800000000334,
+          "completed": 1800000000420
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "call_2",
+            "name": "shell",
+            "executed": false,
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "echo hello"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "hello\n"
+                }
+              ],
+              "metadata": {
+                "status": "completed",
+                "truncated": false,
+                "exit": 0
+              }
+            },
+            "time": {
+              "created": 1800000000331,
+              "ran": 1800000000333,
+              "completed": 1800000000419
+            }
+          },
+          {
+            "type": "tool",
+            "id": "call_3",
+            "name": "read",
+            "executed": false,
+            "state": {
+              "status": "error",
+              "input": {
+                "path": "missing.txt"
+              },
+              "error": {
+                "type": "tool.execution",
+                "message": "File not found: missing.txt"
+              }
+            },
+            "time": {
+              "created": 1800000000332,
+              "ran": 1800000000334,
+              "completed": 1800000000337
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0.0002,
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_2",
+        "time": {
+          "created": 1800000000302,
+          "firstToken": 1800000000315,
+          "streamed": 1800000000319,
+          "completed": 1800000000322
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "mock-model",
+          "providerID": "mock"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "call_1",
+            "name": "read",
+            "executed": false,
+            "state": {
+              "status": "completed",
+              "input": {
+                "path": "notes.txt"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Read file notes.txt, lines 1-2\n1: contract\n2: second line"
+                }
+              ],
+              "metadata": {
+                "truncated": false
+              }
+            },
+            "time": {
+              "created": 1800000000316,
+              "ran": 1800000000318,
+              "completed": 1800000000321
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "rawFinish": "tool_calls",
+        "cost": 0.0002,
+        "tokens": {
+          "input": 100,
+          "output": 10,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      {
+        "id": "msg_1",
+        "time": {
+          "created": 1800000000294
+        },
+        "text": "RENDER",
+        "type": "user"
+      }
+    ],
+    "cursor": {}
+  }
+}
