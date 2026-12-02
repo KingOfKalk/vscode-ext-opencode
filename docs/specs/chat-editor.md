@@ -123,7 +123,7 @@ From top to bottom:
 
 **Traces:** FR-CON-05, NFR-REL-01
 
-- The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` 300 ms after the last change and on `visibilitychange`.
+- The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` on every change (`setState` is cheap and local, so a reload right after a keystroke keeps it), and reports it to the host (`stateSaved`) 300 ms after the last change and on `visibilitychange`.
 - The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
 
 **Acceptance criteria**

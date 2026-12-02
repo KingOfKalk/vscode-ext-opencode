@@ -16,7 +16,7 @@ import {
 import { type ElementId, elementProps } from './elements';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
-/** SPEC-CHAT-06: the view state is saved this long after the last change. */
+/** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
 export const SAVE_DELAY_MS = 300;
 /** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
 const FOLLOW_PX = 40;
@@ -343,17 +343,27 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   const state = new ChatState(restoredState(api.getState()));
   const anchor: Props['anchor'] = { current: () => undefined };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const save = () => {
+  /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
+  const keep = () => {
+    const saved = state.saved(anchor.current() ?? state.scrollAnchor.peek());
+    if (saved) api.setState(saved);
+    return saved;
+  };
+  /** Tells the host, which needs it less urgently: 300 ms after the last change. */
+  const report = () => {
     clearTimeout(timer);
     timer = undefined;
     const saved = state.saved(anchor.current() ?? state.scrollAnchor.peek());
-    if (!saved) return;
-    api.setState(saved);
-    api.postMessage({ type: 'stateSaved', state: saved });
+    if (saved) api.postMessage({ type: 'stateSaved', state: saved });
+  };
+  /** Both at once: on init, a handed-over draft and when the webview is hidden. */
+  const save = () => {
+    if (keep()) report();
   };
   const changed = () => {
+    keep();
     clearTimeout(timer);
-    timer = setTimeout(save, SAVE_DELAY_MS);
+    timer = setTimeout(report, SAVE_DELAY_MS);
   };
   const onMessage = (event: MessageEvent) => {
     const known = state.apply(event.data);

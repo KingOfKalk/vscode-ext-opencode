@@ -290,22 +290,29 @@ describe('chat editor webview', () => {
       expect(posted.at(-1)).toEqual({ type: 'stateSaved', state: saved[0] });
     });
 
-    it('saves the draft 300 ms after the last change and on hide', async () => {
+    it('keeps the draft with setState on every change, and tells the host 300 ms after the last one and on hide', async () => {
       await run();
       saved = [];
+      const reports = () =>
+        posted.filter((message) => (message as { type?: string }).type === 'stateSaved');
+      posted = [];
       const textbox = screen.getByRole('textbox');
       fireEvent.input(textbox, { target: { value: 'half' } });
+      expect(saved).toMatchObject([{ sessionID: 'ses_a', draft: 'half' }]);
       vi.advanceTimersByTime(SAVE_DELAY_MS - 1);
       fireEvent.input(textbox, { target: { value: 'half a thought' } });
+      expect(saved.at(-1)).toMatchObject({ draft: 'half a thought' });
       vi.advanceTimersByTime(SAVE_DELAY_MS - 1);
-      expect(saved).toEqual([]);
+      expect(reports()).toEqual([]);
       vi.advanceTimersByTime(1);
-      expect(saved).toMatchObject([{ sessionID: 'ses_a', draft: 'half a thought' }]);
+      expect(reports()).toMatchObject([{ state: { draft: 'half a thought' } }]);
       fireEvent.input(textbox, { target: { value: 'more' } });
       Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
-      expect(saved.at(-1)).toMatchObject({ draft: 'more' });
+      expect(reports().at(-1)).toMatchObject({ state: { draft: 'more' } });
+      vi.advanceTimersByTime(SAVE_DELAY_MS);
+      expect(reports()).toHaveLength(2);
     });
 
     it('restores the draft after a reload or a hide (SPEC-CHAT-06 AC-1)', async () => {
