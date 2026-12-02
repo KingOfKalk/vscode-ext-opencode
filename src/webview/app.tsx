@@ -237,7 +237,10 @@ function Input({ state, changed }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const strings = state.strings.value;
   useSignalEffect(() => {
-    if (state.focusRequest.value > 0) ref.current?.focus();
+    const request = state.focusRequest.value;
+    if (request <= state.focusHandled || !ref.current) return;
+    state.focusHandled = request;
+    ref.current.focus();
   });
   if (!strings) return null;
   return (

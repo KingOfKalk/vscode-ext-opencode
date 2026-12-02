@@ -252,6 +252,23 @@ describe('chat editor webview', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
   });
 
+  it('focuses once per focusInput, not again when the input box is rendered anew', async () => {
+    await run();
+    await host({ type: 'focusInput', protocol: PROTOCOL });
+    screen.getByRole('log').focus();
+    // The input box goes (deleted) and comes back (a new snapshot has the session again).
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, presence: 'deleted' },
+    });
+    await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+    expect(screen.getByRole('textbox')).toBeTruthy();
+    expect(document.activeElement).not.toBe(screen.getByRole('textbox'));
+    await host({ type: 'focusInput', protocol: PROTOCOL });
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  });
+
   it('follows the theme the host sends (SPEC-CHAT-17)', async () => {
     await run();
     expect(document.body.dataset.theme).toBe('dark');

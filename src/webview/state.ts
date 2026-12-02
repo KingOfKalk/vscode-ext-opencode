@@ -63,6 +63,8 @@ export class ChatState {
   readonly scrollAnchor = signal<ScrollAnchor | undefined>(undefined);
   /** The host asked for focus in the input box (`focusInput`), maybe before it exists. */
   readonly focusRequest = signal(0);
+  /** The last focus request the input box carried out: each one focuses once, not on a remount. */
+  focusHandled = 0;
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
