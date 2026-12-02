@@ -15,14 +15,21 @@ import { ELEMENT_STATES, type ElementId } from '../../src/webview/elements';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const WEBVIEW = join(ROOT, 'src', 'webview');
+/** Every file under src/webview, as a path relative to it. */
+const FILES = readdirSync(WEBVIEW, { recursive: true, encoding: 'utf8' });
 const catalogText = readFileSync(join(ROOT, 'docs', 'ui-elements.md'), 'utf8');
 
 /** The catalog rows: ID and the states listed for it. */
 const catalog = new Map<string, string[]>();
-for (const line of catalogText.split('\n')) {
+/** Rows that look like catalog rows (`| `id` ...`) but do not have its five cells. */
+const unparsed: string[] = [];
+for (const line of catalogText.split('\n').filter((row) => row.startsWith('| `'))) {
   const cells = line.split('|').map((cell) => cell.trim());
-  const id = /^`([^`]+)`$/.exec(cells[1] ?? '')?.[1];
-  if (!id || cells.length !== 7) continue;
+  const id = /^`([a-z][\w.-]*)`$/.exec(cells[1] ?? '')?.[1];
+  if (!id || cells.length !== 7 || cells[0] !== '' || cells[6] !== '') {
+    unparsed.push(line);
+    continue;
+  }
   expect(catalog.has(id), `${id} is listed twice`).toBe(false);
   catalog.set(
     id,
@@ -126,6 +133,8 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   /** Every ID rendered by the fixtures, with the states it had. */
   const rendered = new Map<string, Set<string>>();
   const unnamed: string[] = [];
+  /** Every class of the rendered elements. */
+  const classes = new Set<string>();
 
   beforeEach(async () => {
     root = document.createElement('div');
@@ -136,11 +145,13 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     );
     rendered.clear();
     unnamed.length = 0;
+    classes.clear();
     for (const message of FIXTURES) {
       await act(() => {
         window.dispatchEvent(new MessageEvent('message', { data: message }));
       });
       for (const element of root.querySelectorAll('*')) {
+        for (const name of element.classList) classes.add(name);
         const id = element.getAttribute('data-oc-id');
         if (id === null) {
           unnamed.push(element.outerHTML.slice(0, 80));
@@ -157,6 +168,11 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   afterEach(() => {
     stop();
     root.remove();
+  });
+
+  it('parses every row of the catalog: ID and five cells', () => {
+    expect(unparsed).toEqual([]);
+    expect(catalog.size).toBeGreaterThan(50);
   });
 
   it('gives every element the webview renders an ID', () => {
@@ -203,7 +219,7 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   });
 
   it('writes data-oc-id and data-oc-state in one place only, and styles no ID', () => {
-    for (const file of readdirSync(WEBVIEW).filter((name) => name !== 'elements.ts')) {
+    for (const file of FILES.filter((name) => name !== 'elements.ts')) {
       const text = readFileSync(join(WEBVIEW, file), 'utf8');
       if (file.endsWith('.css')) {
         expect(text, file).not.toContain('data-oc-id');
@@ -214,31 +230,39 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   });
 
   it('uses classes for styling only: `oc-` prefixed (codicons excepted), never naming a state', () => {
-    const states = new Set(Object.values(ELEMENT_STATES).flat() as string[]);
-    const classes: string[] = [];
-    for (const file of readdirSync(WEBVIEW)) {
-      const text = readFileSync(join(WEBVIEW, file), 'utf8');
-      if (file.endsWith('.css')) {
-        const plain = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{[^}]*\}/g, '{}');
-        // VS Code's own classes on body are not ours.
-        for (const match of plain.matchAll(/(?<!body)\.([a-zA-Z][\w-]*)/g))
-          classes.push(match[1] ?? '');
-      } else if (file.endsWith('.tsx')) {
-        for (const match of text.matchAll(/class=(?:"([^"]*)"|\{`([^`]*)`\})/g)) {
-          classes.push(...(match[1] ?? match[2] ?? '').replace(/\$\{[^}]*\}/g, '').split(/\s+/));
-        }
+    // The classes the rendered DOM has, however the code set them, and those the style sheets
+    // select. VS Code's own classes on body (vscode-reduce-motion, ...) are not ours.
+    const names = new Set(classes);
+    for (const file of FILES.filter((name) => name.endsWith('.css'))) {
+      const selectors = readFileSync(join(WEBVIEW, file), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\{[^{}]*\}/g, '{}');
+      for (const match of selectors.matchAll(/(?<!body)\.([a-zA-Z_][\w-]*)/g)) {
+        names.add(match[1] ?? '');
       }
     }
-    const own = classes.filter((name) => name !== '' && !name.startsWith('codicon'));
+    const own = [...names].filter((name) => name !== 'codicon' && !name.startsWith('codicon-'));
     expect(own.length).toBeGreaterThan(10);
-    for (const name of own) {
-      expect(name).toMatch(/^oc-[a-z0-9-]*$/);
-      expect(name).not.toMatch(/(^|-)(is|has)-|--/);
-      const words = name.split('-');
-      expect(
-        words.some((word) => states.has(word)),
-        `${name} names a state`,
-      ).toBe(false);
+    for (const name of own) expect(classState(name), name).toBeUndefined();
+  });
+
+  it('finds a class that is not ours or names a state (the check itself)', () => {
+    for (const name of ['message', 'oc-streaming', 'is-active', 'oc-tab--active', 'oc-has-error']) {
+      expect(classState(name), name).toBeDefined();
     }
+    expect(classState('oc-message-user')).toBeUndefined();
   });
 });
+
+/** Why a class breaks the convention, or undefined if it does not. */
+function classState(name: string): string | undefined {
+  if (!/^oc-[a-z0-9-]*$/.test(name)) return 'not oc- prefixed';
+  if (/(^|-)(is|has)-|--/.test(name)) return 'a state modifier';
+  const states = new Set(Object.values(ELEMENT_STATES).flat() as string[]);
+  // `waiting-permission` and co. are states of two words.
+  const words = name.slice(3);
+  for (const state of states) {
+    if (new RegExp(`(^|-)${state}(-|$)`).test(words)) return `names the state ${state}`;
+  }
+  return undefined;
+}

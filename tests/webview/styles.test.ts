@@ -5,37 +5,71 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const DIR = join(import.meta.dirname, '..', '..', 'src', 'webview');
+/** Every file under src/webview, as a path relative to it. */
+const FILES = readdirSync(DIR, { recursive: true, encoding: 'utf8' });
+const sheets = FILES.filter((file) => file.endsWith('.css'));
 const css = readFileSync(join(DIR, 'styles.css'), 'utf8');
 
-/** Properties that take a colour, alone or in a shorthand. */
-const COLOR_PROPERTY =
-  /^(color|background(-color)?|border(-(top|right|bottom|left))?(-color)?|outline(-color)?|fill|stroke|caret-color|box-shadow|text-decoration(-color)?|column-rule(-color)?|accent-color|scrollbar-color)$/;
-/** Words a colour value may have besides var(--vscode-*): keywords, sizes and line styles. */
-const ALLOWED_WORD =
-  /^(transparent|inherit|initial|unset|currentColor|none|solid|dashed|dotted|double|inset|-?[\d.]+(px|em|rem|%)?)$/;
+/** The CSS named colours and the system colours (CSS Color 4), lower case. */
+const NAMED_COLORS = new Set(
+  `aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet
+  brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue
+  darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange
+  darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise
+  darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen
+  fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred
+  indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan
+  lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen
+  lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta
+  maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue
+  mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+  navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen
+  paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red
+  rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue
+  slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white
+  whitesmoke yellow yellowgreen accentcolor accentcolortext activetext buttonborder buttonface
+  buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark
+  marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace
+  background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption
+  inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface
+  threedhighlight threedlightshadow threedshadow window windowframe windowtext`.split(/\s+/),
+);
 
-/** The hard-coded colours of a style sheet: `property: value` for each. */
+/** The declarations of a style sheet, `property: value`, with or without a trailing `;`. */
+function declarations(sheet: string): [property: string, value: string][] {
+  const plain = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
+  const found: [string, string][] = [];
+  // The innermost blocks hold the declarations; @media blocks only nest rules.
+  for (const [, body = ''] of plain.matchAll(/\{([^{}]*)\}/g)) {
+    for (const declaration of body.split(';')) {
+      const colon = declaration.indexOf(':');
+      if (colon < 0) continue;
+      found.push([declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim()]);
+    }
+  }
+  return found;
+}
+
+/**
+ * The hard-coded colours of a style sheet, `property: value` for each, in any property: a hex
+ * colour, a colour function, a named or system colour, or a var() that is not --vscode-*.
+ */
 export function hardCodedColors(sheet: string): string[] {
   const found: string[] = [];
-  const plain = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const [, property = '', value = ''] of plain.matchAll(/([a-z-]+)\s*:\s*([^;{}]+);/g)) {
-    if (/#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i.test(value)) {
-      found.push(`${property}: ${value}`);
-      continue;
-    }
-    if (!COLOR_PROPERTY.test(property)) continue;
-    // Every var() must be a --vscode-* one; its fallback is checked like the rest.
-    if (/var\(\s*--(?!vscode-)/.test(value)) {
-      found.push(`${property}: ${value}`);
-      continue;
-    }
+  for (const [property, value] of declarations(sheet)) {
+    // Property names (white-space, ...) are no colours: only the value counts.
     const words = value
       .replace(/var\(\s*--vscode-[\w-]+\s*,?/g, ' ')
-      .replace(/[(),]/g, ' ')
-      .replace(/!important/g, ' ')
-      .split(/\s+/)
-      .filter((word) => word !== '');
-    if (words.some((word) => !ALLOWED_WORD.test(word))) found.push(`${property}: ${value}`);
+      .split(/[\s(),/]+/)
+      .map((word) => word.toLowerCase());
+    if (
+      /#[0-9a-f]{3,8}\b/i.test(value) ||
+      /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(/i.test(value) ||
+      /var\(\s*--(?!vscode-)/.test(value) ||
+      words.some((word) => NAMED_COLORS.has(word))
+    ) {
+      found.push(`${property}: ${value}`);
+    }
   }
   return found;
 }
@@ -54,15 +88,36 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     ).toEqual([]);
   });
 
+  it('finds a colour in any property, also without a trailing semicolon', () => {
+    for (const sheet of [
+      'a { text-shadow: 0 0 2px red; }',
+      'a { background-image: linear-gradient(red, blue); }',
+      'a { border-block-end: 1px solid red; }',
+      'a { -webkit-text-fill-color: white; }',
+      'a { color: Canvas; }',
+      'a { color: red }',
+      '@media (x) { a { box-shadow: 0 0 0 1px hsl(0 0% 0%) } }',
+      'a { mask: url(x) #fff; }',
+    ]) {
+      expect(hardCodedColors(sheet), sheet).toHaveLength(1);
+    }
+    expect(
+      hardCodedColors('a { white-space: pre-wrap; font-weight: normal; outline: none }'),
+    ).toEqual([]);
+  });
+
   it('has no hard-coded colour: all come from --vscode-* variables', () => {
-    expect(hardCodedColors(css)).toEqual([]);
+    expect(sheets).toContain('styles.css');
+    for (const sheet of sheets) {
+      expect(hardCodedColors(readFileSync(join(DIR, sheet), 'utf8')), sheet).toEqual([]);
+    }
   });
 
   it('sets no colour or style in the components: the style sheet does', () => {
-    for (const file of readdirSync(DIR).filter((name) => /\.tsx?$/.test(name))) {
+    for (const file of FILES.filter((name) => /\.tsx?$/.test(name))) {
       const code = readFileSync(join(DIR, file), 'utf8');
       expect(code, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-      expect(code, file).not.toMatch(/\bstyle=/);
+      expect(code, file).not.toMatch(/\bstyle=|\.style\b/);
       // Text is never set as HTML (SPEC-CHAT-03 AC-3).
       expect(code, file).not.toMatch(
         /dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/,
