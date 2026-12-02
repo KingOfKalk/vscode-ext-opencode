@@ -1,20 +1,26 @@
-// The provider check (SPEC-CFG-09, FR-CFG-13): does OpenCode offer at least one model of a provider
-// the user is logged in to? The Sessions view shows its welcome content from the result, and the
-// chat editor (later sub-issues) reads `state` / `blocksSending` to disable Send with the same hint.
+// The provider check (SPEC-CFG-09, FR-CFG-13): does OpenCode have a provider set up? The Sessions
+// view shows "No model provider is set up" with "How to set one up" and "Log in" from the result,
+// and the chat editor (later sub-issues) shows the same hint. The result is a hint only: nothing
+// is blocked, whatever `state` is (owner decision 2026-12-02).
 //
-// What OpenCode 2.4.1–2.4.3 does (contract tests `store` "lists the models of the mock provider"
-// and "lists models but no login without a provider"):
-// - `GET /api/model` lists the models of every provider of the catalog, logged in or not (the
-//   free built-in `opencode` provider, configured providers). It is empty only until the catalog
-//   of the location has loaded, which the first call starts in the background.
-// - A provider is logged in when its integration has a connection: a key in an environment
-//   variable (`type: "env"`) or a stored credential (`type: "credential"`), see
-//   `GET /api/integration`. The integration is `provider.integrationID`, else the provider's own
-//   ID (a provider from the user's config has none).
-// So the check needs the models, the providers and the integrations. An empty catalog is read
-// again a few times; if it stays empty the state is `unknown` (nothing is blocked), and the catalog
-// events (`models-dev.refreshed` among them) read it again when it loads late. No VS Code API here:
-// the unit tests drive it with fakes and fake timers.
+// What OpenCode 2.4.1–2.4.3 does (contract tests `store` "SPEC-CFG-09: ..." on all three versions,
+// probed with the mock LLM and without a network):
+// - `GET /api/provider` lists the active providers of the location, `GET /api/model` their models,
+//   `GET /api/integration` all integrations with their `connections`. The first call for a location
+//   starts the load in the background: the lists are empty until it is done.
+// - Every provider listed is `activation: "enabled"`: the free built-in `opencode` provider (listed
+//   from the bundled catalog, offline), a provider of the user's config with only a `baseURL` (a
+//   local model), one with an API key in its config, and one whose key variable is unset. None of
+//   them has a connection; only a key in an environment variable (`type: "env"`) or a stored
+//   login (`type: "credential"`) makes one.
+// A provider counts as set up when (a) its integration has a connection (`provider.integrationID`,
+// else its own ID) that is not `needs_auth`, (b) it is the built-in `opencode` provider with a
+// model, or (c) OpenCode reports it `enabled`. On 2.4.x (c) holds for everything listed, so `none`
+// needs a catalog that lists models of providers that are not enabled and have no login.
+// A catalog without models or providers is not loaded yet: it is read again a few times; if it
+// stays empty the state is `unknown`, and the catalog events (`models-dev.refreshed` among them)
+// read it again when it loads late. No VS Code API here: the unit tests drive it with fakes and
+// fake timers.
 import type { StoreChange } from '../store/store';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
@@ -22,18 +28,21 @@ import { OpenCodeError } from './errors';
 import { isRecord, records, str } from './json';
 
 /**
- * `unknown`: not connected, the last call failed, or the catalog stayed empty (never blocks
- * anything); `checking`: the first answer of this connection is on its way; `ok`: a model of a
- * logged-in provider exists; `none`: the catalog is loaded and none does, so the user has to log
- * in (SPEC-CFG-09).
+ * `unknown`: not connected, the last call failed, or the catalog stayed empty; `checking`: the
+ * first answer of this connection is on its way; `ok`: a provider is set up; `none`: the catalog
+ * is loaded and none is, so the view says how to set one up (SPEC-CFG-09). Nothing is blocked in
+ * any state.
  */
 export type ProviderState = 'unknown' | 'checking' | 'ok' | 'none';
 
 /** An empty catalog is asked for again after these waits; then the state is `unknown`. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
-/** `loading`: the catalog of the location has not loaded yet (no models or no integrations). */
+/** `loading`: the catalog of the location has not loaded yet (no models or no providers). */
 export type Verdict = 'loading' | 'ok' | 'none';
+
+/** The free provider that OpenCode ships; it needs no login. */
+export const FREE_PROVIDER = 'opencode';
 
 /** A connection that works: a key in the environment or a stored credential, not "needs auth". */
 function isUsable(connection: unknown): boolean {
@@ -43,23 +52,26 @@ function isUsable(connection: unknown): boolean {
 }
 
 /**
- * Whether a model of a logged-in provider exists (SPEC-CFG-09). Lenient (NFR-COMP-02): only the
- * fields named above are read, a model counts unless it says `enabled: false`.
+ * Whether a model of a provider that is set up exists (SPEC-CFG-09). Lenient (NFR-COMP-02): only
+ * the fields named above are read, a model counts unless it says `enabled: false`.
  */
 export function judgeCatalog(catalog: Catalog): Verdict {
-  if (catalog.models.length === 0 || catalog.integrations.length === 0) return 'loading';
-  const loggedIn = new Set(
+  if (catalog.models.length === 0 || catalog.providers.length === 0) return 'loading';
+  const connected = new Set(
     catalog.integrations
       .filter((integration) => records(integration.connections).some(isUsable))
       .map((integration) => str(integration.id)),
   );
-  const integrationOf = new Map(
-    catalog.providers.map((provider) => [str(provider.id), str(provider.integrationID)]),
-  );
+  const providers = new Map(catalog.providers.map((provider) => [str(provider.id), provider]));
   const usable = catalog.models.some((model) => {
     if (model.enabled === false) return false;
     const providerID = str(model.providerID);
-    return loggedIn.has(integrationOf.get(providerID) ?? providerID);
+    // (b) the free provider, (c) a provider OpenCode reports as enabled.
+    if (providerID === FREE_PROVIDER) return true;
+    const provider = providers.get(providerID);
+    if (str(provider?.activation) === 'enabled') return true;
+    // (a) a login: the integration of the provider has a connection.
+    return connected.has(str(provider?.integrationID) ?? providerID);
   });
   return usable ? 'ok' : 'none';
 }
@@ -129,11 +141,6 @@ export class ProviderCheck {
     return this.current;
   }
 
-  /** True while no model of a logged-in provider is known to exist: Send is disabled (SPEC-CFG-09). */
-  get blocksSending(): boolean {
-    return this.current === 'none';
-  }
-
   onDidChange(listener: Listener): { dispose(): void } {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -196,7 +203,7 @@ export class ProviderCheck {
         if (run !== this.run) return;
         if (verdict !== 'loading') {
           if (verdict === 'none') {
-            this.options.log.debug('OpenCode lists no model of a provider that is set up');
+            this.options.log.debug('No provider of OpenCode is set up');
           }
           this.set(verdict);
           return;

@@ -105,7 +105,7 @@ From top to bottom:
 - Send = `POST /api/session/{sessionID}/prompt` with `text`, `files` (context items, SPEC-CHAT-09) and `agents` (mentioned subagents, SPEC-CHAT-09).
 - While the session is working, the input stays enabled. Sending then uses `delivery: "queue"`; the message appears as a queued chip in the pending area with "Edit" (`PATCH .../inbox/{inboxID}`) and "Remove" (`DELETE .../inbox/{inboxID}`), and moves into the history when `session.inbox.delivered` arrives.
 - Before sending, all attached context items are visible as chips (FR-CTX-05); nothing is attached that is not shown.
-- Sending is blocked with a hint when no provider is usable (SPEC-CFG-09) or the connection is not `connected`; the draft is kept.
+- Sending is blocked with a hint when the connection is not `connected`; the draft is kept. "No model provider is set up" (SPEC-CFG-09) is a hint above the input only: it never blocks Send (owner decision 2026-12-02).
 
 **Acceptance criteria**
 

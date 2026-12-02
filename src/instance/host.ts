@@ -38,8 +38,9 @@ export class InstanceHost implements vscode.Disposable {
   /** The API client, event stream and connection state of the running instance (SPEC-API). */
   readonly connection: Connection;
   /**
-   * Whether a model of a provider that is set up exists (SPEC-CFG-09). The chat editor reads
-   * `providers.blocksSending` to disable Send with the same hint as the Sessions view.
+   * Whether a provider is set up (SPEC-CFG-09). A hint only, nothing is blocked: the chat editor
+   * shows the same "No model provider is set up" hint as the Sessions view when `providers.state`
+   * is `none`, and subscribes with `onDidChange`.
    */
   readonly providers: ProviderCheck;
   /** The seam to the chat editor: it registers how a session opens (SPEC-SES-02 "Open"). */

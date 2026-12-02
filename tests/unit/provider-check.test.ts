@@ -1,6 +1,6 @@
-// SPEC-CFG-09: the check "is there a model of a logged-in provider?", after the start and after
-// every credential or provider change. Driven with a fake connection and client, the real store
-// (its catalog events) and fake timers.
+// SPEC-CFG-09: the check "is a provider set up?", after the start and after every credential or
+// provider change. Driven with a fake connection and client, the real store (its catalog events)
+// and fake timers. `none` is a hint only; nothing is blocked in any state.
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { ApiClient, Catalog } from '../../src/api/client';
 import type { ConnectionStatus } from '../../src/api/connection';
@@ -16,107 +16,145 @@ import {
 import { SessionStore } from '../../src/store/store';
 
 const MODEL = { id: 'm', modelID: 'm', providerID: 'acme', name: 'M', enabled: true };
-const PROVIDER = { id: 'acme', name: 'Acme', activation: 'enabled' };
+const ENABLED = { id: 'acme', name: 'Acme', activation: 'enabled' };
+const AUTO = { id: 'acme', name: 'Acme', activation: 'auto' };
 const KEY = { type: 'env', name: 'ACME_API_KEY' };
 
+/** Models of a provider OpenCode reports as enabled (a configured one, as 2.4.x lists them). */
 const catalog = (extra: Partial<Catalog> = {}): Catalog => ({
   models: [MODEL],
-  providers: [PROVIDER],
-  integrations: [{ id: 'acme', connections: [KEY] }],
+  providers: [ENABLED],
+  integrations: [{ id: 'acme', connections: [] }],
   ...extra,
 });
-/** Models listed, nobody logged in: what a user without a login gets. */
-const LOGGED_OUT = catalog({ integrations: [{ id: 'acme', connections: [] }] });
+/** Models of a provider that is not enabled, has no login and is not the free one. */
+const NOT_SET_UP = catalog({ providers: [AUTO] });
 /** The catalog of the location has not loaded yet. */
 const LOADING: Catalog = { models: [], providers: [], integrations: [] };
 
 describe('judgeCatalog (SPEC-CFG-09)', () => {
-  it('is loading until models and integrations are there', () => {
+  it('is loading until models and providers are there', () => {
     expect(judgeCatalog(LOADING)).toBe('loading');
     expect(judgeCatalog(catalog({ models: [] }))).toBe('loading');
-    expect(judgeCatalog(catalog({ integrations: [] }))).toBe('loading');
+    expect(judgeCatalog(catalog({ providers: [] }))).toBe('loading');
+    // The integrations are not needed to know a provider is enabled.
+    expect(judgeCatalog(catalog({ integrations: [] }))).toBe('ok');
   });
 
-  it('is ok for a model of a provider whose integration has a key in the environment or a stored credential', () => {
-    expect(judgeCatalog(catalog())).toBe('ok');
-    expect(
-      judgeCatalog(
-        catalog({
-          integrations: [
-            { id: 'acme', connections: [{ type: 'credential', id: 'cred_1', label: 'API key' }] },
-          ],
+  describe('(c) OpenCode reports the provider enabled', () => {
+    it('counts a provider without a key or login: a local model with only a baseURL, one with a key in its config', () => {
+      // What 2.4.1–2.4.3 list for such providers (contract probes): enabled, no connection.
+      expect(judgeCatalog(catalog())).toBe('ok');
+      expect(
+        judgeCatalog(
+          catalog({ providers: [{ ...ENABLED, integrationID: null }], integrations: [] }),
+        ),
+      ).toBe('ok');
+    });
+
+    it('does not count an auto or disabled provider, or one OpenCode does not name', () => {
+      expect(judgeCatalog(NOT_SET_UP)).toBe('none');
+      expect(judgeCatalog(catalog({ providers: [{ ...ENABLED, activation: 'disabled' }] }))).toBe(
+        'none',
+      );
+      expect(judgeCatalog(catalog({ providers: [{ id: 'acme' }] }))).toBe('none');
+      expect(judgeCatalog(catalog({ providers: [{ id: 'other', activation: 'enabled' }] }))).toBe(
+        'none',
+      );
+    });
+  });
+
+  describe('(b) the free built-in provider', () => {
+    const FREE_MODEL = { id: 'free-1', providerID: 'opencode', enabled: true };
+
+    it('counts with one model, whatever its record says', () => {
+      for (const provider of [
+        { id: 'opencode', integrationID: 'opencode', activation: 'enabled' },
+        { id: 'opencode', activation: 'auto' },
+        { id: 'opencode' },
+      ]) {
+        expect(
+          judgeCatalog({ models: [FREE_MODEL], providers: [provider], integrations: [] }),
+        ).toBe('ok');
+      }
+    });
+
+    it('does not count without a model of its own, or with models that are not enabled', () => {
+      expect(
+        judgeCatalog({
+          models: [MODEL],
+          providers: [{ id: 'opencode', activation: 'enabled' }, AUTO],
+          integrations: [],
         }),
-      ),
-    ).toBe('ok');
+      ).toBe('none');
+      expect(
+        judgeCatalog({
+          models: [{ ...FREE_MODEL, enabled: false }],
+          providers: [{ id: 'opencode' }],
+          integrations: [],
+        }),
+      ).toBe('none');
+    });
   });
 
-  it('is none when models are listed but nobody is logged in: the free built-in provider does not count', () => {
-    expect(judgeCatalog(LOGGED_OUT)).toBe('none');
-    expect(
-      judgeCatalog({
-        models: [{ id: 'free', providerID: 'opencode', enabled: true }],
-        providers: [{ id: 'opencode', integrationID: 'opencode' }],
-        integrations: [
-          { id: 'opencode', connections: [] },
-          { id: 'acme', connections: [KEY] },
-        ],
-      }),
-    ).toBe('none');
+  describe('(a) a login: the integration has a connection', () => {
+    it('counts a key in the environment and a stored credential', () => {
+      for (const connection of [KEY, { type: 'credential', id: 'cred_1', label: 'API key' }]) {
+        expect(
+          judgeCatalog(
+            catalog({
+              providers: [AUTO],
+              integrations: [{ id: 'acme', connections: [connection] }],
+            }),
+          ),
+        ).toBe('ok');
+      }
+    });
+
+    it('follows provider.integrationID to the integration, else uses the provider ID', () => {
+      const logins = [{ id: 'acme-login', connections: [KEY] }];
+      expect(
+        judgeCatalog(
+          catalog({ providers: [{ ...AUTO, integrationID: 'acme-login' }], integrations: logins }),
+        ),
+      ).toBe('ok');
+      expect(
+        judgeCatalog(
+          catalog({ providers: [{ ...AUTO, integrationID: 'elsewhere' }], integrations: logins }),
+        ),
+      ).toBe('none');
+      expect(
+        judgeCatalog(
+          catalog({ providers: [AUTO], integrations: [{ id: 'acme', connections: [KEY] }] }),
+        ),
+      ).toBe('ok');
+    });
+
+    it('does not count a connection that needs authentication, or one of an unknown type', () => {
+      const needsAuth = { ...KEY, status: { status: 'needs_auth', message: 'log in' } };
+      for (const connections of [[needsAuth], [{ type: 'future' }, 'junk', null]]) {
+        expect(
+          judgeCatalog(catalog({ providers: [AUTO], integrations: [{ id: 'acme', connections }] })),
+        ).toBe('none');
+      }
+      expect(judgeCatalog(catalog({ providers: [AUTO], integrations: [{ id: 'acme' }] }))).toBe(
+        'none',
+      );
+    });
   });
 
-  it('follows provider.integrationID to the integration, else uses the provider ID', () => {
-    const logins = [{ id: 'acme-login', connections: [KEY] }];
-    expect(
-      judgeCatalog({
-        models: [MODEL],
-        providers: [{ id: 'acme', integrationID: 'acme-login' }],
-        integrations: logins,
-      }),
-    ).toBe('ok');
-    expect(
-      judgeCatalog({
-        models: [MODEL],
-        providers: [{ id: 'acme', integrationID: 'elsewhere' }],
-        integrations: logins,
-      }),
-    ).toBe('none');
-    // No provider record: the model's provider ID is the integration ID.
-    expect(
-      judgeCatalog({
-        models: [MODEL],
-        providers: [],
-        integrations: [{ id: 'acme', connections: [KEY] }],
-      }),
-    ).toBe('ok');
-  });
-
-  it('ignores models that are not enabled, and connections that need authentication', () => {
+  it('ignores models that are not enabled, and is ok if any other model counts', () => {
     expect(judgeCatalog(catalog({ models: [{ ...MODEL, enabled: false }] }))).toBe('none');
-    expect(
-      judgeCatalog(
-        catalog({
-          integrations: [
-            {
-              id: 'acme',
-              connections: [{ ...KEY, status: { status: 'needs_auth', message: 'log in' } }],
-            },
-          ],
-        }),
-      ),
-    ).toBe('none');
+    expect(judgeCatalog(catalog({ models: [{ ...MODEL, enabled: false }, MODEL] }))).toBe('ok');
     // A model without the field counts (NFR-COMP-02).
     expect(judgeCatalog(catalog({ models: [{ id: 'm', providerID: 'acme' }] }))).toBe('ok');
-  });
-
-  it('reads leniently: unknown connection types and odd values are no login', () => {
     expect(
-      judgeCatalog(
-        catalog({
-          integrations: [{ id: 'acme', connections: [{ type: 'future' }, 'junk', null] }],
-        }),
-      ),
-    ).toBe('none');
-    expect(judgeCatalog(catalog({ integrations: [{ id: 'acme' }] }))).toBe('none');
+      judgeCatalog({
+        models: [MODEL, { id: 'x', providerID: 'other' }],
+        providers: [AUTO, { id: 'other', activation: 'enabled' }],
+        integrations: [],
+      }),
+    ).toBe('ok');
   });
 });
 
@@ -232,11 +270,10 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
 
   it('knows nothing until the connection is up, and blocks nothing', () => {
     expect(check.state).toBe('unknown');
-    expect(check.blocksSending).toBe(false);
     expect(connection.catalog).not.toHaveBeenCalled();
   });
 
-  it('is ok when a model of a logged-in provider is listed, read for the session root folder', async () => {
+  it('is ok when a model of a provider that is set up is listed, read for the session root folder', async () => {
     connection.catalog.mockResolvedValue(catalog());
     await connect();
     expect(connection.catalog).toHaveBeenCalledExactlyOnceWith(
@@ -244,15 +281,15 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
       expect.any(AbortSignal),
     );
     expect(states).toEqual(['checking', 'ok']);
-    expect(check.blocksSending).toBe(false);
   });
 
-  it('is none at once when the catalog is loaded and nobody is logged in, and then blocks sending', async () => {
-    connection.catalog.mockResolvedValue(LOGGED_OUT);
+  it('is none at once when the catalog is loaded and no provider is set up, and blocks nothing', async () => {
+    connection.catalog.mockResolvedValue(NOT_SET_UP);
     await connect();
     expect(connection.catalog).toHaveBeenCalledTimes(1);
     expect(states).toEqual(['checking', 'none']);
-    expect(check.blocksSending).toBe(true);
+    // A hint only (owner decision 2026-12-02): there is no state that blocks sending.
+    expect(check).not.toHaveProperty('blocksSending');
   });
 
   describe('a catalog that has not loaded', () => {
@@ -265,7 +302,6 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
       }
       expect(connection.catalog).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
       expect(states).toEqual(['checking', 'unknown']);
-      expect(check.blocksSending).toBe(false);
     });
 
     it('is read again when it loads late: models-dev.refreshed and the other catalog events', async () => {
@@ -282,7 +318,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
       connection.catalog.mockResolvedValue(LOADING);
       await connect();
       await vi.advanceTimersByTimeAsync(10_000);
-      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      connection.catalog.mockResolvedValue(NOT_SET_UP);
       await catalogEvent('models-dev.refreshed');
       expect(check.state).toBe('none');
     });
@@ -299,7 +335,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
 
   describe('after a credential or provider change', () => {
     it('reads again, and keeps its answer meanwhile', async () => {
-      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      connection.catalog.mockResolvedValue(NOT_SET_UP);
       await connect();
       expect(check.state).toBe('none');
 
@@ -313,7 +349,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
       expect(states).toEqual(['checking', 'none', 'ok']);
 
       // The login is removed again.
-      connection.catalog.mockResolvedValue(LOGGED_OUT);
+      connection.catalog.mockResolvedValue(NOT_SET_UP);
       await catalogEvent();
       expect(check.state).toBe('none');
     });
@@ -380,7 +416,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
       await catalogEvent();
       expect(check.state).toBe('ok');
       // The first read now ends with the old, logged-out catalog.
-      slow.resolve(LOGGED_OUT);
+      slow.resolve(NOT_SET_UP);
       await vi.advanceTimersByTimeAsync(0);
       expect(check.state).toBe('ok');
       expect(states).toEqual(['checking', 'ok']);
@@ -427,14 +463,13 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     );
     await connect();
     expect(check.state).toBe('unknown');
-    expect(check.blocksSending).toBe(false);
     expect(warnings).toEqual(['The provider check failed: ServiceUnavailableError (503)']);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(connection.catalog).toHaveBeenCalledTimes(1);
   });
 
   it('can be asked to read again at once, for instance after the login terminal', async () => {
-    connection.catalog.mockResolvedValue(LOGGED_OUT);
+    connection.catalog.mockResolvedValue(NOT_SET_UP);
     await connect();
     connection.catalog.mockResolvedValue(catalog());
     check.refresh();

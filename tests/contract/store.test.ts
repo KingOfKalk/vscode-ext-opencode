@@ -97,13 +97,20 @@ interface Setup {
 async function connect(
   binary: string,
   version: string,
-  // `mockKey: false` leaves the environment variable of the mock provider unset: no provider is
-  // set up, as for a user who has not logged in (SPEC-CFG-09).
-  options: { mockKey?: boolean } = {},
+  // `mockKey: false` leaves the environment variable of the mock provider unset. `userConfig`
+  // replaces the user config (`opencode.json`) the sandbox has: it gets the URL of the mock LLM.
+  options: { mockKey?: boolean; userConfig?: (mockUrl: string) => Record<string, unknown> } = {},
 ): Promise<Setup> {
   const { mock, sandbox } = await prepare();
   const env: Record<string, string | undefined> = cliEnvironment(sandbox);
   if (options.mockKey === false) delete env[KEY_VARIABLE];
+  if (options.userConfig) {
+    mkdirSync(join(sandbox.config, 'opencode'), { recursive: true });
+    writeFileSync(
+      join(sandbox.config, 'opencode', 'opencode.json'),
+      JSON.stringify(options.userConfig(mock.url)),
+    );
+  }
   const lines: string[] = [];
   const logger = new Logger({
     trace: (m) => lines.push(`trace ${m}`),
@@ -555,10 +562,34 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
     expect(setup.store.sessions()).toEqual([]);
   });
 
-  it('lists a model of a provider with a key in the environment, so the provider check is ok (SPEC-CFG-09)', async () => {
+  // SPEC-CFG-09, probed with the mock LLM and without a network (2.4.1–2.4.3 all show the same):
+  // `/api/provider` lists the active providers, all `enabled`; only a key in an environment
+  // variable or a stored login is a connection of the integration. The built-in `opencode` provider
+  // is listed from the bundled catalog, so no case needs the network.
+  const providerRecord = async (setup: Setup, id: string) => {
+    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
+    return {
+      provider: catalog?.providers.find((provider) => provider.id === id),
+      connections: catalog?.integrations.find((integration) => integration.id === id)?.connections,
+      models: catalog?.models.filter((model) => model.providerID === id) ?? [],
+      catalog,
+    };
+  };
+  const PROBE_MODEL = {
+    name: 'M',
+    cost: { input: 1, output: 2 },
+    limit: { context: 1000, output: 100 },
+  };
+  const probeProvider = (extra: Record<string, unknown>) => ({
+    name: 'Probe',
+    package: '@opencode/ai/providers/openai-compatible',
+    models: { m: PROBE_MODEL },
+    ...extra,
+  });
+
+  it('SPEC-CFG-09 (a): a key in an environment variable is a connection, so the check is ok', async () => {
     const setup = await connect(binary, version);
     await until('the provider check is ok', () => setup.providers.state === 'ok');
-    expect(setup.providers.blocksSending).toBe(false);
     expect(
       welcomeState({
         status: setup.connection.status,
@@ -567,44 +598,76 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
         rows: 0,
       }),
     ).toBe('empty');
-    const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
-    expect(catalog?.models).toEqual(
-      expect.arrayContaining([expect.objectContaining({ providerID: PROVIDER, id: MODEL })]),
-    );
-    expect(catalog?.integrations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: PROVIDER,
-          connections: [{ type: 'env', name: KEY_VARIABLE }],
-        }),
-      ]),
-    );
+    const { connections, models } = await providerRecord(setup, PROVIDER);
+    expect(connections).toEqual([{ type: 'env', name: KEY_VARIABLE }]);
+    expect(models).toEqual(expect.arrayContaining([expect.objectContaining({ id: MODEL })]));
   });
 
-  it('lists models but no login without a provider, so the provider check is none and the view says so (SPEC-CFG-09 AC-1)', async () => {
-    const setup = await connect(binary, version, { mockKey: false });
-    await until('the provider check is none', () => setup.providers.state === 'none', 30_000);
-    expect(setup.providers.blocksSending).toBe(true);
-    // The models are listed anyway (the built-in free provider, the configured one): only the
-    // connections of the integrations tell who is logged in.
+  // The free provider is disabled in these cases, so that rule (c) alone makes the check ok.
+  it.each([
+    [
+      'a provider of the config whose key variable is unset',
+      (url: string) => probeProvider({ env: [KEY_VARIABLE], settings: { baseURL: url } }),
+    ],
+    [
+      'a keyless provider of the config with only a baseURL (a local model)',
+      (url: string) => probeProvider({ settings: { baseURL: url } }),
+    ],
+    [
+      'a provider of the config with an API key in `settings`',
+      (url: string) => probeProvider({ settings: { baseURL: url, apiKey: 'dummy-not-a-key' } }),
+    ],
+    [
+      'a provider of the config with an API key in `options`',
+      (url: string) => probeProvider({ options: { baseURL: url, apiKey: 'dummy-not-a-key' } }),
+    ],
+  ])(
+    'SPEC-CFG-09 (c): %s is listed as enabled without a connection, so the check is ok',
+    async (_name, provider) => {
+      const setup = await connect(binary, version, {
+        mockKey: false,
+        userConfig: (url) => ({
+          disabled_providers: ['opencode'],
+          providers: { probe: provider(url) },
+        }),
+      });
+      await until('the provider check is ok', () => setup.providers.state === 'ok');
+      const {
+        provider: listed,
+        connections,
+        models,
+        catalog,
+      } = await providerRecord(setup, 'probe');
+      expect(listed).toMatchObject({ id: 'probe', activation: 'enabled' });
+      // No login of any kind: the rule that counts it is "OpenCode reports it enabled".
+      expect(connections ?? []).toEqual([]);
+      expect(models.length).toBe(1);
+      expect(catalog?.providers.map((entry) => entry.id)).toEqual(['probe']);
+    },
+  );
+
+  it('SPEC-CFG-09 (b): the free built-in provider with nothing configured is listed offline, so the check is ok', async () => {
+    const setup = await connect(binary, version, { mockKey: false, userConfig: () => ({}) });
+    await until('the provider check is ok', () => setup.providers.state === 'ok');
+    const { provider, connections, models, catalog } = await providerRecord(setup, 'opencode');
+    expect(provider).toMatchObject({ id: 'opencode', activation: 'enabled' });
+    expect(connections ?? []).toEqual([]);
+    expect(models.length).toBeGreaterThan(0);
+    // Nothing else is listed: no provider of the config, no catalog provider without a login.
+    expect(catalog?.providers.map((entry) => entry.id)).toEqual(['opencode']);
+  });
+
+  it('SPEC-CFG-09: with the free provider disabled and nothing else configured the catalog stays empty, so the check stays unknown and shows no hint', async () => {
+    const setup = await connect(binary, version, {
+      mockKey: false,
+      userConfig: () => ({ disabled_providers: ['opencode'] }),
+    });
+    // Read again after 1, 2 and 4 s, then it is `unknown`: an empty catalog looks like one that
+    // has not loaded (SPEC-CFG-09), and nothing is blocked.
+    await until('the provider check gave up', () => setup.providers.state === 'unknown', 30_000);
     const catalog = await setup.connection.client?.catalog(setup.sandbox.work);
-    expect(catalog?.models.length).toBeGreaterThan(0);
-    expect(catalog?.models).toEqual(
-      expect.arrayContaining([expect.objectContaining({ providerID: PROVIDER })]),
-    );
-    expect(
-      catalog?.integrations.filter(
-        (integration) =>
-          Array.isArray(integration.connections) && integration.connections.length > 0,
-      ),
-    ).toEqual([]);
-    expect(
-      welcomeState({
-        status: setup.connection.status,
-        instance: setup.manager.state,
-        provider: setup.providers.state,
-        rows: 0,
-      }),
-    ).toBe('noProvider');
+    expect(catalog?.providers).toEqual([]);
+    expect(catalog?.models).toEqual([]);
+    expect(setup.providers.state).toBe('unknown');
   });
 });
