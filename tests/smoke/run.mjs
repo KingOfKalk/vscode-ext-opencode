@@ -28,7 +28,15 @@ import {
   startXvfb,
   vscodeFlags,
 } from '../../scripts/vscode-run.mjs';
-import { hostProblems, LOGS, problems, readChannelLog, readLog, toReport } from './results.mjs';
+import {
+  hostProblems,
+  LOGS,
+  problems,
+  readChannelLog,
+  readLog,
+  toReport,
+  withoutExpectedProblems,
+} from './results.mjs';
 
 /** @typedef {import('./results.mjs').CheckResult} CheckResult */
 
@@ -171,7 +179,9 @@ async function main() {
   /** @type {CheckResult[]} none if the suite did not start */
   const results = readJson(join(dir, 'results.json')) ?? [];
   const hostLog = readLog(profile, LOGS.host);
-  // The "OpenCode" channel (SPEC-PLAT-04): activated without OpenCode, it logs no error.
+  // The "OpenCode" channel (SPEC-PLAT-04): activated without OpenCode, it logs no error. Only
+  // opening the view container (the last check) starts the instance (SPEC-INST-02 AC-2), and
+  // then, as OpenCode is not installed, the extension logs that it was not found (SPEC-INST-01).
   const ownLog = readChannelLog(profile, 'OpenCode');
   const outside = [
     ...(results.length === 0 ? ['The suite did not start.'] : []),
@@ -183,7 +193,7 @@ async function main() {
     ...(results.length > 0 && !ownLog.includes('activated; the server starts on first use')
       ? ['The "OpenCode" log has no activation line.']
       : []),
-    ...problems(ownLog).map((entry) => `"OpenCode" log: ${entry}`),
+    ...withoutExpectedProblems(problems(ownLog)).map((entry) => `"OpenCode" log: ${entry}`),
   ];
   print(results);
   for (const line of outside) console.error(line);

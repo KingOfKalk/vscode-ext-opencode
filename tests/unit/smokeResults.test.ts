@@ -11,6 +11,7 @@ import {
   readLog,
   toReport,
   type CheckResult,
+  withoutExpectedProblems,
 } from '../smoke/results.mjs';
 
 const at = (time: string, text: string) => `2026-11-24 22:15:${time} ${text}`;
@@ -67,6 +68,25 @@ describe('problems', () => {
     const warning = at('45.000', '[warning] Something odd');
     const log = [at('43.000', '[info] a'), error, at('44.500', '[info] b'), warning, ''].join('\n');
     expect(problems(log)).toEqual([error, warning]);
+  });
+});
+
+describe('withoutExpectedProblems', () => {
+  it('drops the two errors of opening the view without OpenCode installed, and nothing else', () => {
+    const failed = at('44.000', '[error] OpenCode failed: notFound');
+    const message = at(
+      '44.001',
+      '[error] OpenCode was not found on PATH. Install it or set its path.',
+    );
+    const crashed = at('44.002', '[error] OpenCode failed: crashed');
+    const other = at(
+      '44.003',
+      '[error] OpenCode was not found at /x. Install it or correct its path.',
+    );
+    const warning = at('44.004', '[warning] OpenCode failed: notFound');
+    expect(
+      withoutExpectedProblems(problems([failed, message, crashed, other, warning].join('\n'))),
+    ).toEqual([crashed, other, warning]);
   });
 });
 

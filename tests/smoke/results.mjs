@@ -53,6 +53,20 @@ export function problems(text) {
 }
 
 /**
+ * The errors of the "OpenCode" log that the smoke tests cause on purpose: they open the view
+ * container without OpenCode installed (SPEC-INST-02 AC-2), so the binary check fails and the
+ * extension logs why (SPEC-INST-01 AC-1). Every other problem stays one.
+ * @param {readonly string[]} entries from `problems`
+ */
+export function withoutExpectedProblems(entries) {
+  const expected = [
+    /^\S+ \S+ \[error\] OpenCode failed: notFound$/,
+    /^\S+ \S+ \[error\] OpenCode was not found on PATH\. Install it or set its path\.$/,
+  ];
+  return entries.filter((entry) => !expected.some((pattern) => pattern.test(entry)));
+}
+
+/**
  * The problems of the extension in the log of the extension host: errors and warnings that name
  * it, and errors that name no extension (for example a rejected call into VS Code). What built-in
  * extensions log is not ours, and VS Code names all extensions in a warning about the suite. While
