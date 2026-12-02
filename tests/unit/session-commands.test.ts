@@ -1,0 +1,207 @@
+// SPEC-SES-02, SPEC-SES-06: `opencode.session.new`, `opencode.session.open` and the command the
+// welcome content uses to open the user guide, with the stand-in `vscode`.
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import type { Connection } from '../../src/api/connection';
+import { OpenCodeError } from '../../src/api/errors';
+import type { RunningInstance } from '../../src/instance/process';
+import type { Logger } from '../../src/log/logger';
+import { SessionOpeners } from '../../src/sessions/actions';
+import { registerSessionCommands } from '../../src/sessions/commands';
+import type { SessionRow } from '../../src/ui/sessionRows';
+import { mock } from './vscode-mock';
+
+const row = (id: string, label: string, statusText: string): SessionRow => ({
+  id,
+  label,
+  description: '5 min. ago',
+  status: 'idle',
+  statusText,
+  icon: 'circle-outline',
+  color: undefined,
+  tooltip: '',
+  accessibleLabel: `${label}, ${statusText}`,
+});
+
+describe('session commands', () => {
+  let createSession: Mock<(body: unknown) => Promise<unknown>>;
+  let ensureInstance: Mock<() => Promise<RunningInstance | undefined>>;
+  let openGuide: Mock<(section: string) => Promise<void>>;
+  let opened: string[];
+  let logger: { info: Mock<(message: string) => void>; warn: Mock<(message: string) => void> };
+  let rows: SessionRow[];
+  let client: { createSession: typeof createSession } | undefined;
+
+  const run = (command: string, ...args: unknown[]) => {
+    const handler = mock.commands.get(command);
+    if (!handler) throw new Error(`${command} is not registered`);
+    return handler(...args);
+  };
+
+  beforeEach(() => {
+    mock.reset();
+    createSession = vi
+      .fn<(body: unknown) => Promise<unknown>>()
+      .mockResolvedValue({ id: 'ses_new' });
+    client = { createSession };
+    ensureInstance = vi
+      .fn<() => Promise<RunningInstance | undefined>>()
+      .mockResolvedValue({ url: 'http://127.0.0.1:1' } as RunningInstance);
+    openGuide = vi.fn<(section: string) => Promise<void>>().mockResolvedValue(undefined);
+    logger = { info: vi.fn<(message: string) => void>(), warn: vi.fn<(message: string) => void>() };
+    rows = [row('a', 'Alpha', 'Working'), row('b', 'Beta', 'Idle')];
+    opened = [];
+    const openers = new SessionOpeners();
+    openers.register((id) => {
+      opened.push(id);
+    });
+    registerSessionCommands({
+      connection: {
+        get client() {
+          return client;
+        },
+      } as unknown as Connection,
+      openers,
+      logger: logger as unknown as Logger,
+      rootFolder: () => '/work/api',
+      ensureInstance,
+      rows: () => rows,
+      openGuide,
+    });
+  });
+
+  it('registers the three commands', () => {
+    expect([...mock.commands.keys()].sort()).toEqual([
+      'opencode.guide.open',
+      'opencode.session.new',
+      'opencode.session.open',
+    ]);
+  });
+
+  describe('opencode.session.new (SPEC-SES-02 AC-1, SPEC-INST-12)', () => {
+    it('starts the instance, creates the session in the session root folder and opens it', async () => {
+      await run('opencode.session.new');
+      expect(ensureInstance).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledExactlyOnceWith({
+        location: { directory: '/work/api' },
+      });
+      expect(opened).toEqual(['ses_new']);
+      expect(mock.notifications).toEqual([]);
+    });
+
+    it('does nothing without an instance (untrusted workspace, failed start)', async () => {
+      ensureInstance.mockResolvedValue(undefined);
+      await run('opencode.session.new');
+      expect(createSession).not.toHaveBeenCalled();
+      expect(opened).toEqual([]);
+    });
+
+    it('does nothing without a client', async () => {
+      client = undefined;
+      await run('opencode.session.new');
+      expect(opened).toEqual([]);
+    });
+
+    it('shows an error from OpenCode as a Notification with its type and message', async () => {
+      createSession.mockRejectedValue(
+        new OpenCodeError(400, 'InvalidRequestError', 'The directory does not exist.', {}),
+      );
+      await run('opencode.session.new');
+      expect(mock.notifications).toEqual([
+        {
+          kind: 'error',
+          message:
+            'The session could not be created: The directory does not exist. (InvalidRequestError)',
+          items: [],
+        },
+      ]);
+      expect(opened).toEqual([]);
+      // The log has the type only: the message may name user paths.
+      expect(logger.warn).toHaveBeenCalledWith('Creating a session failed: InvalidRequestError');
+    });
+
+    it('shows a timeout the same way', async () => {
+      createSession.mockRejectedValue(
+        new OpenCodeError(0, 'TimeoutError', 'No answer within 30 s.', undefined),
+      );
+      await run('opencode.session.new');
+      expect(mock.notifications[0]?.message).toBe(
+        'The session could not be created: No answer within 30 s. (TimeoutError)',
+      );
+    });
+
+    it('creates the session even before a chat editor can open it', async () => {
+      mock.commands.clear();
+      const openers = new SessionOpeners();
+      registerSessionCommands({
+        connection: { client } as unknown as Connection,
+        openers,
+        logger: logger as unknown as Logger,
+        rootFolder: () => '/work/api',
+        ensureInstance,
+        rows: () => rows,
+        openGuide,
+      });
+      await run('opencode.session.new');
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(mock.notifications).toEqual([]);
+    });
+  });
+
+  describe('opencode.session.open (SPEC-SES-02)', () => {
+    it('opens the session of a row click', async () => {
+      await run('opencode.session.open', 'b');
+      expect(opened).toEqual(['b']);
+      expect(mock.quickPicks).toEqual([]);
+    });
+
+    it('asks with a Quick Pick in the order of the view when run without a session', async () => {
+      mock.pick = (items) => items[1];
+      await run('opencode.session.open');
+      expect(mock.quickPicks).toHaveLength(1);
+      expect(mock.quickPicks[0]?.items).toEqual([
+        { label: '$(circle-outline) Alpha', description: '5 min. ago', detail: 'Working', id: 'a' },
+        { label: '$(circle-outline) Beta', description: '5 min. ago', detail: 'Idle', id: 'b' },
+      ]);
+      expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Select a session to open' });
+      expect(opened).toEqual(['b']);
+    });
+
+    it('opens nothing when the Quick Pick is dismissed', async () => {
+      await run('opencode.session.open');
+      expect(opened).toEqual([]);
+    });
+
+    it('says so when there is no session to pick', async () => {
+      rows = [];
+      await run('opencode.session.open');
+      expect(mock.quickPicks).toEqual([]);
+      expect(mock.notifications).toEqual([
+        { kind: 'info', message: 'There are no sessions yet.', items: [] },
+      ]);
+    });
+
+    it('ignores an argument that is not a session ID, like a TreeItem passed by a menu', async () => {
+      mock.pick = (items) => items[0];
+      await run('opencode.session.open', { label: 'x' });
+      expect(mock.quickPicks).toHaveLength(1);
+      expect(opened).toEqual(['a']);
+    });
+  });
+
+  describe('opencode.guide.open', () => {
+    it.each(['install', 'set-up-opencode', 'provider-login'])(
+      'opens the section %s',
+      async (section) => {
+        await run('opencode.guide.open', section);
+        expect(openGuide).toHaveBeenCalledExactlyOnceWith(section);
+      },
+    );
+
+    it('opens only anchors it knows: a command link must not open anything else', async () => {
+      await run('opencode.guide.open', '../../etc/passwd');
+      await run('opencode.guide.open', { section: 'install' });
+      await run('opencode.guide.open');
+      expect(openGuide.mock.calls).toEqual([[''], [''], ['']]);
+    });
+  });
+});

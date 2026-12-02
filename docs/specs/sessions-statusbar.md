@@ -30,6 +30,13 @@ relates_to: [overview.md, api-client-state.md, subagents.md]
 - `TreeView.description` shows the folder name in multi-root workspaces.
 - Welcome content (`viewsWelcome`) for: untrusted workspace (SPEC-INST-10), OpenCode not found or too old (SPEC-INST-01), no provider usable (SPEC-CFG-09), no sessions yet ("Start a session" button).
 - Row click opens the chat editor (SPEC-CHAT-01).
+- **How v0.2.0 builds it** (`src/ui/sessionRows.ts`, `sessionsWelcome.ts`, `sessionsView.ts`; the rows come from `SessionStore`, no second state source):
+  - Only root sessions of the session root folder are listed, archived ones not; a record without a folder is listed. Child sessions follow in v0.6.0 (SPEC-SUB-02).
+  - The view refreshes from store changes of kind `sessions`, `status`, `permissions`, `forms` and `flags` at most every 250 ms (SPEC-API-10), and once a minute while visible so relative times move on.
+  - The tooltip is plain Markdown without trusted commands; outside text (title, paths) is escaped. The accessible label is "title, status in words, last activity". The `unattended` decoration is a tooltip line only: a tree description cannot show a codicon.
+  - The view becoming visible starts the instance (SPEC-INST-02 AC-2); with a trusted workspace granted later it starts again without a reload (SPEC-INST-10 AC-2). Neither shows a Notification for a state the welcome content already explains; a new failure shows its own.
+  - The welcome content is chosen by the context key `opencode.sessions.welcome`: `untrusted`, `notFound`, `tooOld`, `disconnected`, `connecting`, `noProvider`, `empty` (none with rows). `viewsWelcome` shows only while the tree is empty, so a failure reason, a missing provider above existing rows and "no folder is open" (SPEC-INST-12 AC-1) are also set as `TreeView.message`.
+  - Row click runs `opencode.session.open` with the session ID, which calls the `SessionOpeners` seam (`host.openers`); the chat editor registers its opener there (SPEC-CHAT-01). Without one nothing opens.
 
 **Acceptance criteria**
 

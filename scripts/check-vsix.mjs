@@ -12,6 +12,7 @@ export const REQUIRED_FILES = [
   'extension/package.nls.de.json',
   'extension/l10n/bundle.l10n.json',
   'extension/l10n/bundle.l10n.de.json',
+  'extension/media/opencode.svg',
   'extension/docs/user-guide.md',
   'extension/dist/extension.js',
   'extension/readme.md',

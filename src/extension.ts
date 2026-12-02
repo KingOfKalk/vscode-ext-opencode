@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
+import { registerSessionCommands } from './sessions/commands';
+import { SessionsView } from './ui/sessionsView';
 import { versionMessage } from './version';
 
 let host: InstanceHost | undefined;
@@ -13,7 +15,25 @@ export function activate(context: vscode.ExtensionContext): void {
   const { version } = context.extension.packageJSON as { version: string };
   host = new InstanceHost(context);
   host.logger.info(`OpenCode extension ${version} activated; the server starts on first use`);
+  const sessions = new SessionsView({
+    store: host.store,
+    connection: host.connection,
+    manager: host.manager,
+    providers: host.providers,
+    rootFolder: () => host?.rootFolder() ?? '',
+    start: () => host?.startForView(),
+  });
   context.subscriptions.push(
+    sessions,
+    ...registerSessionCommands({
+      connection: host.connection,
+      openers: host.openers,
+      logger: host.logger,
+      rootFolder: () => host?.rootFolder() ?? '',
+      ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
+      rows: () => sessions.rows,
+      openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
+    }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       // Not awaited: the promise ends only when the user closes the message.
       void vscode.window.showInformationMessage(versionMessage(version));

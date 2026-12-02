@@ -42,7 +42,7 @@ describe('compareListing', () => {
 });
 
 describe('expected vsix contents', () => {
-  it('requires the manifest, its l10n files, the user guide, the bundle, readme, license and vsce metadata', () => {
+  it('requires the manifest, its l10n files, the icon, the user guide, the bundle, readme, license and vsce metadata', () => {
     expect([...REQUIRED_FILES].sort()).toEqual(
       [
         '[Content_Types].xml',
@@ -54,6 +54,7 @@ describe('expected vsix contents', () => {
         'extension/package.nls.de.json',
         'extension/l10n/bundle.l10n.json',
         'extension/l10n/bundle.l10n.de.json',
+        'extension/media/opencode.svg',
         'extension/docs/user-guide.md',
         'extension/readme.md',
       ].sort(),
