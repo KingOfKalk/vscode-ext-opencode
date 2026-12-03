@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -177,6 +177,7 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 - **Change during a session:** takes effect for the next edit-tool call. Switching away from `perChange` while edit cards are pending leaves those cards in place (they still need an answer).
 - **Child sessions (FR-CHG-17.2):** inherit the parent's review and approval modes. OpenCode copies `Session.metadata` into a child when it creates it and never updates that copy (OS-1; 2.4.1–2.4.3, `probes-session` "OS-1: a child session copies the metadata of its parent at creation and keeps its own copy"). On `session.created` with a `parentID`, the extension checks the child's metadata and writes the parent's modes if missing. Mode changes on a parent apply to its running children too: the extension writes them to each child itself (`PATCH /api/session/{sessionID}`), because OpenCode does not.
 - **Persistence (FR-CHG-17.3):** modes are stored in `Session.metadata["vscodeExt.modes"] = {review, approval}` via `PATCH /api/session/{sessionID}`, so they survive reloads and restarts.
+- **Metadata writes:** `PATCH /api/session/{sessionID}` with `metadata` replaces the whole object, nested objects included; nothing is merged, so a write of one key drops all others. `session.metadata.updated` carries the new object whole. A `PATCH` without `metadata` (title, rules) or with `metadata: null` keeps it; `{}` clears it; a non-object is 400. A new session has no `metadata` at all. Of two writes at the same time one wins whole (2.4.1–2.4.3, `probes-session` "SPEC-CHG-11: PATCH with `metadata` replaces the whole object; the event carries the new object; a PATCH without it, or with null, keeps it"). So every writer of `vscodeExt.*` keys (modes; grants, SPEC-PERM-02; review states, SPEC-CHG-01; rule count, SPEC-PERM-06) writes the whole object: the latest one it has (from the record or the last `session.metadata.updated`) with its own key changed and every other key kept, including those of other clients. The extension's writes to one session go one at a time.
 
 **Acceptance criteria**
 
