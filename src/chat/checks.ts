@@ -170,10 +170,15 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       }
       if (raw.step !== undefined) {
         const { step } = raw;
-        if (typeof step !== 'number' || !Number.isInteger(step) || step < 1 || step > MAX_STEP) {
+        if (
+          !Array.isArray(step) ||
+          step.length === 0 ||
+          step.length > MAX_STEP ||
+          !step.every(isId)
+        ) {
           return undefined;
         }
-        command.step = step;
+        command.step = [...step];
       }
       return command;
     }

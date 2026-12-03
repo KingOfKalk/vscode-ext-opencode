@@ -49,6 +49,11 @@ describe('canSave and stepOf', () => {
     expect(canSave(parsed(request('a', { save: ['echo *', 'ls *'] })))).toBe(true);
     expect(canSave(parsed(request('a', { action: 'read', save: ['*'] })))).toBe(false);
     expect(canSave(parsed(request('a', { save: ['git *', '*'] })))).toBe(false);
+    // Wildcards and blanks only allow everything too.
+    for (const save of [['* *'], ['**'], ['?*'], [' '], ['']]) {
+      expect(canSave(parsed(request('a', { save }))), JSON.stringify(save)).toBe(false);
+    }
+    expect(canSave(parsed(request('a', { save: ['?s *'] })))).toBe(true);
     expect(canSave(parsed(request('a', { action: 'edit', save: ['a.ts'] })))).toBe(false);
     expect(canSave(parsed(request('a', { save: [] })))).toBe(false);
     expect(canSave(parsed(request('a', { save: undefined })))).toBe(false);
@@ -134,9 +139,13 @@ describe('PermissionBroker', () => {
     ]);
     sent[0]?.resolve();
     expect(await reply).toEqual({ ok: true });
-    expect(broker.replying('per_1')).toBe(false);
-    expect(changed).toEqual(['per_1', 'per_1']);
+    // Answered: the card waits for the event, and a click meanwhile sends nothing (no 404).
+    expect(broker.replying('per_1')).toBe(true);
+    expect(await broker.reply('ses_a', 'per_1', 'reject')).toEqual({ ok: true });
+    expect(sent).toHaveLength(1);
     replied('per_1', 'once', 'ses_c');
+    expect(broker.replying('per_1')).toBe(false);
+    expect(changed).toEqual(['per_1', 'per_1', 'per_1']);
     expect(store.permissions()).toEqual([]);
     expect(store.permissionNote('msg_1', 'call_per_1')).toBeUndefined();
   });
@@ -173,14 +182,24 @@ describe('PermissionBroker', () => {
       error: 'This request cannot be saved for the project.',
     });
     expect(await broker.reply('ses_a', 'per_e', 'always')).toMatchObject({ ok: false });
-    for (const step of [undefined, 1, 3]) {
-      expect(await broker.reply('ses_a', 'per_1', 'reject', { step })).toEqual({
+    // The confirmed requests must be exactly those of the step.
+    for (const step of [
+      undefined,
+      ['per_1'],
+      ['per_1', 'per_x'],
+      ['per_1', 'per_1'],
+      ['per_1', 'per_2', 'per_r'],
+    ]) {
+      expect(await broker.reply('ses_a', 'per_1', 'reject', step ? { step } : {})).toEqual({
         ok: false,
         error: 'The requests of this step changed. Check them and deny again.',
       });
     }
     expect(
-      await broker.reply('ses_a', 'per_1', 'reject', { step: 2, message: 'x'.repeat(10_001) }),
+      await broker.reply('ses_a', 'per_1', 'reject', {
+        step: ['per_2', 'per_1'],
+        message: 'x'.repeat(10_001),
+      }),
     ).toEqual({ ok: false, error: 'The feedback is too long: 10000 characters at most.' });
     connected = false;
     expect(await broker.reply('ses_a', 'per_r', 'once')).toEqual({
@@ -194,7 +213,7 @@ describe('PermissionBroker', () => {
     ask('per_1');
     ask('per_2');
     const deny = broker.reply('ses_a', 'per_1', 'reject', {
-      step: 2,
+      step: ['per_1', 'per_2'],
       message: '  Use the other file.  ',
     });
     expect(sent[0]?.body).toEqual({ decision: 'reject', message: 'Use the other file.' });
@@ -213,6 +232,88 @@ describe('PermissionBroker', () => {
     // Neither the target nor the feedback is logged.
     expect(lines.join('\n')).not.toMatch(/secret-command|other file/);
     expect(lines).toContain('debug Replied reject to permission request per_1');
+  });
+
+  describe('races (no wrong note, no second answer)', () => {
+    it('answered here, then withdrawn before its event (a resync after a dropped stream): no note', async () => {
+      ask('per_1');
+      const once = broker.reply('ses_a', 'per_1', 'once');
+      sent[0]?.resolve();
+      await once;
+      store.withdrawPermissions(['per_1'], []);
+      expect(note('per_1')).toBeUndefined();
+      expect(broker.replying('per_1')).toBe(false);
+    });
+
+    it('withdrawn while the answer is on its way, which then works: no note; which then fails: "Withdrawn"', async () => {
+      ask('per_1');
+      ask('per_2', { source: { type: 'tool', messageID: 'msg_2', id: 'call_per_2' } });
+      const once = broker.reply('ses_a', 'per_1', 'once');
+      const other = broker.reply('ses_a', 'per_2', 'once');
+      store.withdrawPermissions(['per_1', 'per_2'], []);
+      sent[0]?.resolve();
+      sent[1]?.reject(new OpenCodeError(0, 'NetworkError', 'fetch failed', undefined));
+      await once;
+      await other;
+      expect(note('per_1')).toBeUndefined();
+      expect(store.permissionNote('msg_2', 'call_per_2')).toBe('withdrawn');
+    });
+
+    it("this window's deny of a step: the other requests wait while it is on its way, and none gets a note, also when withdrawn", async () => {
+      ask('per_1');
+      ask('per_2');
+      ask('per_3');
+      const changed: string[] = [];
+      broker.onDidChangeReplying((id) => changed.push(id));
+      const deny = broker.reply('ses_a', 'per_1', 'reject', {
+        step: ['per_1', 'per_2', 'per_3'],
+      });
+      expect(['per_1', 'per_2', 'per_3'].map((id) => broker.replying(id))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(changed).toEqual(['per_1', 'per_2', 'per_3']);
+      // A click on another card of the step meanwhile sends nothing.
+      expect(await broker.reply('ses_a', 'per_2', 'once')).toEqual({ ok: true });
+      expect(sent).toHaveLength(1);
+      replied('per_1', 'reject');
+      replied('per_2', 'reject');
+      sent[0]?.resolve();
+      await deny;
+      // per_3's event is lost; a resync withdraws it.
+      store.withdrawPermissions(['per_3'], []);
+      expect(['per_1', 'per_2', 'per_3'].map(note)).toEqual([undefined, undefined, undefined]);
+      expect(['per_1', 'per_2', 'per_3'].map((id) => broker.replying(id))).toEqual([
+        false,
+        false,
+        false,
+      ]);
+    });
+
+    it('a deny that fails releases the other requests of its step: answered elsewhere later, they get the note', async () => {
+      ask('per_1');
+      ask('per_2');
+      const deny = broker.reply('ses_a', 'per_1', 'reject', { step: ['per_1', 'per_2'] });
+      sent[0]?.reject(new OpenCodeError(0, 'NetworkError', 'fetch failed', undefined));
+      expect(await deny).toMatchObject({ ok: false });
+      expect(broker.replying('per_2')).toBe(false);
+      replied('per_2', 'once');
+      expect(note('per_2')).toBe('answered-elsewhere');
+    });
+
+    it("a 404 of a deny: another client's settlements of the step that came meanwhile say how", async () => {
+      ask('per_1');
+      ask('per_2');
+      const deny = broker.reply('ses_a', 'per_1', 'reject', { step: ['per_1', 'per_2'] });
+      // Another client allowed per_1; per_2 was then allowed by a saved approval.
+      replied('per_1', 'once');
+      sent[0]?.reject(new OpenCodeError(404, 'PermissionNotFoundError', 'gone', {}));
+      expect(await deny).toEqual({ ok: true });
+      replied('per_2', 'always');
+      expect(note('per_1')).toBe('answered-elsewhere');
+      expect(note('per_2')).toBe('saved-approval');
+    });
   });
 
   it('notes a request answered elsewhere, an `always` cascade as the saved approval, and a withdrawn one', () => {

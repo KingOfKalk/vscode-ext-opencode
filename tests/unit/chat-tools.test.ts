@@ -155,6 +155,19 @@ describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
     return { subagent, duration, status };
   };
 
+  it("shows the latest permission note of its child: the child's history is not in this editor (SPEC-SUB-03, SPEC-PERM-08)", () => {
+    const noted: SubagentSource = {
+      ...source('working', { time: { busy: 1010 } }),
+      subagentNote: (id) => (id === 'ses_child' ? 'answered-elsewhere' : undefined),
+    };
+    expect(viewTool(call, format, noted).permissionNote).toBe('answered-elsewhere');
+    expect(viewTool(call, format, source('working', { time: {} })).permissionNote).toBeUndefined();
+    // Other calls never take a child's note.
+    expect(
+      viewTool({ ...call, name: 'read', metadata: undefined }, format, noted).permissionNote,
+    ).toBeUndefined();
+  });
+
   it('shows the call as before while the child is not known or has not run', () => {
     const before = { subagent: undefined, duration: 19, status: 'completed' };
     expect(row(call)).toEqual(before);

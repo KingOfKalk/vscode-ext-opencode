@@ -510,8 +510,8 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       );
       const steps = (viewSession(store, input).pending ?? []).map(({ id, step }) => ({ id, step }));
       expect(steps).toEqual([
-        { id: 'per_1', step: ['read .env.local'] },
-        { id: 'per_2', step: ['read .env'] },
+        { id: 'per_1', step: [{ id: 'per_2', text: 'read .env.local' }] },
+        { id: 'per_2', step: [{ id: 'per_1', text: 'read .env' }] },
         { id: 'per_3', step: undefined },
         { id: 'per_4', step: undefined },
       ]);

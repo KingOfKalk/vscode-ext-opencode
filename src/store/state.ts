@@ -162,6 +162,11 @@ export class StoreState {
   private settled: SettledPermission[] = [];
   /** The permission notes of tool calls, by message and call (`noteKey`), oldest first. */
   readonly notes = new Map<string, PermissionNote>();
+  /**
+   * The latest permission note of each child session, oldest first: its parent's `subagent` row
+   * shows it, as the child's own history is not in the parent's chat editor (SPEC-SUB-03).
+   */
+  readonly childNotes = new Map<string, PermissionNote>();
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -220,16 +225,16 @@ export class StoreState {
    * Its message is built again, so the history shows it.
    */
   setNote(request: PermissionRequest, note: PermissionNote): void {
+    // A subagent's request: the `subagent` row of its parent shows the latest note.
+    if (this.sessions.get(request.sessionID)?.parentID !== undefined) {
+      remember(this.childNotes, request.sessionID, note);
+      this.touchSubagentRows(request.sessionID);
+    }
     const { source } = request;
     if (!source) return;
     const key = noteKey(source.messageID, source.toolID);
     if (this.notes.get(key) === note) return;
-    this.notes.delete(key);
-    this.notes.set(key, note);
-    if (this.notes.size > MAX_NOTES) {
-      const oldest = this.notes.keys().next().value;
-      if (oldest !== undefined) this.notes.delete(oldest);
-    }
+    remember(this.notes, key, note);
     this.messages.get(request.sessionID)?.touch(source.messageID);
     this.touch('messages', request.sessionID);
   }
@@ -563,4 +568,14 @@ function mergeTool(durable: ToolPart, local: ToolPart, lost: boolean): ToolPart 
     if (local.gap) merged.gap = true;
   }
   return merged;
+}
+
+/** Sets a note as the newest, and forgets the oldest past `MAX_NOTES`. */
+function remember(notes: Map<string, PermissionNote>, key: string, note: PermissionNote): void {
+  notes.delete(key);
+  notes.set(key, note);
+  if (notes.size > MAX_NOTES) {
+    const oldest = notes.keys().next().value;
+    if (oldest !== undefined) notes.delete(oldest);
+  }
 }

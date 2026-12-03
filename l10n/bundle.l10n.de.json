@@ -154,7 +154,7 @@
   "Feedback for the agent (optional)": "Rückmeldung an den Agenten (optional)",
   "Deny and stop": "Ablehnen und stoppen",
   "Deny with feedback": "Mit Rückmeldung ablehnen",
-  "Without feedback, Deny stops the turn. With feedback, the agent gets it and goes on.": "Ohne Rückmeldung stoppt Ablehnen den Durchlauf. Mit Rückmeldung erhält der Agent sie und macht weiter.",
+  "Without feedback, Deny stops the turn. With feedback, the agent gets it and goes on.": "Ohne Rückmeldung beendet Ablehnen die Antwort. Mit Rückmeldung erhält der Agent sie und macht weiter.",
   "Deny all {0} requests of this step?": "Alle {0} Anfragen dieses Schritts ablehnen?",
   "Deny all {0}": "Alle {0} ablehnen",
   "Cancel": "Abbrechen",
@@ -166,5 +166,8 @@
   "The requests of this step changed. Check them and deny again.": "Die Anfragen dieses Schritts haben sich geändert. Prüfen Sie sie und lehnen Sie erneut ab.",
   "The feedback is too long: {0} characters at most.": "Die Rückmeldung ist zu lang: höchstens {0} Zeichen.",
   "Not connected to OpenCode. Answer again once it is connected.": "Nicht mit OpenCode verbunden. Antworten Sie erneut, sobald die Verbindung besteht.",
-  "The answer was not sent. OpenCode reported: {0}": "Die Antwort wurde nicht gesendet. OpenCode meldet: {0}"
+  "The answer was not sent. OpenCode reported: {0}": "Die Antwort wurde nicht gesendet. OpenCode meldet: {0}",
+  "Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.": "Ohne Rückmeldung beendet Ablehnen die Antwort des Subagenten. Mit Rückmeldung erhält der Subagent sie und macht weiter.",
+  "Save for this project is not offered for this request.": "„Für dieses Projekt speichern“ wird für diese Anfrage nicht angeboten.",
+  "Permission request for {1}: {0}": "Berechtigungsanfrage für {1}: {0}"
 }

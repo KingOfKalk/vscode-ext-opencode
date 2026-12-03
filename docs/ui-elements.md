@@ -105,7 +105,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
 | `chat.tool-error-label` | Error label | tool details | "Error" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
-| `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08) | `answered-elsewhere`, `withdrawn`, `saved-approval` |
+| `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03); a new note is said in the polite announcer | `answered-elsewhere`, `withdrawn`, `saved-approval` |
 | `chat.unknown-part` | Unknown part | assistant message | a part of a type the editor does not know (SPEC-API-08) | – |
 | `chat.unknown-toggle` | Unknown part button | unknown part | "Unknown content: type"; expands or collapses its data: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
@@ -131,7 +131,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown and the requests the session or its subagents wait for | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-count` | Pending count | pending area, top, from four requests on | "N requests are waiting"; the area scrolls (SPEC-PERM-08) | – |
-| `chat.permission-card` | Permission card | pending area, one per permission request of the session or a subagent, in arrival order | a group named "Permission needed: …"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. States: a deny of its step waits for the confirmation, or its answer is on its way | `sending`, `confirming` |
+| `chat.permission-card` | Permission card | pending area, one per permission request of the session or a subagent, in arrival order | a group named "Permission needed: …" (with ", from subagent X" for a subagent's request); `opencode.pending.focusNext` moves the focus to it; inert while not connected. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or its answer is on its way (until OpenCode says it is settled) | `sending`, `confirming` |
 | `chat.permission-heading` | Card heading | permission card | the tool and who asks | – |
 | `chat.permission-icon` | Card icon | card heading | a shield | – |
 | `chat.permission-action` | Card tool | card heading | the tool that asks (shell, edit, read, ...) | – |
@@ -145,17 +145,17 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.permission-actions` | Card actions | permission card | the answers | – |
 | `chat.permission-allow-once` | Allow once | card actions | allows this request only: runs `opencode.pending.allowOnce` | – |
 | `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*` | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave` | – |
-| `chat.permission-feedback` | Feedback | card actions | optional feedback for the agent, sent with Deny | – |
+| `chat.permission-feedback` | Feedback | card actions | optional feedback for the agent, sent with Deny; Enter denies with it, Shift+Enter is a new line | – |
 | `chat.permission-deny` | Deny | card actions | "Deny and stop" without feedback (the turn ends), "Deny with feedback" with it (the agent goes on): runs `opencode.pending.deny`; with other pending requests in its step it asks first | – |
-| `chat.permission-deny-hint` | Deny hint | card actions | what Deny does with and without feedback; describes Deny | – |
-| `chat.permission-confirm` | Deny confirmation | permission card, in place of the actions | a group named "Deny all N requests of this step?" | – |
+| `chat.permission-deny-hint` | Deny hint | card actions | what Deny does with and without feedback (on a subagent's card: the subagent's turn); describes Deny | – |
+| `chat.permission-confirm` | Deny confirmation | permission card, in place of the actions | a group named "Deny all N requests of this step?"; Escape or Cancel closes it, the focus back on Deny | – |
 | `chat.permission-confirm-text` | Confirmation text | deny confirmation | "Deny all N requests of this step?" | – |
 | `chat.permission-step` | Step | deny confirmation | the requests a deny settles | – |
 | `chat.permission-step-item` | Step request | step | one request of the step | – |
 | `chat.permission-confirm-actions` | Confirmation actions | deny confirmation | Deny all and Cancel | – |
 | `chat.permission-deny-all` | Deny all | confirmation actions | denies the request and so the others of its step: runs `opencode.pending.deny` with the confirmed count | – |
 | `chat.permission-confirm-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Deny; nothing goes to the host | – |
-| `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..." | – |
+| `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 | `chat.pending-question` | Pending question | pending area | "Question waiting: …", read-only (answering comes with #84) | – |
 | `chat.pending-actions` | Pending actions | pending area, below the requests, while a question waits | what the user can do, and Stop | – |
 | `chat.pending-note` | Pending note | pending actions | this version cannot answer questions yet | – |

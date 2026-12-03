@@ -257,7 +257,9 @@ describe('untrusted sender (overview §3.4)', () => {
       extra: Record<string, unknown>,
       context: SenderContext = withRequests,
     ) => checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, context);
-    expect(answer(COMMANDS.pendingDeny, { request: 'per_1', feedback: 'No', step: 2 })).toEqual({
+    expect(
+      answer(COMMANDS.pendingDeny, { request: 'per_1', feedback: 'No', step: ['per_1', 'per_2'] }),
+    ).toEqual({
       ok: true,
       message: {
         type: 'command',
@@ -265,7 +267,7 @@ describe('untrusted sender (overview §3.4)', () => {
         command: COMMANDS.pendingDeny,
         request: 'per_1',
         feedback: 'No',
-        step: 2,
+        step: ['per_1', 'per_2'],
       },
     });
     expect(answer(COMMANDS.pendingAllowOnce, { request: 'per_1' })).toMatchObject({ ok: true });
@@ -289,7 +291,7 @@ describe('untrusted sender (overview §3.4)', () => {
     // Feedback and a step: with a deny of a named request only.
     for (const extra of [
       { request: 'per_1', feedback: 'No' },
-      { request: 'per_1', step: 2 },
+      { request: 'per_1', step: ['per_1', 'per_2'] },
     ]) {
       expect(answer(COMMANDS.pendingAllowOnce, extra)).toEqual({
         ok: false,
@@ -304,17 +306,20 @@ describe('untrusted sender (overview §3.4)', () => {
       ok: false,
       reason: 'argument-not-allowed',
     });
-    // Shape: an ID, feedback up to MAX_FEEDBACK_LENGTH, a step of 1 to MAX_STEP.
+    // Shape: an ID, feedback up to MAX_FEEDBACK_LENGTH, a step of 1 to MAX_STEP request IDs.
     for (const extra of [
       { request: 5 },
       { request: '' },
       { request: 'x'.repeat(257) },
       { request: 'per_1', feedback: 3 },
       { request: 'per_1', feedback: 'x'.repeat(MAX_FEEDBACK_LENGTH + 1) },
-      { request: 'per_1', step: 0 },
-      { request: 'per_1', step: 1.5 },
-      { request: 'per_1', step: MAX_STEP + 1 },
-      { request: 'per_1', step: '2' },
+      { request: 'per_1', step: 2 },
+      { request: 'per_1', step: [] },
+      { request: 'per_1', step: ['per_1', 3] },
+      { request: 'per_1', step: ['per_1', ''] },
+      { request: 'per_1', step: ['x'.repeat(257)] },
+      { request: 'per_1', step: Array.from({ length: MAX_STEP + 1 }, () => 'per_1') },
+      { request: 'per_1', step: 'per_1' },
     ]) {
       expect(answer(COMMANDS.pendingDeny, extra), JSON.stringify(extra).slice(0, 40)).toEqual({
         ok: false,
@@ -325,7 +330,7 @@ describe('untrusted sender (overview §3.4)', () => {
       answer(COMMANDS.pendingDeny, {
         request: 'per_1',
         feedback: 'x'.repeat(MAX_FEEDBACK_LENGTH),
-        step: MAX_STEP,
+        step: Array.from({ length: MAX_STEP }, (_, index) => `per_${String(index)}`),
       }),
     ).toMatchObject({ ok: true });
   });

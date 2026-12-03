@@ -183,6 +183,10 @@ export interface PermissionStrings {
   denyWithFeedback: string;
   /** What the two Deny buttons do, below the feedback field. */
   denyHint: string;
+  /** The same on the card of a subagent's request: it stops the subagent's turn. */
+  denyHintSubagent: string;
+  /** Allow and save from the Command Palette on a card that offers no Save. */
+  saveNotOffered: string;
   /** "Deny all {0} requests of this step?": the cascade confirmation. */
   confirmDeny: string;
   /** "Deny all {0}". */
@@ -191,6 +195,8 @@ export interface PermissionStrings {
   cancel: string;
   /** "Sending...": a reply is on its way. */
   sending: string;
+  /** "{0}: {1}": a note said in the polite live region, {1} the tool call it is about. */
+  noteAnnouncement: string;
 }
 
 /** The notes of SPEC-PERM-08 (`PermissionNote` of the store). */
@@ -272,12 +278,19 @@ export interface ViewPending {
   /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
   subagent?: string;
   /**
-   * The other pending requests of the same step, by their text: a deny rejects them too
-   * (SPEC-PERM-08). Never set means it is the only one.
+   * The other pending requests of the same step: a deny rejects them too (SPEC-PERM-08). The
+   * confirmation names them and sends their IDs. Never set means it is the only one.
    */
-  step?: string[];
+  step?: ViewStepRequest[];
   /** A reply is on its way: the card waits. */
   sending?: true;
+}
+
+/** Another pending request of a card's step. */
+export interface ViewStepRequest {
+  id: string;
+  /** Its action and resources, cut to 200 characters. */
+  text: string;
 }
 
 /** Why an answer failed (SPEC-CHAT-16). */
@@ -347,7 +360,10 @@ export interface ViewTool {
    * call's own, which ends at once (SPEC-SUB-02, SPEC-SUB-04).
    */
   subagent?: ViewSubagentStatus;
-  /** Its permission request went without an answer from this window (SPEC-PERM-08). */
+  /**
+   * Its permission request went without an answer from this window (SPEC-PERM-08). On a
+   * `subagent` row: the latest such note of its child session (SPEC-SUB-03).
+   */
   permissionNote?: ViewPermissionNote;
 }
 
@@ -554,8 +570,11 @@ export interface CommandMessage {
   request?: string;
   /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   feedback?: string;
-  /** Deny: how many requests of the step the user confirmed to deny (SPEC-PERM-08). */
-  step?: number;
+  /**
+   * Deny: the IDs of the requests of the step the user confirmed to deny, the answered one
+   * included, at most `MAX_STEP` (SPEC-PERM-08).
+   */
+  step?: string[];
 }
 
 /**

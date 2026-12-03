@@ -25,7 +25,8 @@ export type CardAnswer = 'allowOnce' | 'allowAndSave' | 'deny';
  * The attribute that names a card's request, and the one that names what a button answers: the
  * commands of the Command Palette find the focused card and click its button (`answerFocused`).
  */
-const REQUEST = 'data-request';
+export const REQUEST_ATTRIBUTE = 'data-request';
+const REQUEST = REQUEST_ATTRIBUTE;
 const ANSWER = 'data-answer';
 
 interface CardProps {
@@ -35,7 +36,7 @@ interface CardProps {
   connected: boolean;
   api: WebviewApi;
   /** The focus was in this card when it went: what comes next takes it. */
-  focusLost: () => void;
+  focusLost: (requestID: string) => void;
 }
 
 export function PermissionCard({ item, strings, sessionID, connected, api, focusLost }: CardProps) {
@@ -43,6 +44,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
   const [feedback, setFeedback] = useState('');
   const [confirming, setConfirming] = useState(false);
   const card = useRef<HTMLElement>(null);
+  const confirm = useRef<HTMLDivElement>(null);
   const denyAll = useRef<HTMLButtonElement>(null);
   const deny = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
@@ -54,22 +56,28 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
   const hintID = `oc-deny-hint-${item.id}`;
   const confirmID = `oc-confirm-${item.id}`;
 
-  // The confirmation takes the focus, and Cancel gives it back to Deny.
+  // The confirmation takes the focus; when it closes with the focus in it (Cancel, Escape, Deny
+  // all, or the step shrank to this request), Deny gets it back.
   useEffect(() => {
     if (confirming) denyAll.current?.focus();
     else if (returnFocus.current) deny.current?.focus();
     returnFocus.current = false;
   }, [confirming]);
+  const closeConfirmation = () => {
+    if (confirm.current?.contains(document.activeElement)) returnFocus.current = true;
+    setConfirming(false);
+  };
   // A step that has no other pending request any more needs no confirmation.
   useEffect(() => {
-    if (count === 1 && confirming) setConfirming(false);
+    if (count === 1 && confirming) closeConfirmation();
   }, [count, confirming]);
+  const { id } = item;
   useLayoutEffect(() => {
     const element = card.current;
     return () => {
-      if (element !== null && element.contains(document.activeElement)) focusLost();
+      if (element !== null && element.contains(document.activeElement)) focusLost(id);
     };
-  }, [focusLost]);
+  }, [focusLost, id]);
 
   const answer = (action: WebviewAction, args: Record<string, unknown> = {}) => {
     if (inert) return;
@@ -89,10 +97,12 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
     }
     answer(WEBVIEW_ACTIONS.deny, {
       ...(withFeedback ? { feedback } : {}),
-      ...(count > 1 ? { step: count } : {}),
+      // The requests the user saw and confirmed: the host denies only if they are the step.
+      ...(count > 1 ? { step: [item.id, ...(item.step ?? []).map((other) => other.id)] } : {}),
     });
-    setConfirming(false);
+    closeConfirmation();
   };
+  const name = permissionName(item, strings);
   const button = (disabled: boolean) => ({
     class: 'oc-button',
     type: 'button' as const,
@@ -109,7 +119,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
       class="oc-card"
       role="group"
       tabIndex={-1}
-      aria-label={format(strings.pendingPermission, item.text)}
+      aria-label={name}
       aria-busy={sending ? 'true' : undefined}
       {...{ [REQUEST]: item.id }}
     >
@@ -155,15 +165,22 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
       {confirming ? (
         <div
           {...elementProps('chat.permission-confirm')}
+          ref={confirm}
           class="oc-card-confirm"
           role="group"
           aria-labelledby={confirmID}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeConfirmation();
+          }}
         >
           <p {...elementProps('chat.permission-confirm-text')} id={confirmID}>
             {format(texts.confirmDeny, String(count))}
           </p>
           <ul {...elementProps('chat.permission-step')} class="oc-card-list">
-            {[item.text, ...(item.step ?? [])].map((text, index) => (
+            {[item.text, ...(item.step ?? []).map((other) => other.text)].map((text, index) => (
               <li key={index} {...elementProps('chat.permission-step-item')} class="oc-card-code">
                 {text}
               </li>
@@ -183,10 +200,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
               {...elementProps('chat.permission-confirm-cancel')}
               class="oc-button oc-secondary-button"
               type="button"
-              onClick={() => {
-                returnFocus.current = true;
-                setConfirming(false);
-              }}
+              onClick={closeConfirmation}
             >
               {texts.cancel}
             </button>
@@ -214,15 +228,21 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
               {texts.allowAndSave}
             </button>
           )}
-          <input
+          <textarea
             {...elementProps('chat.permission-feedback')}
             class="oc-card-feedback"
-            type="text"
+            rows={1}
             aria-label={texts.feedback}
             placeholder={texts.feedback}
             maxLength={MAX_FEEDBACK_LENGTH}
             value={feedback}
             onInput={(event) => setFeedback(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              // Enter denies with the feedback; Shift+Enter is a new line.
+              if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+              event.preventDefault();
+              if (withFeedback) denyNow(false);
+            }}
           />
           <button
             {...elementProps('chat.permission-deny')}
@@ -236,12 +256,13 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
             {withFeedback ? texts.denyWithFeedback : texts.denyAndStop}
           </button>
           <p {...elementProps('chat.permission-deny-hint')} class="oc-note" id={hintID}>
-            {texts.denyHint}
+            {item.subagent === undefined ? texts.denyHint : texts.denyHintSubagent}
           </p>
         </div>
       )}
+      {/* No live region: `aria-busy` says it, and the polite announcer says how it ended. */}
       {sending && (
-        <p {...elementProps('chat.permission-sending')} class="oc-note" role="status">
+        <p {...elementProps('chat.permission-sending')} class="oc-note">
           {texts.sending}
         </p>
       )}
@@ -249,15 +270,22 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
   );
 }
 
-/** The cards of the pending area, in order. */
-function cards(root: ParentNode): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(`[${REQUEST}]`)];
+/**
+ * "Permission needed: npm test, from subagent explore": the name of a card and its announcement
+ * (SPEC-PLAT-03, SPEC-SUB-03).
+ */
+export function permissionName(item: ViewPending, strings: ChatStrings): string {
+  const name = format(strings.pendingPermission, item.text);
+  return item.subagent === undefined
+    ? name
+    : `${name}, ${format(strings.permission.fromSubagent, item.subagent)}`;
 }
 
-/** The first card, if there is one. */
-export function firstCard(root: ParentNode): HTMLElement | undefined {
-  return cards(root)[0];
+/** The cards of the pending area, in order. */
+export function cardsIn(root: ParentNode): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(`[${REQUEST}]`)];
 }
+const cards = cardsIn;
 
 /** The card that has the focus, if one has. */
 function focusedCard(): HTMLElement | undefined {
@@ -282,12 +310,20 @@ export function focusNextCard(root: ParentNode): void {
  * Allow once, Save for this project or Deny of the Command Palette (or a keybinding): the card
  * that has the focus answers as if its button was clicked. Without a focused card nothing is
  * answered: the first card gets the focus, so the user sees which request a second run answers.
+ * `not-offered`: the focused card has no such button (Save for this project).
  */
-export function answerFocused(root: ParentNode, answer: CardAnswer): void {
+export function answerFocused(
+  root: ParentNode,
+  answer: CardAnswer,
+): 'answered' | 'focused' | 'not-offered' | 'none' {
   const card = focusedCard();
   if (!card) {
-    cards(root)[0]?.focus();
-    return;
+    const first = cards(root)[0];
+    first?.focus();
+    return first ? 'focused' : 'none';
   }
-  card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`)?.click();
+  const button = card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`);
+  if (!button) return 'not-offered';
+  button.click();
+  return 'answered';
 }

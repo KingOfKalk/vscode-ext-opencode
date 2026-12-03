@@ -139,13 +139,16 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     if (!first || !second) throw new Error('no requests');
     // The card says what a deny settles.
     const card = pendingOf(setup, broker, id).find((item) => item.id === first.id);
-    expect(card?.step).toEqual([`read ${second.resources[0] ?? ''}`]);
+    expect(card?.step).toEqual([{ id: second.id, text: `read ${second.resources[0] ?? ''}` }]);
     expect(await broker.reply(id, first.id, 'reject', { message: 'Not these files.' })).toEqual({
       ok: false,
       error: 'The requests of this step changed. Check them and deny again.',
     });
     expect(
-      await broker.reply(id, first.id, 'reject', { message: '  Not these files.  ', step: 2 }),
+      await broker.reply(id, first.id, 'reject', {
+        message: '  Not these files.  ',
+        step: [first.id, second.id],
+      }),
     ).toEqual({ ok: true });
     await until('the turn ended', idle(setup, id));
     expect(store.session(id)?.outcome).toBe('succeeded');
@@ -174,9 +177,11 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
       calls: [read('.env'), read('.env.local')],
     });
     await actions.send(id, 'STOP');
-    const [, second] = await asked(setup, 2);
-    if (!second) throw new Error('no request');
-    expect(await broker.reply(id, second.id, 'reject', { step: 2 })).toEqual({ ok: true });
+    const [first, second] = await asked(setup, 2);
+    if (!first || !second) throw new Error('no request');
+    expect(await broker.reply(id, second.id, 'reject', { step: [first.id, second.id] })).toEqual({
+      ok: true,
+    });
     await until('the turn ended', idle(setup, id));
     expect(store.session(id)?.outcome).toBe('interrupted');
     expect(mock.turns().some(both(fromUser('STOP'), afterTool))).toBe(false);
@@ -240,7 +245,8 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     await until('the child is idle', () => store.serverStatus(child.sessionID) === 'idle');
     expect(store.permissions()).toEqual([]);
     dispose();
-  });
+    // Two turns, a subagent and a resync of the request list: more than the default.
+  }, 120_000);
 
   it('SPEC-PERM-08: answered in another client: the card goes, the tool call says so, and a late answer from here is no error', async () => {
     const setup = await connect(binary, version);

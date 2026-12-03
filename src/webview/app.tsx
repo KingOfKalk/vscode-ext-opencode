@@ -26,7 +26,14 @@ import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import type { PartsContext } from './parts';
-import { answerFocused, firstCard, focusNextCard, PermissionCard } from './permission';
+import {
+  answerFocused,
+  cardsIn,
+  focusNextCard,
+  PermissionCard,
+  permissionName,
+  REQUEST_ATTRIBUTE,
+} from './permission';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
@@ -240,6 +247,38 @@ function Announcer({ state }: { state: ChatState }) {
       setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
     }
   });
+  // SPEC-PERM-08, SPEC-SUB-03: a request that went without an answer from here leaves a note on
+  // its tool call (or its subagent's row): said once, as its card went silently.
+  const notes = useRef<Set<string> | undefined>(undefined);
+  useSignalEffect(() => {
+    const messages = state.messages.value;
+    const strings = state.strings.value;
+    if (!strings) return;
+    const before = notes.current;
+    const now = new Set<string>();
+    const fresh: string[] = [];
+    for (const message of messages) {
+      for (const part of message.parts ?? []) {
+        if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
+        const key = `${message.id}/${part.id}/${part.permissionNote}`;
+        now.add(key);
+        if (before === undefined || before.has(key)) continue;
+        const call = part.target === undefined ? part.name : `${part.name} ${part.target}`;
+        fresh.push(
+          format(
+            strings.permission.noteAnnouncement,
+            strings.permissionNotes[part.permissionNote],
+            call,
+          ),
+        );
+      }
+    }
+    // What the history had when the editor opened is not new.
+    notes.current = before === undefined && messages.length === 0 ? undefined : now;
+    if (fresh.length === 0) return;
+    const announced = fresh.join('. ');
+    setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
+  });
   return (
     <div
       {...elementProps('chat.announcer')}
@@ -290,17 +329,22 @@ const COUNT_FROM = 4;
 function PendingArea({ state, api }: Props) {
   const session = state.session.value;
   const strings = state.strings.value;
-  // A card that had the focus went (answered here or elsewhere): the next card takes it, or the
-  // input box when none is left.
-  const lost = useRef(false);
+  // A card that had the focus went (answered here or elsewhere): the card after it takes it, the
+  // first when it was the last, or the input box when none is left.
+  const lost = useRef<number | undefined>(undefined);
   const area = useRef<HTMLDivElement>(null);
-  const focusLost = useCallback(() => {
-    lost.current = true;
+  /** The cards of the last render, in order: where the card that went was. */
+  const order = useRef<string[]>([]);
+  const focusLost = useCallback((requestID: string) => {
+    lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
   useLayoutEffect(() => {
-    if (!lost.current) return;
-    lost.current = false;
-    const next = area.current ? firstCard(area.current) : undefined;
+    const all = area.current ? cardsIn(area.current) : [];
+    order.current = all.map((card) => card.getAttribute(REQUEST_ATTRIBUTE) ?? '');
+    const index = lost.current;
+    if (index === undefined) return;
+    lost.current = undefined;
+    const next = all[index] ?? all[0];
     if (next) next.focus();
     else state.focusRequest.value++;
   });
@@ -365,10 +409,9 @@ function PendingAnnouncer({ state }: { state: ChatState }) {
     if (fresh.length === 0) return;
     const text = fresh
       .map((item) =>
-        format(
-          item.kind === 'permission' ? strings.pendingPermission : strings.pendingQuestion,
-          item.text,
-        ),
+        item.kind === 'permission'
+          ? permissionName(item, strings)
+          : format(strings.pendingQuestion, item.text),
       )
       .join('. ');
     setSaid((previous) => ({ text, count: previous.count + 1 }));
@@ -810,9 +853,14 @@ function run(
       return;
     case 'allowOnce':
     case 'allowAndSave':
-    case 'deny':
-      answerFocused(root, message.action);
+    case 'deny': {
+      const done = answerFocused(root, message.action);
+      const strings = state.strings.peek();
+      if (done === 'not-offered' && strings) {
+        state.actionError.value = strings.permission.saveNotOffered;
+      }
       return;
+    }
     case 'send': {
       // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
       const send = state.takeSend(MAX_PROMPT_LENGTH);

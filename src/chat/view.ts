@@ -107,7 +107,10 @@ export function viewPending(
     }
     const others = stepOf(requests, request).filter((other) => other.id !== request.id);
     if (others.length > 0) {
-      card.step = others.map((other) => cutTo(requestText(other), PENDING_TEXT_LENGTH));
+      card.step = others.map((other) => ({
+        id: other.id,
+        text: cutTo(requestText(other), PENDING_TEXT_LENGTH),
+      }));
     }
     if (replying(request.id)) card.sending = true;
     pending.push(card);

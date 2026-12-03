@@ -166,5 +166,8 @@
   "The requests of this step changed. Check them and deny again.": "The requests of this step changed. Check them and deny again.",
   "The feedback is too long: {0} characters at most.": "The feedback is too long: {0} characters at most.",
   "Not connected to OpenCode. Answer again once it is connected.": "Not connected to OpenCode. Answer again once it is connected.",
-  "The answer was not sent. OpenCode reported: {0}": "The answer was not sent. OpenCode reported: {0}"
+  "The answer was not sent. OpenCode reported: {0}": "The answer was not sent. OpenCode reported: {0}",
+  "Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.": "Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.",
+  "Save for this project is not offered for this request.": "Save for this project is not offered for this request.",
+  "Permission request for {1}: {0}": "Permission request for {1}: {0}"
 }

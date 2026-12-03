@@ -554,6 +554,49 @@ describe('the inbox, permissions and forms', () => {
     expect(store.permissions()).toEqual([]);
   });
 
+  it("keeps the latest note of a child session and rebuilds its parent's subagent row (SPEC-SUB-03)", () => {
+    apply(
+      create('ses_1'),
+      create('ses_2', { parentID: 'ses_1' }),
+      ev('permission.asked', {
+        id: 'per_1',
+        sessionID: 'ses_2',
+        action: 'read',
+        resources: ['.env'],
+        source: { type: 'tool', messageID: 'msg_c', id: 'call_c' },
+      }),
+    );
+    store.registerOpenSessions(() => ['ses_1']);
+    store.applyHistory(
+      'ses_1',
+      [
+        {
+          id: 'msg_p',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_s',
+              name: 'subagent',
+              state: { status: 'completed', input: {}, metadata: { sessionID: 'ses_2' } },
+            },
+          ],
+        },
+      ],
+      [],
+    );
+    const version = store.messageVersion('ses_1', 'msg_p');
+    const request = store.permission('per_1');
+    if (!request) throw new Error('no request');
+    store.setPermissionNote(request, 'withdrawn');
+    expect(store.subagentNote('ses_2')).toBe('withdrawn');
+    expect(store.permissionNote('msg_c', 'call_c')).toBe('withdrawn');
+    expect(store.messageVersion('ses_1', 'msg_p')).not.toBe(version);
+    // A root session's request is no subagent's.
+    expect(store.subagentNote('ses_1')).toBeUndefined();
+  });
+
   it('keeps a note per tool call, oldest out first, and rebuilds the message that shows it', () => {
     apply(create('ses_1'));
     const request = (index: number) => ({

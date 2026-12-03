@@ -40,8 +40,15 @@ export type ReplyOutcome = { ok: true } | { ok: false; error: string };
  * (`npm test *`).
  */
 export function canSave(request: PermissionRequest): boolean {
-  return request.action !== 'edit' && request.save.length > 0 && !request.save.includes('*');
+  return (
+    request.action !== 'edit' &&
+    request.save.length > 0 &&
+    !request.save.some((pattern) => ONLY_WILDCARDS.test(pattern))
+  );
 }
+
+/** A pattern of wildcards and blanks only (`*`, `* *`, `?*`): it allows everything of the action. */
+const ONLY_WILDCARDS = /^[\s*?]*$/;
 
 /**
  * The pending requests of the step `request` belongs to, itself included, in arrival order: those
@@ -83,8 +90,11 @@ export interface BrokerDeps {
 export interface ReplyOptions {
   /** Feedback for the agent, with `reject` only: the agent gets it and goes on (decision 18). */
   message?: string;
-  /** With `reject`: how many requests of the step the user confirmed to deny (SPEC-PERM-08). */
-  step?: number;
+  /**
+   * With `reject`: the IDs of the requests of the step the user confirmed to deny, the answered one
+   * included (SPEC-PERM-08). Needed when the step has more than one pending request.
+   */
+  step?: readonly string[];
 }
 
 /** A map that forgets its oldest entries. */
@@ -104,10 +114,17 @@ export class PermissionBroker {
   /** Replies on their way, by request. */
   private readonly inFlight = new Map<string, Decision>();
   /**
-   * How a request is expected to settle because of this window: its own replies, and a reject's
-   * cascade to the other requests of the step. A settlement that matches gets no note.
+   * How a request is expected to settle because of this window: its own replies (from the 200
+   * until the event), and a reject's cascade to the other requests of the step (from the send). A
+   * settlement that matches gets no note, nor does a withdrawal (a resync after a dropped stream,
+   * a Stop): this window answered it.
    */
   private readonly expected = new Recent<PermissionSettlement>();
+  /**
+   * Requests this window waits to see settled: replied (200) or in the cascade of a deny on its
+   * way. Their cards wait ("Sending..."), and a second answer sends nothing.
+   */
+  private readonly waiting = new Set<string>();
   /** Settlements that came while the reply to the request was on its way: judged when it ends. */
   private readonly early = new Map<string, SettledPermission>();
   private readonly listeners = new Set<(requestID: string) => void>();
@@ -137,9 +154,12 @@ export class PermissionBroker {
       : undefined;
   }
 
-  /** A reply to the request is on its way: its card waits. */
+  /**
+   * A reply to the request is on its way, or answered it and its event has not come yet, or a deny
+   * of another request of its step is on its way: its card waits.
+   */
   replying(requestID: string): boolean {
-    return this.inFlight.has(requestID);
+    return this.inFlight.has(requestID) || this.waiting.has(requestID);
   }
 
   /** Called when {@link replying} of a request changed. */
@@ -165,13 +185,13 @@ export class PermissionBroker {
       log.debug('Ignored a reply to a permission request that is not pending in this chat editor');
       return { ok: true };
     }
-    // A second click while the first is on its way.
-    if (this.inFlight.has(request.id)) return { ok: true };
+    // A second click while the first is on its way, or before its event came.
+    if (this.replying(request.id)) return { ok: true };
     if (decision === 'always' && !canSave(request)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     const step = stepOf(store.permissions(), request);
-    if (decision === 'reject' && step.length > 1 && options.step !== step.length) {
+    if (decision === 'reject' && step.length > 1 && !sameIDs(step, options.step)) {
       return {
         ok: false,
         error: t('The requests of this step changed. Check them and deny again.'),
@@ -193,8 +213,11 @@ export class PermissionBroker {
     }
     const cascade = decision === 'reject' ? step.filter((other) => other.id !== request.id) : [];
     this.inFlight.set(request.id, decision);
-    for (const other of cascade) this.expected.set(other.id, 'reject');
-    this.changed(request.id);
+    for (const other of cascade) {
+      this.expected.set(other.id, 'reject');
+      this.waiting.add(other.id);
+    }
+    this.changed(request.id, ...cascade.map((other) => other.id));
     try {
       await client.replyPermission(
         request.sessionID,
@@ -204,39 +227,56 @@ export class PermissionBroker {
       log.debug(`Replied ${decision} to permission request ${request.id}`);
       this.expected.set(request.id, decision);
       this.inFlight.delete(request.id);
+      // The card waits for the event (or the settlement that came meanwhile).
+      if (store.permission(request.id)) this.waiting.add(request.id);
       this.judgeEarly(request.id);
       return { ok: true };
     } catch (error) {
       this.inFlight.delete(request.id);
-      for (const other of cascade) this.expected.delete(other.id);
       if (
         error instanceof OpenCodeError &&
         error.status === 404 &&
         error.type === 'PermissionNotFoundError'
       ) {
         log.debug(`Permission request ${request.id} was answered elsewhere`);
+        // A settlement that came meanwhile says how; the other requests of the step were not
+        // denied from here, so they are no longer expected.
         const early = this.early.get(request.id);
         this.early.delete(request.id);
-        this.note(request, early ? noteOf(early.how) : 'answered-elsewhere');
-        // Its `permission.replied` may never come (it was missed): the card goes now.
-        if (store.permission(request.id)) store.withdrawPermissions([request.id], []);
+        if (early) this.settled(early);
+        else if (store.permission(request.id)) {
+          // Its `permission.replied` may never come (it was missed): the card goes now, noted as
+          // answered elsewhere, unless this window had already answered it (a cascade of its own).
+          if (!this.expected.has(request.id)) this.note(request, 'answered-elsewhere');
+          store.withdrawPermissions([request.id], []);
+        }
+        this.release(cascade);
         return { ok: true };
       }
+      this.release(cascade);
       this.judgeEarly(request.id);
       const type = error instanceof OpenCodeError ? error.type : 'Error';
       log.warn(`Replying to a permission request failed: ${type}`);
       const reported = error instanceof Error ? error.message : String(error);
       return { ok: false, error: t('The answer was not sent. OpenCode reported: {0}', reported) };
     } finally {
-      this.changed(request.id);
+      this.changed(request.id, ...cascade.map((other) => other.id));
     }
   }
 
-  private changed(requestID: string): void {
-    for (const listener of [...this.listeners]) listener(requestID);
+  /** A deny that did not go: the other requests of its step are no longer expected to settle. */
+  private release(cascade: readonly PermissionRequest[]): void {
+    for (const other of cascade) {
+      if (!this.waiting.delete(other.id)) continue;
+      this.expected.delete(other.id);
+    }
   }
 
-  /** A request stopped being pending: a note unless this window answered it so. */
+  private changed(...requestIDs: string[]): void {
+    for (const id of requestIDs) for (const listener of [...this.listeners]) listener(id);
+  }
+
+  /** A request stopped being pending: a note unless this window answered it. */
   private settled(settled: SettledPermission): void {
     const { id } = settled.request;
     if (this.inFlight.has(id)) {
@@ -245,7 +285,11 @@ export class PermissionBroker {
     }
     const expected = this.expected.get(id);
     this.expected.delete(id);
-    if (expected === settled.how) return;
+    if (this.waiting.delete(id)) this.changed(id);
+    // This window answered it: as expected, or withdrawn before its event came.
+    if (expected !== undefined && (expected === settled.how || settled.how === 'withdrawn')) {
+      return;
+    }
     // A note this window already set (a 404) wins over the withdrawal that follows it.
     const { source } = settled.request;
     if (
@@ -269,6 +313,13 @@ export class PermissionBroker {
   private note(request: PermissionRequest, note: PermissionNote): void {
     this.deps.store.setPermissionNote(request, note);
   }
+}
+
+/** Whether `confirmed` names exactly the requests of the step. */
+function sameIDs(step: readonly PermissionRequest[], confirmed?: readonly string[]): boolean {
+  if (confirmed?.length !== step.length) return false;
+  const ids = new Set(confirmed);
+  return ids.size === step.length && step.every((request) => ids.has(request.id));
 }
 
 /** The note of a request that settled without this window's answer. */

@@ -1157,7 +1157,10 @@ describe('chat editor webview', () => {
     it('shows the tool, what it asks for and the subagent, announces it, and has no Stop of its own', async () => {
       await run(init({ messages: [] }));
       await pending(card('per_1', { subagent: 'explore' }));
-      const one = group('per_1');
+      // Its name and announcement say who asks (SPEC-SUB-03).
+      const one = screen.getByRole('group', {
+        name: 'Permission needed: npm test per_1, from subagent explore',
+      });
       expect(within(one).getByText('shell')).toBeTruthy();
       expect(within(one).getByText('from subagent explore')).toBeTruthy();
       expect(within(one).getByText('Asks for')).toBeTruthy();
@@ -1166,7 +1169,14 @@ describe('chat editor webview', () => {
       expect(within(one).queryByRole('button', { name: 'Save for this project' })).toBeNull();
       expect(within(one).queryByText('Saved for the project as')).toBeNull();
       expect(root.querySelector('[aria-live="assertive"]')?.textContent).toBe(
-        'Permission needed: npm test per_1',
+        'Permission needed: npm test per_1, from subagent explore',
+      );
+      // Deny stops the subagent's turn, not the session's.
+      const deny = within(one).getByRole('button', { name: 'Deny and stop' });
+      expect(
+        document.getElementById(deny.getAttribute('aria-describedby') ?? '')?.textContent,
+      ).toBe(
+        'Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.',
       );
       // Stop stays in the input row only.
       expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
@@ -1216,13 +1226,22 @@ describe('chat editor webview', () => {
       posted = [];
       fireEvent.click(deny);
       expect(posted).toEqual([command('deny', { request: 'per_1' })]);
+      // Enter in the field denies with the feedback; Shift+Enter is a new line; Enter without
+      // feedback does nothing.
+      posted = [];
+      fireEvent.keyDown(feedback, { key: 'Enter' });
+      fireEvent.input(feedback, { target: { value: 'Not now' } });
+      fireEvent.keyDown(feedback, { key: 'Enter', shiftKey: true });
+      expect(posted).toEqual([]);
+      fireEvent.keyDown(feedback, { key: 'Enter' });
+      expect(posted).toEqual([command('deny', { request: 'per_1', feedback: 'Not now' })]);
     });
 
-    it('a deny of a step with other pending requests asks in place first, with the count it confirms', async () => {
+    it('a deny of a step with other pending requests asks in place first, with the requests it confirms', async () => {
       await run(init({ messages: [] }));
       await pending(
-        card('per_1', { step: ['npm test per_2'] }),
-        card('per_2', { step: ['npm test per_1'] }),
+        card('per_1', { step: [{ id: 'per_2', text: 'npm test per_2' }] }),
+        card('per_2', { step: [{ id: 'per_1', text: 'npm test per_1' }] }),
       );
       const one = group('per_1');
       const deny = within(one).getByRole('button', { name: 'Deny and stop' });
@@ -1246,9 +1265,41 @@ describe('chat editor webview', () => {
       expect(document.activeElement).toBe(
         within(one).getByRole('button', { name: 'Deny and stop' }),
       );
+      // Escape closes it too, the focus back on Deny.
+      fireEvent.click(within(one).getByRole('button', { name: 'Deny and stop' }));
+      fireEvent.keyDown(within(one).getByRole('button', { name: 'Deny all 2' }), {
+        key: 'Escape',
+      });
+      await act(() => undefined);
+      expect(within(one).queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(
+        within(one).getByRole('button', { name: 'Deny and stop' }),
+      );
       fireEvent.click(within(one).getByRole('button', { name: 'Deny and stop' }));
       fireEvent.click(within(one).getByRole('button', { name: 'Deny all 2' }));
-      expect(posted).toEqual([command('deny', { request: 'per_1', step: 2 })]);
+      expect(posted).toEqual([command('deny', { request: 'per_1', step: ['per_1', 'per_2'] })]);
+      // The focus stays in the card, on Deny, while the answer is on its way.
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        within(one).getByRole('button', { name: 'Deny and stop' }),
+      );
+    });
+
+    it('the confirmation closes when the step shrinks to this request, and the focus goes back to Deny', async () => {
+      await run(init({ messages: [] }));
+      await pending(
+        card('per_1', { step: [{ id: 'per_2', text: 'npm test per_2' }] }),
+        card('per_2', { step: [{ id: 'per_1', text: 'npm test per_1' }] }),
+      );
+      fireEvent.click(within(group('per_1')).getByRole('button', { name: 'Deny and stop' }));
+      expect(document.activeElement?.textContent).toBe('Deny all 2');
+      // per_2 was answered elsewhere.
+      await pending(card('per_1'));
+      await act(() => undefined);
+      expect(within(group('per_1')).queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(
+        within(group('per_1')).getByRole('button', { name: 'Deny and stop' }),
+      );
     });
 
     it('a card waits while its answer is on its way', async () => {
@@ -1256,7 +1307,9 @@ describe('chat editor webview', () => {
       await pending(card('per_1', { sending: true, canSave: true, patterns: ['npm test *'] }));
       const one = group('per_1');
       expect(one.getAttribute('aria-busy')).toBe('true');
-      expect(within(one).getByRole('status').textContent).toBe('Sending...');
+      // Shown, but no live region of its own: `aria-busy` says it.
+      expect(within(one).getByText('Sending...')).toBeTruthy();
+      expect(within(one).queryByRole('status')).toBeNull();
       posted = [];
       for (const button of within(one).getAllByRole('button')) {
         expect(button.getAttribute('aria-disabled')).toBe('true');
@@ -1292,10 +1345,13 @@ describe('chat editor webview', () => {
       posted = [];
       await runAction('allowOnce');
       expect(posted).toEqual([command('allowOnce', { request: 'per_1' })]);
-      // Not offered: Save for this project answers nothing.
+      // Not offered: Save for this project answers nothing, and says so.
       posted = [];
       await runAction('allowAndSave');
       expect(posted).toEqual([]);
+      expect(screen.getByRole('alert').textContent).toBe(
+        'Save for this project is not offered for this request.',
+      );
       // Without a focused card nothing is answered: the first card gets the focus.
       screen.getByRole('textbox', { name: 'Message to OpenCode' }).focus();
       await runAction('deny');
@@ -1303,9 +1359,14 @@ describe('chat editor webview', () => {
         [],
       );
       expect(document.activeElement).toBe(group('per_1'));
-      // The card answered goes: the next takes the focus, then the input box.
-      await pending(card('per_2'));
-      expect(document.activeElement).toBe(group('per_2'));
+      // The card answered goes: the one after it takes the focus, the first when it was the
+      // last, then the input box.
+      await pending(card('per_1'), card('per_2'), card('per_3'));
+      group('per_2').focus();
+      await pending(card('per_1'), card('per_3'));
+      expect(document.activeElement).toBe(group('per_3'));
+      await pending(card('per_1'));
+      expect(document.activeElement).toBe(group('per_1'));
       await pending();
       await act(() => undefined);
       expect(document.activeElement).toBe(
@@ -1333,6 +1394,26 @@ describe('chat editor webview', () => {
       expect(screen.getByText('Answered in another client')).toBeTruthy();
       expect(screen.getByText('Withdrawn')).toBeTruthy();
       expect(screen.getByText('Allowed by your saved approval')).toBeTruthy();
+      // What the history had when it opened is not said; a new note is, politely.
+      const polite = () => root.querySelector('[data-oc-id="chat.announcer"]')?.textContent;
+      expect(polite()).toBe('');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [
+              { ...tool, id: 'call_a', permissionNote: 'answered-elsewhere' },
+              { ...tool, id: 'call_b', permissionNote: 'withdrawn' },
+              { ...tool, id: 'call_c', permissionNote: 'saved-approval' },
+              { ...tool, id: 'call_d', name: 'subagent', permissionNote: 'withdrawn' },
+            ],
+          },
+        ],
+      });
+      expect(polite()).toBe('Permission request for subagent src/a.ts: Withdrawn');
     });
   });
 

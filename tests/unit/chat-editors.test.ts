@@ -1041,19 +1041,28 @@ describe('ChatEditors', () => {
       const command = (extra: Record<string, unknown>) =>
         panel().receive({ type: 'command', sessionID: 'ses_a', ...extra });
       command({ command: COMMANDS.pendingAllowOnce, request: 'per_1' });
-      command({ command: COMMANDS.pendingDeny, request: 'per_1', feedback: 'No.', step: 2 });
+      command({
+        command: COMMANDS.pendingDeny,
+        request: 'per_1',
+        feedback: 'No.',
+        step: ['per_1', 'per_2'],
+      });
       // Another session's request, an unknown one, feedback where it does not belong, a step
-      // without a request, a step that is no count: dropped.
+      // without a request, a step that is no list of IDs: dropped.
       command({ command: COMMANDS.pendingAllowOnce, request: 'per_b' });
       command({ command: COMMANDS.pendingAllowOnce, request: 'per_9' });
       command({ command: COMMANDS.pendingAllowOnce, request: 'per_1', feedback: 'x' });
-      command({ command: COMMANDS.pendingDeny, step: 2 });
-      command({ command: COMMANDS.pendingDeny, request: 'per_1', step: 0 });
+      command({ command: COMMANDS.pendingDeny, step: ['per_1'] });
+      command({ command: COMMANDS.pendingDeny, request: 'per_1', step: 2 });
       command({ command: COMMANDS.chatRetry, request: 'per_1' });
       await settle();
       expect(mock.executed).toEqual([
         [COMMANDS.pendingAllowOnce, 'ses_a', { request: 'per_1' }],
-        [COMMANDS.pendingDeny, 'ses_a', { request: 'per_1', feedback: 'No.', step: 2 }],
+        [
+          COMMANDS.pendingDeny,
+          'ses_a',
+          { request: 'per_1', feedback: 'No.', step: ['per_1', 'per_2'] },
+        ],
       ]);
       expect(debug.mock.calls.map(([line]) => line)).toEqual([
         'Dropped a chat editor message of type command: unknown-request',
@@ -1085,11 +1094,15 @@ describe('ChatEditors', () => {
         action: 'reply',
         ok: true,
       });
+      // The card waits until the event says it is settled.
       vi.advanceTimersByTime(PATCH_INTERVAL_MS);
-      const after = patches(panel())
-        .at(-1)
-        ?.session?.pending?.find((p) => p.id === 'per_1');
-      expect(after?.sending).toBeUndefined();
+      const pendingNow = () => patches(panel()).at(-1)?.session?.pending ?? [];
+      expect(pendingNow().find((p) => p.id === 'per_1')?.sending).toBe(true);
+      store.applyEvent(
+        ev('permission.replied', { sessionID: 'ses_c', requestID: 'per_1', reply: 'once' }),
+      );
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(pendingNow().map((p) => p.id)).toEqual(['per_2']);
     });
 
     it('never answers a request outside the tree of the chat editor, whoever runs the command', async () => {
@@ -1102,7 +1115,7 @@ describe('ChatEditors', () => {
       expect(replies).toEqual([]);
     });
 
-    it('a deny of a step with two pending requests needs the confirmed count', async () => {
+    it('a deny of a step with two pending requests needs the confirmed requests', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       await mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', { request: 'per_1' });
@@ -1115,7 +1128,7 @@ describe('ChatEditors', () => {
       const deny = mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', {
         request: 'per_1',
         feedback: ' Use the other file. ',
-        step: 2,
+        step: ['per_2', 'per_1'],
       });
       answer?.();
       await deny;

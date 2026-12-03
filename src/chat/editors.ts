@@ -509,7 +509,10 @@ export class ChatEditors implements vscode.Disposable {
     const options: ReplyOptions = {};
     if (decision === 'reject' && isRecord(args)) {
       if (typeof args.feedback === 'string') options.message = args.feedback;
-      if (typeof args.step === 'number') options.step = args.step;
+      const { step } = args;
+      if (Array.isArray(step) && step.every((id): id is string => typeof id === 'string')) {
+        options.step = step;
+      }
     }
     const outcome = await permissions.reply(chat.sessionID, request, decision, options);
     this.postResult(chat, 'reply', outcome);

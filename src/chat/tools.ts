@@ -25,6 +25,8 @@ export interface SubagentSource {
   displayStatus(id: string): DisplayStatus;
   /** The note of a call whose permission request went without an answer from here (SPEC-PERM-08). */
   permissionNote?(messageID: string, toolID: string): PermissionNote | undefined;
+  /** The latest such note of a child session: its `subagent` row shows it (SPEC-SUB-03). */
+  subagentNote?(childID: string): PermissionNote | undefined;
 }
 
 /** The codicon per tool; any other tool has `tools`. */
@@ -235,6 +237,10 @@ export function viewTool(
   // SPEC-SUB-02: the call returns at once (SPEC-SUB-04); the row says how its child is doing.
   const child = interrupted ? undefined : subagentChild(part);
   const subagent = children && child !== undefined ? viewSubagent(children, child) : undefined;
+  if (children && child !== undefined && !view.permissionNote) {
+    const childNote = children.subagentNote?.(child);
+    if (childNote) view.permissionNote = childNote;
+  }
   if (subagent) {
     view.subagent = subagent.status;
     if (subagent.duration === undefined) delete view.duration;

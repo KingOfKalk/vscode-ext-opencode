@@ -195,6 +195,11 @@ export class SessionStore {
     return this.state.notes.get(noteKey(messageID, toolID));
   }
 
+  /** The latest permission note of a child session, for its parent's `subagent` row (SPEC-SUB-03). */
+  subagentNote(childID: string): PermissionNote | undefined {
+    return this.state.childNotes.get(childID);
+  }
+
   hasFlag(sessionID: string, flag: Flag): boolean {
     return this.state.flags.get(sessionID)?.has(flag) ?? false;
   }

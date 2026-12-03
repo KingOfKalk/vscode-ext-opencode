@@ -87,6 +87,8 @@
   color: var(--vscode-input-foreground);
   font-family: var(--oc-font-family);
   font-size: var(--oc-font-size);
+  line-height: inherit;
+  resize: vertical;
 
   &::placeholder {
     color: var(--vscode-input-placeholderForeground);

@@ -94,10 +94,15 @@ export function chatStrings(t: Translate): ChatStrings {
       denyHint: t(
         'Without feedback, Deny stops the turn. With feedback, the agent gets it and goes on.',
       ),
+      denyHintSubagent: t(
+        'Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.',
+      ),
+      saveNotOffered: t('Save for this project is not offered for this request.'),
       confirmDeny: t('Deny all {0} requests of this step?', '{0}'),
       denyAll: t('Deny all {0}', '{0}'),
       cancel: t('Cancel'),
       sending: t('Sending...'),
+      noteAnnouncement: t('Permission request for {1}: {0}', '{0}', '{1}'),
     },
     permissionNotes: {
       'answered-elsewhere': t('Answered in another client'),
