@@ -33,7 +33,7 @@ const settle = (page: Page) =>
 /** The whole turn, from its first message to its last. */
 async function playTurn(chat: Chat): Promise<void> {
   const turn = FIXTURES.find((fixture) => fixture.name === 'turn');
-  for (const step of turn?.steps ?? []) await chat.send(step.message);
+  for (const step of turn?.steps ?? []) if (step.message) await chat.send(step.message);
   await settle(chat.page);
 }
 
@@ -83,11 +83,25 @@ for (const fixture of FIXTURES) {
         (finding) => finding.theme === theme.slug && finding.fixture === fixture.name,
       );
       const seen = new Set<KnownFinding>();
-      for (const step of fixture.steps) {
+      mkdirSync(SCREENSHOTS, { recursive: true });
+      for (const [index, step] of fixture.steps.entries()) {
         await test.step(step.label, async () => {
-          await chat.send(step.message);
+          if (step.message) await chat.send(step.message);
+          await step.act?.(page);
           await settle(page);
           await expect(page.locator('[data-oc-id="chat.app"]')).toBeVisible();
+          // Every state, for a look by eye: fixture, step, theme.
+          const label = step.label
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '');
+          await page.screenshot({
+            path: join(
+              SCREENSHOTS,
+              `${fixture.name}-${String(index + 1)}-${label}--${theme.slug}.png`,
+            ),
+            animations: 'disabled',
+          });
           await expectClean(chat);
           if (theme === LOUD) await expectPaletteOnly(chat);
           if (theme.realContrast) {
@@ -108,11 +122,6 @@ for (const fixture of FIXTURES) {
         known.filter((entry) => !seen.has(entry)).map((entry) => entry.reason),
         'known-axe.ts entries that no longer occur',
       ).toEqual([]);
-      mkdirSync(SCREENSHOTS, { recursive: true });
-      await page.screenshot({
-        path: join(SCREENSHOTS, `${fixture.name}--${theme.slug}.png`),
-        animations: 'disabled',
-      });
     });
   }
 }

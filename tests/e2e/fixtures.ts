@@ -1,5 +1,6 @@
 // The states of the chat editor the E2E tests show: host messages (`init`, then `patch`) as the
 // controller sends them, over what exists on `main`. Later sub-issues add their states here.
+import { expect, type Page } from '@playwright/test';
 import type {
   HostMessage,
   InitMessage,
@@ -20,7 +21,10 @@ const strings = chatStrings((key, ...args) =>
 export interface Step {
   /** What this state is, for the test report. */
   label: string;
-  message: HostMessage;
+  /** The host sends it. */
+  message?: HostMessage;
+  /** Or the user does something with the page. */
+  act?: (page: Page) => Promise<void>;
 }
 
 export interface Fixture {
@@ -230,11 +234,23 @@ const turn: Fixture = {
   ],
 };
 
+const bashRunning = tool({
+  id: 'call_bash',
+  name: 'bash',
+  status: 'running',
+  icon: 'terminal',
+  target: 'rm -rf build',
+  input: '{"command": "rm -rf build"}',
+});
+
+/** A request of the step of a card: its action and resources. */
+const stepRequest = (id: string, text: string) => ({ id, text });
+
 const pending: Fixture = {
   name: 'pending',
   steps: [
     {
-      label: 'permission and question wait',
+      label: 'a permission card and a question',
       message: init({
         session: session({
           status: 'waiting-permission',
@@ -242,29 +258,112 @@ const pending: Fixture = {
           icon: 'shield',
           busy: true,
           pending: [
-            { id: 'per_1', kind: 'permission', text: 'bash: rm -rf build' },
+            {
+              id: 'per_1',
+              kind: 'permission',
+              text: 'shell: npm test',
+              action: 'shell',
+              targets: ['npm test', 'npm run lint -- --fix'],
+              canSave: true,
+              patterns: ['npm test *', 'npm run lint *'],
+            },
             { id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' },
           ],
         }),
         messages: [
-          user('msg_1', 'Clean the build directory'),
+          user('msg_1', 'Clean the build directory and test'),
           {
             id: 'msg_2',
             role: 'assistant',
             streaming: true,
             parts: [
               { kind: 'text', text: 'I will remove the old build first.', state: 'done' },
-              tool({
-                id: 'call_bash',
-                name: 'bash',
-                status: 'running',
-                icon: 'terminal',
-                target: 'rm -rf build',
-                input: '{"command": "rm -rf build"}',
-              }),
+              bashRunning,
             ],
           },
         ],
+      }),
+    },
+    {
+      label: 'a subagent asks, with other requests in the step',
+      message: patch({
+        session: session({
+          status: 'waiting-permission',
+          statusText: 'Waiting for permission',
+          icon: 'shield',
+          busy: true,
+          pending: [
+            {
+              id: 'per_2',
+              kind: 'permission',
+              text: 'read: .env',
+              action: 'read',
+              targets: ['.env', '.env.local'],
+              subagent: 'Explore the config',
+              step: [stepRequest('per_3', 'read: .env.production')],
+            },
+            {
+              id: 'per_3',
+              kind: 'permission',
+              text: 'read: .env.production',
+              action: 'read',
+              targets: ['.env.production'],
+              subagent: 'Explore the config',
+              step: [stepRequest('per_2', 'read: .env, .env.local')],
+            },
+          ],
+        }),
+      }),
+    },
+    {
+      label: 'a deny that rejects the whole step asks first',
+      act: async (page) => {
+        const card = page.locator('[data-oc-id="chat.permission-card"]').first();
+        await card.getByRole('textbox').fill('Not these files.');
+        await card.getByRole('button', { name: /^Deny/ }).click();
+        await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'a reply is on its way',
+      message: patch({
+        session: session({
+          status: 'waiting-permission',
+          statusText: 'Waiting for permission',
+          icon: 'shield',
+          busy: true,
+          pending: [
+            {
+              id: 'per_1',
+              kind: 'permission',
+              text: 'shell: npm test',
+              action: 'shell',
+              targets: ['npm test'],
+              sending: true,
+            },
+          ],
+        }),
+      }),
+    },
+    {
+      label: 'more than three requests wait',
+      message: patch({
+        session: session({
+          status: 'waiting-permission',
+          statusText: 'Waiting for permission',
+          icon: 'shield',
+          busy: true,
+          pending: ['edit', 'write', 'shell', 'webfetch', 'read'].map((action, index) => ({
+            id: `per_${String(index + 10)}`,
+            kind: 'permission' as const,
+            text: `${action}: target-${String(index + 1)}`,
+            action,
+            targets: [`target-${String(index + 1)}`],
+            ...(action === 'edit'
+              ? {}
+              : { canSave: true as const, patterns: [`target-${String(index + 1)}*`] }),
+          })),
+        }),
       }),
     },
     {
@@ -275,6 +374,40 @@ const pending: Fixture = {
           busy: undefined,
           subagents: 2,
         }),
+      }),
+    },
+    {
+      label: 'the requests went without an answer here',
+      message: patch({
+        session: session(WORKING),
+        messages: [
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            streaming: true,
+            parts: [
+              tool({
+                ...bashRunning,
+                id: 'call_a',
+                status: 'completed',
+                permissionNote: 'answered-elsewhere',
+              }),
+              tool({
+                ...bashRunning,
+                id: 'call_b',
+                status: 'error',
+                error: 'The request was withdrawn.',
+                permissionNote: 'withdrawn',
+              }),
+              tool({
+                ...bashRunning,
+                id: 'call_c',
+                status: 'completed',
+                permissionNote: 'saved-approval',
+              }),
+            ],
+          },
+        ],
       }),
     },
   ],

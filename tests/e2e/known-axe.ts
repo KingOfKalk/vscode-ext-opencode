@@ -35,7 +35,14 @@ export const KNOWN_FINDINGS: KnownFinding[] = [
     theme: 'light-modern',
     fixture: 'turn',
     rule: 'color-contrast',
-    target: /chat\.tool-toggle.* > \.oc-tool-status/,
+    target: /> \.oc-tool-status/,
+    reason: 'status "Failed" of a tool call: errorForeground #f85149 on #ffffff, 3.35:1',
+  },
+  {
+    theme: 'light-modern',
+    fixture: 'pending',
+    rule: 'color-contrast',
+    target: /> \.oc-tool-status/,
     reason: 'status "Failed" of a tool call: errorForeground #f85149 on #ffffff, 3.35:1',
   },
   {
