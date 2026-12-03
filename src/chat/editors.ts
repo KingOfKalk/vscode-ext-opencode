@@ -146,9 +146,14 @@ export class ChatEditors implements vscode.Disposable {
   private readonly disposables: { dispose(): void }[] = [];
   /** The value of the context key `opencode.chat.inputFocused` last set. */
   private inputContext = false;
+  private readonly activeEmitter = new vscode.EventEmitter<string | undefined>();
+  private active: string | undefined;
+  /** The session of the active chat editor changed (undefined: no chat editor is active). */
+  readonly onDidChangeActiveSession = this.activeEmitter.event;
 
   constructor(private readonly deps: ChatEditorDeps) {
     this.disposables.push(
+      this.activeEmitter,
       deps.openers.register((sessionID) => this.open(sessionID)),
       // SPEC-API-05 step 3: every resync fetches the history of the open chat editors.
       deps.store.registerOpenSessions(() => this.panels.keys()),
@@ -246,6 +251,11 @@ export class ChatEditors implements vscode.Disposable {
     }
     this.panels.clear();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
+  }
+
+  /** The session of the active chat editor, if one is active. */
+  get activeSessionID(): string | undefined {
+    return this.active;
   }
 
   private webviewOptions(): vscode.WebviewOptions {
@@ -465,6 +475,10 @@ export class ChatEditors implements vscode.Disposable {
     const active = [...this.panels.values()].find((chat) => chat.panel.active);
     this.deps.store.setActiveSession(active?.sessionID);
     this.updateInputContext();
+    if (active?.sessionID !== this.active) {
+      this.active = active?.sessionID;
+      this.activeEmitter.fire(this.active);
+    }
   }
 
   private storeChanged(change: StoreChange): void {

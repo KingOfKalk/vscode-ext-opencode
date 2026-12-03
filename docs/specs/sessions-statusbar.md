@@ -37,11 +37,14 @@ relates_to: [overview.md, api-client-state.md, subagents.md]
   - The view becoming visible starts the instance (SPEC-INST-02 AC-2); with a trusted workspace granted later it starts again without a reload (SPEC-INST-10 AC-2). Neither shows a Notification for a state the welcome content already explains; a new failure shows its own.
   - The welcome content is chosen by the context key `opencode.sessions.welcome`: `untrusted`, `notFound`, `tooOld`, `unusable` (the binary exists but its version could not be read, or its path is unsafe: same fix actions), `disconnected`, `connecting`, `noProvider`, `empty` (none with rows). `viewsWelcome` shows only while the tree is empty, so a failure reason, a missing provider above existing rows and "no folder is open" (SPEC-INST-12 AC-1) are also set as `TreeView.message`.
   - Row click runs `opencode.session.open` with the session ID, which calls the `SessionOpeners` seam (`host.openers`); the chat editor registers its opener there (SPEC-CHAT-01). Without one nothing opens.
+  - **The view follows the active chat editor,** like the Explorer follows the active file: when a chat editor becomes active, `ChatEditors.onDidChangeActiveSession` reports its session and the view runs `TreeView.reveal(row, {select: true, focus: false, expand: false})`. Focus stays in the editor and the view scrolls only if the row is out of sight. `reveal` needs `getParent`; every row is a root session, so it returns `undefined` (child sessions: SPEC-SUB-02). Selecting this way runs no row command, so no chat editor opens or activates again; a row that is selected already is left alone.
+  - No chat editor active (another kind of editor): the selection stays. A hidden view does nothing and does not catch up when it shows. A session that is not in the tree yet (just created) is selected once it appears in a refresh, and only then: later refreshes never take back a selection the user made.
 
 **Acceptance criteria**
 
 - AC-1 Given sessions A (idle, 1 h ago), B (working), C (idle, 5 min ago), then the order is B, C, A.
 - AC-2 Each row shows title and time of last activity; the status icon has an accessible label.
+- AC-3 Given chat editors for A and B and the Sessions view visible, when the user switches from the tab of A to the tab of B, then the row of B is selected and the focus stays in the editor.
 
 ## SPEC-SES-02 Session actions
 

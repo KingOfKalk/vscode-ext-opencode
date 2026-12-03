@@ -484,6 +484,153 @@ describe('SessionsView', () => {
     });
   });
 
+  describe('follows the active chat editor (SPEC-SES-01)', () => {
+    class FakeChat {
+      activeSessionID: string | undefined;
+      private readonly listeners = new Set<(id: string | undefined) => void>();
+      onDidChangeActiveSession(listener: (id: string | undefined) => void) {
+        this.listeners.add(listener);
+        return { dispose: () => this.listeners.delete(listener) };
+      }
+      get listenerCount(): number {
+        return this.listeners.size;
+      }
+      activate(id: string | undefined): void {
+        this.activeSessionID = id;
+        for (const listener of [...this.listeners]) listener(id);
+      }
+    }
+    let chat: FakeChat;
+    const shown = () => treeView().revealed.map((call) => call.element.id);
+
+    beforeEach(() => {
+      chat = new FakeChat();
+      view.follow(chat);
+      fill(session('A', NOW - 2000), session('B', NOW - 1000));
+      vi.advanceTimersByTime(300);
+      treeView().setVisible(true);
+    });
+
+    it('has root sessions only: every row has no parent, which TreeView.reveal needs', () => {
+      expect(treeView().provider.getParent?.(rows()[0] as never)).toBeUndefined();
+    });
+
+    it('selects the session of the chat editor that becomes active, without focus', () => {
+      chat.activate('B');
+      expect(shown()).toEqual(['B']);
+      expect(treeView().revealed[0]?.options).toEqual({
+        select: true,
+        focus: false,
+        expand: false,
+      });
+      expect(treeView().selection.map((row) => row.id)).toEqual(['B']);
+      chat.activate('A');
+      expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
+      expect(shown()).toEqual(['B', 'A']);
+    });
+
+    it('opens nothing: selecting runs no command', () => {
+      chat.activate('B');
+      expect(mock.executed.filter(([command]) => command === 'opencode.session.open')).toEqual([]);
+    });
+
+    it('selects nothing twice for the session that is selected already (a click on its row)', () => {
+      treeView().selection = [{ id: 'B' }];
+      chat.activate('B');
+      expect(shown()).toEqual([]);
+    });
+
+    it('keeps the selection when no chat editor is active', () => {
+      chat.activate('A');
+      chat.activate(undefined);
+      expect(shown()).toEqual(['A']);
+      expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
+    });
+
+    it('does nothing while the view is hidden, and does not catch up when it shows', () => {
+      treeView().setVisible(false);
+      chat.activate('B');
+      treeView().setVisible(true);
+      vi.advanceTimersByTime(300);
+      expect(shown()).toEqual([]);
+    });
+
+    it('selects the session of a chat editor that is active when following starts', () => {
+      view.dispose();
+      mock.reset();
+      mock.viewVisible = true;
+      mock.folders = [{ uri: { scheme: 'file', fsPath: ROOT } }];
+      view = new SessionsView({
+        store,
+        connection: connection as unknown as Connection,
+        manager,
+        providers: providers as unknown as ProviderCheck,
+        rootFolder: () => ROOT,
+        start,
+      });
+      vi.advanceTimersByTime(300);
+      chat.activeSessionID = 'A';
+      view.follow(chat);
+      expect(shown()).toEqual(['A']);
+    });
+
+    describe('a session that is not in the tree yet', () => {
+      it('is selected once it appears, and only once', () => {
+        chat.activate('N');
+        expect(shown()).toEqual([]);
+        fill(session('A', NOW - 2000), session('B', NOW - 1000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['N']);
+        // The user picks another row; later refreshes do not take the selection back.
+        treeView().selection = [{ id: 'A' }];
+        fill(session('A', NOW - 2000), session('B', NOW - 1000), session('N', NOW));
+        vi.advanceTimersByTime(60_000);
+        expect(shown()).toEqual(['N']);
+      });
+
+      it('is forgotten when another chat editor becomes active first', () => {
+        chat.activate('N');
+        chat.activate('A');
+        fill(session('A', NOW - 2000), session('B', NOW - 1000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['A']);
+      });
+
+      it('is forgotten when no chat editor is active any more, and when the view is hidden', () => {
+        chat.activate('N');
+        chat.activate(undefined);
+        fill(session('A', NOW - 2000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual([]);
+        chat.activate('M');
+        treeView().setVisible(false);
+        fill(session('A', NOW - 2000), session('M', NOW));
+        vi.advanceTimersByTime(300);
+        treeView().setVisible(true);
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual([]);
+      });
+    });
+
+    it('leaves the selection as it is when the reveal fails', async () => {
+      treeView().revealFails = true;
+      chat.activate('B');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown()).toEqual(['B']);
+      expect(treeView().selection).toEqual([]);
+    });
+
+    it('stops following when the subscription is disposed', () => {
+      const other = new FakeChat();
+      const subscription = view.follow(other);
+      expect(other.listenerCount).toBe(1);
+      subscription.dispose();
+      expect(other.listenerCount).toBe(0);
+      other.activate('B');
+      expect(shown()).toEqual([]);
+    });
+  });
+
   describe('dispose', () => {
     it('removes every subscription, not only the throttle, and starts nothing afterwards', () => {
       view.dispose();
