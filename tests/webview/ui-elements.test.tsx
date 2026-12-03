@@ -223,7 +223,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     protocol: PROTOCOL,
     session: session({ status, statusText: status }),
   })),
-  ...(['connecting', 'disconnected', 'error'] as const).map((state): HostMessage => ({
+  ...(['connecting', 'disconnected', 'error', 'restricted'] as const).map((state): HostMessage => ({
     type: 'patch',
     protocol: PROTOCOL,
     connection: { state, text: state, retry: state !== 'connecting' },

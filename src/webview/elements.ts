@@ -30,7 +30,7 @@ export const ELEMENT_STATES = {
   'chat.agent': [],
   'chat.agent-label': [],
   'chat.folder': [],
-  'chat.connection': ['connecting', 'disconnected', 'error'],
+  'chat.connection': ['connecting', 'disconnected', 'error', 'restricted'],
   'chat.connection-text': [],
   'chat.retry': [],
   'chat.loading': [],

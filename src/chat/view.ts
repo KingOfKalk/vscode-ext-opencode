@@ -153,7 +153,11 @@ export function viewConnection(
   let view: ViewConnection = { state: 'connected', text: '', retry: false };
   if (status.state !== 'connected') {
     const bar = statusBarView(status, t);
-    view = { state: status.state, text: bar.label, retry: bar.commands.includes(COMMANDS.retry) };
+    view = {
+      state: status.reason?.kind === 'untrusted' ? 'restricted' : status.state,
+      text: bar.label,
+      retry: bar.commands.includes(COMMANDS.retry),
+    };
   }
   if (noProvider) view.noProvider = true;
   return view;

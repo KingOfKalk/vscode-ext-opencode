@@ -42,7 +42,7 @@ stateDiagram-v2
   Failed --> Checking: retry
 ```
 
-The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting, and while Running until the event stream is up and resynced; `connected` while Running and the event stream is up; `error` while Failed or Untrusted; `disconnected` while Idle or Stopped).
+The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting, and while Running until the event stream is up and resynced; `connected` while Running and the event stream is up; `error` while Failed or Untrusted (the Status Bar item shows Untrusted as restricted mode, without the error colour, SPEC-SES-03); `disconnected` while Idle or Stopped).
 
 v0.2.0 has no stop or restart command (SPEC-INST-08 comes with v0.3.0): Stopped is reached only when the extension host ends.
 

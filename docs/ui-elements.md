@@ -36,7 +36,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) | – |
 | `chat.agent-label` | Agent label | agent, for screen readers only | "Agent" | – |
 | `chat.folder` | Folder | header, multi-root workspaces only | the folder in use (SPEC-INST-12) | – |
-| `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error` |
+| `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error`, `restricted` |
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
 | `chat.retry` | Retry | connection state | runs `opencode.instance.retry` | – |
 | `chat.loading` | Loading notice | instead of the history | the session is not known yet | – |
@@ -196,7 +196,7 @@ Rendered by VS Code (SPEC-SES-03).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; the tooltip has the version and Retry | `connected`, `connecting`, `disconnected`, `error` |
+| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
 
 ## Commands
 

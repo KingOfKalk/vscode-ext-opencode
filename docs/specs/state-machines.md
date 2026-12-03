@@ -102,7 +102,7 @@ stateDiagram-v2
 | State | Status Bar | Sessions view (while empty) | Notification |
 | --- | --- | --- | --- |
 | `idle` | `$(hubot) disconnected` | "Connecting to OpenCode..." (the visible view starts the server at once) | – |
-| `untrusted` | `$(hubot) error: untrusted`, error background | section 4 | section 4 |
+| `untrusted` | `$(hubot) restricted`, no background colour | section 4 | section 4 |
 | `checking`, `starting`, `restarting` | `$(hubot) connecting` | "Connecting to OpenCode..." | a newer version than tested: warning, once per version (section 3) |
 | `running` | `$(hubot) connecting` until the first resync is done, then `$(hubot)` (section 5) | the sessions, or section 16 | – |
 | `failed` | `$(hubot) error`, error background; the tooltip names the reason and has Retry | section 16 | error with the reason and fix actions: binary problems "Open install guide", "Set path", "Retry"; start failures "Show log", "Retry"; crashes "OpenCode stopped unexpectedly." with "Restart", "Show log" |
@@ -156,7 +156,7 @@ stateDiagram-v2
 
 | State | What the user sees |
 | --- | --- |
-| `untrusted` | Status Bar `$(hubot) error: untrusted` with error background; tooltip "OpenCode needs a trusted workspace because the agent can run code from this folder." and a "Manage Workspace Trust" link. Sessions view: the same text with "Manage Workspace Trust". A command that needs OpenCode: the same text as an info Notification with "Manage Workspace Trust" |
+| `untrusted` | Status Bar `$(hubot) restricted` without a background colour (restricted mode is the user's choice, not a failure); tooltip "OpenCode needs a trusted workspace because the agent can run code from this folder." and a "Manage Workspace Trust" link. Sessions view: the same text with "Manage Workspace Trust". A command that needs OpenCode: the same text as an info Notification with "Manage Workspace Trust" |
 | `idle` after trust | Status Bar `$(hubot) disconnected` for a moment; a visible Sessions view starts the server at once |
 
 ## 5. Connection state
@@ -187,7 +187,8 @@ stateDiagram-v2
 | `connected` | `$(hubot)` (icon only) | nothing | allowed |
 | `connecting` | `$(hubot) connecting` | "OpenCode connecting" | blocked: "Not connected to OpenCode. Your message is kept." |
 | `disconnected` | `$(hubot) disconnected`; tooltip with Retry | "OpenCode disconnected" and "Retry" | blocked, as above |
-| `error` | `$(hubot) error` or `$(hubot) error: untrusted`, error background | "OpenCode error" (with "Retry" after a failure) or "OpenCode error: untrusted workspace" | blocked, as above |
+| `error` | `$(hubot) error`, error background | "OpenCode error" in the error text colour (with "Retry" after a failure) | blocked, as above |
+| `error` with the reason `untrusted` (restricted mode) | `$(hubot) restricted`, no background colour (section 17) | "OpenCode in restricted mode" in a neutral colour (`data-oc-state="restricted"`), no "Retry" | blocked, as above |
 
 ## 6. Event stream and resync
 
@@ -605,11 +606,11 @@ stateDiagram-v2
 
 ## 17. Status Bar item
 
-`src/ui/statusBar.ts`, `statusBarText.ts` (SPEC-SES-03). The item on the left of the Status Bar shows the connection state from the start of the window, also in Restricted Mode. It follows section 5, with the error split by its reason. Session counts come in v0.3.0.
+`src/ui/statusBar.ts`, `statusBarText.ts` (SPEC-SES-03). The item on the left of the Status Bar shows the connection state from the start of the window, also in Restricted Mode. It follows section 5, with the error split by its reason: a failure is an error, restricted mode is not (owner decision 2026-12-02: the user chose it, so no error colour and no "error" in the words). Session counts come in v0.3.0.
 
 ```mermaid
 stateDiagram-v2
-  state "error: untrusted" as untrusted
+  state "restricted" as untrusted
   [*] --> disconnected
   disconnected --> connecting: server starting
   connecting --> connected: connected
@@ -628,7 +629,7 @@ stateDiagram-v2
 | `connecting` | `$(hubot) connecting` | "OpenCode connecting", the version | – |
 | `disconnected` | `$(hubot) disconnected` | "OpenCode disconnected", the version, "Retry" | – |
 | `error` | `$(hubot) error` | "OpenCode error", the reason, "Retry" | error |
-| error: untrusted | `$(hubot) error: untrusted` | "OpenCode error: untrusted workspace", the trust text, "Manage Workspace Trust" | error |
+| restricted (`error` with the reason `untrusted`) | `$(hubot) restricted` | "OpenCode in restricted mode", the trust text, "Manage Workspace Trust" | – |
 
 Screen readers get the bold first line as the item's label.
 

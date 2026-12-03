@@ -171,9 +171,21 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
       text: 'OpenCode disconnected',
       retry: true,
     });
-    expect(viewConnection({ state: 'error', reason: { kind: 'untrusted' } }, format).retry).toBe(
-      false,
-    );
+    // Restricted mode is the user's choice, not a failure: its own state, no Retry.
+    expect(viewConnection({ state: 'error', reason: { kind: 'untrusted' } }, format)).toEqual({
+      state: 'restricted',
+      text: 'OpenCode in restricted mode',
+      retry: false,
+    });
+    expect(
+      viewConnection(
+        {
+          state: 'error',
+          reason: { kind: 'failed', failure: { kind: 'notFound', configured: '' } },
+        },
+        format,
+      ).state,
+    ).toBe('error');
   });
 });
 

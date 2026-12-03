@@ -379,6 +379,30 @@ describe('chat editor webview', () => {
     expect(screen.queryByRole('log')).toBeNull();
   });
 
+  it('shows restricted mode in its own state, apart from a failure, and still blocks Send (SPEC-INST-10)', async () => {
+    await run(
+      init({
+        connection: { state: 'restricted', text: 'OpenCode in restricted mode', retry: false },
+        messages: [],
+      }),
+    );
+    const [header] = screen.getAllByRole('status');
+    expect(header?.textContent).toBe('OpenCode in restricted mode');
+    expect(header?.getAttribute('data-oc-id')).toBe('chat.connection');
+    expect(header?.getAttribute('data-oc-state')).toBe('restricted');
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    // The input box says the draft stays: nothing is sent while not connected.
+    expect(screen.getAllByRole('status').map((element) => element.textContent)).toContain(
+      'Not connected to OpenCode. Your message is kept.',
+    );
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      connection: { state: 'error', text: 'OpenCode error', retry: true },
+    });
+    expect(screen.getAllByRole('status')[0]?.getAttribute('data-oc-state')).toBe('error');
+  });
+
   it('focuses the input box on focusInput (SPEC-SES-02 AC-1)', async () => {
     await run();
     await host({ type: 'focusInput', protocol: PROTOCOL });

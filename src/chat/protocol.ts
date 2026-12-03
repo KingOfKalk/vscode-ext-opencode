@@ -13,6 +13,12 @@ import type { DisplayStatus } from '../store/status';
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'error';
 
 /**
+ * The state the header shows: the connection state, with restricted mode (Workspace Trust,
+ * SPEC-INST-10) apart from `error`, because the user chose it and it is no failure.
+ */
+export type ViewConnectionState = ConnectionState | 'restricted';
+
+/**
  * Raised when a message changes in a way an older webview or an older saved state would misread.
  * A restored chat editor whose saved state has another number is rebuilt from the store
  * (SPEC-CHAT-01, overview §3.4). The webview drops host messages of another number, so it never
@@ -224,7 +230,7 @@ export interface ViewError {
 
 /** The connection state, shown in the header when it is not `connected` (SPEC-CHAT-02, SPEC-API-04). */
 export interface ViewConnection {
-  state: ConnectionState;
+  state: ViewConnectionState;
   /** The state in words; empty when connected. */
   text: string;
   /** Whether "Retry" is offered. */
