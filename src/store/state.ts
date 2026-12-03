@@ -6,8 +6,11 @@ import {
   type InboxItem,
   type Message,
   type Part,
+  type PermissionNote,
   type PermissionRequest,
+  type PermissionSettlement,
   type RetryInfo,
+  type SettledPermission,
   type ServerStatus,
   type SessionRecord,
   subagentChild,
@@ -38,7 +41,16 @@ export interface StoreChange {
   reset: boolean;
   /** Permission requests and forms that a resync found gone (FR-PERM-10): withdraw their prompts. */
   withdrawn: { permissions: readonly string[]; forms: readonly string[] };
+  /**
+   * The permission requests that stopped being pending, and how: replied (`permission.replied`,
+   * by anyone) or withdrawn. The permission broker tells its own replies from the others'
+   * (SPEC-PERM-08).
+   */
+  settled: readonly SettledPermission[];
 }
+
+/** How many permission notes are kept; the oldest go first. */
+const MAX_NOTES = 1000;
 
 /** The last version handed out: versions grow across all logs, so a new log has new ones. */
 let lastVersion = 0;
@@ -106,6 +118,9 @@ export class MessageLog {
   }
 }
 
+/** The key of a tool call in the permission notes: its message and its call ID. */
+export const noteKey = (messageID: string, toolID: string): string => `${messageID}/${toolID}`;
+
 const partKey = (part: Part): string =>
   part.kind === 'tool'
     ? `tool:${part.id}`
@@ -144,6 +159,14 @@ export class StoreState {
   private touched = new Set<string>();
   private reset = false;
   private withdrawn = { permissions: [] as string[], forms: [] as string[] };
+  private settled: SettledPermission[] = [];
+  /** The permission notes of tool calls, by message and call (`noteKey`), oldest first. */
+  readonly notes = new Map<string, PermissionNote>();
+  /**
+   * The latest permission note of each child session, oldest first: its parent's `subagent` row
+   * shows it, as the child's own history is not in the parent's chat editor (SPEC-SUB-03).
+   */
+  readonly childNotes = new Map<string, PermissionNote>();
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -179,9 +202,41 @@ export class StoreState {
     this.reset = true;
   }
 
+  /** Call before the requests are deleted: their records go with the change (`settled`). */
   withdraw(permissions: string[], forms: string[]): void {
     this.withdrawn.permissions.push(...permissions);
     this.withdrawn.forms.push(...forms);
+    for (const id of permissions) {
+      const request = this.permissions.get(id);
+      if (request) this.settled.push({ request, how: 'withdrawn' });
+    }
+  }
+
+  /** A pending request was replied to (`permission.replied`): delete it and report how. */
+  settle(id: string, how: PermissionSettlement): void {
+    const request = this.permissions.get(id);
+    if (!request) return;
+    this.permissions.delete(id);
+    this.settled.push({ request, how });
+  }
+
+  /**
+   * The note of the tool call that asked `request` (SPEC-PERM-08), client-only: a resync keeps it.
+   * Its message is built again, so the history shows it.
+   */
+  setNote(request: PermissionRequest, note: PermissionNote): void {
+    // A subagent's request: the `subagent` row of its parent shows the latest note.
+    if (this.sessions.get(request.sessionID)?.parentID !== undefined) {
+      remember(this.childNotes, request.sessionID, note);
+      this.touchSubagentRows(request.sessionID);
+    }
+    const { source } = request;
+    if (!source) return;
+    const key = noteKey(source.messageID, source.toolID);
+    if (this.notes.get(key) === note) return;
+    remember(this.notes, key, note);
+    this.messages.get(request.sessionID)?.touch(source.messageID);
+    this.touch('messages', request.sessionID);
   }
 
   /** The changes since the last call, or undefined if there are none. */
@@ -192,11 +247,13 @@ export class StoreState {
       sessionIDs: this.touched,
       reset: this.reset,
       withdrawn: this.withdrawn,
+      settled: this.settled,
     };
     this.kinds = new Set();
     this.touched = new Set();
     this.reset = false;
     this.withdrawn = { permissions: [], forms: [] };
+    this.settled = [];
     return change;
   }
 
@@ -511,4 +568,14 @@ function mergeTool(durable: ToolPart, local: ToolPart, lost: boolean): ToolPart 
     if (local.gap) merged.gap = true;
   }
   return merged;
+}
+
+/** Sets a note as the newest, and forgets the oldest past `MAX_NOTES`. */
+function remember(notes: Map<string, PermissionNote>, key: string, note: PermissionNote): void {
+  notes.delete(key);
+  notes.set(key, note);
+  if (notes.size > MAX_NOTES) {
+    const oldest = notes.keys().next().value;
+    if (oldest !== undefined) notes.delete(oldest);
+  }
 }

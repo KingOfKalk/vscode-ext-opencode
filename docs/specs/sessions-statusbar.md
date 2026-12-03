@@ -110,7 +110,7 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 **How v0.3.0 builds it** (`pickEntries` in `sessionOverview.ts`, `quickPick` in `sessions/commands.ts`):
 
 - The command is `opencode.session.quickPick` (title "Show Sessions"). The entries are the sessions of the session root folder, root and child (a child shows its own title, and its subagent name before the time in the description). Order: waiting first, the longest wait first (the extension records when it first saw each session waiting, `WaitClock`: the store has no time for a request), then working, then the rest, newest activity first within each group (ties by ID). The label has the status icon and the title (codicon syntax in a title is escaped), the description the relative time, the detail the status in words. No session: "There are no sessions yet." as an information message.
-- Choosing an entry opens its chat editor through the `SessionOpeners` seam with `target: 'pending'` for a waiting session (the input box otherwise). `ChatEditors.focusPending` is the one hook for "focus what waits": until the permission cards exist (#79) the pending area names the requests read-only and has nothing to focus, so it focuses the input box; #79 focuses the first card there. No webview change.
+- Choosing an entry opens its chat editor through the `SessionOpeners` seam with `target: 'pending'` for a waiting session (the input box otherwise). `ChatEditors.focusPending` is the one hook for "focus what waits": it focuses the first permission card (a `focusNext` run with `first`, after `init` for a webview that is not ready yet), or the input box when no card waits (a question until #84).
 
 ## SPEC-SES-05 Activity Bar badge
 

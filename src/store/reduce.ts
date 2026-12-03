@@ -427,7 +427,9 @@ const REDUCERS: Record<string, Reducer> = {
   },
   'permission.replied': (context) => {
     const id = need(context, 'requestID', str(context.data.requestID));
-    context.state.permissions.delete(id);
+    // 2.4.x has no `permission.rejected`: a reject is a reply too (SPEC-PERM-08).
+    const reply = context.data.reply;
+    context.state.settle(id, reply === 'always' || reply === 'reject' ? reply : 'once');
     context.state.touch('permissions', str(context.data.sessionID));
   },
   // The catalog itself is not kept in the store, only its changes are reported: the provider check

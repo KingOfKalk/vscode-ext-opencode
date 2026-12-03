@@ -28,5 +28,9 @@
   "command.chat.focusInput.title": "Focus Input Box",
   "command.chat.retry.title": "Retry Message",
   "command.chat.compactAndRetry.title": "Compact Session and Retry Message",
+  "command.pending.focusNext.title": "Focus Next Pending Request",
+  "command.pending.allowOnce.title": "Allow Once",
+  "command.pending.allowAndSave.title": "Allow and Save for This Project",
+  "command.pending.deny.title": "Deny Permission Request",
   "command.session.quickPick.title": "Show Sessions"
 }

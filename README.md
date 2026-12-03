@@ -4,7 +4,7 @@ Native VS Code UI for [OpenCode](https://opencode.ai): an OpenCode view containe
 
 ## Status
 
-Early development. The extension finds and starts its own OpenCode server, lists sessions in the Sessions view and opens them in chat editors that stream answers with Markdown, code and tool blocks; you can send a message, stop it and retry a failed one. Permission requests and questions come with v0.3.0, so for now decide them in your OpenCode configuration (see the user guide). The requirements and specs below describe what is planned. Nothing is published to a marketplace.
+Early development. The extension finds and starts its own OpenCode server, lists sessions in the Sessions view and opens them in chat editors that stream answers with Markdown, code and tool blocks; you can send a message, stop it, retry a failed one and answer permission requests. Questions of the agent come with v0.3.0. The requirements and specs below describe what is planned. Nothing is published to a marketplace.
 
 ## Requirements
 

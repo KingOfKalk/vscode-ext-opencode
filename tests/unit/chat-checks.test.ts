@@ -10,7 +10,9 @@ import {
 } from '../../src/chat/checks';
 import {
   MAX_BLOCK_LENGTH,
+  MAX_FEEDBACK_LENGTH,
   MAX_PROMPT_LENGTH,
+  MAX_STEP,
   MAX_TEXT_LENGTH,
   PROTOCOL,
   WEBVIEW_ACTIONS,
@@ -243,6 +245,94 @@ describe('untrusted sender (overview §3.4)', () => {
         withMessages,
       ),
     ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+  });
+
+  it('permission answers (SPEC-PERM-02, SPEC-SUB-03): a request pending in the tree; feedback and step with a named deny only', () => {
+    const withRequests = {
+      ...sender,
+      hasRequest: (id: string, request: string) => id === 'ses_a' && request === 'per_1',
+    };
+    const answer = (
+      command: string,
+      extra: Record<string, unknown>,
+      context: SenderContext = withRequests,
+    ) => checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, context);
+    expect(
+      answer(COMMANDS.pendingDeny, { request: 'per_1', feedback: 'No', step: ['per_1', 'per_2'] }),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingDeny,
+        request: 'per_1',
+        feedback: 'No',
+        step: ['per_1', 'per_2'],
+      },
+    });
+    expect(answer(COMMANDS.pendingAllowOnce, { request: 'per_1' })).toMatchObject({ ok: true });
+    expect(answer(COMMANDS.pendingAllowAndSave, { request: 'per_1' })).toMatchObject({ ok: true });
+    // From the Command Palette: no request, the webview answers its focused card.
+    expect(answer(COMMANDS.pendingAllowOnce, {})).toMatchObject({ ok: true });
+    // No button runs focusNext: the webview never sends it.
+    expect(answer(COMMANDS.pendingFocusNext, {})).toEqual({
+      ok: false,
+      reason: 'command-not-allowed',
+    });
+    // Not pending in the tree of this chat editor, or no way to tell.
+    expect(answer(COMMANDS.pendingAllowOnce, { request: 'per_2' })).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    expect(answer(COMMANDS.pendingAllowOnce, { request: 'per_1' }, sender)).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    // Feedback and a step: with a deny of a named request only.
+    for (const extra of [
+      { request: 'per_1', feedback: 'No' },
+      { request: 'per_1', step: ['per_1', 'per_2'] },
+    ]) {
+      expect(answer(COMMANDS.pendingAllowOnce, extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    expect(answer(COMMANDS.pendingDeny, { feedback: 'No' })).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(answer(COMMANDS.chatRetry, { request: 'per_1' })).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    // Shape: an ID, feedback up to MAX_FEEDBACK_LENGTH, a step of 1 to MAX_STEP request IDs.
+    for (const extra of [
+      { request: 5 },
+      { request: '' },
+      { request: 'x'.repeat(257) },
+      { request: 'per_1', feedback: 3 },
+      { request: 'per_1', feedback: 'x'.repeat(MAX_FEEDBACK_LENGTH + 1) },
+      { request: 'per_1', step: 2 },
+      { request: 'per_1', step: [] },
+      { request: 'per_1', step: ['per_1', 3] },
+      { request: 'per_1', step: ['per_1', ''] },
+      { request: 'per_1', step: ['x'.repeat(257)] },
+      { request: 'per_1', step: Array.from({ length: MAX_STEP + 1 }, () => 'per_1') },
+      { request: 'per_1', step: 'per_1' },
+    ]) {
+      expect(answer(COMMANDS.pendingDeny, extra), JSON.stringify(extra).slice(0, 40)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    expect(
+      answer(COMMANDS.pendingDeny, {
+        request: 'per_1',
+        feedback: 'x'.repeat(MAX_FEEDBACK_LENGTH),
+        step: Array.from({ length: MAX_STEP }, (_, index) => `per_${String(index)}`),
+      }),
+    ).toMatchObject({ ok: true });
   });
 
   it('inputFocus: a boolean only', () => {

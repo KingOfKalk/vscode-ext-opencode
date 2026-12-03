@@ -30,8 +30,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Still 2 with `ViewTool.subagent` and `ChatStrings.subagentStatus` (SPEC-SUB-02): nothing is
  * misread. An older webview ignores `subagent` and shows the call as before; an older host never
  * sends `subagent`, so its strings are never looked up without `subagentStatus`.
+ * 3: a permission request in `ViewSession.pending` is a card the user answers (SPEC-PERM-02,
+ * -08): an older webview would name it read-only and tell the user this version cannot answer
+ * it, and an older host would drop the answers of a newer webview.
  */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 // What the webview shows
 
@@ -134,11 +137,20 @@ export interface ChatStrings {
   answerIncomplete: string;
   /** "Retrying in {0} s (attempt {1})": OpenCode retries by itself (SPEC-CHAT-16). */
   retrying: string;
-  /** "Permission needed: {0}" and "Question waiting: {0}": the pending notice (v0.2.0). */
+  /**
+   * "Permission needed: {0}" (a permission card's name and announcement) and "Question waiting:
+   * {0}" (the read-only question notice until #84).
+   */
   pendingPermission: string;
   pendingQuestion: string;
-  /** What the user can do about a pending request this version cannot answer. */
+  /** What the user can do about a pending question this version cannot answer. */
   pendingNote: string;
+  /** "{0} requests are waiting": the pending area with more than three requests (SPEC-PERM-08). */
+  pendingCount: string;
+  /** The parts of a permission card (SPEC-PERM-02). */
+  permission: PermissionStrings;
+  /** The note a tool call keeps when its request went without an answer here (SPEC-PERM-08). */
+  permissionNotes: Record<ViewPermissionNote, string>;
   /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
   keyHint: string;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
@@ -149,6 +161,46 @@ export interface ChatStrings {
   /** The state in words of an answer text that is being written (its dot is colour only). */
   writing: string;
 }
+
+/** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
+export interface PermissionStrings {
+  /** "from subagent {0}" (SPEC-SUB-03). */
+  fromSubagent: string;
+  /** The label of the list of targets: what the tool asks for. */
+  targets: string;
+  /** "Saved for the project as:": the label of the patterns of "Save for this project". */
+  patterns: string;
+  allowOnce: string;
+  /** "Save for this project": `always`. */
+  allowAndSave: string;
+  /** The tooltip of "Save for this project": OpenCode saves the patterns for the whole project. */
+  saveTooltip: string;
+  /** The label of the feedback field of Deny. */
+  feedback: string;
+  /** Deny without feedback: the turn stops (decision 18). */
+  denyAndStop: string;
+  /** Deny with feedback: the agent gets it and goes on. */
+  denyWithFeedback: string;
+  /** What the two Deny buttons do, below the feedback field. */
+  denyHint: string;
+  /** The same on the card of a subagent's request: it stops the subagent's turn. */
+  denyHintSubagent: string;
+  /** Allow and save from the Command Palette on a card that offers no Save. */
+  saveNotOffered: string;
+  /** "Deny all {0} requests of this step?": the cascade confirmation. */
+  confirmDeny: string;
+  /** "Deny all {0}". */
+  denyAll: string;
+  /** Cancel of the cascade confirmation. */
+  cancel: string;
+  /** "Sending...": a reply is on its way. */
+  sending: string;
+  /** "{0}: {1}": a note said in the polite live region, {1} the tool call it is about. */
+  noteAnnouncement: string;
+}
+
+/** The notes of SPEC-PERM-08 (`PermissionNote` of the store). */
+export type ViewPermissionNote = 'answered-elsewhere' | 'withdrawn' | 'saved-approval';
 
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
@@ -190,7 +242,7 @@ export interface ViewSession {
   retry?: ViewRetry;
   /**
    * Permission requests and questions the session or one of its subagents waits for, oldest
-   * first. v0.2.0 names them and offers Stop; it cannot answer them yet.
+   * first: a card per permission request (SPEC-PERM-02); questions are named read-only until #84.
    */
   pending?: ViewPending[];
 }
@@ -210,7 +262,34 @@ export interface ViewRetry {
 export interface ViewPending {
   id: string;
   kind: 'permission' | 'question';
-  /** What it is about: the action and its resources, or the title of the question. */
+  /**
+   * What it is about, cut to 200 characters: the action and its resources, or the title of the
+   * question. The name of the card and its announcement.
+   */
+  text: string;
+  /** A permission request: the tool or action that asks (`shell`, `read`, ...). */
+  action?: string;
+  /** A permission request: what it asks for (`resources`: commands, paths, URLs). */
+  targets?: string[];
+  /** "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02). */
+  canSave?: true;
+  /** The exact patterns "Save for this project" saves (`save`), when it is offered. */
+  patterns?: string[];
+  /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
+  subagent?: string;
+  /**
+   * The other pending requests of the same step: a deny rejects them too (SPEC-PERM-08). The
+   * confirmation names them and sends their IDs. Never set means it is the only one.
+   */
+  step?: ViewStepRequest[];
+  /** A reply is on its way: the card waits. */
+  sending?: true;
+}
+
+/** Another pending request of a card's step. */
+export interface ViewStepRequest {
+  id: string;
+  /** Its action and resources, cut to 200 characters. */
   text: string;
 }
 
@@ -281,6 +360,11 @@ export interface ViewTool {
    * call's own, which ends at once (SPEC-SUB-02, SPEC-SUB-04).
    */
   subagent?: ViewSubagentStatus;
+  /**
+   * Its permission request went without an answer from this window (SPEC-PERM-08). On a
+   * `subagent` row: the latest such note of its child session (SPEC-SUB-03).
+   */
+  permissionNote?: ViewPermissionNote;
 }
 
 /**
@@ -384,28 +468,46 @@ export interface AddDraftMessage {
 
 /**
  * What a command of the webview does in it (FR-UI-01). `send`: the webview posts its draft as a
- * `send` message (SPEC-CHAT-05), unless sending is not possible now.
+ * `send` message (SPEC-CHAT-05), unless sending is not possible now. `focusNext`: the focus goes
+ * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowAndSave`, `deny`: the card that has
+ * the focus answers as if its button was clicked; without a focused card, the first card gets
+ * the focus and nothing is answered.
  */
-export type WebviewRunAction = 'copyCode' | 'toggleBlock' | 'jumpToLatest' | 'showAll' | 'send';
+export type WebviewRunAction =
+  | 'copyCode'
+  | 'toggleBlock'
+  | 'jumpToLatest'
+  | 'showAll'
+  | 'send'
+  | 'focusNext'
+  | 'allowOnce'
+  | 'allowAndSave'
+  | 'deny';
 
 /**
- * A command of the webview ran (`opencode.chat.*`, from a button, the Command Palette or a
- * keybinding): the webview carries it out. Without `block`, on the block that has the focus.
+ * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
+ * Command Palette or a keybinding): the webview carries it out. Without `block`, on the block that
+ * has the focus.
  */
 export interface RunMessage {
   type: 'run';
   protocol: number;
   action: WebviewRunAction;
   block?: string;
+  /**
+   * `focusNext`: the first card, whatever has the focus (the Quick Pick, a notification's "Open");
+   * without a card, the input box (SPEC-SES-04 AC-1).
+   */
+  first?: true;
 }
 
 /** What a `result` reports on. */
-export type ResultAction = 'send' | 'cancel' | 'retry';
+export type ResultAction = 'send' | 'cancel' | 'retry' | 'reply';
 
 /**
- * How a send, a cancel or a retry ended (SPEC-CHAT-05, -07, -16). After a send that worked the
- * webview clears the draft (SPEC-CHAT-06) and follows the history; a failure shows `error`, and
- * the draft stays.
+ * How a send, a cancel, a retry or a reply to a permission request ended (SPEC-CHAT-05, -07, -16,
+ * SPEC-PERM-02). After a send that worked the webview clears the draft (SPEC-CHAT-06) and follows
+ * the history; a failure shows `error`, and the draft stays.
  */
 export interface ResultMessage {
   type: 'result';
@@ -466,6 +568,18 @@ export interface CommandMessage {
   block?: string;
   /** The failed assistant message to retry; it must be one of the session in the store. */
   message?: string;
+  /**
+   * The permission request to answer (SPEC-PERM-02); it must be pending in the session tree of
+   * the chat editor.
+   */
+  request?: string;
+  /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
+  feedback?: string;
+  /**
+   * Deny: the IDs of the requests of the step the user confirmed to deny, the answered one
+   * included, at most `MAX_STEP` (SPEC-PERM-08).
+   */
+  step?: string[];
 }
 
 /**
@@ -540,10 +654,11 @@ export interface WebviewAction {
    */
   needsSession: boolean;
   /**
-   * The argument of the command message: the code to copy, the block it acts on, or the failed
-   * message to retry.
+   * The argument of the command message: the code to copy, the block it acts on, the failed
+   * message to retry, or the permission request to answer (`request`; `denial` adds the feedback
+   * and the confirmed step).
    */
-  arg?: 'text' | 'block' | 'message';
+  arg?: 'text' | 'block' | 'message' | 'request' | 'denial';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -634,6 +749,33 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     args: [],
   },
+  /** Allow once: reply `once` to a permission request (SPEC-PERM-02). */
+  allowOnce: {
+    command: COMMANDS.pendingAllowOnce,
+    elements: ['chat.permission-allow-once'],
+    needsSession: true,
+    arg: 'request',
+    run: 'allowOnce',
+  },
+  /** Save for this project: reply `always` (SPEC-PERM-02); not for edits and `*`. */
+  allowAndSave: {
+    command: COMMANDS.pendingAllowAndSave,
+    elements: ['chat.permission-save'],
+    needsSession: true,
+    arg: 'request',
+    run: 'allowAndSave',
+  },
+  /**
+   * Deny: reply `reject`, with the feedback if there is one (SPEC-PERM-02); with other pending
+   * requests in the step only after the confirmation, which denies them all (SPEC-PERM-08).
+   */
+  deny: {
+    command: COMMANDS.pendingDeny,
+    elements: ['chat.permission-deny', 'chat.permission-deny-all'],
+    needsSession: true,
+    arg: 'denial',
+    run: 'deny',
+  },
 } as const satisfies Record<string, WebviewAction>;
 
 /** Longer block keys are no keys of the webview. */
@@ -648,3 +790,9 @@ export const MAX_TEXT_LENGTH = 1_048_576;
  * The webview says so and keeps a longer draft; the host drops a longer `send`.
  */
 export const MAX_PROMPT_LENGTH = 262_144;
+
+/** Feedback for the agent with a deny is at most this long (in UTF-16 units). */
+export const MAX_FEEDBACK_LENGTH = 10_000;
+
+/** A deny confirms at most this many requests of a step: more is no step of a real turn. */
+export const MAX_STEP = 1000;

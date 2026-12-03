@@ -167,11 +167,35 @@ export interface PermissionRequest {
   sessionID: string;
   action: string;
   resources: string[];
+  /**
+   * The patterns an `always` reply saves as project approvals (SPEC-PERM-02): `*` for read and
+   * edit requests, the command prefix plus ` *` per shell command (2.4.1–2.4.3). Empty if none.
+   */
+  save: string[];
   message?: string;
   /** `source.messageID` and `source.id` of the tool call that asked. */
   source?: { messageID: string; toolID: string };
   raw: Json;
 }
+
+/**
+ * How a permission request stopped being pending: the reply of `permission.replied`, or
+ * `withdrawn` when a resync or a Stop found it gone without one (SPEC-PERM-08).
+ */
+export type PermissionSettlement = 'once' | 'always' | 'reject' | 'withdrawn';
+
+/** A permission request that is no longer pending, and how it went. */
+export interface SettledPermission {
+  request: PermissionRequest;
+  how: PermissionSettlement;
+}
+
+/**
+ * The note a tool call keeps in the history when its permission request went without an answer
+ * from this window (SPEC-PERM-08): answered in another client, withdrawn, or allowed by a saved
+ * approval (the cascade of an `always`).
+ */
+export type PermissionNote = 'answered-elsewhere' | 'withdrawn' | 'saved-approval';
 
 export interface FormRequest {
   id: string;
@@ -353,6 +377,9 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
   return parsed;
 }
 
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+
 export function parsePermission(raw: Json): PermissionRequest | undefined {
   const id = str(raw.id);
   const sessionID = str(raw.sessionID);
@@ -361,9 +388,8 @@ export function parsePermission(raw: Json): PermissionRequest | undefined {
     id,
     sessionID,
     action: str(raw.action) ?? '',
-    resources: Array.isArray(raw.resources)
-      ? raw.resources.filter((resource): resource is string => typeof resource === 'string')
-      : [],
+    resources: stringList(raw.resources),
+    save: stringList(raw.save),
     raw,
   };
   const message = str(raw.message);

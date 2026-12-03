@@ -4,6 +4,7 @@ import { ChatEditors } from './chat/editors';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
+import { PermissionBroker } from './permissions/broker';
 import { Notifier } from './notify/notifier';
 import { registerSessionCommands } from './sessions/commands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
@@ -43,6 +44,15 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     t: vscode.l10n.t,
   });
+  // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
+  // feedback text.
+  const permissions = new PermissionBroker({
+    store: instance.store,
+    client: () =>
+      instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
+    log: instance.logger,
+    t: vscode.l10n.t,
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -53,6 +63,7 @@ export function activate(context: vscode.ExtensionContext): void {
     start: () => host?.startForView(),
     actions,
     providers: host.providers,
+    permissions,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();
@@ -81,6 +92,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
+    { dispose: () => permissions.dispose() },
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,
