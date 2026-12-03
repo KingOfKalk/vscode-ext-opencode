@@ -114,10 +114,17 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
   });
 
   it('sets no colour or style in the components: the style sheet does', () => {
+    // The one exception: the three spacers of the virtualizer get their height inline (layout, no
+    // colour), in history.tsx.
+    const spacer =
+      /style=\{\{ height: `\$\{String\((drawn\.before|drawn\.after|item\.gap)\)\}px` \}\}/g;
     for (const file of FILES.filter((name) => /\.tsx?$/.test(name))) {
       const code = readFileSync(join(DIR, file), 'utf8');
       expect(code, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-      expect(code, file).not.toMatch(/\bstyle=|\.style\b/);
+      if (file === 'history.tsx') expect(code.match(spacer)).toHaveLength(3);
+      expect(code.replace(file === 'history.tsx' ? spacer : /$^/, ''), file).not.toMatch(
+        /\bstyle=|\.style\b/,
+      );
       // Text is never set as HTML (SPEC-CHAT-03 AC-3).
       expect(code, file).not.toMatch(
         /dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/,

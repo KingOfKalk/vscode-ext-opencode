@@ -138,15 +138,15 @@ export class Connection {
     this.loading.set(sessionID, held);
     const store = this.options.store;
     try {
-      const [messages, inbox] = await Promise.all([
-        client.messages(sessionID),
+      const [page, inbox] = await Promise.all([
+        client.messagePage(sessionID),
         client.inbox(sessionID),
       ]);
       // A resync that started meanwhile fetches this session too and supersedes this answer.
       if (client !== this.apiClient || run !== this.syncRun) return;
       this.loading.delete(sessionID);
       store.batch(() => {
-        store.applyHistory(sessionID, messages, inbox);
+        store.applyHistory(sessionID, page.messages, inbox, page.older);
         for (const event of held) store.applyEvent(event);
       });
     } catch (error) {
@@ -158,6 +158,23 @@ export class Connection {
     } finally {
       if (this.loading.get(sessionID) === held) this.loading.delete(sessionID);
     }
+  }
+
+  /**
+   * The next older page of a session's history, when the chat editor is scrolled to the top
+   * (SPEC-API-10). Nothing to do without a connection or older messages; a resync meanwhile
+   * drops the answer (the user scrolls up again).
+   */
+  async loadOlder(sessionID: string): Promise<void> {
+    const client = this.apiClient;
+    const cursor = this.options.store.olderCursor(sessionID);
+    if (!client || cursor === undefined || this.syncing) return;
+    const run = this.syncRun;
+    const page = await client.messagePage(sessionID, { cursor });
+    if (client !== this.apiClient || run !== this.syncRun || this.syncing) return;
+    // Another load (or a resync) moved the cursor on meanwhile.
+    if (this.options.store.olderCursor(sessionID) !== cursor) return;
+    this.options.store.prependHistory(sessionID, page.messages, page.older);
   }
 
   dispose(): void {
@@ -318,6 +335,7 @@ export class Connection {
       // editor that opened meanwhile is fetched too, or its history would be cleared.
       const messages = new Map<string, Json[]>();
       const inbox = new Map<string, Json[]>();
+      const older = new Map<string, string>();
       const gone = new Set<string>();
       for (let round = 0; round < 5; round++) {
         const missing = store.openSessions().filter((id) => !messages.has(id) && !gone.has(id));
@@ -326,10 +344,11 @@ export class Connection {
           missing.map(async (sessionID) => {
             try {
               const [history, queued] = await Promise.all([
-                client.messages(sessionID),
+                client.messagePage(sessionID),
                 client.inbox(sessionID),
               ]);
-              messages.set(sessionID, history);
+              messages.set(sessionID, history.messages);
+              if (history.older !== undefined) older.set(sessionID, history.older);
               inbox.set(sessionID, queued);
             } catch (error) {
               // A session deleted in the meantime has no history; anything else fails the resync.
@@ -342,7 +361,7 @@ export class Connection {
       }
       if (!current()) return;
       store.batch(() => {
-        store.applySnapshot({ sessions, active, permissions, forms, messages, inbox });
+        store.applySnapshot({ sessions, active, permissions, forms, messages, inbox, older });
         for (const event of this.buffer) store.applyEvent(event);
       });
       this.buffer = [];

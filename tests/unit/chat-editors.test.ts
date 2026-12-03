@@ -18,6 +18,7 @@ const EXT = '/ext';
 class FakeConnection {
   status: ConnectionStatus = { state: 'connected' };
   loadHistory = vi.fn<(sessionID: string) => Promise<void>>(() => Promise.resolve());
+  loadOlder = vi.fn<(sessionID: string) => Promise<void>>(() => Promise.resolve());
   private readonly listeners = new Set<(status: ConnectionStatus) => void>();
   onDidChangeState(listener: (status: ConnectionStatus) => void) {
     this.listeners.add(listener);
@@ -266,6 +267,7 @@ describe('ChatEditors', () => {
         theme: 'light',
         session: { id: 'ses_a', title: 'Fix the build', presence: 'known', statusText: 'Idle' },
         connection: { state: 'connected', text: '', retry: false },
+        history: { older: false, loadingOlder: false },
         messages: [],
       });
       expect(init?.strings.deleted).toBe('This session was deleted.');
@@ -436,6 +438,122 @@ describe('ChatEditors', () => {
       await settle();
       expect(send).toHaveBeenCalledWith({ type: 'send', sessionID: 'ses_a', text: 'hi' });
       expect(cancel).toHaveBeenCalledWith('ses_a');
+    });
+  });
+
+  describe('history commands and paging (FR-UI-01, SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-10)', () => {
+    const runs = (target: FakeWebviewPanel) =>
+      posted(target).filter((message) => message.type === 'run');
+
+    it('passes a button command with exactly its argument to the command', async () => {
+      await openers.open('ses_a');
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatCopyCode,
+        sessionID: 'ses_a',
+        text: 'const a = 1;',
+      });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatToggleBlock,
+        sessionID: 'ses_a',
+        block: 'msg_1/tool/call_1',
+      });
+      panel().receive({ type: 'command', command: COMMANDS.chatJumpToLatest, sessionID: 'ses_a' });
+      // The wrong argument for the action, and an argument too large: dropped.
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatJumpToLatest,
+        sessionID: 'ses_a',
+        text: 'x',
+      });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatToggleBlock,
+        sessionID: 'ses_a',
+        block: 'x'.repeat(2000),
+      });
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.chatCopyCode, 'ses_a', { text: 'const a = 1;' }],
+        [COMMANDS.chatToggleBlock, 'ses_a', { block: 'msg_1/tool/call_1' }],
+        [COMMANDS.chatJumpToLatest, 'ses_a'],
+      ]);
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type command: argument-not-allowed',
+        'Dropped a chat editor message of type command: shape',
+      ]);
+    });
+
+    it('Copy Code puts the code on the clipboard (SPEC-CHAT-03 AC-1); without code, the chat editor copies its focused block', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.chatCopyCode)?.('ses_a', { text: 'exactly\nthis' });
+      expect(mock.clipboard).toBe('exactly\nthis');
+      expect(runs(panel())).toEqual([]);
+      await mock.commands.get(COMMANDS.chatCopyCode)?.();
+      expect(runs(panel())).toEqual([{ type: 'run', protocol: 1, action: 'copyCode' }]);
+    });
+
+    it('has the chat editor toggle a block, show all, and jump: the named one or the focused one', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      panel(0).receive({ type: 'ready' });
+      panel(1).receive({ type: 'ready' });
+      panel(0).active = false;
+      await mock.commands.get(COMMANDS.chatToggleBlock)?.('ses_a', { block: 'msg_1/tool/c' });
+      await mock.commands.get(COMMANDS.chatShowAll)?.('ses_a', { block: 'msg_1/tool/c' });
+      // From the Command Palette: the active chat editor, the block that has the focus.
+      await mock.commands.get(COMMANDS.chatToggleBlock)?.();
+      await mock.commands.get(COMMANDS.chatJumpToLatest)?.();
+      expect(runs(panel(0))).toEqual([
+        { type: 'run', protocol: 1, action: 'toggleBlock', block: 'msg_1/tool/c' },
+        { type: 'run', protocol: 1, action: 'showAll', block: 'msg_1/tool/c' },
+      ]);
+      expect(runs(panel(1))).toEqual([
+        { type: 'run', protocol: 1, action: 'toggleBlock' },
+        { type: 'run', protocol: 1, action: 'jumpToLatest' },
+      ]);
+    });
+
+    it('loads the next older page when the webview reached the top, one at a time', async () => {
+      let finish = () => undefined as void;
+      const loadOlder = vi.fn<(sessionID: string) => Promise<void>>(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      connection.loadOlder = loadOlder;
+      store.registerOpenSessions(() => ['ses_a']);
+      store.applyHistory(
+        'ses_a',
+        Array.from({ length: 2 }, (_, index) => ({
+          id: `msg_${String(index)}`,
+          type: 'user',
+          text: 'x',
+          time: { created: 10 - index },
+        })),
+        [],
+        'cursor-1',
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.history).toEqual({ older: true, loadingOlder: false });
+      panel().receive({ type: 'loadOlder', sessionID: 'ses_a' });
+      panel().receive({ type: 'loadOlder', sessionID: 'ses_a' });
+      await settle();
+      expect(loadOlder.mock.calls).toEqual([['ses_a']]);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.history).toEqual({ older: true, loadingOlder: true });
+      finish();
+      await settle();
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.history).toEqual({ older: true, loadingOlder: false });
+      // Another chat editor's session, or no older page: nothing.
+      panel().receive({ type: 'loadOlder', sessionID: 'ses_b' });
+      await settle();
+      expect(loadOlder).toHaveBeenCalledTimes(1);
     });
   });
 

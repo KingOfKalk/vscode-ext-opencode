@@ -75,8 +75,14 @@ body {
   color: var(--vscode-errorForeground);
 }
 
+/*
+ * The history positions its messages, so that their offsets are measured against it; the
+ * browser's own scroll anchoring is off, the virtualizer anchors (history.tsx).
+ */
 .oc-history {
+  position: relative;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 8px 16px;
 }
 
@@ -111,21 +117,6 @@ body {
   margin: 0 0 6px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.oc-reasoning .oc-text {
-  color: var(--vscode-descriptionForeground);
-}
-
-.oc-tool,
-.oc-unknown {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 0 0 6px;
-  font-family: var(--vscode-editor-font-family);
-  font-size: var(--vscode-editor-font-size);
-  color: var(--vscode-descriptionForeground);
 }
 
 .oc-empty,
@@ -185,6 +176,325 @@ body {
 
 a {
   color: var(--vscode-textLink-foreground);
+}
+
+/* The history area holds the history and Jump to latest (FR-CHAT-22). */
+.oc-history-area {
+  position: relative;
+  display: grid;
+  min-height: 0;
+}
+
+.oc-jump {
+  position: absolute;
+  right: 24px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.oc-older {
+  margin: 0 0 8px;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* Markdown (SPEC-CHAT-03). */
+.oc-markdown {
+  overflow-wrap: anywhere;
+}
+
+.oc-markdown p,
+.oc-markdown ul,
+.oc-markdown ol,
+.oc-markdown blockquote,
+.oc-markdown .oc-table {
+  margin: 0 0 6px;
+}
+
+.oc-markdown h3,
+.oc-markdown h4,
+.oc-markdown h5,
+.oc-markdown h6 {
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.oc-markdown ul,
+.oc-markdown ol {
+  padding-left: 20px;
+}
+
+.oc-markdown blockquote {
+  padding: 2px 8px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border);
+  background: var(--vscode-textBlockQuote-background);
+}
+
+.oc-task {
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+}
+
+.oc-table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.oc-table th,
+.oc-table td {
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+.oc-align-left {
+  text-align: left;
+}
+
+.oc-align-center {
+  text-align: center;
+}
+
+.oc-align-right {
+  text-align: right;
+}
+
+.oc-rule {
+  border: 0;
+  border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+.oc-inline-code,
+.oc-code {
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+}
+
+.oc-inline-code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background);
+}
+
+.oc-code-block {
+  margin: 0 0 6px;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: 4px;
+}
+
+.oc-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.oc-code {
+  margin: 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  background: var(--vscode-textCodeBlock-background);
+  white-space: pre;
+}
+
+/* A button that looks like a link: Copy, Show all. */
+.oc-link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.oc-link-button:hover {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+/*
+ * highlight.js token classes (ADR-3), mapped to VS Code's colours: the debug token expression
+ * colours for literals, the symbol icon colours for names, the git decoration colours for diffs.
+ * They follow the theme, not its exact token colours (accepted in ADR-3).
+ */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-template-tag {
+  color: var(--vscode-symbolIcon-keywordForeground);
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--vscode-symbolIcon-classForeground);
+}
+
+.hljs-title {
+  color: var(--vscode-symbolIcon-functionForeground);
+}
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params,
+.hljs-property {
+  color: var(--vscode-symbolIcon-variableForeground);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-name,
+.hljs-tag {
+  color: var(--vscode-debugTokenExpression-name);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-char {
+  color: var(--vscode-debugTokenExpression-string);
+}
+
+.hljs-number {
+  color: var(--vscode-debugTokenExpression-number);
+}
+
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: var(--vscode-textLink-foreground);
+}
+
+.hljs-meta {
+  color: var(--vscode-symbolIcon-moduleForeground);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+.hljs-addition {
+  color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.hljs-deletion {
+  color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.hljs-section,
+.hljs-strong {
+  font-weight: bold;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+/* Blocks: Thinking, tool calls and unknown parts are disclosure buttons (SPEC-CHAT-04). */
+.oc-reasoning,
+.oc-tool,
+.oc-unknown {
+  margin: 0 0 6px;
+}
+
+.oc-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: none;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-font-family);
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oc-disclosure:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.oc-reasoning-text {
+  padding-left: 22px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-tool-name {
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-editor-font-family);
+}
+
+.oc-tool-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--vscode-editor-font-family);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.oc-tool[data-oc-state='error'] .oc-tool-status {
+  color: var(--vscode-errorForeground);
+}
+
+.oc-tool-duration {
+  white-space: nowrap;
+}
+
+.oc-tool-details {
+  padding: 2px 0 0 22px;
+}
+
+.oc-detail-label {
+  margin: 4px 0 2px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.oc-failure-text {
+  color: var(--vscode-errorForeground);
+}
+
+/* SPEC-API-09: the "…" of a missed beginning and the note of a message never saved. */
+.oc-gap,
+.oc-note {
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-note {
+  margin: 4px 0 0;
+  font-style: italic;
+}
+
+/* For screen readers only: the announcer (SPEC-PLAT-03). */
+.oc-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* No animation with reduced motion (SPEC-PLAT-03): VS Code's setting or the system's. */

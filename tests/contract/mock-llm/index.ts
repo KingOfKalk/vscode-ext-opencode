@@ -17,20 +17,22 @@ export interface ToolCall {
   args: Record<string, unknown>;
 }
 
-export type Reply = (
-  | { kind: 'text'; text: string; reasoning?: string }
-  | { kind: 'tools'; calls: ToolCall[]; text?: string }
-  | { kind: 'error'; status: number; body: unknown; headers?: Record<string, string> }
-  /** Sends the response headers and one chunk, then nothing until the client gives up. */
-  | { kind: 'stall' }
-  /** Streams `reasoning` and `text`, then nothing until the client gives up: a half answer. */
-  | { kind: 'partial'; text: string; reasoning?: string }
-  /** Accepts the request and never answers until the client gives up. */
-  | { kind: 'hang' }
-) & {
-  when?: (request: LoggedRequest) => boolean;
-  usage?: { prompt_tokens: number; completion_tokens: number };
-};
+export type Reply =
+  /** `chunk`: the reasoning and the text in deltas of this many characters, 10 ms apart. */
+  (
+    | { kind: 'text'; text: string; reasoning?: string; chunk?: number }
+    | { kind: 'tools'; calls: ToolCall[]; text?: string }
+    | { kind: 'error'; status: number; body: unknown; headers?: Record<string, string> }
+    /** Sends the response headers and one chunk, then nothing until the client gives up. */
+    | { kind: 'stall' }
+    /** Streams `reasoning` and `text`, then nothing until the client gives up: a half answer. */
+    | { kind: 'partial'; text: string; reasoning?: string }
+    /** Accepts the request and never answers until the client gives up. */
+    | { kind: 'hang' }
+  ) & {
+    when?: (request: LoggedRequest) => boolean;
+    usage?: { prompt_tokens: number; completion_tokens: number };
+  };
 
 export interface ChatMessage {
   role: string;
@@ -197,6 +199,39 @@ export async function startMockLlm(): Promise<MockLlm> {
       open.add(res);
       return;
     }
+    const finish = () => {
+      const usage = reply.usage ?? USAGE;
+      res.write(
+        `data: ${JSON.stringify({
+          ...base,
+          choices: [],
+          usage: { ...usage, total_tokens: usage.prompt_tokens + usage.completion_tokens },
+        })}\n\n`,
+      );
+      res.end('data: [DONE]\n\n');
+    };
+    if (reply.kind === 'text' && reply.chunk !== undefined) {
+      // One delta every 10 ms, so that OpenCode streams them as separate events.
+      const deltas = [
+        ...(reply.reasoning ? pieces(reply.reasoning, reply.chunk) : []).map((piece) => ({
+          reasoning_content: piece,
+        })),
+        ...pieces(reply.text, reply.chunk).map((piece) => ({ content: piece })),
+      ];
+      const timer = setInterval(() => {
+        const delta = deltas.shift();
+        if (res.destroyed) {
+          clearInterval(timer);
+        } else if (delta) {
+          send(delta);
+        } else {
+          clearInterval(timer);
+          send({}, 'stop');
+          finish();
+        }
+      }, 10);
+      return;
+    }
     if (reply.kind === 'text') {
       if (reply.reasoning) send({ reasoning_content: reply.reasoning });
       send({ content: reply.text });
@@ -217,15 +252,7 @@ export async function startMockLlm(): Promise<MockLlm> {
       });
       send({}, 'tool_calls');
     }
-    const usage = reply.usage ?? USAGE;
-    res.write(
-      `data: ${JSON.stringify({
-        ...base,
-        choices: [],
-        usage: { ...usage, total_tokens: usage.prompt_tokens + usage.completion_tokens },
-      })}\n\n`,
-    );
-    res.end('data: [DONE]\n\n');
+    finish();
   }
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -251,6 +278,15 @@ export async function startMockLlm(): Promise<MockLlm> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+/** `text` in pieces of `size` characters. */
+function pieces(text: string, size: number): string[] {
+  const found: string[] = [];
+  for (let index = 0; index < text.length; index += size) {
+    found.push(text.slice(index, index + size));
+  }
+  return found;
 }
 
 /** Provider errors as OpenAI-compatible endpoints send them. */

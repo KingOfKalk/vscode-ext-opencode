@@ -1,5 +1,6 @@
 // The state of the webview app: what the host sent (`init`, then `patch`), as signals, plus the
-// view state the webview keeps itself (draft, scroll anchor; SPEC-CHAT-06).
+// view state the webview keeps itself (draft, scroll anchor; SPEC-CHAT-06) and the blocks the
+// user expanded or collapsed (SPEC-CHAT-04).
 import { batch, signal } from '@preact/signals';
 import {
   type ChatStrings,
@@ -9,6 +10,7 @@ import {
   type ScrollAnchor,
   type ThemeKind,
   type ViewConnection,
+  type ViewHistory,
   type ViewMessage,
   type ViewSession,
 } from '../chat/protocol';
@@ -57,6 +59,12 @@ export class ChatState {
   readonly session = signal<ViewSession | undefined>(undefined);
   readonly connection = signal<ViewConnection | undefined>(undefined);
   readonly messages = signal<readonly ViewMessage[]>([]);
+  /** The paging of the history (SPEC-API-10). */
+  readonly history = signal<ViewHistory>({ older: false, loadingOlder: false });
+  /** Blocks the user expanded (true) or collapsed (false), by key; the others have their default. */
+  readonly expanded = signal<ReadonlyMap<string, boolean>>(new Map());
+  /** Tool blocks whose whole output is shown ("Show all"). */
+  readonly showAll = signal<ReadonlySet<string>>(new Set());
   readonly draft = signal('');
   readonly contextItems = signal<unknown[]>([]);
   /** Where to scroll to once the history has rendered; taken by the history. */
@@ -90,7 +98,21 @@ export class ChatState {
     return state;
   }
 
-  /** Applies a message of the host; false for one of another protocol or an unknown type. */
+  /** Expands or collapses a block: the user's choice, which wins over the default. */
+  setExpanded(block: string, open: boolean): void {
+    this.expanded.value = new Map(this.expanded.value).set(block, open);
+  }
+
+  /** Shows the whole output of a tool block. */
+  showAllOf(block: string): void {
+    if (this.showAll.value.has(block)) return;
+    this.showAll.value = new Set(this.showAll.value).add(block);
+  }
+
+  /**
+   * Applies a message of the host; false for one of another protocol or an unknown type. `run`
+   * is the app's part (it acts on the DOM).
+   */
   apply(message: unknown): boolean {
     if (!isRecord(message) || message.protocol !== PROTOCOL) return false;
     const typed = message as unknown as HostMessage;
@@ -101,6 +123,8 @@ export class ChatState {
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
             this.scrollAnchor.value = undefined;
+            this.expanded.value = new Map();
+            this.showAll.value = new Set();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -108,6 +132,7 @@ export class ChatState {
           this.theme.value = typed.theme;
           this.session.value = typed.session;
           this.connection.value = typed.connection;
+          this.history.value = typed.history ?? { older: false, loadingOlder: false };
           this.messages.value = typed.messages;
         });
         return true;
@@ -115,6 +140,7 @@ export class ChatState {
         batch(() => {
           if (typed.session) this.session.value = typed.session;
           if (typed.connection) this.connection.value = typed.connection;
+          if (typed.history) this.history.value = typed.history;
           if (typed.messages || typed.order) {
             const byId = new Map(this.messages.value.map((item) => [item.id, item]));
             // Without an order the host added nothing; a new message goes last all the same.

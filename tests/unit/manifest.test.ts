@@ -155,13 +155,22 @@ describe('commands', () => {
       ['opencode.session.open', 'Open Session', 'OpenCode'],
       ['opencode.guide.open', 'Open User Guide', 'OpenCode'],
       ['opencode.chat.close', 'Close Chat Editor', 'OpenCode'],
+      ['opencode.chat.copyCode', 'Copy Code', 'OpenCode'],
+      ['opencode.chat.toggleBlock', 'Expand or Collapse Block', 'OpenCode'],
+      ['opencode.chat.showAll', 'Show All Output', 'OpenCode'],
+      ['opencode.chat.jumpToLatest', 'Jump to Latest', 'OpenCode'],
     ]);
   });
 
-  it('keeps the command that opens a guide section out of the Command Palette, and offers Close only in a chat editor', () => {
+  it('keeps the command that opens a guide section out of the Command Palette, and offers the chat editor commands only in a chat editor', () => {
+    const inChat = `activeWebviewPanelId == '${VIEW_TYPES.chat}'`;
     expect(pkg.contributes.menus.commandPalette).toEqual([
       { command: COMMANDS.guideOpen, when: 'false' },
-      { command: COMMANDS.chatClose, when: `activeWebviewPanelId == '${VIEW_TYPES.chat}'` },
+      { command: COMMANDS.chatClose, when: inChat },
+      { command: COMMANDS.chatCopyCode, when: inChat },
+      { command: COMMANDS.chatToggleBlock, when: inChat },
+      { command: COMMANDS.chatShowAll, when: inChat },
+      { command: COMMANDS.chatJumpToLatest, when: inChat },
     ]);
   });
 

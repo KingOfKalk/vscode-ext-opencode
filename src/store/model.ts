@@ -77,6 +77,8 @@ export interface ToolPart {
   content?: unknown;
   error?: { type: string; message: string };
   metadata?: Json;
+  /** When the call began to stream, ran and ended: the duration in its block (SPEC-CHAT-04). */
+  time: { created?: number; ran?: number; completed?: number };
 }
 
 /** A part type the store does not know (SPEC-API-08): shown by the generic block. */
@@ -291,11 +293,17 @@ function parseTool(raw: Json, complete: boolean): ToolPart {
     status: known,
     state: !complete && (known === 'streaming' || known === 'running') ? 'streaming' : 'done',
     input: state.input,
+    time: {},
   };
   if (state.content !== undefined) part.content = state.content;
   const error = errorOf(state.error);
   if (error) part.error = error;
   if (isRecord(state.metadata)) part.metadata = state.metadata;
+  const time = isRecord(raw.time) ? raw.time : {};
+  for (const key of ['created', 'ran', 'completed'] as const) {
+    const value = num(time[key]);
+    if (value !== undefined) part.time[key] = value;
+  }
   return part;
 }
 

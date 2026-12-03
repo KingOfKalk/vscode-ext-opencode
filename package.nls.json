@@ -18,5 +18,9 @@
   "viewsWelcome.noProvider": "No model provider is set up in OpenCode.\n[How to set one up](command:opencode.guide.open?%5B%22provider-login%22%5D)\n[Log in](command:opencode.auth.login)",
   "viewsWelcome.empty": "No sessions yet.\n[Start a session](command:opencode.session.new)",
   "viewsWelcome.unusable": "OpenCode could not be used. Fix the problem named above, or tell the extension where a working OpenCode is.\n[Open install guide](command:opencode.guide.open?%5B%22install%22%5D)\n[Set path](command:workbench.action.openSettings?%5B%22opencode.binaryPath%22%5D)\n[Retry](command:opencode.instance.retry)",
-  "command.chat.close.title": "Close Chat Editor"
+  "command.chat.close.title": "Close Chat Editor",
+  "command.chat.copyCode.title": "Copy Code",
+  "command.chat.toggleBlock.title": "Expand or Collapse Block",
+  "command.chat.showAll.title": "Show All Output",
+  "command.chat.jumpToLatest.title": "Jump to Latest"
 }

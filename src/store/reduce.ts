@@ -144,6 +144,7 @@ function ofMessage(
     // Only sessions with an open chat editor keep messages; the others a chat editor loads when it opens.
     if (!context.state.isOpen(sessionID)) return;
     apply(context, context.state.assistant(sessionID, id, context.now), sessionID);
+    context.state.messageLog(sessionID).touch(id);
     context.state.touch('messages', sessionID);
   });
 }
@@ -306,6 +307,7 @@ const REDUCERS: Record<string, Reducer> = {
     part.name = str(context.data.name) ?? part.name;
     part.status = 'streaming';
     part.state = 'streaming';
+    part.time.created = context.now;
   }),
   'session.tool.input.delta': toolEvent((context, part) => {
     const delta = need(context, 'delta', str(context.data.delta));
@@ -321,6 +323,7 @@ const REDUCERS: Record<string, Reducer> = {
     part.input = context.data.input ?? part.input;
     part.status = 'running';
     part.state = 'streaming';
+    part.time.ran = context.now;
   }),
   'session.tool.progress': toolEvent((context, part) => {
     if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
@@ -328,12 +331,14 @@ const REDUCERS: Record<string, Reducer> = {
   'session.tool.success': toolEvent((context, part) => {
     part.status = 'completed';
     part.state = 'done';
+    part.time.completed = context.now;
     part.content = context.data.content;
     if (isRecord(context.data.metadata)) part.metadata = context.data.metadata;
   }),
   'session.tool.failed': toolEvent((context, part) => {
     part.status = 'error';
     part.state = 'done';
+    part.time.completed = context.now;
     part.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
     if (context.data.content !== undefined) part.content = context.data.content;
   }),

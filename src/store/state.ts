@@ -38,9 +38,17 @@ export interface StoreChange {
   withdrawn: { permissions: readonly string[]; forms: readonly string[] };
 }
 
-/** The messages of one session in the order they happened. */
+/** The last version handed out: versions grow across all logs, so a new log has new ones. */
+let lastVersion = 0;
+
+/**
+ * The messages of one session in the order they happened, each with a version that changes with
+ * every change of the message: a view compares only the messages whose version it has not seen
+ * (SPEC-API-10).
+ */
 export class MessageLog {
   private readonly byId = new Map<string, Message>();
+  private readonly versions = new Map<string, number>();
 
   get(id: string): Message | undefined {
     return this.byId.get(id);
@@ -49,10 +57,34 @@ export class MessageLog {
   /** Adds a message at the end, or replaces the one with the same ID where it is. */
   set(message: Message): void {
     this.byId.set(message.id, message);
+    this.versions.set(message.id, ++lastVersion);
+  }
+
+  /** The message changed in place. */
+  touch(id: string): void {
+    if (this.byId.has(id)) this.versions.set(id, ++lastVersion);
+  }
+
+  /** The version of a message; 0 for none. */
+  version(id: string): number {
+    return this.versions.get(id) ?? 0;
   }
 
   remove(id: string): void {
     this.byId.delete(id);
+    this.versions.delete(id);
+  }
+
+  /** Puts messages it does not have before the others; those keep their versions. */
+  prepend(messages: Message[]): void {
+    const rest = [...this.byId.values()];
+    this.byId.clear();
+    for (const message of messages) {
+      if (this.versions.has(message.id)) continue;
+      this.byId.set(message.id, message);
+      this.versions.set(message.id, ++lastVersion);
+    }
+    for (const message of rest) this.byId.set(message.id, message);
   }
 
   list(): Message[] {
@@ -83,6 +115,8 @@ export class StoreState {
   activeSession: string | undefined;
   /** Sessions whose history may lack a message (a `delivered` for an unknown inbox item). */
   readonly stale = new Set<string>();
+  /** The cursor of the next older page of a session's history, while there is one (SPEC-API-10). */
+  readonly older = new Map<string, string>();
   /**
    * Whether the messages of a session are kept (it has an open chat editor). Events of other
    * sessions update their record and status only, so memory does not grow with every session
@@ -185,6 +219,7 @@ export class StoreState {
       status: 'streaming',
       state: 'streaming',
       input: '',
+      time: {},
     };
     if (gapIfNew) created.gap = true;
     message.parts.push(created);
@@ -198,6 +233,7 @@ export class StoreState {
     this.inbox.delete(sessionID);
     this.flags.delete(sessionID);
     this.stale.delete(sessionID);
+    this.older.delete(sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID === sessionID) this.permissions.delete(id);
     }
@@ -214,14 +250,20 @@ export class StoreState {
       for (const message of log.list()) {
         if (message.kind !== 'assistant') continue;
         let open = !message.complete;
+        let changed = false;
         for (const part of message.parts) {
           if ('state' in part && part.state === 'streaming') {
             part.state = 'incomplete';
             open = true;
+            changed = true;
           }
         }
         if (open && !message.incomplete) {
           message.incomplete = true;
+          changed = true;
+        }
+        if (changed) {
+          log.touch(message.id);
           this.touch('messages', sessionID);
         }
       }
@@ -241,6 +283,7 @@ export class StoreState {
     for (const message of log.list()) {
       if (message.kind === 'assistant' && message.incomplete) {
         message.incomplete = false;
+        log.touch(message.id);
         this.touch('messages', sessionID);
       }
     }
@@ -280,6 +323,20 @@ export class StoreState {
       if (local.kind === 'assistant' && local.incomplete && !next.get(local.id)) next.set(local);
     }
     this.messages.set(sessionID, next);
+    this.touch('messages', sessionID);
+  }
+
+  /**
+   * Puts an older page of the history before the messages a session has (SPEC-API-10). Messages
+   * it has already are kept as they are; an older message that never ended is incomplete.
+   */
+  prependMessages(sessionID: string, older: Message[]): void {
+    const log = this.messages.get(sessionID);
+    const added = older
+      .filter((message) => !log?.get(message.id))
+      .map((message) => (message.kind === 'assistant' ? settle(message, false) : message));
+    if (!log || added.length === 0) return;
+    log.prepend(added);
     this.touch('messages', sessionID);
   }
 }

@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-02
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -107,7 +107,7 @@ relates_to: [overview.md, api-client-state.md, subagents.md]
 **Traces:** FR-UI-01
 
 - Every action of the views and chat editors is a contributed command with category "OpenCode". Webview buttons call the same commands through the `command` message (SPEC-CHAT), passing the session ID; when invoked from the Command Palette without an argument, commands act on the active chat editor or ask with a Quick Pick.
-- Initial command set (ids `opencode.*`): `session.new`, `session.open`, `session.quickPick`, `session.rename`, `session.delete`, `session.compact`, `session.selectModel`, `session.selectAgent`, `session.setApprovalMode`, `session.setReviewMode`, `chat.send`, `chat.cancel`, `chat.focusInput`, `chat.jumpToLatest`, `chat.revertToMessage`, `chat.undoRevert`, `chat.retry`, `chat.continueInterrupted`, `chat.toggleBlock`, `chat.copyCode`, `chat.copyDiagramSource`, `chat.toggleDiagramSource`, `changes.show`, `changes.openDiff`, `changes.accept`, `changes.discard`, `changes.toggleWholeFile`, `changes.openAll`, `changes.acceptAll`, `changes.discardAll`, `pending.focusNext`, `pending.allowOnce`, `pending.allowSession`, `pending.allowAndSave`, `pending.deny`, `pending.acceptChange`, `pending.rejectChange`, `pending.submitForm`, `pending.dismissForm`, `queue.edit`, `queue.remove`, `sendSelection`, `instructions.edit`, `instructions.showCombined`, `instructions.reset`, `instance.stop`, `instance.restart`, `instance.retry`, `logs.show`, `logs.showServer`.
+- Initial command set (ids `opencode.*`): `session.new`, `session.open`, `session.quickPick`, `session.rename`, `session.delete`, `session.compact`, `session.selectModel`, `session.selectAgent`, `session.setApprovalMode`, `session.setReviewMode`, `chat.send`, `chat.cancel`, `chat.focusInput`, `chat.jumpToLatest`, `chat.revertToMessage`, `chat.undoRevert`, `chat.retry`, `chat.continueInterrupted`, `chat.toggleBlock`, `chat.showAll`, `chat.copyCode`, `chat.copyDiagramSource`, `chat.toggleDiagramSource`, `changes.show`, `changes.openDiff`, `changes.accept`, `changes.discard`, `changes.toggleWholeFile`, `changes.openAll`, `changes.acceptAll`, `changes.discardAll`, `pending.focusNext`, `pending.allowOnce`, `pending.allowSession`, `pending.allowAndSave`, `pending.deny`, `pending.acceptChange`, `pending.rejectChange`, `pending.submitForm`, `pending.dismissForm`, `queue.edit`, `queue.remove`, `sendSelection`, `instructions.edit`, `instructions.showCombined`, `instructions.reset`, `instance.stop`, `instance.restart`, `instance.retry`, `logs.show`, `logs.showServer`.
 - Default keybindings (all rebindable): `chat.send` Enter and `chat.cancel` Escape in the chat input; `sendSelection` Ctrl+Alt+O / Cmd+Alt+O in a text editor with a selection; `pending.focusNext` Ctrl+Alt+P / Cmd+Alt+P. Final key choices are checked against VSCode defaults before release.
 - A test enumerates every webview action and fails if it has no command (FR-UI-01).
 - Extension point FR-UI-03 (Should): `editor/context`, `explorer/context` menus and a `CodeActionProvider` "Fix with OpenCode" on diagnostics; FR-UI-05 and FR-UI-07 (Could) add commands only.

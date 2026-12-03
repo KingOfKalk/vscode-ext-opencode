@@ -1,0 +1,344 @@
+// The messages of the history (SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-08, SPEC-API-09, SPEC-PLAT-03):
+// one `article` per message with its heading; text as Markdown; reasoning in a "Thinking" block,
+// expanded while its step runs and collapsed afterwards; one collapsed block per tool call (icon,
+// name, target, status, duration; expanded: input and output, the output cut after 200 lines);
+// a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
+// `aria-expanded`; they run `opencode.chat.toggleBlock` through the host (FR-UI-01), and the host
+// has the webview carry it out (`run`, app.tsx). The user's choice wins over the default.
+import { Component, type ComponentChildren } from 'preact';
+import {
+  type ChatStrings,
+  type ViewMessage,
+  type ViewPart,
+  type ViewTool,
+  WEBVIEW_ACTIONS,
+  type WebviewAction,
+} from '../chat/protocol';
+import { type ElementId, elementProps } from './elements';
+import { Gap, Markdown, type MarkdownContext } from './markdown';
+import { format } from './state';
+
+/** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
+export const OUTPUT_LINES = 200;
+
+/** What the parts need of the app; a new object when any of it changes. */
+export interface PartsContext {
+  strings: ChatStrings;
+  /** The display language, for numbers. */
+  language: string;
+  markdown: MarkdownContext;
+  /** Blocks the user expanded (true) or collapsed (false); the others have their default. */
+  expanded: ReadonlyMap<string, boolean>;
+  /** Tool blocks whose whole output is shown. */
+  showAll: ReadonlySet<string>;
+  /** Runs the command of a button (FR-UI-01). */
+  command: (action: WebviewAction, args?: { block?: string }) => void;
+}
+
+/** A codicon (the icon font's own `codicon codicon-*` classes); `~spin` spins it. */
+export function Codicon({ id, name }: { id: ElementId; name: string }) {
+  const [icon, modifier] = name.split('~');
+  const classes = ['codicon', `codicon-${icon ?? ''}`];
+  if (modifier) classes.push(`codicon-modifier-${modifier}`);
+  return <span {...elementProps(id)} class={classes.join(' ')} aria-hidden="true" />;
+}
+
+/** The key of a block, for `toggleBlock` and `showAll`: unique in the session. */
+export const blockKey = (messageID: string, kind: string, id: string | number): string =>
+  `${messageID}/${kind}/${String(id)}`;
+
+/** An element ID (the `id` attribute) for `aria-controls`, from a block key. */
+const domId = (key: string): string =>
+  // Every other character as `_<code point>_`, `_` too: two keys never get the same ID.
+  `oc-block-${key.replace(/[^A-Za-z0-9-]/gu, (char) => `_${(char.codePointAt(0) ?? 0).toString(16)}_`)}`;
+
+/** The button of a block: chevron, then what it shows; `aria-expanded` and the key. */
+function Disclosure({
+  id,
+  open,
+  block,
+  context,
+  children,
+  label,
+}: {
+  id: 'chat.reasoning-toggle' | 'chat.tool-toggle' | 'chat.unknown-toggle';
+  open: boolean;
+  block: string;
+  context: PartsContext;
+  children: ComponentChildren;
+  /** The accessible name, when the visible text is made of several pieces. */
+  label?: string;
+}) {
+  return (
+    <button
+      {...elementProps(id, open ? 'expanded' : undefined)}
+      class="oc-disclosure"
+      type="button"
+      aria-label={label}
+      aria-expanded={open ? 'true' : 'false'}
+      // The region exists only while expanded: no reference to a missing element.
+      aria-controls={open ? domId(block) : undefined}
+      data-block={block}
+      onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block })}
+    >
+      <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
+      {children}
+    </button>
+  );
+}
+
+const STATUS_ICONS: Record<ViewTool['status'], string> = {
+  streaming: 'loading~spin',
+  running: 'loading~spin',
+  completed: 'check',
+  error: 'error',
+  interrupted: 'circle-slash',
+};
+
+/** A duration in seconds with two significant digits, in the display language: "0.32 s". */
+function seconds(ms: number, context: PartsContext): string {
+  let number: string;
+  try {
+    number = new Intl.NumberFormat(context.language, { maximumSignificantDigits: 2 }).format(
+      ms / 1000,
+    );
+  } catch {
+    number = String(Math.round(ms / 100) / 10);
+  }
+  return format(context.strings.seconds, number);
+}
+
+function ToolBlock({
+  part,
+  messageID,
+  context,
+}: {
+  part: ViewTool;
+  messageID: string;
+  context: PartsContext;
+}) {
+  const { strings } = context;
+  const block = blockKey(messageID, 'tool', part.id);
+  const open = context.expanded.get(block) ?? false;
+  // A trailing line break ends the last line; it starts none.
+  const lines = part.output?.replace(/\n$/, '').split('\n') ?? [];
+  const cut = lines.length > OUTPUT_LINES && !context.showAll.has(block);
+  const duration = part.duration === undefined ? undefined : seconds(part.duration, context);
+  // "read src/a.ts, Done, 0.1 s": what the block shows, as one name (SPEC-PLAT-03).
+  const label = [
+    part.target === undefined ? part.name : `${part.name} ${part.target}`,
+    strings.toolStatus[part.status],
+    duration,
+  ]
+    .filter((piece) => piece !== undefined)
+    .join(', ');
+  return (
+    <div {...elementProps('chat.tool-part', part.status)} class="oc-tool" data-block={block}>
+      <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
+        <Codicon id="chat.tool-icon" name={part.icon} />
+        <span {...elementProps('chat.tool-name')} class="oc-tool-name">
+          {part.name}
+        </span>
+        {part.target !== undefined && (
+          <span {...elementProps('chat.tool-target')} class="oc-tool-target">
+            {' '}
+            {part.target}
+          </span>
+        )}
+        <span {...elementProps('chat.tool-status')} class="oc-tool-status">
+          {' '}
+          <Codicon id="chat.tool-status-icon" name={STATUS_ICONS[part.status]} />{' '}
+          {strings.toolStatus[part.status]}
+        </span>
+        {duration !== undefined && (
+          <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
+            {' '}
+            {duration}
+          </span>
+        )}
+      </Disclosure>
+      {open && (
+        <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>
+          <p {...elementProps('chat.tool-input-label')} class="oc-detail-label">
+            {strings.toolInput}
+          </p>
+          <pre {...elementProps('chat.tool-input')} class="oc-code">
+            {part.gap && <Gap label={strings.gap} />}
+            {part.input}
+          </pre>
+          {part.output !== undefined && (
+            <>
+              <p {...elementProps('chat.tool-output-label')} class="oc-detail-label">
+                {strings.toolOutput}
+              </p>
+              <pre {...elementProps('chat.tool-output')} class="oc-code">
+                {cut ? lines.slice(0, OUTPUT_LINES).join('\n') : part.output}
+              </pre>
+              {cut && (
+                <button
+                  {...elementProps('chat.tool-show-all')}
+                  class="oc-link-button"
+                  type="button"
+                  data-block={block}
+                  onClick={() => context.command(WEBVIEW_ACTIONS.showAll, { block })}
+                >
+                  {format(strings.showAll, String(lines.length))}
+                </button>
+              )}
+            </>
+          )}
+          {part.error !== undefined && (
+            <>
+              <p {...elementProps('chat.tool-error-label')} class="oc-detail-label">
+                {strings.toolError}
+              </p>
+              <pre {...elementProps('chat.tool-error')} class="oc-code oc-failure-text">
+                {part.error}
+              </pre>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PartView({
+  part,
+  index,
+  message,
+  context,
+}: {
+  part: ViewPart;
+  index: number;
+  message: ViewMessage;
+  context: PartsContext;
+}) {
+  const { strings } = context;
+  switch (part.kind) {
+    case 'text':
+      return (
+        <div {...elementProps('chat.text-part', part.state)} class="oc-markdown">
+          <Markdown
+            source={part.text}
+            context={context.markdown}
+            streaming={part.state === 'streaming'}
+            gap={part.gap ? strings.gap : undefined}
+          />
+        </div>
+      );
+    case 'reasoning': {
+      const block = blockKey(message.id, 'reasoning', index);
+      // SPEC-CHAT-04 AC-2: expanded while its step runs, collapsed when it ended.
+      const open =
+        context.expanded.get(block) ?? (message.streaming === true && message.incomplete !== true);
+      return (
+        <div
+          {...elementProps('chat.reasoning-part', part.state)}
+          class="oc-reasoning"
+          data-block={block}
+        >
+          <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
+            <Disclosure id="chat.reasoning-toggle" open={open} block={block} context={context}>
+              {strings.thinking}
+            </Disclosure>
+          </h3>
+          {open && (
+            <div
+              {...elementProps('chat.reasoning-text')}
+              class="oc-markdown oc-reasoning-text"
+              id={domId(block)}
+            >
+              <Markdown
+                source={part.text}
+                context={context.markdown}
+                streaming={part.state === 'streaming'}
+                gap={part.gap ? strings.gap : undefined}
+              />
+            </div>
+          )}
+        </div>
+      );
+    }
+    case 'tool':
+      return <ToolBlock part={part} messageID={message.id} context={context} />;
+    case 'unknown': {
+      const block = blockKey(message.id, 'unknown', index);
+      const open = context.expanded.get(block) ?? false;
+      return (
+        <div {...elementProps('chat.unknown-part')} class="oc-unknown" data-block={block}>
+          <Disclosure id="chat.unknown-toggle" open={open} block={block} context={context}>
+            {format(strings.unknownPart, part.type)}
+          </Disclosure>
+          {open && (
+            <pre {...elementProps('chat.unknown-json')} class="oc-code" id={domId(block)}>
+              {part.json}
+            </pre>
+          )}
+        </div>
+      );
+    }
+  }
+}
+
+interface MessageProps {
+  message: ViewMessage;
+  context: PartsContext;
+}
+
+/**
+ * One message (SPEC-PLAT-03): an `article` with its heading. Rendered again only when the message
+ * or the context changed: a patch replaces only the messages that changed (state.ts), so a delta
+ * renders only the streaming message.
+ */
+export class MessageView extends Component<MessageProps> {
+  override shouldComponentUpdate(next: MessageProps): boolean {
+    return next.message !== this.props.message || next.context !== this.props.context;
+  }
+
+  override render() {
+    const { message, context } = this.props;
+    const { strings } = context;
+    const heading = `oc-heading-${message.id}`;
+    const props =
+      message.role === 'user'
+        ? elementProps('chat.user-message')
+        : elementProps(
+            'chat.assistant-message',
+            message.incomplete ? 'incomplete' : message.streaming ? 'streaming' : 'complete',
+          );
+    return (
+      <article
+        {...props}
+        class={`oc-message oc-message-${message.role}`}
+        data-message-id={message.id}
+        aria-labelledby={heading}
+        aria-busy={message.streaming && !message.incomplete ? 'true' : undefined}
+      >
+        <h2 {...elementProps('chat.message-heading')} class="oc-role" id={heading}>
+          {message.role === 'user' ? strings.you : strings.assistant}
+        </h2>
+        {message.role === 'user' ? (
+          <p {...elementProps('chat.user-text')} class="oc-text">
+            {message.text ?? ''}
+          </p>
+        ) : (
+          (message.parts ?? []).map((part, index) => (
+            <PartView
+              key={part.kind === 'tool' ? part.id : index}
+              part={part}
+              index={index}
+              message={message}
+              context={context}
+            />
+          ))
+        )}
+        {message.incomplete && (
+          <p {...elementProps('chat.incomplete-note')} class="oc-note">
+            {strings.incomplete}
+          </p>
+        )}
+      </article>
+    );
+  }
+}

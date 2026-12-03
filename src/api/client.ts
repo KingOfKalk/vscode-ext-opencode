@@ -258,15 +258,32 @@ export class ApiClient {
 
   /** `GET /api/session/{sessionID}/message`: the latest page, newest first (SPEC-API-10). */
   async messages(sessionID: string, signal?: AbortSignal): Promise<Json[]> {
+    return (await this.messagePage(sessionID, { signal })).messages;
+  }
+
+  /**
+   * One page of the history, newest first: the latest, or the one `cursor` points to (SPEC-API-10).
+   * `older` is the cursor of the next older page. OpenCode 2.4.x gives a `next` cursor on every
+   * page, also on the last one (the next page is then empty), so only a full page has one
+   * (`rendering` "lists the history newest first; `cursor.next` gives the next older page").
+   */
+  async messagePage(
+    sessionID: string,
+    options: { cursor?: string; signal?: AbortSignal } = {},
+  ): Promise<{ messages: Json[]; older?: string }> {
     const body = await this.request(
       'GET',
       `/api/session/${encodeURIComponent(sessionID)}/message`,
       {
-        query: { limit: HISTORY_PAGE_SIZE },
-        signal,
+        query: { limit: HISTORY_PAGE_SIZE, cursor: options.cursor },
+        signal: options.signal,
       },
     );
-    return records(dataOf(body));
+    const messages = records(dataOf(body));
+    const next = str(isRecord(body) && isRecord(body.cursor) ? body.cursor.next : undefined);
+    return next !== undefined && messages.length >= HISTORY_PAGE_SIZE
+      ? { messages, older: next }
+      : { messages };
   }
 
   /** `GET /api/session/{sessionID}/inbox`: the queued messages. */

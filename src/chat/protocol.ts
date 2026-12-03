@@ -2,8 +2,9 @@
 // (overview §3.4, SPEC-CHAT): typed messages, versioned with `PROTOCOL`. Shared by both sides, so
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
-// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`.
-// Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`.
+// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`.
+// Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
+// `loadOlder`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -32,10 +33,43 @@ export interface ChatStrings {
   assistant: string;
   /** Label of a reasoning part. */
   thinking: string;
-  /** "Tool: {0}". */
-  tool: string;
-  /** A part the chat editor cannot show yet: "Not shown: {0}". */
+  /** A part of a type the chat editor does not know: "Unknown content: {0}" (SPEC-API-08). */
   unknownPart: string;
+  /** The raw JSON of an unknown part. */
+  rawData: string;
+  /** The Copy button of a code block (SPEC-CHAT-03). */
+  copy: string;
+  /** The language label of a code block without a language. */
+  plainText: string;
+  /** The status of a tool call in words (SPEC-CHAT-04, SPEC-PLAT-03). */
+  toolStatus: Record<ViewToolStatus, string>;
+  /** "{0} s": the duration of a tool call. */
+  seconds: string;
+  /** Labels of the tool input, its output and its error. */
+  toolInput: string;
+  toolOutput: string;
+  toolError: string;
+  /** "Show all {0} lines": the output was cut after 200 lines. */
+  showAll: string;
+  /** SPEC-API-09: the note of a message the instance never saved. */
+  incomplete: string;
+  /** SPEC-API-09: a part whose beginning was missed (it shows a leading "…"). */
+  gap: string;
+  /** FR-CHAT-22: the button that pins the history to the bottom again. */
+  jumpToLatest: string;
+  /** SPEC-API-10: an older page of the history is on its way. */
+  loadingOlder: string;
+  /** The accessible name of a task list checkbox. */
+  task: string;
+  /** The announcements of SPEC-PLAT-03. */
+  answering: string;
+  answerFinished: string;
+  /** "Answer finished, 1 file changed". */
+  answerFinishedFile: string;
+  /** "Answer finished, {0} files changed". */
+  answerFinishedFiles: string;
+  answerFailed: string;
+  answerStopped: string;
   /** Accessible name of the input box. */
   input: string;
   /** Placeholder of the input box. */
@@ -77,9 +111,34 @@ export interface ViewConnection {
   retry: boolean;
 }
 
+/** `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). */
+export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error' | 'interrupted';
+
+/** A tool call as its block shows it (SPEC-CHAT-04). */
+export interface ViewTool {
+  kind: 'tool';
+  id: string;
+  name: string;
+  status: ViewToolStatus;
+  /** The codicon of the tool. */
+  icon: string;
+  /** What the call works on, per the table of SPEC-CHAT-04; none for some tools. */
+  target?: string;
+  /** The input: the streamed text, or the decoded object as JSON. */
+  input: string;
+  /** The result as text, once there is one. */
+  output?: string;
+  /** The error message of a failed call. */
+  error?: string;
+  /** Milliseconds from start to end, once it ended. */
+  duration?: number;
+  /** The streamed input lacks its beginning (SPEC-API-09). */
+  gap?: true;
+}
+
 /**
- * A part as plain text (this sub-issue). Rich rendering (Markdown, tool blocks, gaps) builds on
- * these fields and adds its own.
+ * A part of an assistant message: text and reasoning as Markdown source, tool calls, and parts
+ * of unknown types with their JSON (SPEC-API-08).
  */
 export type ViewPart =
   | {
@@ -87,16 +146,11 @@ export type ViewPart =
       text: string;
       /** Still streaming, ended, or ended with the instance (SPEC-API-09). */
       state: 'streaming' | 'done' | 'incomplete';
-      /** The text lacks its beginning (SPEC-API-09); the next sub-issue shows the note. */
+      /** The text lacks its beginning (SPEC-API-09): it shows a leading "…". */
       gap?: true;
     }
-  | {
-      kind: 'tool';
-      id: string;
-      name: string;
-      status: 'streaming' | 'running' | 'completed' | 'error';
-    }
-  | { kind: 'unknown'; type: string };
+  | ViewTool
+  | { kind: 'unknown'; type: string; json: string };
 
 export interface ViewMessage {
   id: string;
@@ -105,10 +159,20 @@ export interface ViewMessage {
   text?: string;
   /** The parts of an assistant message. */
   parts?: ViewPart[];
-  /** The message is not complete yet. */
+  /** The message is not complete yet and still streams; never with `incomplete`. */
   streaming?: true;
   /** The instance ended before the message was saved (SPEC-API-09). */
   incomplete?: true;
+  /** Files the step changed (`step.ended.files`), for the end-of-answer announcement. */
+  files?: string[];
+}
+
+/** The paging of the history (SPEC-API-10). */
+export interface ViewHistory {
+  /** The session has older messages than the webview got. */
+  older: boolean;
+  /** An older page is on its way. */
+  loadingOlder: boolean;
 }
 
 /** `ColorThemeKind` of VS Code, in words. */
@@ -126,6 +190,7 @@ export interface InitMessage {
   theme: ThemeKind;
   session: ViewSession;
   connection: ViewConnection;
+  history: ViewHistory;
   /** Oldest first. */
   messages: ViewMessage[];
 }
@@ -136,6 +201,7 @@ export interface PatchMessage {
   protocol: number;
   session?: ViewSession;
   connection?: ViewConnection;
+  history?: ViewHistory;
   /** New or changed messages. */
   messages?: ViewMessage[];
   /** The IDs of all messages, oldest first, when a message came, went or moved. */
@@ -163,8 +229,22 @@ export interface AddDraftMessage {
   text: string;
 }
 
+/** What a command of the webview does in it (FR-UI-01). */
+export type WebviewRunAction = 'copyCode' | 'toggleBlock' | 'jumpToLatest' | 'showAll';
+
+/**
+ * A command of the webview ran (`opencode.chat.*`, from a button, the Command Palette or a
+ * keybinding): the webview carries it out. Without `block`, on the block that has the focus.
+ */
+export interface RunMessage {
+  type: 'run';
+  protocol: number;
+  action: WebviewRunAction;
+  block?: string;
+}
+
 export type HostMessage =
-  InitMessage | PatchMessage | ThemeMessage | FocusInputMessage | AddDraftMessage;
+  InitMessage | PatchMessage | ThemeMessage | FocusInputMessage | AddDraftMessage | RunMessage;
 
 // Webview to host
 
@@ -185,10 +265,23 @@ export interface CancelMessage {
   sessionID: string;
 }
 
-/** A webview button runs a contributed command (FR-UI-01, SPEC-SES-06). */
+/**
+ * A webview button runs a contributed command (FR-UI-01, SPEC-SES-06), with the argument its
+ * action takes (`WebviewAction.arg`).
+ */
 export interface CommandMessage {
   type: 'command';
   command: string;
+  sessionID: string;
+  /** The code to copy. */
+  text?: string;
+  /** The block to toggle or show in full. */
+  block?: string;
+}
+
+/** The history was scrolled to the top: the host loads the next older page (SPEC-API-10). */
+export interface LoadOlderMessage {
+  type: 'loadOlder';
   sessionID: string;
 }
 
@@ -233,18 +326,24 @@ export type WebviewMessage =
   | CommandMessage
   | CopyMessage
   | OpenLinkMessage
-  | StateSavedMessage;
+  | StateSavedMessage
+  | LoadOlderMessage;
 
-/** A button of the webview: the command it runs and the element ID of the button. */
+/** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {
   command: string;
-  /** `data-oc-id` of the button (docs/ui-elements.md). */
-  element: string;
+  /** `data-oc-id` of the buttons (docs/ui-elements.md). */
+  elements: readonly string[];
   /**
    * Whether the session must exist in the store. Instance and editor actions work without it:
-   * Retry is offered exactly when the session is not loaded, Close when it was deleted.
+   * Retry is offered exactly when the session is not loaded, Close when it was deleted, and the
+   * actions on the rendered history touch no session.
    */
   needsSession: boolean;
+  /** The argument of the command message: the code to copy, or the block it acts on. */
+  arg?: 'text' | 'block';
+  /** What the webview does when the command runs (`run`), for the actions it carries out. */
+  run?: WebviewRunAction;
 }
 
 /**
@@ -253,10 +352,44 @@ export interface WebviewAction {
  */
 export const WEBVIEW_ACTIONS = {
   /** Closes the chat editor of a deleted session. */
-  close: { command: COMMANDS.chatClose, element: 'chat.close', needsSession: false },
+  close: { command: COMMANDS.chatClose, elements: ['chat.close'], needsSession: false },
   /** Starts or reconnects the instance (SPEC-API-04). */
-  retry: { command: COMMANDS.retry, element: 'chat.retry', needsSession: false },
+  retry: { command: COMMANDS.retry, elements: ['chat.retry'], needsSession: false },
+  /** Copies the code of a code block (SPEC-CHAT-03 AC-1). */
+  copyCode: {
+    command: COMMANDS.chatCopyCode,
+    elements: ['chat.copy-code'],
+    needsSession: false,
+    arg: 'text',
+    run: 'copyCode',
+  },
+  /** Expands or collapses a thinking, tool or generic block (SPEC-CHAT-04). */
+  toggleBlock: {
+    command: COMMANDS.chatToggleBlock,
+    elements: ['chat.reasoning-toggle', 'chat.tool-toggle', 'chat.unknown-toggle'],
+    needsSession: false,
+    arg: 'block',
+    run: 'toggleBlock',
+  },
+  /** Shows the whole output of a tool call that was cut after 200 lines (SPEC-CHAT-04). */
+  showAll: {
+    command: COMMANDS.chatShowAll,
+    elements: ['chat.tool-show-all'],
+    needsSession: false,
+    arg: 'block',
+    run: 'showAll',
+  },
+  /** Pins the history to the newest content again (FR-CHAT-22). */
+  jumpToLatest: {
+    command: COMMANDS.chatJumpToLatest,
+    elements: ['chat.jump-to-latest'],
+    needsSession: false,
+    run: 'jumpToLatest',
+  },
 } as const satisfies Record<string, WebviewAction>;
+
+/** Longer block keys are no keys of the webview. */
+export const MAX_BLOCK_LENGTH = 1024;
 
 /** Texts longer than this (in UTF-16 units) are dropped: a draft, a message, a copy. */
 export const MAX_TEXT_LENGTH = 1_048_576;

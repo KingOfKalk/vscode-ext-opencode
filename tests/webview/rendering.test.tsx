@@ -1,0 +1,848 @@
+// @vitest-environment jsdom
+// SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-08, SPEC-API-09, SPEC-API-10, SPEC-PLAT-02, SPEC-PLAT-03,
+// FR-CHAT-22, NFR-SEC-06: the history as a screen reader and a user see it, driven by host
+// messages, queried by role first.
+import { act, fireEvent, screen, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HostMessage,
+  InitMessage,
+  ViewMessage,
+  ViewPart,
+  ViewTool,
+} from '../../src/chat/protocol';
+import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { chatStrings } from '../../src/chat/strings';
+import hljs from 'highlight.js/lib/common';
+import MarkdownIt from 'markdown-it';
+import { start } from '../../src/webview/app';
+import { OLDER_RETRY_MS } from '../../src/webview/history';
+import { MessageView } from '../../src/webview/parts';
+import { layOut, scrollTo, stack } from './layout';
+
+const assistant = (
+  id: string,
+  parts: ViewPart[],
+  extra: Partial<ViewMessage> = {},
+): ViewMessage => ({
+  id,
+  role: 'assistant',
+  parts,
+  ...extra,
+});
+const text = (value: string, state: 'streaming' | 'done' = 'done'): ViewPart => ({
+  kind: 'text',
+  text: value,
+  state,
+});
+const tool = (extra: Partial<ViewTool> = {}): ViewTool => ({
+  kind: 'tool',
+  id: 'call_1',
+  name: 'read',
+  status: 'completed',
+  icon: 'file',
+  target: 'src/a.ts',
+  input: '{\n  "path": "src/a.ts"\n}',
+  output: '1: export const a = 1;',
+  duration: 120,
+  ...extra,
+});
+
+function init(messages: ViewMessage[], extra: Partial<InitMessage> = {}): InitMessage {
+  return {
+    type: 'init',
+    protocol: PROTOCOL,
+    sessionID: 'ses_a',
+    language: 'en',
+    strings: chatStrings((key, ...args) =>
+      key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
+    ),
+    theme: 'dark',
+    session: {
+      id: 'ses_a',
+      title: 'Session',
+      status: 'idle',
+      statusText: 'Idle',
+      icon: 'circle-outline',
+      presence: 'known',
+    },
+    connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
+    messages,
+    ...extra,
+  };
+}
+
+describe('history rendering', () => {
+  let posted: unknown[];
+  let stop: (() => void) | undefined;
+  let root: HTMLElement;
+  const api = {
+    postMessage: (message: unknown) => posted.push(message),
+    getState: () => undefined,
+    setState: () => undefined,
+  };
+  const host = (message: HostMessage) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: message }));
+    });
+  const show = async (messages: ViewMessage[], extra: Partial<InitMessage> = {}) => {
+    stop = start(api, root);
+    await host(init(messages, extra));
+  };
+  const patch = (messages: ViewMessage[], extra: Partial<HostMessage> = {}) =>
+    host({ type: 'patch', protocol: PROTOCOL, messages, ...extra } as HostMessage);
+  /** What a button posted: the host runs the command and answers `run` (FR-UI-01). */
+  const commands = () =>
+    posted.filter((message) => (message as { type?: string }).type === 'command') as {
+      command: string;
+      text?: string;
+      block?: string;
+    }[];
+  /** Clicks a button the way the host carries out its command: the click, then `run`. */
+  const click = async (button: HTMLElement) => {
+    posted = [];
+    fireEvent.click(button);
+    const sent = commands().at(-1);
+    const action = Object.values(WEBVIEW_ACTIONS).find((entry) => entry.command === sent?.command);
+    if (action && 'run' in action && action.run !== 'copyCode') {
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: action.run,
+        ...(sent?.block !== undefined ? { block: sent.block } : {}),
+      });
+    }
+  };
+
+  beforeEach(() => {
+    posted = [];
+    root = document.createElement('div');
+    document.body.append(root);
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    root.remove();
+    document.body.className = '';
+    vi.useRealTimers();
+  });
+
+  describe('Markdown (SPEC-CHAT-03)', () => {
+    it('renders CommonMark with GFM tables, task lists and strikethrough', async () => {
+      await show([
+        assistant('msg_1', [
+          text(
+            [
+              '# Title',
+              '',
+              'Some **bold**, *italic*, ~~old~~ and `code`.',
+              '',
+              '- [x] done',
+              '- [ ] open',
+              '',
+              '| Tool | Status |',
+              '| :--- | ---: |',
+              '| read | done |',
+            ].join('\n'),
+          ),
+        ]),
+      ]);
+      const log = screen.getByRole('log');
+      // Model headings go below the message heading (level 2).
+      expect(within(log).getByRole('heading', { level: 3, name: 'Title' })).toBeTruthy();
+      expect(within(log).getByText('bold').tagName).toBe('STRONG');
+      expect(within(log).getByText('italic').tagName).toBe('EM');
+      expect(within(log).getByText('old').tagName).toBe('S');
+      expect(within(log).getByText('code').tagName).toBe('CODE');
+      const boxes = within(log).getAllByRole<HTMLInputElement>('checkbox', { name: 'Task' });
+      expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([
+        [true, true],
+        [false, true],
+      ]);
+      const table = within(log).getByRole('table');
+      expect(
+        within(table)
+          .getAllByRole('columnheader')
+          .map((cell) => cell.textContent),
+      ).toEqual(['Tool', 'Status']);
+      expect(
+        within(table)
+          .getAllByRole('cell')
+          .map((cell) => cell.textContent),
+      ).toEqual(['read', 'done']);
+    });
+
+    it('AC-3 and NFR-SEC-06: shows raw HTML and script URLs as text, makes only http(s) links', async () => {
+      const attacks = [
+        '<img src=x onerror=alert(1)>',
+        '<script>alert(1)</script>',
+        '<iframe src="https://evil.test"></iframe>',
+        '<svg onload=alert(1)><circle/></svg>',
+        '<style>body{display:none}</style>',
+        '<a href="javascript:alert(1)">html link</a>',
+        '[js](javascript:alert(1))',
+        '[JS](JaVaScRiPt:alert(1))',
+        '[data](data:text/html,<script>alert(1)</script>)',
+        '[command](command:opencode.auth.login)',
+        '[vscode](vscode://settings)',
+        '[file](file:///etc/passwd)',
+        '[relative](src/a.ts)',
+        '<javascript:alert(1)>',
+        '![img](javascript:alert(1))',
+        '![pixel](https://evil.test/p.png)',
+        '[web](https://opencode.ai/docs "Docs")',
+        '<https://opencode.ai/>',
+        '&lt;b&gt;entity&lt;/b&gt;',
+      ];
+      await show([
+        assistant(
+          'msg_1',
+          [
+            text(attacks.join('\n\n')),
+            text('```"><img src=x onerror=alert(1)>\ncode\n```'),
+            { kind: 'reasoning', text: '<img src=y onerror=alert(2)>', state: 'streaming' },
+          ],
+          { streaming: true },
+        ),
+      ]);
+      const log = screen.getByRole('log');
+      for (const tag of ['img', 'script', 'iframe', 'svg', 'style', 'object', 'embed']) {
+        expect(root.querySelector(tag), tag).toBeNull();
+      }
+      expect(root.querySelector('[onerror], [onload], [onclick]')).toBeNull();
+      expect(within(log).getByText('<img src=x onerror=alert(1)>')).toBeTruthy();
+      expect(within(log).getByText('<script>alert(1)</script>')).toBeTruthy();
+      expect(within(log).getByText('<img src=y onerror=alert(2)>')).toBeTruthy();
+      expect(within(log).getByText('<b>entity</b>')).toBeTruthy();
+      // The fence's info string is a label, as text.
+      expect(within(log).getByText('"><img')).toBeTruthy();
+      const links = within(log).getAllByRole('link');
+      expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+        ['pixel', 'https://evil.test/p.png'],
+        ['web', 'https://opencode.ai/docs'],
+        ['https://opencode.ai/', 'https://opencode.ai/'],
+      ]);
+      // The other links are text, inert: markdown-it refuses script URLs, the rest stay plain.
+      for (const shown of [
+        '[js](javascript:alert(1))',
+        '[JS](JaVaScRiPt:alert(1))',
+        '<a href="javascript:alert(1)">html link</a>',
+        '<javascript:alert(1)>',
+        'command',
+        'vscode',
+        'relative',
+      ]) {
+        expect(log.textContent).toContain(shown);
+      }
+      // A click on a link goes to the host, which opens http(s) only (SPEC-CHAT-11).
+      posted = [];
+      fireEvent.click(links[1] as HTMLElement);
+      expect(posted).toEqual([{ type: 'openLink', url: 'https://opencode.ai/docs' }]);
+    });
+  });
+
+  describe('code blocks (SPEC-CHAT-03 AC-1)', () => {
+    const CODE = 'const answer: number = 42;\nconsole.log(`<b>${answer}</b>`);';
+
+    it('highlights a fenced ts block with token classes, names the language, and Copy sends exactly the code', async () => {
+      await show([assistant('msg_1', [text(`Here:\n\n\`\`\`ts\n${CODE}\n\`\`\`\n`)])]);
+      const log = screen.getByRole('log');
+      const code = log.querySelector('pre code');
+      expect(code?.textContent).toBe(CODE);
+      const keyword = [...(code?.querySelectorAll('span') ?? [])].find(
+        (span) => span.textContent === 'const',
+      );
+      expect(keyword?.className).toBe('hljs-keyword');
+      expect(code?.querySelector('.hljs-string, .hljs-subst')).not.toBeNull();
+      expect(within(log).getByText('ts')).toBeTruthy();
+      await click(within(log).getByRole('button', { name: 'Copy' }));
+      expect(commands()).toEqual([
+        { type: 'command', command: 'opencode.chat.copyCode', sessionID: 'ses_a', text: CODE },
+      ]);
+    });
+
+    it('highlights the code block a stream is writing only once it is followed by more or ends, each block once', async () => {
+      const calls = vi.spyOn(hljs, 'highlight');
+      const streaming = (value: string) =>
+        assistant('msg_1', [text(value, 'streaming')], { streaming: true });
+      const code = () => screen.getByRole('log').querySelector('pre code');
+      try {
+        await show([streaming('```ts\nconst a')]);
+        for (const value of ['```ts\nconst a = 1;', '```ts\nconst a = 1;\nconst b = 2;\n```']) {
+          await patch([streaming(value)]);
+        }
+        // Still at the end of the stream: plain text, never highlighted on a delta.
+        expect(calls).not.toHaveBeenCalled();
+        expect(code()?.querySelector('span')).toBeNull();
+        const closed = '```ts\nconst a = 1;\nconst b = 2;\n```\n\nAnd';
+        await patch([streaming(closed)]);
+        expect(calls).toHaveBeenCalledTimes(1);
+        for (const value of [`${closed} more`, `${closed} more text`]) {
+          await patch([streaming(value)]);
+        }
+        expect(calls).toHaveBeenCalledTimes(1);
+        expect(code()?.querySelector('.hljs-keyword')?.textContent).toBe('const');
+        // A block at the end of a part that ended is highlighted.
+        await patch([assistant('msg_1', [text('```ts\nlet c = 3;\n```')])]);
+        expect(calls).toHaveBeenCalledTimes(2);
+      } finally {
+        calls.mockRestore();
+      }
+    });
+
+    it('shows code of an unknown language plain, labelled "Text" without one', async () => {
+      await show([assistant('msg_1', [text('```nolang\n<b>x</b>\n```\n\n    indented')])]);
+      const blocks = screen.getByRole('log').querySelectorAll('pre code');
+      expect([...blocks].map((block) => [block.textContent, block.children.length])).toEqual([
+        ['<b>x</b>', 0],
+        ['indented', 0],
+      ]);
+      expect(screen.getByText('nolang')).toBeTruthy();
+      expect(screen.getByText('Text')).toBeTruthy();
+    });
+
+    it('copies the focused code block, else the last, when Copy Code runs from the Command Palette', async () => {
+      await show([assistant('msg_1', [text('```\nfirst\n```\n\n```\nsecond\n```')])]);
+      const [first] = screen.getAllByRole('button', { name: 'Copy' });
+      await host({ type: 'run', protocol: PROTOCOL, action: 'copyCode' });
+      expect(commands().at(-1)?.text).toBe('second');
+      first?.focus();
+      await host({ type: 'run', protocol: PROTOCOL, action: 'copyCode' });
+      expect(commands().at(-1)?.text).toBe('first');
+    });
+  });
+
+  describe('streaming parts and tool blocks (SPEC-CHAT-04)', () => {
+    it('streams text deltas into the same part, rendering only the message and parsing only the part that changed', async () => {
+      const renders = vi.spyOn(MessageView.prototype, 'render');
+      const parses = vi.spyOn(MarkdownIt.prototype, 'parse');
+      const streaming = (delta: string) =>
+        assistant('msg_2', [text('First part, done.'), text(delta, 'streaming')], {
+          streaming: true,
+        });
+      try {
+        await show([
+          { id: 'msg_u', role: 'user', text: 'Hi' },
+          assistant('msg_1', [text('An **earlier** answer.')]),
+          streaming('Hel'),
+        ]);
+        renders.mockClear();
+        parses.mockClear();
+        await patch([streaming('Hello **wor')]);
+        // An emphasis still open is its source until it closes.
+        expect(screen.getByRole('log').textContent).toContain('Hello **wor');
+        await patch([streaming('Hello **world**')]);
+        expect(screen.getByText('world').tagName).toBe('STRONG');
+        const rendered = renders.mock.contexts.map(
+          (view) => (view as MessageView).props.message.id,
+        );
+        expect(rendered).toEqual(['msg_2', 'msg_2']);
+        expect(parses.mock.calls.map(([source]) => source)).toEqual([
+          'Hello **wor',
+          'Hello **world**',
+        ]);
+      } finally {
+        renders.mockRestore();
+        parses.mockRestore();
+      }
+    });
+
+    it('AC-2: expands "Thinking" while the step runs and collapses it when the step ends', async () => {
+      const reasoning = (state: 'streaming' | 'done'): ViewPart => ({
+        kind: 'reasoning',
+        text: 'Weighing **options**',
+        state,
+      });
+      await show([assistant('msg_1', [reasoning('streaming')], { streaming: true })]);
+      const button = screen.getByRole('button', { name: 'Thinking' });
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('options')).toBeTruthy();
+      // The reasoning ended, the step still runs: still expanded.
+      await patch([
+        assistant('msg_1', [reasoning('done'), text('Answer', 'streaming')], { streaming: true }),
+      ]);
+      expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
+        'true',
+      );
+      await patch([assistant('msg_1', [reasoning('done'), text('Answer')])]);
+      expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+      expect(screen.queryByText('options')).toBeNull();
+      // The user's choice wins: expanded again with toggleBlock.
+      await click(screen.getByRole('button', { name: 'Thinking' }));
+      expect(commands()).toEqual([
+        {
+          type: 'command',
+          command: 'opencode.chat.toggleBlock',
+          sessionID: 'ses_a',
+          block: 'msg_1/reasoning/0',
+        },
+      ]);
+      expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
+        'true',
+      );
+    });
+
+    it('AC-1: a read call is a collapsed block "read src/a.ts"; expanded it shows the input and the result', async () => {
+      await show([assistant('msg_1', [tool()])]);
+      const button = screen.getByRole('button', { name: 'read src/a.ts, Done, 0.12 s' });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      // Collapsed, the region is not there, and the button does not point to it.
+      expect(button.getAttribute('aria-controls')).toBeNull();
+      expect(screen.queryByText('1: export const a = 1;')).toBeNull();
+      await click(button);
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      const details = document.getElementById(button.getAttribute('aria-controls') ?? '');
+      expect(details).not.toBeNull();
+      expect(within(details as HTMLElement).getByText('Input')).toBeTruthy();
+      expect(within(details as HTMLElement).getByText(/"path": "src\/a.ts"/)).toBeTruthy();
+      expect(within(details as HTMLElement).getByText('1: export const a = 1;')).toBeTruthy();
+    });
+
+    it('shows a shell call with its command, running and then failed with its error', async () => {
+      const shell = tool({
+        id: 'call_2',
+        name: 'shell',
+        icon: 'terminal',
+        target: 'npm test',
+        status: 'running',
+        input: '{"command":"npm test"}',
+        output: undefined,
+        duration: undefined,
+      });
+      await show([assistant('msg_1', [shell], { streaming: true })]);
+      expect(screen.getByRole('button', { name: 'shell npm test, Running' })).toBeTruthy();
+      await patch([
+        assistant('msg_1', [{ ...shell, status: 'error', error: 'exit 1', duration: 2500 }]),
+      ]);
+      const button = screen.getByRole('button', { name: 'shell npm test, Failed, 2.5 s' });
+      await click(button);
+      expect(screen.getByText('Error')).toBeTruthy();
+      expect(screen.getByText('exit 1')).toBeTruthy();
+    });
+
+    it('SPEC-API-08 AC-2: an unknown tool is a generic block with its input and output; an unknown part shows its JSON', async () => {
+      await show([
+        assistant('msg_1', [
+          tool({
+            id: 'call_9',
+            name: 'newtool',
+            icon: 'tools',
+            target: undefined,
+            input: '{"x": 1}',
+            output: 'done',
+          }),
+          { kind: 'unknown', type: 'future-part', json: '{\n  "type": "future-part"\n}' },
+        ]),
+      ]);
+      const generic = screen.getByRole('button', { name: /^newtool, Done/ });
+      await click(generic);
+      expect(screen.getByText('{"x": 1}')).toBeTruthy();
+      expect(screen.getByText('done')).toBeTruthy();
+      const unknown = screen.getByRole('button', { name: 'Unknown content: future-part' });
+      expect(unknown.getAttribute('aria-expanded')).toBe('false');
+      await click(unknown);
+      expect(screen.getByText(/"type": "future-part"/)).toBeTruthy();
+    });
+
+    it('counts a trailing line break as no line: 200 lines show whole, 201 are cut', async () => {
+      const lines = (count: number) =>
+        `${Array.from({ length: count }, (_, index) => `line ${String(index)}`).join('\n')}\n`;
+      await show([
+        assistant('msg_1', [
+          tool({ id: 'call_a', output: lines(200) }),
+          tool({ id: 'call_b', output: lines(201) }),
+        ]),
+      ]);
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'toggleBlock',
+        block: 'msg_1/tool/call_a',
+      });
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'toggleBlock',
+        block: 'msg_1/tool/call_b',
+      });
+      expect(
+        screen.getAllByRole('button', { name: /^Show all/ }).map((button) => button.textContent),
+      ).toEqual(['Show all 201 lines']);
+    });
+
+    it('gives every expanded region its own ID, also for block keys that differ only in symbols', async () => {
+      await show([
+        assistant('msg_1', [tool({ id: 'a/b' }), tool({ id: 'a-b' }), tool({ id: 'a_b' })]),
+      ]);
+      const buttons = screen.getAllByRole('button', { name: /^read/ });
+      for (const button of buttons) await click(button);
+      const ids = buttons.map((button) => button.getAttribute('aria-controls') ?? '');
+      expect(new Set(ids).size).toBe(3);
+      for (const id of ids) expect(document.getElementById(id)).not.toBeNull();
+    });
+
+    it('cuts the output after 200 lines with "Show all"', async () => {
+      const output = Array.from({ length: 250 }, (_, index) => `line ${String(index + 1)}`).join(
+        '\n',
+      );
+      await show([assistant('msg_1', [tool({ output })])]);
+      await click(screen.getByRole('button', { name: /^read src\/a.ts/ }));
+      const shown = () => root.querySelector('[data-oc-id="chat.tool-output"]')?.textContent ?? '';
+      expect(shown().split('\n')).toHaveLength(200);
+      await click(screen.getByRole('button', { name: 'Show all 250 lines' }));
+      expect(commands().at(-1)).toMatchObject({
+        command: 'opencode.chat.showAll',
+        block: 'msg_1/tool/call_1',
+      });
+      expect(shown().split('\n')).toHaveLength(250);
+      expect(screen.queryByRole('button', { name: 'Show all 250 lines' })).toBeNull();
+    });
+
+    it('toggles the focused block when the command runs from the Command Palette', async () => {
+      await show([assistant('msg_1', [tool()])]);
+      const button = screen.getByRole('button', { name: /^read src\/a.ts/ });
+      await host({ type: 'run', protocol: PROTOCOL, action: 'toggleBlock' });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      button.focus();
+      await host({ type: 'run', protocol: PROTOCOL, action: 'toggleBlock' });
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      await host({ type: 'run', protocol: PROTOCOL, action: 'toggleBlock' });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+    });
+  });
+
+  describe('missed and lost text (SPEC-API-09)', () => {
+    it('shows a leading "…" while a part lacks its beginning, until it ends', async () => {
+      await show([
+        assistant('msg_1', [{ kind: 'text', text: 'rest of it', state: 'streaming', gap: true }], {
+          streaming: true,
+        }),
+      ]);
+      const gap = screen.getByRole('img', { name: 'The beginning of this text is missing.' });
+      expect(gap.textContent).toBe('…');
+      // It leads the first line, inside its paragraph.
+      expect(gap.parentElement?.tagName).toBe('P');
+      expect(gap.parentElement?.textContent).toBe('…rest of it');
+      await patch([assistant('msg_1', [text('the whole of it')])]);
+      expect(
+        screen.queryByRole('img', { name: 'The beginning of this text is missing.' }),
+      ).toBeNull();
+    });
+
+    it('notes a message OpenCode never saved, and shows it as no longer streaming', async () => {
+      await show([
+        assistant(
+          'msg_1',
+          [
+            { kind: 'reasoning', text: 'hmm', state: 'incomplete' },
+            { kind: 'text', text: 'half', state: 'incomplete' },
+            tool({ status: 'interrupted', output: undefined, duration: undefined }),
+          ],
+          { incomplete: true },
+        ),
+      ]);
+      expect(screen.getByRole('article').getAttribute('aria-busy')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
+        'false',
+      );
+      expect(screen.getByRole('button', { name: 'read src/a.ts, Interrupted' })).toBeTruthy();
+      expect(root.querySelector('.codicon-modifier-spin')).toBeNull();
+      expect(
+        within(screen.getByRole('article')).getByText(
+          'Incomplete: OpenCode stopped before this was saved.',
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  describe('following the newest output (FR-CHAT-22, SPEC-CHAT-03 AC-2)', () => {
+    const streaming = (value: string) =>
+      assistant('msg_1', [text(value, 'streaming')], { streaming: true });
+
+    it('keeps the history at the bottom while within 40 px of it', async () => {
+      await show([streaming('a')]);
+      const log = screen.getByRole('log');
+      const box = layOut(log, { scrollHeight: 1000, clientHeight: 500, scrollTop: 500 });
+      scrollTo(log, 470);
+      box.scrollHeight = 1400;
+      await patch([streaming('a b')]);
+      expect(log.scrollTop).toBe(900);
+      expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
+    });
+
+    it('AC-2: scrolled up 300 px, the view does not move while output streams, and Jump to latest is visible', async () => {
+      await show([streaming('a')]);
+      const log = screen.getByRole('log');
+      const box = layOut(log, { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 });
+      scrollTo(log, 1200);
+      for (const value of ['a b', 'a b c', 'a b c d']) {
+        box.scrollHeight += 200;
+        await patch([streaming(value)]);
+        expect(log.scrollTop).toBe(1200);
+      }
+      const jump = screen.getByRole('button', { name: 'Jump to latest' });
+      await click(jump);
+      expect(commands()).toEqual([
+        { type: 'command', command: 'opencode.chat.jumpToLatest', sessionID: 'ses_a' },
+      ]);
+      expect(log.scrollTop).toBe(box.scrollHeight - box.clientHeight);
+      expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
+      // Following again.
+      box.scrollHeight += 300;
+      await patch([streaming('a b c d e')]);
+      expect(log.scrollTop).toBe(box.scrollHeight - box.clientHeight);
+    });
+
+    it('scrolls with Page Up and Page Down, also from a button in it (SPEC-PLAT-02)', async () => {
+      await show([assistant('msg_1', [tool()])]);
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 3000, clientHeight: 500, scrollTop: 2500 });
+      fireEvent.keyDown(log, { key: 'PageUp' });
+      expect(log.scrollTop).toBe(2050);
+      fireEvent.keyDown(screen.getByRole('button', { name: /^read/ }), { key: 'PageUp' });
+      expect(log.scrollTop).toBe(1600);
+      fireEvent.keyDown(log, { key: 'PageDown' });
+      expect(log.scrollTop).toBe(2050);
+    });
+  });
+
+  describe('history pages (SPEC-API-10)', () => {
+    const many = (count: number, from = 0) =>
+      Array.from({ length: count }, (_, index): ViewMessage => ({
+        id: `msg_${String(from + index).padStart(3, '0')}`,
+        role: 'user',
+        text: `Message ${String(from + index)}`,
+      }));
+
+    it('renders only the messages near the viewport, spacers for the rest', async () => {
+      await show(many(200));
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+      scrollTo(log, 0);
+      await act(() => undefined);
+      const rendered = screen.getAllByRole('article');
+      expect(rendered.length).toBeGreaterThan(0);
+      expect(rendered.length).toBeLessThan(30);
+      expect(rendered[0]?.textContent).toContain('Message 0');
+      scrollTo(log, 12_000);
+      await act(() => undefined);
+      const middle = screen.getAllByRole('article').map((article) => article.textContent ?? '');
+      expect(middle.some((entry) => entry.includes('Message 100'))).toBe(true);
+      expect(middle.some((entry) => entry.includes('Message 0'))).toBe(false);
+    });
+
+    it('renders only the newest messages before the viewport is known', async () => {
+      await show(many(200));
+      const rendered = screen.getAllByRole('article');
+      expect(rendered).toHaveLength(20);
+      expect(rendered.at(-1)?.textContent).toContain('Message 199');
+    });
+
+    it('observes the size of rendered messages only, and only those that came or went', async () => {
+      const observed = new Set<Element>();
+      const calls = { observe: 0, unobserve: 0, disconnect: 0 };
+      class FakeResizeObserver {
+        observe(element: Element) {
+          calls.observe++;
+          observed.add(element);
+        }
+        unobserve(element: Element) {
+          calls.unobserve++;
+          observed.delete(element);
+        }
+        disconnect() {
+          calls.disconnect++;
+          observed.clear();
+        }
+      }
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+      try {
+        await show(many(200));
+        const log = screen.getByRole('log');
+        const articles = () => new Set<Element>(screen.getAllByRole('article'));
+        expect(observed).toEqual(new Set([log, ...articles()]));
+        const first = calls.observe;
+        // A patch that changes no rendered message: nothing observed anew.
+        await patch([{ id: 'msg_199', role: 'user', text: 'Message 199 changed' }]);
+        expect(calls.observe).toBe(first);
+        layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+        scrollTo(log, 0);
+        await act(() => undefined);
+        expect(observed).toEqual(new Set([log, ...articles()]));
+        expect(calls.unobserve).toBeGreaterThan(0);
+        expect(calls.disconnect).toBe(0);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('asks for an older page again on a scroll when the request failed or got no answer', async () => {
+      vi.useFakeTimers();
+      await show(many(50, 100), { history: { older: true, loadingOlder: false } });
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 6000, clientHeight: 500, scrollTop: 5500 });
+      const requests = () =>
+        posted.filter((message) => (message as { type?: string }).type === 'loadOlder').length;
+      scrollTo(log, 50);
+      expect(requests()).toBe(1);
+      // It loads, then stops without a page (the request failed): no request until a scroll.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: true, loadingOlder: true },
+      });
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: true, loadingOlder: false },
+      });
+      expect(requests()).toBe(1);
+      scrollTo(log, 40);
+      expect(requests()).toBe(2);
+      // Dropped (no answer at all): again on a scroll after a while, not before.
+      scrollTo(log, 30);
+      expect(requests()).toBe(2);
+      vi.advanceTimersByTime(OLDER_RETRY_MS + 1);
+      scrollTo(log, 20);
+      expect(requests()).toBe(3);
+    });
+
+    it('keeps the message with the focus rendered when it scrolls out of the window (SPEC-PLAT-02)', async () => {
+      await show([assistant('msg_000', [tool()]), ...many(199, 1)]);
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 24_000, clientHeight: 500, scrollTop: 0 });
+      scrollTo(log, 0);
+      await act(() => undefined);
+      const button = screen.getByRole('button', { name: /^read src\/a.ts/ });
+      button.focus();
+      scrollTo(log, 12_000);
+      await act(() => undefined);
+      expect(screen.getAllByRole('article').length).toBeLessThan(40);
+      expect(button.isConnected).toBe(true);
+      expect(document.activeElement).toBe(button);
+      // Once the focus leaves the history, the message may go.
+      screen.getByRole('textbox').focus();
+      scrollTo(log, 15_000);
+      await act(() => undefined);
+      expect(button.isConnected).toBe(false);
+    });
+
+    it('keeps the first visible message in place when an older page comes in above it (scroll anchoring)', async () => {
+      await show(many(50, 100), { history: { older: true, loadingOlder: false } });
+      const log = screen.getByRole('log');
+      // The older messages are taller than the estimate the virtualizer has for them.
+      const { undo } = stack(log, (article) =>
+        Number((article.dataset.messageId ?? '').slice(4)) < 100 ? 300 : 100,
+      );
+      try {
+        // Twice: the first scroll measures the messages, the second lands on the measured layout.
+        scrollTo(log, 2050);
+        await act(() => undefined);
+        scrollTo(log, 2050);
+        await act(() => undefined);
+        const position = (id: string) => {
+          const article = log.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+          return article ? article.offsetTop - log.scrollTop : undefined;
+        };
+        expect(position('msg_120')).toBe(-50);
+        // Virtualized: the messages far below are spacer.
+        expect(log.querySelector('[data-message-id="msg_149"]')).toBeNull();
+        await host({
+          type: 'patch',
+          protocol: PROTOCOL,
+          history: { older: true, loadingOlder: false },
+          messages: many(50, 50),
+          order: [...many(50, 50), ...many(50, 100)].map((message) => message.id),
+        });
+        await act(() => undefined);
+        await act(() => undefined);
+        expect(position('msg_120')).toBe(-50);
+        expect(log.scrollTop).toBeGreaterThan(7000);
+        expect(screen.queryByRole('button', { name: 'Jump to latest' })).not.toBeNull();
+      } finally {
+        undo();
+      }
+    });
+
+    it('asks for the next older page once when the top is reached, and shows that it loads', async () => {
+      await show(many(50, 100), { history: { older: true, loadingOlder: false } });
+      const log = screen.getByRole('log');
+      layOut(log, { scrollHeight: 6000, clientHeight: 500, scrollTop: 5500 });
+      scrollTo(log, 3000);
+      expect(
+        posted.filter((message) => (message as { type?: string }).type === 'loadOlder'),
+      ).toEqual([]);
+      scrollTo(log, 100);
+      scrollTo(log, 50);
+      expect(
+        posted.filter((message) => (message as { type?: string }).type === 'loadOlder'),
+      ).toEqual([{ type: 'loadOlder', sessionID: 'ses_a' }]);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: true, loadingOlder: true },
+      });
+      expect(screen.getByText('Loading older messages...')).toBeTruthy();
+      // The older page comes in before the others.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: false, loadingOlder: false },
+        messages: many(50, 50),
+        order: [...many(50, 50), ...many(50, 100)].map((message) => message.id),
+      });
+      expect(screen.queryByText('Loading older messages...')).toBeNull();
+    });
+  });
+
+  describe('announcements (SPEC-PLAT-03)', () => {
+    const status = (value: 'idle' | 'working' | 'done' | 'error' | 'cancelled') =>
+      host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, status: value, statusText: value },
+      });
+    const region = () => root.querySelector('[aria-live="polite"]') as HTMLElement;
+
+    it('says when an answer starts and ends, once, and never the streaming text', async () => {
+      await show([{ id: 'msg_u', role: 'user', text: 'Go' }]);
+      expect(region().textContent).toBe('');
+      await status('working');
+      expect(region().textContent).toBe('OpenCode is answering');
+      await patch([assistant('msg_1', [text('Partial answer', 'streaming')], { streaming: true })]);
+      expect(region().textContent).toBe('OpenCode is answering');
+      await patch(
+        [
+          assistant('msg_1', [text('Partial answer, done')], { files: ['a.ts', 'b.ts'] }),
+          assistant('msg_2', [text('More')], { files: ['b.ts', 'c.ts'] }),
+        ],
+        { order: ['msg_u', 'msg_1', 'msg_2'] },
+      );
+      await status('done');
+      expect(region().textContent).toBe('Answer finished, 3 files changed');
+      await status('idle');
+      expect(region().textContent).toBe('Answer finished, 3 files changed');
+      await status('working');
+      await status('error');
+      expect(region().textContent).toBe('The answer failed');
+      await status('working');
+      await status('cancelled');
+      expect(region().textContent).toBe('The answer was stopped');
+    });
+
+    it('reads the finished answer once with a screen reader', async () => {
+      document.body.classList.add('vscode-using-screen-reader');
+      await show([{ id: 'msg_u', role: 'user', text: 'Go' }]);
+      await status('working');
+      await patch([assistant('msg_1', [text('The **fix** is in `a.ts`.')])], {
+        order: ['msg_u', 'msg_1'],
+      });
+      await status('done');
+      expect(region().textContent).toBe('Answer finished. The fix is in a.ts.');
+    });
+  });
+});

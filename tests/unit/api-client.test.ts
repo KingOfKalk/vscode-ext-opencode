@@ -177,6 +177,25 @@ describe('requests (SPEC-API-01)', () => {
       'limit=200&cursor=c2',
     ]);
   });
+  it('pages the history: 50 messages, an older cursor only after a full page (SPEC-API-10)', async () => {
+    const full = Array.from({ length: 50 }, (_, index) => ({ id: `m${String(index)}` }));
+    const { api, calls } = client([
+      json(200, { data: full, cursor: { next: 'older-1', previous: 'p' } }),
+      json(200, { data: [{ id: 'm50' }], cursor: { next: 'older-2' } }),
+      json(200, { data: full, cursor: { next: null } }),
+    ]);
+    expect((await api.messagePage('ses_a')).older).toBe('older-1');
+    // OpenCode gives a cursor on the last page too: a page that is not full has nothing older.
+    expect(await api.messagePage('ses_a', { cursor: 'older-1' })).toEqual({
+      messages: [{ id: 'm50' }],
+    });
+    expect((await api.messagePage('ses_a')).older).toBeUndefined();
+    expect(calls.map((call) => call.url.split('?')[1])).toEqual([
+      'limit=50',
+      'limit=50&cursor=older-1',
+      'limit=50',
+    ]);
+  });
 });
 
 describe('timeout and retry (SPEC-API-01)', () => {

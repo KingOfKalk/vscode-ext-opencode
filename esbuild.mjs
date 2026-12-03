@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { bundledPackages } from './scripts/bundled-packages.mjs';
 
 const ROOT = import.meta.dirname;
 
@@ -44,18 +45,14 @@ const webview = await build({
   logLevel: 'info',
 });
 
-// The licenses of the packages in the webview bundle, from esbuild's list of its inputs.
-const packages = new Map();
-for (const input of Object.keys(webview.metafile.inputs)) {
-  const match = /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(input);
-  if (match) packages.set(match[1], join(ROOT, 'node_modules', match[1]));
-}
-const notices = [...packages]
-  .sort(([a], [b]) => a.localeCompare(b))
-  .map(([name, dir]) => {
+// The licenses of the packages in the webview bundle, from esbuild's list of its inputs; a nested
+// package (`markdown-it/node_modules/entities`) is its own.
+const notices = bundledPackages(Object.keys(webview.metafile.inputs))
+  .map(({ name, dir: relativeDir }) => ({ name, dir: join(ROOT, relativeDir) }))
+  .map(({ name, dir }) => {
     const { version, license } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     // The codicons have two: CC-BY-4.0 for the icons (the font) and MIT for the code (the CSS).
-    const files = readdirSync(dir).filter((file) => /^LICENSE(-[A-Z]+)?$/.test(file));
+    const files = readdirSync(dir).filter((file) => /^LICENSE(-[A-Z]+)?(\.(txt|md))?$/.test(file));
     if (files.length === 0) throw new Error(`${name} has no LICENSE file`);
     const text = files.map((file) => readFileSync(join(dir, file), 'utf8').trim()).join('\n\n');
     return `${name} ${version} (${license})\n\n${text}\n`;

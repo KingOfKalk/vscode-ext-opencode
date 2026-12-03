@@ -1,43 +1,48 @@
 // The chat editor app (SPEC-CHAT-02): header, history and input box, rendered from what the host
 // sends. Every text from outside (titles, messages) is a text node: Preact escapes it, nothing is
-// set as HTML (SPEC-CHAT-03 AC-3). Buttons run contributed commands through the host (FR-UI-01).
-// Every element carries its stable ID and state (elements.ts, docs/ui-elements.md); classes are
-// for styling only, prefixed `oc-`, and never name a state.
+// set as HTML (SPEC-CHAT-03 AC-3); Markdown is rendered from markdown-it's tokens (markdown.tsx).
+// Buttons run contributed commands through the host (FR-UI-01); the commands that act in the
+// history come back as `run` and are carried out here. Every element carries its stable ID and
+// state (elements.ts, docs/ui-elements.md); classes are for styling only, prefixed `oc-`, and
+// never name a state.
 import { useSignalEffect } from '@preact/signals';
 import { render } from 'preact';
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
-  type ScrollAnchor,
+  PROTOCOL,
+  type RunMessage,
   type ViewMessage,
-  type ViewPart,
   WEBVIEW_ACTIONS,
+  type WebviewAction,
 } from '../chat/protocol';
-import { type ElementId, elementProps } from './elements';
+import type { DisplayStatus } from '../store/status';
+import { elementProps } from './elements';
+import { type HistoryControls, History } from './history';
+import { CODE_OF, type MarkdownContext, plainText } from './markdown';
+import { Codicon, type PartsContext } from './parts';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
 export const SAVE_DELAY_MS = 300;
-/** FR-CHAT-22: within this distance of the bottom, new content keeps the history at the bottom. */
-const FOLLOW_PX = 40;
-/** The messages of the history, for the scroll anchor. */
-const MESSAGES = '[data-message-id]';
 
 interface Props {
   state: ChatState;
   api: WebviewApi;
   /** Called after any change of the view state: the draft or the scroll position. */
   changed: () => void;
-  /** The scroll anchor of the history, for the saved state. */
-  anchor: { current: () => ScrollAnchor | undefined };
+  /** What the app can do with the history: jump to the latest, read the scroll anchor. */
+  controls: { current: HistoryControls };
 }
 
-/** A codicon (the icon font's own `codicon codicon-*` classes); `~spin` spins it. */
-function Codicon({ id, name }: { id: ElementId; name: string }) {
-  const [icon, modifier] = name.split('~');
-  const classes = ['codicon', `codicon-${icon ?? ''}`];
-  if (modifier) classes.push(`codicon-modifier-${modifier}`);
-  return <span {...elementProps(id)} class={classes.join(' ')} aria-hidden="true" />;
+/** Posts the command message of a button (FR-UI-01), with the argument of its action. */
+function postCommand(
+  api: WebviewApi,
+  sessionID: string,
+  action: WebviewAction,
+  args: { text?: string; block?: string } = {},
+): void {
+  api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
 }
 
 function Header({ state, api }: Props) {
@@ -70,7 +75,7 @@ function Header({ state, api }: Props) {
           <span {...elementProps('chat.connection-text')}>{connection.text}</span>
           {connection.retry && (
             <button
-              {...elementProps(WEBVIEW_ACTIONS.retry.element)}
+              {...elementProps('chat.retry')}
               class="oc-button"
               type="button"
               onClick={() =>
@@ -90,146 +95,87 @@ function Header({ state, api }: Props) {
   );
 }
 
-function PartView({ part, strings }: { part: ViewPart; strings: ChatStrings }) {
-  switch (part.kind) {
-    case 'text':
-      return (
-        <p {...elementProps('chat.text-part', part.state)} class="oc-text">
-          {part.text}
-        </p>
-      );
-    case 'reasoning':
-      return (
-        <div {...elementProps('chat.reasoning-part', part.state)} class="oc-reasoning">
-          <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
-            {strings.thinking}
-          </h3>
-          <p {...elementProps('chat.reasoning-text')} class="oc-text">
-            {part.text}
-          </p>
-        </div>
-      );
-    case 'tool':
-      return (
-        <p {...elementProps('chat.tool-part', part.status)} class="oc-tool">
-          <Codicon id="chat.tool-icon" name="tools" />
-          <span {...elementProps('chat.tool-name')}>{format(strings.tool, part.name)}</span>
-        </p>
-      );
-    case 'unknown':
-      return (
-        <p {...elementProps('chat.unknown-part')} class="oc-unknown">
-          {format(strings.unknownPart, part.type)}
-        </p>
-      );
-  }
+/** Statuses during which an answer is under way (SPEC-API-06). */
+const ANSWERING: readonly DisplayStatus[] = [
+  'working',
+  'waiting-permission',
+  'waiting-answer',
+  'waiting-review',
+];
+
+/** The assistant messages of the last turn: those after the last user message. */
+function lastTurn(messages: readonly ViewMessage[]): ViewMessage[] {
+  const start = messages.findLastIndex((message) => message.role === 'user');
+  return messages.slice(start + 1).filter((message) => message.role === 'assistant');
 }
 
-function MessageView({ message, strings }: { message: ViewMessage; strings: ChatStrings }) {
-  const heading = `oc-heading-${message.id}`;
-  const props =
-    message.role === 'user'
-      ? elementProps('chat.user-message')
-      : elementProps(
-          'chat.assistant-message',
-          message.incomplete ? 'incomplete' : message.streaming ? 'streaming' : 'complete',
-        );
-  return (
-    <article
-      {...props}
-      class={`oc-message oc-message-${message.role}`}
-      data-message-id={message.id}
-      aria-labelledby={heading}
-      aria-busy={message.streaming ? 'true' : undefined}
-    >
-      <h2 {...elementProps('chat.message-heading')} class="oc-role" id={heading}>
-        {message.role === 'user' ? strings.you : strings.assistant}
-      </h2>
-      {message.role === 'user' ? (
-        <p {...elementProps('chat.user-text')} class="oc-text">
-          {message.text ?? ''}
-        </p>
-      ) : (
-        (message.parts ?? []).map((part, index) => (
-          <PartView key={index} part={part} strings={strings} />
-        ))
-      )}
-    </article>
-  );
+/** "Answer finished", with the number of files the turn changed. */
+function finished(strings: ChatStrings, turn: readonly ViewMessage[]): string {
+  const files = new Set(turn.flatMap((message) => message.files ?? []));
+  if (files.size === 0) return strings.answerFinished;
+  return files.size === 1
+    ? strings.answerFinishedFile
+    : format(strings.answerFinishedFiles, String(files.size));
 }
 
-function History({ state, changed, anchor }: Props) {
-  const ref = useRef<HTMLElement>(null);
-  const follow = useRef(true);
-  const messages = state.messages.value;
-  const strings = state.strings.value;
-
-  anchor.current = () => {
-    const history = ref.current;
-    if (!history) return undefined;
-    for (const article of history.querySelectorAll<HTMLElement>(MESSAGES)) {
-      if (article.offsetTop + article.offsetHeight > history.scrollTop) {
-        return {
-          messageID: article.dataset.messageId ?? '',
-          offset: history.scrollTop - article.offsetTop,
-        };
+/**
+ * The polite live region of SPEC-PLAT-03: "OpenCode is answering" when an answer starts, a short
+ * summary when it ends, and errors; never the streaming text. With a screen reader
+ * (`vscode-using-screen-reader` on the body), the finished answer is read once.
+ */
+function Announcer({ state }: { state: ChatState }) {
+  const [said, setSaid] = useState({ text: '', count: 0 });
+  const last = useRef<DisplayStatus | undefined>(undefined);
+  useSignalEffect(() => {
+    const session = state.session.value;
+    const strings = state.strings.value;
+    if (!session || !strings) return;
+    const before = last.current;
+    last.current = session.status;
+    // Nothing on the first status (a restored or reopened editor) and nothing without a change.
+    if (before === undefined || before === session.status) return;
+    const was = ANSWERING.includes(before);
+    const is = ANSWERING.includes(session.status);
+    let text: string | undefined;
+    if (is && !was) {
+      text = strings.answering;
+    } else if (was && !is) {
+      const turn = lastTurn(state.messages.peek());
+      if (session.status === 'error') text = strings.answerFailed;
+      else if (session.status === 'cancelled' || session.status === 'interrupted')
+        text = strings.answerStopped;
+      else {
+        text = finished(strings, turn);
+        if (document.body.classList.contains('vscode-using-screen-reader')) {
+          const answer = turn
+            .flatMap((message) => message.parts ?? [])
+            .map((part) => (part.kind === 'text' ? plainText(part.text) : ''))
+            .filter((part) => part !== '')
+            .join('\n');
+          if (answer !== '') text = `${text}. ${answer}`;
+        }
       }
     }
-    return undefined;
-  };
-
-  // After a render: back to the saved position once, else stay at the bottom while following.
-  useLayoutEffect(() => {
-    const history = ref.current;
-    if (!history) return;
-    const saved = state.scrollAnchor.peek();
-    if (saved) {
-      const target = [...history.querySelectorAll<HTMLElement>(MESSAGES)].find(
-        (article) => article.dataset.messageId === saved.messageID,
-      );
-      if (target) {
-        state.scrollAnchor.value = undefined;
-        history.scrollTop = target.offsetTop + saved.offset;
-        follow.current = false;
-        return;
-      }
-      if (messages.length === 0) return;
-      state.scrollAnchor.value = undefined;
+    if (text !== undefined) {
+      const announced = text;
+      setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
     }
-    if (follow.current) history.scrollTop = history.scrollHeight;
-  }, [messages, state]);
-
-  if (!strings) return null;
+  });
   return (
-    <section
-      {...elementProps('chat.history')}
-      ref={ref}
-      class="oc-history"
-      role="log"
-      aria-label={strings.history}
-      // Streaming text is not read out token by token (SPEC-PLAT-03); a later sub-issue adds
-      // the live regions that announce the start and end of an answer.
-      aria-live="off"
-      // Focusable, so the keyboard can scroll it (SPEC-PLAT-02).
-      tabIndex={0}
-      onScroll={() => {
-        const history = ref.current;
-        if (!history) return;
-        follow.current =
-          history.scrollHeight - history.scrollTop - history.clientHeight <= FOLLOW_PX;
-        changed();
-      }}
+    <div
+      {...elementProps('chat.announcer')}
+      class="oc-visually-hidden"
+      aria-live="polite"
+      aria-atomic="false"
+      aria-relevant="additions"
     >
-      {messages.length === 0 ? (
-        <p {...elementProps('chat.history-empty')} class="oc-empty">
-          {strings.empty}
+      {said.text !== '' && (
+        // A new element per announcement, so that the same text is read again.
+        <p key={said.count} {...elementProps('chat.announcement')}>
+          {said.text}
         </p>
-      ) : (
-        messages.map((message) => (
-          <MessageView key={message.id} message={message} strings={strings} />
-        ))
       )}
-    </section>
+    </div>
   );
 }
 
@@ -283,7 +229,7 @@ function Deleted({ state, api }: Props) {
     <div {...elementProps('chat.deleted-notice')} class="oc-deleted" role="alert">
       <p {...elementProps('chat.deleted-text')}>{strings.deleted}</p>
       <button
-        {...elementProps(WEBVIEW_ACTIONS.close.element)}
+        {...elementProps('chat.close')}
         ref={close}
         class="oc-button"
         type="button"
@@ -302,15 +248,46 @@ function Deleted({ state, api }: Props) {
 }
 
 export function App(props: Props) {
-  const { state } = props;
+  const { state, api } = props;
   const session = state.session.value;
   const strings = state.strings.value;
+  const language = state.language.value;
+  const expanded = state.expanded.value;
+  const showAll = state.showAll.value;
+  const sessionID = state.sessionID.value;
+  // One object while nothing in it changes: the messages render again only when it does.
+  const markdown = useMemo<MarkdownContext | undefined>(
+    () =>
+      strings && sessionID !== undefined
+        ? {
+            task: strings.task,
+            plainText: strings.plainText,
+            copy: strings.copy,
+            copyCode: (text) => postCommand(api, sessionID, WEBVIEW_ACTIONS.copyCode, { text }),
+          }
+        : undefined,
+    [strings, sessionID, api],
+  );
+  const context = useMemo<PartsContext | undefined>(
+    () =>
+      strings && markdown && sessionID !== undefined
+        ? {
+            strings,
+            language,
+            markdown,
+            expanded,
+            showAll,
+            command: (action, args) => postCommand(api, sessionID, action, args),
+          }
+        : undefined,
+    [strings, language, markdown, expanded, showAll, sessionID, api],
+  );
   // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
   useSignalEffect(() => {
     document.documentElement.lang = state.language.value;
     if (state.theme.value) document.body.dataset.theme = state.theme.value;
   });
-  if (!session || !strings) return null;
+  if (!session || !strings || !context) return null;
   return (
     <div {...elementProps('chat.app')} class="oc-chat">
       <Header {...props} />
@@ -325,10 +302,17 @@ export function App(props: Props) {
         </>
       ) : (
         <>
-          <History {...props} />
+          <History
+            state={state}
+            api={api}
+            changed={props.changed}
+            controls={props.controls}
+            context={context}
+          />
           <Input {...props} />
         </>
       )}
+      <Announcer state={state} />
     </div>
   );
 }
@@ -352,17 +336,73 @@ function interceptLinks(target: Document, api: WebviewApi): () => void {
   };
 }
 
+/** The block a command without one acts on: the one that has the focus. */
+function focusedBlock(): string | undefined {
+  const active = document.activeElement;
+  const block = active instanceof Element ? active.closest<HTMLElement>('[data-block]') : null;
+  return block?.dataset.block;
+}
+
+/**
+ * Carries out a command that acts in the history (FR-UI-01): from a button, the block it names;
+ * from the Command Palette or a keybinding, the block or code block that has the focus.
+ */
+function run(
+  message: RunMessage,
+  state: ChatState,
+  api: WebviewApi,
+  root: HTMLElement,
+  controls: HistoryControls,
+): void {
+  const block = typeof message.block === 'string' ? message.block : focusedBlock();
+  switch (message.action) {
+    case 'toggleBlock': {
+      if (block === undefined) return;
+      const toggle = [
+        ...root.querySelectorAll<HTMLElement>('button[aria-expanded][data-block]'),
+      ].find((button) => button.dataset.block === block);
+      if (toggle) state.setExpanded(block, toggle.getAttribute('aria-expanded') !== 'true');
+      return;
+    }
+    case 'showAll':
+      if (block !== undefined) state.showAllOf(block);
+      return;
+    case 'jumpToLatest':
+      controls.jump();
+      return;
+    case 'copyCode': {
+      const active = document.activeElement;
+      const focused = active instanceof Element ? active.closest('[data-code-block]') : null;
+      const target = focused ?? [...root.querySelectorAll('[data-code-block]')].at(-1);
+      const code = target ? CODE_OF.get(target) : undefined;
+      const sessionID = state.sessionID.peek();
+      if (code !== undefined && sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.copyCode, { text: code });
+      }
+      return;
+    }
+  }
+}
+
+const isRun = (value: unknown): value is RunMessage =>
+  typeof value === 'object' &&
+  value !== null &&
+  (value as { type?: unknown }).type === 'run' &&
+  (value as { protocol?: unknown }).protocol === PROTOCOL;
+
 /**
  * Starts the app in `root`: restores the view state VS Code kept, listens to the host, and tells
  * it that it is ready. Returns a function that stops it (for the tests).
  */
 export function start(api: WebviewApi, root: HTMLElement): () => void {
   const state = new ChatState(restoredState(api.getState()));
-  const anchor: Props['anchor'] = { current: () => undefined };
+  const controls: Props['controls'] = {
+    current: { jump: () => undefined, anchor: () => undefined },
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
   const keep = () => {
-    const saved = state.saved(anchor.current() ?? state.scrollAnchor.peek());
+    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek());
     if (saved) api.setState(saved);
     return saved;
   };
@@ -370,7 +410,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   const report = () => {
     clearTimeout(timer);
     timer = undefined;
-    const saved = state.saved(anchor.current() ?? state.scrollAnchor.peek());
+    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek());
     if (saved) api.postMessage({ type: 'stateSaved', state: saved });
   };
   /** Both at once: on init, a handed-over draft and when the webview is hidden. */
@@ -383,6 +423,10 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
     timer = setTimeout(report, SAVE_DELAY_MS);
   };
   const onMessage = (event: MessageEvent) => {
+    if (isRun(event.data)) {
+      run(event.data, state, api, root, controls.current);
+      return;
+    }
     const known = state.apply(event.data);
     const type = (event.data as { type?: unknown }).type;
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
@@ -395,7 +439,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   window.addEventListener('message', onMessage);
   document.addEventListener('visibilitychange', onVisibility);
   const stopLinks = interceptLinks(document, api);
-  render(<App state={state} api={api} changed={changed} anchor={anchor} />, root);
+  render(<App state={state} api={api} changed={changed} controls={controls} />, root);
   api.postMessage({ type: 'ready' });
   return () => {
     clearTimeout(timer);
