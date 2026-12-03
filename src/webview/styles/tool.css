@@ -90,7 +90,9 @@
   white-space: nowrap;
 }
 
-.oc-tool[data-oc-state='error'] .oc-tool-status {
+.oc-tool[data-oc-state='error'] .oc-tool-status,
+/* A `subagent` row whose subagent failed (SPEC-SUB-02): the call itself completed. */
+.oc-tool-status[data-oc-state='failed'] {
   color: var(--vscode-errorForeground);
 }
 

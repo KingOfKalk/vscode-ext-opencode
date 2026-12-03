@@ -252,6 +252,88 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     );
   });
 
+  describe('SPEC-SUB-02: the subagent call names its child in `metadata.sessionID` of its first progress event and its result, which the durable record keeps; the child record has the outcome and its busy and idle times', () => {
+    /** A `subagent` call whose child answers or hangs; resolves when the child's execution ended. */
+    async function run(child: 'answers' | 'stopped') {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const parent = await createSession(instance, sandbox.work);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        child === 'answers'
+          ? { kind: 'text', when: fromUser('CHILD'), text: 'Child result.' }
+          : { kind: 'hang', when: fromUser('CHILD') },
+      );
+      await prompt(instance, parent.id, { text: 'PARENT' });
+      const created = await stream.waitFor(
+        'child session.created',
+        (event) => event.type === 'session.created' && event.data.parentID === parent.id,
+      );
+      const childID = created.data.sessionID as string;
+      const call = (type: string) =>
+        stream.waitFor(
+          `the subagent call's ${type}`,
+          (event) => event.type === type && event.data.sessionID === parent.id,
+        );
+      const progress = await call('session.tool.progress');
+      const success = await call('session.tool.success');
+      // The first progress event names the child; the call returns at once (SPEC-SUB-04).
+      expect(eventsOf(stream, parent.id).find((e) => e.type === 'session.tool.progress')).toBe(
+        progress,
+      );
+      expect(progress.data.metadata).toMatchObject({ sessionID: childID });
+      expect(success.data.metadata).toMatchObject({ sessionID: childID });
+      expect(success.data.content[0].text).toContain(`sessionID: ${childID}`);
+      if (child === 'stopped') {
+        await asked(mock, 'CHILD');
+        // While it works: a busy time, no idle time and no outcome yet.
+        const working = (await instance.api('GET', `/api/session/${childID}`)).body.data;
+        expect(working.time.busy).toEqual(expect.any(Number));
+        expect(working.time.idle).toBeUndefined();
+        expect(working.outcome).toBeUndefined();
+        await instance.api('POST', `/api/session/${childID}/interrupt`);
+      }
+      const end = await executionEnd(stream, childID);
+      const started = await stream.waitFor(
+        'the child execution started',
+        (event) => event.type === 'session.execution.started' && event.data.sessionID === childID,
+      );
+      const history = (await instance.api('GET', `/api/session/${parent.id as string}/message`))
+        .body.data as any[];
+      const record = history
+        .flatMap((message) => (message.type === 'assistant' ? message.content : []))
+        .find((part: any) => part.type === 'tool' && part.name === 'subagent');
+      expect(record).toMatchObject({
+        state: { status: 'completed', metadata: { sessionID: childID } },
+      });
+      const session = (await instance.api('GET', `/api/session/${childID}`)).body.data;
+      // The record's times are those of the child's execution events.
+      expect(session).toMatchObject({
+        parentID: parent.id,
+        time: { busy: started.created, idle: end.created },
+      });
+      mock.release();
+      return { end, session };
+    }
+
+    it('a child that answers: succeeded', async () => {
+      const { end, session } = await run('answers');
+      expect(end.type).toBe('session.execution.succeeded');
+      expect(session.outcome).toBe('succeeded');
+    });
+
+    it('a child that is stopped: interrupted', async () => {
+      const { end, session } = await run('stopped');
+      expect(end.type).toBe('session.execution.interrupted');
+      expect(session.outcome).toBe('interrupted');
+    });
+  });
+
   it('SPEC-SUB-05: an interrupted child sends a cancelled result to the parent and starts a parent turn', async () => {
     const { mock, sandbox } = await prepare();
     const instance = await startOpencode({ binary, sandbox });

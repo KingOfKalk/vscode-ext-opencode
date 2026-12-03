@@ -17,10 +17,13 @@
 // else its own ID) that is not `needs_auth`, (b) it is the built-in `opencode` provider with a
 // model, or (c) OpenCode reports it `enabled`. On 2.4.x (c) holds for everything listed, so `none`
 // needs a catalog that lists models of providers that are not enabled and have no login.
-// A catalog without models or providers is not loaded yet: it is read again a few times; if it
-// stays empty the state is `unknown`, and the catalog events (`models-dev.refreshed` among them)
-// read it again when it loads late. No VS Code API here: the unit tests drive it with fakes and
-// fake timers.
+// The free provider is always active unless the config disables it (`disabled_providers`); with it
+// disabled and nothing else configured, providers and models are both empty, which looks the same
+// as a catalog that has not loaded. An empty catalog is read again a few times; if it stays empty
+// the state is `none` (owner decision 2026-12-03), and the catalog events (`models-dev.refreshed`
+// among them) read it again when it loads late. A catalog with only one of the two lists is a
+// load in progress and ends `unknown`. No VS Code API here: the unit tests drive it with fakes
+// and fake timers.
 import type { StoreChange } from '../store/store';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
@@ -28,18 +31,23 @@ import { OpenCodeError } from './errors';
 import { isRecord, records, str } from './json';
 
 /**
- * `unknown`: not connected, the last call failed, or the catalog stayed empty; `checking`: the
- * first answer of this connection is on its way; `ok`: a provider is set up; `none`: the catalog
- * is loaded and none is, so the view says how to set one up (SPEC-CFG-09). Nothing is blocked in
- * any state.
+ * `unknown`: not connected, the last call failed, or the catalog stayed half loaded; `checking`:
+ * the first answer of this connection is on its way; `ok`: a provider is set up; `none`: none is
+ * (the catalog lists no usable model, or stayed empty after the re-reads: the free provider is
+ * off and nothing else is configured), so the view says how to set one up (SPEC-CFG-09). Nothing
+ * is blocked in any state.
  */
 export type ProviderState = 'unknown' | 'checking' | 'ok' | 'none';
 
-/** An empty catalog is asked for again after these waits; then the state is `unknown`. */
+/** An empty catalog is asked for again after these waits; if it stays empty the state is `none`. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
-/** `loading`: the catalog of the location has not loaded yet (no models or no providers). */
-export type Verdict = 'loading' | 'ok' | 'none';
+/**
+ * `empty`: neither providers nor models (not loaded yet, or the free provider is off and nothing
+ * else is configured; only the re-reads tell); `loading`: only one of the two lists is there, a
+ * load in progress.
+ */
+export type Verdict = 'empty' | 'loading' | 'ok' | 'none';
 
 /** The free provider that OpenCode ships; it needs no login. */
 export const FREE_PROVIDER = 'opencode';
@@ -56,6 +64,7 @@ function isUsable(connection: unknown): boolean {
  * the fields named above are read, a model counts unless it says `enabled: false`.
  */
 export function judgeCatalog(catalog: Catalog): Verdict {
+  if (catalog.models.length === 0 && catalog.providers.length === 0) return 'empty';
   if (catalog.models.length === 0 || catalog.providers.length === 0) return 'loading';
   const connected = new Set(
     catalog.integrations
@@ -195,19 +204,21 @@ export class ProviderCheck {
 
   private async read(run: number, signal: AbortSignal): Promise<void> {
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
+    let pending!: 'empty' | 'loading';
     for (let attempt = 0; ; attempt++) {
       const client = this.options.connection.client;
       if (!client) return;
       try {
         const verdict = judgeCatalog(await client.catalog(this.options.directory(), signal));
         if (run !== this.run) return;
-        if (verdict !== 'loading') {
+        if (verdict !== 'empty' && verdict !== 'loading') {
           if (verdict === 'none') {
             this.options.log.debug('No provider of OpenCode is set up');
           }
           this.set(verdict);
           return;
         }
+        pending = verdict;
       } catch (error) {
         if (run !== this.run) return;
         this.options.log.warn(
@@ -222,10 +233,17 @@ export class ProviderCheck {
       await abortableSleep(delay, signal);
       if (run !== this.run) return;
     }
-    // The catalog is still empty: it may load later (`models-dev.refreshed` and the other catalog
-    // events read it again). That says nothing about the providers, so nothing is blocked.
-    this.options.log.debug('The catalog of OpenCode is still empty');
-    this.set('unknown');
+    // Still empty after the re-reads: the free provider is off and nothing else is configured
+    // (owner decision 2026-12-03), so the hint shows. If the catalog only loads late, the catalog
+    // events (`models-dev.refreshed` and the others) read it again and correct this. A half
+    // loaded one says nothing about the providers. Nothing is blocked either way.
+    if (pending === 'empty') {
+      this.options.log.debug('The catalog of OpenCode stayed empty: no provider is set up');
+      this.set('none');
+    } else {
+      this.options.log.debug('The catalog of OpenCode is only partly loaded');
+      this.set('unknown');
+    }
   }
 
   private set(state: ProviderState): void {

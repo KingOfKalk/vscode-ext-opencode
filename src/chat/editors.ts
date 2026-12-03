@@ -559,7 +559,7 @@ export class ChatEditors implements vscode.Disposable {
   private viewState(chat: ChatPanel): ViewState {
     return {
       ...this.viewHead(chat),
-      messages: viewMessages(this.deps.store.messages(chat.sessionID), t),
+      messages: viewMessages(this.deps.store.messages(chat.sessionID), t, this.deps.store),
     };
   }
 
@@ -571,7 +571,7 @@ export class ChatEditors implements vscode.Disposable {
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages: store.messages(sessionID),
       version: (id) => store.messageVersion(sessionID, id),
-      view: (message) => viewMessage(message, t),
+      view: (message) => viewMessage(message, t, store),
     });
     if (patch) chat.post(patch);
   }

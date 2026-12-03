@@ -48,7 +48,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.user-message` | User message | history | one message of the user (`article`), its text in a box | – |
 | `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline | `streaming`, `complete`, `incomplete` |
 | `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading) | – |
-| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended; `running`: a tool call or text that runs or streams (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
+| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 | `chat.text-part` | Text part | assistant message | answer text | `streaming`, `done`, `incomplete` |
 | `chat.part-gap` | Gap marker | first line of a text or reasoning, start of a tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
@@ -87,14 +87,14 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it. "Thinking" while it streams, then "Thought for N s" (or "Thought") | `expanded` |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
-| `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08) | `streaming`, `running`, `completed`, `error`, `interrupted` |
+| `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08). The state is the call's own, also in a `subagent` row (its call ends at once) | `streaming`, `running`, `completed`, `error`, `interrupted` |
 | `chat.tool-toggle` | Tool button | tool call | icon, name, target, status and duration; expands or collapses the call: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.tool-icon` | Tool icon | tool button | the codicon of the tool | – |
 | `chat.tool-name` | Tool name | tool button | the name of the tool | – |
 | `chat.tool-target` | Tool target | tool button | what the call works on (SPEC-CHAT-04) | – |
-| `chat.tool-status` | Tool status | tool button | the status in words | – |
-| `chat.tool-status-icon` | Tool status icon | tool status | spinner, check or error | – |
-| `chat.tool-duration` | Duration | tool button | how long the call took, once it ended | – |
+| `chat.tool-status` | Tool status | tool button | the status in words. In a `subagent` row whose child session is known, the child's (SPEC-SUB-02): "Working..." while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (stopped) or "Interrupted" (the server ended); the state says which. Other rows have no state | `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
+| `chat.tool-status-icon` | Tool status icon | tool status | spinner, check, error or slashed circle; a bell while a subagent waits for you | – |
+| `chat.tool-duration` | Duration | tool button | how long the call took, once it ended; in a `subagent` row with its child's status, how long the child ran, once it ended | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |
 | `chat.tool-input-label` | Input label | tool details | "Input" | – |
 | `chat.tool-input` | Input | tool details | the input as JSON | – |

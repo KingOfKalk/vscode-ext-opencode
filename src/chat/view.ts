@@ -28,7 +28,7 @@ import type {
 } from './protocol';
 import { PROTOCOL } from './protocol';
 import { ABORTED, viewError } from './errors';
-import { displayJson, viewTool } from './tools';
+import { displayJson, type SubagentSource, viewTool } from './tools';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
 export const TITLE_LENGTH = 40;
@@ -163,7 +163,7 @@ export function viewConnection(
   return view;
 }
 
-function viewPart(part: Part, t: Translate): ViewPart {
+function viewPart(part: Part, t: Translate, children?: SubagentSource): ViewPart {
   switch (part.kind) {
     case 'text':
     case 'reasoning': {
@@ -177,7 +177,7 @@ function viewPart(part: Part, t: Translate): ViewPart {
       return view;
     }
     case 'tool':
-      return viewTool(part, t);
+      return viewTool(part, t, children);
     case 'unknown':
       return { kind: 'unknown', type: part.type, json: displayJson(part.raw) };
   }
@@ -187,13 +187,17 @@ function viewPart(part: Part, t: Translate): ViewPart {
  * A message as the history shows it: user and assistant messages; undefined for other durable
  * records (the end of a turn, compaction, shell), which come with the next sub-issues.
  */
-export function viewMessage(message: Message, t: Translate): ViewMessage | undefined {
+export function viewMessage(
+  message: Message,
+  t: Translate,
+  children?: SubagentSource,
+): ViewMessage | undefined {
   if (message.kind === 'user') return { id: message.id, role: 'user', text: message.text };
   if (message.kind !== 'assistant') return undefined;
   const view: ViewMessage = {
     id: message.id,
     role: 'assistant',
-    parts: message.parts.map((part) => viewPart(part, t)),
+    parts: message.parts.map((part) => viewPart(part, t, children)),
   };
   // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.
   if (message.incomplete) view.incomplete = true;
@@ -208,9 +212,13 @@ export function viewMessage(message: Message, t: Translate): ViewMessage | undef
 }
 
 /** The messages the history shows, oldest first. */
-export function viewMessages(messages: readonly Message[], t: Translate): ViewMessage[] {
+export function viewMessages(
+  messages: readonly Message[],
+  t: Translate,
+  children?: SubagentSource,
+): ViewMessage[] {
   return messages
-    .map((message) => viewMessage(message, t))
+    .map((message) => viewMessage(message, t, children))
     .filter((view): view is ViewMessage => view !== undefined);
 }
 

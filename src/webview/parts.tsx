@@ -3,7 +3,7 @@
 // expanded while its step runs and collapsed afterwards, or a plain row when it has no text (a
 // provider that keeps it to itself): "Thinking...", then "Thought for N s"; one collapsed block
 // per tool call (icon, name, target, status, duration; expanded: input and output, the output cut
-// after 200 lines);
+// after 200 lines), a `subagent` call with the status and duration of its child (SPEC-SUB-02);
 // a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
 // `aria-expanded`; they run `opencode.chat.toggleBlock` through the host (FR-UI-01), and the host
 // has the webview carry it out (`run`, app.tsx). The user's choice wins over the default. An answer
@@ -13,6 +13,7 @@ import {
   type ChatStrings,
   type ViewMessage,
   type ViewPart,
+  type ViewSubagentStatus,
   type ViewTool,
   WEBVIEW_ACTIONS,
   type WebviewAction,
@@ -133,6 +134,25 @@ const STATUS_ICONS: Record<ViewTool['status'], string> = {
   interrupted: 'circle-slash',
 };
 
+/** A `subagent` row with its child's status (SPEC-SUB-02): the dot and the status icon. */
+const SUBAGENT_DOTS: Record<ViewSubagentStatus, DotState> = {
+  working: 'running',
+  waiting: 'running',
+  done: 'done',
+  failed: 'error',
+  cancelled: 'interrupted',
+  interrupted: 'interrupted',
+};
+
+const SUBAGENT_ICONS: Record<ViewSubagentStatus, string> = {
+  working: 'loading~spin',
+  waiting: 'bell',
+  done: 'check',
+  failed: 'error',
+  cancelled: 'circle-slash',
+  interrupted: 'circle-slash',
+};
+
 /** A duration in seconds with two significant digits, in the display language: "0.32 s". */
 function seconds(ms: number, context: PartsContext): string {
   let number: string;
@@ -162,10 +182,14 @@ function ToolBlock({
   const lines = part.output?.replace(/\n$/, '').split('\n') ?? [];
   const cut = lines.length > OUTPUT_LINES && !context.showAll.has(block);
   const duration = part.duration === undefined ? undefined : seconds(part.duration, context);
+  // A `subagent` row says how its child is doing, not its call, which ends at once (SPEC-SUB-02).
+  const { subagent } = part;
+  const status =
+    subagent === undefined ? strings.toolStatus[part.status] : strings.subagentStatus[subagent];
   // "read src/a.ts, Done, 0.1 s": what the block shows, as one name (SPEC-PLAT-03).
   const label = [
     part.target === undefined ? part.name : `${part.name} ${part.target}`,
-    strings.toolStatus[part.status],
+    status,
     duration,
   ]
     .filter((piece) => piece !== undefined)
@@ -176,7 +200,7 @@ function ToolBlock({
       class="oc-step oc-tool"
       data-block={block}
     >
-      <StepDot state={TOOL_DOTS[part.status]} />
+      <StepDot state={subagent === undefined ? TOOL_DOTS[part.status] : SUBAGENT_DOTS[subagent]} />
       <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
         <Codicon id="chat.tool-icon" name={part.icon} />
         <span {...elementProps('chat.tool-name')} class="oc-tool-name">
@@ -188,10 +212,13 @@ function ToolBlock({
             {part.target}
           </span>
         )}
-        <span {...elementProps('chat.tool-status')} class="oc-tool-status">
+        <span {...elementProps('chat.tool-status', subagent)} class="oc-tool-status">
           {' '}
-          <Codicon id="chat.tool-status-icon" name={STATUS_ICONS[part.status]} />{' '}
-          {strings.toolStatus[part.status]}
+          <Codicon
+            id="chat.tool-status-icon"
+            name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
+          />{' '}
+          {status}
         </span>
         {duration !== undefined && (
           <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">

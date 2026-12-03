@@ -86,7 +86,7 @@ export const ELEMENT_STATES = {
   'chat.tool-icon': [],
   'chat.tool-name': [],
   'chat.tool-target': [],
-  'chat.tool-status': [],
+  'chat.tool-status': ['working', 'waiting', 'done', 'failed', 'cancelled', 'interrupted'],
   'chat.tool-status-icon': [],
   'chat.tool-duration': [],
   'chat.tool-details': [],

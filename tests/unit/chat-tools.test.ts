@@ -1,8 +1,15 @@
 // SPEC-CHAT-04, SPEC-API-08 AC-2: what the block of a tool call shows: icon, target per the table
 // of the spec (the generic rule for other tools), input, output and duration.
 import { describe, expect, it } from 'vitest';
-import { toolIcon, toolOutput, toolTarget, viewTool } from '../../src/chat/tools';
-import type { ToolPart } from '../../src/store/model';
+import {
+  type SubagentSource,
+  toolIcon,
+  toolOutput,
+  toolTarget,
+  viewTool,
+} from '../../src/chat/tools';
+import type { ToolPart, TurnOutcome } from '../../src/store/model';
+import type { DisplayStatus } from '../../src/store/status';
 import { format } from './l10n-format';
 
 const target = (name: string, input: unknown) => toolTarget(name, input, format);
@@ -118,5 +125,93 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
       input: '{"pa',
       gap: true,
     });
+  });
+});
+
+describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
+  const call: ToolPart = {
+    kind: 'tool',
+    id: 'call_s',
+    name: 'subagent',
+    status: 'completed',
+    state: 'done',
+    input: { agent: 'general', description: 'Child task', prompt: 'Look around' },
+    content: [{ type: 'text', text: 'The subagent is working in the background.' }],
+    metadata: { sessionID: 'ses_child', status: 'running', truncated: false },
+    // The call returns at once (SPEC-SUB-04).
+    time: { created: 1000, ran: 1001, completed: 1020 },
+  };
+  /** A store with one child session: its display status, outcome and times. */
+  const source = (
+    status: DisplayStatus,
+    record?: { outcome?: TurnOutcome; time: { busy?: number; idle?: number } },
+  ): SubagentSource => ({
+    session: (id) => (id === 'ses_child' ? record : undefined),
+    displayStatus: () => status,
+  });
+  const ended = (outcome: TurnOutcome) => ({ outcome, time: { busy: 1010, idle: 4210 } });
+  const row = (part: ToolPart, children?: SubagentSource) => {
+    const { subagent, duration, status } = viewTool(part, format, children);
+    return { subagent, duration, status };
+  };
+
+  it('shows the call as before while the child is not known or has not run', () => {
+    const before = { subagent: undefined, duration: 19, status: 'completed' };
+    expect(row(call)).toEqual(before);
+    expect(row(call, source('idle'))).toEqual(before);
+    expect(row(call, source('idle', { time: {} }))).toEqual(before);
+    expect(row({ ...call, metadata: undefined }, source('working', { time: {} }))).toEqual(before);
+  });
+
+  it('shows the child working, waiting for you, and how it ended with its run as the duration', () => {
+    const running = { time: { busy: 1010 } };
+    expect(row(call, source('working', running))).toEqual({
+      subagent: 'working',
+      duration: undefined,
+      status: 'completed',
+    });
+    expect(row(call, source('waiting-permission', running)).subagent).toBe('waiting');
+    expect(row(call, source('waiting-answer', running)).subagent).toBe('waiting');
+    expect(row(call, source('waiting-review', running)).subagent).toBe('waiting');
+    expect(row(call, source('done', ended('succeeded')))).toEqual({
+      subagent: 'done',
+      duration: 3200,
+      status: 'completed',
+    });
+    expect(row(call, source('idle', ended('succeeded'))).subagent).toBe('done');
+    expect(row(call, source('error', ended('failed')))).toMatchObject({
+      subagent: 'failed',
+      duration: 3200,
+    });
+    expect(row(call, source('cancelled', ended('interrupted')))).toMatchObject({
+      subagent: 'cancelled',
+      duration: 3200,
+    });
+    // The instance ended while it worked (SPEC-INST-07): no end time.
+    expect(row(call, source('interrupted', running))).toEqual({
+      subagent: 'interrupted',
+      duration: undefined,
+      status: 'completed',
+    });
+  });
+
+  it('gives no duration while a later run works, nor for an idle time before the busy one', () => {
+    const again = { outcome: 'succeeded' as const, time: { busy: 5000, idle: 4210 } };
+    expect(row(call, source('working', again))).toMatchObject({
+      subagent: 'working',
+      duration: undefined,
+    });
+    expect(row(call, source('done', again))).toMatchObject({
+      subagent: 'done',
+      duration: undefined,
+    });
+  });
+
+  it('leaves other tools, and a call the instance never ended, as they are', () => {
+    const working = source('working', { time: { busy: 1010 } });
+    expect(row({ ...call, name: 'read' }, working).subagent).toBeUndefined();
+    expect(
+      row({ ...call, status: 'running', state: 'incomplete', time: { created: 1000 } }, working),
+    ).toEqual({ subagent: undefined, duration: undefined, status: 'interrupted' });
   });
 });

@@ -566,6 +566,70 @@ describe('history rendering', () => {
       expect(screen.getByText('exit 1')).toBeTruthy();
     });
 
+    it('SPEC-SUB-02: a subagent row says how its child is doing in words, then how long it ran', async () => {
+      const call = tool({
+        id: 'call_s',
+        name: 'subagent',
+        icon: 'tools',
+        target: undefined,
+        input: '{"agent": "general"}',
+        output: 'The subagent is working in the background.',
+        duration: 20,
+      });
+      // Before the child is known: the call itself, as for any tool.
+      await show([assistant('msg_1', [call])]);
+      expect(screen.getByRole('button', { name: 'subagent, Done, 0.02 s' })).toBeTruthy();
+      const status = () => root.querySelector('[data-oc-id="chat.tool-status"]');
+      const dot = () =>
+        root.querySelector('[data-oc-id="chat.tool-part"] [data-oc-id="chat.step-dot"]');
+      expect(status()?.hasAttribute('data-oc-state')).toBe(false);
+
+      const rows: [ViewTool, string, string, string | null][] = [
+        [
+          { ...call, subagent: 'working', duration: undefined },
+          'subagent, Working...',
+          'working',
+          'running',
+        ],
+        [
+          { ...call, subagent: 'waiting', duration: undefined },
+          'subagent, Waiting for you',
+          'waiting',
+          'running',
+        ],
+        [{ ...call, subagent: 'done', duration: 3200 }, 'subagent, Done, 3.2 s', 'done', 'done'],
+        [
+          { ...call, subagent: 'failed', duration: 3200 },
+          'subagent, Failed, 3.2 s',
+          'failed',
+          'error',
+        ],
+        [
+          { ...call, subagent: 'cancelled', duration: 1500 },
+          'subagent, Cancelled, 1.5 s',
+          'cancelled',
+          'interrupted',
+        ],
+        [
+          { ...call, subagent: 'interrupted', duration: undefined },
+          'subagent, Interrupted',
+          'interrupted',
+          'interrupted',
+        ],
+      ];
+      for (const [part, name, state, dotState] of rows) {
+        await patch([assistant('msg_1', [part])]);
+        const button = screen.getByRole('button', { name });
+        expect(within(button).getByText(name.split(', ')[1] ?? '')).toBeTruthy();
+        expect(status()?.getAttribute('data-oc-state')).toBe(state);
+        expect(dot()?.getAttribute('data-oc-state')).toBe(dotState);
+        // The call's own state stays: it ended at once.
+        expect(
+          root.querySelector('[data-oc-id="chat.tool-part"]')?.getAttribute('data-oc-state'),
+        ).toBe('completed');
+      }
+    });
+
     it('SPEC-API-08 AC-2: an unknown tool is a generic block with its input and output; an unknown part shows its JSON', async () => {
       await show([
         assistant('msg_1', [
