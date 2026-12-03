@@ -83,6 +83,89 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     mock.release();
   });
 
+  it('SPEC-CHG-11: PATCH with `metadata` replaces the whole object; the event carries the new object; a PATCH without it, or with null, keeps it', async () => {
+    const { sandbox } = await prepare();
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const session = await createSession(instance, sandbox.work);
+    // A new session has no metadata at all.
+    expect(session.metadata).toBeUndefined();
+    const path = `/api/session/${session.id as string}`;
+    const patch = async (body: Record<string, unknown>) =>
+      (await instance.api('PATCH', path, body)).status;
+    const metadata = async () => (await instance.api('GET', path)).body.data.metadata;
+    const modes = { 'vscodeExt.modes': { review: 'perTask', approval: 'unattended' } };
+    const grants = { 'vscodeExt.grants': [{ sessionID: session.id, action: 'shell' }] };
+
+    // Two keys written one after the other: the second write drops the first key.
+    expect(await patch({ metadata: modes })).toBe(204);
+    expect(await patch({ metadata: grants })).toBe(204);
+    expect(await metadata()).toEqual(grants);
+    // Nested objects are replaced too, not merged.
+    await patch({ metadata: { a: { x: 1 }, b: 1 } });
+    await patch({ metadata: { a: { y: 2 } } });
+    expect(await metadata()).toEqual({ a: { y: 2 } });
+    // Read, modify, write keeps both keys.
+    await patch({ metadata: { ...(await metadata()), ...modes, ...grants } });
+    expect(await metadata()).toEqual({ a: { y: 2 }, ...modes, ...grants });
+    const events = stream.events
+      .filter((event) => event.type === 'session.metadata.updated')
+      .map((event) => event.data.metadata);
+    expect(events).toEqual([
+      modes,
+      grants,
+      { a: { x: 1 }, b: 1 },
+      { a: { y: 2 } },
+      { a: { y: 2 }, ...modes, ...grants },
+    ]);
+
+    // A title, rules or `metadata: null` leave the metadata as it is; a non-object is refused.
+    const kept = await metadata();
+    expect(await patch({ title: 'Renamed' })).toBe(204);
+    expect(await patch({ permissions: [] })).toBe(204);
+    expect(await patch({ metadata: null })).toBe(204);
+    expect(await patch({ metadata: [1] })).toBe(400);
+    expect(await metadata()).toEqual(kept);
+    // An empty object clears it.
+    expect(await patch({ metadata: {} })).toBe(204);
+    expect(await metadata()).toEqual({});
+
+    // Two writes at the same time: one of them wins whole, nothing is merged.
+    await Promise.all([patch({ metadata: { first: 1 } }), patch({ metadata: { second: 2 } })]);
+    expect([{ first: 1 }, { second: 2 }]).toContainEqual(await metadata());
+  });
+
+  it('SPEC-INST-07: after a SIGKILL during a later turn, the record keeps the busy time of that turn, later than the idle time and the outcome of the turn before', async () => {
+    const { mock, sandbox } = await prepare();
+    const first = await startOpencode({ binary, sandbox });
+    const stream = await first.events();
+    const session = await createSession(first, sandbox.work);
+    const path = `/api/session/${session.id as string}`;
+    await runTurn(first, stream, session.id, 'ONE');
+    const done = (await first.api('GET', path)).body.data;
+    expect(done.outcome).toBe('succeeded');
+    expect(done.time.idle).toBeGreaterThanOrEqual(done.time.busy);
+
+    // The times are milliseconds: the next turn starts at least one later.
+    await sleep(10);
+    mock.script({ kind: 'hang', when: fromUser('TWO') });
+    await prompt(first, session.id, { text: 'TWO' });
+    await asked(mock, 'TWO');
+    const working = (await first.api('GET', path)).body.data;
+    // While it works: a new busy time; the idle time and the outcome are still those of turn one.
+    expect(working.time.busy).toBeGreaterThan(done.time.idle);
+    expect(working.time.idle).toBe(done.time.idle);
+    expect(working.outcome).toBe('succeeded');
+
+    first.child.kill('SIGKILL');
+    await first.exited;
+    const second = await startOpencode({ binary, sandbox });
+    const after = (await second.api('GET', path)).body.data;
+    expect(after.time).toMatchObject({ busy: working.time.busy, idle: done.time.idle });
+    expect(after.outcome).toBe('succeeded');
+    expect((await second.api('GET', '/api/session/active')).body).toEqual({ data: {} });
+  });
+
   describe('OS-2: an orphaned session in its own database', () => {
     /** Starts a hanging turn and a pending permission, then ends instance A the given way. */
     async function orphan(end: (instance: Instance) => Promise<unknown>) {
