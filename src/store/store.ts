@@ -190,6 +190,14 @@ export class SessionStore {
     return this.serverStatus(sessionID) === 'retry' ? this.state.retries.get(sessionID) : undefined;
   }
 
+  /**
+   * How the compactions of the session's running or last execution went: `failed` if one failed,
+   * `ended` if they ended, undefined if there was none.
+   */
+  compactionOf(sessionID: string): 'ended' | 'failed' | undefined {
+    return this.state.compactions.get(sessionID);
+  }
+
   /** Every session below `id`, at any depth, deepest first (SPEC-SUB-05). */
   descendants(id: string): Descendant[] {
     const found: Descendant[] = [];
@@ -413,27 +421,22 @@ export class SessionStore {
   }
 
   /**
-   * The pending permission requests as `GET /api/permission/request` lists them, fetched again
-   * after a cancel (SPEC-SUB-05 step 4): those gone are withdrawn.
+   * After a cancel (SPEC-CHAT-07, SPEC-SUB-05): of the requests in `candidates` (those of the
+   * cancelled tree known before `GET /api/permission/request` was sent), those the list no longer
+   * has are withdrawn, because an interrupt emits no `permission.replied`. Nothing is added and no
+   * other request is touched: the list may be older than the events that came meanwhile.
    */
-  applyPermissions(rawPermissions: Json[]): void {
+  withdrawPermissions(candidates: readonly string[], rawListed: Json[]): void {
     this.batch(() => {
       const { state } = this;
-      const permissions = new Map<string, PermissionRequest>();
-      for (const raw of rawPermissions) {
-        const request = parsePermission(raw);
-        if (request) permissions.set(request.id, request);
-      }
-      const gone = [...state.permissions.keys()].filter((id) => !permissions.has(id));
-      const added = [...permissions.keys()].filter((id) => !state.permissions.has(id));
-      if (gone.length === 0 && added.length === 0) return;
-      const sessionIDs = [
-        ...gone.map((id) => state.permissions.get(id)?.sessionID),
-        ...added.map((id) => permissions.get(id)?.sessionID),
-      ];
+      const listed = new Set(
+        rawListed.flatMap((raw) => (isRecord(raw) && typeof raw.id === 'string' ? [raw.id] : [])),
+      );
+      const gone = candidates.filter((id) => state.permissions.has(id) && !listed.has(id));
+      if (gone.length === 0) return;
+      const sessionIDs = gone.map((id) => state.permissions.get(id)?.sessionID);
       state.withdraw(gone, []);
-      state.permissions.clear();
-      for (const [id, request] of permissions) state.permissions.set(id, request);
+      for (const id of gone) state.permissions.delete(id);
       state.touch('permissions');
       for (const id of sessionIDs) if (id !== undefined) state.touch('permissions', id);
     });

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { type ActionClient, ChatActionRunner } from '../../src/chat/actions';
+import { type ActionClient, ChatActionRunner, COMPACTION_TIMEOUT_MS } from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
 import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { SessionStore } from '../../src/store/store';
@@ -65,6 +65,8 @@ describe('ChatActionRunner', () => {
   let fail: Partial<Record<'prompt' | 'interrupt' | 'compact', Error>>;
   let warn: ReturnType<typeof vi.fn<(message: string) => void>>;
   let actions: ChatActionRunner;
+  /** While set, a prompt waits for it: the message is on its way. */
+  let gate: Promise<void> | undefined;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -83,10 +85,12 @@ describe('ChatActionRunner', () => {
     });
     calls = [];
     fail = {};
+    gate = undefined;
     const call = (name: 'prompt' | 'interrupt' | 'compact', ...args: unknown[]) => {
       calls.push([name, ...args]);
       const error = fail[name];
-      return error ? Promise.reject(error) : Promise.resolve(undefined);
+      if (error) return Promise.reject(error);
+      return name === 'prompt' && gate ? gate.then(() => undefined) : Promise.resolve(undefined);
     };
     client = {
       prompt: (sessionID, body) => call('prompt', sessionID, body),
@@ -170,11 +174,23 @@ describe('ChatActionRunner', () => {
     expect(warn.mock.calls).toEqual([['Sending a message failed: session.busy']]);
   });
 
-  it('Stop runs the cascade and lists the permission requests again (SPEC-CHAT-07)', async () => {
+  it('Stop runs the cascade and withdraws the requests of the tree that are gone (SPEC-CHAT-07)', async () => {
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    store.applyEvent(
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_c', action: 'read', resources: [] }),
+    );
     expect(await actions.cancel('ses_a')).toEqual({ ok: true });
     expect(calls).toEqual([['interrupt', 'ses_a'], ['interrupt', 'ses_c'], ['permissionRequests']]);
+    expect(store.permissions()).toEqual([]);
+  });
+
+  it('a second Stop while one is on its way joins it: one cascade', async () => {
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    const [first, second] = await Promise.all([actions.cancel('ses_a'), actions.cancel('ses_a')]);
+    expect(first).toEqual({ ok: true });
+    expect(second).toEqual({ ok: true });
+    expect(calls).toEqual([['interrupt', 'ses_a']]);
   });
 
   it('Stop on an idle session does nothing; a failed interrupt is reported', async () => {
@@ -214,18 +230,133 @@ describe('ChatActionRunner', () => {
     });
   });
 
-  it('Compact and retry compacts, then queues the message behind the compaction', async () => {
+  it('Retry does not look past the end of a turn or a subagent result: such an answer has no message', async () => {
+    store.applyHistory(
+      'ses_a',
+      [
+        {
+          id: 'msg_6',
+          type: 'assistant',
+          time: { created: 6, completed: 7 },
+          error: { type: 'provider.auth', message: 'Invalid API key' },
+        },
+        { id: 'msg_5', type: 'synthetic', time: { created: 5 } },
+        {
+          id: 'msg_4',
+          type: 'assistant',
+          time: { created: 4, completed: 5 },
+          error: { type: 'provider.auth', message: 'Invalid API key' },
+        },
+        { id: 'msg_3', type: 'idle', time: { created: 3 } },
+        { id: 'msg_1', type: 'user', text: 'Hello', time: { created: 1 } },
+      ],
+      [],
+    );
+    for (const messageID of ['msg_6', 'msg_4', undefined]) {
+      expect(await actions.retry('ses_a', messageID), messageID).toEqual({
+        ok: false,
+        error: 'There is no message to send again.',
+      });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('Retry and Compact and retry while not connected say so in their own words', async () => {
     history();
-    expect(await actions.compactAndRetry('ses_a', 'msg_4')).toEqual({ ok: true });
+    client = undefined;
+    for (const outcome of [
+      await actions.retry('ses_a', 'msg_4'),
+      await actions.compactAndRetry('ses_a', 'msg_4'),
+    ]) {
+      expect(outcome).toEqual({
+        ok: false,
+        error: 'Not connected to OpenCode. Retry once it is connected again.',
+      });
+    }
+  });
+
+  it('one message at a time: a double Retry, or Retry and Send together, send one prompt', async () => {
+    history();
+    let release = () => undefined as void;
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = actions.retry('ses_a', 'msg_4');
+    expect(await actions.retry('ses_a', 'msg_4')).toEqual({
+      ok: false,
+      error: 'A message to this session is already on its way.',
+    });
+    expect(await actions.send('ses_a', 'Something else')).toEqual({
+      ok: false,
+      error: 'A message to this session is already on its way.',
+    });
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(calls).toEqual([['prompt', 'ses_a', { text: 'Fix it' }]]);
+    // Once it is on its way, the next one goes.
+    gate = undefined;
+    expect(await actions.send('ses_a', 'Something else')).toEqual({ ok: true });
+  });
+
+  it('Compact and retry sends the message only once the compaction ended well', async () => {
+    history();
+    const outcome = actions.compactAndRetry('ses_a', 'msg_4');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([['compact', 'ses_a']]);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([['compact', 'ses_a']]);
+    store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+    expect(await outcome).toEqual({ ok: true });
     expect(calls).toEqual([
       ['compact', 'ses_a'],
-      ['prompt', 'ses_a', { text: 'Fix it', delivery: 'queue' }],
+      ['prompt', 'ses_a', { text: 'Fix it' }],
+    ]);
+  });
+
+  it('Compact and retry sends nothing when the compaction fails or is stopped, and says so', async () => {
+    history();
+    let outcome = actions.compactAndRetry('ses_a', 'msg_4');
+    await vi.advanceTimersByTimeAsync(0);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(
+      ev('session.compaction.failed', {
+        sessionID: 'ses_a',
+        error: { type: 'provider.invalid-request', message: 'too long' },
+      }),
+    );
+    store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+    const failed = {
+      ok: false,
+      error: 'The session was not compacted, so the message was not sent again.',
+    };
+    expect(await outcome).toEqual(failed);
+    outcome = actions.compactAndRetry('ses_a', 'msg_4');
+    await vi.advanceTimersByTimeAsync(0);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+    expect(await outcome).toEqual(failed);
+    expect(calls).toEqual([
+      ['compact', 'ses_a'],
+      ['compact', 'ses_a'],
     ]);
     calls = [];
     fail.compact = new OpenCodeError(400, 'session.busy', 'busy', undefined);
     expect(await actions.compactAndRetry('ses_a', 'msg_4')).toEqual({
       ok: false,
       error: 'The session was not compacted. OpenCode reported: busy',
+    });
+    expect(calls).toEqual([['compact', 'ses_a']]);
+  });
+
+  it('Compact and retry gives up when the compaction never ends', async () => {
+    history();
+    const outcome = actions.compactAndRetry('ses_a', 'msg_4');
+    await vi.advanceTimersByTimeAsync(COMPACTION_TIMEOUT_MS);
+    expect(await outcome).toEqual({
+      ok: false,
+      error: 'The session was not compacted, so the message was not sent again.',
     });
     expect(calls).toEqual([['compact', 'ses_a']]);
   });

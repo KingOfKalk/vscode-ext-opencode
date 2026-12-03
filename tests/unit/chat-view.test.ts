@@ -219,7 +219,11 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     expect(viewSession(store, input).busy).toBe(true);
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
     store.applyEvent(ev('session.retry.scheduled', { sessionID: 'ses_a', attempt: 3, at: 9_000 }));
-    expect(viewSession(store, input).retry).toEqual({ attempt: 3, at: 9_000 });
+    // The time left by the host's clock: the webview counts down from it.
+    expect(viewSession(store, { ...input, now: 6_000 }).retry).toEqual({
+      attempt: 3,
+      remainingMs: 3_000,
+    });
     // A deleted session offers nothing.
     expect(viewSession(store, { ...input, deleted: true }).busy).toBeUndefined();
   });

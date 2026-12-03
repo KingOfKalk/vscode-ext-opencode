@@ -1406,21 +1406,53 @@ describe('retries, context overflow and the session tree (SPEC-CHAT-16, SPEC-SUB
     expect(store.treeBusy('ses_4')).toBe(false);
   });
 
-  it('withdraws the permission requests a new list no longer has (SPEC-CHAT-07)', () => {
+  it('withdraws only the candidates a new list no longer has: it adds none and leaves the others (SPEC-CHAT-07)', () => {
     apply(
       create('ses_1'),
+      create('ses_2'),
       ev('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] }),
       ev('permission.asked', { id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] }),
+      ev('permission.asked', { id: 'per_3', sessionID: 'ses_2', action: 'read', resources: [] }),
     );
     const changes: StoreChange[] = [];
     store.onDidChange((change) => changes.push(change));
-    store.applyPermissions([{ id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] }]);
-    expect(store.permissions().map((request) => request.id)).toEqual(['per_2']);
+    // The list was taken before per_4 was asked, and it still has per_5, answered meanwhile.
+    apply(
+      ev('permission.asked', { id: 'per_4', sessionID: 'ses_1', action: 'bash', resources: [] }),
+    );
+    changes.length = 0;
+    store.withdrawPermissions(
+      ['per_1', 'per_2'],
+      [
+        { id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] },
+        { id: 'per_5', sessionID: 'ses_1', action: 'read', resources: [] },
+      ],
+    );
+    expect(store.permissions().map((request) => request.id)).toEqual(['per_2', 'per_3', 'per_4']);
     expect(changes).toHaveLength(1);
     expect(changes[0]?.withdrawn.permissions).toEqual(['per_1']);
     expect([...(changes[0]?.sessionIDs ?? [])]).toEqual(['ses_1']);
-    // The same list again changes nothing.
-    store.applyPermissions([{ id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] }]);
+    // Nothing gone: no change.
+    store.withdrawPermissions(['per_2'], [{ id: 'per_2' }]);
     expect(changes).toHaveLength(1);
+  });
+
+  it('remembers how the compactions of the last execution ended until the next one starts (SPEC-CHAT-16)', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+    expect(store.compactionOf('ses_1')).toBeUndefined();
+    apply(
+      ev('session.compaction.ended', { sessionID: 'ses_1' }),
+      ev('session.execution.succeeded', { sessionID: 'ses_1' }),
+    );
+    expect(store.compactionOf('ses_1')).toBe('ended');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.compaction.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+      ev('session.compaction.ended', { sessionID: 'ses_1' }),
+      ev('session.execution.failed', { sessionID: 'ses_1' }),
+    );
+    expect(store.compactionOf('ses_1')).toBe('failed');
+    apply(ev('session.execution.started', { sessionID: 'ses_1' }));
+    expect(store.compactionOf('ses_1')).toBeUndefined();
   });
 });

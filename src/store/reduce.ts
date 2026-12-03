@@ -48,7 +48,6 @@ const DEFERRED = new Set([
   'session.permissions',
   'session.compaction.started',
   'session.compaction.delta',
-  'session.compaction.ended',
   'mcp.status.changed',
   'filesystem.changed',
   'agent.updated',
@@ -251,6 +250,7 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.status.set(sessionID, 'busy');
     context.state.retries.delete(sessionID);
     context.state.compactionFailed.delete(sessionID);
+    context.state.compactions.delete(sessionID);
     session.time.busy = context.now;
     const flags = context.state.flags.get(sessionID);
     if (flags?.delete('unseen')) context.state.touch('flags', sessionID);
@@ -274,6 +274,13 @@ const REDUCERS: Record<string, Reducer> = {
   // `provider.invalid-request`. Remembered until the execution ends.
   'session.compaction.failed': ofSession((context, _session, sessionID) => {
     context.state.compactionFailed.add(sessionID);
+    context.state.compactions.set(sessionID, 'failed');
+  }),
+  // "Compact and retry" (SPEC-CHAT-16) sends the message once the compaction ended.
+  'session.compaction.ended': ofSession((context, _session, sessionID) => {
+    if (context.state.compactions.get(sessionID) !== 'failed') {
+      context.state.compactions.set(sessionID, 'ended');
+    }
   }),
 
   'session.step.started': (context) => {

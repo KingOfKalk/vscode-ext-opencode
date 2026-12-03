@@ -77,10 +77,15 @@ export class ChatState {
   focusLost = false;
   /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
   readonly sending = signal(false);
-  /** The text of that `send`: the draft is cleared only if it is still this text. */
+  /**
+   * The text of that `send`. The host's `result` names it too, so that a chat editor that was hidden
+   * or reloaded since still takes it out of the draft.
+   */
   sentText: string | undefined;
   /** Why the last send, stop or retry failed, until the next one works. */
   readonly actionError = signal<string | undefined>(undefined);
+  /** A Retry or "Compact and retry" is on its way; its `result` ends it. Its buttons wait. */
+  readonly retrying = signal(false);
   /** The input box has the focus, as last told to the host (`inputFocus`). */
   inputFocused = false;
   /** The display language, for `lang`. */
@@ -177,11 +182,14 @@ export class ChatState {
       case 'result':
         batch(() => {
           if (typed.action === 'send') {
-            // SPEC-CHAT-06: the draft goes only after a send that worked, and only the text sent.
-            if (typed.ok && this.draft.value === this.sentText) this.draft.value = '';
+            // SPEC-CHAT-06: the draft loses the text sent, only after a send that worked.
+            const sent = typeof typed.text === 'string' ? typed.text : this.sentText;
+            if (typed.ok && sent !== undefined)
+              this.draft.value = withoutSent(this.draft.value, sent);
             this.sending.value = false;
             this.sentText = undefined;
           }
+          if (typed.action === 'retry') this.retrying.value = false;
           this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
         });
         return true;
@@ -200,6 +208,7 @@ export class ChatState {
     if (
       sessionID === undefined ||
       this.sending.peek() ||
+      this.retrying.peek() ||
       this.session.peek()?.presence !== 'known' ||
       this.session.peek()?.busy === true ||
       this.connection.peek()?.state !== 'connected' ||
@@ -215,4 +224,14 @@ export class ChatState {
     this.sentText = text;
     return { type: 'send', sessionID, text };
   }
+}
+
+/**
+ * The draft after `sent` went out: empty if it is still that text, the rest if the user typed on
+ * after it, unchanged if the user changed what was sent.
+ */
+export function withoutSent(draft: string, sent: string): string {
+  if (draft === sent) return '';
+  if (draft.startsWith(sent)) return draft.slice(sent.length).trimStart();
+  return draft;
 }

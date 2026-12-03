@@ -80,6 +80,8 @@ export interface SessionInput {
   /** The folder name in multi-root workspaces (`viewDescription`), else undefined. */
   folder: string | undefined;
   t: Translate;
+  /** The host's clock (epoch ms), for the time left until a retry; `Date.now()` if not given. */
+  now?: number;
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -99,7 +101,10 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
   if (record && !input.deleted) {
     if (source.treeBusy(sessionID)) view.busy = true;
     const retry = source.retryOf(sessionID);
-    if (retry) view.retry = { attempt: retry.attempt, at: retry.at };
+    if (retry) {
+      const now = input.now ?? Date.now();
+      view.retry = { attempt: retry.attempt, remainingMs: Math.max(0, retry.at - now) };
+    }
     const pending = viewPending(source, sessionID);
     if (pending.length > 0) view.pending = pending;
   }

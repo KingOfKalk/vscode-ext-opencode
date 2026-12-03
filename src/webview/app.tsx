@@ -97,6 +97,12 @@ function Header({ state, api }: Props) {
   );
 }
 
+/** The buttons that send a failed message again (SPEC-CHAT-16). */
+const RETRY_ACTIONS: ReadonlySet<WebviewAction> = new Set([
+  WEBVIEW_ACTIONS.retryMessage,
+  WEBVIEW_ACTIONS.compactAndRetry,
+]);
+
 /** Statuses during which an answer is under way (SPEC-API-06). */
 const ANSWERING: readonly DisplayStatus[] = [
   'working',
@@ -181,15 +187,19 @@ function Announcer({ state }: { state: ChatState }) {
   );
 }
 
-/** Seconds until a retry starts, counted down once a second (SPEC-CHAT-16). */
+/**
+ * Seconds until a retry starts, counted down once a second (SPEC-CHAT-16) from the time left the
+ * host sent: only the time since then is measured here.
+ */
 function RetryCountdown({ retry, strings }: { retry: ViewRetry; strings: ChatStrings }) {
-  const left = (at: number) => Math.max(0, Math.ceil((at - Date.now()) / 1000));
-  const [seconds, setSeconds] = useState(() => left(retry.at));
+  const deadline = useMemo(() => Date.now() + retry.remainingMs, [retry]);
+  const left = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const [seconds, setSeconds] = useState(left);
   useEffect(() => {
-    setSeconds(left(retry.at));
-    const timer = setInterval(() => setSeconds(left(retry.at)), 1000);
+    setSeconds(left());
+    const timer = setInterval(() => setSeconds(left()), 1000);
     return () => clearInterval(timer);
-  }, [retry.at]);
+  }, [deadline]);
   return (
     <p {...elementProps('chat.retrying')} class="oc-pending-line">
       {format(strings.retrying, String(seconds), String(retry.attempt))}
@@ -379,12 +389,13 @@ function Input(props: Props) {
           onFocus={() => reportFocus(api, state, true)}
           onBlur={() => reportFocus(api, state, false)}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter') return;
-            // An IME composes: Enter picks the candidate; it neither sends nor reaches VS Code.
+            // An IME composes: its keys (Enter picks a candidate, Escape drops the composition)
+            // belong to it; none sends, stops or reaches VS Code.
             if (event.isComposing || event.keyCode === 229) {
               event.stopPropagation();
               return;
             }
+            if (event.key !== 'Enter') return;
             // Shift+Enter (and the other modifiers) insert a newline as usual. Plain Enter inserts
             // none: VS Code's keybinding of `opencode.chat.send` sends (SPEC-CHAT-05, SPEC-SES-06).
             if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -459,6 +470,7 @@ export function App(props: Props) {
   const showAll = state.showAll.value;
   const sessionID = state.sessionID.value;
   const busy = session?.busy === true;
+  const retrying = state.retrying.value;
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
     () =>
@@ -482,10 +494,18 @@ export function App(props: Props) {
             expanded,
             showAll,
             busy,
-            command: (action, args) => postCommand(api, sessionID, action, args),
+            retrying,
+            command: (action, args) => {
+              // One Retry at a time: the buttons wait for the result (SPEC-CHAT-16).
+              if (RETRY_ACTIONS.has(action)) {
+                if (state.retrying.peek()) return;
+                state.retrying.value = true;
+              }
+              postCommand(api, sessionID, action, args);
+            },
           }
         : undefined,
-    [strings, language, markdown, expanded, showAll, busy, sessionID, api],
+    [strings, language, markdown, expanded, showAll, busy, retrying, sessionID, api, state],
   );
   // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
   useSignalEffect(() => {

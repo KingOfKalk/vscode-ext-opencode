@@ -33,6 +33,8 @@ export interface PartsContext {
   showAll: ReadonlySet<string>;
   /** The session or a subagent works: Retry waits until it is done (SPEC-CHAT-16). */
   busy: boolean;
+  /** A Retry or "Compact and retry" is on its way: their buttons wait for its result. */
+  retrying: boolean;
   /** Runs the command of a button (FR-UI-01). */
   command: (action: WebviewAction, args?: { block?: string; message?: string }) => void;
 }
@@ -383,6 +385,7 @@ function ErrorBlock({ message, context }: MessageProps) {
             {...elementProps('chat.retry-message')}
             class="oc-button"
             type="button"
+            disabled={context.retrying}
             onClick={() => context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id })}
           >
             {strings.retry}
@@ -390,6 +393,7 @@ function ErrorBlock({ message, context }: MessageProps) {
           {error.overflow && (
             <button
               {...elementProps('chat.compact-and-retry')}
+              disabled={context.retrying}
               class="oc-button"
               type="button"
               onClick={() =>

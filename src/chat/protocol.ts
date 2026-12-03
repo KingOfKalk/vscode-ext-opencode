@@ -142,8 +142,11 @@ export interface ViewSession {
 export interface ViewRetry {
   /** The number of the attempt that comes next. */
   attempt: number;
-  /** When it starts (epoch ms); the webview counts down to it. */
-  at: number;
+  /**
+   * How long until it starts (ms), as the host computed it when it sent the view (the server runs on
+   * the host's machine): the webview counts down from when it got it, whatever its own clock says.
+   */
+  remainingMs: number;
 }
 
 /** A permission request or a question that waits for the user. */
@@ -334,6 +337,11 @@ export interface ResultMessage {
   ok: boolean;
   /** Why it failed, in words, with OpenCode's message where it sent one. */
   error?: string;
+  /**
+   * Of a send: the text that was sent, so that a chat editor that was hidden or reloaded meanwhile
+   * still clears it from its draft (SPEC-CHAT-06).
+   */
+  text?: string;
 }
 
 export type HostMessage =

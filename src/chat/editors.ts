@@ -100,6 +100,8 @@ class ChatPanel {
   focusPending = false;
   /** Drafts of merged chat editors, for the webview once it is ready. */
   readonly draftsPending: string[] = [];
+  /** The panel was closed: nothing is posted to it any more. */
+  disposed = false;
   /** Results that came while the webview was hidden: it gets them after its next `init`. */
   readonly resultsPending: ResultMessage[] = [];
   /** The input box has the focus (the webview says so): the context key of Enter and Escape. */
@@ -307,6 +309,9 @@ export class ChatEditors implements vscode.Disposable {
         this.activeChanged();
       }),
       panel.onDidDispose(() => {
+        // A result that comes after the close is posted nowhere.
+        chat.ready = false;
+        chat.disposed = true;
         if (this.panels.get(sessionID) === chat) this.panels.delete(sessionID);
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         this.activeChanged();
@@ -409,11 +414,21 @@ export class ChatEditors implements vscode.Disposable {
     return run(actions);
   }
 
-  /** How a send, a cancel or a retry ended; a hidden chat editor gets it after its next `init`. */
-  private postResult(chat: ChatPanel, action: ResultAction, outcome: ActionOutcome): void {
+  /**
+   * How a send, a cancel or a retry ended; a hidden chat editor gets it after its next `init`, a
+   * closed one never. A send names its text: the webview takes it out of the draft (SPEC-CHAT-06).
+   */
+  private postResult(
+    chat: ChatPanel,
+    action: ResultAction,
+    outcome: ActionOutcome,
+    text?: string,
+  ): void {
+    if (chat.disposed) return;
     const result: ResultMessage = outcome.ok
       ? { type: 'result', protocol: PROTOCOL, action, ok: true }
       : { type: 'result', protocol: PROTOCOL, action, ok: false, error: outcome.error };
+    if (text !== undefined) result.text = text;
     if (chat.ready) chat.post(result);
     else chat.resultsPending.push(result);
   }
@@ -547,6 +562,10 @@ export class ChatEditors implements vscode.Disposable {
       const type =
         isRecord(raw) && typeof raw.type === 'string' && TYPES.has(raw.type) ? raw.type : 'unknown';
       this.deps.logger.debug(`Dropped a chat editor message of type ${type}: ${checked.reason}`);
+      // A send always gets an answer, or the webview would wait for it for good.
+      if (type === 'send') {
+        this.postResult(chat, 'send', { ok: false, error: t('The message could not be sent.') });
+      }
       return;
     }
     void this.handle(chat, checked.message).catch((error: unknown) => {
@@ -563,7 +582,7 @@ export class ChatEditors implements vscode.Disposable {
         return;
       case 'send': {
         const { sessionID, text } = message;
-        this.postResult(chat, 'send', await this.act((a) => a.send(sessionID, text)));
+        this.postResult(chat, 'send', await this.act((a) => a.send(sessionID, text)), text);
         return;
       }
       case 'cancel':

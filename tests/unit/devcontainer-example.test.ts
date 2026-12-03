@@ -16,7 +16,7 @@ interface Example {
 }
 
 const example = read('docs/examples/devcontainer.json') as Example;
-const pkg = read('package.json') as { version: string };
+const pkg = read('package.json') as { publisher: string; name: string; version: string };
 const config = read('release-please-config.json') as {
   packages: Record<string, { 'extra-files'?: unknown[] }>;
 };
@@ -36,7 +36,11 @@ describe('docs/examples/devcontainer.json (NFR-DOC-03)', () => {
     expect(example.postCreateCommand).toContain(
       'https://github.com/KingOfKalk/vscode-ext-opencode/releases/download/v$VSCODE_EXT_OPENCODE_VERSION/vscode-ext-opencode-$VSCODE_EXT_OPENCODE_VERSION.vsix',
     );
-    expect(example.postAttachCommand).toMatch(/^code --install-extension /);
+    // Once per version: a later attach does not install it again; another version is replaced.
+    expect(example.postAttachCommand).toBe(
+      'code --list-extensions --show-versions | grep -qix "KingOfKalk.vscode-ext-opencode@$VSCODE_EXT_OPENCODE_VERSION" || code --install-extension "$HOME/.cache/vscode-ext-opencode.vsix" --force',
+    );
+    expect(example.postAttachCommand).toContain(`${pkg.publisher}.${pkg.name}@`);
   });
 
   it('keeps VS Code from forwarding the port of the OpenCode server (NFR-ENV-04)', () => {

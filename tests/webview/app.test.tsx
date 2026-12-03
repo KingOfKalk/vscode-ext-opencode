@@ -234,6 +234,12 @@ describe('chat editor webview', () => {
           action && 'arg' in action && action.arg === 'message' ? 'string' : 'undefined',
         );
         seen.add(action?.command ?? '');
+        // A Retry waits for its result before the next one.
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
+          }),
+        );
       }
     };
     await host(
@@ -533,6 +539,11 @@ describe('chat editor webview', () => {
         reached: false,
       });
       expect(keydown({ key: 'Escape' })).toEqual({ prevented: false, reached: true });
+      // Escape drops the composition: it does not stop the session either.
+      expect(keydown({ key: 'Escape', isComposing: true })).toEqual({
+        prevented: false,
+        reached: false,
+      });
       // The keydown alone posts nothing: VS Code runs opencode.chat.send, which comes back as `run`.
       expect(posted).toEqual([]);
     });
@@ -575,13 +586,38 @@ describe('chat editor webview', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
-    it('keeps text typed while the send was on its way', async () => {
+    it('keeps text typed after the sent text, and a changed draft, when the send worked', async () => {
       await run();
       typed('first');
       await host(sendRun);
-      typed('first and more');
-      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: true });
-      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('first and more');
+      typed('first\nand more');
+      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'first' });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('and more');
+      await host(sendRun);
+      typed('changed');
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: true,
+        text: 'and more',
+      });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('changed');
+    });
+
+    it('clears the sent text when the result comes after a hide or reload (SPEC-CHAT-06)', async () => {
+      await run();
+      typed('hello');
+      await host(sendRun);
+      expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text: 'hello' }]);
+      // Hidden before the result: the webview starts again from its saved state; the host kept the
+      // result and posts it after the next init.
+      stop?.();
+      restored = saved.at(-1);
+      await run();
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('hello');
+      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'hello' });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
     });
 
     it('blocks Send with a hint while not connected and keeps the draft', async () => {
@@ -687,6 +723,28 @@ describe('chat editor webview', () => {
       expect(within(block).queryByRole('button', { name: 'Retry' })).toBeNull();
     });
 
+    it('Retry waits for its result: a second click sends nothing, and no Send goes meanwhile', async () => {
+      const failed: ViewMessage = {
+        id: 'msg_9',
+        role: 'assistant',
+        parts: [],
+        error: { cause: 'Rate limit reached', message: '', type: 'provider.rate-limit' },
+      };
+      await run(init({ messages: [...MESSAGES, failed] }));
+      const block = screen.getByRole('group', { name: 'Rate limit reached' });
+      const retry = () => within(block).getByRole<HTMLButtonElement>('button', { name: 'Retry' });
+      posted = [];
+      fireEvent.click(retry());
+      expect(retry().disabled).toBe(true);
+      fireEvent.click(retry());
+      typed('next');
+      await host(sendRun);
+      const types = posted.map((message) => (message as { type?: string }).type);
+      expect(types.filter((type) => type === 'command' || type === 'send')).toEqual(['command']);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'retry', ok: true });
+      expect(retry().disabled).toBe(false);
+    });
+
     it('offers Compact and retry for a context overflow, and says "Cancelled" for a stopped step', async () => {
       await run(
         init({
@@ -727,7 +785,7 @@ describe('chat editor webview', () => {
     it('counts down while OpenCode retries by itself', async () => {
       await run(
         init({
-          session: { ...init().session, busy: true, retry: { attempt: 2, at: Date.now() + 5000 } },
+          session: { ...init().session, busy: true, retry: { attempt: 2, remainingMs: 5000 } },
         }),
       );
       expect(screen.getByText('Retrying in 5 s (attempt 2)')).toBeTruthy();

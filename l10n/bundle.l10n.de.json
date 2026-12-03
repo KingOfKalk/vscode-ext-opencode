@@ -117,5 +117,9 @@
   "The session was not compacted. OpenCode reported: {0}": "Die Sitzung wurde nicht komprimiert. OpenCode meldet: {0}",
   "The session was not stopped. OpenCode reported: {0}": "Die Sitzung wurde nicht gestoppt. OpenCode meldet: {0}",
   "There is no message to send again.": "Es gibt keine Nachricht, die erneut gesendet werden kann.",
-  "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).": "Diese Version kann darauf noch nicht antworten: Stoppen Sie die Sitzung, oder ändern Sie die OpenCode-Regel, die nachfragt (Benutzerhandbuch, „Known pitfalls“)."
+  "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).": "Diese Version kann darauf noch nicht antworten: Stoppen Sie die Sitzung, oder ändern Sie die OpenCode-Regel, die nachfragt (Benutzerhandbuch, „Known pitfalls“).",
+  "A message to this session is already on its way.": "Eine Nachricht an diese Sitzung ist bereits unterwegs.",
+  "Not connected to OpenCode. Retry once it is connected again.": "Nicht mit OpenCode verbunden. Versuchen Sie es erneut, sobald die Verbindung wieder besteht.",
+  "The session was not compacted, so the message was not sent again.": "Die Sitzung wurde nicht komprimiert, daher wurde die Nachricht nicht erneut gesendet.",
+  "The message could not be sent.": "Die Nachricht konnte nicht gesendet werden."
 }

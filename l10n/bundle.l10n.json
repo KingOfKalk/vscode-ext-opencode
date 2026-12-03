@@ -117,5 +117,9 @@
   "The session was not compacted. OpenCode reported: {0}": "The session was not compacted. OpenCode reported: {0}",
   "The session was not stopped. OpenCode reported: {0}": "The session was not stopped. OpenCode reported: {0}",
   "There is no message to send again.": "There is no message to send again.",
-  "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).": "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls)."
+  "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).": "This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).",
+  "A message to this session is already on its way.": "A message to this session is already on its way.",
+  "Not connected to OpenCode. Retry once it is connected again.": "Not connected to OpenCode. Retry once it is connected again.",
+  "The session was not compacted, so the message was not sent again.": "The session was not compacted, so the message was not sent again.",
+  "The message could not be sent.": "The message could not be sent."
 }

@@ -428,6 +428,7 @@ describe('ChatEditors', () => {
           action: 'send',
           ok: false,
           error: 'Not connected to OpenCode.',
+          text: 'hi',
         },
         {
           type: 'result',
@@ -483,7 +484,20 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
       await settle();
       expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan']]);
-      expect(results(panel())).toEqual([{ type: 'result', protocol: 1, action: 'send', ok: true }]);
+      // Each dropped send gets a failed result at once, so the webview does not wait for it.
+      const dropped = {
+        type: 'result',
+        protocol: 1,
+        action: 'send',
+        ok: false,
+        error: 'The message could not be sent.',
+      };
+      expect(results(panel())).toEqual([
+        dropped,
+        dropped,
+        dropped,
+        { type: 'result', protocol: 1, action: 'send', ok: true, text: 'secret plan' },
+      ]);
       expect(JSON.stringify(debug.mock.calls)).not.toContain('secret');
     });
 
@@ -582,6 +596,25 @@ describe('ChatEditors', () => {
         'result',
         'focusInput',
       ]);
+    });
+
+    it('posts no result to a chat editor that was closed before the action ended', async () => {
+      let finish: (outcome: { ok: true }) => void = () => undefined;
+      actions.cancel.mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const closed = panel();
+      const post = vi.spyOn(closed.webview, 'postMessage');
+      const stop = mock.commands.get(COMMANDS.chatCancel)?.('ses_a');
+      closed.dispose();
+      finish({ ok: true });
+      await stop;
+      await settle();
+      expect(post).not.toHaveBeenCalled();
     });
 
     it('sets the context key of Enter and Escape from the focus of the active input box', async () => {

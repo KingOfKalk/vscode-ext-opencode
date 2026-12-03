@@ -212,7 +212,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // or a provider, with a draft too long and a send that failed.
   init({
     messages: [],
-    session: session({ busy: true, retry: { attempt: 2, at: Date.now() + 5000 } }),
+    session: session({ busy: true, retry: { attempt: 2, remainingMs: 5000 } }),
     connection: { state: 'disconnected', text: 'x', retry: false, noProvider: true },
   }),
   {
