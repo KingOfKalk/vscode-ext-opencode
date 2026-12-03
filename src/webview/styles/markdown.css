@@ -33,12 +33,33 @@
   }
 }
 
-/* A read-only checkbox: the browser's own grey and blue would not follow the theme. */
+/*
+ * A read-only checkbox, drawn here: a native one ignores the theme (accent-color and color do
+ * nothing on a disabled one in Chromium). The tick is a border, so it keeps its colour in forced
+ * colours; the border is the contrast border in high contrast themes.
+ */
 .oc-task {
+  box-sizing: border-box;
+  display: inline-grid;
+  width: var(--oc-checkbox-size);
+  height: var(--oc-checkbox-size);
   margin: 0 var(--oc-space-1) 0 0;
-  color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-checkbox-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-checkbox-background);
+  color: var(--vscode-checkbox-foreground);
   vertical-align: middle;
-  accent-color: var(--vscode-button-background);
+  appearance: none;
+  place-content: center;
+
+  &:checked::before {
+    width: calc(var(--oc-checkbox-size) * 0.25);
+    height: calc(var(--oc-checkbox-size) * 0.5);
+    border: solid currentcolor;
+    border-width: 0 var(--oc-checkbox-tick) var(--oc-checkbox-tick) 0;
+    transform: translateY(-10%) rotate(45deg);
+    content: '';
+  }
 }
 
 .oc-table {

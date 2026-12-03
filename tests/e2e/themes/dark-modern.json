@@ -1,5 +1,5 @@
 {
-  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves it: --vscode-contrastBorder.",
+  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves it: --vscode-contrastBorder. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
   "variables": {
     "--vscode-button-background": "#0078D4",
     "--vscode-button-border": "#ffffff1a",
@@ -8,6 +8,9 @@
     "--vscode-button-secondaryBackground": "#00000000",
     "--vscode-button-secondaryForeground": "#CCCCCC",
     "--vscode-button-secondaryHoverBackground": "#2B2B2B",
+    "--vscode-checkbox-background": "#313131",
+    "--vscode-checkbox-border": "#3C3C3C",
+    "--vscode-checkbox-foreground": "#CCCCCC",
     "--vscode-debugIcon-stopForeground": "#F48771",
     "--vscode-debugTokenExpression-name": "#c586c0",
     "--vscode-debugTokenExpression-number": "#b5cea8",

@@ -19,6 +19,10 @@
   --oc-radius: 4px;
   --oc-radius-small: 2px;
 
+  /* The read-only checkbox of a task list, and its tick. */
+  --oc-checkbox-size: 16px;
+  --oc-checkbox-tick: 2px;
+
   /* One row, as tall as a row of VS Code's lists and trees. */
   --oc-row-height: 22px;
 

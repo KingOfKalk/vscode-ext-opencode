@@ -104,12 +104,21 @@ export interface Found {
   element: string;
   property: string;
   value: string;
+  /**
+   * The element is a form control the browser still draws itself (`appearance` is not `none`):
+   * with `accent-color: auto` it is drawn in the browser's colours, which no variable sets.
+   */
+  native?: true;
 }
 
 /** The colours of `found` that are none of the palette, each once. */
 export function strayColours(found: readonly Found[], palette: Record<string, string>): string[] {
   const stray = new Set<string>();
-  for (const { element, property, value } of found) {
+  for (const { element, property, value, native } of found) {
+    if (native && property === 'accent-color' && value === 'auto') {
+      stray.add(`${element} accent-color: auto (a native control nobody styled)`);
+      continue;
+    }
     // `auto` (caret, accent, scrollbar colour) takes the colour of the element: no colour of its own.
     if (value === 'auto' || value === 'none' || value === '') continue;
     const colours = coloursIn(value);

@@ -145,9 +145,12 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
     violations: () =>
       page.evaluate(() => (window as unknown as { __ocViolations: Violation[] }).__ocViolations),
     send: (message) =>
-      page.evaluate((data) => {
-        window.dispatchEvent(new MessageEvent('message', { data }));
-      }, message),
+      page.evaluate(
+        (data) => {
+          window.dispatchEvent(new MessageEvent('message', { data }));
+        },
+        message.type === 'init' ? { ...message, theme: theme.kind } : message,
+      ),
     colours: () => collectColours(page),
   };
 }
@@ -160,14 +163,17 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
  */
 async function collectColours(page: Page): Promise<Found[]> {
   return page.evaluate(() => {
-    const rows: { element: string; property: string; value: string }[] = [];
+    const rows: { element: string; property: string; value: string; native?: true }[] = [];
     const seen = new Set<string>();
-    const add = (element: string, property: string, value: string) => {
-      const id = `${element}\n${property}\n${value}`;
+    const add = (element: string, property: string, value: string, native?: true) => {
+      const id = `${element}\n${property}\n${value}\n${String(native)}`;
       if (seen.has(id)) return;
       seen.add(id);
-      rows.push({ element, property, value });
+      rows.push(native ? { element, property, value, native } : { element, property, value });
     };
+    // Form controls the browser draws itself, with the colours of its own accent.
+    const CONTROLS =
+      'input[type="checkbox"], input[type="radio"], input[type="range"], progress, meter';
     const SIDES = ['top', 'right', 'bottom', 'left'];
     for (const el of [document.body, ...document.body.querySelectorAll('*')]) {
       const tag = el.tagName.toLowerCase();
@@ -199,7 +205,8 @@ async function collectColours(page: Page): Promise<Found[]> {
           add(name, 'text-decoration-color', style.textDecorationColor);
         }
         if (el.matches('input, textarea')) add(name, 'caret-color', style.caretColor);
-        add(name, 'accent-color', style.accentColor);
+        const native = pseudo === '' && el.matches(CONTROLS) && style.appearance !== 'none';
+        add(name, 'accent-color', style.accentColor, native ? true : undefined);
         if (el instanceof SVGElement) {
           add(name, 'fill', style.fill);
           add(name, 'stroke', style.stroke);

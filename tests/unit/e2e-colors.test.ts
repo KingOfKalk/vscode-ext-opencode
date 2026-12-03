@@ -85,4 +85,16 @@ describe('colour check', () => {
       'chat.input background-color: rgb(255, 255, 255)',
     ]);
   });
+
+  it('finds a native control that nobody styled: accent-color auto on a control drawn by the browser', () => {
+    const native = { element: 'chat.md-task-checkbox', property: 'accent-color', value: 'auto' };
+    expect(strayColours([{ ...native, native: true }], palette)).toEqual([
+      'chat.md-task-checkbox accent-color: auto (a native control nobody styled)',
+    ]);
+    // A control drawn by the style sheet (appearance none), or any other element: auto is no colour.
+    expect(strayColours([native], palette)).toEqual([]);
+    expect(strayColours([{ ...native, value: 'rgb(255, 0, 0)', native: true }], palette)).toEqual(
+      [],
+    );
+  });
 });
