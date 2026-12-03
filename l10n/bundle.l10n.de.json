@@ -141,5 +141,7 @@
   "Working: {0}": "In Arbeit: {0}",
   "Model": "Modell",
   "Agent": "Agent",
-  "Being written": "Wird geschrieben"
+  "Being written": "Wird geschrieben",
+  "Working...": "Arbeitet...",
+  "Waiting for you": "Wartet auf Sie"
 }

@@ -131,6 +131,10 @@ const MESSAGES: ViewMessage[] = [
       { kind: 'unknown', type: 'future', json: '{}' },
       // Reasoning without text (#44): a plain row.
       { kind: 'reasoning', text: '', state: 'done', duration: 4200 },
+      // `subagent` rows with their child's status (SPEC-SUB-02).
+      ...(['working', 'waiting', 'done', 'failed', 'cancelled', 'interrupted'] as const).map(
+        (subagent) => tool(`s_${subagent}`, 'completed', { name: 'subagent', subagent }),
+      ),
     ],
   }),
   assistant('msg_i', {

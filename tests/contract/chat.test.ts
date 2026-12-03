@@ -217,6 +217,127 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     actions.dispose();
   });
 
+  describe('SPEC-SUB-02: the subagent row shows its child, live and after a resync', () => {
+    /** The view of the parent's `subagent` call, as the chat editor builds it. */
+    const subagentRow = (setup: Setup, parent: string) => {
+      for (const message of setup.store.messages(parent)) {
+        const part = viewMessage(message, format, setup.store)?.parts?.find(
+          (entry) => entry.kind === 'tool' && entry.name === 'subagent',
+        );
+        if (part?.kind === 'tool') return part;
+      }
+      return undefined;
+    };
+    /** The child's run from its record: busy to idle. */
+    const run = (setup: Setup, child: string) => {
+      const { busy = 0, idle: end = 0 } = setup.store.session(child)?.time ?? {};
+      return end - busy;
+    };
+    /** The stream drops and comes back: a full resync from the snapshot (SPEC-API-05). */
+    const resync = async (setup: Setup) => {
+      setup.network.sever();
+      await until('the connection notices', () => setup.connection.state === 'connecting');
+      setup.network.restore();
+      setup.connection.retry();
+      await until('the connection is back', () => setup.connection.state === 'connected');
+    };
+
+    it('a background child: "Working..." while it works, then "Done" with its run', async () => {
+      const setup = await connect(binary, version);
+      const { store, mock } = setup;
+      const parent = await newSession(setup);
+      store.registerOpenSessions(() => [parent]);
+      const actions = actionsOf(setup);
+      let answerChild = () => {};
+      const childMayAnswer = new Promise<void>((resolve) => {
+        answerChild = resolve;
+      });
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started a subagent.' },
+        { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+      );
+      await actions.send(parent, 'PARENT');
+      const child = () => store.descendants(parent)[0]?.id ?? '';
+      await until(
+        'the parent is idle while its subagent works',
+        () => idle(setup, parent)() && child() !== '' && store.serverStatus(child()) !== 'idle',
+      );
+      // The call itself ended at once; the row says the child works.
+      expect(subagentRow(setup, parent)).toMatchObject({
+        status: 'completed',
+        subagent: 'working',
+      });
+      expect(subagentRow(setup, parent)?.duration).toBeUndefined();
+      await resync(setup);
+      expect(subagentRow(setup, parent)).toMatchObject({ subagent: 'working' });
+
+      answerChild();
+      await until('the subagent ended', () => store.serverStatus(child()) === 'idle');
+      expect(subagentRow(setup, parent)).toMatchObject({
+        subagent: 'done',
+        duration: run(setup, child()),
+      });
+      await until('the parent answered the result', () => !store.treeBusy(parent));
+      await resync(setup);
+      expect(subagentRow(setup, parent)).toMatchObject({
+        subagent: 'done',
+        duration: run(setup, child()),
+      });
+      expect(run(setup, child())).toBeGreaterThan(0);
+      actions.dispose();
+    });
+
+    it('a child that asks for a permission: "Waiting for you", then "Cancelled" with its run after a Stop', async () => {
+      const setup = await connect(binary, version);
+      const { store, mock, sandbox } = setup;
+      writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+      const parent = await newSession(setup);
+      store.registerOpenSessions(() => [parent]);
+      const actions = actionsOf(setup);
+      mock.script(
+        // The cancelled result starts a parent turn; the cascade stops it.
+        { kind: 'hang', when: fromUser('background-result') },
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started a subagent.' },
+        {
+          kind: 'tools',
+          when: both(fromUser('CHILD'), notAfterTool),
+          calls: [{ name: 'read', args: { path: '.env' } }],
+        },
+      );
+      await actions.send(parent, 'PARENT');
+      const child = () => store.descendants(parent)[0]?.id ?? '';
+      await until('the permission is pending', () => store.permissions().length === 1);
+      await until('the parent is idle', idle(setup, parent));
+      expect(subagentRow(setup, parent)).toMatchObject({ subagent: 'waiting' });
+
+      expect(await actions.cancel(parent)).toEqual({ ok: true });
+      await until('the tree stopped', () => !store.treeBusy(parent), 3_000);
+      expect(subagentRow(setup, parent)).toMatchObject({
+        status: 'completed',
+        subagent: 'cancelled',
+        duration: run(setup, child()),
+      });
+      await until('the Stop is over', () => !actions.stopping(parent), RECHECK_MS + 2_000);
+      await resync(setup);
+      expect(subagentRow(setup, parent)).toMatchObject({
+        subagent: 'cancelled',
+        duration: run(setup, child()),
+      });
+      mock.release();
+      actions.dispose();
+    });
+  });
+
   it('SPEC-CHAT-16 AC-1: an invalid API key shows "Authentication with the provider failed" with Retry, and Retry works once it is fixed', async () => {
     const setup = await connect(binary, version);
     const { store, mock } = setup;

@@ -56,6 +56,8 @@ export interface ChatStrings {
   plainText: string;
   /** The status of a tool call in words (SPEC-CHAT-04, SPEC-PLAT-03). */
   toolStatus: Record<ViewToolStatus, string>;
+  /** The status of a subagent in its `subagent` row, in words (SPEC-SUB-02). */
+  subagentStatus: Record<ViewSubagentStatus, string>;
   /** "{0} s": the duration of a tool call. */
   seconds: string;
   /** Labels of the tool input, its output and its error. */
@@ -234,6 +236,14 @@ export interface ViewConnection {
 /** `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). */
 export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error' | 'interrupted';
 
+/**
+ * The status of the child session a `subagent` call started (SPEC-SUB-02, the status line of
+ * v0.2.0): `working` while it works, `waiting` while it waits for a permission or an answer, then
+ * how it ended; `interrupted`: the instance ended while it worked (SPEC-INST-07).
+ */
+export type ViewSubagentStatus =
+  'working' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+
 /** A tool call as its block shows it (SPEC-CHAT-04). */
 export interface ViewTool {
   kind: 'tool';
@@ -250,10 +260,18 @@ export interface ViewTool {
   output?: string;
   /** The error message of a failed call. */
   error?: string;
-  /** Milliseconds from start to end, once it ended. */
+  /**
+   * Milliseconds from start to end, once it ended. With `subagent`: the child's run, from its
+   * busy to its idle time, once the child ended.
+   */
   duration?: number;
   /** The streamed input lacks its beginning (SPEC-API-09). */
   gap?: true;
+  /**
+   * A `subagent` call whose child session is known: the row shows the child's status, not the
+   * call's own, which ends at once (SPEC-SUB-02, SPEC-SUB-04).
+   */
+  subagent?: ViewSubagentStatus;
 }
 
 /**

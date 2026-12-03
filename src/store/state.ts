@@ -10,6 +10,7 @@ import {
   type RetryInfo,
   type ServerStatus,
   type SessionRecord,
+  subagentChild,
   type TextPart,
   type ToolPart,
 } from './model';
@@ -138,7 +139,30 @@ export class StoreState {
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
-    if (sessionID !== undefined) this.touched.add(sessionID);
+    if (sessionID === undefined) return;
+    this.touched.add(sessionID);
+    if (kind !== 'messages' && kind !== 'inbox') this.touchSubagentRows(sessionID);
+  }
+
+  /**
+   * The `subagent` row of a child shows its status and duration (SPEC-SUB-02): a change of the
+   * child's status, record, requests or flags is a change of the parent's messages that have a
+   * `subagent` call naming it, so a view builds them again (their version changes).
+   */
+  private touchSubagentRows(childID: string): void {
+    const parentID = this.sessions.get(childID)?.parentID;
+    const log = parentID === undefined ? undefined : this.messages.get(parentID);
+    if (parentID === undefined || !log) return;
+    for (const message of log.list()) {
+      if (
+        message.kind === 'assistant' &&
+        message.parts.some((part) => part.kind === 'tool' && subagentChild(part) === childID)
+      ) {
+        log.touch(message.id);
+        this.kinds.add('messages');
+        this.touched.add(parentID);
+      }
+    }
   }
 
   markReset(): void {
@@ -234,6 +258,8 @@ export class StoreState {
   }
 
   removeSession(sessionID: string): void {
+    // While the record still names the parent.
+    this.touchSubagentRows(sessionID);
     this.sessions.delete(sessionID);
     this.status.delete(sessionID);
     this.messages.delete(sessionID);

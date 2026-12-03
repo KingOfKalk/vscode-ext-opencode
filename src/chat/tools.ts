@@ -1,11 +1,21 @@
 // What the block of a tool call shows (SPEC-CHAT-04): its icon, its target per the table of the
 // spec, its input and output as text, and its duration. Tools the table does not name, and tool
 // names OpenCode adds later, use the generic rule (SPEC-API-08 AC-2); `subagent` and `question`
-// use it too until their own blocks come (v0.6.0, v0.3.0). No VS Code API here.
+// use it too until their own blocks come (v0.6.0, v0.3.0). A `subagent` row already shows the
+// status and duration of its child session (SPEC-SUB-02, v0.2.0). No VS Code API here.
 import { isRecord, str } from '../api/json';
 import type { Translate } from '../instance/messages';
-import type { ToolPart } from '../store/model';
-import type { ViewTool } from './protocol';
+import { subagentChild, type ToolPart, type TurnOutcome } from '../store/model';
+import type { DisplayStatus } from '../store/status';
+import type { ViewSubagentStatus, ViewTool } from './protocol';
+
+/** What a `subagent` row needs of the session store (`SessionStore` has all of it). */
+export interface SubagentSource {
+  session(
+    id: string,
+  ): { outcome?: TurnOutcome; time: { busy?: number; idle?: number } } | undefined;
+  displayStatus(id: string): DisplayStatus;
+}
 
 /** The codicon per tool; any other tool has `tools`. */
 const ICONS: Readonly<Record<string, string>> = {
@@ -129,7 +139,56 @@ export function toolOutput(content: unknown): string | undefined {
     .join('\n');
 }
 
-export function viewTool(part: ToolPart, t: Translate): ViewTool {
+/**
+ * The status and duration of a subagent's child session for its `subagent` row (SPEC-SUB-02):
+ * from the child's display status, and once it ended from its outcome and its busy and idle
+ * times. Live events and a resync's session record both set these (2.4.1–2.4.3, contract test
+ * `probes-session` "SPEC-SUB-02: ..."). Undefined while the store does not know the child, or the
+ * child has not run yet: the row then shows the call's own status, as before.
+ */
+export function viewSubagent(
+  source: SubagentSource,
+  childID: string,
+): { status: ViewSubagentStatus; duration?: number } | undefined {
+  const record = source.session(childID);
+  if (!record) return undefined;
+  let status: ViewSubagentStatus;
+  switch (source.displayStatus(childID)) {
+    case 'waiting-permission':
+    case 'waiting-answer':
+    case 'waiting-review':
+      status = 'waiting';
+      break;
+    case 'working':
+      status = 'working';
+      break;
+    case 'error':
+      status = 'failed';
+      break;
+    case 'cancelled':
+      status = 'cancelled';
+      break;
+    case 'interrupted':
+      status = 'interrupted';
+      break;
+    case 'done':
+    case 'idle':
+      if (record.outcome !== 'succeeded') return undefined;
+      status = 'done';
+  }
+  const { busy, idle } = record.time;
+  if (status === 'working' || status === 'waiting' || busy === undefined || idle === undefined) {
+    return { status };
+  }
+  // An idle time before the busy one is that of an earlier run: no duration.
+  return idle >= busy ? { status, duration: idle - busy } : { status };
+}
+
+/**
+ * The view of a tool call. `children`: the store, for the child session of a `subagent` call;
+ * without it the row shows the call's own status.
+ */
+export function viewTool(part: ToolPart, t: Translate, children?: SubagentSource): ViewTool {
   // A call the instance never ended stays so: interrupted, not running (SPEC-API-09).
   const interrupted =
     part.state === 'incomplete' && (part.status === 'streaming' || part.status === 'running');
@@ -155,5 +214,13 @@ export function viewTool(part: ToolPart, t: Translate): ViewTool {
     view.duration = Math.max(0, part.time.completed - start);
   }
   if (part.gap) view.gap = true;
+  // SPEC-SUB-02: the call returns at once (SPEC-SUB-04); the row says how its child is doing.
+  const child = interrupted ? undefined : subagentChild(part);
+  const subagent = children && child !== undefined ? viewSubagent(children, child) : undefined;
+  if (subagent) {
+    view.subagent = subagent.status;
+    if (subagent.duration === undefined) delete view.duration;
+    else view.duration = subagent.duration;
+  }
   return view;
 }
