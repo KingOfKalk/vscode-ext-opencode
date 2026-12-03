@@ -210,6 +210,22 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     expect(css).toContain('var(--vscode-contrastBorder');
   });
 
+  it('outlines the history only on keyboard focus (#90, SPEC-PLAT-02)', () => {
+    // jsdom draws no focus rings, so the rule is checked here; the browser's :focus-visible
+    // heuristic (keyboard yes, mouse click no) is covered by the E2E tests later.
+    const base = readFileSync(join(DIR, 'styles', 'base.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const outlined = [...base.matchAll(/([^{}]+)\{[^{}]*outline:\s*1px solid[^{}]*\}/g)].flatMap(
+      (match) => (match[1] ?? '').split(',').map((selector) => selector.trim()),
+    );
+    expect(outlined).toContain(':focus-visible');
+    // Plain :focus also matches a mouse click: no sheet may outline the history with it.
+    expect(css).not.toMatch(/\.oc-history[^{,]*:focus(?![-\w])/);
+    expect(outlined.filter((selector) => /:focus(?![-\w])/.test(selector))).toEqual([]);
+  });
+
   it('grows the text area with its content up to ten lines, then scrolls', () => {
     // jsdom has no layout, so the growth itself is the browser's: this checks the rule.
     const input = readFileSync(join(DIR, 'styles', 'input.css'), 'utf8');

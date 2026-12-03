@@ -31,9 +31,12 @@ a {
   }
 }
 
-/* A visible focus outline on every control (SPEC-PLAT-02); high contrast themes set the colour. */
-:focus-visible,
-.oc-history:focus {
+/*
+ * A visible focus outline on every control (SPEC-PLAT-02); high contrast themes set the colour.
+ * The history too, but only on keyboard focus: a click into it (to select text) shows no frame.
+ * Focus the script moves after a keyboard action (Jump to latest) still matches in Chromium.
+ */
+:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
 }
