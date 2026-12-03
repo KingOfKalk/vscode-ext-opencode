@@ -115,8 +115,13 @@ export interface AssistantMessage {
   overflow?: true;
   /** The step ended (`session.step.ended` or `.failed`), or the durable record is completed. */
   complete: boolean;
-  /** The instance ended before this message was saved (SPEC-API-09). */
+  /** The instance ended before this message was saved: shows the "Incomplete" note (SPEC-API-09). */
   incomplete: boolean;
+  /**
+   * Set together with `incomplete`, and stays when the note ends with the next message: this
+   * answer will never complete, so it does not stream again. Never set means it did not end so.
+   */
+  ended?: true;
 }
 
 export interface UserMessage {

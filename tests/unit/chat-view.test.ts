@@ -288,6 +288,34 @@ describe('incomplete messages (SPEC-API-09)', () => {
     expect(view).toMatchObject({ incomplete: true, parts: [{ status: 'interrupted' }] });
     expect(view?.streaming).toBeUndefined();
   });
+
+  it('keeps it ended after the next message: no streaming, no note, Thinking not open (#63)', () => {
+    const store = storeWith();
+    store.applyEvent(
+      ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_3', started: 5 }),
+    );
+    store.applyEvent(
+      ev('session.reasoning.delta', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_3',
+        ordinal: 0,
+        delta: 'Weighing',
+      }),
+    );
+    store.instanceEnded();
+    store.applyEvent(
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_a',
+        inboxID: 'i1',
+        item: { type: 'user', payload: { text: 'Again' }, delivery: 'steer' },
+      }),
+    );
+    const view = viewMessages(store.messages('ses_a'), format).find((m) => m.id === 'msg_3');
+    expect(view).toMatchObject({ parts: [{ kind: 'reasoning', state: 'incomplete' }] });
+    // The webview opens Thinking only for `streaming`, and shows `aria-busy` for it too.
+    expect(view?.streaming).toBeUndefined();
+    expect(view?.incomplete).toBeUndefined();
+  });
 });
 
 describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', () => {
