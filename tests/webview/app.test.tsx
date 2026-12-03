@@ -1374,6 +1374,33 @@ describe('chat editor webview', () => {
       );
     });
 
+    it('the Quick Pick or a notification\'s "Open" lands on the first card, whatever has the focus, else on the input box (SPEC-SES-04 AC-1)', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1'), card('per_2'));
+      const first = () =>
+        host({ type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true });
+      group('per_2').focus();
+      await first();
+      expect(document.activeElement).toBe(group('per_1'));
+      await first();
+      expect(document.activeElement).toBe(group('per_1'));
+      // Only a question waits: the input box.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [{ id: 'que_1', kind: 'question', text: 'Which file?' }],
+        },
+      });
+      await first();
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+      );
+    });
+
     it('a tool call keeps a note when its request was answered without this window (SPEC-PERM-08)', async () => {
       const tool = MESSAGES[1]?.parts?.[2] as ViewTool;
       await run(

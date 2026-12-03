@@ -167,7 +167,7 @@ Without a connection the item shows the connection state only, see [Connection s
 
 ### Quick Pick
 
-A click on the item (or **OpenCode: Show Sessions**) opens a Quick Pick of the sessions of the workspace folder, subagent sessions included: the sessions waiting for you first, the one that has waited longest at the top, then the working ones, then all others, newest activity first. Each entry has the status icon, the title, the subagent's name for a subagent session, the time of the last activity and the status in words. Enter opens the chat editor of the entry. For a waiting session the focus goes to the area above the input box, where the pending requests are named. The permission cards that sit there come with a later version.
+A click on the item (or **OpenCode: Show Sessions**) opens a Quick Pick of the sessions of the workspace folder, subagent sessions included: the sessions waiting for you first, the one that has waited longest at the top, then the working ones, then all others, newest activity first. Each entry has the status icon, the title, the subagent's name for a subagent session, the time of the last activity and the status in words. Enter opens the chat editor of the entry. For a waiting session the focus goes to its first permission card (see [Tools that ask for permission](#tools-that-ask-for-permission)), or to the input box when only a question waits.
 
 ### Notifications
 
@@ -177,7 +177,7 @@ OpenCode shows a notification when
 - a turn failed;
 - a session needs you: a permission request, a question, or a review.
 
-The text is the session title and the event, for example "Fix the build: needs your approval" or "Fix the build: finished". It never contains your prompt, the output of a tool or your answers. For a subagent the title is the parent's, with the subagent's name. **Open** opens the chat editor of the session.
+The text is the session title and the event, for example "Fix the build: needs your approval" or "Fix the build: finished". It never contains your prompt, the output of a tool or your answers. For a subagent the title is the parent's, with the subagent's name. **Open** opens the chat editor of the session, with the focus on its first permission card when one waits.
 
 A notification appears only while the chat editor of the session is not visible (another tab is in front, or it is closed) or the VS Code window has no focus. A session that runs unattended (a later version) always notifies. A stopped task does not notify, and a task that failed notifies once, as failed. For each session one notification is sent per event, and while one of the same kind for a session is still pending no second one is added, for at most a minute and only while the request, question or review is still open; VS Code cannot withdraw a notification, so an older one stays until you close it. When more than three sessions need you at once, one notification "n sessions need you" with the button **Show Sessions** opens the Quick Pick. Only sessions of the workspace folder that are not archived notify. A task that was cut off because the OpenCode server ended is not reported as finished.
 

@@ -849,7 +849,11 @@ function run(
       return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':
-      focusNextCard(root);
+      if (message.first === true) {
+        const first = cardsIn(root)[0];
+        if (first) first.focus();
+        else state.focusRequest.value++;
+      } else focusNextCard(root);
       return;
     case 'allowOnce':
     case 'allowAndSave':

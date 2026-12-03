@@ -22,6 +22,7 @@ import {
   PROTOCOL,
   type ResultAction,
   type ResultMessage,
+  type RunMessage,
   type ThemeKind,
   type WebviewMessage,
   type WebviewRunAction,
@@ -129,8 +130,11 @@ class ChatPanel {
   ready = false;
   /** Focus the input box once the webview is ready. */
   focusPending = false;
-  /** Focus the next pending card once the webview is ready (`opencode.pending.focusNext`). */
-  cardFocusPending = false;
+  /**
+   * Focus a pending card once the webview is ready: the next (`opencode.pending.focusNext`) or the
+   * first (`focusPending`: the Quick Pick, a notification's "Open").
+   */
+  cardFocusPending: 'next' | 'first' | undefined = undefined;
   /** Drafts of merged chat editors, for the webview once it is ready. */
   readonly draftsPending: string[] = [];
   /** The panel was closed: nothing is posted to it any more. */
@@ -431,12 +435,17 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
-   * The hook for what waits for the user (SPEC-SES-04 AC-1). The pending area names the requests
-   * read-only and has no control to focus before the permission cards (#79) exist, so the input
-   * box, the next place the user acts, gets the focus; #79 focuses the first card here.
+   * What waits for the user gets the focus (SPEC-SES-04 AC-1, SPEC-PLAT-02): the first permission
+   * card; without one (a question until #84), the input box. The webview decides, as it knows the
+   * cards; one that is not ready yet does it after `init`.
    */
   private focusPending(chat: ChatPanel): void {
-    this.focusInput(chat);
+    this.focusCard(chat, 'first');
+  }
+
+  private focusCard(chat: ChatPanel, which: 'next' | 'first'): void {
+    if (chat.ready) chat.post(cardFocus(which));
+    else chat.cardFocusPending = which;
   }
 
   private focusInput(chat: ChatPanel): void {
@@ -512,8 +521,7 @@ export class ChatEditors implements vscode.Disposable {
     const chat = this.target(sessionID);
     if (!chat) return;
     if (typeof sessionID === 'string' && !chat.panel.active) chat.panel.reveal(undefined, false);
-    if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
-    else chat.cardFocusPending = true;
+    this.focusCard(chat, 'next');
   }
 
   /**
@@ -801,8 +809,15 @@ export class ChatEditors implements vscode.Disposable {
       chat.post({ type: 'focusInput', protocol: PROTOCOL });
     }
     if (chat.cardFocusPending) {
-      chat.cardFocusPending = false;
-      chat.post({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+      chat.post(cardFocus(chat.cardFocusPending));
+      chat.cardFocusPending = undefined;
     }
   }
+}
+
+/** `focusNext` of the webview: the next card, or the first one (else the input box). */
+function cardFocus(which: 'next' | 'first'): RunMessage {
+  return which === 'first'
+    ? { type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true }
+    : { type: 'run', protocol: PROTOCOL, action: 'focusNext' };
 }

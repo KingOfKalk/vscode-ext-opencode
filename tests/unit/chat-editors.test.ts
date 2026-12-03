@@ -311,13 +311,19 @@ describe('ChatEditors', () => {
       expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
     });
 
-    it('opens with the pending area as the target: the focus goes where the user acts (SPEC-SES-04 AC-1)', async () => {
+    it('opens with the pending area as the target: the first pending card gets the focus once the webview is ready (SPEC-SES-04 AC-1, #79)', async () => {
       await openers.open('ses_a', 'pending');
+      expect(posted(panel())).toEqual([]);
       panel().receive({ type: 'ready' });
-      expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'focusInput']);
-      // An open chat editor is revealed and focused the same way.
+      const first = { type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true };
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'run']);
+      expect(last(panel())).toEqual(first);
+      // An open chat editor is revealed and focused the same way, at once.
       await openers.open('ses_a', 'pending');
       expect(panel().revealed).toEqual([[undefined, false]]);
+      expect(last(panel())).toEqual(first);
+      // Opened for the input, it stays the input box.
+      await openers.open('ses_a');
       expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
     });
 

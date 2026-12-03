@@ -494,6 +494,11 @@ export interface RunMessage {
   protocol: number;
   action: WebviewRunAction;
   block?: string;
+  /**
+   * `focusNext`: the first card, whatever has the focus (the Quick Pick, a notification's "Open");
+   * without a card, the input box (SPEC-SES-04 AC-1).
+   */
+  first?: true;
 }
 
 /** What a `result` reports on. */
