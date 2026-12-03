@@ -129,6 +129,7 @@ From top to bottom:
   - Plain Enter in the input: the webview calls `preventDefault` (no newline) and lets the key reach VS Code, whose keybinding runs `opencode.chat.send`. Enter with Shift, Alt, Ctrl or Meta inserts a newline; Enter during an IME composition stays in the webview. The context key `opencode.chat.inputFocused` follows the focus of the input (`inputFocus` message). If the user rebinds Send, plain Enter still inserts no newline; Shift+Enter does.
   - The command posts `run {action: "send"}` to the webview, which answers with `send {sessionID, text}`; the Send button goes through the command too. The host checks the message (its own session, a string, not empty after trimming, at most `MAX_PROMPT_LENGTH` = 262,144 UTF-16 code units) and refuses the send when not connected, when the session was deleted, and while the session or one of its descendants works. It sends `text` unchanged and answers `result {action: "send", ok, error?}`. The text is never logged, only the action and OpenCode's error type.
   - Queueing (`delivery: "queue"`), files and agents follow in v0.4.0 and later. Until then Stop replaces Send while the session tree works, and the draft stays.
+  - One message at a time per session: while a send, Retry or "Compact and retry" is on its way, the host refuses another one ("A message to this session is already on its way."), and the webview keeps Retry disabled until its result. A `send` the checks drop is answered with a failed result, so the webview never waits for one.
 
 **Acceptance criteria**
 
@@ -141,7 +142,7 @@ From top to bottom:
 
 - The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` on every change (`setState` is cheap and local, so a reload right after a keystroke keeps it), and reports it to the host (`stateSaved`) 300 ms after the last change and on `visibilitychange`.
 - The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
-- **How v0.2.0 builds it:** on `result {action: "send", ok: true}` the webview clears the draft only if it is still the text it sent (text typed meanwhile stays) and saves at once. A result for a hidden chat editor is kept by the host and posted after the next `init`.
+- **How v0.2.0 builds it:** the host's `result {action: "send"}` names the text sent. On success the webview takes that text out of the draft: an unchanged draft is cleared, text typed after it stays, a changed draft stays whole; then it saves at once. Because the result names the text, this works also when the result comes after a hide or a reload: the host keeps a result for a hidden chat editor and posts it after the next `init`, and posts none to a closed one.
 
 **Acceptance criteria**
 
@@ -332,8 +333,9 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 - While OpenCode retries by itself (`retry` status), the turn shows "Retrying in N s (attempt n)".
 - **How v0.2.0 builds it** (`src/chat/errors.ts`, `actions.ts`, `src/store/`):
   - Overflow: live, the store marks a `step.failed` with `provider.invalid-request` that follows a `session.compaction.failed` of the same execution. In a fetched history OpenCode stores the failed compaction after the failed answer, so the store marks every `provider.invalid-request` answer of an execution (from the user message to the idle marker) that has a compaction record with an error.
-  - Retry sends the text of the user message before the failed answer again (files and agents follow with v0.4.0); from the Command Palette it takes the last failed answer. "Compact and retry" calls `POST /api/session/{sessionID}/compact`, then sends the text with `delivery: "queue"`, so it runs after the compaction. Both buttons hide while the session tree works.
-  - `session.retry.scheduled` gives `attempt` and `at` (else the event time plus `retryAfterMs`); the countdown shows in the pending area above the input and ends with the next step or the end of the execution.
+  - Retry sends the text of the user message before the failed answer again (files and agents follow with v0.4.0); it does not look past the end of a turn (`idle`) or a subagent result (`synthetic`): such an answer has no message to send again. From the Command Palette it takes the last failed answer. Both buttons hide while the session tree works.
+  - "Compact and retry" calls `POST /api/session/{sessionID}/compact` (in 2.4.1 `Session.compact` admits the compaction, wakes the session and returns; the compaction runs in an execution of its own), waits until that execution has ended, and sends the text only if it succeeded and no `session.compaction.failed` came (`SessionStore.compactionOf`). A failed manual compaction does not fail its execution: a summary outside OpenCode's template gives `session.compaction.failed` ("Compaction summary did not match the required template"), then `session.execution.succeeded` (`chat.test.ts` "when the compaction of Compact and retry fails ..."). A failed or stopped compaction sends nothing and says "The session was not compacted, so the message was not sent again."; the wait also ends after 10 minutes, on a lost connection and on a deleted session. Sending only after the end, instead of queueing behind the compaction, means a failed compaction never leaves the message waiting in the inbox.
+  - `session.retry.scheduled` gives `attempt` and `at` (else the event time plus `retryAfterMs`). The host sends the time left by its own clock (`remainingMs`, the server runs on the same machine), and the webview counts down from when it got it; the countdown shows in the pending area above the input and ends with the next step or the end of the execution.
 
 **Acceptance criteria**
 
