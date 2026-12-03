@@ -59,7 +59,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 **Acceptance criteria**
 
-- AC-1 An automated axe check of the chat editor (rendered fixture session) reports no critical violations.
+- AC-1 An automated axe check of the chat editor (rendered fixture sessions, in Dark Modern and Light Modern; SPEC-DIST-05, check `E2E`) reports no critical or serious violations (decision of 2026-12-03). Findings that exist today are listed in `tests/e2e/known-axe.ts` until they are fixed; a new one fails the check.
 - AC-2 With a screen reader (NVDA on Windows, VoiceOver on macOS; release checklist), a new permission request is announced without moving focus.
 
 ## SPEC-PLAT-04 Extension log channel

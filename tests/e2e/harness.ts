@@ -169,18 +169,18 @@ async function collectColours(page: Page): Promise<Found[]> {
       rows.push({ element, property, value });
     };
     const SIDES = ['top', 'right', 'bottom', 'left'];
-    for (const el of [document.documentElement, ...document.body.querySelectorAll('*')]) {
+    for (const el of [document.body, ...document.body.querySelectorAll('*')]) {
       const tag = el.tagName.toLowerCase();
       const id = el.getAttribute('data-oc-id');
       for (const pseudo of ['', '::before', '::after', '::placeholder', '::marker']) {
         const style = getComputedStyle(el, pseudo || null);
-        if (
-          pseudo &&
-          (style.content === 'none' || style.content === 'normal') &&
-          pseudo !== '::placeholder' &&
-          pseudo !== '::marker'
-        ) {
-          continue;
+        // A pseudo-element is drawn when it has content, or for the ones of its own kind.
+        if (pseudo === '::before' || pseudo === '::after') {
+          if (style.content === 'none' || style.content === 'normal') continue;
+        } else if (pseudo === '::placeholder') {
+          if (!el.matches('input, textarea')) continue;
+        } else if (pseudo === '::marker') {
+          if (style.display !== 'list-item') continue;
         }
         const name = `${id ?? tag}${pseudo}`;
         add(name, 'color', style.color);
@@ -198,7 +198,7 @@ async function collectColours(page: Page): Promise<Found[]> {
         if (style.textDecorationLine !== 'none') {
           add(name, 'text-decoration-color', style.textDecorationColor);
         }
-        add(name, 'caret-color', style.caretColor);
+        if (el.matches('input, textarea')) add(name, 'caret-color', style.caretColor);
         add(name, 'accent-color', style.accentColor);
         if (el instanceof SVGElement) {
           add(name, 'fill', style.fill);

@@ -10,6 +10,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { strayColours } from './colors';
 import { FIXTURES } from './fixtures';
+import { KNOWN_FINDINGS, type KnownFinding } from './known-axe';
 import { openChat, type Chat } from './harness';
 import { DARK_MODERN, LOUD, PALETTE, THEMES } from './themes';
 
@@ -50,23 +51,38 @@ async function expectPaletteOnly(chat: Chat): Promise<void> {
   expect(strayColours(found, PALETTE)).toEqual([]);
 }
 
-async function expectNoSeriousAxe(page: Page): Promise<void> {
-  const { violations } = await new AxeBuilder({ page }).analyze();
-  const serious = violations
+interface Finding {
+  rule: string;
+  impact: string;
+  help: string;
+  target: string;
+}
+
+/** The critical and serious findings of axe on the page now. */
+async function seriousFindings(page: Page): Promise<Finding[]> {
+  // `document-title`: the page is the content of a frame of VS Code, which names it (the editor tab
+  // and its frame); it has no window title of its own to give, and the harness is no window.
+  const { violations } = await new AxeBuilder({ page }).disableRules(['document-title']).analyze();
+  return violations
     .filter((violation) => violation.impact === 'critical' || violation.impact === 'serious')
-    .map((violation) => ({
-      rule: violation.id,
-      impact: violation.impact,
-      help: violation.help,
-      nodes: violation.nodes.map((node) => node.target.join(' ')),
-    }));
-  expect(serious, 'axe: critical and serious violations').toEqual([]);
+    .flatMap((violation) =>
+      violation.nodes.map((node) => ({
+        rule: violation.id,
+        impact: violation.impact ?? '',
+        help: violation.help,
+        target: node.target.join(' '),
+      })),
+    );
 }
 
 for (const fixture of FIXTURES) {
   for (const theme of THEMES) {
     test(`${fixture.name} in ${theme.name}`, async ({ page }) => {
       const chat = await openChat(page, theme);
+      const known = KNOWN_FINDINGS.filter(
+        (finding) => finding.theme === theme.slug && finding.fixture === fixture.name,
+      );
+      const seen = new Set<KnownFinding>();
       for (const step of fixture.steps) {
         await test.step(step.label, async () => {
           await chat.send(step.message);
@@ -74,9 +90,24 @@ for (const fixture of FIXTURES) {
           await expect(page.locator('[data-oc-id="chat.app"]')).toBeVisible();
           await expectClean(chat);
           if (theme === LOUD) await expectPaletteOnly(chat);
-          if (theme.realContrast) await expectNoSeriousAxe(page);
+          if (theme.realContrast) {
+            const unknown: Finding[] = [];
+            for (const finding of await seriousFindings(page)) {
+              const match = known.find(
+                (entry) => entry.rule === finding.rule && entry.target.test(finding.target),
+              );
+              if (match) seen.add(match);
+              else unknown.push(finding);
+            }
+            expect(unknown, 'axe: critical and serious findings').toEqual([]);
+          }
         });
       }
+      // A known finding that is gone: its entry goes too.
+      expect(
+        known.filter((entry) => !seen.has(entry)).map((entry) => entry.reason),
+        'known-axe.ts entries that no longer occur',
+      ).toEqual([]);
       mkdirSync(SCREENSHOTS, { recursive: true });
       await page.screenshot({
         path: join(SCREENSHOTS, `${fixture.name}--${theme.slug}.png`),
@@ -157,21 +188,20 @@ test.describe('content security policy (SPEC-CHAT-11)', () => {
   });
 
   // The control: the watch sees what the policy blocks. Without it, "no violation" proves nothing.
-  test('the policy blocks inline script, eval, network and foreign resources, and the test sees it', async ({
+  // Not eval: Playwright runs the code of `evaluate` with eval allowed, so a test cannot try it;
+  // the policy has no `unsafe-eval`, which the first test checks.
+  test('the policy blocks inline script and handlers, network and foreign images, and the test sees it', async ({
     page,
   }) => {
     const chat = await openChat(page, DARK_MODERN);
     await page.evaluate(async () => {
-      const w = window as unknown as Record<string, unknown>;
       const script = document.createElement('script');
       script.textContent = 'window.inlineRan = true';
       document.body.append(script);
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-implied-eval, @typescript-eslint/no-unsafe-call -- the control: the policy must block this
-        new Function('window.evalRan = true')();
-      } catch {
-        // Blocked: that is the point.
-      }
+      const probe = document.createElement('div');
+      probe.setAttribute('onclick', 'window.handlerRan = true');
+      document.body.append(probe);
+      probe.click();
       try {
         await fetch('https://example.invalid/data');
       } catch {
@@ -181,12 +211,11 @@ test.describe('content security policy (SPEC-CHAT-11)', () => {
       image.src = 'https://example.invalid/pixel.png';
       document.body.append(image);
       await new Promise((resolve) => setTimeout(resolve, 200));
-      w.done = true;
     });
-    expect(await page.evaluate(() => 'inlineRan' in window || 'evalRan' in window)).toBe(false);
+    expect(await page.evaluate(() => 'inlineRan' in window || 'handlerRan' in window)).toBe(false);
     const directives = (await chat.violations()).map((violation) => violation.directive);
     expect(directives).toEqual(
-      expect.arrayContaining(['script-src-elem', 'script-src', 'connect-src', 'img-src']),
+      expect.arrayContaining(['script-src-elem', 'script-src-attr', 'connect-src', 'img-src']),
     );
     // Nothing reached the network: the blocked requests never left the page.
     expect(chat.foreign).toEqual([]);

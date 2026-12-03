@@ -13,7 +13,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: [['list']],
+  // On CI only failures and a summary: the job summary shows the head of the log.
+  reporter: process.env.CI ? [['failures']] : [['list']],
   use: {
     viewport: { width: 800, height: 1000 },
     locale: 'en',
