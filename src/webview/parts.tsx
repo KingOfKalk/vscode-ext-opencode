@@ -447,6 +447,11 @@ function ErrorBlock({ message, context }: MessageProps) {
           {format(strings.errorDetails, error.message)}
         </p>
       )}
+      {error.incomplete && (
+        <p {...elementProps('chat.error-incomplete')} class="oc-text">
+          {strings.answerIncomplete}
+        </p>
+      )}
       {!context.busy && (
         <div {...elementProps('chat.error-actions')} class="oc-actions">
           <button
