@@ -65,7 +65,18 @@ The extension keeps its sessions in **its own database per workspace** (see [Ses
 
 ### Tools that ask for permission
 
-Until version 0.3.0 the extension cannot answer permission requests yet. With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (`*.env`, `*.env.*`; 2.4.3 also asks before loading a skill pinned by digest). Shell commands, edits, writes, other reads and subagents run without asking. A turn that hits a request waits until it is cancelled.
+With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (`*.env`, `*.env.*`; 2.4.3 also asks before loading a skill pinned by digest). Shell commands, edits, writes, other reads and subagents run without asking. Your own rules with `"effect": "ask"` add more.
+
+When a tool asks, the turn waits and a card appears above the input box of the chat editor; a screen reader announces it at once. The card shows the tool, what it asks for (the command, the file, the address) and, when a subagent asks, "from subagent" with its name: the requests of a subagent are answered in the chat editor of the session that started it. With more than three requests waiting, the area says how many and scrolls.
+
+- **Allow once:** the tool runs this time; the next request of the kind asks again.
+- **Save for this project:** allows it and saves the patterns the card lists (for example `npm test *`) in OpenCode for the whole project, as its tooltip says: every session of the project may then do this without asking, and other waiting requests the patterns cover are allowed at once (their tool calls say "Allowed by your saved approval"). OpenCode keeps them in its database, not in `opencode.json`; the extension cannot list or remove them yet. It is not offered for edits and writes, nor when OpenCode would save `*` (every read of the project, for example).
+- **Deny and stop:** without feedback, Deny refuses the request and ends the turn.
+- **Deny with feedback:** type feedback for the agent into the field first; the button then says **Deny with feedback**, and the agent gets your feedback and goes on, for example to try another way.
+- **Several requests of one step:** OpenCode denies all the requests the agent made in the same step at once. When more of them wait, Deny asks first, "Deny all N requests of this step?", with the list; **Deny all N** confirms and **Cancel** goes back. The requests of a subagent are a step of their own.
+- **Keyboard:** Ctrl+Alt+P (Cmd+Alt+P on macOS), or **OpenCode: Focus Next Pending Request**, moves the focus to the next card; Tab reaches its buttons. **OpenCode: Allow Once**, **OpenCode: Allow and Save for This Project** and **OpenCode: Deny Permission Request** answer the card that has the focus; when none has, they move the focus to the first card, so you see what the next one answers.
+- **Answered elsewhere:** a request answered in another client (the TUI, another window) disappears, and its tool call says "Answered in another client". One that goes without an answer, for example when you stop the session, says "Withdrawn".
+- **Not connected:** the buttons do nothing until the extension is connected to OpenCode again. While an answer is on its way, the card says "Sending...".
 
 To decide such a request up front, add a rule to your OpenCode configuration (`~/.config/opencode/opencode.json`, or `opencode.json` in the project). Rules are checked in order and the last match wins; `effect` is `allow`, `ask` or `deny`:
 
@@ -78,7 +89,7 @@ To decide such a request up front, add a rule to your OpenCode configuration (`~
 }
 ```
 
-Use `"effect": "allow"` instead to let the agent read `.env` files. Rules you add with `"effect": "ask"` also wait until v0.3.0.
+Use `"effect": "allow"` instead to let the agent read `.env` files, or `"effect": "ask"` to be asked.
 
 ## The Sessions view
 
@@ -127,7 +138,7 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 - **No model provider:** if OpenCode has no model provider set up, a note above the input box says so, with **How to set one up** and **Log in** (see [Provider login](#provider-login)). This is only a hint: you can still send, and OpenCode reports an error if it cannot answer.
 - **When an answer fails:** the answer shows an error block with the cause in words (for example "Authentication with the provider failed" or "Rate limit reached") and OpenCode's own message. **Retry** (or **OpenCode: Retry Message**) sends the same message again. When the context window of the model is full, the cause is "Context window exceeded; compaction suggested", and **Compact and retry** (or **OpenCode: Compact Session and Retry Message**) lets OpenCode summarize the session first and, once that has worked, sends the message again; if the compaction fails or you stop it, the message is not sent and the input box says so. **Compact and retry** shows only while no subagent works. See [An answer failed](#an-answer-failed).
 - **When OpenCode retries by itself:** after a rate limit or a network failure OpenCode tries again on its own. Above the input box it then shows "Retrying in N s (attempt n)" and counts down.
-- **When OpenCode waits for you:** if a tool needs a permission or the agent asks a question, the line above the input box names the request, for example "Permission needed: read .env". This version cannot answer it yet (that comes in 0.3.0): **Stop** the session, or decide such requests up front, see [Known pitfalls](#known-pitfalls). A screen reader announces the request at once.
+- **When OpenCode waits for you:** if a tool needs a permission, a card above the input box asks you, see [Tools that ask for permission](#tools-that-ask-for-permission). If the agent asks a question, the line above the input box names it, for example "Question waiting: Which file?". This version cannot answer questions yet (that comes in 0.3.0): **Stop** the session, see [Known pitfalls](#known-pitfalls). A screen reader announces each request at once.
 
 ### Reading answers
 
@@ -153,7 +164,7 @@ The extension starts its own OpenCode server per window with its own session dat
 
 - **Workspace Trust:** OpenCode starts only in a trusted workspace. In Restricted Mode nothing runs, and the chat editor cannot send; see [Workspace Trust](#workspace-trust).
 - **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
-- **Requests this version cannot answer:** until 0.3.0 the extension shows a permission request or a question of the agent but cannot answer it, so the turn waits until you stop it. With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (2.4.3 also asks before loading a skill pinned by digest); your own `"effect": "ask"` rules and agents that ask questions add more. Decide these up front with an `allow` or `deny` rule, see [Tools that ask for permission](#tools-that-ask-for-permission).
+- **Questions this version cannot answer:** until 0.3.0 the extension shows a question of the agent but cannot answer it, so the turn waits until you stop it. Permission requests you answer in the chat editor, see [Tools that ask for permission](#tools-that-ask-for-permission).
 - **One message at a time:** while a session works on an answer, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer. Subagents that still work in the background do not block it.
 - **Thinking without text:** current Claude models (Anthropic) think by default but do not share the thinking text, so the chat editor shows only "Thought for N s". To see a summary of the thinking, set the `thinking` option of the model in your `opencode.json` to `{"type": "adaptive", "display": "summarized"}`, with the model ID in place of `<model>`:
 

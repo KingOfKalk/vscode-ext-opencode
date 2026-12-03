@@ -274,7 +274,7 @@ stateDiagram-v2
 
 | Priority | Status | Icon (Sessions view row, chat editor header and tab) | Text | Activity row above the input |
 | --- | --- | --- | --- | --- |
-| 1 | `waiting-permission` | `shield`, warning colour | "Waiting for permission" | "Waiting for permission"; the pending area names the request, with Stop |
+| 1 | `waiting-permission` | `shield`, warning colour | "Waiting for permission" | "Waiting for permission"; the pending area shows a card per request (below) |
 | 2 | `waiting-answer` | `question`, warning colour | "Waiting for an answer" | "Waiting for an answer"; the pending area names the question, with Stop |
 | 3 | `waiting-review` | `diff`, warning colour | "Waiting for review" | (not set in v0.2.0) |
 | 4 | `working` | `sync~spin`, blue | "Working" | "Working: read src/a.ts" while a tool runs, else "OpenCode is answering" |
@@ -285,6 +285,33 @@ stateDiagram-v2
 | 9 | `idle` | `circle-outline` | "Idle" | – |
 
 Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", with Stop (section 11). The Sessions view lists working and waiting sessions first.
+
+### A permission card
+
+`src/permissions/broker.ts`, `src/webview/permission.tsx` (SPEC-PERM-02, -08, SPEC-SUB-03; v0.3.0). Each pending permission request of the session or one of its subagents has a card in the pending area, in arrival order; from four requests on, the area says "N requests are waiting" and scrolls. The card has no state value of its own: the diagram names the steps, and the element state (`data-oc-state`) is `confirming` or `sending`.
+
+```mermaid
+stateDiagram-v2
+  state "asking" as asking
+  state "confirming" as confirming
+  state "sending" as sending
+  [*] --> asking: permission asked
+  asking --> sending: Allow once, Save for this project, Deny (no other request in the step)
+  asking --> confirming: Deny, other requests of the step wait
+  confirming --> asking: Cancel
+  confirming --> sending: Deny all N
+  sending --> [*]: permission replied
+  sending --> [*]: 404, "Answered in another client"
+  sending --> asking: refused or failed, the error below the input box
+  asking --> [*]: replied elsewhere, a cascade or withdrawn, with a note
+```
+
+- `asking`: "Permission needed: …" for a screen reader (assertive, SPEC-PLAT-03); the tool, its targets, "from subagent X" for a subagent's request, and the answers: **Allow once** (`once`), **Save for this project** (`always`, with the exact patterns; not for edits, nor when a pattern is `*`), the feedback field and **Deny** ("Deny and stop" without feedback, "Deny with feedback" with it). All inert while not connected.
+- `confirming`: one `reject` settles every pending request of its step (the same assistant message of the same session), so Deny asks in place: "Deny all N requests of this step?" with the list. The host refuses the deny if the step no longer has N requests. A subagent's requests are a step of their own: the reject cascade does not cross sessions (pinned by the contract tests).
+- `sending`: "Sending...", `aria-busy`, every button inert; the broker sends the reply on the route of the session that asked (a subagent's own). A second answer meanwhile sends nothing.
+- When the card goes, the focus moves to the next card, else to the input box.
+- The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop). The cascade of a deny from this window, and its own replies, get none.
+- Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowAndSave` and `.deny` answer the focused card, or focus the first one when none has the focus.
 
 ## 9. Answer step
 
@@ -641,4 +668,5 @@ These states exist in the specs or in the code's types, but v0.2.0 never reaches
 - **`interrupted`** display status (SPEC-INST-07, v0.3.0): the client flag is read but never set. After a server crash or a reload, a session that was working is not marked interrupted, and there is no "Continue".
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
-- **Answering permission requests and questions** (v0.3.0): the pending area names them read-only, with Stop.
+- **Answering questions** (v0.3.0, #84): the pending area names them read-only, with Stop.
+- **Allow for this session** (#86) and unattended mode (#81): the broker has the hook (`reply` with `once`), no button or setting yet.

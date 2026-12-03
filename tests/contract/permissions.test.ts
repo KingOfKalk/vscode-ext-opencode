@@ -1,0 +1,307 @@
+// The answers of the permission cards (SPEC-PERM-02, -08, SPEC-SUB-03) against the released
+// OpenCode binaries and the mock LLM: the permission broker, the store and the view on the
+// extension's own stack (stack.ts), with nothing faked but the model. probes-permissions.test.ts
+// pins the raw API; these tests pin what the chat editor makes of it.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ChatActionRunner } from '../../src/chat/actions';
+import type { ViewTool } from '../../src/chat/protocol';
+import { viewMessages, viewSession } from '../../src/chat/view';
+import { PermissionBroker } from '../../src/permissions/broker';
+import type { PermissionRequest } from '../../src/store/model';
+import { format } from '../unit/l10n-format';
+import { cleanUp } from './harness';
+import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
+import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
+import { TARGETS } from './versions';
+
+afterEach(async () => {
+  await closeStacks();
+  await cleanUp();
+});
+
+const read = (path: string): ToolCall => ({ name: 'read', args: { path } });
+const shell = (command: string): ToolCall => ({ name: 'shell', args: { command } });
+const subagentCall = (prompt: string): ToolCall => ({
+  name: 'subagent',
+  args: { agent: 'general', description: 'Child task', prompt },
+});
+const ASK_SHELL = { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }] };
+
+/** The chat editor's actions and broker on the stack's connection and store. */
+function editorOf(setup: Setup) {
+  const { connection, store, lines } = setup;
+  const deps = {
+    store,
+    client: () => (connection.state === 'connected' ? connection.client : undefined),
+    log: {
+      debug: (message: string) => lines.push(`debug ${message}`),
+      warn: (message: string) => lines.push(`warn ${message}`),
+    },
+    t: format,
+  };
+  const actions = new ChatActionRunner(deps);
+  const broker = new PermissionBroker(deps);
+  return {
+    actions,
+    broker,
+    dispose: () => {
+      actions.dispose();
+      broker.dispose();
+    },
+  };
+}
+
+/** The pending area of the chat editor of `sessionID`, as it shows it. */
+const pendingOf = (setup: Setup, broker: PermissionBroker, sessionID: string) =>
+  viewSession(setup.store, {
+    sessionID,
+    deleted: false,
+    folder: undefined,
+    t: format,
+    replying: (id) => broker.replying(id),
+  }).pending ?? [];
+
+/** The tool calls of a session's history, as the chat editor shows them. */
+const toolsOf = (setup: Setup, sessionID: string): ViewTool[] =>
+  viewMessages(setup.store.messages(sessionID), format, setup.store)
+    .flatMap((message) => message.parts ?? [])
+    .filter((part): part is ViewTool => part.kind === 'tool');
+
+/** The pending requests, waited for until there are `count`. */
+async function asked(setup: Setup, count: number): Promise<PermissionRequest[]> {
+  await until(`${String(count)} requests are pending`, () => {
+    return setup.store.permissions().length === count;
+  });
+  return [...setup.store.permissions()];
+}
+
+describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version }) => {
+  it('SPEC-PERM-02: Allow once runs the call and the turn goes on; a read offers no Save, and `always` is refused', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('ONCE'), notAfterTool), calls: [read('.env')] },
+      { kind: 'text', when: both(fromUser('ONCE'), afterTool), text: 'Done.' },
+    );
+    await actions.send(id, 'ONCE');
+    const [request] = await asked(setup, 1);
+    if (!request) throw new Error('no request');
+    expect(pendingOf(setup, broker, id)).toEqual([
+      expect.objectContaining({
+        id: request.id,
+        kind: 'permission',
+        action: 'read',
+        targets: ['.env'],
+      }),
+    ]);
+    // `save` is `*` for a read: no Save for this project.
+    expect(pendingOf(setup, broker, id)[0]?.canSave).toBeUndefined();
+    expect(await broker.reply(id, request.id, 'always')).toEqual({
+      ok: false,
+      error: 'This request cannot be saved for the project.',
+    });
+    expect(await broker.reply(id, request.id, 'once')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    expect(mock.turns().some(both(fromUser('ONCE'), afterTool))).toBe(true);
+    expect(toolsOf(setup, id)).toEqual([
+      expect.objectContaining({ name: 'read', status: 'completed' }),
+    ]);
+    expect(toolsOf(setup, id)[0]?.permissionNote).toBeUndefined();
+    expect(setup.lines).toContain(`debug Replied once to permission request ${request.id}`);
+    dispose();
+  });
+
+  it('SPEC-PERM-08: Deny with feedback needs the confirmed count of the step, rejects it all with the feedback, and the turn goes on; no notes', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    writeFileSync(join(sandbox.work, '.env.local'), 'TOKEN=local\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('FEEDBACK'), notAfterTool),
+        calls: [read('.env'), read('.env.local')],
+      },
+      { kind: 'text', when: both(fromUser('FEEDBACK'), afterTool), text: 'Understood.' },
+    );
+    await actions.send(id, 'FEEDBACK');
+    const [first, second] = await asked(setup, 2);
+    if (!first || !second) throw new Error('no requests');
+    // The card says what a deny settles.
+    const card = pendingOf(setup, broker, id).find((item) => item.id === first.id);
+    expect(card?.step).toEqual([`read ${second.resources[0] ?? ''}`]);
+    expect(await broker.reply(id, first.id, 'reject', { message: 'Not these files.' })).toEqual({
+      ok: false,
+      error: 'The requests of this step changed. Check them and deny again.',
+    });
+    expect(
+      await broker.reply(id, first.id, 'reject', { message: '  Not these files.  ', step: 2 }),
+    ).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    expect(mock.turns().some(both(fromUser('FEEDBACK'), afterTool))).toBe(true);
+    const tools = toolsOf(setup, id);
+    expect(tools.map((tool) => tool.status)).toEqual(['error', 'error']);
+    expect(tools.map((tool) => tool.error)).toEqual(['Not these files.', 'Not these files.']);
+    expect(tools.map((tool) => tool.permissionNote)).toEqual([undefined, undefined]);
+    expect(store.permissions()).toEqual([]);
+    // The feedback is not logged by the extension.
+    expect(setup.lines.join('\n')).not.toContain('Not these files.');
+    dispose();
+  });
+
+  it('SPEC-PERM-08: Deny and stop rejects the whole step and ends the turn as interrupted; no notes', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    writeFileSync(join(sandbox.work, '.env.local'), 'TOKEN=local\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script({
+      kind: 'tools',
+      when: both(fromUser('STOP'), notAfterTool),
+      calls: [read('.env'), read('.env.local')],
+    });
+    await actions.send(id, 'STOP');
+    const [, second] = await asked(setup, 2);
+    if (!second) throw new Error('no request');
+    expect(await broker.reply(id, second.id, 'reject', { step: 2 })).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('interrupted');
+    expect(mock.turns().some(both(fromUser('STOP'), afterTool))).toBe(false);
+    expect(toolsOf(setup, id).map((tool) => tool.permissionNote)).toEqual([undefined, undefined]);
+    expect(store.permissions()).toEqual([]);
+    dispose();
+  });
+
+  it("SPEC-SUB-03: a subagent's request is answered from its parent's chat editor, on the subagent's route; a deny of the parent's step does not reach it", async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    const parent = await newSession(setup);
+    store.registerOpenSessions(() => [parent]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('CHILD'), read('.env')],
+      },
+      { kind: 'text', when: fromUser('background-result'), text: 'Noted.' },
+      { kind: 'tools', when: both(fromUser('CHILD'), notAfterTool), calls: [read('.env')] },
+      { kind: 'text', when: both(fromUser('CHILD'), afterTool), text: 'Child done.' },
+    );
+    await actions.send(parent, 'PARENT');
+    const requests = await asked(setup, 2);
+    const own = requests.find((request) => request.sessionID === parent);
+    const child = requests.find((request) => request.sessionID !== parent);
+    if (!own || !child) throw new Error('no requests');
+    expect(store.descendants(parent).map((session) => session.id)).toContain(child.sessionID);
+    // Both in the parent's pending area; the child's names the subagent, and its step is its own.
+    const pending = pendingOf(setup, broker, parent);
+    expect(pending.map((item) => item.id).sort()).toEqual([own.id, child.id].sort());
+    const childCard = pending.find((item) => item.id === child.id);
+    expect(childCard?.subagent).toBeTruthy();
+    expect(childCard?.step).toBeUndefined();
+    expect(pending.find((item) => item.id === own.id)?.step).toBeUndefined();
+    // A child's chat editor does not answer its parent's request.
+    expect(broker.pendingIn(child.sessionID, own.id)).toBeUndefined();
+
+    // Deny and stop of the parent's own request: the reject cascade stays in the parent's session.
+    expect(await broker.reply(parent, own.id, 'reject')).toEqual({ ok: true });
+    await until('the parent request is gone', () => store.permission(own.id) === undefined);
+    await until('the parent turn ended', () => store.serverStatus(parent) === 'idle');
+    expect(store.permission(child.id)?.id).toBe(child.id);
+    expect(await setup.second().permissionRequests()).toEqual([
+      expect.objectContaining({ id: child.id }),
+    ]);
+
+    // Allow once from the parent's chat editor, on the child's own route.
+    expect(await broker.reply(parent, child.id, 'once')).toEqual({ ok: true });
+    expect(
+      setup.lines.some((line) =>
+        line.includes(`POST /api/session/${child.sessionID}/permission/${child.id}/reply`),
+      ),
+    ).toBe(true);
+    await until('the child ran its call', () =>
+      mock.turns().some(both(fromUser('CHILD'), afterTool)),
+    );
+    await until('the child is idle', () => store.serverStatus(child.sessionID) === 'idle');
+    expect(store.permissions()).toEqual([]);
+    dispose();
+  });
+
+  it('SPEC-PERM-08: answered in another client: the card goes, the tool call says so, and a late answer from here is no error', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('ELSEWHERE'), notAfterTool), calls: [read('.env')] },
+      { kind: 'text', when: both(fromUser('ELSEWHERE'), afterTool), text: 'Done.' },
+    );
+    await actions.send(id, 'ELSEWHERE');
+    const [request] = await asked(setup, 1);
+    if (!request) throw new Error('no request');
+    // The TUI answers; this window answers at the same time: whether the event or the 404 comes
+    // first, the outcome is the same.
+    await setup.second().replyPermission(id, request.id, { decision: 'once' });
+    expect(await broker.reply(id, request.id, 'once')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.permissions()).toEqual([]);
+    expect(toolsOf(setup, id)).toEqual([
+      expect.objectContaining({ status: 'completed', permissionNote: 'answered-elsewhere' }),
+    ]);
+    dispose();
+  });
+
+  it('SPEC-PERM-02, -08: Save for this project saves the shell patterns; the request of another session they cover settles with "Allowed by your saved approval"', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const first = await newSession(setup);
+    const second = await newSession(setup);
+    store.registerOpenSessions(() => [first, second]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('SAVE-A'), notAfterTool), calls: [shell('echo one')] },
+      { kind: 'text', when: both(fromUser('SAVE-A'), afterTool), text: 'A done.' },
+      { kind: 'tools', when: both(fromUser('SAVE-B'), notAfterTool), calls: [shell('echo two')] },
+      { kind: 'text', when: both(fromUser('SAVE-B'), afterTool), text: 'B done.' },
+    );
+    await actions.send(first, 'SAVE-A');
+    await asked(setup, 1);
+    await actions.send(second, 'SAVE-B');
+    const requests = await asked(setup, 2);
+    const mine = requests.find((request) => request.sessionID === first);
+    if (!mine) throw new Error('no request');
+    expect(pendingOf(setup, broker, first)).toEqual([
+      expect.objectContaining({
+        action: 'shell',
+        targets: ['echo one'],
+        canSave: true,
+        patterns: ['echo *'],
+      }),
+    ]);
+    expect(await broker.reply(first, mine.id, 'always')).toEqual({ ok: true });
+    await until('both turns ended', () => idle(setup, first)() && idle(setup, second)());
+    expect(toolsOf(setup, first)).toEqual([expect.objectContaining({ status: 'completed' })]);
+    expect(toolsOf(setup, first)[0]?.permissionNote).toBeUndefined();
+    expect(toolsOf(setup, second)).toEqual([
+      expect.objectContaining({ status: 'completed', permissionNote: 'saved-approval' }),
+    ]);
+    dispose();
+  });
+});
