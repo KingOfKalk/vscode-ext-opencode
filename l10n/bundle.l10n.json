@@ -141,5 +141,7 @@
   "Working: {0}": "Working: {0}",
   "Model": "Model",
   "Agent": "Agent",
-  "Being written": "Being written"
+  "Being written": "Being written",
+  "Working...": "Working...",
+  "Waiting for you": "Waiting for you"
 }

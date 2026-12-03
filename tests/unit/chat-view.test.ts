@@ -688,8 +688,187 @@ describe('chatStrings (SPEC-PLAT-01)', () => {
       error: 'Failed',
       interrupted: 'Interrupted',
     });
+    expect(strings.subagentStatus).toEqual({
+      working: 'Working...',
+      waiting: 'Waiting for you',
+      done: 'Done',
+      failed: 'Failed',
+      cancelled: 'Cancelled',
+      interrupted: 'Interrupted',
+    });
     expect(strings.folder).toBe('Folder: {0}');
     expect(strings.deleted).toBe('This session was deleted.');
     expect(strings.thoughtFor).toBe('Thought for {0}');
+  });
+});
+
+describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
+  const parent = { sessionID: 'ses_p', assistantMessageID: 'msg_p' };
+  const call = { ...parent, id: 'call_s' };
+  const result = [{ type: 'text', text: 'The subagent is working in the background.' }];
+  const childMetadata = { sessionID: 'ses_c', status: 'running' };
+
+  function parentStore(): SessionStore {
+    const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    store.registerOpenSessions(() => ['ses_p']);
+    return store;
+  }
+  const row = (store: SessionStore) => {
+    const message = store.messages('ses_p').find((m) => m.id === 'msg_p');
+    const view = message && viewMessage(message, format, store);
+    const part = view?.parts?.[0];
+    return part?.kind === 'tool' ? part : undefined;
+  };
+  const source = (store: SessionStore, built: string[]): PatchSource => ({
+    messages: store.messages('ses_p'),
+    version: (id) => store.messageVersion('ses_p', id),
+    view: (message) => {
+      built.push(message.id);
+      return viewMessage(message, format, store);
+    },
+  });
+  const head = (store: SessionStore) => ({
+    session: viewSession(store, {
+      sessionID: 'ses_p',
+      deleted: false,
+      folder: undefined,
+      t: format,
+    }),
+    connection: viewConnection({ state: 'connected' }, format),
+    history: viewHistory(false, false),
+  });
+
+  it('follows the child live: working, waiting for you, then cancelled with its run as the duration', () => {
+    const store = parentStore();
+    const at = (type: string, data: Json, created: number): ApiEvent => ({
+      type,
+      id: `evt_${type}_${String(created)}`,
+      created,
+      data,
+      raw: {},
+    });
+    store.applyEvent(at('session.created', { sessionID: 'ses_p' }, 1000));
+    store.applyEvent(at('session.created', { sessionID: 'ses_other' }, 1000));
+    store.applyEvent(at('session.execution.started', { sessionID: 'ses_p' }, 1001));
+    store.applyEvent(at('session.step.started', { ...parent, started: 1002 }, 1002));
+    store.applyEvent(at('session.tool.input.started', { ...call, name: 'subagent' }, 1003));
+    store.applyEvent(at('session.tool.called', { ...call, input: {}, executed: false }, 1004));
+    // 2.4.x: the child is created, then the call reports it and returns at once.
+    store.applyEvent(at('session.created', { sessionID: 'ses_c', parentID: 'ses_p' }, 1005));
+    store.applyEvent(at('session.tool.progress', { ...call, metadata: childMetadata }, 1006));
+    store.applyEvent(
+      at('session.tool.success', { ...call, content: result, metadata: childMetadata }, 1007),
+    );
+    // Created, but not running yet: the call as before.
+    expect(row(store)).toMatchObject({ status: 'completed', duration: 3 });
+    expect(row(store)?.subagent).toBeUndefined();
+
+    const tracker = new PatchTracker();
+    tracker.reset(
+      { ...head(store), messages: viewMessages(store.messages('ses_p'), format, store) },
+      (id) => store.messageVersion('ses_p', id),
+    );
+    const built: string[] = [];
+    const patched = () =>
+      tracker.patch(head(store), source(store, built))?.messages?.[0]?.parts?.[0];
+
+    store.applyEvent(at('session.execution.started', { sessionID: 'ses_c' }, 1010));
+    expect(patched()).toMatchObject({ kind: 'tool', status: 'completed', subagent: 'working' });
+    expect(row(store)?.duration).toBeUndefined();
+    store.applyEvent(
+      at(
+        'permission.asked',
+        { id: 'per_1', sessionID: 'ses_c', action: 'read', resources: ['.env'] },
+        1100,
+      ),
+    );
+    expect(patched()).toMatchObject({ subagent: 'waiting' });
+    store.applyEvent(at('permission.replied', { requestID: 'per_1', sessionID: 'ses_c' }, 1200));
+    expect(patched()).toMatchObject({ subagent: 'working' });
+
+    // Another session's change does not build the parent's message again.
+    built.length = 0;
+    store.applyEvent(at('session.execution.started', { sessionID: 'ses_other' }, 1300));
+    tracker.patch(head(store), source(store, built));
+    expect(built).toEqual([]);
+    // Nor does a change of the child that the row does not show: its usage, its title.
+    store.applyEvent(
+      at('session.usage.updated', { sessionID: 'ses_c', cost: 0.01, tokens: {} }, 1310),
+    );
+    store.applyEvent(at('session.renamed', { sessionID: 'ses_c', title: 'Renamed' }, 1320));
+    tracker.patch(head(store), source(store, built));
+    expect(built).toEqual([]);
+
+    store.applyEvent(
+      at('session.execution.interrupted', { sessionID: 'ses_c', reason: 'user' }, 4210),
+    );
+    expect(patched()).toMatchObject({ subagent: 'cancelled', duration: 3200 });
+
+    // A deleted child: the call as before.
+    store.applyEvent(at('session.deleted', { sessionID: 'ses_c' }, 5000));
+    expect(patched()).toMatchObject({ status: 'completed', duration: 3 });
+    expect(row(store)?.subagent).toBeUndefined();
+  });
+
+  it('after a reload, takes the status and duration from the child record and the durable call', () => {
+    const store = parentStore();
+    const snapshot = (child: Json, active: Json = {}) => ({
+      sessions: [
+        { id: 'ses_p', time: { created: 1, updated: 2 } },
+        { id: 'ses_c', parentID: 'ses_p', ...child },
+      ],
+      active,
+      permissions: [],
+      forms: [],
+      messages: new Map([
+        [
+          'ses_p',
+          [
+            {
+              id: 'msg_p',
+              type: 'assistant',
+              time: { created: 1000, completed: 1008 },
+              content: [
+                {
+                  type: 'tool',
+                  id: 'call_s',
+                  name: 'subagent',
+                  state: {
+                    status: 'completed',
+                    input: {},
+                    content: result,
+                    metadata: { ...childMetadata, truncated: false },
+                  },
+                  time: { created: 1003, ran: 1004, completed: 1007 },
+                },
+              ],
+            },
+          ],
+        ],
+      ]),
+      inbox: new Map(),
+    });
+    store.applySnapshot(
+      snapshot(
+        { time: { created: 1005, updated: 1010, busy: 1010 } },
+        { ses_c: { type: 'running' } },
+      ),
+    );
+    expect(row(store)).toMatchObject({ subagent: 'working' });
+    expect(row(store)?.duration).toBeUndefined();
+    store.applySnapshot(
+      snapshot({
+        outcome: 'succeeded',
+        time: { created: 1005, updated: 4210, busy: 1010, idle: 4210 },
+      }),
+    );
+    expect(row(store)).toMatchObject({ status: 'completed', subagent: 'done', duration: 3200 });
+    store.applySnapshot(
+      snapshot({
+        outcome: 'failed',
+        time: { created: 1005, updated: 4210, busy: 1010, idle: 4210 },
+      }),
+    );
+    expect(row(store)).toMatchObject({ subagent: 'failed', duration: 3200 });
   });
 });

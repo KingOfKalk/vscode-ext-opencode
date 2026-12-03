@@ -86,6 +86,15 @@ export interface ToolPart {
   time: { created?: number; ran?: number; completed?: number };
 }
 
+/**
+ * The child session a `subagent` call started (SPEC-SUB-02): `metadata.sessionID` of its first
+ * `session.tool.progress` and of its result, which the durable record keeps (2.4.1–2.4.3, contract
+ * test `probes-session` "SPEC-SUB-02: ..."). The result text names it too, but is not parsed.
+ */
+export function subagentChild(part: ToolPart): string | undefined {
+  return part.name === 'subagent' && part.metadata ? str(part.metadata.sessionID) : undefined;
+}
+
 /** A part type the store does not know (SPEC-API-08): shown by the generic block. */
 export interface UnknownPart {
   kind: 'unknown';
