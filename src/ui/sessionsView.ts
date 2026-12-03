@@ -35,6 +35,14 @@ export interface SessionsViewDeps {
   start(): void;
 }
 
+/** What the view needs of the chat editors to follow the active one (ChatEditors has both). */
+export interface ActiveChat {
+  readonly activeSessionID: string | undefined;
+  onDidChangeActiveSession(listener: (sessionID: string | undefined) => void): {
+    dispose(): void;
+  };
+}
+
 export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -44,6 +52,8 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   private current: SessionRow[] = [];
   private welcome: WelcomeState | undefined;
   private clock: ReturnType<typeof setInterval> | undefined;
+  /** The session of the active chat editor that is not in the tree yet; selected once it is. */
+  private pending: string | undefined;
 
   constructor(private readonly deps: SessionsViewDeps) {
     this.throttle = new Throttle(() => this.update());
@@ -87,6 +97,22 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     return this.current;
   }
 
+  /** Every row is a root session; `TreeView.reveal` needs the parent (child sessions: SPEC-SUB-02). */
+  getParent(): undefined {
+    return undefined;
+  }
+
+  /**
+   * The Sessions view follows the active chat editor (SPEC-SES-01): its session is selected, like
+   * the Explorer follows the active file. Focus stays in the editor. No chat editor active: the
+   * selection stays. Dispose the result to stop following.
+   */
+  follow(chat: ActiveChat): { dispose(): void } {
+    const subscription = chat.onDidChangeActiveSession((sessionID) => this.select(sessionID));
+    this.select(chat.activeSessionID);
+    return subscription;
+  }
+
   getTreeItem(row: SessionRow): vscode.TreeItem {
     const item = new vscode.TreeItem(row.label, vscode.TreeItemCollapsibleState.None);
     item.id = row.id;
@@ -105,6 +131,27 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   dispose(): void {
     this.setClock(false);
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
+  }
+
+  /**
+   * Selects the row of a session without focus and without scrolling more than needed. A reveal
+   * with `select` does not run the item's command, so no chat editor opens or activates again.
+   * Hidden view: nothing happens. A session that is not in the tree yet waits in `pending` for the
+   * next refresh; only the last active session waits.
+   */
+  private select(sessionID: string | undefined): void {
+    this.pending = undefined;
+    if (sessionID === undefined || !this.view.visible) return;
+    const row = this.current.find((candidate) => candidate.id === sessionID);
+    if (!row) {
+      this.pending = sessionID;
+      return;
+    }
+    if (this.view.selection.some((selected) => selected.id === sessionID)) return;
+    // A failed reveal (the tree changed meanwhile) leaves the selection as it is.
+    void Promise.resolve(
+      this.view.reveal(row, { select: true, focus: false, expand: false }),
+    ).catch(() => undefined);
   }
 
   private startIfVisible(): void {
@@ -143,5 +190,6 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     this.view.message = treeMessage({ ...input, hasFolder: folderInUse(folders) !== undefined }, t);
     this.view.description = viewDescription(folders);
     this.changed.fire();
+    if (this.pending !== undefined) this.select(this.pending);
   }
 }

@@ -92,7 +92,15 @@ export interface FakeTreeView {
     getChildren(): unknown[];
     getTreeItem(element: never): TreeItem;
     onDidChangeTreeData: (listener: () => void) => { dispose(): void };
+    getParent?(element: never): unknown;
   };
+  /** The selected elements; `reveal` with `select` sets it, like the user's click. */
+  selection: { id: string }[];
+  /** Every `reveal(element, options)` call. */
+  revealed: { element: { id: string }; options: unknown }[];
+  /** `reveal` rejects, as it does when the tree changed meanwhile. */
+  revealFails: boolean;
+  reveal(element: { id: string }, options?: { select?: boolean }): Promise<void>;
   visible: boolean;
   message: string | undefined;
   description: string | undefined;
@@ -262,6 +270,15 @@ export const window = {
     const view: FakeTreeView = {
       id,
       provider: options.treeDataProvider,
+      selection: [],
+      revealed: [],
+      revealFails: false,
+      reveal: (element, revealOptions) => {
+        view.revealed.push({ element, options: revealOptions });
+        if (view.revealFails) return Promise.reject(new Error('Cannot resolve tree item'));
+        if (revealOptions?.select) view.selection = [element];
+        return Promise.resolve();
+      },
       visible: mock.viewVisible,
       message: undefined,
       description: undefined,
