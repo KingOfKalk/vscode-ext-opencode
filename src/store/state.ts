@@ -268,8 +268,10 @@ export class StoreState {
             changed = true;
           }
         }
-        if (open && !message.incomplete) {
+        // An answer that ended before keeps its ended state; its note does not come back.
+        if (open && !message.incomplete && !message.ended) {
           message.incomplete = true;
+          message.ended = true;
           changed = true;
         }
         if (changed) {
@@ -289,7 +291,10 @@ export class StoreState {
     this.compactions.clear();
   }
 
-  /** A new message arrived: the "incomplete" note of the session's earlier answers ends (SPEC-API-09). */
+  /**
+   * A new message arrived: the "incomplete" note of the session's earlier answers ends
+   * (SPEC-API-09). The answers stay `ended`: they do not stream again.
+   */
   clearIncomplete(sessionID: string): void {
     const log = this.messages.get(sessionID);
     if (!log) return;
@@ -331,9 +336,11 @@ export class StoreState {
             : message,
       );
     }
-    // A half answer the instance never saved is not in the snapshot; it stays, marked incomplete.
+    // A half answer the instance never saved is not in the snapshot; it stays, also after its note ended.
     for (const local of old?.list() ?? []) {
-      if (local.kind === 'assistant' && local.incomplete && !next.get(local.id)) next.set(local);
+      if (local.kind === 'assistant' && (local.ended || local.incomplete) && !next.get(local.id)) {
+        next.set(local);
+      }
     }
     this.messages.set(sessionID, next);
     this.touch('messages', sessionID);
@@ -376,6 +383,7 @@ function settle(message: AssistantMessage, running: boolean): AssistantMessage {
     if ('state' in part && part.state === 'streaming') part.state = 'incomplete';
   }
   message.incomplete = true;
+  message.ended = true;
   return message;
 }
 
@@ -415,7 +423,13 @@ function mergeAssistant(
       parts.push(part);
     }
   }
-  return settle({ ...durable, parts, incomplete: local.incomplete }, running);
+  const merged: AssistantMessage = { ...durable, parts, incomplete: local.incomplete };
+  if (!local.ended) return settle(merged, running);
+  // The answer ended with the instance before: nothing resumes it, so it is not running, and the
+  // note it may have lost with a new message does not come back.
+  const settled = settle(merged, false);
+  settled.incomplete = local.incomplete;
+  return settled;
 }
 
 function mergeText(durable: TextPart, local: TextPart, lost: boolean): TextPart {

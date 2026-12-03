@@ -1156,6 +1156,75 @@ describe('keeping displayed content when the instance ends (SPEC-API-09)', () =>
     expect(assistant('msg_a').incomplete).toBe(false);
   });
 
+  describe('after the new message ended the note (#63)', () => {
+    const newMessage = () =>
+      apply(
+        ev('session.inbox.enqueued', {
+          sessionID: 'ses_1',
+          inboxID: 'i1',
+          item: { type: 'user', payload: { text: 'Continue.' }, delivery: 'steer' },
+        }),
+      );
+
+    it('the answer stays ended, it does not stream again', () => {
+      halfAnswer();
+      store.instanceEnded();
+      newMessage();
+      expect(assistant('msg_a')).toMatchObject({
+        incomplete: false,
+        complete: false,
+        ended: true,
+        parts: [{ text: 'Half answer', state: 'incomplete' }],
+      });
+    });
+
+    it('a resync keeps a half answer that was never saved', () => {
+      halfAnswer();
+      store.instanceEnded();
+      newMessage();
+      store.applySnapshot(
+        emptySnapshot({ sessions: [sessionJson('ses_1')], messages: new Map([['ses_1', []]]) }),
+      );
+      expect(assistant('msg_a')).toMatchObject({
+        incomplete: false,
+        ended: true,
+        parts: [{ text: 'Half answer', state: 'incomplete' }],
+      });
+    });
+
+    it('a resync that reads the saved start of it brings neither the note nor the streaming back', () => {
+      halfAnswer();
+      store.instanceEnded();
+      newMessage();
+      for (const active of [{}, { ses_1: { type: 'running' } }]) {
+        store.applySnapshot(
+          emptySnapshot({
+            sessions: [sessionJson('ses_1')],
+            active,
+            messages: new Map([
+              [
+                'ses_1',
+                [
+                  {
+                    id: 'msg_a',
+                    type: 'assistant',
+                    time: { created: 5 },
+                    content: [{ type: 'text', text: '' }],
+                  },
+                ],
+              ],
+            ]),
+          }),
+        );
+        expect(assistant('msg_a')).toMatchObject({
+          incomplete: false,
+          ended: true,
+          parts: [{ text: 'Half answer', state: 'incomplete' }],
+        });
+      }
+    });
+  });
+
   it('marks an unfinished saved message incomplete when nothing runs it, and not while something does', () => {
     const snapshot = (active: Json) =>
       emptySnapshot({

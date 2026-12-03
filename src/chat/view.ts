@@ -193,7 +193,7 @@ export function viewMessage(message: Message, t: Translate): ViewMessage | undef
   };
   // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.
   if (message.incomplete) view.incomplete = true;
-  else if (!message.complete) view.streaming = true;
+  else if (!message.complete && !message.ended) view.streaming = true;
   if (message.files && message.files.length > 0) view.files = [...message.files];
   // A stopped step is no error: it ends with "Cancelled" (SPEC-CHAT-07).
   if (message.error?.type === ABORTED) view.cancelled = true;
