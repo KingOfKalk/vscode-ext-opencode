@@ -1,11 +1,11 @@
 // The history of a chat editor (SPEC-CHAT-03, SPEC-API-10, FR-CHAT-22, SPEC-PLAT-02, -03): a
 // `role="log"` region of one `article` per message, virtualized (virtual.ts): only the messages
 // near the viewport are in the DOM, two spacers stand in for the others. While the view is within
-// 40 px of the bottom it follows the newest content; scrolled up further by the user (never by
-// its own scrolling) it stays where it is, also when content above it changes (scroll anchoring:
-// the first visible message keeps its place), and "Jump to latest" appears below it. At the top,
-// the next older page is asked for. Page Up and Page Down scroll it. Without layout (a hidden
-// webview, jsdom) every message is rendered.
+// 40 px of the bottom it follows the newest content; scrolled up by the user (by input at all,
+// else further than 40 px; never by its own scrolling) it stays where it is, also when content
+// above it changes (scroll anchoring: the first visible message keeps its place), and "Jump to
+// latest" appears below it. At the top, the next older page is asked for. Page Up and Page Down
+// scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
@@ -29,12 +29,19 @@ export const FOLLOW_PX = 40;
 export const OLDER_PX = 200;
 /** SPEC-API-10: an older page that got no answer this long is asked for again on a scroll. */
 export const OLDER_RETRY_MS = 2000;
+/**
+ * FR-CHAT-22: a scroll by the user's input (wheel, keys, scroll bar, touch) is waited for this
+ * long before the history pins the view again: it scrolled something else, or nothing.
+ */
+export const INTENT_MS = 500;
 /** Rendered before the viewport is known: the newest messages, where the history opens. */
 export const INITIAL_MESSAGES = 20;
 /** Rendered above and below the viewport, at least: scrolling shows no empty space. */
 const OVERSCAN_PX = 600;
 /** The messages of the history. */
 const MESSAGES = '[data-message-id]';
+/** The keys that scroll the focused history up (FR-CHAT-22). */
+const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
 
 /** What the app can do with the history. */
 export interface HistoryControls {
@@ -77,6 +84,12 @@ export function History({ state, api, changed, controls, context }: Props) {
    */
   const seen = useRef<number | undefined>(undefined);
   const moving = useRef(false);
+  /**
+   * The position when the user began to scroll by input (the wheel or a key up, the scroll bar, a
+   * touch), until the scroll event of it: the history does not pin the view meanwhile, and a
+   * scroll up from there ends following, also a step of less than 40 px.
+   */
+  const intent = useRef<{ top: number; at: number } | undefined>(undefined);
   const [pinned, setPinned] = useState(true);
   const [heights] = useState(() => new Heights());
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
@@ -126,12 +139,12 @@ export function History({ state, api, changed, controls, context }: Props) {
   ];
 
   /**
-   * Notes the first visible message and where it is, to keep it there (scroll anchoring). When
-   * the viewport shows a spacer only (a fast scroll), the message there by the heights.
+   * The first message in the viewport and its distance from the top of it; `measured` when it is
+   * rendered, else where the heights put it (the viewport shows a spacer only: a fast scroll).
    */
-  const remember = () => {
-    const element = ref.current;
-    if (!element) return;
+  const firstVisible = (
+    element: HTMLElement,
+  ): { id: string; top: number; measured: boolean } | undefined => {
     const top = element.scrollTop;
     const bottom = top + element.clientHeight;
     const visible = articles().find(
@@ -140,17 +153,18 @@ export function History({ state, api, changed, controls, context }: Props) {
         (element.clientHeight === 0 || article.offsetTop < bottom),
     );
     if (visible) {
-      first.current = {
-        id: visible.dataset.messageId ?? '',
-        top: visible.offsetTop - top,
-        measured: true,
-      };
-      return;
+      return { id: visible.dataset.messageId ?? '', top: visible.offsetTop - top, measured: true };
     }
     const estimated = keyAt(keys, heights, top - listTop());
-    first.current = estimated
+    return estimated
       ? { id: estimated.key, top: listTop() + estimated.start - top, measured: false }
       : undefined;
+  };
+
+  /** Notes the first visible message and where it is, to keep it there (scroll anchoring). */
+  const remember = () => {
+    const element = ref.current;
+    if (element) first.current = firstVisible(element);
   };
 
   /**
@@ -202,12 +216,36 @@ export function History({ state, api, changed, controls, context }: Props) {
     api.postMessage({ type: 'loadOlder', sessionID });
   };
 
+  /**
+   * The user's scroll by input that has had no scroll event yet; none after `INTENT_MS` (the
+   * input scrolled something else, a code block, or nothing).
+   */
+  const intending = () => {
+    if (intent.current && Date.now() - intent.current.at > INTENT_MS) intent.current = undefined;
+    return intent.current;
+  };
+
+  /** The user begins to scroll by input: notes where from, or that the scroll goes on. */
+  const intend = () => {
+    const element = ref.current;
+    if (!element) return;
+    const top = intending()?.top ?? element.scrollTop;
+    intent.current = { top, at: Date.now() };
+  };
+
   /** Scrolls to the bottom and follows from now on. */
   const jump = () => {
     const element = ref.current;
     follow.current = true;
+    moving.current = false;
+    intent.current = undefined;
     setPinned(true);
     if (!element) return;
+    // Jump to latest goes away: the focus it had goes to the history (SPEC-PLAT-02).
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.dataset.ocId === 'chat.jump-to-latest') {
+      element.focus({ preventScroll: true });
+    }
     scrollOwn(element, element.scrollHeight);
     reposition();
   };
@@ -218,15 +256,8 @@ export function History({ state, api, changed, controls, context }: Props) {
       const element = ref.current;
       // Following, there is no place to keep: the history opens at the newest content again.
       if (!element || follow.current) return undefined;
-      for (const article of articles()) {
-        if (article.offsetTop + article.offsetHeight > element.scrollTop) {
-          return {
-            messageID: article.dataset.messageId ?? '',
-            offset: element.scrollTop - article.offsetTop,
-          };
-        }
-      }
-      return undefined;
+      const visible = firstVisible(element);
+      return visible ? { messageID: visible.id, offset: -visible.top } : undefined;
     },
   };
 
@@ -259,25 +290,31 @@ export function History({ state, api, changed, controls, context }: Props) {
       // not rendered yet: its offset from the heights first, exactly once it is rendered.
       const target = shown.find((article) => article.dataset.messageId === saved.messageID);
       const offset = offsetOf(keys, heights, saved.messageID);
+      // A restored position follows only within 40 px of the bottom, as a scroll there does.
+      const restore = (top: number) => {
+        scrollOwn(element, top);
+        follow.current = fromBottom(element) <= FOLLOW_PX;
+        setPinned(follow.current);
+      };
       if (target) {
         state.scrollAnchor.value = undefined;
-        follow.current = false;
-        scrollOwn(element, target.offsetTop + saved.offset);
-        setPinned(false);
+        restore(target.offsetTop + saved.offset);
       } else if (offset !== undefined && element.clientHeight > 0) {
-        follow.current = false;
-        scrollOwn(element, listTop() + offset + saved.offset);
-        setPinned(false);
+        restore(listTop() + offset + saved.offset);
       } else if (keys.length > 0) {
         state.scrollAnchor.value = undefined;
       }
-    } else if (follow.current && !(moving.current && fromBottom(element) > FOLLOW_PX)) {
+    } else if (
+      follow.current &&
+      intending() === undefined &&
+      !(moving.current && fromBottom(element) > FOLLOW_PX)
+    ) {
       scrollOwn(element, element.scrollHeight);
     } else if (first.current) {
-      // Keeps the view; while a scroll's event is still to come, as that scroll's part: its event
-      // is not the history's own.
+      // Keeps the view; while the user scrolls and its event is still to come, as that scroll's
+      // part: its event is not the history's own.
       const scroll = (top: number) => {
-        if (!moving.current) {
+        if (!moving.current && intending() === undefined) {
           scrollOwn(element, top);
           return;
         }
@@ -363,15 +400,21 @@ export function History({ state, api, changed, controls, context }: Props) {
           if (!element) return;
           const top = element.scrollTop;
           const ours = own.current !== undefined && Math.abs(top - own.current) < 1;
+          const input = intending();
           seen.current = top;
           own.current = undefined;
           moving.current = false;
-          if (ours && follow.current) {
+          intent.current = undefined;
+          if (input && top < input.top - 0.5) {
+            // The user scrolled up by input (wheel, keys, scroll bar, touch): following ends, also
+            // after a step of less than 40 px.
+            follow.current = false;
+          } else if (ours && follow.current) {
             // The history's own scrolling while it follows, read after the page may have changed
             // size (a font, the input area): it still follows, back to the bottom.
             if (fromBottom(element) > 0) scrollOwn(element, element.scrollHeight);
           } else {
-            // The user's scrolling (wheel, keys, scroll bar), or the browser's, which keeps the
+            // Any other scrolling (down, or not by input), or the browser's, which keeps the
             // view within the content: following ends further than 40 px from the bottom.
             follow.current = fromBottom(element) <= FOLLOW_PX;
           }
@@ -391,7 +434,19 @@ export function History({ state, api, changed, controls, context }: Props) {
           if (next instanceof Node && ref.current?.contains(next)) return;
           focused.current = undefined;
         }}
+        onWheel={(event) => {
+          if (event.deltaY < 0) intend();
+        }}
+        onPointerDown={(event) => {
+          // On the scroll bar: the history itself, beside its content.
+          const element = ref.current;
+          if (element && event.target === element && event.offsetX >= element.clientWidth) {
+            intend();
+          }
+        }}
+        onTouchMove={intend}
         onKeyDown={(event) => {
+          if (SCROLL_UP_KEYS.has(event.key)) intend();
           // SPEC-PLAT-02: Page Up and Page Down scroll the history, also from a button in it.
           if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
           const element = ref.current;

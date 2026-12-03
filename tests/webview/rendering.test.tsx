@@ -913,7 +913,10 @@ describe('history rendering', () => {
       await opened.frames(3);
       expect(position(opened, 'msg_140')).toBe(place);
       expect(jump()).not.toBeNull();
+      // From the keyboard: the focus goes to the history when the button goes (SPEC-PLAT-02).
+      (jump() as HTMLElement).focus();
       await click(jump() as HTMLElement);
+      expect(document.activeElement).toBe(opened.history());
       await opened.frames(3);
       expectPinned(opened);
     });
@@ -943,6 +946,33 @@ describe('history rendering', () => {
       expect(opened.fromBottom()).toBeGreaterThan(300);
       expect(opened.blank()).toBe(0);
     });
+
+    it.each([
+      ['the wheel, 10 px a step', 10, (log: HTMLElement) => fireEvent.wheel(log, { deltaY: -10 })],
+      [
+        'ArrowUp, 40 px a step',
+        40,
+        (log: HTMLElement) => fireEvent.keyDown(log, { key: 'ArrowUp' }),
+      ],
+    ])(
+      'stops following when the user scrolls up by %s while output streams',
+      async (_, step, input) => {
+        const opened = await open(600);
+        await opened.frames(5);
+        const place = position(opened, 'msg_150') ?? 0;
+        for (let index = 1; index <= 4; index++) {
+          // The input, the browser scrolls, and output (as tall as before) comes before the
+          // scroll event: within 40 px of the bottom, the render would pin the view back.
+          input(opened.history());
+          opened.history().scrollTop -= step;
+          await patch([assistant(NEWEST, [text(`Step 159, ${String(index)}`)])]);
+          await opened.frame();
+          expect(jump()).not.toBeNull();
+        }
+        expect(position(opened, 'msg_150')).toBeCloseTo(place + 4 * step);
+        expect(opened.blank()).toBe(0);
+      },
+    );
 
     it('keeps following when the user scrolls up less than 40 px', async () => {
       const opened = await open(600);
@@ -974,6 +1004,22 @@ describe('history rendering', () => {
       expect(position(opened, 'msg_100')).toBe(first);
       expect(opened.blank()).toBe(0);
       expect(jump()).not.toBeNull();
+    });
+
+    it('follows after restoring a position within 40 px of the bottom (SPEC-CHAT-06)', async () => {
+      // What an earlier version saved while it followed: the first visible message at the bottom.
+      const opened = await open(600, {
+        getState: () => ({
+          protocol: PROTOCOL,
+          sessionID: 'ses_a',
+          draft: '',
+          contextItems: [],
+          scrollAnchor: { messageID: 'msg_141', offset: 16 },
+        }),
+      });
+      expect(jump()).toBeNull();
+      await opened.frames(5);
+      expectPinned(opened);
     });
 
     it('restores a position the user scrolled to after a reload (SPEC-CHAT-06)', async () => {
