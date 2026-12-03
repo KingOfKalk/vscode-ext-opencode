@@ -1,0 +1,605 @@
+// Probes for what v0.3.0 answers (SPEC-PERM-02, -03, -05, -08): the deny cascade, `always` and
+// saved approvals, the `save` patterns and OpenCode's wildcard, replies to settled or unknown
+// requests, and questions as forms (fields, dismiss, invalid answers). Each pins the behaviour the
+// permission broker, the session grants and the form cards build on, and fails when a version
+// changes it. The mock LLM can only ask through the `question` tool: form fields that only MCP
+// elicitation produces (`number`, `integer`, `boolean`, `external`, `when`) are not probed here.
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  cleanUp,
+  createSession,
+  eventually,
+  eventsOf,
+  executionEnd,
+  type EventStream,
+  type Instance,
+  type OpenCodeEvent,
+  prepare,
+  prompt,
+  startOpencode,
+} from './harness';
+import { afterTool, both, fromUser, type MockLlm, notAfterTool, type ToolCall } from './mock-llm';
+import { TARGETS } from './versions';
+
+afterEach(cleanUp);
+
+const read = (path: string): ToolCall => ({ name: 'read', args: { path } });
+const shell = (command: string): ToolCall => ({ name: 'shell', args: { command } });
+
+/** A rule of the `permissions` list (user config or session). */
+const rule = (action: string, resource: string, effect: 'allow' | 'ask' | 'deny') => ({
+  action,
+  resource,
+  effect,
+});
+
+/**
+ * Sends `marker` to a session whose model calls `calls` in one step and answers "Done." after the
+ * results; resolves the `permission.asked` data once `asked` requests are pending.
+ */
+async function ask(
+  instance: Instance,
+  stream: EventStream,
+  mock: MockLlm,
+  sessionID: string,
+  marker: string,
+  calls: ToolCall[],
+  asked = calls.length,
+): Promise<any[]> {
+  mock.script(
+    { kind: 'tools', when: both(fromUser(marker), notAfterTool), calls },
+    { kind: 'text', when: both(fromUser(marker), afterTool), text: 'Done.' },
+  );
+  const from = stream.mark();
+  await prompt(instance, sessionID, { text: marker });
+  return eventually(`${String(asked)} permission requests of ${marker}`, () => {
+    const found = eventsOf(stream, sessionID, from).filter(
+      (event) => event.type === 'permission.asked',
+    );
+    return found.length === asked ? found.map((event) => event.data) : undefined;
+  });
+}
+
+const reply = (instance: Instance, request: any, body: Record<string, unknown>) =>
+  instance.api(
+    'POST',
+    `/api/session/${request.sessionID as string}/permission/${request.id as string}/reply`,
+    body,
+  );
+
+const replies = (stream: EventStream, sessionID: string, from = 0) =>
+  eventsOf(stream, sessionID, from)
+    .filter((event) => event.type === 'permission.replied')
+    .map((event) => event.data);
+
+/** The `session.tool.failed` event of a request's tool call. */
+const failedCall = (stream: EventStream, request: any) =>
+  stream.waitFor(
+    `the call of ${request.id as string} failed`,
+    (event) => event.type === 'session.tool.failed' && event.data.id === request.source.id,
+  );
+
+describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
+  /** An instance whose sandbox has `.env`, `.env.local` and `sub/.env`. */
+  async function start(config: Record<string, unknown> = {}) {
+    const { mock, sandbox } = await prepare({ config });
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    writeFileSync(join(sandbox.work, '.env.local'), 'TOKEN=local\n');
+    mkdirSync(join(sandbox.work, 'sub'));
+    writeFileSync(join(sandbox.work, 'sub', '.env'), 'TOKEN=sub\n');
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    return { mock, sandbox, instance, stream };
+  }
+
+  it('SPEC-PERM-08: a reject without a message rejects every pending request of the step, declines their calls and ends the execution as interrupted; other sessions keep theirs', async () => {
+    const { mock, sandbox, instance, stream } = await start();
+    const session = await createSession(instance, sandbox.work);
+    const other = await createSession(instance, sandbox.work);
+    const [first, second] = await ask(instance, stream, mock, session.id, 'DENY', [
+      read('.env'),
+      read('.env.local'),
+    ]);
+    const [elsewhere] = await ask(instance, stream, mock, other.id, 'OTHER', [read('.env')]);
+    const from = stream.mark();
+    expect((await reply(instance, first, { decision: 'reject' })).status).toBe(204);
+    const end = await executionEnd(stream, session.id, { from });
+    // `shutdown`, not `user` as for a Stop.
+    expect(end).toMatchObject({
+      type: 'session.execution.interrupted',
+      data: { sessionID: session.id, reason: 'shutdown' },
+    });
+    expect(replies(stream, session.id, from)).toEqual([
+      { sessionID: session.id, requestID: first.id, reply: 'reject' },
+      { sessionID: session.id, requestID: second.id, reply: 'reject' },
+    ]);
+    for (const request of [first, second]) {
+      expect((await failedCall(stream, request)).data.error).toEqual({
+        type: 'aborted',
+        message: 'The user declined this tool call',
+      });
+    }
+    expect(mock.turns().some(both(fromUser('DENY'), afterTool))).toBe(false);
+    // The request of the other session is still pending; the cascaded one is gone.
+    expect((await instance.api('GET', '/api/permission/request')).body.data).toEqual([elsewhere]);
+    expect((await reply(instance, second, { decision: 'once' })).status).toBe(404);
+  });
+
+  it('SPEC-PERM-08: a reject with a message rejects every pending request of the step with that message, and the turn goes on', async () => {
+    const { mock, sandbox, instance, stream } = await start();
+    const session = await createSession(instance, sandbox.work);
+    const [first, second] = await ask(instance, stream, mock, session.id, 'FEEDBACK', [
+      read('.env'),
+      read('.env.local'),
+    ]);
+    const from = stream.mark();
+    await reply(instance, first, { decision: 'reject', message: 'Not these files.' });
+    expect((await executionEnd(stream, session.id, { from })).type).toBe(
+      'session.execution.succeeded',
+    );
+    expect(replies(stream, session.id, from)).toEqual([
+      { sessionID: session.id, requestID: first.id, reply: 'reject' },
+      { sessionID: session.id, requestID: second.id, reply: 'reject' },
+    ]);
+    for (const request of [first, second]) {
+      expect((await failedCall(stream, request)).data.error).toEqual({
+        type: 'permission.rejected',
+        message: 'Not these files.',
+      });
+    }
+    expect(mock.turns().some(both(fromUser('FEEDBACK'), afterTool))).toBe(true);
+  });
+
+  it('SPEC-PERM-08: a reply to an answered or unknown request is 404 PermissionNotFoundError', async () => {
+    const { mock, sandbox, instance, stream } = await start();
+    const session = await createSession(instance, sandbox.work);
+    const [request] = await ask(instance, stream, mock, session.id, 'TWICE', [read('.env')]);
+    expect((await reply(instance, request, { decision: 'once' })).status).toBe(204);
+    const notFound = {
+      status: 404,
+      body: {
+        _tag: 'PermissionNotFoundError',
+        requestID: request.id,
+        message: `Permission request not found: ${request.id as string}`,
+      },
+    };
+    expect(await reply(instance, request, { decision: 'once' })).toEqual(notFound);
+    expect(await reply(instance, request, { decision: 'reject' })).toEqual(notFound);
+    const unknown = await reply(instance, { ...request, id: 'per_unknown' }, { decision: 'once' });
+    expect(unknown).toMatchObject({
+      status: 404,
+      body: { _tag: 'PermissionNotFoundError', requestID: 'per_unknown' },
+    });
+    const invalid = await reply(instance, request, { decision: 'maybe' });
+    expect(invalid).toMatchObject({ status: 400, body: { _tag: 'InvalidRequestError' } });
+    await executionEnd(stream, session.id);
+  });
+
+  it('SPEC-PERM-02: `save` is `*` for read and edit requests and the command prefix plus ` *` per shell command; read resources are relative to the workspace', async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('read', '*', 'ask'), rule('shell', '*', 'ask'), rule('edit', '*', 'ask')],
+    });
+    writeFileSync(join(sandbox.work, 'a.txt'), 'alpha\n');
+    const session = await createSession(instance, sandbox.work);
+    const calls = [
+      read('.env'),
+      read('sub/.env'),
+      read(join(sandbox.work, 'a.txt')),
+      read('./a.txt'),
+      shell('npm test'),
+      shell('git status --short'),
+      shell('npm run build'),
+      shell('echo hi && ls -la'),
+      shell('cd sub && ls'),
+      shell('FOO=1 npm test'),
+      { name: 'edit', args: { path: 'a.txt', oldString: 'alpha', newString: 'beta' } },
+      { name: 'write', args: { path: 'out/new.txt', content: 'new\n' } },
+    ];
+    const requests = await ask(instance, stream, mock, session.id, 'SAVE', calls);
+    // Concurrent calls ask in no fixed order: sort by call.
+    const byCall = new Map(requests.map((request) => [request.source.id as string, request]));
+    const started = eventsOf(stream, session.id)
+      .filter((event) => event.type === 'session.tool.input.started')
+      .map((event) => event.data.id as string);
+    const asked = started.map((id) => {
+      const { action, resources, save } = byCall.get(id);
+      return { action, resources, save };
+    });
+    expect(asked).toEqual([
+      { action: 'read', resources: ['.env'], save: ['*'] },
+      { action: 'read', resources: ['sub/.env'], save: ['*'] },
+      { action: 'read', resources: ['a.txt'], save: ['*'] },
+      { action: 'read', resources: ['a.txt'], save: ['*'] },
+      { action: 'shell', resources: ['npm test'], save: ['npm test *'] },
+      { action: 'shell', resources: ['git status --short'], save: ['git status *'] },
+      { action: 'shell', resources: ['npm run build'], save: ['npm run build *'] },
+      // One resource per command of a chain; a `cd` is no resource.
+      { action: 'shell', resources: ['echo hi', 'ls -la'], save: ['echo *', 'ls *'] },
+      { action: 'shell', resources: ['ls'], save: ['ls *'] },
+      { action: 'shell', resources: ['FOO=1 npm test'], save: ['npm test *'] },
+      { action: 'edit', resources: ['a.txt'], save: ['*'] },
+      { action: 'edit', resources: ['out/new.txt'], save: ['*'] },
+    ]);
+    await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+  });
+
+  it("SPEC-PERM-02, SPEC-PERM-03: OpenCode's wildcard matches the whole resource, case-sensitively; `*` spans `/` and spaces, `?` one character, and a trailing ` *` may match nothing", async () => {
+    const { mock, sandbox, instance, stream } = await start();
+    mkdirSync(join(sandbox.work, 'src', 'deep'), { recursive: true });
+    mkdirSync(join(sandbox.work, 'other', 'src'), { recursive: true });
+    for (const file of ['src/a.ts', 'src/ab.ts', 'src/deep/b.ts', 'other/src/a.ts', 'a.ts']) {
+      writeFileSync(join(sandbox.work, file), 'x\n');
+    }
+    writeFileSync(join(sandbox.work, 'Src.txt'), 'x\n');
+    const paths = [
+      'src/a.ts',
+      'src/ab.ts',
+      'src/deep/b.ts',
+      'other/src/a.ts',
+      'a.ts',
+      '.env',
+      'sub/.env',
+      'Src.txt',
+    ];
+    const commands = ['echo hi', 'echo hi there', 'echo high', 'echo  hi', 'echo x hi', 'ECHO HI'];
+    /**
+     * A session with the rules `<action> * ask` and `<action> <pattern> allow`: resolves the
+     * resources that ran without a request.
+     */
+    async function allowed(action: 'read' | 'shell', pattern: string): Promise<string[]> {
+      const session = await createSession(instance, sandbox.work);
+      const rules = [rule(action, '*', 'ask'), rule(action, pattern, 'allow')];
+      const patched = await instance.api('PATCH', `/api/session/${session.id as string}`, {
+        permissions: rules,
+      });
+      expect(patched.status).toBe(204);
+      const resources = action === 'read' ? paths : commands;
+      const calls = resources.map((resource) => (action === 'read' ? read : shell)(resource));
+      const marker = `MATCH ${action} ${pattern}`;
+      mock.script({ kind: 'tools', when: both(fromUser(marker), notAfterTool), calls });
+      // Each call either asks or runs; the turn then waits for the requests.
+      await prompt(instance, session.id, { text: marker });
+      const settled = (event: OpenCodeEvent) =>
+        ['permission.asked', 'session.tool.success', 'session.tool.failed'].includes(event.type);
+      await eventually(`every call of "${marker}" asks or runs`, () =>
+        eventsOf(stream, session.id).filter(settled).length === calls.length ? true : undefined,
+      );
+      const events = eventsOf(stream, session.id);
+      const asking = new Set(
+        events
+          .filter((event) => event.type === 'permission.asked')
+          .map((event) => event.data.source.id as string),
+      );
+      const ids = events
+        .filter((event) => event.type === 'session.tool.input.started')
+        .map((event) => event.data.id as string);
+      await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+      return resources.filter((_, index) => !asking.has(ids[index] ?? ''));
+    }
+
+    expect(await allowed('read', 'src/*')).toEqual(['src/a.ts', 'src/ab.ts', 'src/deep/b.ts']);
+    expect(await allowed('read', '*.ts')).toEqual([
+      'src/a.ts',
+      'src/ab.ts',
+      'src/deep/b.ts',
+      'other/src/a.ts',
+      'a.ts',
+    ]);
+    expect(await allowed('read', 'src/?.ts')).toEqual(['src/a.ts']);
+    expect(await allowed('read', 's*')).toEqual([
+      'src/a.ts',
+      'src/ab.ts',
+      'src/deep/b.ts',
+      'sub/.env',
+    ]);
+    expect(await allowed('read', '.env')).toEqual(['.env']);
+    expect(await allowed('read', '*/.env')).toEqual(['sub/.env']);
+    expect(await allowed('read', '*')).toEqual(paths);
+    expect(await allowed('shell', 'echo hi')).toEqual(['echo hi']);
+    expect(await allowed('shell', 'echo hi *')).toEqual(['echo hi', 'echo hi there']);
+    expect(await allowed('shell', 'echo hi*')).toEqual(['echo hi', 'echo hi there', 'echo high']);
+    expect(await allowed('shell', 'echo *')).toEqual([
+      'echo hi',
+      'echo hi there',
+      'echo high',
+      'echo  hi',
+      'echo x hi',
+    ]);
+    expect(await allowed('shell', '*')).toEqual(commands);
+  });
+
+  it('SPEC-PERM-02 AC-3, SPEC-PERM-08: `always` saves the `save` patterns as project approvals in the database, settles the pending requests they cover with `always`, and leaves opencode.json unchanged', async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('shell', '*', 'ask')],
+    });
+    const config = join(sandbox.config, 'opencode', 'opencode.json');
+    const before = readFileSync(config, 'utf8');
+    const work = readdirSync(sandbox.work).sort();
+    const session = await createSession(instance, sandbox.work);
+    const requests = await ask(instance, stream, mock, session.id, 'ALWAYS', [
+      shell('echo one'),
+      shell('echo two'),
+      shell('ls -la'),
+      read('.env'),
+    ]);
+    const of = (resource: string) => requests.find((request) => request.resources[0] === resource);
+    // A pending request of another session of the project that the saved pattern covers.
+    const other = await createSession(instance, sandbox.work);
+    const [elsewhere] = await ask(instance, stream, mock, other.id, 'ELSEWHERE', [
+      shell('echo four'),
+    ]);
+
+    let from = stream.mark();
+    expect((await reply(instance, of('echo one'), { decision: 'always' })).status).toBe(204);
+    // `echo *` covers the other echo; the `ls` and the read stay pending.
+    await eventually('the covered request is settled', () =>
+      replies(stream, session.id, from).length === 2 ? true : undefined,
+    );
+    expect(replies(stream, session.id, from)).toEqual([
+      { sessionID: session.id, requestID: of('echo one').id, reply: 'always' },
+      { sessionID: session.id, requestID: of('echo two').id, reply: 'always' },
+    ]);
+    const pending = (await instance.api('GET', '/api/permission/request')).body.data as any[];
+    expect(pending.map((request) => request.resources).sort()).toEqual([['.env'], ['ls -la']]);
+    // The cascade reaches the pending requests of other sessions of the project too.
+    await stream.waitFor(
+      'the request of the other session is settled',
+      (event) => event.type === 'permission.replied' && event.data.sessionID === other.id,
+      { from },
+    );
+    expect(replies(stream, other.id, from)).toEqual([
+      { sessionID: other.id, requestID: elsewhere.id, reply: 'always' },
+    ]);
+    expect((await executionEnd(stream, other.id, { from })).type).toBe(
+      'session.execution.succeeded',
+    );
+
+    // `always` on a read saves `read *`: every read of the project, .env files included.
+    from = stream.mark();
+    await reply(instance, of('.env'), { decision: 'always' });
+    await reply(instance, of('ls -la'), { decision: 'once' });
+    expect((await executionEnd(stream, session.id, { from })).type).toBe(
+      'session.execution.succeeded',
+    );
+    const saved = (await instance.api('GET', '/api/permission/saved')).body.data as any[];
+    expect(saved.map(({ action, resource }) => ({ action, resource }))).toEqual(
+      expect.arrayContaining([
+        { action: 'shell', resource: 'echo *' },
+        { action: 'read', resource: '*' },
+      ]),
+    );
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toMatchObject({
+      id: expect.stringMatching(/^psv_/),
+      projectID: expect.any(String),
+      time: { created: expect.any(Number), updated: expect.any(Number) },
+    });
+    // Nothing written to the config files.
+    expect(readFileSync(config, 'utf8')).toBe(before);
+    expect(readdirSync(join(sandbox.config, 'opencode'))).toEqual(['opencode.json']);
+    expect(readdirSync(sandbox.work).sort()).toEqual(work);
+
+    // The approvals apply to every session of the project and never reach a client.
+    const next = await createSession(instance, sandbox.work);
+    const [left] = await ask(
+      instance,
+      stream,
+      mock,
+      next.id,
+      'NEXT',
+      [shell('echo three'), read('sub/.env'), shell('ls')],
+      1,
+    );
+    expect(left).toMatchObject({ action: 'shell', resources: ['ls'] });
+    await reply(instance, left, { decision: 'once' });
+    await executionEnd(stream, next.id);
+    expect(eventsOf(stream, next.id).filter((event) => event.type === 'permission.asked')).toEqual([
+      expect.objectContaining({ data: left }),
+    ]);
+  });
+
+  describe('SPEC-PERM-05: questions as forms', () => {
+    const question = (header: string, multiple?: boolean) => ({
+      question: `${header}?`,
+      header,
+      options: [
+        { label: 'A', description: 'first' },
+        { label: 'B', description: 'second' },
+        { label: 'C', description: 'third' },
+      ],
+      ...(multiple === undefined ? {} : { multiple }),
+    });
+    const options = [
+      { value: 'A', label: 'A', description: 'first' },
+      { value: 'B', label: 'B', description: 'second' },
+      { value: 'C', label: 'C', description: 'third' },
+    ];
+
+    /** A session whose model asks `questions` and answers "Thanks." afterwards. */
+    async function asking(questions: unknown[]) {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const session = await createSession(instance, sandbox.work);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('ASK'), notAfterTool),
+          calls: [{ name: 'question', args: { questions } }],
+        },
+        { kind: 'text', when: both(fromUser('ASK'), afterTool), text: 'Thanks.' },
+      );
+      await prompt(instance, session.id, { text: 'ASK' });
+      const created = await stream.waitFor(
+        'form.created',
+        (event) => event.type === 'form.created',
+      );
+      const form = created.data.form;
+      const path = `/api/session/${session.id as string}/form/${form.id as string}`;
+      return { mock, instance, stream, session, form, path };
+    }
+
+    const settled = (id: string) => ({
+      status: 409,
+      body: { _tag: 'FormAlreadySettledError', id, message: `Form already settled: ${id}` },
+    });
+
+    it('a question is a `string` field with its options and `custom: true`, with `multiple: true` a `multiselect` field; answered forms are settled (409)', async () => {
+      const { mock, instance, stream, session, form, path } = await asking([
+        question('Pick'),
+        question('Many', true),
+        question('One', false),
+      ]);
+      expect(form).toEqual({
+        id: expect.stringMatching(/^frm_/),
+        sessionID: session.id,
+        title: 'Questions',
+        metadata: {
+          kind: 'question',
+          tool: { messageID: expect.stringMatching(/^msg_/), id: expect.any(String) },
+        },
+        fields: [
+          {
+            key: 'q0',
+            title: 'Pick',
+            description: 'Pick?',
+            type: 'string',
+            options,
+            custom: true,
+          },
+          {
+            key: 'q1',
+            title: 'Many',
+            description: 'Many?',
+            type: 'multiselect',
+            options,
+            custom: true,
+          },
+          { key: 'q2', title: 'One', description: 'One?', type: 'string', options, custom: true },
+        ],
+      });
+      const answer = { q0: 'B', q1: ['A', 'C'], q2: 'My own answer' };
+      expect((await instance.api('POST', `${path}/reply`, { answer })).status).toBe(204);
+      const replied = await stream.waitFor(
+        'form.replied',
+        (event) => event.type === 'form.replied',
+      );
+      expect(replied.data).toEqual({ id: form.id, sessionID: session.id, answer });
+      expect((await executionEnd(stream, session.id)).type).toBe('session.execution.succeeded');
+      expect(mock.turns().find(both(fromUser('ASK'), afterTool))?.text).toContain('My own answer');
+      expect(await instance.api('POST', `${path}/reply`, { answer })).toEqual(settled(form.id));
+      expect(await instance.api('DELETE', path)).toEqual(settled(form.id));
+    });
+
+    it('a wrong type or an unknown field is 400 FormInvalidAnswerError and the form stays pending; missing fields and values outside the options are accepted; an unknown form is 404', async () => {
+      const { mock, instance, stream, session, form, path } = await asking([
+        question('Pick'),
+        question('Many', true),
+      ]);
+      const invalid = (message: string) => ({
+        status: 400,
+        body: { _tag: 'FormInvalidAnswerError', id: form.id, message },
+      });
+      const send = (answer: unknown) => instance.api('POST', `${path}/reply`, { answer });
+      expect(await send({ q0: 3, q1: ['A'] })).toEqual(
+        invalid('Expected string for form field: q0'),
+      );
+      expect(await send({ q0: ['A'], q1: ['A'] })).toEqual(
+        invalid('Expected string for form field: q0'),
+      );
+      expect(await send({ q0: 'A', q1: 'A' })).toEqual(
+        invalid('Expected string array for form field: q1'),
+      );
+      expect(await send({ q0: 'A', q1: ['A'], other: 'x' })).toEqual(
+        invalid('Unknown form field: other'),
+      );
+      expect(await instance.api('POST', `${path}/reply`, {})).toMatchObject({
+        status: 400,
+        body: { _tag: 'InvalidRequestError' },
+      });
+      expect((await instance.api('GET', `/api/session/${session.id as string}/form`)).body).toEqual(
+        { data: [form] },
+      );
+      for (const unknown of [
+        instance.api('POST', `/api/session/${session.id as string}/form/frm_unknown/reply`, {
+          answer: {},
+        }),
+        instance.api('DELETE', `/api/session/${session.id as string}/form/frm_unknown`),
+      ]) {
+        expect(await unknown).toEqual({
+          status: 404,
+          body: {
+            _tag: 'FormNotFoundError',
+            id: 'frm_unknown',
+            message: 'Form not found: frm_unknown',
+          },
+        });
+      }
+      // No field is required, and the options are suggestions (`custom`).
+      expect((await send({ q0: 'Z' })).status).toBe(204);
+      const replied = await stream.waitFor(
+        'form.replied',
+        (event) => event.type === 'form.replied',
+      );
+      expect(replied.data.answer).toEqual({ q0: 'Z' });
+      expect((await executionEnd(stream, session.id)).type).toBe('session.execution.succeeded');
+      expect(mock.turns().find(both(fromUser('ASK'), afterTool))?.text).toContain(
+        '"Many?"="Unanswered"',
+      );
+    });
+
+    it('a dismiss with a message: form.cancelled, the call fails with the message and the turn goes on', async () => {
+      const { mock, instance, stream, session, form, path } = await asking([question('Pick')]);
+      const from = stream.mark();
+      const dismissed = await instance.api(
+        'DELETE',
+        `${path}?message=${encodeURIComponent('Not now.')}`,
+      );
+      expect(dismissed.status).toBe(204);
+      const cancelled = await stream.waitFor(
+        'form.cancelled',
+        (event) => event.type === 'form.cancelled',
+        { from },
+      );
+      // The event has no message; the form record has it.
+      expect(cancelled.data).toEqual({ id: form.id, sessionID: session.id });
+      const failed = await stream.waitFor(
+        'the question call failed',
+        (event) => event.type === 'session.tool.failed' && event.data.id === form.metadata.tool.id,
+        { from },
+      );
+      expect(failed.data.error).toEqual({ type: 'tool.execution', message: 'Not now.' });
+      expect((await executionEnd(stream, session.id, { from })).type).toBe(
+        'session.execution.succeeded',
+      );
+      expect(mock.turns().find(both(fromUser('ASK'), afterTool))?.text).toContain('Not now.');
+      expect((await instance.api('GET', path)).body.data).toMatchObject({
+        id: form.id,
+        state: { status: 'cancelled', message: 'Not now.' },
+      });
+      expect(await instance.api('DELETE', path)).toEqual(settled(form.id));
+      expect(await instance.api('POST', `${path}/reply`, { answer: {} })).toEqual(settled(form.id));
+    });
+
+    it('a dismiss without a message declines the call and ends the execution as interrupted', async () => {
+      const { mock, instance, stream, session, form, path } = await asking([question('Pick')]);
+      const from = stream.mark();
+      expect((await instance.api('DELETE', path)).status).toBe(204);
+      const end = await executionEnd(stream, session.id, { from });
+      expect(end).toMatchObject({
+        type: 'session.execution.interrupted',
+        data: { reason: 'shutdown' },
+      });
+      const failed = eventsOf(stream, session.id, from).find(
+        (event) => event.type === 'session.tool.failed' && event.data.id === form.metadata.tool.id,
+      );
+      expect(failed?.data.error).toEqual({
+        type: 'aborted',
+        message: 'The user dismissed this question',
+      });
+      expect(mock.turns().some(both(fromUser('ASK'), afterTool))).toBe(false);
+    });
+  });
+});
