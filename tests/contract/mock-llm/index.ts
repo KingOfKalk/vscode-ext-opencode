@@ -32,6 +32,8 @@ export type Reply =
   ) & {
     when?: (request: LoggedRequest) => boolean;
     usage?: { prompt_tokens: number; completion_tokens: number };
+    /** The answer starts only once this settles: the request waits until the test lets it go. */
+    after?: Promise<void>;
   };
 
 export interface ChatMessage {
@@ -167,6 +169,18 @@ export async function startMockLlm(): Promise<MockLlm> {
   }
 
   function stream(res: ServerResponse, reply: Reply, n: number) {
+    if (reply.after) {
+      const { after, ...rest } = reply;
+      // Until then it hangs: `release` ends it like a hanging answer.
+      open.add(res);
+      const go = () => {
+        open.delete(res);
+        if (!res.destroyed) stream(res, rest, n);
+      };
+      // A rejected promise lets it go too: the test failed, the answer must not hang.
+      void after.then(go, go);
+      return;
+    }
     if (reply.kind === 'hang') {
       open.add(res);
       return;

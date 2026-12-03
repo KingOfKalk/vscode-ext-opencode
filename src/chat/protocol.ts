@@ -15,9 +15,14 @@ export type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'err
 /**
  * Raised when a message changes in a way an older webview or an older saved state would misread.
  * A restored chat editor whose saved state has another number is rebuilt from the store
- * (SPEC-CHAT-01, overview §3.4).
+ * (SPEC-CHAT-01, overview §3.4). The webview drops host messages of another number, so it never
+ * reads what an extension host of another build meant: a VSIX of the same version installed
+ * without reloading the window leaves the old host code running next to the new webview code.
+ *
+ * 2: `ViewSession.busy` is the session's own status, no longer its tree's; `subagents` and
+ * `stopping` are new (SPEC-CHAT-05, -07).
  */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 // What the webview shows
 
@@ -95,6 +100,11 @@ export interface ChatStrings {
   /** The Send and Stop buttons of the input box (SPEC-CHAT-05, SPEC-CHAT-07). */
   send: string;
   stop: string;
+  /** A Stop is under way: the label of the Stop buttons, and its announcement (SPEC-CHAT-07). */
+  stopping: string;
+  /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
+  subagentWorking: string;
+  subagentsWorking: string;
   /** Send is blocked while not connected; the draft is kept (SPEC-CHAT-05). */
   sendBlocked: string;
   /** "The message is too long: {0} characters at most." */
@@ -151,10 +161,20 @@ export interface ViewSession {
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**
-   * The session or one of its subagent sessions works (server status `busy` or `retry`): Stop
-   * replaces Send (SPEC-CHAT-07). Never set means idle.
+   * The session itself works (server status `busy` or `retry`): Stop replaces Send, and Retry
+   * waits (SPEC-CHAT-05, -07). Never set means idle.
    */
   busy?: true;
+  /**
+   * How many of its subagent sessions work (server status `busy` or `retry`), at any depth. While
+   * only they work, Send stays and the activity row offers Stop (SPEC-CHAT-07). Never set means 0.
+   */
+  subagents?: number;
+  /**
+   * A Stop is under way, until its watch and re-check are over: every Stop says "Stopping..." and
+   * does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
+   */
+  stopping?: true;
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
   retry?: ViewRetry;
   /**
@@ -556,7 +576,7 @@ export const WEBVIEW_ACTIONS = {
   /** Stops the session and its running subagents (SPEC-CHAT-07, SPEC-SUB-05). */
   cancel: {
     command: COMMANDS.chatCancel,
-    elements: ['chat.stop', 'chat.pending-stop'],
+    elements: ['chat.stop', 'chat.activity-stop', 'chat.pending-stop'],
     needsSession: true,
   },
   /** Sends the user message of a failed answer again (SPEC-CHAT-16). */

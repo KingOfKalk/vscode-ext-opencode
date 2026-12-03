@@ -57,6 +57,8 @@ const TURN_BOUNDARIES = new Set(['idle', 'synthetic']);
 
 export class ChatActionRunner {
   private readonly cascade: CancelCascade;
+  /** Listeners of {@link onDidChangeStopping}. */
+  private readonly stoppingListeners = new Set<(sessionID: string) => void>();
   /** Sessions a send, Retry or "Compact and retry" is on its way to: one at a time. */
   private readonly sending = new Set<string>();
   /** The Stop on its way per session: a second Stop joins it. */
@@ -85,17 +87,35 @@ export class ChatActionRunner {
         deps.store.withdrawPermissions(known, await client.permissionRequests());
       },
       log: deps.log,
+      changed: (sessionID) => this.stoppingChanged(sessionID),
     });
   }
 
   dispose(): void {
     this.cascade.dispose();
     for (const end of [...this.waits]) end();
+    this.stoppingListeners.clear();
+  }
+
+  /**
+   * SPEC-CHAT-07: a Stop of the session is under way, from the click or Escape until the cascade
+   * and its 2 s re-check are over (SPEC-SUB-05), it failed, or a message was sent. The chat editor
+   * shows "Stopping..." while this holds and the tree still works.
+   */
+  stopping(sessionID: string): boolean {
+    return this.cancels.has(sessionID) || this.cascade.cancelling(sessionID);
+  }
+
+  /** Called when {@link stopping} of a session may have changed. */
+  onDidChangeStopping(listener: (sessionID: string) => void): { dispose(): void } {
+    this.stoppingListeners.add(listener);
+    return { dispose: () => this.stoppingListeners.delete(listener) };
   }
 
   /**
    * SPEC-CHAT-05: `POST /api/session/{sessionID}/prompt` with the text. Only when connected and the
-   * session and its subagents are idle (queueing comes with v0.4.0); otherwise the draft stays.
+   * session itself is idle (queueing comes with v0.4.0); otherwise the draft stays. Subagents that
+   * still work in the background do not block it: OpenCode starts a parent turn, and they run on.
    */
   async send(sessionID: string, text: string): Promise<ActionOutcome> {
     const { t } = this.deps;
@@ -118,8 +138,12 @@ export class ChatActionRunner {
     // Escape twice, or two Stop buttons: one cascade.
     const running = this.cancels.get(sessionID);
     if (running) return running;
-    const cancel = this.runCancel(sessionID).finally(() => this.cancels.delete(sessionID));
+    const cancel = this.runCancel(sessionID).finally(() => {
+      this.cancels.delete(sessionID);
+      this.stoppingChanged(sessionID);
+    });
     this.cancels.set(sessionID, cancel);
+    this.stoppingChanged(sessionID);
     return cancel;
   }
 
@@ -139,14 +163,15 @@ export class ChatActionRunner {
 
   /**
    * SPEC-CHAT-16 "Compact and retry" of a context overflow: a manual compaction, and once it has
-   * ended well, the message again. A failed or stopped compaction sends nothing and says so.
+   * ended well, the message again. A failed or stopped compaction sends nothing and says so. It
+   * waits for the subagents too: no probe shows a compaction while they work.
    */
   async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
     const { t, store } = this.deps;
     const text = this.retryText(sessionID, messageID);
     if (typeof text !== 'string') return text;
     return this.exclusive(sessionID, async () => {
-      const ready = this.ready(sessionID, this.notConnectedRetry());
+      const ready = this.ready(sessionID, this.notConnectedRetry(), true);
       if (!ready.ok) return ready.outcome;
       const idleBefore = store.session(sessionID)?.time.idle;
       // The compaction is wanted like a message: a cancel still watching lets it run.
@@ -192,6 +217,10 @@ export class ChatActionRunner {
         error: t('The session was not stopped. OpenCode reported: {0}', message),
       };
     }
+  }
+
+  private stoppingChanged(sessionID: string): void {
+    for (const listener of [...this.stoppingListeners]) listener(sessionID);
   }
 
   /** One message at a time per session: a second one while the first is on its way is refused. */
@@ -268,9 +297,14 @@ export class ChatActionRunner {
     });
   }
 
+  /**
+   * Whether the session can take a message now. `tree`: its subagents must be idle too (a
+   * compaction, SPEC-CHAT-16).
+   */
   private ready(
     sessionID: string,
     notConnected: string,
+    tree = false,
   ): { ok: true; client: ActionClient } | { ok: false; outcome: ActionOutcome } {
     const { t, store } = this.deps;
     const client = this.deps.client();
@@ -278,7 +312,8 @@ export class ChatActionRunner {
     if (store.session(sessionID) === undefined) {
       return { ok: false, outcome: { ok: false, error: t('This session was deleted.') } };
     }
-    if (store.treeBusy(sessionID)) {
+    // The session's own status (SPEC-CHAT-05): its subagents may work on in the background.
+    if (tree ? store.treeBusy(sessionID) : store.serverStatus(sessionID) !== 'idle') {
       return {
         ok: false,
         outcome: {

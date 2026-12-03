@@ -137,6 +137,8 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
 
     const started = Date.now();
     expect(await actions.cancel(parent)).toEqual({ ok: true });
+    // SPEC-CHAT-07: "Stopping..." while the cascade watches.
+    expect(actions.stopping(parent)).toBe(true);
     const tree = [parent, ...children()];
     await until('all three stopped', () => !store.treeBusy(parent), 3_000);
     expect(Date.now() - started).toBeLessThan(3_100);
@@ -147,9 +149,71 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
       expect(store.treeBusy(parent), 'a session of the tree works again').toBe(false);
       await sleep(50);
     }
+    expect(actions.stopping(parent)).toBe(false);
     for (const id of tree) expect(store.displayStatus(id), id).toBe('cancelled');
     expect(store.permissions()).toEqual([]);
     mock.release();
+    actions.dispose();
+  });
+
+  it('SPEC-CHAT-05: sends to an idle parent while its background subagent works; the subagent runs on and its result comes after', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock } = setup;
+    const parent = await newSession(setup);
+    store.registerOpenSessions(() => [parent]);
+    const actions = actionsOf(setup);
+    let answerChild = () => {};
+    const childMayAnswer = new Promise<void>((resolve) => {
+      answerChild = resolve;
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('CHILD')],
+      },
+      { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started a subagent.' },
+      { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+      { kind: 'text', when: fromUser('SECOND'), text: 'Second answer.' },
+    );
+    expect(await actions.send(parent, 'PARENT')).toEqual({ ok: true });
+    const child = () => store.descendants(parent)[0]?.id ?? '';
+    await until(
+      'the parent is idle while its subagent works',
+      () => idle(setup, parent)() && child() !== '' && store.serverStatus(child()) !== 'idle',
+    );
+    await until('the subagent asked the model', () => mock.turns().some(fromUser('CHILD')));
+    const view = () =>
+      viewSession(store, { sessionID: parent, deleted: false, folder: undefined, t: format });
+    expect(view().busy).toBeUndefined();
+    expect(view().subagents).toBe(1);
+
+    expect(await actions.send(parent, 'SECOND')).toEqual({ ok: true });
+    await until(
+      'the second message was answered',
+      () =>
+        idle(setup, parent)() &&
+        lastAssistant(setup, parent).parts.some(
+          (part) => part.kind === 'text' && part.text === 'Second answer.',
+        ),
+    );
+    // The subagent ran on.
+    expect(store.serverStatus(child())).not.toBe('idle');
+    expect(view().subagents).toBe(1);
+
+    answerChild();
+    await until('the subagent ended', () => store.serverStatus(child()) === 'idle');
+    // Its result starts a parent turn of its own, after the second message.
+    await until(
+      'the parent answered the result',
+      () => !store.treeBusy(parent) && mock.turns().some(fromUser('background-result')),
+    );
+    expect(store.messages(parent).filter((message) => message.kind === 'user')).toEqual([
+      expect.objectContaining({ text: 'PARENT' }),
+      expect.objectContaining({ text: 'SECOND' }),
+    ]);
+    // It ended well, and no chat editor showed it.
+    expect(store.displayStatus(child())).toBe('done');
     actions.dispose();
   });
 

@@ -52,6 +52,9 @@ export interface ChatActions {
   cancel(sessionID: string): Promise<ActionOutcome>;
   retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
   compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
+  /** A Stop of the session is under way: its Stop buttons say "Stopping..." (SPEC-CHAT-07). */
+  stopping?(sessionID: string): boolean;
+  onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
 }
 
 export interface ChatEditorDeps {
@@ -196,6 +199,14 @@ export class ChatEditors implements vscode.Disposable {
         (sessionID?: unknown, args?: unknown) => this.retry(sessionID, args, true),
       ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
+      ...(deps.actions?.onDidChangeStopping
+        ? [
+            deps.actions.onDidChangeStopping((sessionID) => {
+              const chat = this.panels.get(sessionID);
+              if (chat) this.refresh(chat);
+            }),
+          ]
+        : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
@@ -538,6 +549,7 @@ export class ChatEditors implements vscode.Disposable {
           })),
         ),
         t,
+        stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
       }),
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),

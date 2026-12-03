@@ -242,6 +242,18 @@ const FIXTURES: (HostMessage | (() => void))[] = [
       ],
     }),
   },
+  // Only subagents work: Stop in the activity row. Then a Stop under way, in all three places.
+  { type: 'patch', protocol: PROTOCOL, session: session({ subagents: 2 }) },
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      subagents: 1,
+      stopping: true,
+      pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+    }),
+  },
+  { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, stopping: true }) },
   { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
   { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
   init({ messages: [] }),

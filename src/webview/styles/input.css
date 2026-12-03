@@ -8,7 +8,10 @@
   padding: var(--oc-space-3) var(--oc-space-5) var(--oc-space-4);
 }
 
-/* "Working: …" with a running dot, while the session or a subagent works. */
+/*
+ * "Working: …" with a running dot while the session or a subagent works; Stop at its end while
+ * only subagents work.
+ */
 .oc-activity {
   display: flex;
   gap: var(--oc-space-2);
@@ -19,6 +22,7 @@
 
 /* The text is cut, never wider than the page: a path or URL has no place to break. */
 .oc-activity-text {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;

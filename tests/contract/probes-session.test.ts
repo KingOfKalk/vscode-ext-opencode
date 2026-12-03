@@ -302,6 +302,83 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await executionEnd(stream, parent.id, { from: stream.events.indexOf(result) });
   });
 
+  it('SPEC-CHAT-05: a prompt to an idle parent whose background subagent works starts a parent turn; the subagent runs on and its result comes afterwards', async () => {
+    const { mock, sandbox } = await prepare();
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const parent = await createSession(instance, sandbox.work);
+    let answerChild = () => {};
+    const childMayAnswer = new Promise<void>((resolve) => {
+      answerChild = resolve;
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('CHILD')],
+      },
+      { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+      { kind: 'text', when: fromUser('SECOND'), text: 'Second answer.' },
+    );
+    await prompt(instance, parent.id, { text: 'PARENT' });
+    const created = await stream.waitFor(
+      'child session.created',
+      (event) => event.type === 'session.created' && event.data.parentID === parent.id,
+    );
+    const child = created.data.sessionID as string;
+    // The `subagent` tool returns at once: the parent's turn ends while the child works.
+    expect((await executionEnd(stream, parent.id)).type).toBe('session.execution.succeeded');
+    await asked(mock, 'CHILD');
+    expect((await instance.api('GET', '/api/session/active')).body.data).toEqual({
+      [child]: { type: 'running' },
+    });
+
+    const from = stream.mark();
+    const sent = await instance.api('POST', `/api/session/${parent.id as string}/prompt`, {
+      text: 'SECOND',
+    });
+    expect(sent.status).toBe(200);
+    expect((await executionEnd(stream, parent.id, { from })).type).toBe(
+      'session.execution.succeeded',
+    );
+    expect(mock.turns().some(fromUser('SECOND'))).toBe(true);
+    // The subagent ran on: its execution has not ended, and it still works.
+    expect(
+      typesOf(stream, child, from).filter((type) => type.startsWith('session.execution.')),
+    ).toEqual([]);
+    expect((await instance.api('GET', '/api/session/active')).body.data).toEqual({
+      [child]: { type: 'running' },
+    });
+
+    const answered = stream.mark();
+    answerChild();
+    expect((await executionEnd(stream, child, { from: answered })).type).toBe(
+      'session.execution.succeeded',
+    );
+    const result = await stream.waitFor(
+      'background result in the parent inbox',
+      (event) =>
+        event.type === 'session.inbox.enqueued' &&
+        event.data.sessionID === parent.id &&
+        event.data.item.type === 'synthetic',
+      { from: answered },
+    );
+    expect(result.data.item.payload).toMatchObject({
+      text: expect.stringContaining('state="completed"'),
+      metadata: { source: 'subagent', childID: child, state: 'completed' },
+    });
+    expect(result.data.item.payload.text).toContain('Child result.');
+    const index = stream.events.indexOf(result);
+    await stream.waitFor(
+      'the parent turn after the result',
+      (event) => event.type === 'session.execution.started' && event.data.sessionID === parent.id,
+      { from: index },
+    );
+    expect((await executionEnd(stream, parent.id, { from: index })).type).toBe(
+      'session.execution.succeeded',
+    );
+  });
+
   it('SPEC-CHAT-09: attaches folders and line ranges given as file:// URIs in `files[].uri`', async () => {
     const { mock, sandbox } = await prepare();
     const instance = await startOpencode({ binary, sandbox });

@@ -12,6 +12,7 @@ import type {
   Part,
   PermissionRequest,
   RetryInfo,
+  ServerStatus,
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
@@ -48,8 +49,7 @@ export interface ViewSource {
   session(id: string): { title?: string; agent?: string; model?: ModelRef } | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
-  /** Whether the session or a descendant is `busy` or `retry`. */
-  treeBusy(id: string): boolean;
+  serverStatus(id: string): ServerStatus;
   retryOf(sessionID: string): RetryInfo | undefined;
   descendants(id: string): { id: string }[];
   permissions(sessionID?: string): readonly PermissionRequest[];
@@ -89,6 +89,8 @@ export interface SessionInput {
   t: Translate;
   /** The host's clock (epoch ms), for the time left until a retry; `Date.now()` if not given. */
   now?: number;
+  /** A Stop of the session is under way (`ChatActionRunner.stopping`). */
+  stopping?: boolean;
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -116,7 +118,18 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     const agent = record.agent || used?.agent;
     if (model) view.model = model;
     if (agent) view.agent = agent;
-    if (source.treeBusy(sessionID)) view.busy = true;
+    // SPEC-CHAT-05, -07: Send waits for the session itself only; Stop is offered while anything
+    // of the tree works.
+    const busy = source.serverStatus(sessionID) !== 'idle';
+    const subagents = source
+      .descendants(sessionID)
+      .filter((descendant) => source.serverStatus(descendant.id) !== 'idle').length;
+    if (busy) view.busy = true;
+    if (subagents > 0) view.subagents = subagents;
+    // Passed on as it is, also while the tree is idle for a moment (a cancelled subagent's result
+    // starts a parent turn during the watch): "Stopping..." is said once. No Stop shows while
+    // nothing works.
+    if (input.stopping) view.stopping = true;
     const retry = source.retryOf(sessionID);
     if (retry) {
       const now = input.now ?? Date.now();

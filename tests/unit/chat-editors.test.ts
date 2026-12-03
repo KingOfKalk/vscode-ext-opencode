@@ -12,6 +12,7 @@ import {
   type InitMessage,
   MAX_PROMPT_LENGTH,
   type PatchMessage,
+  PROTOCOL,
   type ResultMessage,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
@@ -288,7 +289,7 @@ describe('ChatEditors', () => {
       const init = inits(panel())[0];
       expect(init).toMatchObject({
         type: 'init',
-        protocol: 1,
+        protocol: PROTOCOL,
         sessionID: 'ses_a',
         language: 'de',
         theme: 'light',
@@ -306,7 +307,7 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'ready' });
       expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'focusInput']);
       await openers.open('ses_a');
-      expect(last(panel())).toEqual({ type: 'focusInput', protocol: 1 });
+      expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
     });
 
     it('sends store changes as patches at most every 50 ms (SPEC-API-10)', async () => {
@@ -386,7 +387,7 @@ describe('ChatEditors', () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       mock.changeTheme(3);
-      expect(last(panel())).toEqual({ type: 'theme', protocol: 1, theme: 'highContrast' });
+      expect(last(panel())).toEqual({ type: 'theme', protocol: PROTOCOL, theme: 'highContrast' });
     });
 
     it('shows the folder in multi-root workspaces only (SPEC-INST-12)', async () => {
@@ -443,7 +444,7 @@ describe('ChatEditors', () => {
       expect(results(panel())).toEqual([
         {
           type: 'result',
-          protocol: 1,
+          protocol: PROTOCOL,
           action: 'send',
           ok: false,
           error: 'Not connected to OpenCode.',
@@ -451,7 +452,7 @@ describe('ChatEditors', () => {
         },
         {
           type: 'result',
-          protocol: 1,
+          protocol: PROTOCOL,
           action: 'cancel',
           ok: false,
           error: 'Not connected to OpenCode.',
@@ -466,9 +467,16 @@ describe('ChatEditors', () => {
       cancel: Mock<ChatActions['cancel']>;
       retry: Mock<ChatActions['retry']>;
       compactAndRetry: Mock<ChatActions['compactAndRetry']>;
+      stopping: (sessionID: string) => boolean;
+      onDidChangeStopping: (listener: (sessionID: string) => void) => { dispose(): void };
     };
+    /** The sessions a Stop is under way for, and whom to tell when that changes. */
+    let stopping: Set<string>;
+    let stoppingChanged: ((sessionID: string) => void) | undefined;
 
     beforeEach(() => {
+      stopping = new Set();
+      stoppingChanged = undefined;
       actions = {
         send: vi.fn<ChatActions['send']>(() => Promise.resolve({ ok: true })),
         cancel: vi.fn<ChatActions['cancel']>(() => Promise.resolve({ ok: true })),
@@ -476,6 +484,11 @@ describe('ChatEditors', () => {
           Promise.resolve({ ok: false, error: 'There is no message to send again.' }),
         ),
         compactAndRetry: vi.fn<ChatActions['compactAndRetry']>(() => Promise.resolve({ ok: true })),
+        stopping: (sessionID) => stopping.has(sessionID),
+        onDidChangeStopping: (listener) => {
+          stoppingChanged = listener;
+          return { dispose: () => (stoppingChanged = undefined) };
+        },
       };
       editors.dispose();
       editors = new ChatEditors({
@@ -506,7 +519,7 @@ describe('ChatEditors', () => {
       // Each dropped send gets a failed result at once, so the webview does not wait for it.
       const dropped = {
         type: 'result',
-        protocol: 1,
+        protocol: PROTOCOL,
         action: 'send',
         ok: false,
         error: 'The message could not be sent.',
@@ -515,7 +528,7 @@ describe('ChatEditors', () => {
         dropped,
         dropped,
         dropped,
-        { type: 'result', protocol: 1, action: 'send', ok: true, text: 'secret plan' },
+        { type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'secret plan' },
       ]);
       expect(JSON.stringify(debug.mock.calls)).not.toContain('secret');
     });
@@ -528,7 +541,7 @@ describe('ChatEditors', () => {
       expect(mock.executed).toEqual([[COMMANDS.chatSend, 'ses_a']]);
       await mock.commands.get(COMMANDS.chatSend)?.();
       expect(posted(panel()).filter((message) => message.type === 'run')).toEqual([
-        { type: 'run', protocol: 1, action: 'send' },
+        { type: 'run', protocol: PROTOCOL, action: 'send' },
       ]);
     });
 
@@ -596,12 +609,12 @@ describe('ChatEditors', () => {
       expect(results(panel())).toEqual([
         {
           type: 'result',
-          protocol: 1,
+          protocol: PROTOCOL,
           action: 'retry',
           ok: false,
           error: 'There is no message to send again.',
         },
-        { type: 'result', protocol: 1, action: 'retry', ok: true },
+        { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
       ]);
     });
 
@@ -655,7 +668,7 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'ready' });
       const before = posted(panel()).length;
       await mock.commands.get(COMMANDS.chatFocusInput)?.();
-      expect(posted(panel()).slice(before)).toEqual([{ type: 'focusInput', protocol: 1 }]);
+      expect(posted(panel()).slice(before)).toEqual([{ type: 'focusInput', protocol: PROTOCOL }]);
     });
 
     it('runs the provider hint buttons with their own arguments, not the session', async () => {
@@ -666,7 +679,7 @@ describe('ChatEditors', () => {
       expect(mock.executed).toEqual([[COMMANDS.guideOpen, 'provider-login'], [COMMANDS.login]]);
     });
 
-    it('shows Stop while a subagent works, and the requests of the subagents (SPEC-SUB-05)', async () => {
+    it('counts the working subagents apart from the session, and shows their requests (SPEC-CHAT-05, SPEC-SUB-05)', async () => {
       store.applyEvent(
         ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
       );
@@ -683,8 +696,35 @@ describe('ChatEditors', () => {
       );
       vi.advanceTimersByTime(PATCH_INTERVAL_MS);
       const session = patches(panel()).at(-1)?.session;
-      expect(session?.busy).toBe(true);
+      expect(session?.busy).toBeUndefined();
+      expect(session?.subagents).toBe(1);
       expect(session?.pending).toEqual([{ id: 'per_1', kind: 'permission', text: 'read .env' }]);
+    });
+
+    it('SPEC-CHAT-07: says stopping while the actions say a Stop is under way, also while the tree is idle for a moment', async () => {
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.stopping).toBeUndefined();
+      stopping.add('ses_a');
+      stoppingChanged?.('ses_a');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.stopping).toBe(true);
+      // The tree is idle for a moment (a cancelled result may still start a parent turn): the flag
+      // stays until the actions end it.
+      store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_c', reason: 'user' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const session = patches(panel()).at(-1)?.session;
+      expect(session?.stopping).toBe(true);
+      expect(session?.subagents).toBeUndefined();
+      stopping.delete('ses_a');
+      stoppingChanged?.('ses_a');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.stopping).toBeUndefined();
     });
   });
 
@@ -739,7 +779,7 @@ describe('ChatEditors', () => {
       expect(mock.clipboard).toBe('exactly\nthis');
       expect(runs(panel())).toEqual([]);
       await mock.commands.get(COMMANDS.chatCopyCode)?.();
-      expect(runs(panel())).toEqual([{ type: 'run', protocol: 1, action: 'copyCode' }]);
+      expect(runs(panel())).toEqual([{ type: 'run', protocol: PROTOCOL, action: 'copyCode' }]);
     });
 
     it('has the chat editor toggle a block, show all, and jump: the named one or the focused one', async () => {
@@ -754,12 +794,12 @@ describe('ChatEditors', () => {
       await mock.commands.get(COMMANDS.chatToggleBlock)?.();
       await mock.commands.get(COMMANDS.chatJumpToLatest)?.();
       expect(runs(panel(0))).toEqual([
-        { type: 'run', protocol: 1, action: 'toggleBlock', block: 'msg_1/tool/c' },
-        { type: 'run', protocol: 1, action: 'showAll', block: 'msg_1/tool/c' },
+        { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block: 'msg_1/tool/c' },
+        { type: 'run', protocol: PROTOCOL, action: 'showAll', block: 'msg_1/tool/c' },
       ]);
       expect(runs(panel(1))).toEqual([
-        { type: 'run', protocol: 1, action: 'toggleBlock' },
-        { type: 'run', protocol: 1, action: 'jumpToLatest' },
+        { type: 'run', protocol: PROTOCOL, action: 'toggleBlock' },
+        { type: 'run', protocol: PROTOCOL, action: 'jumpToLatest' },
       ]);
     });
 
@@ -807,7 +847,7 @@ describe('ChatEditors', () => {
   describe('restore after a reload (SPEC-INST-09)', () => {
     it('registers the serializer, restores the panel of the saved session and starts the instance', async () => {
       const restored = await mock.restorePanel('opencode.chat', {
-        protocol: 1,
+        protocol: PROTOCOL,
         sessionID: 'ses_a',
         draft: 'half a thought',
         contextItems: [],
@@ -836,14 +876,14 @@ describe('ChatEditors', () => {
       });
       expect(restored.disposed).toBe(false);
       restored.receive({ type: 'ready' });
-      expect(inits(restored)[0]).toMatchObject({ protocol: 1, sessionID: 'ses_b' });
+      expect(inits(restored)[0]).toMatchObject({ protocol: PROTOCOL, sessionID: 'ses_b' });
     });
 
     it('runs Retry from a restored chat editor whose session is not loaded (start failed)', async () => {
       snapshot();
       connection.set({ state: 'disconnected' });
       const restored = await mock.restorePanel('opencode.chat', {
-        protocol: 1,
+        protocol: PROTOCOL,
         sessionID: 'ses_a',
         draft: '',
         contextItems: [],
@@ -867,7 +907,7 @@ describe('ChatEditors', () => {
       live.receive({ type: 'ready' });
       live.setState({ active: false });
       const restored = await mock.restorePanel('opencode.chat', {
-        protocol: 1,
+        protocol: PROTOCOL,
         sessionID: 'ses_a',
         draft: 'typed before the reload',
         contextItems: [],
@@ -877,8 +917,8 @@ describe('ChatEditors', () => {
       expect(editors.sessionIDs).toEqual(['ses_a']);
       expect(live.revealed).toEqual([[undefined, false]]);
       expect(posted(live).slice(-2)).toEqual([
-        { type: 'addDraft', protocol: 1, text: 'typed before the reload' },
-        { type: 'focusInput', protocol: 1 },
+        { type: 'addDraft', protocol: PROTOCOL, text: 'typed before the reload' },
+        { type: 'focusInput', protocol: PROTOCOL },
       ]);
       expect(start).not.toHaveBeenCalled();
     });
@@ -899,7 +939,7 @@ describe('ChatEditors', () => {
       expect(types.slice(-3)).toEqual(['init', 'addDraft', 'focusInput']);
       expect(posted(live).at(-2)).toEqual({
         type: 'addDraft',
-        protocol: 1,
+        protocol: PROTOCOL,
         text: 'old protocol, still kept',
       });
     });
@@ -908,7 +948,7 @@ describe('ChatEditors', () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       const restored = await mock.restorePanel('opencode.chat', {
-        protocol: 1,
+        protocol: PROTOCOL,
         sessionID: 'ses_a',
         draft: '  ',
         contextItems: [],

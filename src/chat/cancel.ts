@@ -28,6 +28,8 @@ export interface CascadeDeps {
    */
   relistPermissions(tree: readonly string[]): Promise<void>;
   log: { debug(message: string): void; warn(message: string): void };
+  /** {@link CancelCascade.cancelling} of the session may have changed. */
+  changed?(sessionID: string): void;
 }
 
 interface Watch {
@@ -51,12 +53,14 @@ const typeOf = (error: unknown) =>
  *    new turn, or a new subagent), and at the end interrupt whatever still works.
  * After steps 2 and 3 the permission requests of the tree are listed again. A message the user
  * sends to the session (`endWatch`) ends its watch, also one a running cancel would start later:
- * that turn is wanted.
+ * that turn is wanted. The subagents of the stopped turn are interrupted all the same.
  */
 export class CancelCascade {
   private readonly watches = new Map<string, Watch>();
   /** Counts the messages the user sent per session; a cancel stops when it changes. */
   private readonly sends = new Map<string, number>();
+  /** The steps 1 and 2 and the re-checks under way per session. */
+  private readonly running = new Map<string, number>();
 
   constructor(private readonly deps: CascadeDeps) {}
 
@@ -66,23 +70,27 @@ export class CancelCascade {
    */
   async cancel(sessionID: string): Promise<void> {
     const { store } = this.deps;
-    this.stopWatch(sessionID);
-    const generation = this.generation(sessionID);
-    const working = works(store.serverStatus(sessionID));
+    this.enter(sessionID);
     try {
-      await this.deps.interrupt(sessionID);
-    } catch (error) {
-      if (working) throw error;
-      this.deps.log.warn(`Interrupting a session failed: ${typeOf(error)}`);
+      this.stopWatch(sessionID);
+      const generation = this.generation(sessionID);
+      const working = works(store.serverStatus(sessionID));
+      try {
+        await this.deps.interrupt(sessionID);
+      } catch (error) {
+        if (working) throw error;
+        this.deps.log.warn(`Interrupting a session failed: ${typeOf(error)}`);
+      }
+      // A message sent meanwhile does not keep these working: they belong to the stopped turn.
+      for (const descendant of store.descendants(sessionID)) {
+        if (works(store.serverStatus(descendant.id))) await this.interrupt(descendant.id);
+      }
+      // A message sent meanwhile: its turn runs, nothing watches it.
+      if (this.generation(sessionID) === generation) this.watch(sessionID, generation);
+      await this.relist(sessionID);
+    } finally {
+      this.leave(sessionID);
     }
-    for (const descendant of store.descendants(sessionID)) {
-      if (this.generation(sessionID) !== generation) return;
-      if (works(store.serverStatus(descendant.id))) await this.interrupt(descendant.id);
-    }
-    // A message sent meanwhile: its turn runs, nothing watches it.
-    if (this.generation(sessionID) !== generation) return;
-    this.watch(sessionID, generation);
-    await this.relist(sessionID);
   }
 
   /** The user sent a message to the session: its new turn is not cancelled. */
@@ -94,6 +102,14 @@ export class CancelCascade {
   /** Whether a cancel of the session is still watching (for tests and the log). */
   watching(sessionID: string): boolean {
     return this.watches.has(sessionID);
+  }
+
+  /**
+   * Whether a cancel of the session is under way: its steps 1 and 2, its watch or its re-check
+   * (the chat editor's "Stopping...", SPEC-CHAT-07). A message the user sends ends it.
+   */
+  cancelling(sessionID: string): boolean {
+    return (this.running.get(sessionID) ?? 0) > 0 || this.watches.has(sessionID);
   }
 
   dispose(): void {
@@ -110,6 +126,19 @@ export class CancelCascade {
     this.watches.delete(sessionID);
     clearTimeout(watch.timer);
     watch.subscription.dispose();
+    this.deps.changed?.(sessionID);
+  }
+
+  private enter(sessionID: string): void {
+    this.running.set(sessionID, (this.running.get(sessionID) ?? 0) + 1);
+    this.deps.changed?.(sessionID);
+  }
+
+  private leave(sessionID: string): void {
+    const count = (this.running.get(sessionID) ?? 0) - 1;
+    if (count > 0) this.running.set(sessionID, count);
+    else this.running.delete(sessionID);
+    this.deps.changed?.(sessionID);
   }
 
   /** The session and its descendants, deepest first, the session last. */
@@ -141,19 +170,23 @@ export class CancelCascade {
       timer: setTimeout(() => {
         // Only its own watch: a later cancel's watch runs to its own end.
         if (this.watches.get(sessionID) !== watch) return;
+        // The re-check takes over from the watch: the cancel stays under way without a gap.
+        this.enter(sessionID);
         this.stopWatch(sessionID);
-        void this.recheck(sessionID, generation);
+        void this.recheck(sessionID, generation).finally(() => this.leave(sessionID));
       }, RECHECK_MS),
     };
     this.watches.set(sessionID, watch);
+    this.deps.changed?.(sessionID);
   }
 
   /** Step 3 at 2 s: whatever of the tree still works is interrupted, deepest first. */
   private async recheck(sessionID: string, generation: number): Promise<void> {
     let interrupted = false;
     for (const id of this.tree(sessionID)) {
-      // A message sent meanwhile starts a turn that is wanted.
-      if (this.generation(sessionID) !== generation) return;
+      // A message sent meanwhile starts a turn of the session that is wanted; the subagents
+      // listed here belong to the stopped turn.
+      if (id === sessionID && this.generation(sessionID) !== generation) continue;
       if (!works(this.deps.store.serverStatus(id))) continue;
       interrupted = true;
       await this.interrupt(id);

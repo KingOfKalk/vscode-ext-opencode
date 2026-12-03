@@ -6,6 +6,7 @@ import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { type ActionClient, ChatActionRunner, COMPACTION_TIMEOUT_MS } from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
+import { RECHECK_MS } from '../../src/chat/cancel';
 import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -167,7 +168,7 @@ describe('ChatActionRunner', () => {
     expect(calls).toEqual([['prompt', 'ses_a', { text: '  Fix the build\n' }]]);
   });
 
-  it('refuses an empty or too long text, a deleted session and a working tree; the draft stays', async () => {
+  it('refuses an empty or too long text, a deleted session and a working session; the draft stays', async () => {
     expect(await actions.send('ses_a', ' \n')).toEqual({
       ok: false,
       error: 'The message is empty.',
@@ -180,8 +181,8 @@ describe('ChatActionRunner', () => {
       ok: false,
       error: 'This session was deleted.',
     });
-    // A working subagent counts: queueing comes with v0.4.0.
-    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    // The session itself works: queueing comes with v0.4.0.
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
     expect(await actions.send('ses_a', 'hi')).toEqual({
       ok: false,
       error: 'OpenCode is still working on this session. Wait for it or stop it.',
@@ -192,6 +193,21 @@ describe('ChatActionRunner', () => {
       error: 'Not connected to OpenCode. Your message is kept.',
     });
     expect(calls).toEqual([]);
+  });
+
+  it('SPEC-CHAT-05, -16: sends and retries while only subagents work in the background; Compact and retry waits for them', async () => {
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    expect(await actions.send('ses_a', 'meanwhile')).toEqual({ ok: true });
+    history();
+    expect(await actions.retry('ses_a', 'msg_4')).toEqual({ ok: true });
+    expect(await actions.compactAndRetry('ses_a', 'msg_4')).toEqual({
+      ok: false,
+      error: 'OpenCode is still working on this session. Wait for it or stop it.',
+    });
+    expect(calls).toEqual([
+      ['prompt', 'ses_a', { text: 'meanwhile' }],
+      ['prompt', 'ses_a', { text: 'Fix it' }],
+    ]);
   });
 
   it("reports OpenCode's error of a failed send, and logs its type only", async () => {
@@ -231,6 +247,56 @@ describe('ChatActionRunner', () => {
       ok: false,
       error: 'The session was not stopped. OpenCode reported: offline',
     });
+  });
+
+  it('SPEC-CHAT-07: stopping from the Stop until the 2 s re-check is over, and told to the listeners', async () => {
+    const changes: string[] = [];
+    actions.onDidChangeStopping((id) => changes.push(id));
+    expect(actions.stopping('ses_a')).toBe(false);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    const cancel = actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(true);
+    expect(await cancel).toEqual({ ok: true });
+    // The watch of the cascade still runs.
+    expect(actions.stopping('ses_a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
+    expect(actions.stopping('ses_a')).toBe(false);
+    expect(changes.length).toBeGreaterThan(0);
+    expect(new Set(changes)).toEqual(new Set(['ses_a']));
+  });
+
+  it('SPEC-CHAT-07: a second Stop during the watch keeps stopping without a gap', async () => {
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    const seen: boolean[] = [];
+    actions.onDidChangeStopping((id) => seen.push(actions.stopping(id)));
+    await actions.cancel('ses_a');
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+    // The cancelled subagent's result starts a parent turn; the watch interrupts it, and the user
+    // presses Escape again meanwhile.
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    await vi.advanceTimersByTimeAsync(RECHECK_MS / 2);
+    await actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECHECK_MS);
+    expect(actions.stopping('ses_a')).toBe(false);
+    // Told on every change; false only once, at the end.
+    expect(seen.indexOf(false)).toBe(seen.length - 1);
+  });
+
+  it('SPEC-CHAT-07: stopping ends when the Stop fails, or with a message sent', async () => {
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    fail.interrupt = new OpenCodeError(0, 'NetworkError', 'offline', undefined);
+    expect((await actions.cancel('ses_a')).ok).toBe(false);
+    expect(actions.stopping('ses_a')).toBe(false);
+
+    fail = {};
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    await actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(true);
+    await actions.send('ses_a', 'next');
+    expect(actions.stopping('ses_a')).toBe(false);
   });
 
   it('a send ends the watch of an earlier Stop: its turn is not interrupted', async () => {

@@ -73,7 +73,10 @@ export class ChatState {
   readonly focusRequest = signal(0);
   /** The last focus request the input box carried out: each one focuses once, not on a remount. */
   focusHandled = 0;
-  /** The input box had the focus when it went: what replaces it takes the focus. */
+  /**
+   * The input box or the activity row's Stop had the focus when it went: what replaces it takes
+   * the focus.
+   */
   focusLost = false;
   /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
   readonly sending = signal(false);
