@@ -34,7 +34,7 @@
   "connecting": "connecting",
   "disconnected": "disconnected",
   "error": "error",
-  "OpenCode: restricted": "OpenCode: restricted",
+  "restricted": "restricted",
   "OpenCode connected": "OpenCode connected",
   "OpenCode connecting": "OpenCode connecting",
   "OpenCode disconnected": "OpenCode disconnected",

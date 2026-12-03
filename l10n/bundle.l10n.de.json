@@ -34,7 +34,7 @@
   "connecting": "verbindet",
   "disconnected": "getrennt",
   "error": "Fehler",
-  "OpenCode: restricted": "OpenCode: eingeschränkt",
+  "restricted": "eingeschränkt",
   "OpenCode connected": "OpenCode verbunden",
   "OpenCode connecting": "OpenCode stellt die Verbindung her",
   "OpenCode disconnected": "OpenCode ist nicht verbunden",

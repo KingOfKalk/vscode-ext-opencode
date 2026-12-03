@@ -52,7 +52,7 @@ export function statusBarView(status: ConnectionStatus, t: Translate): StatusBar
             : state === 'disconnected'
               ? t('disconnected')
               : untrusted
-                ? t('OpenCode: restricted')
+                ? t('restricted')
                 : t('error')
         }`;
 

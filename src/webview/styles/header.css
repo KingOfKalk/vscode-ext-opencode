@@ -77,4 +77,9 @@
   &[data-oc-state='error'] {
     color: var(--vscode-errorForeground);
   }
+
+  /* Restricted mode is the user's choice, not a failure: no error colour. */
+  &[data-oc-state='restricted'] {
+    color: var(--vscode-descriptionForeground);
+  }
 }

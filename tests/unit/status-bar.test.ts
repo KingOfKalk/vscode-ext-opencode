@@ -33,7 +33,7 @@ describe('statusBarView (SPEC-SES-03)', () => {
       ICON,
       `${ICON} connecting`,
       `${ICON} disconnected`,
-      `${ICON} OpenCode: restricted`,
+      `${ICON} restricted`,
       `${ICON} error`,
     ]);
   });
@@ -107,7 +107,7 @@ describe('statusBarView (SPEC-SES-03)', () => {
       ICON,
       `${ICON} verbindet`,
       `${ICON} getrennt`,
-      `${ICON} OpenCode: eingeschränkt`,
+      `${ICON} eingeschränkt`,
       `${ICON} Fehler`,
     ]);
     expect(CASES.map(([, status]) => statusBarView(status, inGerman).label)).toEqual([
@@ -199,7 +199,7 @@ describe('ConnectionStatusBar', () => {
     });
     source.set('untrusted');
     expect(item()).toMatchObject({
-      text: `${ICON} OpenCode: restricted`,
+      text: `${ICON} restricted`,
       accessibilityInformation: { label: 'OpenCode in restricted mode' },
     });
     expect(item().backgroundColor).toBeUndefined();
