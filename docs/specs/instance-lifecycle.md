@@ -274,7 +274,7 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 - `"extensionKind": ["workspace"]`. The extension host, and with it the instance, runs where the workspace is: local, DevContainer, Remote-SSH, WSL, Codespaces.
 - Local: Linux, macOS, Windows (x64, arm64 where OpenCode ships builds). Remote side: Linux only (NFR-ENV-02).
 - No port forwarding: the instance is reached on loopback from the extension host on the same side; the webview uses `postMessage` only.
-- DevContainer auto-forwarding: VSCode may auto-forward a detected listening port to the host. The port is random and password-protected; the user guide and example devcontainer.json (NFR-DOC-03, SPEC-DIST) set `"otherPortsAttributes": {"onAutoForward": "ignore"}` [VERIFY that VSCode detects loopback-only ports in containers; if not, the note is informational].
+- DevContainer auto-forwarding: VSCode may auto-forward a detected listening port to the host. The port is random and password-protected; the user guide and example devcontainer.json (NFR-DOC-03, SPEC-DIST) set `"otherPortsAttributes": {"onAutoForward": "ignore"}`. The setting applies to every port not listed in `portsAttributes`, so the guide tells users to list the ports of their own services there. [VERIFY] still open: that VSCode detects loopback-only ports in containers; if not, the note is informational.
 
 **Acceptance criteria**
 

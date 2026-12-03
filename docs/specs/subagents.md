@@ -23,7 +23,7 @@ In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` =
 
 **Traces:** FR-SUB-05, FR-SUB-03
 
-- The store keeps `children(sessionID)` from `parentID` of all sessions (the session list has no `parentID` filter in 2.4.1; the store filters client-side) and updates it on `session.created` and `session.deleted`.
+- The store keeps `children(sessionID)` from `parentID` of all sessions (the session list has a `parentID` filter in 2.4.1–2.4.3, overview §4, but the store still filters client-side, SPEC-API-05) and updates it on `session.created` and `session.deleted`.
 - Child events are routed like any session's (SPEC-API-07); each child has its own messages, status, usage, changes and pending prompts.
 - Depth is not limited by the extension (OpenCode's `experimental.subagent_depth` defaults to 1); all functions work recursively.
 

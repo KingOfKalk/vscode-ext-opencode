@@ -87,7 +87,7 @@ Each job writes a summary. Run `npm run check` locally first; `npm run test:smok
 
 Before merging the release PR, the owner checks by hand what CI cannot (SPEC-INST-15, SPEC-DIST-02):
 
-- DevContainer: in a DevContainer built from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json), install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) with **Extensions: Install from VSIX...**, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
+- DevContainer: build a DevContainer from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json) as it is on `main` (not on the release-PR branch: there it names the version being released, whose asset does not exist yet, so the `curl -f` download in `postCreateCommand` fails), and remove `postAttachCommand` from your copy (it installs the pinned release on every attach and would replace the build under test). Install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) by hand with **Extensions: Install from VSIX...**, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
 
 ## Dependencies
 
