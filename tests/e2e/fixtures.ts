@@ -248,6 +248,9 @@ const bashRunning = tool({
 /** One unbroken word, 600 characters: a path or a URL that never wraps at a space. */
 const LONG_WORD = `/home/user/${'very-long-directory-name/'.repeat(24)}file.ts`;
 
+/** 3000 characters: more lines than a target shows, in any font (it scrolls inside its card). */
+const HUGE_WORD = LONG_WORD.repeat(5);
+
 const waiting = (pending: ViewPending[]): ViewSession =>
   session({
     status: 'waiting-permission',
@@ -405,9 +408,9 @@ const pending: Fixture = {
         session: waiting([
           {
             ...card(1),
-            text: `shell: ${LONG_WORD}`,
+            text: `shell: ${HUGE_WORD}`,
             targets: [
-              LONG_WORD,
+              HUGE_WORD,
               ...Array.from({ length: 59 }, (_, index) => `npm run task-${String(index)}`),
             ],
             canSave: true,
