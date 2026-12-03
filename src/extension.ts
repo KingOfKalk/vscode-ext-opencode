@@ -48,6 +48,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     sessions,
     chats,
+    // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
+    sessions.follow(chats),
     { dispose: () => actions.dispose() },
     ...registerSessionCommands({
       connection: host.connection,

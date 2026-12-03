@@ -228,6 +228,25 @@ describe('ChatEditors', () => {
       panel().setState({ active: true });
       expect(store.displayStatus('ses_a')).toBe('idle');
     });
+
+    it('reports the session of the active chat editor, once per change (the Sessions view follows it, SPEC-SES-01)', async () => {
+      const changes: (string | undefined)[] = [];
+      editors.onDidChangeActiveSession((id) => changes.push(id));
+      expect(editors.activeSessionID).toBeUndefined();
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      expect(editors.activeSessionID).toBe('ses_a');
+      // The user switches to the tab of ses_b: VS Code deactivates one panel, activates the other.
+      panel(0).setState({ active: false });
+      panel(1).setState({ active: true });
+      expect(editors.activeSessionID).toBe('ses_b');
+      // Another kind of editor becomes active.
+      panel(1).setState({ active: false });
+      expect(editors.activeSessionID).toBeUndefined();
+      panel(0).setState({ active: true });
+      panel(0).dispose();
+      expect(changes).toEqual(['ses_a', 'ses_b', undefined, 'ses_a', undefined]);
+    });
   });
 
   describe('page and options (SPEC-CHAT-11)', () => {
