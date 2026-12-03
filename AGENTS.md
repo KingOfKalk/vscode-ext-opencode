@@ -34,7 +34,7 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 
 Node `^26` (see `engines.node`), npm. Install with `npm ci --ignore-scripts --allow-git=none`.
 
-- `npm run check`: format check, lint, typecheck, unit tests, build. Run it before every push.
+- `npm run check`: format check, lint (ESLint, and Stylelint for the chat editor's style sheets), typecheck, unit tests, build. Run it before every push.
 - `npm run format`: fix formatting. `npm run package` builds `vscode-ext-opencode-<version>.vsix`; `npm run check:vsix -- <file>` checks its contents.
 - `npm run test:smoke -- [--vscode <min|stable|X.Y.Z>] [<file.vsix>]`: installs the `.vsix` into a real VS Code under Xvfb. Needs Xvfb and the system packages of `scripts/install-system-deps.sh`; run it on Linux or leave it to CI.
 - `npm run api-types`: regenerates `src/api/schema.d.ts` with `openapi-typescript` from the OpenAPI document of OpenCode 2.4.1 (types only, ADR-2); `node scripts/api-types.mjs --check` fails if the committed file differs, which the `Contract` job runs. Never edit the file by hand.

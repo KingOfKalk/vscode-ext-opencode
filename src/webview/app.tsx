@@ -15,6 +15,7 @@ import {
   type RunMessage,
   type ViewMessage,
   type ViewRetry,
+  type ViewTool,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
@@ -62,6 +63,18 @@ function Header({ state, api }: Props) {
           <Codicon id="chat.status-icon" name={session.icon} />
           <span {...elementProps('chat.status-text')}>{session.statusText}</span>
         </span>
+        {(session.model !== undefined || session.agent !== undefined) && (
+          // Read-only until the pickers of v0.4.0 make them buttons.
+          <span {...elementProps('chat.model-agent')} class="oc-header-meta">
+            {session.model !== undefined && (
+              <span {...elementProps('chat.model')}>{session.model}</span>
+            )}
+            {session.model !== undefined && session.agent !== undefined && ' · '}
+            {session.agent !== undefined && (
+              <span {...elementProps('chat.agent')}>{session.agent}</span>
+            )}
+          </span>
+        )}
       </div>
       {session.folder !== undefined && (
         <div {...elementProps('chat.folder')} class="oc-folder">
@@ -322,12 +335,61 @@ function ProviderHint({ state, api }: Props) {
   );
 }
 
+/** The tool call of the last turn that runs now, if any: what the activity row names. */
+function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
+  for (const message of lastTurn(messages).reverse()) {
+    const tool = (message.parts ?? []).findLast(
+      (part): part is ViewTool =>
+        part.kind === 'tool' && (part.status === 'running' || part.status === 'streaming'),
+    );
+    if (tool) return tool;
+  }
+  return undefined;
+}
+
+/**
+ * The activity row above the input box while the session or a subagent works: the running dot and
+ * what happens, "Working: read src/a.ts". No live region: the announcer says when an answer starts
+ * and ends (SPEC-PLAT-03), the pending area what the session waits for.
+ */
+function Activity({ state }: { state: ChatState }) {
+  const session = state.session.value;
+  const strings = state.strings.value;
+  const messages = state.messages.value;
+  if (!session?.busy || !strings) return null;
+  let text = strings.answering;
+  if (session.status === 'working') {
+    const tool = runningTool(messages);
+    if (tool) {
+      text = format(
+        strings.workingOn,
+        tool.target === undefined ? tool.name : `${tool.name} ${tool.target}`,
+      );
+    }
+  } else if (session.status.startsWith('waiting-')) {
+    text = session.statusText;
+  }
+  return (
+    <p {...elementProps('chat.activity')} class="oc-activity">
+      <span
+        {...elementProps('chat.activity-dot')}
+        class="oc-dot oc-activity-dot"
+        aria-hidden="true"
+      />
+      <span {...elementProps('chat.activity-text')}>{text}</span>
+    </p>
+  );
+}
+
 /** Tells the host whether the input box has the focus: the context key of Enter and Escape. */
 function reportFocus(api: WebviewApi, state: ChatState, focused: boolean): void {
   if (state.inputFocused === focused) return;
   state.inputFocused = focused;
   api.postMessage({ type: 'inputFocus', focused });
 }
+
+/** The `id` of the key hint, which describes the input box. */
+const KEY_HINT = 'oc-key-hint';
 
 function Input(props: Props) {
   const { state, changed, api } = props;
@@ -356,6 +418,7 @@ function Input(props: Props) {
   const error = state.actionError.value;
   return (
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
+      <Activity state={state} />
       <PendingArea {...props} />
       <ProviderHint {...props} />
       {!connected && (
@@ -373,13 +436,15 @@ function Input(props: Props) {
           {error}
         </p>
       )}
-      <div {...elementProps('chat.input-row')} class="oc-input-row">
+      {/* One box: the text area, and below it the toolbar with the key hint and Send or Stop. */}
+      <div {...elementProps('chat.input-row')} class="oc-input-box">
         <textarea
           {...elementProps('chat.input')}
           ref={ref}
           class="oc-input"
           rows={3}
           aria-label={strings.input}
+          aria-describedby={KEY_HINT}
           placeholder={strings.placeholder}
           value={state.draft.value}
           onInput={(event) => {
@@ -402,28 +467,37 @@ function Input(props: Props) {
             event.preventDefault();
           }}
         />
-        {session?.busy ? (
-          <button
-            {...elementProps('chat.stop')}
-            class="oc-button"
-            type="button"
-            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
-          >
-            {strings.stop}
-          </button>
-        ) : (
-          <button
-            {...elementProps('chat.send')}
-            class="oc-button"
-            type="button"
-            onClick={() => {
-              const sessionID = state.sessionID.peek();
-              if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
-            }}
-          >
-            {strings.send}
-          </button>
-        )}
+        <div {...elementProps('chat.input-toolbar')} class="oc-input-toolbar">
+          {/* Empty until later versions fill them: approval mode, model, agent, context and
+              commands on the left; usage and running subagents before Send on the right. */}
+          <div {...elementProps('chat.input-controls')} class="oc-input-slot" />
+          <span {...elementProps('chat.key-hint')} class="oc-key-hint" id={KEY_HINT}>
+            {strings.keyHint}
+          </span>
+          <div {...elementProps('chat.input-status')} class="oc-input-slot" />
+          {session?.busy ? (
+            <button
+              {...elementProps('chat.stop')}
+              class="oc-button"
+              type="button"
+              onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
+            >
+              {strings.stop}
+            </button>
+          ) : (
+            <button
+              {...elementProps('chat.send')}
+              class="oc-button"
+              type="button"
+              onClick={() => {
+                const sessionID = state.sessionID.peek();
+                if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
+              }}
+            >
+              {strings.send}
+            </button>
+          )}
+        </div>
       </div>
     </footer>
   );

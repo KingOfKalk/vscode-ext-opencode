@@ -1,0 +1,130 @@
+/*
+ * Blocks (SPEC-CHAT-04): Thinking, tool calls and unknown parts are disclosure buttons, one
+ * compact row each. A tool row shows its name and target, then its status in words and its
+ * duration; expanded, its input, output and error in a panel, labels on the left.
+ */
+
+.oc-reasoning,
+.oc-tool,
+.oc-unknown {
+  /* Their dot is level with the row of the button. */
+  --oc-dot-top: calc((var(--oc-row-height) - var(--oc-dot-size)) / 2);
+}
+
+/* The button fills the row; its text lines up with the text steps, its hover reaches out. */
+.oc-disclosure {
+  box-sizing: border-box;
+  display: flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+  width: calc(100% + 2 * var(--oc-space-1));
+  min-width: 0;
+  min-height: var(--oc-row-height);
+  margin: 0 calc(-1 * var(--oc-space-1));
+  padding: 0 var(--oc-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--oc-radius-small);
+  background: none;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--oc-font-family);
+  font-size: inherit;
+  font-style: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--vscode-list-hoverBackground);
+  }
+}
+
+/* Thinking: a heading that holds the button, in the quieter style of the reasoning. */
+.oc-part-label {
+  margin: 0;
+  font-size: inherit;
+  font-weight: normal;
+  font-style: italic;
+}
+
+.oc-reasoning-text {
+  margin-top: var(--oc-space-1);
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+.oc-tool-name {
+  flex: none;
+  color: var(--vscode-foreground);
+  font-weight: var(--oc-font-weight-strong);
+}
+
+.oc-tool-target {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-tool-status {
+  display: inline-flex;
+  gap: var(--oc-space-half);
+  align-items: center;
+  margin-left: auto;
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+}
+
+.oc-tool[data-oc-state='error'] .oc-tool-status {
+  color: var(--vscode-errorForeground);
+}
+
+.oc-tool-duration {
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+}
+
+/* The panel of an expanded call: one row each for input, output and error, labels on the left. */
+.oc-tool-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin-top: var(--oc-space-1);
+  overflow: hidden;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+
+  & > .oc-code {
+    padding: var(--oc-space-1) var(--oc-space-2);
+    background: none;
+    font-size: inherit;
+  }
+
+  & > .oc-detail-label:not(:first-child),
+  & > .oc-detail-label:not(:first-child) + .oc-code {
+    border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  }
+
+  /* Show all, below the output it belongs to. */
+  & > .oc-link-button {
+    grid-column: 2;
+    justify-self: start;
+    padding: var(--oc-space-1) var(--oc-space-2);
+  }
+}
+
+.oc-detail-label {
+  margin: 0;
+  padding: var(--oc-space-1) var(--oc-space-2);
+  color: var(--vscode-descriptionForeground);
+  text-transform: uppercase;
+}
+
+/* The data of an unknown part. */
+.oc-unknown > .oc-code {
+  margin-top: var(--oc-space-1);
+  border-radius: var(--oc-radius);
+}

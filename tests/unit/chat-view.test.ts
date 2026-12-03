@@ -96,6 +96,42 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     ).toBe('api');
   });
 
+  it('names the model and the agent: the selection, else those of the latest answer (SPEC-CHAT-02)', () => {
+    const store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    store.registerOpenSessions(() => ['ses_a']);
+    const answer = (id: string, created: number, agent: string, model: string) => ({
+      id,
+      type: 'assistant',
+      agent,
+      model: { id: model, providerID: 'p' },
+      time: { created, completed: created + 1 },
+      content: [],
+    });
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', title: 'T', time: { created: 1, updated: 2 } }],
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map([
+        ['ses_a', [answer('msg_2', 5, 'plan', 'model-b'), answer('msg_1', 3, 'build', 'model-a')]],
+      ]),
+      inbox: new Map(),
+    });
+    const input = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+    expect(viewSession(store, input)).toMatchObject({ model: 'model-b', agent: 'plan' });
+    store.applyEvent(
+      ev('session.model.selected', {
+        sessionID: 'ses_a',
+        model: { id: 'model-c', providerID: 'p' },
+      }),
+    );
+    store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent: 'build' }));
+    expect(viewSession(store, input)).toMatchObject({ model: 'model-c', agent: 'build' });
+    // Unknown: neither is set (the header leaves them out).
+    const none = viewSession(storeWith('T'), input);
+    expect('model' in none || 'agent' in none).toBe(false);
+  });
+
   it('names an untitled, an unknown and a deleted session', () => {
     expect(
       viewSession(storeWith(' '), {

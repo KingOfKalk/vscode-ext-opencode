@@ -121,5 +121,7 @@
   "A message to this session is already on its way.": "Eine Nachricht an diese Sitzung ist bereits unterwegs.",
   "Not connected to OpenCode. Retry once it is connected again.": "Nicht mit OpenCode verbunden. Versuchen Sie es erneut, sobald die Verbindung wieder besteht.",
   "The session was not compacted, so the message was not sent again.": "Die Sitzung wurde nicht komprimiert, daher wurde die Nachricht nicht erneut gesendet.",
-  "The message could not be sent.": "Die Nachricht konnte nicht gesendet werden."
+  "The message could not be sent.": "Die Nachricht konnte nicht gesendet werden.",
+  "Enter to send · Shift+Enter for a new line": "Eingabe zum Senden · Umschalt+Eingabe für eine neue Zeile",
+  "Working: {0}": "In Arbeit: {0}"
 }

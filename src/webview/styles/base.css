@@ -1,0 +1,66 @@
+/*
+ * The page (SPEC-CHAT-02, SPEC-CHAT-17): VS Code's editor colours and UI font, links, the focus
+ * outline, the visually hidden text of screen readers and reduced motion (SPEC-PLAT-02, -03).
+ */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--vscode-editor-background);
+  color: var(--vscode-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  font-weight: var(--oc-font-weight);
+  line-height: var(--oc-line-height);
+}
+
+#root {
+  height: 100%;
+}
+
+a {
+  color: var(--vscode-textLink-foreground);
+
+  &:hover {
+    color: var(--vscode-textLink-activeForeground);
+  }
+}
+
+/* A visible focus outline on every control (SPEC-PLAT-02); high contrast themes set the colour. */
+:focus-visible,
+.oc-history:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+/* For screen readers only: the announcers and the message headings (SPEC-PLAT-03). */
+.oc-visually-hidden {
+  position: absolute;
+  width: var(--oc-line);
+  height: var(--oc-line);
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+/* No animation with reduced motion (SPEC-PLAT-03): VS Code's setting or the system's. */
+body.vscode-reduce-motion *,
+body.vscode-reduce-motion *::before {
+  scroll-behavior: auto !important;
+  transition: none !important;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}

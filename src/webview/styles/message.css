@@ -1,0 +1,147 @@
+/*
+ * The messages (SPEC-CHAT-03, SPEC-CHAT-04): the user's message in a box like the input box, and
+ * each answer as a timeline, a line with one step after the other (text, Thinking, tool calls,
+ * the notes and the error block). A dot on the line shows the state of each step by colour and
+ * shape (data-oc-state); the step says it in words as well, so colour is never all there is.
+ * The message headings are for screen readers only.
+ */
+
+.oc-message {
+  margin: 0;
+}
+
+.oc-message-user {
+  padding: var(--oc-space-4) 0 var(--oc-space-3);
+
+  & > .oc-text {
+    margin: 0;
+    padding: var(--oc-space-2) var(--oc-space-3);
+    border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+    border-radius: var(--oc-radius);
+    background: var(--vscode-input-background);
+  }
+}
+
+/*
+ * One step of the agent: the steps of a turn follow each other on one line, also across messages,
+ * so the space between them is inside the message (padding), not between them.
+ */
+.oc-message-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-space-2);
+  margin-left: var(--oc-space-1);
+  padding: 0 0 var(--oc-space-2) var(--oc-timeline-indent);
+  border-left: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+/* Plain text as written: line breaks stay, long words wrap. */
+.oc-text {
+  margin: 0 0 var(--oc-space-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A step: its dot sits on the line, centred on its first line (a row for the blocks). */
+.oc-step {
+  --oc-dot-top: calc((1lh - var(--oc-dot-size)) / 2);
+
+  position: relative;
+  min-width: 0;
+
+  & > .oc-dot {
+    position: absolute;
+    top: var(--oc-dot-top);
+    left: calc(-1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2);
+  }
+}
+
+/*
+ * The dot: filled for a step that ran (green when it is done), a ring while thinking and when
+ * interrupted, a diamond for an error; a running one pulses.
+ */
+.oc-dot {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--oc-dot-size);
+  height: var(--oc-dot-size);
+  border: 1px solid currentcolor;
+  border-radius: 50%;
+  background: currentcolor;
+  color: var(--vscode-foreground);
+
+  &[data-oc-state='thinking'] {
+    background: transparent;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  &[data-oc-state='done'] {
+    color: var(--vscode-testing-iconPassed);
+  }
+
+  &[data-oc-state='running'] {
+    color: var(--vscode-progressBar-background);
+    animation: oc-pulse 1.2s ease-in-out infinite;
+  }
+
+  &[data-oc-state='error'] {
+    border-radius: 0;
+    color: var(--vscode-errorForeground);
+    transform: rotate(45deg) scale(0.85);
+  }
+
+  &[data-oc-state='interrupted'] {
+    background: transparent;
+    color: var(--vscode-editorWarning-foreground);
+  }
+}
+
+@keyframes oc-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+/* SPEC-API-09: the "…" of a missed beginning, and the notes of a step. */
+.oc-gap,
+.oc-note {
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-note {
+  margin: 0;
+  font-style: italic;
+}
+
+/* SPEC-CHAT-16: the error block of a failed step; its dot is level with the cause. */
+.oc-failure {
+  --oc-dot-top: calc(var(--oc-space-1) + (1lh - var(--oc-dot-size)) / 2);
+
+  padding: var(--oc-space-1) var(--oc-space-2);
+  border-left: var(--oc-bar) solid var(--vscode-errorForeground);
+  background: var(--vscode-inputValidation-errorBackground, transparent);
+}
+
+.oc-failure-cause {
+  display: flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+  margin: 0 0 var(--oc-space-1);
+  font-weight: var(--oc-font-weight-strong);
+}
+
+.oc-failure-text {
+  color: var(--vscode-errorForeground);
+}
+
+.oc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-space-2);
+  align-items: center;
+  margin-top: var(--oc-space-1);
+
+  & .oc-note {
+    flex: 1 1 16em;
+  }
+}

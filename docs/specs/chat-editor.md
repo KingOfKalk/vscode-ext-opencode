@@ -55,6 +55,11 @@ From top to bottom:
 4. **Pending area** (fixed above the input, only when needed): permission requests, questions, review holds (SPEC-PERM), queued messages (SPEC-CHAT-05).
 5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups.
 
+- **How v0.2.0 builds it** (`src/webview/app.tsx`, `src/chat/view.ts`; the look of issue #38):
+  - Header: the session title on the left, then the status, and "model · agent" on the right, read-only until the pickers of v0.4.0. The host sends them with the session: its selected model and agent (`session.model.selected`, `session.agent.selected`), else those of its latest assistant message; unknown ones are left out.
+  - An activity row above the input box while the session or a subagent works: a running dot and "Working: tool target" while a tool call runs, the waiting status while it waits, else "OpenCode is answering". It is no live region; the announcers of SPEC-PLAT-03 speak.
+  - The input box is one box: the text area, and below it a toolbar row with two empty slots for later controls (approval mode, model, agent, context and commands on the left; usage and running subagents on the right), the key hint "Enter to send · Shift+Enter for a new line" (the default keys; it describes the text area), and Send or Stop at the right.
+
 **Acceptance criteria**
 
 - AC-1 Given a session with 200 messages, when the user scrolls the history, then the header and the input box stay visible.
@@ -70,7 +75,7 @@ From top to bottom:
 - **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. When the user scrolls up beyond that, pinning stops and a "Jump to latest" button appears at the bottom right; clicking it, or sending a message, pins again.
 - **How v0.2.0 builds it** (`src/webview/markdown.tsx`, `highlight.ts`, `parts.tsx`, `history.tsx`, `virtual.ts`):
   - markdown-it (default preset, `html: false`, no linkify) with `@mdit/plugin-tasklist`; its token stream is turned into Preact elements, every text a text node, nothing set as HTML. Only http(s) URLs become links (images too, as a link to their URL: the CSP loads no remote image); other URLs stay text. Model headings start at level 3, below the message heading.
-  - highlight.js with its "common" languages (`highlight.js/lib/common`); its output is read into text and token spans, and anything but escaped text and `<span class="hljs-…">` falls back to the plain code. Token colours map to the `--vscode-symbolIcon-*`, `--vscode-debugTokenExpression-*` and `--vscode-gitDecoration-*` colours (styles.css). Code above 100,000 characters is not highlighted.
+  - highlight.js with its "common" languages (`highlight.js/lib/common`); its output is read into text and token spans, and anything but escaped text and `<span class="hljs-…">` falls back to the plain code. Token colours map to the `--vscode-symbolIcon-*`, `--vscode-debugTokenExpression-*` and `--vscode-gitDecoration-*` colours (`src/webview/styles/code.css`). Code above 100,000 characters is not highlighted.
   - Copy runs `opencode.chat.copyCode` with the code through the host (FR-UI-01); the language label is the fence's first word, else "Text".
   - Each text part renders again only when its source changes, each message only when the patch replaced it: a delta re-renders the streaming part.
   - The virtualizer measures each rendered message (the distance to the next one) and counts the others with the average; two spacers stand in for them. Scroll anchoring keeps the first visible message in place when content above it changes, including an older page coming in. Without layout (a hidden webview) every message is rendered.
@@ -110,6 +115,7 @@ From top to bottom:
   - Blocks are disclosure buttons with `aria-expanded` and the stable IDs of docs/ui-elements.md; a click runs `opencode.chat.toggleBlock` through the host, which has the chat editor carry it out (`run`); from the Command Palette it acts on the focused block. "Show all" is `opencode.chat.showAll`.
   - "Thinking" is expanded while its message (the step) is not complete; the user's own choice wins. `subagent` and `question` use the generic rule until v0.6.0 and v0.3.0; targets become file links in v0.4.0 (SPEC-CHAT-12).
   - Unknown parts show their type and their JSON, collapsed (SPEC-API-08). A part marked `gap` starts with "…" until it ends; an incomplete message ends with the note of SPEC-API-09.
+  - The timeline look (issue #38): the user's message is a box; the parts of the assistant messages, their notes and error blocks are steps on a vertical line, each with a dot for its state (`chat.step-dot`: `thinking`, `done`, `running`, `error`, `interrupted`, none for a finished text), by colour and shape and hidden from screen readers; the step says its state in words. A tool call is a compact row; expanded, its input, output and error are one panel with the labels on the left.
 
 **Acceptance criteria**
 
@@ -348,6 +354,10 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 - All colors come from `--vscode-*` CSS variables; no hard-coded colors except Mermaid fallbacks. Font family and size follow `--vscode-font-family`, `--vscode-font-size`, code uses `--vscode-editor-font-family` and `--vscode-editor-font-size`.
 - UI strings in the webview come from the `init` message, localized by the host with `vscode.l10n` (SPEC-PLAT-01).
 - High contrast themes: focus outlines and borders use `--vscode-contrastBorder` and `--vscode-focusBorder`.
+- **How v0.2.0 builds it** (`src/webview/styles/`, `stylelint.config.mjs`):
+  - Plain CSS with native nesting, one file per component (header, history, message, Markdown, code, tool, input, button), bundled by esbuild through `index.css`. No Sass: theme colours must stay runtime `--vscode-*` variables. No `@vscode/webview-ui-toolkit` (deprecated).
+  - Design tokens in `tokens.css`: spacing `--oc-space-*` on VS Code's 4 px grid, `--oc-radius`, `--oc-row-height` (22 px, as VS Code's lists), and `--oc-font-*` from `--vscode-font-family`, `--vscode-font-size`, `--vscode-editor-font-family` and `--vscode-editor-font-size`. Colours are no tokens: each is a `--vscode-*` variable where it is used.
+  - Stylelint (in `npm run lint`): no px value but the tokens, `1px` borders and focus outlines; colours only from `--vscode-*` (no hex, named or functional colours); classes `oc-*`, no rule on `data-oc-id`; a fixed order of properties (stylelint-order). `tests/webview/styles.test.ts` scans every sheet for colours as well.
 
 **Acceptance criteria**
 

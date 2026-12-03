@@ -1,0 +1,43 @@
+/*
+ * The design tokens of the chat editor (SPEC-CHAT-17). Sizes follow VS Code's 4 px grid; the fonts
+ * come from VS Code's --vscode-* variables, so a font change applies at once. Colours are no
+ * tokens: every colour is a --vscode-* variable where it is used. The component sheets use no px
+ * value but these tokens, 1px borders and focus outlines (stylelint.config.mjs).
+ */
+
+:root {
+  /* Spacing: multiples of 4 px, and half a step for tight spots. */
+  --oc-space-half: 2px;
+  --oc-space-1: 4px;
+  --oc-space-2: 8px;
+  --oc-space-3: 12px;
+  --oc-space-4: 16px;
+  --oc-space-5: 20px;
+  --oc-space-6: 24px;
+
+  /* Boxes (messages, code blocks, the input box) and small controls (buttons, inline code). */
+  --oc-radius: 4px;
+  --oc-radius-small: 2px;
+
+  /* One row, as tall as a row of VS Code's lists and trees. */
+  --oc-row-height: 22px;
+
+  /* A border or the timeline, for calculations; and the coloured bar left of quotes and errors. */
+  --oc-line: 1px;
+  --oc-bar: 3px;
+
+  /* The timeline of an answer: the status dot of a step, and the indent of its content. */
+  --oc-dot-size: 8px;
+  --oc-timeline-indent: var(--oc-space-4);
+
+  /* Fonts: the UI font for text, the editor font for code. */
+  --oc-font-family: var(--vscode-font-family);
+  --oc-font-size: var(--vscode-font-size);
+  --oc-font-size-small: calc(var(--vscode-font-size) * 0.9);
+  --oc-font-weight: var(--vscode-font-weight);
+  --oc-font-weight-strong: 600;
+  --oc-font-mono: var(--vscode-editor-font-family);
+  --oc-font-size-mono: var(--vscode-editor-font-size);
+  --oc-font-size-mono-small: min(var(--vscode-editor-font-size), var(--oc-font-size-small));
+  --oc-line-height: 1.5;
+}

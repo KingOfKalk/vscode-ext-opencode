@@ -1,6 +1,6 @@
 // The entry of the webview bundle (dist/webview/main.js): the style sheets and the app.
 import '@vscode/codicons/dist/codicon.css';
-import './styles.css';
+import './styles/index.css';
 import { start } from './app';
 import type { WebviewApi } from './state';
 

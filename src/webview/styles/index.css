@@ -1,0 +1,26 @@
+/*
+ * The style sheet of the chat editor (SPEC-CHAT-02, SPEC-CHAT-17), one file per component; esbuild
+ * bundles them, in this order, into dist/webview/main.css. Plain CSS with native nesting (VS Code
+ * 1.95 and later run Chromium 128 or newer).
+ *
+ * - Sizes come from the tokens (tokens.css), on VS Code's 4 px grid: no other px value than a 1px
+ *   border or focus outline.
+ * - Colours and fonts come only from the --vscode-* variables, so a theme or font change applies
+ *   at once. Borders and focus outlines use --vscode-contrastBorder and --vscode-focusBorder for
+ *   the high contrast themes.
+ * - Classes are for styling only and prefixed `oc-`; a state is selected with [data-oc-state],
+ *   never a class, and no rule selects an element ID (docs/ui-elements.md).
+ *
+ * Stylelint (stylelint.config.mjs) and tests/webview/styles.test.ts check these rules.
+ */
+
+@import url('./tokens.css');
+@import url('./base.css');
+@import url('./header.css');
+@import url('./history.css');
+@import url('./message.css');
+@import url('./markdown.css');
+@import url('./code.css');
+@import url('./tool.css');
+@import url('./input.css');
+@import url('./button.css');

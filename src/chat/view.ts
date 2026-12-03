@@ -5,7 +5,14 @@
 import type { ConnectionStatus } from '../api/connection';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
-import type { FormRequest, Message, Part, PermissionRequest, RetryInfo } from '../store/model';
+import type {
+  FormRequest,
+  Message,
+  ModelRef,
+  Part,
+  PermissionRequest,
+  RetryInfo,
+} from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
 import { statusBarView } from '../ui/statusBarText';
@@ -38,7 +45,7 @@ export function tabTitle(title: string): string {
 
 /** What the view needs of the session store (`SessionStore` has all of it). */
 export interface ViewSource {
-  session(id: string): { title?: string } | undefined;
+  session(id: string): { title?: string; agent?: string; model?: ModelRef } | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
   /** Whether the session or a descendant is `busy` or `retry`. */
@@ -99,6 +106,16 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
   };
   if (input.folder !== undefined) view.folder = input.folder;
   if (record && !input.deleted) {
+    // The header's "model · agent" (SPEC-CHAT-02), read-only until the pickers of v0.4.0: the
+    // session's selection, else what its latest answer used.
+    const answer = source
+      .messages(sessionID)
+      .findLast((message) => message.kind === 'assistant' && (message.model || message.agent));
+    const used = answer?.kind === 'assistant' ? answer : undefined;
+    const model = record.model?.id || used?.model?.id;
+    const agent = record.agent || used?.agent;
+    if (model) view.model = model;
+    if (agent) view.agent = agent;
     if (source.treeBusy(sessionID)) view.busy = true;
     const retry = source.retryOf(sessionID);
     if (retry) {

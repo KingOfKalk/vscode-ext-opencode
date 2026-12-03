@@ -1,5 +1,6 @@
 // SPEC-CHAT-17: every colour of the chat editor comes from a --vscode-* variable, the fonts from
-// --vscode-font-* and --vscode-editor-font-*; SPEC-PLAT-03: no animation with reduced motion.
+// --vscode-font-* and --vscode-editor-font-* (through the --oc-font-* tokens); SPEC-PLAT-03: no
+// animation with reduced motion. Stylelint (stylelint.config.mjs) checks sizes and order.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +9,10 @@ const DIR = join(import.meta.dirname, '..', '..', 'src', 'webview');
 /** Every file under src/webview, as a path relative to it. */
 const FILES = readdirSync(DIR, { recursive: true, encoding: 'utf8' });
 const sheets = FILES.filter((file) => file.endsWith('.css'));
-const css = readFileSync(join(DIR, 'styles.css'), 'utf8');
+const INDEX = join('styles', 'index.css');
+const TOKENS = join('styles', 'tokens.css');
+/** All style sheets, one after the other. */
+const css = sheets.map((sheet) => readFileSync(join(DIR, sheet), 'utf8')).join('\n');
 
 /** The CSS named colours and the system colours (CSS Color 4), lower case. */
 const NAMED_COLORS = new Set(
@@ -35,24 +39,42 @@ const NAMED_COLORS = new Set(
   threedhighlight threedlightshadow threedshadow window windowframe windowtext`.split(/\s+/),
 );
 
-/** The declarations of a style sheet, `property: value`, with or without a trailing `;`. */
-function declarations(sheet: string): [property: string, value: string][] {
+/**
+ * The declarations of a style sheet, `property: value`, with or without a trailing `;`, also
+ * those of a rule that nests other rules: the text before a `{` is a selector or an at-rule, the
+ * text before a `;` or `}` a declaration.
+ */
+export function declarations(sheet: string): [property: string, value: string][] {
   const plain = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
   const found: [string, string][] = [];
-  // The innermost blocks hold the declarations; @media blocks only nest rules.
-  for (const [, body = ''] of plain.matchAll(/\{([^{}]*)\}/g)) {
-    for (const declaration of body.split(';')) {
-      const colon = declaration.indexOf(':');
-      if (colon < 0) continue;
-      found.push([declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim()]);
+  let text = '';
+  for (const char of plain) {
+    if (char === '{') {
+      text = '';
+    } else if (char === ';' || char === '}') {
+      const colon = text.indexOf(':');
+      // Outside a block (`@import ...;`) there is no declaration.
+      if (colon >= 0 && !text.trim().startsWith('@')) {
+        found.push([text.slice(0, colon).trim(), text.slice(colon + 1).trim()]);
+      }
+      text = '';
+    } else {
+      text += char;
     }
   }
   return found;
 }
 
+/** The tokens (tokens.css) and their values. */
+const tokens = new Map(
+  declarations(readFileSync(join(DIR, TOKENS), 'utf8')).filter(([name]) => name.startsWith('--')),
+);
+
 /**
  * The hard-coded colours of a style sheet, `property: value` for each, in any property: a hex
- * colour, a colour function, a named or system colour, or a var() that is not --vscode-*.
+ * colour, a colour function, a named or system colour, or a var() that is neither --vscode-* nor
+ * a token (--oc-*). A token is checked where it is defined, so it can only hold a --vscode-*
+ * colour.
  */
 export function hardCodedColors(sheet: string): string[] {
   const found: string[] = [];
@@ -65,7 +87,7 @@ export function hardCodedColors(sheet: string): string[] {
     if (
       /#[0-9a-f]{3,8}\b/i.test(value) ||
       /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(/i.test(value) ||
-      /var\(\s*--(?!vscode-)/.test(value) ||
+      /var\(\s*--(?!vscode-|oc-)/.test(value) ||
       words.some((word) => NAMED_COLORS.has(word))
     ) {
       found.push(`${property}: ${value}`);
@@ -98,19 +120,46 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
       'a { color: red }',
       '@media (x) { a { box-shadow: 0 0 0 1px hsl(0 0% 0%) } }',
       'a { mask: url(x) #fff; }',
+      // Nesting: the declarations of a rule before and after the rules it nests.
+      'a { color: red; &:hover { margin: 0; } }',
+      'a { &:hover { margin: 0; } color: red }',
+      'a { margin: 0; & b { color: var(--other) } }',
     ]) {
       expect(hardCodedColors(sheet), sheet).toHaveLength(1);
     }
     expect(
       hardCodedColors('a { white-space: pre-wrap; font-weight: normal; outline: none }'),
     ).toEqual([]);
+    expect(
+      hardCodedColors('a { &:hover { padding: var(--oc-space-1) } } :root { --oc-x: 2px; }'),
+    ).toEqual([]);
   });
 
   it('has no hard-coded colour: all come from --vscode-* variables', () => {
-    expect(sheets).toContain('styles.css');
+    expect(sheets).toContain(INDEX);
+    expect(declarations(css).length).toBeGreaterThan(300);
     for (const sheet of sheets) {
       expect(hardCodedColors(readFileSync(join(DIR, sheet), 'utf8')), sheet).toEqual([]);
     }
+  });
+
+  it('bundles every sheet through the index, the tokens first', () => {
+    const imports = [
+      ...readFileSync(join(DIR, INDEX), 'utf8').matchAll(/@import url\('\.\/([\w-]+\.css)'\);/g),
+    ].map((match) => join('styles', match[1] ?? ''));
+    expect(imports[0]).toBe(TOKENS);
+    expect([...imports].sort()).toEqual(sheets.filter((sheet) => sheet !== INDEX).sort());
+  });
+
+  it('uses only tokens that are defined, in tokens.css or in the rule that sets them', () => {
+    const defined = new Set(
+      declarations(css)
+        .map(([property]) => property)
+        .filter((property) => property.startsWith('--oc-')),
+    );
+    expect(tokens.size).toBeGreaterThan(10);
+    const used = new Set([...css.matchAll(/var\(\s*(--oc-[\w-]+)/g)].map((match) => match[1]));
+    for (const token of used) expect(defined, token).toContain(token);
   });
 
   it('sets no colour or style in the components: the style sheet does', () => {
@@ -133,12 +182,27 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
   });
 
   it('takes the fonts from VS Code: UI font for text, editor font for code', () => {
-    expect(css).toMatch(/font-family: var\(--vscode-font-family\)/);
-    expect(css).toMatch(/font-size: var\(--vscode-font-size\)/);
-    expect(css).toMatch(/font-family: var\(--vscode-editor-font-family\)/);
-    expect(css).toMatch(/font-size: var\(--vscode-editor-font-size\)/);
-    const families = [...css.matchAll(/font-family:\s*([^;]+);/g)].map((match) => match[1]);
+    expect(tokens.get('--oc-font-family')).toBe('var(--vscode-font-family)');
+    expect(tokens.get('--oc-font-size')).toBe('var(--vscode-font-size)');
+    expect(tokens.get('--oc-font-mono')).toBe('var(--vscode-editor-font-family)');
+    expect(tokens.get('--oc-font-size-mono')).toBe('var(--vscode-editor-font-size)');
+    expect(css).toMatch(/font-family: var\(--oc-font-family\)/);
+    expect(css).toMatch(/font-size: var\(--oc-font-size\)/);
+    expect(css).toMatch(/font-family: var\(--oc-font-mono\)/);
+    expect(css).toMatch(/font-size: var\(--oc-font-size-mono\)/);
+    // Every font family is VS Code's, directly or through a token.
+    const families = declarations(css)
+      .filter(([property]) => property === 'font-family')
+      .map(([, value]) =>
+        value.replace(/^var\((--oc-font-[\w-]+)\)$/, (_, token: string) => tokens.get(token) ?? ''),
+      );
+    expect(families.length).toBeGreaterThan(3);
     for (const family of families) expect(family).toMatch(/^var\(--vscode-/);
+    // Every font size is VS Code's, through a token, or inherited.
+    for (const [property, value] of declarations(css)) {
+      if (property === 'font-size')
+        expect(value).toMatch(/^(var\(--oc-font-size[\w-]*\)|inherit)$/);
+    }
   });
 
   it('uses the high contrast border and focus colours (SPEC-CHAT-17)', () => {

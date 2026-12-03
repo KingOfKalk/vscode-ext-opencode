@@ -1,0 +1,38 @@
+/* Buttons in VS Code's button colours, and buttons that look like a link: Copy, Show all. */
+
+.oc-button {
+  min-height: var(--oc-row-height);
+  padding: var(--oc-space-half) var(--oc-space-3);
+  border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  line-height: var(--oc-line-height);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--vscode-button-hoverBackground);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.oc-link-button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  font-family: var(--oc-font-family);
+  font-size: inherit;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--vscode-textLink-activeForeground);
+    text-decoration: underline;
+  }
+}
