@@ -92,6 +92,7 @@ From top to bottom:
 - AC-2 Given streaming output and the user scrolled up 300 px, then the view does not move and "Jump to latest" is visible.
 - AC-3 Given model output `<img src=x onerror=alert(1)>` as plain text, then it is shown as text.
 - AC-4 Given an answer with a three-line code block, then the block shows the numbers 1 to 3 left of the code, and a selection over the block, copied with Ctrl+C or Cmd+C, is the code only, without numbers (the copy check is an owner check until the E2E job covers it).
+- AC-5 Given a quote (also one with a list, a code block or another quote inside), a loose list item with several paragraphs, or a table cell, then its last block has no bottom margin, so a quote has the same space above its first and below its last block (issue #97; `tests/webview/markdown-spacing.test.tsx`, the `quotes` fixture of the E2E tests).
 
 ## SPEC-CHAT-04 Streaming parts and tool blocks
 
