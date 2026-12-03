@@ -172,7 +172,7 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 **Traces:** FR-CHG-12, FR-CHG-17.1, FR-CHG-17.2, FR-CHG-17.3
 
-- Modes: `perChange`, `perTask`, `none`; picker in the chat editor header (SPEC-CHAT-02) and command `opencode.session.setReviewMode`.
+- Modes: `perChange`, `perTask`, `none`; picker in the input bar next to the approval mode (placement per SPEC-CHAT-02) and command `opencode.session.setReviewMode`.
 - **Default (FR-CHG-17.1):** new root sessions start with `opencode.reviewMode.default` (default `perTask`) and approval mode "as configured". Extension point FR-CHG-13 (Should): `opencode.reviewMode.byAgent` and `opencode.reviewMode.byModel` maps override the default.
 - **Change during a session:** takes effect for the next edit-tool call. Switching away from `perChange` while edit cards are pending leaves those cards in place (they still need an answer).
 - **Child sessions (FR-CHG-17.2):** inherit the parent's review and approval modes. OpenCode copies `Session.metadata` into a child when it creates it and never updates that copy (OS-1; 2.4.1–2.4.3, `probes-session` "OS-1: a child session copies the metadata of its parent at creation and keeps its own copy"). On `session.created` with a `parentID`, the extension checks the child's metadata and writes the parent's modes if missing. Mode changes on a parent apply to its running children too: the extension writes them to each child itself (`PATCH /api/session/{sessionID}`), because OpenCode does not.
@@ -180,6 +180,6 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 **Acceptance criteria**
 
-- AC-1 Given a new session and no setting changed, then its header shows "Review: per task" and "Approval: as configured".
+- AC-1 Given a new session and no setting changed, then its input bar (placement per SPEC-CHAT-02) shows "Review: per task" and "Approval: as configured".
 - AC-2 Given a parent in "per change", when it starts a subagent, then the subagent's edits are held too.
 - AC-3 Given a session set to "none", when the window reloads, then it is still "none".

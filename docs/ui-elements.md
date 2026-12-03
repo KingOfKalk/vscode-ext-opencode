@@ -40,7 +40,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
 | `chat.retry` | Retry | connection state | runs `opencode.instance.retry` | – |
 | `chat.loading` | Loading notice | instead of the history | the session is not known yet | – |
-| `chat.history-area` | History area | middle | the history and Jump to latest | – |
+| `chat.history-area` | History area | middle | the history, and Jump to latest below it | – |
 | `chat.history` | History | middle, scrolls | the messages (`role="log"`) | – |
 | `chat.history-older` | Older messages notice | top of the history | "Loading older messages..." while an older page loads (SPEC-API-10) | – |
 | `chat.history-empty` | Empty history | history | "No messages yet." | – |
@@ -114,7 +114,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.compact-and-retry` | Compact and retry | error actions, context overflow only | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |
 | `chat.history-spacer-between` | Spacer between | history, between the message with the focus and the rendered ones | stands in for the messages between them, so that the focused message stays rendered (SPEC-PLAT-02) | – |
 | `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
-| `chat.jump-to-latest` | Jump to latest | bottom right of the history, while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
+| `chat.jump-to-latest` | Jump to latest | bottom right, below the history (covers no content), while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
 | `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |
 | `chat.input-area` | Input area | bottom, fixed | holds the activity row, the pending area, the hints and the input box | – |
 | `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, else "OpenCode is answering"; no live region (the announcers speak) | – |

@@ -4,6 +4,8 @@ The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This
 
 ## Install
 
+Needs VS Code 1.95 or newer (also in a DevContainer or other remote window).
+
 ### Local
 
 1. Install OpenCode and check that `opencode --version` works in a terminal (see [Set up OpenCode](#set-up-opencode) for the supported versions).

@@ -69,7 +69,7 @@ relates_to: [overview.md, chat-editor.md]
 - **Not logged by default:** prompt text, model output, file contents, tool inputs and outputs, form answers, the instance password, credentials. Routes are logged with IDs but without query values that contain user text.
 - A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization` before writing a line.
 - Commands `opencode.logs.show` and `opencode.logs.showServer` (SPEC-INST-13).
-- Extension points: NFR-REL-05 (Should) `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar; NFR-REL-06 (Should) "Collect bug report" bundles logs and versions with redaction.
+- Extension points: NFR-REL-05 (Should; `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar) is not planned (owner decision 2026-12-02, roadmap #12); NFR-REL-06 (Should) "Collect bug report" bundles logs and versions with redaction.
 
 **Acceptance criteria**
 

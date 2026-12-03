@@ -132,7 +132,7 @@ relates_to: [overview.md, instance-lifecycle.md]
 - A second view `opencode.status` "Status" in the OpenCode view container (collapsed by default) with two groups:
   - **MCP servers:** from `GET /api/mcp`, live via `mcp.status.changed`: name, status (connected, connecting, failed, disabled, needs authentication), error message in the tooltip.
   - **Providers:** from `GET /api/provider` with `GET /api/integration` and `GET /api/credential`: name, logged in or not, auth kind (key, OAuth, env).
-- The chat editor header's model picker marks models of providers that are not logged in as unavailable.
+- The chat editor's model picker (placement per SPEC-CHAT-02) marks models of providers that are not logged in as unavailable.
 - FR-CFG-05 (Could, pulled into v1) is met by the guided login `opencode.auth.login` (SPEC-CFG-09, SPEC-INST-03); no `/api/integration/{integrationID}/connect/*` flow is built.
 - Extension point FR-CFG-10 (Should) adds a third group "Instructions, skills, agents, commands" with origin.
 

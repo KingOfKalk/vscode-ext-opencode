@@ -18,7 +18,8 @@ import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
 import { OLDER_RETRY_MS } from '../../src/webview/history';
 import { MessageView } from '../../src/webview/parts';
-import { layOut, scrollTo, stack } from './layout';
+import type { WebviewApi } from '../../src/webview/state';
+import { type Browser, browser, JUMP_ROW, layOut, PADDING, scrollTo, stack } from './layout';
 
 const assistant = (
   id: string,
@@ -796,6 +797,262 @@ describe('history rendering', () => {
         order: [...many(50, 50), ...many(50, 100)].map((message) => message.id),
       });
       expect(screen.queryByText('Loading older messages...')).toBeNull();
+    });
+  });
+
+  describe('opening a long session (FR-CHAT-22, SPEC-CHAT-03, SPEC-CHAT-06, SPEC-API-10)', () => {
+    /** Turns of ten: the user's message, 60 px, then nine short steps of 30 px. */
+    const turns = (count: number, from: number): ViewMessage[] =>
+      Array.from({ length: count }, (_, index) => {
+        const n = from + index;
+        const id = `msg_${String(n).padStart(3, '0')}`;
+        return n % 10 === 0
+          ? { id, role: 'user', text: `Message ${String(n)}` }
+          : assistant(id, [text(`Step ${String(n)}`)]);
+      });
+    const heightOf = (id: string) => (Number(id.slice(4)) % 10 === 0 ? 60 : 30);
+    /** The newest message, and a longer version of it, as output streams into it. */
+    const NEWEST = 'msg_159';
+    const longer = (opened: Browser, grow = 0) => {
+      opened.page.heightOf = (id) => (id === NEWEST ? 300 : heightOf(id) + grow);
+      return patch([assistant(NEWEST, [text('Step 159, longer')])]);
+    };
+    let page: Browser | undefined;
+    afterEach(() => {
+      page?.undo();
+      page = undefined;
+    });
+    /** Opens a session of 60 messages, more than a page, in a browser-like layout. */
+    const open = async (clientHeight: number, extra: Partial<WebviewApi> = {}) => {
+      page?.undo();
+      const opened = browser({ clientHeight, heightOf });
+      page = opened;
+      stop?.();
+      stop = start({ ...api, ...extra }, root);
+      await host(init(turns(60, 100), { history: { older: true, loadingOlder: false } }));
+      return opened;
+    };
+    const jump = () => screen.queryByRole('button', { name: 'Jump to latest' });
+    /** At the bottom, following, Jump to latest hidden, no blank area. */
+    const expectPinned = (opened: Browser) => {
+      expect(opened.fromBottom()).toBe(0);
+      expect(jump()).toBeNull();
+      expect(opened.blank()).toBe(0);
+    };
+    /** Where a message is in the viewport; undefined when it is not rendered. */
+    const position = (opened: Browser, id: string) => {
+      const article = opened.history().querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      return article ? article.offsetTop - opened.history().scrollTop : undefined;
+    };
+    const requests = () =>
+      posted.filter((message) => (message as { type?: string }).type === 'loadOlder');
+
+    it('opens at the newest message, following, with the viewport full of messages', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      expectPinned(opened);
+      expect(position(opened, NEWEST)).toBe(600 - PADDING.bottom - 30);
+      expect(requests()).toEqual([]);
+    });
+
+    it('opens following when the history has no height yet', async () => {
+      const opened = await open(0);
+      await opened.frames(2);
+      opened.page.clientHeight = 600;
+      await opened.frames(5);
+      expectPinned(opened);
+    });
+
+    it('renders for where the view is after it moved without a scroll event, then follows on', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      opened.place(0);
+      // A render before any scroll event: the messages at the top, no blank area.
+      await longer(opened);
+      expect(opened.blank()).toBe(0);
+      expect(position(opened, 'msg_100')).toBe(PADDING.top);
+      // No scroll event came by the frame's resize observations: still following.
+      await opened.frames(3);
+      expectPinned(opened);
+    });
+
+    it.each([
+      ['the input area grows', (opened: Browser) => (opened.page.clientHeight -= 120)],
+      ['the header shrinks', (opened: Browser) => (opened.page.clientHeight += 120)],
+      [
+        'the messages grow (a font loads)',
+        (opened: Browser) => (opened.page.heightOf = (id) => heightOf(id) + 12),
+      ],
+    ])(
+      'keeps following when %s before the scroll event of its own scrolling',
+      async (_, change) => {
+        const opened = await open(600);
+        // The history scrolled itself to the bottom; the page changes before that scroll's event.
+        change(opened);
+        await opened.frames(5);
+        expectPinned(opened);
+        // Still following: new output keeps it at the bottom.
+        await longer(opened, 12);
+        await opened.frames(3);
+        expectPinned(opened);
+      },
+    );
+
+    it('stops following when the user scrolls up, stays while output streams, and Jump to latest follows again', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      const bottom = opened.history().scrollTop;
+      await opened.scroll(bottom - 300);
+      // The messages above measured as they come into view: the view stays where it is.
+      await opened.frames(3);
+      const place = position(opened, 'msg_140');
+      expect(place).toBeDefined();
+      expect(jump()).not.toBeNull();
+      expect(opened.blank()).toBe(0);
+      await longer(opened);
+      await opened.frames(3);
+      expect(position(opened, 'msg_140')).toBe(place);
+      expect(jump()).not.toBeNull();
+      // From the keyboard: the focus goes to the history when the button goes (SPEC-PLAT-02).
+      (jump() as HTMLElement).focus();
+      await click(jump() as HTMLElement);
+      expect(document.activeElement).toBe(opened.history());
+      await opened.frames(3);
+      expectPinned(opened);
+    });
+
+    it('stops following when the user scrolls up while its own scroll event is still to come', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      await longer(opened);
+      // The history followed the output; the user scrolls up before that scroll's event.
+      await opened.scroll(opened.history().scrollTop - 300);
+      await opened.frames(3);
+      expect(jump()).not.toBeNull();
+      // 300 px, and the row of Jump to latest that now takes from the history.
+      expect(opened.fromBottom()).toBeCloseTo(300 + JUMP_ROW);
+    });
+
+    it('stops following when the user scrolls up and output comes before the scroll event', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      // The user scrolls up; new output is rendered before the scroll event of that scroll.
+      opened.history().scrollTop -= 300;
+      const place = position(opened, 'msg_140');
+      await longer(opened);
+      await opened.frames(3);
+      expect(jump()).not.toBeNull();
+      expect(position(opened, 'msg_140')).toBe(place);
+      expect(opened.fromBottom()).toBeGreaterThan(300);
+      expect(opened.blank()).toBe(0);
+    });
+
+    it.each([
+      ['the wheel, 10 px a step', 10, (log: HTMLElement) => fireEvent.wheel(log, { deltaY: -10 })],
+      [
+        'ArrowUp, 40 px a step',
+        40,
+        (log: HTMLElement) => fireEvent.keyDown(log, { key: 'ArrowUp' }),
+      ],
+    ])(
+      'stops following when the user scrolls up by %s while output streams',
+      async (_, step, input) => {
+        const opened = await open(600);
+        await opened.frames(5);
+        const place = position(opened, 'msg_150') ?? 0;
+        for (let index = 1; index <= 4; index++) {
+          // The input, the browser scrolls, and output (as tall as before) comes before the
+          // scroll event: within 40 px of the bottom, the render would pin the view back.
+          input(opened.history());
+          opened.history().scrollTop -= step;
+          await patch([assistant(NEWEST, [text(`Step 159, ${String(index)}`)])]);
+          await opened.frame();
+          expect(jump()).not.toBeNull();
+        }
+        expect(position(opened, 'msg_150')).toBeCloseTo(place + 4 * step);
+        expect(opened.blank()).toBe(0);
+      },
+    );
+
+    it('keeps following when the user scrolls up less than 40 px', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      await opened.scroll(opened.history().scrollTop - 30);
+      await opened.frames(2);
+      expect(jump()).toBeNull();
+      await longer(opened);
+      await opened.frames(3);
+      expectPinned(opened);
+    });
+
+    it('loads an older page at the top without moving the view', async () => {
+      const opened = await open(600);
+      await opened.frames(5);
+      for (const top of [1200, 800, 400, 100, 0]) await opened.scroll(top);
+      await opened.frames(2);
+      expect(requests()).toEqual([{ type: 'loadOlder', sessionID: 'ses_a' }]);
+      const first = position(opened, 'msg_100');
+      expect(first).toBe(PADDING.top);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        history: { older: false, loadingOlder: false },
+        messages: turns(50, 50),
+        order: [...turns(50, 50), ...turns(60, 100)].map((message) => message.id),
+      });
+      await opened.frames(5);
+      expect(position(opened, 'msg_100')).toBe(first);
+      expect(opened.blank()).toBe(0);
+      expect(jump()).not.toBeNull();
+    });
+
+    it('follows after restoring a position within 40 px of the bottom (SPEC-CHAT-06)', async () => {
+      // What an earlier version saved while it followed: the first visible message at the bottom.
+      const opened = await open(600, {
+        getState: () => ({
+          protocol: PROTOCOL,
+          sessionID: 'ses_a',
+          draft: '',
+          contextItems: [],
+          scrollAnchor: { messageID: 'msg_141', offset: 16 },
+        }),
+      });
+      expect(jump()).toBeNull();
+      await opened.frames(5);
+      expectPinned(opened);
+    });
+
+    it('restores a position the user scrolled to after a reload (SPEC-CHAT-06)', async () => {
+      const opened = await open(600, {
+        getState: () => ({
+          protocol: PROTOCOL,
+          sessionID: 'ses_a',
+          draft: '',
+          contextItems: [],
+          scrollAnchor: { messageID: 'msg_120', offset: 10 },
+        }),
+      });
+      await opened.frames(5);
+      expect(position(opened, 'msg_120')).toBe(-10);
+      expect(jump()).not.toBeNull();
+      expect(opened.blank()).toBe(0);
+    });
+
+    it('saves no position while following: a reload opens following again (SPEC-CHAT-06)', async () => {
+      const saved: unknown[] = [];
+      const opened = await open(600, {
+        setState: (state: unknown) => {
+          saved.push(state);
+        },
+      });
+      await opened.frames(5);
+      await longer(opened);
+      await opened.frames(3);
+      expect(saved.length).toBeGreaterThan(0);
+      expect(saved.at(-1)).not.toHaveProperty('scrollAnchor');
+      const reopened = await open(600, { getState: () => saved.at(-1) });
+      await reopened.frames(5);
+      expectPinned(reopened);
     });
   });
 

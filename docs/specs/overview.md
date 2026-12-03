@@ -47,7 +47,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 - **Each spec item** has: `Traces` (PRD IDs), behaviour, interfaces (OpenCode routes, VSCode API), and acceptance criteria `AC-n` in Given/When/Then form.
 - **Compound PRD rows** are split into sub-IDs in the specs only, e.g. `FR-CHAT-16.1`. The PRD is not changed. Sub-IDs and their wording are listed in [traceability.md](traceability.md#split-prd-rows).
 - **Scope:** Must requirements are specified in full. Should and Could requirements get only an extension point (a sentence on where they plug in), so v1 design does not block them.
-- **OpenCode references** cite release tags (`v2.4.1`, `v2.4.2`), never unreleased commits (NFR-COMP-04). Routes are written as in the OpenAPI document (`/api/session/{sessionID}/...`).
+- **OpenCode references** cite release tags (`v2.4.1`, `v2.4.2`, `v2.4.3`), never unreleased commits (NFR-COMP-04). Routes are written as in the OpenAPI document (`/api/session/{sessionID}/...`).
 - **Markers:** `[VERIFY]` = assumption to confirm in implementation (contract test), `[EXPERIMENTAL]` = route or flag under `/api/experimental` or an experimental config key.
 - **Settled items** name the OpenCode versions and the contract test that pins them, e.g. (2.4.1–2.4.3, `probes-session` "OS-1: ..."): the test file in `tests/contract/` and the test title. The test fails when a listed version behaves differently (SPEC-DIST-04).
 
@@ -125,8 +125,8 @@ flowchart LR
 
 Typed messages, versioned with a `protocol` number so a restored webview from an older extension version can be rebuilt instead of misread.
 
-- Host to webview: `init` (session snapshot, l10n strings, settings), `patch` (batched store deltas), `prompt` (permission, form, review hold), `theme`, `focusInput`, `addDraft` (the draft of a merged restored tab, SPEC-CHAT-01).
-- Webview to host: `ready` (loaded, asks for `init`), `send`, `cancel`, `command` (FR-UI-01), `reply` (permission/form/review), `openFile`, `openDiff`, `openLink` (http(s) only, SPEC-CHAT-11), `copy`, `stateSaved`.
+- Host to webview: `init` (session snapshot, l10n strings, settings), `patch` (batched store deltas), `prompt` (permission, form, review hold), `theme`, `focusInput`, `addDraft` (the draft of a merged restored tab, SPEC-CHAT-01), `run` (a webview command ran, such as copy code or send, FR-UI-01), `result` (how a send, cancel or retry ended, SPEC-CHAT-05).
+- Webview to host: `ready` (loaded, asks for `init`), `send`, `cancel`, `command` (FR-UI-01), `reply` (permission/form/review), `openFile`, `openDiff`, `openLink` (http(s) only, SPEC-CHAT-11), `copy`, `stateSaved`, `inputFocus` (the input box got or lost the focus; sets the keybinding context, SPEC-SES-06), `loadOlder` (the history was scrolled to the top; SPEC-API-10).
 - **Untrusted sender:** the webview renders model output, so the host treats every message as untrusted: `command` accepts only an allowlist of `opencode.*` commands; session, message and request IDs must exist in the store; `openFile` and `openDiff` accept only paths inside the workspace folders that the host resolved itself (SPEC-CHAT-12).
 - Details in SPEC-CHAT.
 
@@ -175,7 +175,6 @@ Not used in v1: per-session instruction entries (not inherited by subagents, spi
 | `opencode.reviewMode.default` | `perTask` | CHG (FR-CHG-17; per model/agent = FR-CHG-13 Should) |
 | `opencode.diff.maxTextSizeKB` | `512` | CHG (FR-CHG-18) |
 | `opencode.instructions.user.enabled`, `.workspace.enabled`, `.project.enabled` | `true` | CFG |
-| `opencode.debugLog.enabled` | `false` | PLAT (NFR-REL-05, Should) |
 
 ## 6. Cross-cutting rules
 

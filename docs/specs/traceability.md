@@ -219,7 +219,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-DOC-03 | Should | SPEC-DIST-03 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-REL-03 | Must | SPEC-PLAT-04, SPEC-INST-13 | specified |
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
-| NFR-REL-05 | Should | - | extension point (i18n-a11y-logging) |
+| NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
 | NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), planned for v1.0.0 (#20) |
 | NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
 
@@ -234,4 +234,4 @@ Deviations from the PRD wording that the owner accepted. The PRD text is unchang
 
 ## Tests
 
-The column "Test" (acceptance criterion to automated test or release checklist line, SPEC-DIST-05) is added when the test suites exist.
+The column "Test" (acceptance criterion to automated test or release checklist line, SPEC-DIST-05) is not written yet: the test suites exist (`tests/`), but the mapping of each criterion to its tests is added in a later step.
