@@ -209,16 +209,15 @@ function Announcer({ state }: { state: ChatState }) {
     if (before === undefined) return;
     const was = ANSWERING.includes(before);
     const is = ANSWERING.includes(session.status);
-    let text: string | undefined;
-    if (session.stopping && !stoppedBefore) {
-      // SPEC-CHAT-07: once per Stop, whichever button or key started it.
-      text = strings.stopping;
-    } else if (before === session.status) {
-      return;
-    } else if (is && !was) {
-      text = strings.answering;
-    } else if (was && !is) {
+    const texts: string[] = [];
+    // SPEC-CHAT-07: once per Stop, whichever button or key started it. A change of the status in
+    // the same patch is said too, after it ("Stopping... The answer was stopped").
+    if (session.stopping && !stoppedBefore) texts.push(strings.stopping);
+    if (before !== session.status && is && !was) {
+      texts.push(strings.answering);
+    } else if (before !== session.status && was && !is) {
       const turn = lastTurn(state.messages.peek());
+      let text: string;
       if (session.status === 'error') text = strings.answerFailed;
       else if (session.status === 'cancelled' || session.status === 'interrupted')
         text = strings.answerStopped;
@@ -233,9 +232,10 @@ function Announcer({ state }: { state: ChatState }) {
           if (answer !== '') text = `${text}. ${answer}`;
         }
       }
+      texts.push(text);
     }
-    if (text !== undefined) {
-      const announced = text;
+    if (texts.length > 0) {
+      const announced = texts.join(' ');
       setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
     }
   });
@@ -422,7 +422,10 @@ function ActivityStop({
   useLayoutEffect(() => {
     const button = ref.current;
     return () => {
-      if (button !== null && document.activeElement === button) state.focusRequest.value++;
+      if (button === null || document.activeElement !== button) return;
+      // The input box takes it; if it goes too (a deleted session), the deleted notice does.
+      state.focusLost = true;
+      state.focusRequest.value++;
     };
   }, [state]);
   const connected = state.connection.value?.state === 'connected';
@@ -494,6 +497,7 @@ function Input(props: Props) {
     const request = state.focusRequest.value;
     if (request <= state.focusHandled || !ref.current) return;
     state.focusHandled = request;
+    state.focusLost = false;
     ref.current.focus();
   });
   // Removed while focused (the session was deleted): the deleted notice takes the focus.
@@ -633,6 +637,7 @@ export function App(props: Props) {
   const showAll = state.showAll.value;
   const sessionID = state.sessionID.value;
   const busy = session?.busy === true;
+  const treeBusy = busy || (session?.subagents ?? 0) > 0;
   const retrying = state.retrying.value;
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
@@ -658,6 +663,7 @@ export function App(props: Props) {
             expanded,
             showAll,
             busy,
+            treeBusy,
             retrying,
             command: (action, args) => {
               // One Retry at a time: the buttons wait for the result (SPEC-CHAT-16).
@@ -669,7 +675,19 @@ export function App(props: Props) {
             },
           }
         : undefined,
-    [strings, language, markdown, expanded, showAll, busy, retrying, sessionID, api, state],
+    [
+      strings,
+      language,
+      markdown,
+      expanded,
+      showAll,
+      busy,
+      treeBusy,
+      retrying,
+      sessionID,
+      api,
+      state,
+    ],
   );
   // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
   useSignalEffect(() => {

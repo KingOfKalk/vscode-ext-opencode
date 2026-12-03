@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
+import { PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import {
   hasContent,
@@ -16,6 +17,7 @@ import {
   viewSession,
   type ViewState,
 } from '../../src/chat/view';
+import { WAITING_STATUSES } from '../../src/store/status';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -316,16 +318,50 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     expect(deleted).not.toHaveProperty('stopping');
   });
 
-  it('SPEC-CHAT-07: says stopping while a Stop is under way and the tree still works', () => {
+  it('SPEC-CHAT-07: passes on the host flag while a Stop is under way, also while the tree is idle for a moment', () => {
     const store = storeWith('T');
     store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
-    // Nothing works: nothing to stop.
-    expect(viewSession(store, { ...input, stopping: true })).not.toHaveProperty('stopping');
+    expect(viewSession(store, input)).not.toHaveProperty('stopping');
+    // Between the interrupts and a parent turn that a cancelled result starts, nothing works: the
+    // flag stays, so "Stopping..." is not said twice. No Stop shows while nothing works.
+    expect(viewSession(store, { ...input, stopping: true }).stopping).toBe(true);
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
     expect(viewSession(store, input)).not.toHaveProperty('stopping');
     expect(viewSession(store, { ...input, stopping: true }).stopping).toBe(true);
+  });
+
+  it('#43: busy comes only with a working or waiting status, so the header never says Idle next to Stop', () => {
+    const store = storeWith('T');
+    // The tab is active: its finished turn shows idle, not done.
+    store.setActiveSession('ses_a');
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    const statuses: string[] = [];
+    const check = () => {
+      const view = viewSession(store, input);
+      statuses.push(`${view.status}${view.busy ? ' busy' : ''}${view.subagents ? ' +sub' : ''}`);
+      if (view.busy) expect(['working', ...WAITING_STATUSES]).toContain(view.status);
+      else expect(view.status).not.toBe('working');
+    };
+    check();
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
-    expect(viewSession(store, { ...input, stopping: true }).stopping).toBe(true);
+    check();
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    check();
+    store.applyEvent(ev('session.retry.scheduled', { sessionID: 'ses_a', attempt: 1, at: 9_000 }));
+    check();
+    // The parent's turn ends while its background subagent works on (SPEC-SUB-04).
+    store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+    check();
+    store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_c' }));
+    check();
+    expect(statuses).toEqual([
+      'idle',
+      'working busy',
+      'working busy +sub',
+      'working busy +sub',
+      'idle +sub',
+      'idle',
+    ]);
   });
 
   it('names the requests of the session and its subagents, not those of others, cut at 200 characters', () => {
@@ -571,7 +607,7 @@ describe('PatchTracker (SPEC-API-10)', () => {
     const next = state(store);
     expect(tracker.patch(head(store), next.messages.slice(1))).toEqual({
       type: 'patch',
-      protocol: 1,
+      protocol: PROTOCOL,
       order: ['msg_2'],
     });
   });

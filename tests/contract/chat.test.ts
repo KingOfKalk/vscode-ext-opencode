@@ -212,7 +212,8 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
       expect.objectContaining({ text: 'PARENT' }),
       expect.objectContaining({ text: 'SECOND' }),
     ]);
-    expect(store.displayStatus(child())).not.toBe('error');
+    // It ended well, and no chat editor showed it.
+    expect(store.displayStatus(child())).toBe('done');
     actions.dispose();
   });
 

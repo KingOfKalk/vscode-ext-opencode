@@ -49,7 +49,7 @@ describe('untrusted sender (overview §3.4)', () => {
       { type: 'openLink', url: `https://a.test/${'x'.repeat(8192)}` },
       { type: 'stateSaved', state: { ...state, draft: 1 } },
       { type: 'stateSaved', state: { ...state, contextItems: {} } },
-      // No context chips in protocol 1: a list with items is refused, of any size.
+      // No context chips yet: a list with items is refused, of any size.
       { type: 'stateSaved', state: { ...state, contextItems: [{ uri: 'file:///a' }] } },
       { type: 'stateSaved', state: { ...state, contextItems: new Array(100_000).fill(0) } },
       { type: 'stateSaved', state: { ...state, draft: 'x'.repeat(MAX_TEXT_LENGTH + 1) } },

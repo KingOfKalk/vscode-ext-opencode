@@ -126,7 +126,10 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       .filter((descendant) => source.serverStatus(descendant.id) !== 'idle').length;
     if (busy) view.busy = true;
     if (subagents > 0) view.subagents = subagents;
-    if (input.stopping && (busy || subagents > 0)) view.stopping = true;
+    // Passed on as it is, also while the tree is idle for a moment (a cancelled subagent's result
+    // starts a parent turn during the watch): "Stopping..." is said once. No Stop shows while
+    // nothing works.
+    if (input.stopping) view.stopping = true;
     const retry = source.retryOf(sessionID);
     if (retry) {
       const now = input.now ?? Date.now();

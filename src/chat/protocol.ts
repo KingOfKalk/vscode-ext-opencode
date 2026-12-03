@@ -15,9 +15,14 @@ export type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'err
 /**
  * Raised when a message changes in a way an older webview or an older saved state would misread.
  * A restored chat editor whose saved state has another number is rebuilt from the store
- * (SPEC-CHAT-01, overview §3.4).
+ * (SPEC-CHAT-01, overview §3.4). The webview drops host messages of another number, so it never
+ * reads what an extension host of another build meant: a VSIX of the same version installed
+ * without reloading the window leaves the old host code running next to the new webview code.
+ *
+ * 2: `ViewSession.busy` is the session's own status, no longer its tree's; `subagents` and
+ * `stopping` are new (SPEC-CHAT-05, -07).
  */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 // What the webview shows
 
@@ -164,8 +169,8 @@ export interface ViewSession {
    */
   subagents?: number;
   /**
-   * A Stop is under way and the session or a subagent still works: every Stop says "Stopping..."
-   * and does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
+   * A Stop is under way, until its watch and re-check are over: every Stop says "Stopping..." and
+   * does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
    */
   stopping?: true;
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */

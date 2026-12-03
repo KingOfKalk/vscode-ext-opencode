@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -51,7 +51,7 @@ relates_to: [overview.md, chat-editor.md]
 
 - Every button, picker, chip and card has an accessible name (`aria-label` from the l10n bundle); icons alone never carry meaning. Status icons have text alternatives.
 - Semantic structure: the history is a `role="log"` list of `article` elements (one per message) with headings for user and agent turns; tool blocks are disclosure buttons (`aria-expanded`).
-- **Announcements:** a polite live region announces "Agent is answering", the end of an answer with a short summary ("Answer finished, 2 files changed"), and errors. An assertive live region announces new pending requests ("Permission needed: shell npm test"). Streaming deltas are not announced token by token. With `vscode-using-screen-reader` on the body, the finished answer text is announced once.
+- **Announcements:** a polite live region announces "Agent is answering", the end of an answer with a short summary ("Answer finished, 2 files changed"), errors, and "Stopping..." once per Stop (SPEC-CHAT-07). An assertive live region announces new pending requests ("Permission needed: shell npm test"). Streaming deltas are not announced token by token. With `vscode-using-screen-reader` on the body, the finished answer text is announced once.
 - Native views set `accessibilityInformation` (Status Bar, SPEC-SES-03) and tree item labels with the status in words.
 - Motion: with `vscode-reduce-motion`, spinners and auto-scroll animations are off.
 

@@ -163,14 +163,15 @@ export class ChatActionRunner {
 
   /**
    * SPEC-CHAT-16 "Compact and retry" of a context overflow: a manual compaction, and once it has
-   * ended well, the message again. A failed or stopped compaction sends nothing and says so.
+   * ended well, the message again. A failed or stopped compaction sends nothing and says so. It
+   * waits for the subagents too: no probe shows a compaction while they work.
    */
   async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
     const { t, store } = this.deps;
     const text = this.retryText(sessionID, messageID);
     if (typeof text !== 'string') return text;
     return this.exclusive(sessionID, async () => {
-      const ready = this.ready(sessionID, this.notConnectedRetry());
+      const ready = this.ready(sessionID, this.notConnectedRetry(), true);
       if (!ready.ok) return ready.outcome;
       const idleBefore = store.session(sessionID)?.time.idle;
       // The compaction is wanted like a message: a cancel still watching lets it run.
@@ -296,9 +297,14 @@ export class ChatActionRunner {
     });
   }
 
+  /**
+   * Whether the session can take a message now. `tree`: its subagents must be idle too (a
+   * compaction, SPEC-CHAT-16).
+   */
   private ready(
     sessionID: string,
     notConnected: string,
+    tree = false,
   ): { ok: true; client: ActionClient } | { ok: false; outcome: ActionOutcome } {
     const { t, store } = this.deps;
     const client = this.deps.client();
@@ -307,7 +313,7 @@ export class ChatActionRunner {
       return { ok: false, outcome: { ok: false, error: t('This session was deleted.') } };
     }
     // The session's own status (SPEC-CHAT-05): its subagents may work on in the background.
-    if (store.serverStatus(sessionID) !== 'idle') {
+    if (tree ? store.treeBusy(sessionID) : store.serverStatus(sessionID) !== 'idle') {
       return {
         ok: false,
         outcome: {

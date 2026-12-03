@@ -53,7 +53,7 @@ const typeOf = (error: unknown) =>
  *    new turn, or a new subagent), and at the end interrupt whatever still works.
  * After steps 2 and 3 the permission requests of the tree are listed again. A message the user
  * sends to the session (`endWatch`) ends its watch, also one a running cancel would start later:
- * that turn is wanted.
+ * that turn is wanted. The subagents of the stopped turn are interrupted all the same.
  */
 export class CancelCascade {
   private readonly watches = new Map<string, Watch>();
@@ -81,13 +81,12 @@ export class CancelCascade {
         if (working) throw error;
         this.deps.log.warn(`Interrupting a session failed: ${typeOf(error)}`);
       }
+      // A message sent meanwhile does not keep these working: they belong to the stopped turn.
       for (const descendant of store.descendants(sessionID)) {
-        if (this.generation(sessionID) !== generation) return;
         if (works(store.serverStatus(descendant.id))) await this.interrupt(descendant.id);
       }
       // A message sent meanwhile: its turn runs, nothing watches it.
-      if (this.generation(sessionID) !== generation) return;
-      this.watch(sessionID, generation);
+      if (this.generation(sessionID) === generation) this.watch(sessionID, generation);
       await this.relist(sessionID);
     } finally {
       this.leave(sessionID);
@@ -185,8 +184,9 @@ export class CancelCascade {
   private async recheck(sessionID: string, generation: number): Promise<void> {
     let interrupted = false;
     for (const id of this.tree(sessionID)) {
-      // A message sent meanwhile starts a turn that is wanted.
-      if (this.generation(sessionID) !== generation) return;
+      // A message sent meanwhile starts a turn of the session that is wanted; the subagents
+      // listed here belong to the stopped turn.
+      if (id === sessionID && this.generation(sessionID) !== generation) continue;
       if (!works(this.deps.store.serverStatus(id))) continue;
       interrupted = true;
       await this.interrupt(id);

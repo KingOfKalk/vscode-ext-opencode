@@ -37,6 +37,8 @@ export interface PartsContext {
   showAll: ReadonlySet<string>;
   /** The session itself works: Retry waits until it is done (SPEC-CHAT-05, SPEC-CHAT-16). */
   busy: boolean;
+  /** The session or one of its subagents works: Compact and retry waits for all (SPEC-CHAT-16). */
+  treeBusy: boolean;
   /** A Retry or "Compact and retry" is on its way: their buttons wait for its result. */
   retrying: boolean;
   /** Runs the command of a button (FR-UI-01). */
@@ -458,7 +460,7 @@ function ErrorBlock({ message, context }: MessageProps) {
           >
             {strings.retry}
           </button>
-          {error.overflow && (
+          {error.overflow && !context.treeBusy && (
             <button
               {...elementProps('chat.compact-and-retry')}
               disabled={context.retrying}

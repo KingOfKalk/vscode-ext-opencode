@@ -252,7 +252,31 @@ describe('CancelCascade (SPEC-SUB-05)', () => {
     sending.dispose();
   });
 
-  it('a message sent while the re-check runs: its turn is not interrupted', async () => {
+  it('a message sent during step 2: the remaining subagents are interrupted all the same, no watch starts', async () => {
+    let relists = 0;
+    const sending = new CancelCascade({
+      store,
+      interrupt: (id) => {
+        interrupted.push(id);
+        // The parent is idle while its background subagents run: the user sends during step 2.
+        if (id === 'A1') sending.endWatch('R');
+        return Promise.resolve();
+      },
+      relistPermissions: () => {
+        relists++;
+        return Promise.resolve();
+      },
+      log: { debug: () => undefined, warn },
+    });
+    await sending.cancel('R');
+    expect(interrupted).toEqual(['R', 'A1', 'A', 'B']);
+    expect(sending.watching('R')).toBe(false);
+    expect(sending.cancelling('R')).toBe(false);
+    expect(relists).toBe(1);
+    sending.dispose();
+  });
+
+  it('a message sent while the re-check runs: its turn is not interrupted, the stopped subagents are', async () => {
     let rechecking = false;
     const sending = new CancelCascade({
       store,
@@ -268,12 +292,11 @@ describe('CancelCascade (SPEC-SUB-05)', () => {
     await sending.cancel('R');
     interrupted = [];
     rechecking = true;
-    // A1 and R still work at 2 s: the re-check interrupts A1, then the send comes.
+    // A1, B and R still work at 2 s: the re-check interrupts A1, then the send comes.
     store.status.set('A', 'idle');
-    store.status.set('B', 'idle');
     await vi.advanceTimersByTimeAsync(RECHECK_MS);
-    // R, which still works, is the user's new turn now.
-    expect(interrupted).toEqual(['A1']);
+    // B belongs to the stopped turn; R, which still works, is the user's new turn now.
+    expect(interrupted).toEqual(['A1', 'B']);
     sending.dispose();
   });
 });

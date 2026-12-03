@@ -173,10 +173,12 @@ export async function startMockLlm(): Promise<MockLlm> {
       const { after, ...rest } = reply;
       // Until then it hangs: `release` ends it like a hanging answer.
       open.add(res);
-      void after.then(() => {
+      const go = () => {
         open.delete(res);
         if (!res.destroyed) stream(res, rest, n);
-      });
+      };
+      // A rejected promise lets it go too: the test failed, the answer must not hang.
+      void after.then(go, go);
       return;
     }
     if (reply.kind === 'hang') {

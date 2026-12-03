@@ -91,7 +91,7 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   const { protocol, sessionID, draft, contextItems } = value;
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) return undefined;
   if (!isSessionID(sessionID) || !isText(draft)) return undefined;
-  // Context chips come with a later sub-issue; until then the list is empty (protocol 1).
+  // Context chips come with a later sub-issue; until then the list is empty.
   if (!Array.isArray(contextItems) || contextItems.length > 0) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
   if (anchor === false) return undefined;

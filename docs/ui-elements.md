@@ -114,7 +114,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.error-message` | Error message | error block | "OpenCode reported: …" with OpenCode's own message | – |
 | `chat.error-actions` | Error actions | error block, while the session does not work | Retry, and Compact and retry for a context overflow | – |
 | `chat.retry-message` | Retry | error actions | sends the user message of the failed answer again: runs `opencode.chat.retry` | – |
-| `chat.compact-and-retry` | Compact and retry | error actions, context overflow only | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |
+| `chat.compact-and-retry` | Compact and retry | error actions, context overflow only, while neither the session nor a subagent works | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |
 | `chat.history-spacer-between` | Spacer between | history, between the message with the focus and the rendered ones | stands in for the messages between them, so that the focused message stays rendered (SPEC-PLAT-02) | – |
 | `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
 | `chat.jump-to-latest` | Jump to latest | bottom right, below the history (covers no content), while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |

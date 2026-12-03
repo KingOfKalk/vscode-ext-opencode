@@ -117,7 +117,7 @@
   "Stop": "Stoppen",
   "Stopping...": "Wird gestoppt...",
   "1 subagent is working": "1 Subagent arbeitet",
-  "{0} subagents are working": "{0} Subagents arbeiten",
+  "{0} subagents are working": "{0} Subagenten arbeiten",
   "The message is empty.": "Die Nachricht ist leer.",
   "The message is too long: {0} characters at most.": "Die Nachricht ist zu lang: höchstens {0} Zeichen.",
   "The message was not sent. OpenCode reported: {0}": "Die Nachricht wurde nicht gesendet. OpenCode meldet: {0}",
