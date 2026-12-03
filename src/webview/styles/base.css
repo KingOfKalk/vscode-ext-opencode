@@ -43,6 +43,7 @@ a {
   position: absolute;
   width: var(--oc-line);
   height: var(--oc-line);
+  margin: 0;
   overflow: hidden;
   white-space: nowrap;
   clip-path: inset(50%);

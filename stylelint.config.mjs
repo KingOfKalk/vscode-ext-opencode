@@ -69,6 +69,7 @@ const PROPERTY_ORDER = [
   'border-right',
   'border-bottom',
   'border-left',
+  'border-width',
   'border-collapse',
   'border-radius',
   'outline',
@@ -98,7 +99,29 @@ const PROPERTY_ORDER = [
   'animation',
   'cursor',
   'resize',
+  'field-sizing',
+  'content',
+  'forced-color-adjust',
 ];
+
+/**
+ * px only in the tokens (tokens.css): in the component sheets only a 1px border or outline (a
+ * focus outline is offset by -1px); and no var() but of --vscode-* and the tokens.
+ */
+const values = (inTokens) => [
+  {
+    [inTokens ? '/^(?!--oc-|border|outline)/' : '/^(?!border|outline)/']: ['/\\d(\\.\\d+)?px/'],
+    '/^(border|outline)/': ['/(?<![\\d.])(?!1px\\b)\\d*\\.?\\d+px/'],
+    '/.*/': ['/var\\(\\s*--(?!vscode-|oc-)/'],
+  },
+  { message: (property, value) => `"${property}: ${value}": use a token or --vscode-*` },
+];
+
+/**
+ * The units of the component sheets: px as above, `lh` for "one line" of the element's own text,
+ * and units without a size (%, fr, deg, s). em, rem, vh and the like come through a token.
+ */
+const UNITS = ['px', '%', 'fr', 'deg', 's', 'lh'];
 
 /** @type {import('stylelint').Config} */
 export default {
@@ -114,7 +137,8 @@ export default {
     'selector-pseudo-class-no-unknown': true,
 
     // Colours only from --vscode-* variables: no hex, named or functional colour, and no var() of
-    // another custom property than the --vscode-* ones and the tokens, which hold no colour.
+    // another custom property than the --vscode-* ones and the tokens, which hold no colour. No
+    // sheet defines a --vscode-* variable: VS Code does.
     'color-no-hex': true,
     'color-named': 'never',
     'function-disallowed-list': COLOR_FUNCTIONS,
@@ -122,17 +146,11 @@ export default {
       '^(oc-[a-z0-9-]+|vscode-[A-Za-z0-9-]+)$',
       { message: 'Tokens are named --oc-*; other custom properties are --vscode-*' },
     ],
+    'property-disallowed-list': ['/^--vscode-/'],
 
-    'declaration-property-value-disallowed-list': [
-      {
-        // No px but in the tokens, borders and outlines ...
-        '/^(?!--oc-|border|outline)/': ['/\\d(\\.\\d+)?px/'],
-        // ... and there only 1px (a focus outline is offset by -1px).
-        '/^(border|outline)/': ['/(?<![\\d.])(?!1px\\b)\\d*\\.?\\d+px/'],
-        '/.*/': ['/var\\(\\s*--(?!vscode-|oc-)/'],
-      },
-      { message: (property, value) => `"${property}: ${value}": use a token or --vscode-*` },
-    ],
+    // Sizes: tokens, 1px borders and outlines, and the units above.
+    'declaration-property-value-disallowed-list': values(false),
+    'unit-allowed-list': UNITS,
 
     // Classes are ours (`oc-`), the icon font's or highlight.js's; no rule selects an element ID
     // (docs/ui-elements.md).
@@ -146,4 +164,14 @@ export default {
     'order/order': ['custom-properties', 'declarations', 'rules', 'at-rules'],
     'order/properties-order': [PROPERTY_ORDER, { unspecified: 'bottomAlphabetical' }],
   },
+  overrides: [
+    {
+      // The tokens hold the sizes: px and any unit.
+      files: ['**/styles/tokens.css'],
+      rules: {
+        'declaration-property-value-disallowed-list': values(true),
+        'unit-allowed-list': null,
+      },
+    },
+  ],
 };

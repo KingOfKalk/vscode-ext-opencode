@@ -7,7 +7,9 @@
 .oc-chat {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  height: 100vh;
+  /* No content, however long a word in it, makes the page wider than the editor. */
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
 }
 
 .oc-header {
@@ -46,14 +48,22 @@
   flex: none;
 }
 
+/* At most 40 % of the line: on a narrow editor it is cut before the title is. */
 .oc-header-meta {
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 40%;
   overflow: hidden;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* The "·" between model and agent; a screen reader reads a comma: "Model x, Agent y". */
+.oc-meta-item + .oc-meta-item::before {
+  margin: 0 var(--oc-space-1);
+  content: '\00B7' / ', ';
 }
 
 .oc-connection {

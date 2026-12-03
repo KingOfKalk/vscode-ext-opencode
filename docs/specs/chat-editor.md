@@ -56,9 +56,9 @@ From top to bottom:
 5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups.
 
 - **How v0.2.0 builds it** (`src/webview/app.tsx`, `src/chat/view.ts`; the look of issue #38):
-  - Header: the session title on the left, then the status, and "model · agent" on the right, read-only until the pickers of v0.4.0. The host sends them with the session: its selected model and agent (`session.model.selected`, `session.agent.selected`), else those of its latest assistant message; unknown ones are left out.
-  - An activity row above the input box while the session or a subagent works: a running dot and "Working: tool target" while a tool call runs, the waiting status while it waits, else "OpenCode is answering". It is no live region; the announcers of SPEC-PLAT-03 speak.
-  - The input box is one box: the text area, and below it a toolbar row with two empty slots for later controls (approval mode, model, agent, context and commands on the left; usage and running subagents on the right), the key hint "Enter to send · Shift+Enter for a new line" (the default keys; it describes the text area), and Send or Stop at the right.
+  - Header: the session title on the left, then the status, and "model · agent" on the right, read-only until the pickers of v0.4.0. The host sends them with the session: its selected model and agent (`session.model.selected`, `session.agent.selected`), else those of its latest assistant message; unknown ones are left out. On a narrow editor the model and agent are cut before the title; a screen reader reads them as "Model …, Agent …".
+  - An activity row above the input box while the session or a subagent works: a running dot and "Working: tool target" while a tool call runs, the waiting status while it waits, else "OpenCode is answering". It sits in the input area, outside the virtualized history, and is cut to one line. It is no live region; the announcers of SPEC-PLAT-03 speak.
+  - The input box is one box: the text area (one line high, it grows with its content up to ten lines, then scrolls; it shrinks again when text is removed or sent), and below it a toolbar row with two empty slots for later controls (approval mode, model, agent, context and commands on the left; usage and running subagents on the right), the key hint "Enter to send · Shift+Enter for a new line" (the default keys; it describes the text area), and Send or Stop at the right.
 
 **Acceptance criteria**
 

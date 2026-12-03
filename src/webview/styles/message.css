@@ -45,6 +45,7 @@
 /* A step: its dot sits on the line, centred on its first line (a row for the blocks). */
 .oc-step {
   --oc-dot-top: calc((1lh - var(--oc-dot-size)) / 2);
+  --oc-dot-left: calc(-1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2);
 
   position: relative;
   min-width: 0;
@@ -52,7 +53,7 @@
   & > .oc-dot {
     position: absolute;
     top: var(--oc-dot-top);
-    left: calc(-1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2);
+    left: var(--oc-dot-left);
   }
 }
 
@@ -90,9 +91,18 @@
     transform: rotate(45deg) scale(0.85);
   }
 
+  /* A thicker ring in the list warning colour: readable on light themes too. */
   &[data-oc-state='interrupted'] {
+    border-width: calc(2 * var(--oc-line));
     background: transparent;
-    color: var(--vscode-editorWarning-foreground);
+    color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
+  }
+}
+
+/* Forced colours (an OS high contrast mode) would turn the filled dots into rings: keep them. */
+@media (forced-colors: active) {
+  .oc-dot {
+    forced-color-adjust: none;
   }
 }
 
@@ -116,6 +126,10 @@
 /* SPEC-CHAT-16: the error block of a failed step; its dot is level with the cause. */
 .oc-failure {
   --oc-dot-top: calc(var(--oc-space-1) + (1lh - var(--oc-dot-size)) / 2);
+  /* Its position starts inside its bar: back onto the line by the width of the bar. */
+  --oc-dot-left: calc(
+    -1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2 - var(--oc-bar)
+  );
 
   padding: var(--oc-space-1) var(--oc-space-2);
   border-left: var(--oc-bar) solid var(--vscode-errorForeground);
@@ -142,6 +156,6 @@
   margin-top: var(--oc-space-1);
 
   & .oc-note {
-    flex: 1 1 16em;
+    flex: 1 1 var(--oc-note-min-width);
   }
 }

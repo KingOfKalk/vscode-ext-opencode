@@ -66,5 +66,8 @@ export function chatStrings(t: Translate): ChatStrings {
     ),
     keyHint: t('Enter to send · Shift+Enter for a new line'),
     workingOn: t('Working: {0}', '{0}'),
+    model: t('Model'),
+    agent: t('Agent'),
+    writing: t('Being written'),
   };
 }

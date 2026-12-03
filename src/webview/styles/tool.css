@@ -7,8 +7,10 @@
 .oc-reasoning,
 .oc-tool,
 .oc-unknown {
-  /* Their dot is level with the row of the button. */
-  --oc-dot-top: calc((var(--oc-row-height) - var(--oc-dot-size)) / 2);
+  /* Their dot is level with the row of the button, also when a large font makes it taller. */
+  --oc-dot-top: calc(
+    (max(var(--oc-row-height), 1lh + 2 * var(--oc-line)) - var(--oc-dot-size)) / 2
+  );
 }
 
 /* The button fills the row; its text lines up with the text steps, its hover reaches out. */

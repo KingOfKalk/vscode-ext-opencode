@@ -30,9 +30,11 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.status` | Session status | header line, after the title | the display status (SPEC-API-06) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `chat.status-icon` | Status icon | session status | the codicon of the status (SPEC-SES-01) | – |
 | `chat.status-text` | Status text | session status | the status in words | – |
-| `chat.model-agent` | Model and agent | header line, right, when one of them is known | "model · agent" of the session, read-only until the pickers of v0.4.0: the session's selection, else what its latest answer used | – |
+| `chat.model-agent` | Model and agent | header line, right, when one of them is known | "model · agent" of the session, read-only until the pickers of v0.4.0: the session's selection, else what its latest answer used; shrinks before the title; the "·" is drawn by the style sheet, a screen reader reads "Model …, Agent …" | – |
 | `chat.model` | Model | model and agent | the model ID | – |
+| `chat.model-label` | Model label | model, for screen readers only | "Model" | – |
 | `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) | – |
+| `chat.agent-label` | Agent label | agent, for screen readers only | "Agent" | – |
 | `chat.folder` | Folder | header, multi-root workspaces only | the folder in use (SPEC-INST-12) | – |
 | `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error` |
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
@@ -46,7 +48,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.user-message` | User message | history | one message of the user (`article`), its text in a box | – |
 | `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline | `streaming`, `complete`, `incomplete` |
 | `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading) | – |
-| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers, the step says it in words. `thinking`: reasoning (a ring); `done`: a tool call that ended; `running`: a tool call or text that runs or streams (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
+| `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended; `running`: a tool call or text that runs or streams (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 | `chat.text-part` | Text part | assistant message | answer text | `streaming`, `done`, `incomplete` |
 | `chat.part-gap` | Gap marker | first line of a text or reasoning, start of a tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
@@ -133,7 +135,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
 | `chat.action-error` | Action error | input area | why the last send, stop or retry failed, with OpenCode's message | – |
 | `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
-| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); described by the key hint | – |
+| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines, then it scrolls; described by the key hint | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the slots of later controls, the key hint, and Send or Stop at the right | – |
 | `chat.input-controls` | Input controls | input toolbar, left | empty for now; later the approval mode (v0.3.0), model, agent, `+` context and `/` commands (v0.4.0) | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound) | – |

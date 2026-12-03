@@ -64,14 +64,24 @@ function Header({ state, api }: Props) {
           <span {...elementProps('chat.status-text')}>{session.statusText}</span>
         </span>
         {(session.model !== undefined || session.agent !== undefined) && (
-          // Read-only until the pickers of v0.4.0 make them buttons.
+          // Read-only until the pickers of v0.4.0 make them buttons. Each value has a label for
+          // screen readers; the "·" between them is the style sheet's, read as a comma.
           <span {...elementProps('chat.model-agent')} class="oc-header-meta">
             {session.model !== undefined && (
-              <span {...elementProps('chat.model')}>{session.model}</span>
+              <span {...elementProps('chat.model')} class="oc-meta-item">
+                <span {...elementProps('chat.model-label')} class="oc-visually-hidden">
+                  {strings.model}{' '}
+                </span>
+                {session.model}
+              </span>
             )}
-            {session.model !== undefined && session.agent !== undefined && ' · '}
             {session.agent !== undefined && (
-              <span {...elementProps('chat.agent')}>{session.agent}</span>
+              <span {...elementProps('chat.agent')} class="oc-meta-item">
+                <span {...elementProps('chat.agent-label')} class="oc-visually-hidden">
+                  {strings.agent}{' '}
+                </span>
+                {session.agent}
+              </span>
             )}
           </span>
         )}
@@ -376,7 +386,9 @@ function Activity({ state }: { state: ChatState }) {
         class="oc-dot oc-activity-dot"
         aria-hidden="true"
       />
-      <span {...elementProps('chat.activity-text')}>{text}</span>
+      <span {...elementProps('chat.activity-text')} class="oc-activity-text">
+        {text}
+      </span>
     </p>
   );
 }
@@ -442,7 +454,8 @@ function Input(props: Props) {
           {...elementProps('chat.input')}
           ref={ref}
           class="oc-input"
-          rows={3}
+          // One line; the style sheet grows it with its content up to ten lines (field-sizing).
+          rows={1}
           aria-label={strings.input}
           aria-describedby={KEY_HINT}
           placeholder={strings.placeholder}

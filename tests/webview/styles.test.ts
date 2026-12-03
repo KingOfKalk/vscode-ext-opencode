@@ -210,6 +210,27 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     expect(css).toContain('var(--vscode-contrastBorder');
   });
 
+  it('grows the text area with its content up to ten lines, then scrolls', () => {
+    // jsdom has no layout, so the growth itself is the browser's: this checks the rule.
+    const input = readFileSync(join(DIR, 'styles', 'input.css'), 'utf8');
+    const rule = /\n\.oc-input \{([\s\S]*?)\n\}/.exec(input)?.[1] ?? '';
+    const props = new Map(declarations(rule));
+    expect(props.get('field-sizing')).toBe('content');
+    expect(props.get('max-height')).toContain('var(--oc-input-max-lines) * 1lh');
+    expect(props.get('overflow-y')).toBe('auto');
+    expect(tokens.get('--oc-input-max-lines')).toBe('10');
+  });
+
+  it('defines no VS Code variable: the theme sets them', () => {
+    for (const [property] of declarations(css)) expect(property).not.toMatch(/^--vscode-/);
+  });
+
+  it('keeps the dots in their colours in forced colours (high contrast in Windows)', () => {
+    expect(css).toMatch(
+      /@media \(forced-colors: active\) \{\s*\.oc-dot \{\s*forced-color-adjust: none;/,
+    );
+  });
+
   it('turns animations off with reduced motion, VS Code setting or system (SPEC-PLAT-03)', () => {
     expect(css).toMatch(/body\.vscode-reduce-motion \*[\s\S]*?animation: none !important/);
     expect(css).toMatch(

@@ -17,6 +17,14 @@
   color: var(--vscode-descriptionForeground);
 }
 
+/* The text is cut, never wider than the page: a path or URL has no place to break. */
+.oc-activity-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .oc-activity-dot {
   color: var(--vscode-progressBar-background);
   animation: oc-pulse 1.2s ease-in-out infinite;
@@ -64,14 +72,19 @@
 .oc-input {
   box-sizing: border-box;
   width: 100%;
+  min-height: calc(1lh + 2 * var(--oc-space-2));
+  max-height: calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2));
   padding: var(--oc-space-2) var(--oc-space-3);
+  overflow-y: auto;
   border: 0;
   background: transparent;
   color: var(--vscode-input-foreground);
   font-family: var(--oc-font-family);
   font-size: var(--oc-font-size);
   line-height: var(--oc-line-height);
-  resize: vertical;
+  resize: none;
+  /* One line, growing with the content up to the maximum, then it scrolls (Chromium 123+). */
+  field-sizing: content;
 
   &::placeholder {
     color: var(--vscode-input-placeholderForeground);

@@ -112,6 +112,11 @@ export interface ChatStrings {
   keyHint: string;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
+  /** The screen reader labels of the model and the agent in the header. */
+  model: string;
+  agent: string;
+  /** The state in words of an answer text that is being written (its dot is colour only). */
+  writing: string;
 }
 
 /** The session as the header shows it (SPEC-CHAT-02). */

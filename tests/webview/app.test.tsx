@@ -844,22 +844,27 @@ describe('chat editor webview', () => {
       input: '{}',
     });
 
-    it('shows "model · agent" in the header, read-only, and leaves out what is unknown', async () => {
+    it('shows "model · agent" in the header, read-only, labelled for screen readers, and leaves out what is unknown', async () => {
       await run(init({ session: { ...init().session, model: 'model-x', agent: 'build' } }));
       const meta = byId('chat.model-agent')[0];
-      expect(meta?.textContent).toBe('model-x · build');
+      // The "·" is the style sheet's (read as a comma): "Model model-x, Agent build".
+      expect(byId('chat.model')[0]?.textContent).toBe('Model model-x');
+      expect(byId('chat.agent')[0]?.textContent).toBe('Agent build');
+      expect(byId('chat.model-label')[0]?.textContent).toBe('Model ');
+      expect(byId('chat.agent-label')[0]?.textContent).toBe('Agent ');
       expect(meta?.querySelector('button')).toBeNull();
       await host({
         type: 'patch',
         protocol: PROTOCOL,
         session: { ...init().session, agent: 'plan' },
       });
-      expect(byId('chat.model-agent')[0]?.textContent).toBe('plan');
+      expect(byId('chat.model')).toEqual([]);
+      expect(byId('chat.model-agent')[0]?.textContent).toBe('Agent plan');
       await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
       expect(byId('chat.model-agent')).toEqual([]);
     });
 
-    it('puts a dot with the state of each step on the timeline, hidden from screen readers', async () => {
+    it('puts a dot with the state of each step on the timeline, silent unless it says what nothing else does', async () => {
       await run(
         init({
           messages: [
@@ -913,8 +918,13 @@ describe('chat editor webview', () => {
         'interrupted',
         'error',
       ]);
+      // The step says its state in words (headings, notes, the tool's status), so the dots stay
+      // silent; only the text being written has no other word for it.
+      const writing = dots[10];
+      expect(writing?.getAttribute('role')).toBe('img');
+      expect(writing?.getAttribute('aria-label')).toBe('Being written');
       for (const dot of dots) {
-        expect(dot.getAttribute('aria-hidden')).toBe('true');
+        if (dot !== writing) expect(dot.getAttribute('aria-hidden')).toBe('true');
         expect(dot.textContent).toBe('');
       }
       // The user's message has no timeline; the headings are still there for screen readers.
@@ -968,6 +978,39 @@ describe('chat editor webview', () => {
       expect(textbox.getAttribute('aria-describedby')).toBe(hint.id);
       await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
       expect(within(toolbar).getByRole('button', { name: 'Stop' })).toBeTruthy();
+    });
+
+    it('hides an empty text step with its dot, but keeps it in the page; a text with a gap stays', async () => {
+      await run(
+        init({
+          messages: [
+            {
+              id: 'msg_1',
+              role: 'assistant',
+              streaming: true,
+              parts: [
+                { kind: 'text', text: '', state: 'streaming' },
+                { kind: 'text', text: ' \n\t', state: 'done' },
+                { kind: 'text', text: '', state: 'done', gap: true },
+                { kind: 'text', text: 'Hi', state: 'streaming' },
+              ],
+            },
+          ],
+        }),
+      );
+      const texts = byId('chat.text-part');
+      expect(texts).toHaveLength(4);
+      expect(texts.map((text) => text.hidden)).toEqual([true, true, false, false]);
+      expect(
+        texts.map((text) => text.querySelector('[data-oc-id="chat.step-dot"]') !== null),
+      ).toEqual([true, true, true, true]);
+    });
+
+    it('starts the text area at one line; the style sheet grows it (no layout in jsdom)', async () => {
+      await run();
+      const textbox = screen.getByRole('textbox', { name: 'Message to OpenCode' });
+      expect(textbox.getAttribute('rows')).toBe('1');
+      expect(textbox.getAttribute('style')).toBeNull();
     });
   });
 

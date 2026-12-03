@@ -30,6 +30,12 @@
   --oc-dot-size: 8px;
   --oc-timeline-indent: var(--oc-space-4);
 
+  /* The input box grows with its content up to this many lines, then scrolls. */
+  --oc-input-max-lines: 10;
+
+  /* The narrowest a note beside its buttons gets before they wrap below it. */
+  --oc-note-min-width: 16em;
+
   /* Fonts: the UI font for text, the editor font for code. */
   --oc-font-family: var(--vscode-font-family);
   --oc-font-size: var(--vscode-font-size);

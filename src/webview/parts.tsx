@@ -51,12 +51,17 @@ export function Codicon({ id, name }: { id: ElementId; name: string }) {
 type DotState = ElementState<'chat.step-dot'> | undefined;
 
 /**
- * The dot of a step on the timeline of an answer: its state as colour and shape. It is hidden from
- * screen readers; every step says its state in words (the tool status, "Thinking", the notes and
- * the error block). No state: a step without one, an answer text that ended.
+ * The dot of a step on the timeline of an answer: its state as colour and shape. Hidden from
+ * screen readers where the step says its state in words (the tool status, "Thinking", the notes
+ * and the error block); `label` says it where nothing else does (an answer text being written).
+ * No state: a step without one, an answer text that ended.
  */
-function StepDot({ state }: { state: DotState }) {
-  return <span {...elementProps('chat.step-dot', state)} class="oc-dot" aria-hidden="true" />;
+function StepDot({ state, label }: { state: DotState; label?: string }) {
+  return label === undefined ? (
+    <span {...elementProps('chat.step-dot', state)} class="oc-dot" aria-hidden="true" />
+  ) : (
+    <span {...elementProps('chat.step-dot', state)} class="oc-dot" role="img" aria-label={label} />
+  );
 }
 
 const TEXT_DOTS: Record<'streaming' | 'done' | 'incomplete', DotState> = {
@@ -259,8 +264,16 @@ function PartView({
   switch (part.kind) {
     case 'text':
       return (
-        <div {...elementProps('chat.text-part', part.state)} class="oc-step oc-markdown">
-          <StepDot state={TEXT_DOTS[part.state]} />
+        <div
+          {...elementProps('chat.text-part', part.state)}
+          class="oc-step oc-markdown"
+          // A text with nothing to show yet (empty, or white space only) is no step: no stray dot.
+          hidden={part.text.trim() === '' && !part.gap}
+        >
+          <StepDot
+            state={TEXT_DOTS[part.state]}
+            label={part.state === 'streaming' ? strings.writing : undefined}
+          />
           <Markdown
             source={part.text}
             context={context.markdown}
