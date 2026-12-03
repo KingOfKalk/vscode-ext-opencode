@@ -135,6 +135,10 @@ const MESSAGES: ViewMessage[] = [
       ...(['working', 'waiting', 'done', 'failed', 'cancelled', 'interrupted'] as const).map(
         (subagent) => tool(`s_${subagent}`, 'completed', { name: 'subagent', subagent }),
       ),
+      // Tool calls whose request went without this window's answer (SPEC-PERM-08).
+      ...(['answered-elsewhere', 'withdrawn', 'saved-approval'] as const).map((permissionNote) =>
+        tool(`p_${permissionNote}`, 'completed', { permissionNote }),
+      ),
     ],
   }),
   assistant('msg_i', {
@@ -246,6 +250,46 @@ const FIXTURES: (HostMessage | (() => void))[] = [
       ],
     }),
   },
+  // Connected, four requests (the count): a card with everything, a deny of its step asked in
+  // place (confirming), then its answer on its way (sending).
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    connection: { state: 'connected', text: '', retry: false },
+    session: session({
+      busy: true,
+      pending: [
+        {
+          id: 'per_1',
+          kind: 'permission',
+          text: 'npm test',
+          action: 'shell',
+          targets: ['npm test'],
+          canSave: true,
+          patterns: ['npm test *'],
+          subagent: 'explore',
+          step: [{ id: 'per_2', text: 'npm run lint' }],
+        },
+        {
+          id: 'per_2',
+          kind: 'permission',
+          text: 'npm run lint',
+          step: [{ id: 'per_1', text: 'npm test' }],
+        },
+        { id: 'per_3', kind: 'permission', text: 'read .env' },
+        { id: 'frm_1', kind: 'question', text: 'Which one?' },
+      ],
+    }),
+  },
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.permission-deny"]')?.click(),
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      busy: true,
+      pending: [{ id: 'per_1', kind: 'permission', text: 'npm test', sending: true }],
+    }),
+  },
   // Only subagents work: Stop in the activity row. Then a Stop under way, in all three places.
   { type: 'patch', protocol: PROTOCOL, session: session({ subagents: 2 }) },
   {
@@ -254,7 +298,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     session: session({
       subagents: 1,
       stopping: true,
-      pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+      pending: [{ id: 'frm_1', kind: 'question', text: 'Which one?' }],
     }),
   },
   { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, stopping: true }) },

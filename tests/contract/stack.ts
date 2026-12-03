@@ -83,9 +83,14 @@ export async function connect(
   version: string,
   // `mockKey: false` leaves the environment variable of the mock provider unset. `userConfig`
   // replaces the user config (`opencode.json`) the sandbox has: it gets the URL of the mock LLM.
-  options: { mockKey?: boolean; userConfig?: (mockUrl: string) => Record<string, unknown> } = {},
+  // `config` adds to the sandbox's user config (permission rules, ...).
+  options: {
+    mockKey?: boolean;
+    userConfig?: (mockUrl: string) => Record<string, unknown>;
+    config?: Record<string, unknown>;
+  } = {},
 ): Promise<Setup> {
-  const { mock, sandbox } = await prepare();
+  const { mock, sandbox } = await prepare(options.config ? { config: options.config } : {});
   const env: Record<string, string | undefined> = cliEnvironment(sandbox);
   if (options.mockKey === false) delete env[KEY_VARIABLE];
   if (options.userConfig) {

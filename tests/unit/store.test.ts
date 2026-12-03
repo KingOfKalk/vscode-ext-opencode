@@ -524,6 +524,110 @@ describe('the inbox, permissions and forms', () => {
     );
     expect(store.forms()).toEqual([]);
   });
+
+  it('reports how each request settled: its reply, or withdrawn; keeps its save patterns (SPEC-PERM-08)', () => {
+    const asked = (id: string) =>
+      ev('permission.asked', {
+        id,
+        sessionID: 'ses_1',
+        action: 'shell',
+        resources: ['npm test'],
+        save: ['npm test *', 3],
+        source: { type: 'tool', messageID: 'msg_a', id: `call_${id}` },
+      });
+    apply(create('ses_1'), asked('per_1'), asked('per_2'), asked('per_3'), asked('per_4'));
+    expect(store.permission('per_1')?.save).toEqual(['npm test *']);
+    const changes: StoreChange[] = [];
+    store.onDidChange((change) => changes.push(change));
+    apply(
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }),
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_2', reply: 'always' }),
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_3', reply: 'reject' }),
+      // An unknown request settles nothing.
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_9', reply: 'once' }),
+    );
+    store.withdrawPermissions(['per_4'], []);
+    const settled = changes.flatMap((change) =>
+      change.settled.map((entry) => `${entry.request.id} ${entry.how}`),
+    );
+    expect(settled).toEqual(['per_1 once', 'per_2 always', 'per_3 reject', 'per_4 withdrawn']);
+    expect(store.permissions()).toEqual([]);
+  });
+
+  it("keeps the latest note of a child session and rebuilds its parent's subagent row (SPEC-SUB-03)", () => {
+    apply(
+      create('ses_1'),
+      create('ses_2', { parentID: 'ses_1' }),
+      ev('permission.asked', {
+        id: 'per_1',
+        sessionID: 'ses_2',
+        action: 'read',
+        resources: ['.env'],
+        source: { type: 'tool', messageID: 'msg_c', id: 'call_c' },
+      }),
+    );
+    store.registerOpenSessions(() => ['ses_1']);
+    store.applyHistory(
+      'ses_1',
+      [
+        {
+          id: 'msg_p',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_s',
+              name: 'subagent',
+              state: { status: 'completed', input: {}, metadata: { sessionID: 'ses_2' } },
+            },
+          ],
+        },
+      ],
+      [],
+    );
+    const version = store.messageVersion('ses_1', 'msg_p');
+    const request = store.permission('per_1');
+    if (!request) throw new Error('no request');
+    store.setPermissionNote(request, 'withdrawn');
+    expect(store.subagentNote('ses_2')).toBe('withdrawn');
+    expect(store.permissionNote('msg_c', 'call_c')).toBe('withdrawn');
+    expect(store.messageVersion('ses_1', 'msg_p')).not.toBe(version);
+    // A root session's request is no subagent's.
+    expect(store.subagentNote('ses_1')).toBeUndefined();
+  });
+
+  it('keeps a note per tool call, oldest out first, and rebuilds the message that shows it', () => {
+    apply(create('ses_1'));
+    const request = (index: number) => ({
+      id: `per_${String(index)}`,
+      sessionID: 'ses_1',
+      action: 'read',
+      resources: [],
+      save: [],
+      source: { messageID: 'msg_a', toolID: `call_${String(index)}` },
+      raw: {},
+    });
+    const changes: StoreChange[] = [];
+    store.onDidChange((change) => changes.push(change));
+    store.setPermissionNote(request(0), 'withdrawn');
+    expect(store.permissionNote('msg_a', 'call_0')).toBe('withdrawn');
+    expect(changes).toHaveLength(1);
+    // The same note again changes nothing.
+    store.setPermissionNote(request(0), 'withdrawn');
+    expect(changes).toHaveLength(1);
+    for (let index = 1; index <= 1000; index++)
+      store.setPermissionNote(request(index), 'withdrawn');
+    expect(store.permissionNote('msg_a', 'call_0')).toBeUndefined();
+    expect(store.permissionNote('msg_a', 'call_1000')).toBe('withdrawn');
+    // A request without a tool call has nowhere to show it.
+    changes.length = 0;
+    store.setPermissionNote(
+      { id: 'per_x', sessionID: 'ses_1', action: 'read', resources: [], save: [], raw: {} },
+      'withdrawn',
+    );
+    expect(changes).toEqual([]);
+  });
 });
 
 describe('the session status (SPEC-API-06)', () => {

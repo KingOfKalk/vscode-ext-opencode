@@ -10,6 +10,7 @@ import type {
   HostMessage,
   InitMessage,
   ViewMessage,
+  ViewPending,
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
@@ -190,8 +191,9 @@ describe('chat editor webview', () => {
     // Every state that has buttons: disconnected (Retry) without a provider (its hint), a history
     // with a code block, a failed answer (Retry, Compact and retry), an
     // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
-    // to latest, Send), working with a pending request (Stop twice), only subagents working (Stop
-    // in the activity row), and deleted (Close).
+    // to latest, Send), working with a permission card and a question (Allow once, Save for this
+    // project, Deny, Stop twice), only subagents working (Stop in the activity row), and deleted
+    // (Close). Cancel of a deny's confirmation only closes it: nothing goes to the host.
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
       ...MESSAGES,
@@ -211,6 +213,7 @@ describe('chat editor webview', () => {
       for (const button of screen.getAllByRole('button')) {
         // The button's element ID names its action.
         const element = button.getAttribute('data-oc-id') ?? '';
+        if (element === 'chat.permission-confirm-cancel') continue;
         const action = actions.find((candidate) =>
           (candidate.elements as readonly string[]).includes(element),
         );
@@ -218,10 +221,11 @@ describe('chat editor webview', () => {
         posted = [];
         fireEvent.click(button);
         expect(posted).toHaveLength(1);
-        const { text, block, message, ...rest } = posted[0] as {
+        const { text, block, message, request, ...rest } = posted[0] as {
           text?: unknown;
           block?: unknown;
           message?: unknown;
+          request?: unknown;
         };
         expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
         // Exactly the argument its action takes.
@@ -233,6 +237,11 @@ describe('chat editor webview', () => {
         );
         expect(typeof message, element).toBe(
           action && 'arg' in action && action.arg === 'message' ? 'string' : 'undefined',
+        );
+        expect(typeof request, element).toBe(
+          action && 'arg' in action && (action.arg === 'request' || action.arg === 'denial')
+            ? 'string'
+            : 'undefined',
         );
         seen.add(action?.command ?? '');
         // A Retry waits for its result before the next one.
@@ -285,7 +294,18 @@ describe('chat editor webview', () => {
         session: {
           ...init().session,
           busy: true,
-          pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+          pending: [
+            {
+              id: 'per_1',
+              kind: 'permission',
+              text: 'npm test',
+              action: 'shell',
+              targets: ['npm test'],
+              canSave: true,
+              patterns: ['npm test *'],
+            },
+            { id: 'que_1', kind: 'question', text: 'Which file?' },
+          ],
         },
         messages: [],
       }),
@@ -862,24 +882,30 @@ describe('chat editor webview', () => {
       );
     });
 
-    it('SPEC-CHAT-07: every Stop does nothing while not connected', async () => {
+    it('SPEC-CHAT-07, SPEC-PERM-02: every Stop and every answer does nothing while not connected', async () => {
       await run(
         init({
           messages: [],
           session: {
             ...init().session,
             busy: true,
-            pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+            pending: [
+              { id: 'per_1', kind: 'permission', text: 'read .env', action: 'read' },
+              { id: 'que_1', kind: 'question', text: 'Which file?' },
+            ],
           },
           connection: { state: 'disconnected', text: 'Disconnected', retry: true },
         }),
       );
       const stops = screen.getAllByRole('button', { name: 'Stop' });
       expect(stops).toHaveLength(2);
+      const card = screen.getByRole('group', { name: 'Permission needed: read .env' });
+      const answers = within(card).getAllByRole('button');
+      expect(answers.map((button) => button.textContent)).toEqual(['Allow once', 'Deny and stop']);
       posted = [];
-      for (const stop of stops) {
-        expect(stop.getAttribute('aria-disabled')).toBe('true');
-        fireEvent.click(stop);
+      for (const button of [...stops, ...answers]) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
       }
       expect(posted).toEqual([]);
       await host({
@@ -1066,7 +1092,7 @@ describe('chat editor webview', () => {
       expect(screen.getByText('Retrying in 3 s (attempt 2)')).toBeTruthy();
     });
 
-    it('names a waiting request read-only, offers Stop, and announces it assertively', async () => {
+    it('names a waiting question read-only, offers Stop, and announces it assertively', async () => {
       await run();
       await host({
         type: 'patch',
@@ -1074,14 +1100,14 @@ describe('chat editor webview', () => {
         session: {
           ...init().session,
           busy: true,
-          pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+          pending: [{ id: 'que_1', kind: 'question', text: 'Which file?' }],
         },
       });
       const area = root.querySelector<HTMLElement>('[data-oc-id="chat.pending-area"]');
-      expect(area && within(area).getByText('Permission needed: read .env')).toBeTruthy();
+      expect(area && within(area).getByText('Question waiting: Which file?')).toBeTruthy();
       const live = root.querySelector('[aria-live="assertive"]');
-      expect(live?.textContent).toBe('Permission needed: read .env');
-      // No way to answer it here, only Stop (twice: the pending area and the input row).
+      expect(live?.textContent).toBe('Question waiting: Which file?');
+      // No way to answer it here yet (#84), only Stop (twice: the pending area and the input row).
       expect(screen.queryByRole('button', { name: /allow|deny|reject/i })).toBeNull();
       expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(2);
     });
@@ -1100,6 +1126,321 @@ describe('chat editor webview', () => {
         { type: 'inputFocus', focused: true },
         { type: 'inputFocus', focused: false },
       ]);
+    });
+  });
+
+  describe('permission cards (SPEC-PERM-02, -08, SPEC-SUB-03, SPEC-PLAT-02, -03)', () => {
+    type Pending = ViewPending;
+    const card = (id: string, extra: Partial<Pending> = {}): Pending => ({
+      id,
+      kind: 'permission',
+      text: `npm test ${id}`,
+      action: 'shell',
+      targets: [`npm test ${id}`],
+      ...extra,
+    });
+    const pending = (...items: Pending[]) =>
+      host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, busy: true, pending: items },
+      });
+    const group = (id: string) =>
+      screen.getByRole('group', { name: `Permission needed: npm test ${id}` });
+    const command = (action: keyof typeof WEBVIEW_ACTIONS, args: Record<string, unknown>) => ({
+      type: 'command',
+      command: WEBVIEW_ACTIONS[action].command,
+      sessionID: 'ses_a',
+      ...args,
+    });
+
+    it('shows the tool, what it asks for and the subagent, announces it, and has no Stop of its own', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1', { subagent: 'explore' }));
+      // Its name and announcement say who asks (SPEC-SUB-03).
+      const one = screen.getByRole('group', {
+        name: 'Permission needed: npm test per_1, from subagent explore',
+      });
+      expect(within(one).getByText('shell')).toBeTruthy();
+      expect(within(one).getByText('from subagent explore')).toBeTruthy();
+      expect(within(one).getByText('Asks for')).toBeTruthy();
+      expect(within(one).getByRole('listitem').textContent).toBe('npm test per_1');
+      // Not offered by the host: no Save, no patterns.
+      expect(within(one).queryByRole('button', { name: 'Save for this project' })).toBeNull();
+      expect(within(one).queryByText('Saved for the project as')).toBeNull();
+      expect(root.querySelector('[aria-live="assertive"]')?.textContent).toBe(
+        'Permission needed: npm test per_1, from subagent explore',
+      );
+      // Deny stops the subagent's turn, not the session's.
+      const deny = within(one).getByRole('button', { name: 'Deny and stop' });
+      expect(
+        document.getElementById(deny.getAttribute('aria-describedby') ?? '')?.textContent,
+      ).toBe(
+        'Without feedback, Deny stops the turn of the subagent. With feedback, the subagent gets it and goes on.',
+      );
+      // Stop stays in the input row only.
+      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
+    });
+
+    it('Allow once and Save for this project post their command with the request; Save names the patterns', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1', { canSave: true, patterns: ['npm test *'] }));
+      const one = group('per_1');
+      expect(within(one).getByText('Saved for the project as')).toBeTruthy();
+      expect(within(one).getByText('npm test *')).toBeTruthy();
+      const save = within(one).getByRole('button', { name: 'Save for this project' });
+      expect(save.getAttribute('title')).toBe(
+        'Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.',
+      );
+      posted = [];
+      fireEvent.click(within(one).getByRole('button', { name: 'Allow once' }));
+      fireEvent.click(save);
+      expect(posted).toEqual([
+        command('allowOnce', { request: 'per_1' }),
+        command('allowAndSave', { request: 'per_1' }),
+      ]);
+    });
+
+    it('Deny without feedback is "Deny and stop"; with feedback it is "Deny with feedback" and sends it', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1'));
+      const one = group('per_1');
+      const deny = within(one).getByRole('button', { name: 'Deny and stop' });
+      const hint = document.getElementById(deny.getAttribute('aria-describedby') ?? '');
+      expect(hint?.textContent).toBe(
+        'Without feedback, Deny stops the turn. With feedback, the agent gets it and goes on.',
+      );
+      const feedback = within(one).getByRole('textbox', {
+        name: 'Feedback for the agent (optional)',
+      });
+      fireEvent.input(feedback, { target: { value: 'Run the unit tests only' } });
+      expect(deny.textContent).toBe('Deny with feedback');
+      posted = [];
+      fireEvent.click(deny);
+      expect(posted).toEqual([
+        command('deny', { request: 'per_1', feedback: 'Run the unit tests only' }),
+      ]);
+      // Blank feedback is none.
+      fireEvent.input(feedback, { target: { value: '   ' } });
+      expect(deny.textContent).toBe('Deny and stop');
+      posted = [];
+      fireEvent.click(deny);
+      expect(posted).toEqual([command('deny', { request: 'per_1' })]);
+      // Enter in the field denies with the feedback; Shift+Enter is a new line; Enter without
+      // feedback does nothing.
+      posted = [];
+      fireEvent.keyDown(feedback, { key: 'Enter' });
+      fireEvent.input(feedback, { target: { value: 'Not now' } });
+      fireEvent.keyDown(feedback, { key: 'Enter', shiftKey: true });
+      expect(posted).toEqual([]);
+      fireEvent.keyDown(feedback, { key: 'Enter' });
+      expect(posted).toEqual([command('deny', { request: 'per_1', feedback: 'Not now' })]);
+    });
+
+    it('a deny of a step with other pending requests asks in place first, with the requests it confirms', async () => {
+      await run(init({ messages: [] }));
+      await pending(
+        card('per_1', { step: [{ id: 'per_2', text: 'npm test per_2' }] }),
+        card('per_2', { step: [{ id: 'per_1', text: 'npm test per_1' }] }),
+      );
+      const one = group('per_1');
+      const deny = within(one).getByRole('button', { name: 'Deny and stop' });
+      posted = [];
+      fireEvent.click(deny);
+      expect(posted).toEqual([]);
+      const confirm = within(one).getByRole('group', {
+        name: 'Deny all 2 requests of this step?',
+      });
+      expect(
+        within(confirm)
+          .getAllByRole('listitem')
+          .map((item) => item.textContent),
+      ).toEqual(['npm test per_1', 'npm test per_2']);
+      expect(document.activeElement).toBe(
+        within(confirm).getByRole('button', { name: 'Deny all 2' }),
+      );
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+      await act(() => undefined);
+      expect(within(one).queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(
+        within(one).getByRole('button', { name: 'Deny and stop' }),
+      );
+      // Escape closes it too, the focus back on Deny.
+      fireEvent.click(within(one).getByRole('button', { name: 'Deny and stop' }));
+      fireEvent.keyDown(within(one).getByRole('button', { name: 'Deny all 2' }), {
+        key: 'Escape',
+      });
+      await act(() => undefined);
+      expect(within(one).queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(
+        within(one).getByRole('button', { name: 'Deny and stop' }),
+      );
+      fireEvent.click(within(one).getByRole('button', { name: 'Deny and stop' }));
+      fireEvent.click(within(one).getByRole('button', { name: 'Deny all 2' }));
+      expect(posted).toEqual([command('deny', { request: 'per_1', step: ['per_1', 'per_2'] })]);
+      // The focus stays in the card, on Deny, while the answer is on its way.
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        within(one).getByRole('button', { name: 'Deny and stop' }),
+      );
+    });
+
+    it('the confirmation closes when the step shrinks to this request, and the focus goes back to Deny', async () => {
+      await run(init({ messages: [] }));
+      await pending(
+        card('per_1', { step: [{ id: 'per_2', text: 'npm test per_2' }] }),
+        card('per_2', { step: [{ id: 'per_1', text: 'npm test per_1' }] }),
+      );
+      fireEvent.click(within(group('per_1')).getByRole('button', { name: 'Deny and stop' }));
+      expect(document.activeElement?.textContent).toBe('Deny all 2');
+      // per_2 was answered elsewhere.
+      await pending(card('per_1'));
+      await act(() => undefined);
+      expect(within(group('per_1')).queryByRole('group')).toBeNull();
+      expect(document.activeElement).toBe(
+        within(group('per_1')).getByRole('button', { name: 'Deny and stop' }),
+      );
+    });
+
+    it('a card waits while its answer is on its way', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1', { sending: true, canSave: true, patterns: ['npm test *'] }));
+      const one = group('per_1');
+      expect(one.getAttribute('aria-busy')).toBe('true');
+      // Shown, but no live region of its own: `aria-busy` says it.
+      expect(within(one).getByText('Sending...')).toBeTruthy();
+      expect(within(one).queryByRole('status')).toBeNull();
+      posted = [];
+      for (const button of within(one).getAllByRole('button')) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
+      }
+      expect(posted).toEqual([]);
+    });
+
+    it('says how many requests wait from four on, and the area scrolls', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1'), card('per_2'), card('per_3'));
+      expect(root.querySelector('[data-oc-id="chat.pending-count"]')).toBeNull();
+      await pending(card('per_1'), card('per_2'), card('per_3'), card('per_4'));
+      expect(root.querySelector('[data-oc-id="chat.pending-count"]')?.textContent).toBe(
+        '4 requests are waiting',
+      );
+      expect(screen.getAllByRole('group')).toHaveLength(4);
+    });
+
+    it('keyboard: focusNext walks the cards and wraps, the answer commands answer the focused card, and the focus moves on when a card goes', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1'), card('per_2'));
+      const runAction = (action: 'focusNext' | 'allowOnce' | 'allowAndSave' | 'deny') =>
+        host({ type: 'run', protocol: PROTOCOL, action });
+      await runAction('focusNext');
+      expect(document.activeElement).toBe(group('per_1'));
+      await runAction('focusNext');
+      expect(document.activeElement).toBe(group('per_2'));
+      await runAction('focusNext');
+      expect(document.activeElement).toBe(group('per_1'));
+      // Tab reaches the card's buttons, as any button.
+      within(group('per_1')).getByRole('button', { name: 'Allow once' }).focus();
+      posted = [];
+      await runAction('allowOnce');
+      expect(posted).toEqual([command('allowOnce', { request: 'per_1' })]);
+      // Not offered: Save for this project answers nothing, and says so.
+      posted = [];
+      await runAction('allowAndSave');
+      expect(posted).toEqual([]);
+      expect(screen.getByRole('alert').textContent).toBe(
+        'Save for this project is not offered for this request.',
+      );
+      // Without a focused card nothing is answered: the first card gets the focus.
+      screen.getByRole('textbox', { name: 'Message to OpenCode' }).focus();
+      await runAction('deny');
+      expect(posted.filter((message) => (message as { type: string }).type === 'command')).toEqual(
+        [],
+      );
+      expect(document.activeElement).toBe(group('per_1'));
+      // The card answered goes: the one after it takes the focus, the first when it was the
+      // last, then the input box.
+      await pending(card('per_1'), card('per_2'), card('per_3'));
+      group('per_2').focus();
+      await pending(card('per_1'), card('per_3'));
+      expect(document.activeElement).toBe(group('per_3'));
+      await pending(card('per_1'));
+      expect(document.activeElement).toBe(group('per_1'));
+      await pending();
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+      );
+    });
+
+    it('the Quick Pick or a notification\'s "Open" lands on the first card, whatever has the focus, else on the input box (SPEC-SES-04 AC-1)', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1'), card('per_2'));
+      const first = () =>
+        host({ type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true });
+      group('per_2').focus();
+      await first();
+      expect(document.activeElement).toBe(group('per_1'));
+      await first();
+      expect(document.activeElement).toBe(group('per_1'));
+      // Only a question waits: the input box.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [{ id: 'que_1', kind: 'question', text: 'Which file?' }],
+        },
+      });
+      await first();
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+      );
+    });
+
+    it('a tool call keeps a note when its request was answered without this window (SPEC-PERM-08)', async () => {
+      const tool = MESSAGES[1]?.parts?.[2] as ViewTool;
+      await run(
+        init({
+          messages: [
+            {
+              id: 'msg_2',
+              role: 'assistant',
+              parts: [
+                { ...tool, id: 'call_a', permissionNote: 'answered-elsewhere' },
+                { ...tool, id: 'call_b', permissionNote: 'withdrawn' },
+                { ...tool, id: 'call_c', permissionNote: 'saved-approval' },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(screen.getByText('Answered in another client')).toBeTruthy();
+      expect(screen.getByText('Withdrawn')).toBeTruthy();
+      expect(screen.getByText('Allowed by your saved approval')).toBeTruthy();
+      // What the history had when it opened is not said; a new note is, politely.
+      const polite = () => root.querySelector('[data-oc-id="chat.announcer"]')?.textContent;
+      expect(polite()).toBe('');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [
+              { ...tool, id: 'call_a', permissionNote: 'answered-elsewhere' },
+              { ...tool, id: 'call_b', permissionNote: 'withdrawn' },
+              { ...tool, id: 'call_c', permissionNote: 'saved-approval' },
+              { ...tool, id: 'call_d', name: 'subagent', permissionNote: 'withdrawn' },
+            ],
+          },
+        ],
+      });
+      expect(polite()).toBe('Permission request for subagent src/a.ts: Withdrawn');
     });
   });
 

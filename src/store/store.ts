@@ -20,6 +20,7 @@ import {
   parseInboxItem,
   parseMessage,
   parsePermission,
+  type PermissionNote,
   type PermissionRequest,
   type RetryInfo,
   parseSession,
@@ -28,7 +29,7 @@ import {
 } from './model';
 import { reduce } from './reduce';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
-import { type Flag, type MessageLog, StoreState, type StoreChange } from './state';
+import { type Flag, type MessageLog, noteKey, StoreState, type StoreChange } from './state';
 
 export type { ChangeKind, Flag, StoreChange } from './state';
 export type { RetryInfo } from './model';
@@ -181,6 +182,24 @@ export class SessionStore {
     );
   }
 
+  /** A pending permission request. */
+  permission(id: string): PermissionRequest | undefined {
+    return this.state.permissions.get(id);
+  }
+
+  /**
+   * The note of a tool call whose permission request went without an answer from this window
+   * (SPEC-PERM-08), if it has one.
+   */
+  permissionNote(messageID: string, toolID: string): PermissionNote | undefined {
+    return this.state.notes.get(noteKey(messageID, toolID));
+  }
+
+  /** The latest permission note of a child session, for its parent's `subagent` row (SPEC-SUB-03). */
+  subagentNote(childID: string): PermissionNote | undefined {
+    return this.state.childNotes.get(childID);
+  }
+
   hasFlag(sessionID: string, flag: Flag): boolean {
     return this.state.flags.get(sessionID)?.has(flag) ?? false;
   }
@@ -281,6 +300,15 @@ export class SessionStore {
     else flags.delete(flag);
     this.state.flags.set(sessionID, flags);
     this.state.touch('flags', sessionID);
+    this.flush();
+  }
+
+  /**
+   * The permission broker notes how a request went that this window did not answer (SPEC-PERM-08):
+   * the tool call that asked shows it in the history. Kept by a resync.
+   */
+  setPermissionNote(request: PermissionRequest, note: PermissionNote): void {
+    this.state.setNote(request, note);
     this.flush();
   }
 

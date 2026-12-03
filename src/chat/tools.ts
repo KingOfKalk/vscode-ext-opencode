@@ -5,16 +5,28 @@
 // status and duration of its child session (SPEC-SUB-02, v0.2.0). No VS Code API here.
 import { isRecord, str } from '../api/json';
 import type { Translate } from '../instance/messages';
-import { subagentChild, type ToolPart, type TurnOutcome } from '../store/model';
+import {
+  type PermissionNote,
+  subagentChild,
+  type ToolPart,
+  type TurnOutcome,
+} from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import type { ViewSubagentStatus, ViewTool } from './protocol';
 
-/** What a `subagent` row needs of the session store (`SessionStore` has all of it). */
+/**
+ * What a `subagent` row and the permission note of a call need of the session store
+ * (`SessionStore` has all of it).
+ */
 export interface SubagentSource {
   session(
     id: string,
   ): { outcome?: TurnOutcome; time: { busy?: number; idle?: number } } | undefined;
   displayStatus(id: string): DisplayStatus;
+  /** The note of a call whose permission request went without an answer from here (SPEC-PERM-08). */
+  permissionNote?(messageID: string, toolID: string): PermissionNote | undefined;
+  /** The latest such note of a child session: its `subagent` row shows it (SPEC-SUB-03). */
+  subagentNote?(childID: string): PermissionNote | undefined;
 }
 
 /** The codicon per tool; any other tool has `tools`. */
@@ -188,7 +200,12 @@ export function viewSubagent(
  * The view of a tool call. `children`: the store, for the child session of a `subagent` call;
  * without it the row shows the call's own status.
  */
-export function viewTool(part: ToolPart, t: Translate, children?: SubagentSource): ViewTool {
+export function viewTool(
+  part: ToolPart,
+  t: Translate,
+  children?: SubagentSource,
+  messageID?: string,
+): ViewTool {
   // A call the instance never ended stays so: interrupted, not running (SPEC-API-09).
   const interrupted =
     part.state === 'incomplete' && (part.status === 'streaming' || part.status === 'running');
@@ -214,9 +231,16 @@ export function viewTool(part: ToolPart, t: Translate, children?: SubagentSource
     view.duration = Math.max(0, part.time.completed - start);
   }
   if (part.gap) view.gap = true;
+  // SPEC-PERM-08: "Answered in another client", "Withdrawn", "Allowed by your saved approval".
+  const note = messageID === undefined ? undefined : children?.permissionNote?.(messageID, part.id);
+  if (note) view.permissionNote = note;
   // SPEC-SUB-02: the call returns at once (SPEC-SUB-04); the row says how its child is doing.
   const child = interrupted ? undefined : subagentChild(part);
   const subagent = children && child !== undefined ? viewSubagent(children, child) : undefined;
+  if (children && child !== undefined && !view.permissionNote) {
+    const childNote = children.subagentNote?.(child);
+    if (childNote) view.permissionNote = childNote;
+  }
   if (subagent) {
     view.subagent = subagent.status;
     if (subagent.duration === undefined) delete view.duration;

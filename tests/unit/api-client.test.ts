@@ -134,6 +134,23 @@ describe('requests (SPEC-API-01)', () => {
     expect(calls[1]?.headers['content-type']).toBe('application/json');
   });
 
+  it('replies to a permission request on the route of its session, once, and a 404 is PermissionNotFoundError (SPEC-PERM-02)', async () => {
+    const { api, calls } = client([
+      json(200, { data: true }),
+      json(404, { _tag: 'PermissionNotFoundError', message: 'Permission request not found' }),
+    ]);
+    await api.replyPermission('ses_c', 'per/1', { decision: 'reject', message: 'No' });
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://127.0.0.1:4000/api/session/ses_c/permission/per%2F1/reply',
+      body: JSON.stringify({ decision: 'reject', message: 'No' }),
+    });
+    await expect(api.replyPermission('ses_c', 'per_2', { decision: 'once' })).rejects.toMatchObject(
+      { status: 404, type: 'PermissionNotFoundError' },
+    );
+    expect(calls).toHaveLength(2);
+  });
+
   it('reads an empty answer (204) as undefined', async () => {
     const { api } = client([json(204, undefined)]);
     expect(

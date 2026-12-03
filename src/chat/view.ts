@@ -27,6 +27,7 @@ import type {
   ViewSession,
 } from './protocol';
 import { PROTOCOL } from './protocol';
+import { canSave, stepOf } from '../permissions/broker';
 import { ABORTED, viewError } from './errors';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 
@@ -56,26 +57,71 @@ export interface ViewSource {
   forms(sessionID?: string): readonly FormRequest[];
 }
 
-/** A pending text is cut here: the notice names the request, the details come with v0.3.0. */
+/** The short text of a pending request (its accessible name, the announcement) is cut here. */
 export const PENDING_TEXT_LENGTH = 200;
+/**
+ * A target or pattern on a permission card is cut here only: the card shows the whole command or
+ * path the user allows, also a long one (it wraps and scrolls).
+ */
+export const PENDING_TARGET_LENGTH = 4000;
+
+const cutTo = (text: string, length: number) =>
+  text.length <= length ? text : `${text.slice(0, length - 1)}…`;
+
+/** "read .env, a.ts": the action and its resources. */
+const requestText = (request: PermissionRequest) =>
+  [request.action, request.resources.join(', ')].filter((s) => s !== '').join(' ');
 
 /**
- * The permission requests and questions the session or one of its subagents waits for (v0.2.0
- * names them read-only; answering comes with v0.3.0).
+ * The permission requests and questions the session or one of its subagents waits for, in arrival
+ * order (SPEC-PERM-02, -08, SPEC-SUB-03). A permission request is a card: the tool or action, the
+ * targets, the patterns "Save for this project" would save (only where it is offered), the
+ * subagent that asks, the other pending requests of its step (what a deny rejects too), and
+ * whether a reply is on its way. Questions are named read-only until #84.
  */
-export function viewPending(source: ViewSource, sessionID: string): ViewPending[] {
+export function viewPending(
+  source: ViewSource,
+  sessionID: string,
+  replying: (requestID: string) => boolean = () => false,
+): ViewPending[] {
   const tree = new Set([sessionID, ...source.descendants(sessionID).map((d) => d.id)]);
-  const cut = (text: string) =>
-    text.length <= PENDING_TEXT_LENGTH ? text : `${text.slice(0, PENDING_TEXT_LENGTH - 1)}…`;
   const pending: ViewPending[] = [];
-  for (const request of source.permissions()) {
+  const requests = source.permissions();
+  for (const request of requests) {
     if (!tree.has(request.sessionID)) continue;
-    const text = [request.action, request.resources.join(', ')].filter((s) => s !== '').join(' ');
-    pending.push({ id: request.id, kind: 'permission', text: cut(text) });
+    const card: ViewPending = {
+      id: request.id,
+      kind: 'permission',
+      text: cutTo(requestText(request), PENDING_TEXT_LENGTH),
+      action: request.action,
+      targets: request.resources.map((target) => cutTo(target, PENDING_TARGET_LENGTH)),
+    };
+    if (canSave(request)) {
+      card.canSave = true;
+      card.patterns = request.save.map((pattern) => cutTo(pattern, PENDING_TARGET_LENGTH));
+    }
+    if (request.sessionID !== sessionID) {
+      // SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title.
+      const child = source.session(request.sessionID);
+      card.subagent = child?.agent || child?.title?.trim() || request.sessionID;
+    }
+    const others = stepOf(requests, request).filter((other) => other.id !== request.id);
+    if (others.length > 0) {
+      card.step = others.map((other) => ({
+        id: other.id,
+        text: cutTo(requestText(other), PENDING_TEXT_LENGTH),
+      }));
+    }
+    if (replying(request.id)) card.sending = true;
+    pending.push(card);
   }
   for (const form of source.forms()) {
     if (tree.has(form.sessionID))
-      pending.push({ id: form.id, kind: 'question', text: cut(form.title) });
+      pending.push({
+        id: form.id,
+        kind: 'question',
+        text: cutTo(form.title, PENDING_TEXT_LENGTH),
+      });
   }
   return pending;
 }
@@ -91,6 +137,8 @@ export interface SessionInput {
   now?: number;
   /** A Stop of the session is under way (`ChatActionRunner.stopping`). */
   stopping?: boolean;
+  /** A reply to a permission request is on its way (`PermissionBroker.replying`). */
+  replying?: (requestID: string) => boolean;
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -135,7 +183,7 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       const now = input.now ?? Date.now();
       view.retry = { attempt: retry.attempt, remainingMs: Math.max(0, retry.at - now) };
     }
-    const pending = viewPending(source, sessionID);
+    const pending = viewPending(source, sessionID, input.replying);
     if (pending.length > 0) view.pending = pending;
   }
   return view;
@@ -163,7 +211,12 @@ export function viewConnection(
   return view;
 }
 
-function viewPart(part: Part, t: Translate, children?: SubagentSource): ViewPart {
+function viewPart(
+  part: Part,
+  messageID: string,
+  t: Translate,
+  children?: SubagentSource,
+): ViewPart {
   switch (part.kind) {
     case 'text':
     case 'reasoning': {
@@ -177,7 +230,7 @@ function viewPart(part: Part, t: Translate, children?: SubagentSource): ViewPart
       return view;
     }
     case 'tool':
-      return viewTool(part, t, children);
+      return viewTool(part, t, children, messageID);
     case 'unknown':
       return { kind: 'unknown', type: part.type, json: displayJson(part.raw) };
   }
@@ -197,7 +250,7 @@ export function viewMessage(
   const view: ViewMessage = {
     id: message.id,
     role: 'assistant',
-    parts: message.parts.map((part) => viewPart(part, t, children)),
+    parts: message.parts.map((part) => viewPart(part, message.id, t, children)),
   };
   // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.
   if (message.incomplete) view.incomplete = true;

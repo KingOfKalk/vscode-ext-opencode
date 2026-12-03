@@ -50,6 +50,7 @@ class FakeStore {
       sessionIDs: new Set([id]),
       reset: false,
       withdrawn: { permissions: [], forms: [] },
+      settled: [],
     };
     for (const listener of [...this.listeners]) listener(change);
   }

@@ -33,6 +33,12 @@
   /* The input box grows with its content up to this many lines, then scrolls. */
   --oc-input-max-lines: 10;
 
+  /* The pending area grows up to this many lines, then scrolls (SPEC-PERM-08). */
+  --oc-pending-max-lines: 16;
+
+  /* A target of a permission card shows up to this many lines, then scrolls. */
+  --oc-card-target-max-lines: 6;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 

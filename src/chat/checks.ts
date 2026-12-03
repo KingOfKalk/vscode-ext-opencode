@@ -7,7 +7,8 @@
 //    the rendered history).
 // 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`), each with exactly
 //    the argument its action takes (`arg`), of the right type and size; a message to retry must
-//    be one of the session's in the store.
+//    be one of the session's in the store; a permission request to answer must be pending in the
+//    session tree of the chat editor (the broker checks it again, permissions/broker.ts).
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
 // passed to OpenCode as it is and never logged.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
@@ -17,7 +18,9 @@ import { isRecord } from '../api/json';
 import {
   type CommandMessage,
   MAX_BLOCK_LENGTH,
+  MAX_FEEDBACK_LENGTH,
   MAX_PROMPT_LENGTH,
+  MAX_STEP,
   MAX_TEXT_LENGTH,
   type SavedState,
   type ScrollAnchor,
@@ -46,6 +49,7 @@ export type DropReason =
   | 'wrong-session'
   | 'unknown-session'
   | 'unknown-message'
+  | 'unknown-request'
   | 'command-not-allowed'
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
@@ -60,6 +64,11 @@ export interface SenderContext {
   exists(sessionID: string): boolean;
   /** Whether the store has the message in the session's history. */
   hasMessage?(sessionID: string, messageID: string): boolean;
+  /**
+   * Whether the permission request is pending in the session tree of the chat editor (the session
+   * and its subagents, SPEC-SUB-03).
+   */
+  hasRequest?(sessionID: string, requestID: string): boolean;
 }
 
 const isId = (value: unknown): value is string =>
@@ -149,6 +158,28 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isId(raw.message)) return undefined;
         command.message = raw.message;
       }
+      if (raw.request !== undefined) {
+        if (!isId(raw.request)) return undefined;
+        command.request = raw.request;
+      }
+      if (raw.feedback !== undefined) {
+        if (typeof raw.feedback !== 'string' || raw.feedback.length > MAX_FEEDBACK_LENGTH) {
+          return undefined;
+        }
+        command.feedback = raw.feedback;
+      }
+      if (raw.step !== undefined) {
+        const { step } = raw;
+        if (
+          !Array.isArray(step) ||
+          step.length === 0 ||
+          step.length > MAX_STEP ||
+          !step.every(isId)
+        ) {
+          return undefined;
+        }
+        command.step = [...step];
+      }
       return command;
     }
     case 'loadOlder':
@@ -198,10 +229,15 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const text = message.text !== undefined;
         const block = message.block !== undefined;
         const retried = message.message !== undefined;
+        const request = message.request !== undefined;
+        // Feedback and the confirmed step go with a deny of a named request only.
+        const denial = message.feedback !== undefined || message.step !== undefined;
         if (
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
-          (retried && action.arg !== 'message')
+          (retried && action.arg !== 'message') ||
+          (request && action.arg !== 'request' && action.arg !== 'denial') ||
+          (denial && (action.arg !== 'denial' || !request))
         ) {
           return { ok: false, reason: 'argument-not-allowed' };
         }
@@ -216,6 +252,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         !(sender.hasMessage?.(message.sessionID, message.message) ?? false)
       ) {
         return { ok: false, reason: 'unknown-message' };
+      }
+      if (
+        message.type === 'command' &&
+        message.request !== undefined &&
+        !(sender.hasRequest?.(message.sessionID, message.request) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-request' };
       }
       return { ok: true, message };
     }

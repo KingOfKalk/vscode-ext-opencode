@@ -1,0 +1,127 @@
+/*
+ * The permission cards of the pending area (SPEC-PERM-02, -08): the tool and its targets, the
+ * patterns "Save for this project" saves, and the answers; the deny confirmation of a step; and the
+ * note a tool call keeps in the history when its request went without an answer from here.
+ */
+
+/* With many requests the pending area scrolls, so the input box stays in view. */
+.oc-pending {
+  max-height: calc(var(--oc-pending-max-lines) * 1lh);
+  overflow-y: auto;
+}
+
+.oc-card {
+  margin: 0 0 var(--oc-space-2);
+  padding: var(--oc-space-1) 0;
+
+  &:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 1px;
+  }
+}
+
+.oc-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-space-1);
+  align-items: center;
+  margin: 0 0 var(--oc-space-1);
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.oc-card-action {
+  color: var(--vscode-foreground);
+  font-weight: var(--oc-font-weight-strong);
+}
+
+.oc-card-meta,
+.oc-card-label {
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-card-label {
+  margin: 0;
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-card-list {
+  margin: 0 0 var(--oc-space-1);
+  padding: 0;
+  list-style: none;
+}
+
+/* A command or path is shown whole: it wraps anywhere, and long ones scroll inside the card. */
+.oc-card-code {
+  max-height: calc(var(--oc-card-target-max-lines) * 1lh);
+  margin: 0 0 var(--oc-space-half);
+  padding: var(--oc-space-half) var(--oc-space-1);
+  overflow-y: auto;
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-textCodeBlock-background);
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.oc-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-space-2);
+  align-items: center;
+  margin-top: var(--oc-space-1);
+
+  & .oc-note {
+    flex: 1 1 100%;
+  }
+}
+
+.oc-card-feedback {
+  box-sizing: border-box;
+  flex: 1 1 var(--oc-note-min-width);
+  min-height: var(--oc-row-height);
+  padding: var(--oc-space-half) var(--oc-space-2);
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  line-height: inherit;
+  resize: vertical;
+
+  &::placeholder {
+    color: var(--vscode-input-placeholderForeground);
+  }
+
+  &:focus {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+  }
+}
+
+.oc-card-confirm {
+  padding: var(--oc-space-1) var(--oc-space-2);
+  border-left: var(--oc-bar) solid var(--vscode-errorForeground);
+  background: var(--vscode-inputValidation-errorBackground, transparent);
+}
+
+/* The other answers next to the main one: VS Code's secondary button colours. */
+.oc-secondary-button {
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+
+  &:hover {
+    background: var(--vscode-button-secondaryHoverBackground);
+  }
+}
+
+/* Buttons that wait (a reply on its way, no connection) keep the focus but do nothing. */
+.oc-card .oc-button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.oc-tool-note {
+  margin: 0 0 var(--oc-space-1);
+}
