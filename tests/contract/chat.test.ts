@@ -5,11 +5,12 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChatActionRunner } from '../../src/chat/actions';
+import { RECHECK_MS } from '../../src/chat/cancel';
 import { viewMessage, viewSession } from '../../src/chat/view';
 import type { RetryInfo } from '../../src/store/store';
 import { format } from '../unit/l10n-format';
-import { cleanUp } from './harness';
-import { afterTool, both, ERRORS, fromUser, notAfterTool } from './mock-llm';
+import { cleanUp, sleep } from './harness';
+import { afterTool, both, ERRORS, fromUser, type LoggedRequest, notAfterTool } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
@@ -34,6 +35,13 @@ function actionsOf(setup: Setup): ChatActionRunner {
 
 /** What the chat editor shows of the last answer. */
 const lastView = (setup: Setup, id: string) => viewMessage(lastAssistant(setup, id), format);
+
+const SUMMARY_PROMPT = 'You MUST use this format for your response';
+/** OpenCode's request for a compaction summary (its prompt asks for the template). */
+const summaryRequest = (request: LoggedRequest) =>
+  request.text.includes(SUMMARY_PROMPT) || fromUser(SUMMARY_PROMPT)(request);
+/** A summary in OpenCode's template: one of its headings is enough. */
+const SUMMARY = '## Objective\nAnswer the question that overflowed the context.';
 
 const subagentCall = (prompt: string) => ({
   name: 'subagent',
@@ -131,10 +139,14 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     expect(await actions.cancel(parent)).toEqual({ ok: true });
     const tree = [parent, ...children()];
     await until('all three stopped', () => !store.treeBusy(parent), 3_000);
-    // They stay stopped: the re-check after 2 s finds nothing working.
-    await until('the re-check is over', () => Date.now() - started > 2_500, 3_000);
-    await until('still stopped after the re-check', () => !store.treeBusy(parent), 500);
     expect(Date.now() - started).toBeLessThan(3_100);
+    // They stay stopped: after the re-check at 2 s, no session of the tree works for 1 s.
+    await until('the re-check is over', () => Date.now() - started > RECHECK_MS + 300, 3_000);
+    const watched = Date.now();
+    while (Date.now() - watched < 1_000) {
+      expect(store.treeBusy(parent), 'a session of the tree works again').toBe(false);
+      await sleep(50);
+    }
     for (const id of tree) expect(store.displayStatus(id), id).toBe('cancelled');
     expect(store.permissions()).toEqual([]);
     mock.release();
@@ -197,7 +209,8 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     actions.dispose();
   });
 
-  it('SPEC-CHAT-16, OS-3: a context overflow offers Compact and retry, which compacts and answers', async () => {
+  /** A context overflow (OS-3) on a new session: the failed answer, with "Compact and retry". */
+  const overflow = async () => {
     const setup = await connect(binary, version);
     const { store, mock } = setup;
     const id = await newSession(setup);
@@ -214,11 +227,20 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
       type: 'provider.invalid-request',
       overflow: true,
     });
+    return { setup, id, actions, failed };
+  };
+
+  it('SPEC-CHAT-16, OS-3: a context overflow offers Compact and retry, which compacts and answers', async () => {
+    const { setup, id, actions, failed } = await overflow();
+    const { store, mock } = setup;
     // The history OpenCode keeps says the same after a resync.
     await setup.connection.loadHistory(id);
     expect(lastView(setup, id)?.error?.overflow).toBe(true);
 
+    // OpenCode takes a summary only in its template (2.4.1–2.4.3).
+    mock.script({ kind: 'text', when: summaryRequest, text: SUMMARY });
     expect(await actions.compactAndRetry(id, failed?.id)).toEqual({ ok: true });
+    expect(store.compactionOf(id)).toBe('ended');
     await until(
       'the message was answered after the compaction',
       () =>
@@ -228,6 +250,23 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
         lastAssistant(setup, id).complete,
     );
     expect(store.displayStatus(id)).not.toBe('error');
+    actions.dispose();
+  });
+
+  it('SPEC-CHAT-16: when the compaction of Compact and retry fails, the message is not sent and the chat editor says so', async () => {
+    const { setup, id, actions, failed } = await overflow();
+    const { store, mock } = setup;
+    // A summary out of the template fails the compaction; the execution still succeeds
+    // (`session.compaction.failed`, then `session.execution.succeeded`; 2.4.1–2.4.3).
+    expect(await actions.compactAndRetry(id, failed?.id)).toEqual({
+      ok: false,
+      error: 'The session was not compacted, so the message was not sent again.',
+    });
+    expect(store.compactionOf(id)).toBe('failed');
+    const turns = mock.turns().length;
+    await sleep(1_000);
+    expect(mock.turns()).toHaveLength(turns);
+    expect(store.messages(id).filter((message) => message.kind === 'user')).toHaveLength(1);
     actions.dispose();
   });
 });
