@@ -160,5 +160,7 @@
   "{0}: needs your approval": "{0}: needs your approval",
   "{0}: asks a question": "{0}: asks a question",
   "{0}: waits for review": "{0}: waits for review",
-  "Open": "Open"
+  "Open": "Open",
+  "{0} sessions need you": "{0} sessions need you",
+  "Show Sessions": "Show Sessions"
 }

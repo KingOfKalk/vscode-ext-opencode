@@ -2,6 +2,7 @@
 // and with the real store for what the tree is made of.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  childIndex,
   TASK_END_HOLD_MS,
   TaskEndDetector,
   type TaskTree,
@@ -113,6 +114,38 @@ describe('TaskEndDetector (SPEC-SUB-04)', () => {
     expect(detector.poll(11_100)).toEqual(['B']);
   });
 
+  it('keeps the start of the task it was active with, also after the task was reported', () => {
+    expect(detector.startOf('R')).toBe(0);
+    detector.observe('R', quiet(4), 0);
+    expect(detector.activeRoots()).toEqual([]);
+    detector.observe('R', busy(5), 100);
+    expect(detector.activeRoots()).toEqual(['R']);
+    expect(detector.startOf('R')).toBe(5);
+    // Follow-up turns belong to the same task.
+    detector.observe('R', busy(9), 200);
+    detector.observe('R', quiet(9), 300);
+    expect(detector.startOf('R')).toBe(5);
+    expect(detector.poll(1_300)).toEqual(['R']);
+    expect(detector.startOf('R')).toBe(5);
+    expect(detector.activeRoots()).toEqual([]);
+    detector.observe('R', busy(12), 2_000);
+    expect(detector.startOf('R')).toBe(12);
+    detector.forget('R');
+    expect(detector.startOf('R')).toBe(0);
+  });
+
+  it('does not take a newer start for a restart on a look after a resync, but a busy tree still is work', () => {
+    detector.observe('R', quiet(1), 0);
+    // The snapshot's record has a newer start: its time is the server's, not that of an event.
+    detector.observe('R', quiet(8), 5_000, true);
+    expect(detector.activeRoots()).toEqual([]);
+    expect(detector.poll(60_000)).toEqual([]);
+    detector.observe('R', busy(8), 61_000, true);
+    expect(detector.activeRoots()).toEqual(['R']);
+    detector.observe('R', quiet(8), 62_000, true);
+    expect(detector.poll(63_000)).toEqual(['R']);
+  });
+
   it('takes a different hold', () => {
     const slow = new TaskEndDetector(5_000);
     slow.observe('R', busy(), 0);
@@ -147,6 +180,16 @@ describe('taskTree', () => {
     expect(taskTree(store, 'R')).toEqual({ busy: false, inbox: 0, started: 101_000 });
     // Another tree is not part of it.
     expect(taskTree(store, 'X')).toEqual({ busy: false, inbox: 0, started: 0 });
+  });
+
+  it('reads the same tree from an index of the children, without asking the source for them', () => {
+    started(store, 'G');
+    const descendants = vi.spyOn(store, 'descendants');
+    const index = childIndex(store.sessions());
+    expect(taskTree(store, 'R', index)).toEqual(taskTree(store, 'R'));
+    expect(taskTree(store, 'X', index)).toEqual({ busy: false, inbox: 0, started: 0 });
+    // Only the call of the line before: the indexed reads never ask.
+    expect(descendants).toHaveBeenCalledTimes(1);
   });
 
   it('counts the undelivered inbox entries of the root', () => {

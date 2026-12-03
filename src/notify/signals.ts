@@ -8,7 +8,7 @@
 import type { Translate } from '../instance/messages';
 import type { SessionRecord } from '../store/model';
 import type { Flag } from '../store/state';
-import { TaskEndDetector, type TreeSource, taskTree } from './taskEnd';
+import { childIndex, TaskEndDetector, type TreeSource, taskTree } from './taskEnd';
 
 export type SignalKind = 'finished' | 'failed' | 'approval' | 'question' | 'review';
 
@@ -23,6 +23,7 @@ export interface Signal {
 /** What the detector reads of the session store (`SessionStore` has all of it). */
 export interface SignalSource extends TreeSource {
   sessions(): SessionRecord[];
+  session(id: string): SessionRecord | undefined;
   permissions(): readonly { id: string; sessionID: string }[];
   forms(): readonly { id: string; sessionID: string }[];
   hasFlag(id: string, flag: Flag): boolean;
@@ -36,6 +37,16 @@ export function needsInput(kind: SignalKind): boolean {
 
 const rootOf = (source: SignalSource, id: string): string => source.ancestry(id).at(-1) ?? id;
 
+/** How the detector looks at the store. */
+export interface Look {
+  /** Only remembers the state: what is there is not news (the first snapshot after a connect). */
+  quiet?: boolean;
+  /** A resync replaced the server state (`StoreChange.reset`): see `SignalDetector.update`. */
+  reset?: boolean;
+  /** The sessions that changed (`StoreChange.sessionIDs`); undefined looks at every session. */
+  sessionIDs?: ReadonlySet<string>;
+}
+
 export class SignalDetector {
   private readonly tasks = new TaskEndDetector();
   private permissions = new Set<string>();
@@ -43,13 +54,26 @@ export class SignalDetector {
   private reviewing = new Set<string>();
   /** The `time.idle` of each session at the last look: a new one is a turn that ended. */
   private idle = new Map<string, number | undefined>();
+  /** The sessions that were `busy` or `retry` at the last look. */
+  private busy = new Set<string>();
 
   /**
    * Looks at the store. Returns the signals that arose since the last look: a new permission
    * request, form or review hold, and a turn that failed. A `quiet` look only remembers the
-   * state (the first snapshot after a connect: what waited before is not news).
+   * state.
+   *
+   * A look after a resync (`reset`) tells less, because the times of a snapshot (the server's
+   * record) and those of live events differ: a turn counts as failed only if the session was
+   * `busy` or `retry` at the look before, and a newer start does not restart a task's wait (see
+   * `TaskEndDetector.observe`).
+   *
+   * With `sessionIDs` only the sessions that changed are inspected and only their roots and the
+   * roots with a task under way are observed, so a change of one session does not walk every
+   * tree; the children of every session are indexed once per look.
    */
-  update(source: SignalSource, now: number, quiet = false): Signal[] {
+  update(source: SignalSource, now: number, look: Look = {}): Signal[] {
+    const { quiet = false, reset = false } = look;
+    const full = reset || look.sessionIDs === undefined;
     const signals: Signal[] = [];
     const add = (kind: SignalKind, sessionID: string) => {
       if (!quiet) signals.push({ kind, sessionID, rootID: rootOf(source, sessionID) });
@@ -69,45 +93,87 @@ export class SignalDetector {
     }
     this.forms = forms;
 
-    const sessions = source.sessions();
-    const reviewing = new Set<string>();
-    const idle = new Map<string, number | undefined>();
-    for (const session of sessions) {
-      if (source.hasFlag(session.id, 'review')) {
-        reviewing.add(session.id);
-        if (!this.reviewing.has(session.id)) add('review', session.id);
+    const all = full ? source.sessions() : undefined;
+    const inspect = (session: SessionRecord) => {
+      const { id } = session;
+      if (source.hasFlag(id, 'review')) {
+        if (!this.reviewing.has(id)) add('review', id);
+        this.reviewing.add(id);
+      } else {
+        this.reviewing.delete(id);
       }
-      idle.set(session.id, session.time.idle);
       if (
         session.outcome === 'failed' &&
         session.time.idle !== undefined &&
-        this.idle.get(session.id) !== session.time.idle
+        this.idle.get(id) !== session.time.idle &&
+        (!reset || this.busy.has(id))
       ) {
-        add('failed', session.id);
+        add('failed', id);
+      }
+      this.idle.set(id, session.time.idle);
+      if (source.serverStatus(id) === 'idle') this.busy.delete(id);
+      else this.busy.add(id);
+    };
+    const roots = new Set<string>();
+    if (all) {
+      // The sessions that are gone are forgotten.
+      const known = new Set<string>();
+      for (const session of all) {
+        known.add(session.id);
+        inspect(session);
+        if (session.parentID === undefined) roots.add(session.id);
+      }
+      for (const id of [...this.idle.keys()]) if (!known.has(id)) this.idle.delete(id);
+      for (const id of [...this.reviewing]) if (!known.has(id)) this.reviewing.delete(id);
+      for (const id of [...this.busy]) if (!known.has(id)) this.busy.delete(id);
+      this.tasks.retain(roots);
+    } else {
+      for (const id of look.sessionIDs ?? []) {
+        const session = source.session(id);
+        if (session) {
+          inspect(session);
+          roots.add(rootOf(source, id));
+        } else {
+          this.idle.delete(id);
+          this.reviewing.delete(id);
+          this.busy.delete(id);
+          this.tasks.forget(id);
+        }
+      }
+      for (const id of this.tasks.activeRoots()) roots.add(id);
+    }
+
+    if (roots.size > 0) {
+      const index = childIndex(all ?? source.sessions());
+      for (const rootID of roots) {
+        if (source.session(rootID)) {
+          this.tasks.observe(rootID, taskTree(source, rootID, index), now, reset);
+        }
       }
     }
-    this.reviewing = reviewing;
-    this.idle = idle;
-
-    const roots = new Set<string>();
-    for (const session of sessions) {
-      if (session.parentID !== undefined) continue;
-      roots.add(session.id);
-      this.tasks.observe(session.id, taskTree(source, session.id), now);
-    }
-    this.tasks.retain(roots);
     return signals;
   }
 
   /**
-   * The tasks that ended by `now` (SPEC-SUB-04) and ended well: a task whose last turn failed
-   * has told so already, one that was stopped needs no word (the user is there), and one that
-   * waits for review says so instead.
+   * The tasks that ended by `now` (SPEC-SUB-04) and ended well: the root ran in the task (its last
+   * idle is not older than the task's start: not after the instance ended mid-task, nor when a
+   * message went straight to a subagent) and its last turn succeeded. A task whose last turn failed
+   * has told so already, one that was stopped needs no word (the user is there), and one that waits
+   * for review, anywhere in its tree, says so instead.
    */
   due(source: SignalSource, now: number): Signal[] {
     return this.tasks.poll(now).flatMap((rootID) => {
-      const root = source.sessions().find((session) => session.id === rootID);
-      if (root?.outcome !== 'succeeded' || source.hasFlag(rootID, 'review')) return [];
+      const root = source.session(rootID);
+      if (
+        root?.outcome !== 'succeeded' ||
+        root.time.idle === undefined ||
+        root.time.idle < this.tasks.startOf(rootID) ||
+        source.hasFlag(rootID, 'interrupted')
+      ) {
+        return [];
+      }
+      const tree = [rootID, ...source.descendants(rootID).map((descendant) => descendant.id)];
+      if (tree.some((id) => source.hasFlag(id, 'review'))) return [];
       return [{ kind: 'finished' as const, sessionID: rootID, rootID }];
     });
   }
@@ -144,20 +210,27 @@ export function latestPerRoot(signals: readonly Signal[]): Signal[] {
 
 const MAX_TITLE = 60;
 
+/**
+ * Notification messages read Markdown links (`[x](command:...)`): the brackets and parentheses of
+ * a title (the user's or the model's text) become the full-width ones, which look alike and make
+ * no link.
+ */
+export function inert(text: string): string {
+  return text.replace(/[[\]()]/g, (char) => FULL_WIDTH[char] ?? char);
+}
+const FULL_WIDTH: Record<string, string> = { '[': '［', ']': '］', '(': '（', ')': '）' };
+
 /** The title of a root session, shortened; a subagent adds its name: "Title (explore)". */
 export function signalLabel(source: SignalSource, signal: Signal, t: Translate): string {
-  const sessions = source.sessions();
-  const find = (id: string) => sessions.find((session) => session.id === id);
-  const shorten = (text: string) =>
-    text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1)}…` : text;
-  const title = shorten(
-    (find(signal.rootID)?.title?.trim() || t('Untitled session')).replace(/\s+/g, ' '),
-  );
+  const clean = (text: string) => {
+    const flat = inert(text.trim().replace(/\s+/g, ' '));
+    return flat.length > MAX_TITLE ? `${flat.slice(0, MAX_TITLE - 1)}…` : flat;
+  };
+  const title = clean(source.session(signal.rootID)?.title ?? '') || t('Untitled session');
   if (signal.sessionID === signal.rootID) return title;
-  const child = find(signal.sessionID);
   // Only the subagent's name: its own title may come from the prompt it was given.
-  const name = (child?.agent ?? '').trim().replace(/\s+/g, ' ');
-  return name === '' ? title : `${title} (${shorten(name)})`;
+  const name = clean(source.session(signal.sessionID)?.agent ?? '');
+  return name === '' ? title : `${title} (${name})`;
 }
 
 /** The text of a Notification (SPEC-PERM-07): `label` is from `signalLabel`. */

@@ -15,7 +15,7 @@ import { statusBarView } from '../../src/ui/statusBarText';
 import { welcomeState } from '../../src/ui/sessionsWelcome';
 import { format } from '../unit/l10n-format';
 import { cleanUp, eventually, KEY_VARIABLE, MODEL, PROVIDER, type Sandbox, sleep } from './harness';
-import { afterTool, both, fromUser, notAfterTool, TITLE, USAGE } from './mock-llm';
+import { afterTool, both, ERRORS, fromUser, notAfterTool, TITLE, USAGE } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
@@ -235,9 +235,14 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     const detector = new SignalDetector();
     const signals: Signal[] = [];
     const ended: Signal[] = [];
-    detector.update(store, Date.now(), true);
-    store.onDidChange(() => {
-      signals.push(...detector.update(store, Date.now()));
+    detector.update(store, Date.now(), { quiet: true });
+    store.onDidChange((change) => {
+      signals.push(
+        ...detector.update(store, Date.now(), {
+          reset: change.reset,
+          sessionIDs: change.sessionIDs,
+        }),
+      );
     });
     expect(waitingIDs(store, root)).toEqual([]);
     expect(statusSummary(store, root, format)).toMatchObject({ working: 0, waiting: 0 });
@@ -287,6 +292,51 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     expect(ended).toEqual([{ kind: 'finished', sessionID: id, rootID: id }]);
     // No other signal on the way: no failure, no second approval.
     expect(signals).toEqual([{ kind: 'approval', sessionID: id, rootID: id }]);
+  });
+
+  it('SPEC-PERM-07, SPEC-SUB-04: a resync after a failed turn and a finished one signals nothing again', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, network, connection } = setup;
+    const bad = await newSession(setup);
+    const good = await newSession(setup);
+    const detector = new SignalDetector();
+    const signals: Signal[] = [];
+    const ended: Signal[] = [];
+    detector.update(store, Date.now(), { quiet: true });
+    store.onDidChange((change) => {
+      signals.push(
+        ...detector.update(store, Date.now(), {
+          reset: change.reset,
+          sessionIDs: change.sessionIDs,
+        }),
+      );
+    });
+    mock.script(
+      { ...ERRORS.unauthorized, when: fromUser('BAD') },
+      { kind: 'text', when: fromUser('GOOD'), text: 'Fine.' },
+    );
+    await connection.client?.prompt(bad, { text: 'BAD' });
+    await until('the failed turn is over', idle(setup, bad));
+    await connection.client?.prompt(good, { text: 'GOOD' });
+    await until('the good turn is over', idle(setup, good));
+    await until('the finished task is told', () => {
+      ended.push(...detector.due(store, Date.now()));
+      return ended.length > 0;
+    });
+    expect(signals).toEqual([{ kind: 'failed', sessionID: bad, rootID: bad }]);
+    expect(ended).toEqual([{ kind: 'finished', sessionID: good, rootID: good }]);
+
+    // The connection drops and comes back: the resync reads the same state with the server's times.
+    network.sever();
+    await until('the connection notices', () => connection.state === 'connecting');
+    network.restore();
+    connection.retry();
+    await until('the connection is back', () => connection.state === 'connected');
+    await sleep(2_000);
+    ended.push(...detector.due(store, Date.now()));
+    expect(signals).toEqual([{ kind: 'failed', sessionID: bad, rootID: bad }]);
+    expect(ended).toHaveLength(1);
+    expect(detector.nextDueIn(Date.now())).toBeUndefined();
   });
 
   it('shows the final answer of a turn that ended during a disconnect (SPEC-API-05 AC-3)', async () => {

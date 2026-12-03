@@ -36,7 +36,7 @@ describe('SignalDetector', () => {
   let store: SessionStore;
   let detector: SignalDetector;
   let now: number;
-  const look = (quiet = false) => detector.update(store, now, quiet);
+  const look = (quiet = false) => detector.update(store, now, { quiet });
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -191,6 +191,167 @@ describe('SignalDetector', () => {
       look();
       expect(detector.due(store, now + 5_000)).toEqual([]);
     });
+
+    it('does not say "finished" when the instance ends mid-task, also after an earlier turn that succeeded', () => {
+      started(store, 'R');
+      look();
+      succeeded(store, 'R');
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toHaveLength(1);
+
+      advance(10);
+      started(store, 'R');
+      look();
+      advance(5_000);
+      // The statuses go idle without an execution event: the outcome is still the earlier turn's.
+      store.instanceEnded();
+      look();
+      advance(1_000);
+      expect(store.session('R')?.outcome).toBe('succeeded');
+      expect(detector.due(store, now)).toEqual([]);
+
+      // The next real turn is a task again.
+      advance(10);
+      started(store, 'R');
+      look();
+      succeeded(store, 'R');
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toEqual([{ kind: 'finished', sessionID: 'R', rootID: 'R' }]);
+    });
+
+    it('does not say "finished" for a message that went straight to a subagent (the root never ran)', () => {
+      started(store, 'R');
+      look();
+      succeeded(store, 'R');
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toHaveLength(1);
+
+      advance(60_000);
+      started(store, 'C');
+      look();
+      advance(1_000);
+      succeeded(store, 'C');
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toEqual([]);
+    });
+
+    it('says nothing for a root flagged as stopped, or a review hold on a subagent', () => {
+      started(store, 'R');
+      look();
+      succeeded(store, 'R');
+      store.setFlag('R', 'interrupted', true);
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toEqual([]);
+
+      store.setFlag('R', 'interrupted', false);
+      advance(10);
+      started(store, 'R');
+      look();
+      succeeded(store, 'R');
+      store.setFlag('C', 'review', true);
+      look();
+      advance(1_000);
+      expect(detector.due(store, now)).toEqual([]);
+    });
+  });
+
+  describe('after a resync (reset)', () => {
+    const resetLook = () => detector.update(store, now, { reset: true });
+
+    it('tells a failed turn only for a session that was busy before', () => {
+      started(store, 'C');
+      look();
+      advance(10);
+      fill(store, [
+        { id: 'R', title: 'Fix the build' },
+        { id: 'C', parentID: 'R', agent: 'explore', outcome: 'failed', idle: now + 5 },
+        { id: 'O', outcome: 'failed', idle: now + 5 },
+      ]);
+      const signals = resetLook();
+      // C was working and failed meanwhile; O's failure is old news.
+      expect(signals).toEqual([{ kind: 'failed', sessionID: 'C', rootID: 'R' }]);
+      expect(resetLook()).toEqual([]);
+    });
+
+    it('does not tell a failed or finished turn again when only the resync happens', () => {
+      started(store, 'R');
+      look();
+      advance(10);
+      failed(store, 'R');
+      expect(look()).toHaveLength(1);
+      started(store, 'C');
+      look();
+      succeeded(store, 'C');
+      look();
+      advance(2_000);
+      detector.due(store, now);
+      advance(10);
+      // The snapshot of the same state, with the server's own times.
+      fill(store, [
+        { id: 'R', title: 'Fix the build', outcome: 'failed', idle: now + 7_000 },
+        { id: 'C', parentID: 'R', agent: 'explore', outcome: 'succeeded', idle: now + 7_000 },
+      ]);
+      advance(10);
+      expect(resetLook()).toEqual([]);
+      advance(5_000);
+      expect(detector.due(store, now)).toEqual([]);
+      expect(detector.nextDueIn(now)).toBeUndefined();
+    });
+  });
+
+  describe('looking at what changed', () => {
+    it('inspects only the changed sessions and the tasks under way, with one index of the children', () => {
+      const specs = [{ id: 'R', title: 'Fix the build' }];
+      for (let i = 0; i < 200; i++) {
+        specs.push({ id: `r${String(i)}`, title: `Session ${String(i)}` });
+        specs.push({ id: `c${String(i)}`, parentID: `r${String(i)}`, agent: 'explore' } as never);
+      }
+      fill(store, specs);
+      look(true);
+
+      const calls = { status: 0, descendants: 0 };
+      const counting = Object.create(store) as SessionStore;
+      counting.serverStatus = (id) => {
+        calls.status++;
+        return store.serverStatus(id);
+      };
+      counting.descendants = (id) => {
+        calls.descendants++;
+        return store.descendants(id);
+      };
+
+      started(store, 'r5');
+      detector.update(counting, now, { sessionIDs: new Set(['r5']) });
+      expect(calls.descendants).toBe(0);
+      expect(calls.status).toBeLessThan(10);
+
+      // A look at everything is what costs: one status read per session at least.
+      calls.status = 0;
+      detector.update(counting, now, {});
+      expect(calls.descendants).toBe(0);
+      expect(calls.status).toBeGreaterThanOrEqual(400);
+
+      // The task under way is observed on every look, and ends without a look at its session.
+      succeeded(store, 'r5');
+      detector.update(counting, now, { sessionIDs: new Set(['r5']) });
+      advance(1_000);
+      detector.update(counting, now, { sessionIDs: new Set(['r6']) });
+      expect(detector.due(store, now)).toEqual([
+        { kind: 'finished', sessionID: 'r5', rootID: 'r5' },
+      ]);
+    });
+
+    it('signals a request of a subagent in a partial look, with its root', () => {
+      asks(store, 'per_p', 'C');
+      expect(detector.update(store, now, { sessionIDs: new Set(['C']) })).toEqual([
+        { kind: 'approval', sessionID: 'C', rootID: 'R' },
+      ]);
+    });
   });
 });
 
@@ -273,6 +434,20 @@ describe('texts', () => {
       );
       expect(signalLabel(store, { kind: 'approval', sessionID: 'D', rootID: 'R' }, format)).toBe(
         'Fix the build',
+      );
+    });
+
+    it('makes no link of a title that is Markdown (the messages read links)', () => {
+      fill(store, [
+        { id: 'M', title: 'Click [here](command:workbench.action.quit) now' },
+        { id: 'N', parentID: 'M', agent: '[x](command:y)' },
+      ]);
+      const label = signalLabel(store, { kind: 'approval', sessionID: 'N', rootID: 'M' }, format);
+      expect(label).toBe(
+        'Click ［here］（command:workbench.action.quit） now (［x］（command:y）)',
+      );
+      expect(signalLabel(store, { kind: 'finished', sessionID: 'M', rootID: 'M' }, format)).toBe(
+        'Click ［here］（command:workbench.action.quit） now',
       );
     });
 

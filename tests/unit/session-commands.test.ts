@@ -279,6 +279,15 @@ describe('session commands', () => {
       expect(targets).toEqual(['pending']);
     });
 
+    it('draws no icon for a codicon in the description either (the agent name comes from outside)', async () => {
+      entries = [{ ...entry('i', false), description: '$(rocket) explore, 5 min. ago' }];
+      mock.pick = (items) => items[0];
+      await run('opencode.session.quickPick');
+      expect(mock.quickPicks[0]?.items[0]).toMatchObject({
+        description: '\\$(rocket) explore, 5 min. ago',
+      });
+    });
+
     it('opens a session that does not wait with the default focus', async () => {
       entries = [entry('w', true), entry('i', false)];
       mock.pick = (items) => items[1];

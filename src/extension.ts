@@ -8,6 +8,7 @@ import { Notifier } from './notify/notifier';
 import { registerSessionCommands } from './sessions/commands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
+import { Throttle } from './ui/throttle';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
 
 const t = vscode.l10n.t;
@@ -57,8 +58,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const waits = new WaitClock();
   const watchWaits = () => waits.update(instance.store.waitingSessions(), Date.now());
   watchWaits();
+  // Reading who waits walks every session: at most every 250 ms (SPEC-API-10); the Quick Pick reads it fresh.
+  const waitsThrottle = new Throttle(watchWaits);
   const notifier = new Notifier({
     store: instance.store,
+    rootFolder: () => instance.rootFolder(),
     chats,
     openers: instance.openers,
     logger: instance.logger,
@@ -67,9 +71,10 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions,
     chats,
     notifier,
+    waitsThrottle,
     instance.store.onDidChange((change) => {
       const waiting = ['status', 'permissions', 'forms', 'flags', 'sessions'] as const;
-      if (change.reset || waiting.some((kind) => change.kinds.has(kind))) watchWaits();
+      if (change.reset || waiting.some((kind) => change.kinds.has(kind))) waitsThrottle.trigger();
     }),
     // The Status Bar counts the open chat editors (SPEC-SES-03).
     chats.onDidChangeOpenSessions(() => instance.statusBar.refresh()),
@@ -83,14 +88,16 @@ export function activate(context: vscode.ExtensionContext): void {
       rootFolder: () => host?.rootFolder() ?? '',
       ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
       rows: () => sessions.rows,
-      pickEntries: () =>
-        pickEntries(instance.store, {
+      pickEntries: () => {
+        waitsThrottle.flush();
+        return pickEntries(instance.store, {
           root: instance.rootFolder(),
           now: Date.now(),
           language: vscode.env.language,
           t,
           waits,
-        }),
+        });
+      },
       openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {

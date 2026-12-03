@@ -13,6 +13,7 @@ import {
   interrupted,
   newStore,
   question,
+  ROOT,
   started,
   succeeded,
 } from './waiting-fixture';
@@ -24,6 +25,8 @@ describe('Notifier', () => {
   let opened: [string, OpenTarget | undefined][];
   let debug: string[];
 
+  /** Lets the promise of a Notification settle: the user has closed it. */
+  const settle = () => vi.advanceTimersByTimeAsync(0);
   const texts = () => mock.notifications.map((n) => `${n.kind}: ${n.message}`);
   const sessions = () =>
     fill(store, [
@@ -47,6 +50,7 @@ describe('Notifier', () => {
     sessions();
     notifier = new Notifier({
       store,
+      rootFolder: () => ROOT,
       chats: { isVisible: (id) => visible.has(id) },
       openers,
       logger: { debug: (message) => debug.push(message) },
@@ -107,9 +111,11 @@ describe('Notifier', () => {
   });
 
   describe('what it tells', () => {
-    it('a question, a review hold and a failed turn', () => {
+    it('a question, a review hold and a failed turn', async () => {
       question(store, 'form_1', 'R');
       store.setFlag('U', 'review', true);
+      // The Notification of a session is closed before the next one of it shows.
+      await settle();
       started(store, 'R');
       vi.advanceTimersByTime(10);
       failed(store, 'R');
@@ -168,6 +174,7 @@ describe('Notifier', () => {
       const openers = new SessionOpeners();
       const second = new Notifier({
         store: fresh,
+        rootFolder: () => ROOT,
         chats: { isVisible: () => false },
         openers,
         logger: { debug: () => undefined },
@@ -188,7 +195,9 @@ describe('Notifier', () => {
       second.dispose();
     });
 
-    it('tells a resync that found a turn failed meanwhile', () => {
+    it('tells a resync that found a turn failed that was working before', () => {
+      started(store, 'R');
+      vi.advanceTimersByTime(10);
       store.applySnapshot({
         sessions: [
           {
@@ -208,7 +217,7 @@ describe('Notifier', () => {
       expect(texts()).toEqual(['error: Fix the build: failed']);
     });
 
-    it('never carries prompt text, tool output or form answers, and logs only the kind (SPEC-PLAT-04)', () => {
+    it('never carries prompt text, tool output or form answers, and logs only the kind (SPEC-PLAT-04)', async () => {
       store.applyEvent({
         type: 'permission.asked',
         id: 'evt_secret',
@@ -222,6 +231,7 @@ describe('Notifier', () => {
         },
         raw: {},
       });
+      await settle();
       question(store, 'form_s', 'R');
       expect(texts().join('\n')).not.toMatch(/secret|rm -rf|Which one/);
       expect(debug).toEqual(['Notified: approval', 'Notified: question']);
@@ -268,6 +278,127 @@ describe('Notifier', () => {
       started(store, 'R');
       answered(store, 'per_1', 'R');
       expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
+    });
+  });
+
+  describe('while a Notification is on screen', () => {
+    it('drops the next signals of that session, so requests that arrive one by one show one toast', async () => {
+      const closers: ((choice?: string) => void)[] = [];
+      mock.answer = () =>
+        new Promise<string | undefined>((resolve) => {
+          closers.push(resolve);
+        });
+      asks(store, 'per_1', 'R');
+      asks(store, 'per_2', 'R');
+      asks(store, 'per_3', 'C');
+      question(store, 'form_1', 'R');
+      expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
+      // Another session is told of on its own.
+      asks(store, 'per_4', 'U');
+      expect(texts()).toHaveLength(2);
+      // Closed: the next signal shows.
+      closers[0]?.();
+      await settle();
+      asks(store, 'per_5', 'R');
+      expect(texts()).toEqual([
+        'warning: Fix the build: needs your approval',
+        'warning: Unattended one: needs your approval',
+        'warning: Fix the build: needs your approval',
+      ]);
+    });
+
+    it('drops a finished notice too, while one of the session is on screen', async () => {
+      mock.answer = () => new Promise<string | undefined>(() => undefined);
+      asks(store, 'per_1', 'R');
+      answered(store, 'per_1', 'R');
+      started(store, 'R');
+      succeeded(store, 'R');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
+    });
+  });
+
+  describe('news of many sessions at once', () => {
+    const many = (count: number) => {
+      const ids = Array.from({ length: count }, (_, index) => `s${String(index)}`);
+      fill(
+        store,
+        ids.map((id) => ({ id, title: `Task ${id}` })),
+      );
+      store.batch(() => {
+        for (const id of ids) asks(store, `per_${id}`, id);
+      });
+    };
+
+    it('tells up to three sessions each', () => {
+      many(3);
+      expect(texts()).toEqual([
+        'warning: Task s0: needs your approval',
+        'warning: Task s1: needs your approval',
+        'warning: Task s2: needs your approval',
+      ]);
+    });
+
+    it('turns more than three into one "n sessions need you", whose button runs the Quick Pick', async () => {
+      mock.answer = () => 'Show Sessions';
+      many(5);
+      expect(mock.notifications).toEqual([
+        { kind: 'warning', message: '5 sessions need you', items: ['Show Sessions'] },
+      ]);
+      await settle();
+      expect(mock.executed).toContainEqual(['opencode.session.quickPick']);
+      expect(opened).toEqual([]);
+    });
+
+    it('does not stack a second summary while the first is on screen', () => {
+      mock.answer = () => new Promise<string | undefined>(() => undefined);
+      many(5);
+      store.batch(() => {
+        for (const id of ['s0', 's1', 's2', 's3', 's4']) asks(store, `more_${id}`, id);
+      });
+      expect(mock.notifications).toHaveLength(1);
+    });
+  });
+
+  describe('scope (the session root folder, like the badge and the counts)', () => {
+    it('tells nothing for a session of another folder, an archived one, or their subagents', () => {
+      fill(store, [
+        { id: 'web', directory: '/work/web' },
+        { id: 'web1', parentID: 'web', directory: ROOT },
+        { id: 'old', archived: true },
+        { id: 'old1', parentID: 'old' },
+        { id: 'mine', title: 'Mine' },
+      ]);
+      asks(store, 'per_1', 'web');
+      asks(store, 'per_2', 'web1');
+      asks(store, 'per_3', 'old');
+      asks(store, 'per_4', 'old1');
+      expect(mock.notifications).toEqual([]);
+      asks(store, 'per_5', 'mine');
+      expect(texts()).toEqual(['warning: Mine: needs your approval']);
+    });
+  });
+
+  describe('titles', () => {
+    it('cannot make a link of a title that is Markdown (the messages read links)', () => {
+      fill(store, [{ id: 'T', title: '[click](command:workbench.action.reloadWindow) (x)' }]);
+      asks(store, 'per_1', 'T');
+      const [message] = mock.notifications;
+      expect(message?.message).not.toMatch(/\]\(/);
+      expect(message?.message).toContain('command:workbench.action.reloadWindow');
+      expect(message?.message).toBe(
+        '［click］（command:workbench.action.reloadWindow） （x）: needs your approval',
+      );
+    });
+  });
+
+  describe('the instance ends mid-task (SPEC-INST-07)', () => {
+    it('does not say "finished" for a task that died', () => {
+      started(store, 'R');
+      vi.advanceTimersByTime(5_000);
+      store.instanceEnded();
+      vi.advanceTimersByTime(5_000);
+      expect(mock.notifications).toEqual([]);
     });
   });
 

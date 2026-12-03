@@ -146,7 +146,7 @@
   "Waiting for you": "Wartet auf Sie",
   "{0} open": "{0} geöffnet",
   "{0} working": "{0} in Arbeit",
-  "{0} waiting for you": "{0} wartend auf Sie",
+  "{0} waiting for you": "{0} warten auf Sie",
   "{0} subagent running": "{0} Subagent aktiv",
   "{0} subagents running": "{0} Subagenten aktiv",
   "Session": "Sitzung",
@@ -160,5 +160,7 @@
   "{0}: needs your approval": "{0}: braucht Ihre Zustimmung",
   "{0}: asks a question": "{0}: stellt eine Frage",
   "{0}: waits for review": "{0}: wartet auf Prüfung",
-  "Open": "Öffnen"
+  "Open": "Öffnen",
+  "{0} sessions need you": "{0} Sitzungen brauchen Sie",
+  "Show Sessions": "Sitzungen anzeigen"
 }

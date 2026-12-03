@@ -27,6 +27,9 @@ export interface SessionSpec {
   directory?: string;
   archived?: boolean;
   outcome?: 'succeeded' | 'failed' | 'interrupted';
+  /** The server's times of the last execution start and end. */
+  busy?: number;
+  idle?: number;
 }
 
 /** `GET /api/session` as the snapshot has it. */
@@ -36,7 +39,13 @@ export function sessionJson(spec: SessionSpec): Json {
     id: spec.id,
     title: spec.title ?? spec.id,
     location: { directory: spec.directory ?? ROOT },
-    time: { created: updated - 1000, updated, ...(spec.archived ? { archived: updated } : {}) },
+    time: {
+      created: updated - 1000,
+      updated,
+      ...(spec.archived ? { archived: updated } : {}),
+      ...(spec.busy === undefined ? {} : { busy: spec.busy }),
+      ...(spec.idle === undefined ? {} : { idle: spec.idle }),
+    },
     ...(spec.parentID === undefined ? {} : { parentID: spec.parentID }),
     ...(spec.agent === undefined ? {} : { agent: spec.agent }),
     ...(spec.outcome === undefined ? {} : { outcome: spec.outcome }),

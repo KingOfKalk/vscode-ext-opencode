@@ -122,7 +122,7 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 
 - AC-1 Given a permission request arrives, then the badge shows 1 until it is answered.
 
-**How v0.3.0 builds it** (`SessionsView.updateBadge`): the number is `waitingIDs` (`sessionOverview.ts`): sessions of the session root folder, root and child, in a waiting display status; a session with three requests counts once. The tooltip is "1 session waiting for you" or "n sessions waiting for you". With none the badge is set to `undefined`, which removes it (the same as `value: 0`). It is updated with the throttled refresh of the view (SPEC-API-10) and only when the number changed. The contract test `SPEC-SES-05 AC-1` runs a real permission request, its answer and the task end.
+**How v0.3.0 builds it** (`SessionsView.updateBadge`): the number is `waitingIDs` (`sessionOverview.ts`): sessions of the session root folder, root and child, in a waiting display status; a session with three requests counts once. The tooltip is "1 session waiting for you" or "n sessions waiting for you". It shows only while connected (like the counts of the Status Bar); with none, or without a connection, the badge is set to `undefined`, which removes it (the same as `value: 0`). It is updated with the throttled refresh of the view (SPEC-API-10) and only when the number changed. The contract test `SPEC-SES-05 AC-1` runs a real permission request, its answer and the task end.
 
 ## SPEC-SES-06 Commands and keybindings
 

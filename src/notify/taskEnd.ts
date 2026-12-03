@@ -12,6 +12,11 @@
 //   keeps the time of the last one in `time.busy`, so a turn that began and ended between two
 //   observations still restarts the wait);
 // - and this has held for 1 s.
+//
+// The detector also keeps when the task started (the latest execution start when it became
+// active). A caller that wants "the task ended well" compares the root's last idle with it: a
+// root that did not run since (the instance ended, or a message went straight to a subagent) has
+// an older idle and no task result.
 
 import type { ServerStatus } from '../store/model';
 
@@ -36,13 +41,49 @@ export interface TreeSource {
   inbox(id: string): readonly unknown[];
 }
 
-export function taskTree(source: TreeSource, rootID: string): TaskTree {
-  const ids = [rootID, ...source.descendants(rootID).map((descendant) => descendant.id)];
-  return {
-    busy: ids.some((id) => source.serverStatus(id) !== 'idle'),
-    inbox: source.inbox(rootID).length,
-    started: Math.max(0, ...ids.map((id) => source.session(id)?.time.busy ?? 0)),
-  };
+/** The children of each session, built once for all the roots of one look. */
+export type ChildIndex = ReadonlyMap<string, readonly { id: string; time: { busy?: number } }[]>;
+
+export function childIndex(
+  sessions: readonly { id: string; parentID?: string; time: { busy?: number } }[],
+): ChildIndex {
+  const index = new Map<string, { id: string; time: { busy?: number } }[]>();
+  for (const session of sessions) {
+    if (session.parentID === undefined) continue;
+    const children = index.get(session.parentID) ?? [];
+    children.push(session);
+    index.set(session.parentID, children);
+  }
+  return index;
+}
+
+/**
+ * The tree of a root. With an `index` it walks the children from there (no scan of all sessions
+ * per root); without, it asks the source.
+ */
+export function taskTree(source: TreeSource, rootID: string, index?: ChildIndex): TaskTree {
+  if (!index) {
+    const ids = [rootID, ...source.descendants(rootID).map((descendant) => descendant.id)];
+    return {
+      busy: ids.some((id) => source.serverStatus(id) !== 'idle'),
+      inbox: source.inbox(rootID).length,
+      started: Math.max(0, ...ids.map((id) => source.session(id)?.time.busy ?? 0)),
+    };
+  }
+  let busy = source.serverStatus(rootID) !== 'idle';
+  let started = source.session(rootID)?.time.busy ?? 0;
+  const seen = new Set([rootID]);
+  const pending = [rootID];
+  while (pending.length > 0) {
+    for (const child of index.get(pending.pop() ?? '') ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      pending.push(child.id);
+      busy ||= source.serverStatus(child.id) !== 'idle';
+      started = Math.max(started, child.time.busy ?? 0);
+    }
+  }
+  return { busy, inbox: source.inbox(rootID).length, started };
 }
 
 interface RootState {
@@ -52,6 +93,8 @@ interface RootState {
   quietSince: number | undefined;
   /** The latest execution start seen. */
   started: number;
+  /** The latest execution start when the current or last task became active. */
+  taskStart: number;
 }
 
 export class TaskEndDetector {
@@ -61,16 +104,20 @@ export class TaskEndDetector {
 
   /**
    * The state of a root's tree at `now`. The first observation of a root is a baseline: a tree
-   * that is quiet then has no task, one that works has.
+   * that is quiet then has no task, one that works has. A look after a resync (`reset`) never
+   * counts a newer start as a restart: the times of a snapshot (the server's record) and those of
+   * live events differ, and a turn that began and ended meanwhile is not told.
    */
-  observe(rootID: string, tree: TaskTree, now: number): void {
+  observe(rootID: string, tree: TaskTree, now: number, reset = false): void {
     let record = this.roots.get(rootID);
     if (!record) {
-      record = { active: false, quietSince: undefined, started: tree.started };
+      record = { active: false, quietSince: undefined, started: tree.started, taskStart: 0 };
       this.roots.set(rootID, record);
     }
-    const restarted = tree.started > record.started;
+    const restarted = !reset && tree.started > record.started;
     record.started = Math.max(record.started, tree.started);
+    const becomesActive = !record.active && (tree.busy || tree.inbox > 0 || restarted);
+    if (becomesActive) record.taskStart = record.started;
     if (tree.busy || tree.inbox > 0) {
       record.active = true;
       record.quietSince = undefined;
@@ -94,6 +141,24 @@ export class TaskEndDetector {
       ended.push(rootID);
     }
     return ended;
+  }
+
+  /** The roots with a task under way. */
+  activeRoots(): string[] {
+    return [...this.roots].filter(([, record]) => record.active).map(([rootID]) => rootID);
+  }
+
+  /**
+   * The execution start the root's latest task began with (also after it was reported): the root
+   * ran in that task only if its last idle is not older. 0 for an unknown root.
+   */
+  startOf(rootID: string): number {
+    return this.roots.get(rootID)?.taskStart ?? 0;
+  }
+
+  /** Forgets a root (a deleted session). */
+  forget(rootID: string): void {
+    this.roots.delete(rootID);
   }
 
   /** Milliseconds until the next quiet tree has held long enough; undefined if none waits. */

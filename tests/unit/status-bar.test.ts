@@ -222,7 +222,7 @@ describe('statusBarView with the session counts (SPEC-SES-03)', () => {
   it('is in German with the German bundle', () => {
     const view = statusBarView(CONNECTED, inGerman, { ...SUMMARY, subagents: 2 });
     expect(view.label).toBe(
-      'OpenCode verbunden, 2 geöffnet, 1 in Arbeit, 2 wartend auf Sie, 2 Subagenten aktiv',
+      'OpenCode verbunden, 2 geöffnet, 1 in Arbeit, 2 warten auf Sie, 2 Subagenten aktiv',
     );
     expect(view.tooltip).toContain('| Sitzung | Status | Subagenten |');
     expect(statusBarView(CONNECTED, inGerman, { ...SUMMARY, subagents: 1 }).label).toContain(

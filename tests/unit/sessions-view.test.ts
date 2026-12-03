@@ -222,6 +222,22 @@ describe('SessionsView', () => {
         raw: {},
       });
     const badge = () => treeView().badge;
+    beforeEach(() => {
+      connection.set({ state: 'connected', version: '2.4.2' });
+    });
+
+    it('shows only while connected, like the counts of the Status Bar', () => {
+      fill(session('A', NOW));
+      ask('per_1', 'A');
+      vi.advanceTimersByTime(300);
+      expect(badge()).toEqual({ value: 1, tooltip: '1 session waiting for you' });
+      connection.set({ state: 'connecting' });
+      vi.advanceTimersByTime(300);
+      expect(badge()).toBeUndefined();
+      connection.set({ state: 'connected', version: '2.4.2' });
+      vi.advanceTimersByTime(300);
+      expect(badge()?.value).toBe(1);
+    });
 
     it('has none while nobody waits', () => {
       fill(session('A', NOW), session('B', NOW));

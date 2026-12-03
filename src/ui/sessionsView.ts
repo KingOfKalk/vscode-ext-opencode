@@ -171,7 +171,11 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
    * user (permission, answer or review); none removes it.
    */
   private updateBadge(): void {
-    const count = waitingIDs(this.deps.store, this.deps.rootFolder()).length;
+    // Like the Status Bar counts, only while connected: without a connection they would be stale.
+    const count =
+      this.deps.connection.status.state === 'connected'
+        ? waitingIDs(this.deps.store, this.deps.rootFolder()).length
+        : 0;
     if (count === this.badge) return;
     this.badge = count;
     this.view.badge =

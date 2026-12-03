@@ -120,7 +120,7 @@ async function quickPick(deps: SessionCommandDeps): Promise<void> {
     entries.map((entry) => ({
       // A title like "$(rocket) x" would draw an icon: escape the codicon syntax.
       label: `$(${entry.icon}) ${escapeCodicons(entry.label)}`,
-      description: entry.description,
+      description: escapeCodicons(entry.description),
       detail: entry.detail,
       id: entry.id,
       waiting: entry.waiting,

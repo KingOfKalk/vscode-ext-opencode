@@ -155,7 +155,9 @@ export const mock = {
   /** `window.state.focused`: whether the window has the focus. */
   windowFocused: true,
   /** The button the user clicks in a Notification: given the message and its buttons, the one to click. */
-  answer: undefined as ((message: string, items: string[]) => string | undefined) | undefined,
+  answer: undefined as
+    | ((message: string, items: string[]) => string | undefined | Promise<string | undefined>)
+    | undefined,
   /** What the user picks in `showQuickPick`: given the items, the one to pick. */
   pick: undefined as ((items: unknown[]) => unknown) | undefined,
   /** The options and items of every `showQuickPick`. */

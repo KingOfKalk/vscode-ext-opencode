@@ -314,9 +314,9 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
       );
       const detector = new SignalDetector();
       const ended: Signal[] = [];
-      detector.update(store, Date.now(), true);
-      store.onDidChange(() => {
-        detector.update(store, Date.now());
+      detector.update(store, Date.now(), { quiet: true });
+      store.onDidChange((change) => {
+        detector.update(store, Date.now(), { reset: change.reset, sessionIDs: change.sessionIDs });
       });
       await actions.send(parent, 'PARENT');
       const child = () => store.descendants(parent)[0]?.id ?? '';
