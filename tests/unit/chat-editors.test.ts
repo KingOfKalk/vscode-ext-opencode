@@ -447,9 +447,16 @@ describe('ChatEditors', () => {
       cancel: Mock<ChatActions['cancel']>;
       retry: Mock<ChatActions['retry']>;
       compactAndRetry: Mock<ChatActions['compactAndRetry']>;
+      stopping: (sessionID: string) => boolean;
+      onDidChangeStopping: (listener: (sessionID: string) => void) => { dispose(): void };
     };
+    /** The sessions a Stop is under way for, and whom to tell when that changes. */
+    let stopping: Set<string>;
+    let stoppingChanged: ((sessionID: string) => void) | undefined;
 
     beforeEach(() => {
+      stopping = new Set();
+      stoppingChanged = undefined;
       actions = {
         send: vi.fn<ChatActions['send']>(() => Promise.resolve({ ok: true })),
         cancel: vi.fn<ChatActions['cancel']>(() => Promise.resolve({ ok: true })),
@@ -457,6 +464,11 @@ describe('ChatEditors', () => {
           Promise.resolve({ ok: false, error: 'There is no message to send again.' }),
         ),
         compactAndRetry: vi.fn<ChatActions['compactAndRetry']>(() => Promise.resolve({ ok: true })),
+        stopping: (sessionID) => stopping.has(sessionID),
+        onDidChangeStopping: (listener) => {
+          stoppingChanged = listener;
+          return { dispose: () => (stoppingChanged = undefined) };
+        },
       };
       editors.dispose();
       editors = new ChatEditors({
@@ -647,7 +659,7 @@ describe('ChatEditors', () => {
       expect(mock.executed).toEqual([[COMMANDS.guideOpen, 'provider-login'], [COMMANDS.login]]);
     });
 
-    it('shows Stop while a subagent works, and the requests of the subagents (SPEC-SUB-05)', async () => {
+    it('counts the working subagents apart from the session, and shows their requests (SPEC-CHAT-05, SPEC-SUB-05)', async () => {
       store.applyEvent(
         ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
       );
@@ -664,8 +676,30 @@ describe('ChatEditors', () => {
       );
       vi.advanceTimersByTime(PATCH_INTERVAL_MS);
       const session = patches(panel()).at(-1)?.session;
-      expect(session?.busy).toBe(true);
+      expect(session?.busy).toBeUndefined();
+      expect(session?.subagents).toBe(1);
       expect(session?.pending).toEqual([{ id: 'per_1', kind: 'permission', text: 'read .env' }]);
+    });
+
+    it('SPEC-CHAT-07: says stopping while the actions say a Stop is under way and the tree works', async () => {
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.stopping).toBeUndefined();
+      stopping.add('ses_a');
+      stoppingChanged?.('ses_a');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).at(-1)?.session?.stopping).toBe(true);
+      // The tree is idle: nothing to stop any more, even before the cascade's re-check is over.
+      store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_c', reason: 'user' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const session = patches(panel()).at(-1)?.session;
+      expect(session?.stopping).toBeUndefined();
+      expect(session?.subagents).toBeUndefined();
     });
   });
 

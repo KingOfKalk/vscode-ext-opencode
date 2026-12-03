@@ -190,7 +190,8 @@ describe('chat editor webview', () => {
     // Every state that has buttons: disconnected (Retry) without a provider (its hint), a history
     // with a code block, a failed answer (Retry, Compact and retry), an
     // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
-    // to latest, Send), working with a pending request (Stop twice), and deleted (Close).
+    // to latest, Send), working with a pending request (Stop twice), only subagents working (Stop
+    // in the activity row), and deleted (Close).
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
       ...MESSAGES,
@@ -289,6 +290,9 @@ describe('chat editor webview', () => {
         messages: [],
       }),
     );
+    check();
+    // Only subagents work: Send, and Stop in the activity row.
+    await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
@@ -669,11 +673,17 @@ describe('chat editor webview', () => {
       expect(sent()).toHaveLength(1);
     });
 
-    it('turns Send into Stop while the session or a subagent works, and back (SPEC-CHAT-07)', async () => {
+    it('turns Send into Stop while the session itself works, and back (SPEC-CHAT-07)', async () => {
       await run();
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
-      await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, busy: true, subagents: 1 },
+      });
       expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+      // One Stop: the activity row offers none while the session itself works.
+      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
       posted = [];
       fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
       expect(posted).toEqual([
@@ -691,6 +701,135 @@ describe('chat editor webview', () => {
       });
       expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+    });
+
+    it('SPEC-CHAT-05, -07: while only subagents work, Send stays and the activity row offers Stop', async () => {
+      await run(init({ messages: [] }));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, status: 'done', subagents: 2 },
+      });
+      const activity = root.querySelector<HTMLElement>('[data-oc-id="chat.activity"]');
+      expect(activity?.textContent).toContain('2 subagents are working');
+      const stop = within(activity as HTMLElement).getByRole('button', { name: 'Stop' });
+      expect(stop.getAttribute('data-oc-id')).toBe('chat.activity-stop');
+      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
+      posted = [];
+      fireEvent.click(stop);
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.cancel.command, sessionID: 'ses_a' },
+      ]);
+      // Send goes to the idle parent; OpenCode starts a turn and the subagents run on.
+      typed('meanwhile');
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await host(sendRun);
+      expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text: 'meanwhile' }]);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, status: 'done', subagents: 1 },
+      });
+      expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+        '1 subagent is working',
+      );
+    });
+
+    it('SPEC-CHAT-07: a Stop under way says "Stopping...", does nothing, and is announced once', async () => {
+      await run(init({ messages: [] }));
+      const working = { ...init().session, busy: true as const };
+      await host({ type: 'patch', protocol: PROTOCOL, session: working });
+      const stop = screen.getByRole('button', { name: 'Stop' });
+      expect(stop.getAttribute('aria-disabled')).toBeNull();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...working, stopping: true, statusText: 'Still working' },
+      });
+      const stopping = screen.getByRole('button', { name: 'Stopping...' });
+      // The same element: the focus stays on it.
+      expect(stopping).toBe(stop);
+      expect(stopping.getAttribute('data-oc-state')).toBe('stopping');
+      expect(stopping.getAttribute('aria-disabled')).toBe('true');
+      posted = [];
+      fireEvent.click(stopping);
+      expect(posted).toEqual([]);
+      const polite = root.querySelector('[aria-live="polite"]');
+      expect(polite?.textContent).toBe('Stopping...');
+      const announcement = polite?.querySelector('p');
+      // A second patch while it stops says nothing new: the announcement is not added again.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...working, stopping: true, statusText: 'Still' },
+      });
+      expect(polite?.querySelector('p')).toBe(announcement);
+      // The parent stopped; a subagent still ends its interrupt: Send, and Stopping... in the row.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, status: 'cancelled', subagents: 1, stopping: true },
+      });
+      expect(screen.getByRole('button', { name: 'Send' })).toBe(stop);
+      const row = screen.getByRole('button', { name: 'Stopping...' });
+      expect(row.getAttribute('data-oc-id')).toBe('chat.activity-stop');
+      expect(row.getAttribute('aria-disabled')).toBe('true');
+      // A failed Stop, or an idle tree, ends it: Stop works again.
+      await host({ type: 'patch', protocol: PROTOCOL, session: working });
+      expect(screen.getByRole('button', { name: 'Stop' }).getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('SPEC-CHAT-07: every Stop does nothing while not connected', async () => {
+      await run(
+        init({
+          messages: [],
+          session: {
+            ...init().session,
+            busy: true,
+            pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+          },
+          connection: { state: 'disconnected', text: 'Disconnected', retry: true },
+        }),
+      );
+      const stops = screen.getAllByRole('button', { name: 'Stop' });
+      expect(stops).toHaveLength(2);
+      posted = [];
+      for (const stop of stops) {
+        expect(stop.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(stop);
+      }
+      expect(posted).toEqual([]);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        connection: { state: 'connected', text: '', retry: false },
+      });
+      for (const stop of screen.getAllByRole('button', { name: 'Stop' })) {
+        expect(stop.getAttribute('aria-disabled')).toBeNull();
+      }
+    });
+
+    it('keeps the focus when Stop turns into Send, and hands it to the input box when the row Stop goes', async () => {
+      await run(init({ messages: [] }));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, busy: true },
+      });
+      const stop = screen.getByRole('button', { name: 'Stop' });
+      stop.focus();
+      await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Send' }));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, subagents: 1 },
+      });
+      screen.getByRole('button', { name: 'Stop' }).focus();
+      await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('textbox'));
     });
 
     it("shows the error block with the cause, OpenCode's message and Retry (SPEC-CHAT-16 AC-1)", async () => {

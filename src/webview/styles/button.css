@@ -49,8 +49,8 @@
   }
 }
 
-.vscode-high-contrast .oc-stop-button,
-.vscode-high-contrast-light .oc-stop-button {
+body.vscode-high-contrast .oc-stop-button,
+body.vscode-high-contrast-light .oc-stop-button {
   border: 1px solid var(--vscode-contrastBorder);
 }
 

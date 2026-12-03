@@ -290,13 +290,19 @@ describe('incomplete messages (SPEC-API-09)', () => {
 describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', () => {
   const input = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
 
-  it('says busy while the session or a subagent works, with the retry OpenCode scheduled', () => {
+  it('SPEC-CHAT-05, -07: busy is the session itself, its working subagents are counted apart, with the retry OpenCode scheduled', () => {
     const store = storeWith('T');
     store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
-    expect(viewSession(store, input).busy).toBeUndefined();
+    store.applyEvent(ev('session.created', { sessionID: 'ses_d', parentID: 'ses_c' }));
+    expect(viewSession(store, input)).not.toHaveProperty('busy');
+    expect(viewSession(store, input)).not.toHaveProperty('subagents');
+    // Only subagents work (in the background, SPEC-SUB-04): Send stays.
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
-    expect(viewSession(store, input).busy).toBe(true);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_d' }));
+    expect(viewSession(store, input)).toMatchObject({ subagents: 2 });
+    expect(viewSession(store, input)).not.toHaveProperty('busy');
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    expect(viewSession(store, input)).toMatchObject({ busy: true, subagents: 2 });
     store.applyEvent(ev('session.retry.scheduled', { sessionID: 'ses_a', attempt: 3, at: 9_000 }));
     // The time left by the host's clock: the webview counts down from it.
     expect(viewSession(store, { ...input, now: 6_000 }).retry).toEqual({
@@ -304,7 +310,22 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       remainingMs: 3_000,
     });
     // A deleted session offers nothing.
-    expect(viewSession(store, { ...input, deleted: true }).busy).toBeUndefined();
+    const deleted = viewSession(store, { ...input, deleted: true, stopping: true });
+    expect(deleted).not.toHaveProperty('busy');
+    expect(deleted).not.toHaveProperty('subagents');
+    expect(deleted).not.toHaveProperty('stopping');
+  });
+
+  it('SPEC-CHAT-07: says stopping while a Stop is under way and the tree still works', () => {
+    const store = storeWith('T');
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    // Nothing works: nothing to stop.
+    expect(viewSession(store, { ...input, stopping: true })).not.toHaveProperty('stopping');
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    expect(viewSession(store, input)).not.toHaveProperty('stopping');
+    expect(viewSession(store, { ...input, stopping: true }).stopping).toBe(true);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    expect(viewSession(store, { ...input, stopping: true }).stopping).toBe(true);
   });
 
   it('names the requests of the session and its subagents, not those of others, cut at 200 characters', () => {
