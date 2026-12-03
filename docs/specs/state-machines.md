@@ -364,7 +364,7 @@ stateDiagram-v2
 | `interrupted` | `circle-slash` "Interrupted"; ring dot |
 
 - A step that ends while one of its tool calls has had no result yet ends the call's part but keeps its status, so the row may keep "Running" (#64, to be probed).
-- A `subagent` call is "Done" at once: the tool only starts the subagent, which runs on in the background. The row does not show the subagent's own status and duration yet (#66).
+- A `subagent` call ends at once: the tool only starts the subagent, which runs on in the background. Once the store knows the subagent, its row shows the subagent's status instead of the call's (SPEC-SUB-02): "Working..." (running dot) while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (after a Stop) or "Interrupted" (the server ended), with the subagent's run as the duration once it ended. The status element carries it as `data-oc-state` (`working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted`); the part keeps the call's own state `completed`.
 
 ## 11. Send and Stop
 
@@ -446,7 +446,7 @@ stateDiagram-v2
 - Stop on an idle tree does nothing. A second Stop while one is on its way joins it.
 - A message sent during the cascade ends the watch, so its turn runs; the working subagents of the stopped turn are interrupted all the same.
 - After the subagents and again after the re-check, the permission requests of the tree are listed again, and those OpenCode no longer has disappear from the pending area: an interrupt sends no reply event.
-- After a Stop the parent does not answer by itself; it learns of the cancelled subagent with the next message. The subagent's row in the parent does not show this yet (#66).
+- After a Stop the parent does not answer by itself; it learns of the cancelled subagent with the next message. The subagent's row in the parent says "Cancelled" with how long the subagent ran (section 10).
 
 | Step | What the user sees |
 | --- | --- |

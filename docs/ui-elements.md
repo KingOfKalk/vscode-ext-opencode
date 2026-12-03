@@ -92,7 +92,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.tool-icon` | Tool icon | tool button | the codicon of the tool | – |
 | `chat.tool-name` | Tool name | tool button | the name of the tool | – |
 | `chat.tool-target` | Tool target | tool button | what the call works on (SPEC-CHAT-04) | – |
-| `chat.tool-status` | Tool status | tool button | the status in words. In a `subagent` row whose child session is known, the child's (SPEC-SUB-02): "Working..." while it works, "Waiting for you" while it waits for a permission or an answer, then "Done", "Failed", "Cancelled" (stopped) or "Interrupted" (the server ended); the state says which. Other rows have no state | `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
+| `chat.tool-status` | Tool status | tool button | the status in words. In a `subagent` row whose child session is known, the child's (SPEC-SUB-02): "Working..." while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (stopped) or "Interrupted" (the server ended); the state says which. Other rows have no state | `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
 | `chat.tool-status-icon` | Tool status icon | tool status | spinner, check, error or slashed circle; a bell while a subagent waits for you | – |
 | `chat.tool-duration` | Duration | tool button | how long the call took, once it ended; in a `subagent` row with its child's status, how long the child ran, once it ended | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |

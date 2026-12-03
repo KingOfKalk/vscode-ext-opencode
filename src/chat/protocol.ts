@@ -21,6 +21,9 @@ export type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'err
  *
  * 2: `ViewSession.busy` is the session's own status, no longer its tree's; `subagents` and
  * `stopping` are new (SPEC-CHAT-05, -07).
+ * Still 2 with `ViewTool.subagent` and `ChatStrings.subagentStatus` (SPEC-SUB-02): nothing is
+ * misread. An older webview ignores `subagent` and shows the call as before; an older host never
+ * sends `subagent`, so its strings are never looked up without `subagentStatus`.
  */
 export const PROTOCOL = 2;
 
@@ -238,8 +241,8 @@ export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error' | '
 
 /**
  * The status of the child session a `subagent` call started (SPEC-SUB-02, the status line of
- * v0.2.0): `working` while it works, `waiting` while it waits for a permission or an answer, then
- * how it ended; `interrupted`: the instance ended while it worked (SPEC-INST-07).
+ * v0.2.0): `working` while it works, `waiting` while it waits for a permission, an answer or a
+ * review, then how it ended; `interrupted`: the instance ended while it worked (SPEC-INST-07).
  */
 export type ViewSubagentStatus =
   'working' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'interrupted';

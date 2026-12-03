@@ -322,6 +322,13 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
 
       expect(await actions.cancel(parent)).toEqual({ ok: true });
       await until('the tree stopped', () => !store.treeBusy(parent), 3_000);
+      // The interrupt sends no `permission.replied`: the request goes with the cascade's list of
+      // the pending requests, after the subagents or at the re-check (SPEC-SUB-05).
+      await until(
+        'the row says cancelled',
+        () => subagentRow(setup, parent)?.subagent === 'cancelled',
+        RECHECK_MS + 2_000,
+      );
       expect(subagentRow(setup, parent)).toMatchObject({
         status: 'completed',
         subagent: 'cancelled',

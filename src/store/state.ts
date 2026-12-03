@@ -43,6 +43,14 @@ export interface StoreChange {
 /** The last version handed out: versions grow across all logs, so a new log has new ones. */
 let lastVersion = 0;
 
+/** The changes of a child session that its `subagent` row in the parent shows (SPEC-SUB-02). */
+const SUBAGENT_ROW_KINDS: ReadonlySet<ChangeKind> = new Set([
+  'status',
+  'permissions',
+  'forms',
+  'flags',
+]);
+
 /**
  * The messages of one session in the order they happened, each with a version that changes with
  * every change of the message: a view compares only the messages whose version it has not seen
@@ -141,13 +149,15 @@ export class StoreState {
     this.kinds.add(kind);
     if (sessionID === undefined) return;
     this.touched.add(sessionID);
-    if (kind !== 'messages' && kind !== 'inbox') this.touchSubagentRows(sessionID);
+    if (SUBAGENT_ROW_KINDS.has(kind)) this.touchSubagentRows(sessionID);
   }
 
   /**
    * The `subagent` row of a child shows its status and duration (SPEC-SUB-02): a change of the
-   * child's status, record, requests or flags is a change of the parent's messages that have a
-   * `subagent` call naming it, so a view builds them again (their version changes).
+   * child's status, requests or flags, or its removal, is a change of the parent's messages that
+   * have a `subagent` call naming it, so a view builds them again (their version changes). The
+   * outcome and the busy and idle times the row reads change only with a `status` touch (the
+   * execution events; a snapshot resets everything).
    */
   private touchSubagentRows(childID: string): void {
     const parentID = this.sessions.get(childID)?.parentID;
