@@ -79,7 +79,7 @@ relates_to: [overview.md, chat-editor.md]
 
 **Traces:** NFR-SEC-03, NFR-SEC-04
 
-- Provider credentials stay in OpenCode (its own credential store). The extension stores no credentials in v1; the instance password is ephemeral and in memory only (SPEC-INST-03). If a later feature needs to store a secret (e.g. FR-CON-03 password), it uses `ExtensionContext.secrets`.
+- Provider credentials stay in OpenCode (its own credential store). Logins made with `opencode.auth.login` (SPEC-CFG-09, OS-5) are therefore in the OpenCode database that the extension creates per workspace, `<storageUri>/opencode/opencode.db` (SPEC-INST-03, SPEC-INST-14), not in VSCode secret storage; this deviates from the wording of NFR-SEC-03, see the erratum in `traceability.md`. The extension itself stores no credentials in v1; the instance password is ephemeral and in memory only (SPEC-INST-03). If a later feature needs to store a secret (e.g. FR-CON-03 password), it uses `ExtensionContext.secrets`.
 - No telemetry in v1. No network calls by the extension itself other than to its own OpenCode instance. If telemetry is added later, it requires `opencode.telemetry.enabled` (default `false`) and VSCode's `telemetry.telemetryLevel`.
 
 **Acceptance criteria**
