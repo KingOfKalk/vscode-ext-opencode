@@ -32,7 +32,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * sends `subagent`, so its strings are never looked up without `subagentStatus`.
  * 3: a permission request in `ViewSession.pending` is a card the user answers (SPEC-PERM-02,
  * -08): an older webview would name it read-only and tell the user this version cannot answer
- * it, and an older host would drop the answers of a newer webview.
+ * it, and an older host would drop the answers of a newer webview. The tool status `waiting`
+ * (a call whose permission request is pending, #94) belongs to this version too.
  */
 export const PROTOCOL = 3;
 
@@ -321,8 +322,12 @@ export interface ViewConnection {
   noProvider?: true;
 }
 
-/** `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). */
-export type ViewToolStatus = 'streaming' | 'running' | 'completed' | 'error' | 'interrupted';
+/**
+ * `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). `waiting`: the
+ * call runs but its permission request is pending: "Waiting for you" (SPEC-PERM-08, #94).
+ */
+export type ViewToolStatus =
+  'streaming' | 'running' | 'waiting' | 'completed' | 'error' | 'interrupted';
 
 /**
  * The status of the child session a `subagent` call started (SPEC-SUB-02, the status line of

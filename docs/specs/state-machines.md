@@ -371,12 +371,15 @@ stateDiagram-v2
 
 ### Tool call
 
-A tool call first streams its input, then runs, then ends with its result or an error (`ToolStatus`). If the server ends first, the view shows it as interrupted (a view status only, `ViewToolStatus`).
+A tool call first streams its input, then runs, then ends with its result or an error (`ToolStatus`). If the server ends first, the view shows it as interrupted, and while a permission request of the call is pending as waiting (view statuses only, `ViewToolStatus`).
 
 ```mermaid
 stateDiagram-v2
   [*] --> streaming: input started
   streaming --> running: tool called
+  running --> waiting: permission request pending (view only)
+  waiting --> running: request allowed, withdrawn or answered elsewhere
+  waiting --> error: request denied, tool failed
   running --> completed: tool succeeded
   running --> error: tool failed
   streaming --> interrupted: server ended first
@@ -387,10 +390,12 @@ stateDiagram-v2
 | --- | --- |
 | `streaming` | `loading~spin` "Preparing" |
 | `running` | `loading~spin` "Running"; the activity row says "Working: read src/a.ts" (tool and target) |
+| `waiting` | `bell` "Waiting for you"; running dot; the card above the input box asks |
 | `completed` | `check` "Done" and the duration; green dot |
 | `error` | `error` "Failed"; expanded, the error; red diamond dot |
 | `interrupted` | `circle-slash` "Interrupted"; ring dot |
 
+- A call whose permission request is pending (its `source` names the call, SPEC-PERM-08) shows `waiting` while the request is pending, whichever session asked, so also a subagent's call in its own chat editor. The store builds the message again when the request comes or goes (`touchRequestRow`); the row is `running` again after Allow once, shows its end state after a deny (the call fails with `aborted` or the feedback), and shows nothing stale after a withdrawal or an answer in another client (those leave their note). Only a call that streams or runs waits; the card keeps its own announcement, the row adds none.
 - A stopped or failed step always closes its tool calls: OpenCode sends `session.tool.failed` for every call that has no result yet (input still streaming, waiting for a permission, or running) before `session.step.failed`, and the durable record has the call as `error` (2.4.1–2.4.3, `probes-tools`, issue #64). A Stop gives the error `aborted` ("Tool execution interrupted"), or `tool.execution` for a running shell call; a provider connection that breaks while the step streams its tool call gives `provider.transport`. The row therefore ends as "Failed", live and after a resync, never as a "Running" or "Preparing" that stays. `finishParts` (`src/store/reduce.ts`) ends only the part's streaming state and keeps the call's status, so it is a fallback for an event OpenCode does not send. Only the server ending first (`endInstance`, SPEC-API-09) leaves a call open, and that shows "Interrupted".
 - A `subagent` call ends at once: the tool only starts the subagent, which runs on in the background. Once the store knows the subagent, its row shows the subagent's status instead of the call's (SPEC-SUB-02): "Working..." (running dot) while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (after a Stop) or "Interrupted" (the server ended), with the subagent's run as the duration once it ended. The status element carries it as `data-oc-state` (`working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted`); the part keeps the call's own state `completed`.
 

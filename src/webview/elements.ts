@@ -83,7 +83,7 @@ export const ELEMENT_STATES = {
   'chat.reasoning-toggle': ['expanded'],
   'chat.disclosure-icon': [],
   'chat.reasoning-text': [],
-  'chat.tool-part': ['streaming', 'running', 'completed', 'error', 'interrupted'],
+  'chat.tool-part': ['streaming', 'running', 'waiting', 'completed', 'error', 'interrupted'],
   'chat.tool-toggle': ['expanded'],
   'chat.tool-icon': [],
   'chat.tool-name': [],

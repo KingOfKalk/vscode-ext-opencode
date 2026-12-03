@@ -98,7 +98,7 @@ From top to bottom:
 **Traces:** FR-CHAT-02, FR-CHAT-04, NFR-COMP-02
 
 - Text parts stream character deltas as they arrive. Reasoning parts stream into a "Thinking" block, expanded while streaming and collapsed when the step ends; once the reasoning ended, the block says how long it took ("Thought for N s"). A reasoning part without text has nothing to open: it is a plain row without toggle, "Thinking..." while it streams, then "Thought for N s".
-- Each tool call is one block: icon, tool name, target, status (running, done, failed), duration. Collapsed by default; expanded it shows input and output (output truncated after 200 lines with "Show all"). A Stop or a failed step always closes the calls it leaves open (`session.tool.failed` comes before `session.step.failed`, 2.4.1–2.4.3, `probes-tools`): the block shows "Failed", not "Running" or "Preparing", live and after a resync.
+- Each tool call is one block: icon, tool name, target, status (running, done, failed; "Waiting for you" while a permission request of the call is pending, SPEC-PERM-08), duration. Collapsed by default; expanded it shows input and output (output truncated after 200 lines with "Show all"). A Stop or a failed step always closes the calls it leaves open (`session.tool.failed` comes before `session.step.failed`, 2.4.1–2.4.3, `probes-tools`): the block shows "Failed", not "Running" or "Preparing", live and after a resync.
 - Target per known tool (v2.4.x names; unknown tools use the generic rule):
 
 | Tool | Target shown |
