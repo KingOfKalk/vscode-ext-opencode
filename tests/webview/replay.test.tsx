@@ -102,18 +102,19 @@ describe(`a recorded turn of OpenCode ${fixture.opencode}`, () => {
     for (const event of events.slice(1)) {
       store.applyEvent(event);
       await flush();
-      const thinking = screen.queryByRole('button', { name: 'Thinking' });
+      const thinking = screen.queryByRole('button', { name: /^(Thinking|Thought)/ });
       if (thinking?.getAttribute('aria-expanded') === 'true') sawThinkingOpen = true;
       const answer = root.querySelector('[data-oc-id="chat.text-part"][data-oc-state="streaming"]');
       if (answer) streamed.add(answer.textContent?.length ?? 0);
     }
     // The answer grew delta by delta.
     expect(streamed.size).toBeGreaterThan(2);
-    // SPEC-CHAT-04 AC-2: expanded while the step streamed, collapsed after it.
+    // SPEC-CHAT-04 AC-2: expanded while the step streamed, collapsed after it, with how long it
+    // took from the times of its events.
     expect(sawThinkingOpen).toBe(true);
-    expect(screen.getByRole('button', { name: 'Thinking' }).getAttribute('aria-expanded')).toBe(
-      'false',
-    );
+    expect(
+      screen.getByRole('button', { name: /^Thought for [\d.]+ s$/ }).getAttribute('aria-expanded'),
+    ).toBe('false');
     // One block per call, collapsed, with its target, status and duration (SPEC-CHAT-04 AC-1).
     expect(toolButtons()).toEqual([
       expect.stringMatching(/^read notes\.txt, Done, [\d.]+ s$/),

@@ -1,4 +1,7 @@
-/* Buttons in VS Code's button colours, and buttons that look like a link: Copy, Show all. */
+/*
+ * Buttons in VS Code's button colours, buttons that look like a link (Show all), and icon buttons
+ * as in VS Code's toolbars (Copy).
+ */
 
 .oc-button {
   min-height: var(--oc-row-height);
@@ -34,5 +37,21 @@
   &:hover {
     color: var(--vscode-textLink-activeForeground);
     text-decoration: underline;
+  }
+}
+
+.oc-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--oc-space-half);
+  border: 1px solid transparent;
+  border-radius: var(--oc-radius-small);
+  background: none;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  cursor: pointer;
+
+  &:hover {
+    background: var(--vscode-toolbar-hoverBackground);
   }
 }

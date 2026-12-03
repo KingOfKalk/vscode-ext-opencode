@@ -1,7 +1,9 @@
 // The messages of the history (SPEC-CHAT-03, SPEC-CHAT-04, SPEC-API-08, SPEC-API-09, SPEC-PLAT-03):
 // one `article` per message with its heading; text as Markdown; reasoning in a "Thinking" block,
-// expanded while its step runs and collapsed afterwards; one collapsed block per tool call (icon,
-// name, target, status, duration; expanded: input and output, the output cut after 200 lines);
+// expanded while its step runs and collapsed afterwards, or a plain row when it has no text (a
+// provider that keeps it to itself): "Thinking...", then "Thought for N s"; one collapsed block
+// per tool call (icon, name, target, status, duration; expanded: input and output, the output cut
+// after 200 lines);
 // a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
 // `aria-expanded`; they run `opencode.chat.toggleBlock` through the host (FR-UI-01), and the host
 // has the webview carry it out (`run`, app.tsx). The user's choice wins over the default. An answer
@@ -15,7 +17,8 @@ import {
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
-import { type ElementId, type ElementState, elementProps } from './elements';
+import { Codicon } from './codicon';
+import { type ElementState, elementProps } from './elements';
 import { Gap, Markdown, type MarkdownContext } from './markdown';
 import { format } from './state';
 
@@ -38,14 +41,6 @@ export interface PartsContext {
   retrying: boolean;
   /** Runs the command of a button (FR-UI-01). */
   command: (action: WebviewAction, args?: { block?: string; message?: string }) => void;
-}
-
-/** A codicon (the icon font's own `codicon codicon-*` classes); `~spin` spins it. */
-export function Codicon({ id, name }: { id: ElementId; name: string }) {
-  const [icon, modifier] = name.split('~');
-  const classes = ['codicon', `codicon-${icon ?? ''}`];
-  if (modifier) classes.push(`codicon-modifier-${modifier}`);
-  return <span {...elementProps(id)} class={classes.join(' ')} aria-hidden="true" />;
 }
 
 type DotState = ElementState<'chat.step-dot'> | undefined;
@@ -283,6 +278,23 @@ function PartView({
         </div>
       );
     case 'reasoning': {
+      // "Thought for 4.2 s" once it ended, "Thought" without a duration (SPEC-CHAT-04).
+      const ended =
+        part.duration === undefined
+          ? strings.thought
+          : format(strings.thoughtFor, seconds(part.duration, context));
+      // Whatever can be opened has content: without text (a provider that keeps its reasoning to
+      // itself), a plain row with no toggle, no disclosure and no body.
+      if (part.text.trim() === '') {
+        return (
+          <div {...elementProps('chat.reasoning-part', part.state)} class="oc-step oc-reasoning">
+            <StepDot state={REASONING_DOTS[part.state]} />
+            <p {...elementProps('chat.reasoning-row')} class="oc-part-label oc-reasoning-row">
+              {part.state === 'streaming' ? strings.thinkingNow : ended}
+            </p>
+          </div>
+        );
+      }
       const block = blockKey(message.id, 'reasoning', index);
       // SPEC-CHAT-04 AC-2: expanded while its step runs, collapsed when it ended.
       const open =
@@ -296,7 +308,7 @@ function PartView({
           <StepDot state={REASONING_DOTS[part.state]} />
           <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
             <Disclosure id="chat.reasoning-toggle" open={open} block={block} context={context}>
-              {strings.thinking}
+              {part.state === 'streaming' ? strings.thinking : ended}
             </Disclosure>
           </h3>
           {open && (
