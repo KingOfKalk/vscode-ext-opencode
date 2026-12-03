@@ -449,8 +449,13 @@ jobs:
       - name: Install Chromium
         id: browser
         run: npx playwright install --with-deps chromium 2>&1 | tee "$RUNNER_TEMP/logs/browser.log"
+      # No Chromium sandbox: the runner image restricts unprivileged user namespaces, which it needs
+      # (as the Smoke job runs VS Code with --no-sandbox). The page is the harness with fixtures, no
+      # untrusted content.
       - name: E2E tests
         id: e2e
+        env:
+          E2E_NO_SANDBOX: '1'
         run: npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
       # Screenshots of every state in the three themes, for a look by eye: no visual diff.
       - name: Upload the screenshots

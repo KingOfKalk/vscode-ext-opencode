@@ -19,8 +19,8 @@ export default defineConfig({
     viewport: { width: 800, height: 1000 },
     locale: 'en',
     deviceScaleFactor: 1,
-    // The sandbox needs user namespaces, which a plain container does not allow: the local
-    // container run sets this, CI does not.
+    // The sandbox needs unprivileged user namespaces, which a plain container and the CI runners do not
+    // allow: the local container run and the E2E job set this, the sandbox stays on otherwise.
     launchOptions: { chromiumSandbox: process.env.E2E_NO_SANDBOX !== '1' },
   },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
