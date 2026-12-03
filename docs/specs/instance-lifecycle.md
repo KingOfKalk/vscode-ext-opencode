@@ -6,19 +6,21 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
 traces: [FR-CON-01, FR-CON-02, FR-CON-06, FR-CON-07, FR-CON-09, FR-CON-10, FR-CON-11, FR-CON-12, FR-CON-14, NFR-SEC-01, NFR-SEC-02, NFR-SEC-05, NFR-ENV-01, NFR-ENV-02, NFR-ENV-03, NFR-COMP-01, NFR-REL-04, NFR-REL-07, NFR-PERF-03]
 extension_points: [FR-CON-03, FR-CON-08]
-relates_to: [overview.md, api-client-state.md, client-instructions-config.md]
+relates_to: [overview.md, api-client-state.md, client-instructions-config.md, state-machines.md]
 ---
 
 # Spec: Instance lifecycle
 
 The instance manager owns the OpenCode child process of one window: finding and checking the binary, starting it with its own database, keeping it alive, ending it with the extension host, and recovering sessions that were running when the previous instance ended.
+
+The instance lifecycle, the version check and the Workspace Trust gate as the code builds them, with what the user sees in each state: [state-machines.md](state-machines.md#2-instance-lifecycle).
 
 ## State model
 
@@ -28,18 +30,21 @@ stateDiagram-v2
   Idle --> Untrusted: workspace not trusted
   Untrusted --> Idle: trust granted
   Idle --> Checking: first use (view container or session opened)
-  Checking --> Failed: binary missing or too old
+  Checking --> Failed: binary missing, unusable or too old
   Checking --> Starting: binary ok
   Starting --> Running: url line received, /api/info ok
   Starting --> Failed: timeout or exit
   Running --> Restarting: unexpected exit (auto) or restart command
+  Running --> Failed: third crash within 2 minutes
   Restarting --> Starting
   Running --> Stopped: stop command
   Stopped --> Starting: any use or restart command
   Failed --> Checking: retry
 ```
 
-The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting; `connected` while Running and the event stream is up; `error` while Failed or Untrusted; `disconnected` while Stopped).
+The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting, and while Running until the event stream is up and resynced; `connected` while Running and the event stream is up; `error` while Failed or Untrusted; `disconnected` while Idle or Stopped).
+
+v0.2.0 has no stop or restart command (SPEC-INST-08 comes with v0.3.0): Stopped is reached only when the extension host ends.
 
 ## SPEC-INST-01 Binary resolution and version check
 
@@ -163,7 +168,7 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 
 - **Running set:** the extension keeps the IDs of sessions with status `busy` or `retry` in `workspaceState` (`opencode.runningSessions`), updated on every status change.
 - **Fallback check:** because `workspaceState` can lose its last write on a crash, the extension also treats a root session as running if its `time.busy` is set and later than its `time.idle` (or `time.idle` is missing). The last assistant message is no reliable sign: after stdin EOF OpenCode marks it `aborted` with `time.completed`, after a kill there may be none (2.4.1–2.4.3, `probes-session` "continues cleanly with a new prompt after the instance ended by stdin EOF" and "... after the instance was killed").
-- **On Running** (first start, restart, reload): for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with the "cancelled" icon, glossary "Session status") and clears the ID from the set.
+- **On Running** (first start, restart, reload): for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with its own icon `debug-disconnect`, SPEC-SES-01; glossary "Session status") and clears the ID from the set.
 - **Offer to continue:** the session's row in the Sessions view and its chat editor show "Interrupted when OpenCode stopped" with an action "Continue". "Continue" sends the message `Continue where you left off.` (localized label, English prompt text) with `POST /api/session/{sessionID}/prompt`. The user can instead type their own message; any new message clears `interrupted`.
 - Pending permissions and forms of interrupted sessions are not shown. They are gone after the restart (2.4.1–2.4.3, same tests); the extension still withdraws any that the resync returns for an interrupted session.
 
