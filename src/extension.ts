@@ -5,7 +5,9 @@ import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import { registerSessionCommands } from './sessions/commands';
 import { SessionsView } from './ui/sessionsView';
-import { versionMessage } from './version';
+import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
+
+const t = vscode.l10n.t;
 
 let host: InstanceHost | undefined;
 
@@ -15,8 +17,11 @@ let host: InstanceHost | undefined;
  */
 export function activate(context: vscode.ExtensionContext): void {
   const { version } = context.extension.packageJSON as { version: string };
+  const commit = buildCommit(context.extension.packageJSON);
   host = new InstanceHost(context);
-  host.logger.info(`OpenCode extension ${version} activated; the server starts on first use`);
+  host.logger.info(
+    `OpenCode extension ${extensionVersionLabel(version, commit)} activated; the server starts on first use`,
+  );
   const sessions = new SessionsView({
     store: host.store,
     connection: host.connection,
@@ -61,10 +66,27 @@ export function activate(context: vscode.ExtensionContext): void {
       openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
+      const message = versionMessage(
+        {
+          extension: version,
+          commit,
+          server: serverVersion(instance.manager),
+          vscode: vscode.version,
+        },
+        t,
+      );
       // Not awaited: the promise ends only when the user closes the message.
-      void vscode.window.showInformationMessage(versionMessage(version));
+      void showVersion(message);
     }),
   );
+}
+
+/** The Show Version message; Copy puts its text on the clipboard, for a bug report. */
+async function showVersion(message: string): Promise<void> {
+  const copy = t('Copy');
+  if ((await vscode.window.showInformationMessage(message, copy)) === copy) {
+    await vscode.env.clipboard.writeText(message);
+  }
 }
 
 /** Ends the own instance (SPEC-INST-05): stdin closed, SIGTERM after 2 s, SIGKILL after 2 s more. */

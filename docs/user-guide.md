@@ -215,6 +215,14 @@ The error block in the chat editor names the cause. What to do:
 - **OpenCode: Show Log** opens the "OpenCode" output channel: what the extension does, at the log level of VS Code (**Developer: Set Log Level...**). Prompts, answers, file contents, the server password and credentials are never written to it.
 - **OpenCode: Show Server Log** opens the "OpenCode Server" output channel: the log of the OpenCode server. Its detail follows the same log level (Trace and Debug log at OpenCode's `DEBUG`); a change applies at the next server start.
 
+### Which version runs
+
+To report a problem, run **OpenCode: Show Version** and choose **Copy**: it copies a line like `OpenCode extension 0.1.0 (build c593eff) · OpenCode server 2.4.3 · VS Code 1.95.0` for your report.
+
+- **(build c593eff)**: a test build from CI, made of that commit; its `.vsix` is the artifact `vsix-c593eff`. A release has no build part.
+- **OpenCode server not started**: no server has started in this window yet. **(not running)** after the server version: the version OpenCode reported when it was last checked; the server does not run now.
+- After installing another `.vsix`, reload the window (**Developer: Reload Window**). Until then the window runs the build from before, and Show Version and the first line of the "OpenCode" log name that one.
+
 ### OpenCode was not found or is too old
 
 The error offers three actions: **Open install guide** (this page), **Set path** (opens the `opencode.binaryPath` setting) and **Retry**. Install or update OpenCode, or point the setting at the binary, then choose **Retry** or run **OpenCode: Retry Starting the Server**.

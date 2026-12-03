@@ -1,6 +1,9 @@
-// Compares the file list of a .vsix against the exact expected contents.
-// Usage: node scripts/check-vsix.mjs <file.vsix>
-// Exits 1 on any missing or unexpected file, or on any failure to read the archive.
+// Compares the file list of a .vsix against the exact expected contents, and its build commit.
+// Usage: node scripts/check-vsix.mjs [--commit <sha>] <file.vsix>
+// With --commit the packaged package.json must name that commit in `build.commit` (a CI build,
+// scripts/package.mjs); without, it must name none (a local or release build).
+// Exits 1 on any missing or unexpected file, a wrong build commit, or any failure to read the
+// archive.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -58,26 +61,82 @@ export function compareListing(actual, required, optional) {
 }
 
 /**
- * @param {string} vsixPath
- * @returns {string[]}
+ * What is wrong with the build commit of a packaged package.json; undefined if nothing is.
+ * @param {unknown} manifest the parsed package.json
+ * @param {string | undefined} expected the commit of `--commit`; undefined: there may be none
+ * @returns {string | undefined}
  */
-function listArchive(vsixPath) {
-  const result = spawnSync('unzip', ['-Z1', vsixPath], { encoding: 'utf8' });
+export function buildCommitProblem(manifest, expected) {
+  const build =
+    typeof manifest === 'object' && manifest !== null && 'build' in manifest
+      ? manifest.build
+      : undefined;
+  if (expected === undefined) {
+    return build === undefined ? undefined : `build: expected none, found ${JSON.stringify(build)}`;
+  }
+  const commit =
+    typeof build === 'object' && build !== null && 'commit' in build ? build.commit : undefined;
+  return commit === expected
+    ? undefined
+    : `build.commit: expected ${expected}, found ${JSON.stringify(commit) ?? 'none'}`;
+}
+
+/**
+ * The arguments `[--commit <sha>] <file.vsix>`; undefined if they are not that.
+ * @param {readonly string[]} args
+ * @returns {{ vsixPath: string, commit: string | undefined } | undefined}
+ */
+export function parseArgs(args) {
+  const [first, second, third] = args;
+  if (args.length === 1 && first !== undefined && !first.startsWith('-')) {
+    return { vsixPath: first, commit: undefined };
+  }
+  if (
+    args.length === 3 &&
+    first === '--commit' &&
+    second !== undefined &&
+    /^[0-9a-f]{40}$/.test(second) &&
+    third !== undefined
+  ) {
+    return { vsixPath: third, commit: second };
+  }
+  return undefined;
+}
+
+/**
+ * @param {string[]} args
+ * @returns {string} the standard output
+ */
+function unzip(args) {
+  const result = spawnSync('unzip', args, { encoding: 'utf8' });
   if (result.error) {
     throw new Error(`cannot run unzip: ${result.error.message}`);
   }
   if (result.status !== 0) {
     throw new Error(`unzip failed (exit ${String(result.status)}): ${result.stderr.trim()}`);
   }
-  return result.stdout.split('\n').filter((line) => line !== '');
+  return result.stdout;
+}
+
+/**
+ * @param {string} vsixPath
+ * @returns {string[]}
+ */
+function listArchive(vsixPath) {
+  return unzip(['-Z1', vsixPath])
+    .split('\n')
+    .filter((line) => line !== '');
 }
 
 function main() {
-  const vsixPath = process.argv[2];
-  if (!vsixPath) {
-    console.error('usage: node scripts/check-vsix.mjs <file.vsix>');
+  const parsed = parseArgs(process.argv.slice(2));
+  if (!parsed) {
+    console.error(
+      'usage: node scripts/check-vsix.mjs [--commit <40-character commit SHA>] <file.vsix>',
+    );
     return 1;
   }
+  const { vsixPath, commit } = parsed;
   const { missing, unexpected } = compareListing(
     listArchive(vsixPath),
     REQUIRED_FILES,
@@ -90,6 +149,17 @@ function main() {
     return 1;
   }
   console.log(`${vsixPath}: contents match the expected list`);
+  const problem = buildCommitProblem(
+    JSON.parse(unzip(['-p', vsixPath, 'extension/package.json'])),
+    commit,
+  );
+  if (problem) {
+    console.error(`${vsixPath}: ${problem}`);
+    return 1;
+  }
+  console.log(
+    `${vsixPath}: ${commit === undefined ? 'no build commit' : `build commit ${commit}`}`,
+  );
   return 0;
 }
 

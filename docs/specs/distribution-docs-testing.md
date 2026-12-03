@@ -24,7 +24,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 - Public GitHub repository from the first commit, MIT license (`LICENSE`), `README.md`, `CONTRIBUTING.md`, `docs/` for the user guide, the PRD (`docs/prd/`) and the specs (`docs/specs/`).
 - Conventional Commits, branch names `<type>/<issue-number>-<slug>`, pull requests as drafts first (ADR-1).
-- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build, and a smoke test of the `.vsix` in the minimum and the latest stable VS Code (checks `Smoke (1.95.0)` and `Smoke (stable)`).
+- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build (the `.vsix` records the commit under test, which Show Version names, SPEC-SES-06; a release `.vsix` records none), and a smoke test of the `.vsix` in the minimum and the latest stable VS Code (checks `Smoke (1.95.0)` and `Smoke (stable)`).
 
 ## SPEC-DIST-02 Release package
 
