@@ -198,6 +198,49 @@ describe('viewMessages (SPEC-CHAT-02, SPEC-CHAT-04)', () => {
     ]);
   });
 
+  it('gives reasoning that ended its duration, for "Thought for N s" (SPEC-CHAT-04, #44)', () => {
+    const reasoning = (
+      state: 'streaming' | 'done' | 'incomplete',
+      time?: { created?: number; completed?: number },
+    ) => ({
+      kind: 'reasoning' as const,
+      ordinal: 0,
+      text: '',
+      state,
+      ...(time ? { time } : {}),
+    });
+    const parts = viewMessage(
+      {
+        kind: 'assistant',
+        id: 'msg_1',
+        parts: [
+          reasoning('done', { created: 1_000, completed: 5_230 }),
+          reasoning('incomplete', { created: 1_000, completed: 1_400 }),
+          // Still streaming, or a time missing: no duration.
+          reasoning('streaming', { created: 1_000 }),
+          reasoning('done', { completed: 5_230 }),
+          reasoning('done'),
+          // A clock that went back is no negative duration.
+          reasoning('done', { created: 2_000, completed: 1_000 }),
+        ],
+        time: { created: 1_000 },
+        complete: false,
+        incomplete: false,
+      },
+      format,
+    )?.parts;
+    expect(parts?.map((part) => ('duration' in part ? part.duration : undefined))).toEqual([
+      4_230,
+      400,
+      undefined,
+      undefined,
+      undefined,
+      0,
+    ]);
+    // An empty part streams as it is: the webview shows it as a plain row.
+    expect(parts?.[2]).toEqual({ kind: 'reasoning', text: '', state: 'streaming' });
+  });
+
   it('names the files a step changed, for the end-of-answer announcement', () => {
     const store = storeWith();
     store.applyEvent(
@@ -527,5 +570,6 @@ describe('chatStrings (SPEC-PLAT-01)', () => {
     });
     expect(strings.folder).toBe('Folder: {0}');
     expect(strings.deleted).toBe('This session was deleted.');
+    expect(strings.thoughtFor).toBe('Thought for {0}');
   });
 });

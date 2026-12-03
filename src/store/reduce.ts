@@ -154,14 +154,27 @@ function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'end
   return ofMessage((context, message) => {
     const ordinal = need(context, 'ordinal', num(context.data.ordinal));
     const part = context.state.textPart(message, kind, ordinal, stage === 'delta');
-    if (stage === 'delta') {
+    if (stage === 'started') {
+      // The times of a reasoning part are those of its events, as in its record (SPEC-CHAT-04).
+      if (kind === 'reasoning') {
+        part.time = { ...part.time, created: part.time?.created ?? context.now };
+      }
+    } else if (stage === 'delta') {
       const delta = need(context, 'delta', str(context.data.delta));
       // A part that ended (a snapshot may have it already) takes no more deltas.
       if (part.state === 'streaming') part.text += delta;
-    } else if (stage === 'ended') {
-      part.text = str(context.data.text) ?? part.text;
+    } else {
+      // An empty text never wipes streamed deltas (#44). Providers that keep their reasoning to
+      // themselves (Anthropic by default) end it empty after no deltas at all, so that is no loss.
+      const text = str(context.data.text) ?? part.text;
+      if (text !== '' || part.text === '') {
+        part.text = text;
+        delete part.gap;
+      }
       part.state = 'done';
-      delete part.gap;
+      if (kind === 'reasoning') {
+        part.time = { ...part.time, completed: part.time?.completed ?? context.now };
+      }
     }
   });
 }

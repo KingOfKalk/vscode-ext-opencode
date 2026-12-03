@@ -161,7 +161,13 @@ describe('a full turn (SPEC-API-03)', () => {
         agent: 'build',
         model: { id: 'mock-model', providerID: 'mock' },
         parts: [
-          { kind: 'reasoning', ordinal: 0, text: 'Thinking.', state: 'done' },
+          {
+            kind: 'reasoning',
+            ordinal: 0,
+            text: 'Thinking.',
+            state: 'done',
+            time: { created: anyNumber, completed: anyNumber },
+          },
           { kind: 'text', ordinal: 0, text: 'Hello there.', state: 'done' },
         ],
         time: {
@@ -1454,5 +1460,108 @@ describe('retries, context overflow and the session tree (SPEC-CHAT-16, SPEC-SUB
     expect(store.compactionOf('ses_1')).toBe('failed');
     apply(ev('session.execution.started', { sessionID: 'ses_1' }));
     expect(store.compactionOf('ses_1')).toBeUndefined();
+  });
+});
+
+describe('reasoning without text (SPEC-CHAT-04, #44)', () => {
+  const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+  const signature = { native: { signature: 'EqQBCkgIAxABGAIiQL' } };
+
+  it('reduces the events of an answer whose provider keeps its reasoning to itself, with their times', () => {
+    // As OpenCode 2.4.3 sends them for Claude Sonnet with thinking on by default (recorded
+    // 2026-12-03): `started` and `ended` with the signature only, no delta, an empty text.
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.step.started', { ...base, started: 5 }, 1_000),
+      ev('session.reasoning.started', { ...base, ...signature }, 1_010),
+    );
+    expect(textPart()).toEqual({
+      kind: 'reasoning',
+      ordinal: 0,
+      text: '',
+      state: 'streaming',
+      time: { created: 1_010 },
+    });
+    apply(
+      ev('session.reasoning.ended', { ...base, text: '', ...signature }, 5_240),
+      ev('session.text.started', base, 5_250),
+      ev('session.text.ended', { ...base, text: 'Done.' }, 5_300),
+      ev('session.step.ended', { ...base, finish: 'stop', tokens: TOKENS, cost: 0 }, 5_310),
+    );
+    expect(assistant('msg_a').parts).toEqual([
+      {
+        kind: 'reasoning',
+        ordinal: 0,
+        text: '',
+        state: 'done',
+        time: { created: 1_010, completed: 5_240 },
+      },
+      { kind: 'text', ordinal: 0, text: 'Done.', state: 'done' },
+    ]);
+    // Nothing of it is dropped or unknown.
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the streamed text when the end of a part brings an empty one', () => {
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.reasoning.started', base),
+      ev('session.reasoning.delta', { ...base, delta: 'Weighing ' }),
+      ev('session.reasoning.delta', { ...base, delta: 'options' }),
+      ev('session.reasoning.ended', { ...base, text: '' }),
+      ev('session.text.started', base),
+      ev('session.text.delta', { ...base, delta: 'Hello' }),
+      ev('session.text.ended', { ...base, text: '' }),
+    );
+    expect(assistant('msg_a').parts).toMatchObject([
+      { kind: 'reasoning', text: 'Weighing options', state: 'done' },
+      { kind: 'text', text: 'Hello', state: 'done' },
+    ]);
+    // A text in the end still wins over the deltas, as before.
+    apply(ev('session.text.ended', { ...base, text: 'Hello there' }));
+    expect(assistant('msg_a').parts[1]).toMatchObject({ text: 'Hello there' });
+  });
+
+  it('keeps a gap marked when the end brings no text to replace the rest that arrived', () => {
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }),
+      ev('session.reasoning.delta', { ...base, delta: 'rest' }),
+      ev('session.reasoning.ended', { ...base, text: '' }),
+    );
+    expect(textPart()).toMatchObject({ text: 'rest', state: 'done', gap: true });
+  });
+
+  it('reads the times of a reasoning part from its record, and only of reasoning', () => {
+    apply(create('ses_1'));
+    store.applyHistory(
+      'ses_1',
+      [
+        {
+          id: 'msg_a',
+          type: 'assistant',
+          time: { created: 5, completed: 9 },
+          content: [
+            { type: 'reasoning', text: '', native: {}, time: { created: 6, completed: 8 } },
+            { type: 'reasoning', text: 'R', time: { created: 8 } },
+            { type: 'text', text: 'Answer', time: { created: 8, completed: 9 } },
+          ],
+        },
+      ],
+      [],
+    );
+    expect(assistant('msg_a').parts).toEqual([
+      {
+        kind: 'reasoning',
+        ordinal: 0,
+        text: '',
+        state: 'done',
+        time: { created: 6, completed: 8 },
+      },
+      { kind: 'reasoning', ordinal: 1, text: 'R', state: 'done', time: { created: 8 } },
+      { kind: 'text', ordinal: 0, text: 'Answer', state: 'done' },
+    ]);
   });
 });

@@ -58,6 +58,11 @@ export interface TextPart {
    * brings the whole text and clears it. Never set means no gap.
    */
   gap?: boolean;
+  /**
+   * Reasoning only: when it started and ended, for "Thought for N s" (SPEC-CHAT-04). The record's
+   * `time.created` and `time.completed`, which are the times of its `.started` and `.ended` events.
+   */
+  time?: { created?: number; completed?: number };
 }
 
 export type ToolStatus = 'streaming' | 'running' | 'completed' | 'error';
@@ -271,12 +276,21 @@ function parseAssistant(id: string, raw: Json, time: Json): AssistantMessage {
       const last = content.slice(index + 1).every((later) => later.type === 'tool');
       const ended = isRecord(part.time) && num(part.time.completed) !== undefined;
       const open = !message.complete && (type === 'text' ? last : !ended);
-      message.parts.push({
+      const parsed: TextPart = {
         kind: type,
         ordinal: ordinals[type]++,
         text: str(part.text) ?? '',
         state: open ? 'streaming' : 'done',
-      });
+      };
+      if (type === 'reasoning' && isRecord(part.time)) {
+        const time: NonNullable<TextPart['time']> = {};
+        for (const key of ['created', 'completed'] as const) {
+          const value = num(part.time[key]);
+          if (value !== undefined) time[key] = value;
+        }
+        if (Object.keys(time).length > 0) parsed.time = time;
+      }
+      message.parts.push(parsed);
     } else if (type === 'tool' && str(part.id) !== undefined) {
       message.parts.push(parseTool(part, message.complete));
     } else {
