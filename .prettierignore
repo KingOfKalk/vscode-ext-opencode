@@ -5,3 +5,4 @@ dist/
 package-lock.json
 *.md
 src/api/schema.d.ts
+e2e-output/

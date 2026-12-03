@@ -5,3 +5,4 @@ dist/
 .opencode-test/
 coverage/
 .DS_Store
+e2e-output/

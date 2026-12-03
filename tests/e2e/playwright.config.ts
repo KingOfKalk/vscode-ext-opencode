@@ -1,0 +1,26 @@
+// Playwright (Chromium only) for the E2E tests of the chat editor page (SPEC-DIST-05). Needs
+// `npm run build` first (dist/webview) and a Chromium installed with `npx playwright install
+// chromium`. Output (results, screenshots) goes to e2e-output/, which is not committed.
+import { defineConfig } from '@playwright/test';
+import { join } from 'node:path';
+
+const OUTPUT = join(__dirname, '..', '..', 'e2e-output');
+
+export default defineConfig({
+  testDir: __dirname,
+  testMatch: '*.spec.ts',
+  outputDir: join(OUTPUT, 'results'),
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
+  reporter: [['list']],
+  use: {
+    viewport: { width: 800, height: 1000 },
+    locale: 'en',
+    deviceScaleFactor: 1,
+    // The sandbox needs user namespaces, which a plain container does not allow: the local
+    // container run sets this, CI does not.
+    launchOptions: { chromiumSandbox: process.env.E2E_NO_SANDBOX !== '1' },
+  },
+  projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
+});
