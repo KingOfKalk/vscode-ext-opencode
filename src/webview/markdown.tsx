@@ -7,7 +7,8 @@
 import { tasklist } from '@mdit/plugin-tasklist';
 import MarkdownIt, { type Token } from 'markdown-it';
 import { type ComponentChildren, Component, Fragment, h } from 'preact';
-import { useMemo } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { Codicon } from './codicon';
 import { type ElementId, elementProps } from './elements';
 import { type CodeNode, highlight } from './highlight';
 
@@ -23,10 +24,14 @@ export interface MarkdownContext {
   task: string;
   /** The label of a code block without a language. */
   plainText: string;
-  /** The Copy button's text. */
+  /** The Copy button's accessible name ("Copy code"), and what it shows after a click ("Copied"). */
   copy: string;
+  copied: string;
   copyCode: (code: string) => void;
 }
+
+/** SPEC-CHAT-03: Copy shows "Copied" with a check mark this long after a click. */
+export const COPIED_MS = 2000;
 
 /** An http or https URL; nothing else is a link in the chat editor. */
 export function isWebUrl(url: string): boolean {
@@ -226,6 +231,42 @@ function CodeNodes({ nodes }: { nodes: readonly CodeNode[] }) {
 export const CODE_OF = new WeakMap<Element, string>();
 
 /**
+ * Copy of a code block (SPEC-CHAT-03, issue #44): an icon button named "Copy code", shown while
+ * the pointer is over the block or the button has the focus (the style sheet; it stays in the tab
+ * order). After a click it shows a check mark and "Copied" for 2 s; the text is in a polite live
+ * region, so a screen reader says it.
+ */
+function CopyButton({ code, context }: { code: string; context: MarkdownContext }) {
+  // A count, not a flag: another click starts the 2 s again.
+  const [copied, setCopied] = useState(0);
+  useEffect(() => {
+    if (copied === 0) return undefined;
+    const timer = setTimeout(() => setCopied(0), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <>
+      <span {...elementProps('chat.copy-status')} class="oc-copy-status" role="status">
+        {copied > 0 ? context.copied : ''}
+      </span>
+      <button
+        {...elementProps('chat.copy-code', copied > 0 ? 'copied' : undefined)}
+        class="oc-icon-button oc-copy-button"
+        type="button"
+        aria-label={context.copy}
+        title={context.copy}
+        onClick={() => {
+          context.copyCode(code);
+          setCopied((count) => count + 1);
+        }}
+      >
+        <Codicon id="chat.copy-icon" name={copied > 0 ? 'check' : 'copy'} />
+      </button>
+    </>
+  );
+}
+
+/**
  * A code block (SPEC-CHAT-03): the language, a Copy button (exactly the code, through the
  * host: `opencode.chat.copyCode`, AC-1), and the code, highlighted.
  */
@@ -258,14 +299,7 @@ export function CodeBlock({
         <span {...elementProps('chat.code-language')} class="oc-code-language">
           {language || context.plainText}
         </span>
-        <button
-          {...elementProps('chat.copy-code')}
-          class="oc-link-button"
-          type="button"
-          onClick={() => context.copyCode(code)}
-        >
-          {context.copy}
-        </button>
+        <CopyButton code={code} context={context} />
       </div>
       <pre {...elementProps('chat.code')} class="oc-code">
         <code {...elementProps('chat.code-text')}>

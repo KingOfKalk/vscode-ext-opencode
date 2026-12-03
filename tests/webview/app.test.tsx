@@ -128,7 +128,7 @@ describe('chat editor webview', () => {
     expect(
       within(articles[1] as HTMLElement).getByRole('heading', { name: 'OpenCode' }),
     ).toBeTruthy();
-    expect(within(log).getByRole('button', { name: 'Thinking' })).toBeTruthy();
+    expect(within(log).getByRole('button', { name: 'Thought' })).toBeTruthy();
     expect(within(log).getByRole('button', { name: /^read src\/a\.ts/ })).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message to OpenCode' })).toBeTruthy();
     // The input box comes after the history: fixed at the bottom by the grid of the page.

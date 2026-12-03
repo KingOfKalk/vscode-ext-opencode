@@ -24,11 +24,34 @@
 
 .oc-code-header {
   display: flex;
+  gap: var(--oc-space-1);
   align-items: center;
   justify-content: space-between;
   padding: var(--oc-space-half) var(--oc-space-2);
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
+}
+
+/* "Copied", left of Copy: the live region is always there, empty until a click. */
+.oc-copy-status {
+  margin-left: auto;
+}
+
+/*
+ * Copy (issue #44): an icon, shown while the pointer is over the code block or the button has
+ * the focus, and while it shows "Copied". Hidden by opacity only, so Tab still reaches it and the
+ * focus makes it visible.
+ */
+.oc-copy-button {
+  /* As high as the header's text: the header keeps its height. */
+  margin-block: calc(-1 * var(--oc-space-half));
+  opacity: 0;
+}
+
+.oc-code-block:hover .oc-copy-button,
+.oc-code-block:focus-within .oc-copy-button,
+.oc-copy-button[data-oc-state='copied'] {
+  opacity: 1;
 }
 
 .oc-code {

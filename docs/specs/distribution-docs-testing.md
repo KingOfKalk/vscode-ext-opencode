@@ -48,7 +48,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   3. Sessions and the TUI (own server and database per window, SPEC-INST-11)
   4. Client instructions (levels, order, project file, Workspace Trust)
   5. Approval and review modes (what each mode does and does not do, including "unattended" never overriding deny rules and the per-change limits: one decision per edit call, formatters, saved approvals)
-  6. Known pitfalls (Workspace Trust; files outside the mounted folder in a DevContainer are not visible to the agent; subagents keep running unless cancelled from the extension)
+  6. Known pitfalls (Workspace Trust; files outside the mounted folder in a DevContainer are not visible to the agent; subagents keep running unless cancelled from the extension; models that think without sharing the text, and the Claude thinking option that shows a summary)
   7. Troubleshooting (log channels, restart server, version warnings)
   8. Removing the extension (files list, SPEC-INST-14)
 - The guide is packaged in the `.vsix` (`docs/user-guide.md`); "Open install guide" (SPEC-INST-01) opens its Markdown preview. Until v0.3.0 answers permission requests, section 2 says which tools ask by default and how to decide them in the OpenCode config: a `permissions` rule with effect `allow` or `deny` decides reads of `.env` files without a request (2.4.1–2.4.3, `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run" and "SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request").

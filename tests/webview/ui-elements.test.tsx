@@ -129,6 +129,8 @@ const MESSAGES: ViewMessage[] = [
       tool('c3', 'completed', { target: 'a.ts', output: LONG, duration: 12 }),
       tool('c4', 'error', { error: 'File not found' }),
       { kind: 'unknown', type: 'future', json: '{}' },
+      // Reasoning without text (#44): a plain row.
+      { kind: 'reasoning', text: '', state: 'done', duration: 4200 },
     ],
   }),
   assistant('msg_i', {
@@ -175,6 +177,8 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   expand('msg_c/tool/c3'),
   expand('msg_c/tool/c4'),
   expand('msg_c/unknown/4'),
+  // Copy of a code block, clicked: its copied state.
+  () => document.querySelector<HTMLElement>('button[aria-label="Copy code"]')?.click(),
   () => {
     // Scrolled up: Jump to latest shows.
     const log = document.querySelector<HTMLElement>('[role="log"]');

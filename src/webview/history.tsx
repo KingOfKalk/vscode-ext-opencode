@@ -9,7 +9,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
-import { Codicon, MessageView, type PartsContext } from './parts';
+import { Codicon } from './codicon';
+import { MessageView, type PartsContext } from './parts';
 import type { ChatState, WebviewApi } from './state';
 import {
   all,

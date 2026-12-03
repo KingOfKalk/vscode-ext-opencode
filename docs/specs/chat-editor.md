@@ -69,7 +69,7 @@ From top to bottom:
 **Traces:** FR-CHAT-03, FR-CHAT-22, NFR-PERF-02 (guideline)
 
 - Markdown: CommonMark plus GFM tables, task lists and strikethrough, rendered in the webview by a bundled renderer (ADR-3). Raw HTML in model output is escaped, not rendered.
-- Code blocks: syntax highlighting with token colors mapped to VSCode theme variables (ADR-3); each block has a "Copy" button (copies the raw code, no line numbers) and shows the language name.
+- Code blocks: syntax highlighting with token colors mapped to VSCode theme variables (ADR-3); each block has a Copy icon button (copies the raw code, no line numbers), shown while the pointer is over the block or the button has keyboard focus, and shows the language name.
 - User messages show their text, context chips (read-only) and mentioned agents.
 - Virtualized list: only messages near the viewport are in the DOM; older pages load when the top is reached (SPEC-API-10).
 - **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. Following ends only on the user's intent: when the user scrolls up by input (wheel, keys, scroll bar or touch), also by less than 40 px, or scrolls further than 40 px from the bottom by other means, pinning stops and a "Jump to latest" button appears at the bottom right, below the history, so that it covers no content. The history's own scroll events never end following, also when the page changes size meanwhile; restoring a scrolled-up position (SPEC-CHAT-06) starts without following. Clicking "Jump to latest", or sending a message, pins again; the focus Jump to latest had goes to the history.
@@ -77,6 +77,7 @@ From top to bottom:
   - markdown-it (default preset, `html: false`, no linkify) with `@mdit/plugin-tasklist`; its token stream is turned into Preact elements, every text a text node, nothing set as HTML. Only http(s) URLs become links (images too, as a link to their URL: the CSP loads no remote image); other URLs stay text. Model headings start at level 3, below the message heading.
   - highlight.js with its "common" languages (`highlight.js/lib/common`); its output is read into text and token spans, and anything but escaped text and `<span class="hljs-…">` falls back to the plain code. Token colours map to the `--vscode-symbolIcon-*`, `--vscode-debugTokenExpression-*` and `--vscode-gitDecoration-*` colours (`src/webview/styles/code.css`). Code above 100,000 characters is not highlighted.
   - Copy runs `opencode.chat.copyCode` with the code through the host (FR-UI-01); the language label is the fence's first word, else "Text".
+  - Copy (issue #44) is the codicon `copy`, named "Copy code" (`aria-label`, also its tooltip). It is visible while the pointer is over the code block or the focus is in it (`:hover`, `:focus-within`) and hidden by `opacity` only, so Tab still reaches it and the focus shows it. After a click it shows the codicon `check` (`data-oc-state="copied"`) and "Copied" for 2 s; "Copied" is the text of a polite live region (`role="status"`) left of the button, there before it is filled, so a screen reader says it once; the button keeps its name. Another click starts the 2 s again.
   - Each text part renders again only when its source changes, each message only when the patch replaced it: a delta re-renders the streaming part.
   - The virtualizer measures each rendered message (the distance to the next one) and counts the others with the average; two spacers stand in for them. Scroll anchoring keeps the first visible message in place when content above it changes, including an older page coming in. Without layout (a hidden webview) every message is rendered.
   - At 200 px from the top, the webview asks for the next older page (`loadOlder`, SPEC-API-10).
@@ -84,7 +85,7 @@ From top to bottom:
 
 **Acceptance criteria**
 
-- AC-1 Given an answer with a fenced `ts` block, then it is highlighted and "Copy" puts exactly the block's code on the clipboard.
+- AC-1 Given an answer with a fenced `ts` block, then it is highlighted and Copy ("Copy code") puts exactly the block's code on the clipboard and shows "Copied" for 2 s.
 - AC-2 Given streaming output and the user scrolled up 300 px, then the view does not move and "Jump to latest" is visible.
 - AC-3 Given model output `<img src=x onerror=alert(1)>` as plain text, then it is shown as text.
 
@@ -92,7 +93,7 @@ From top to bottom:
 
 **Traces:** FR-CHAT-02, FR-CHAT-04, NFR-COMP-02
 
-- Text parts stream character deltas as they arrive. Reasoning parts stream into a "Thinking" block, expanded while streaming and collapsed when the step ends.
+- Text parts stream character deltas as they arrive. Reasoning parts stream into a "Thinking" block, expanded while streaming and collapsed when the step ends; once the reasoning ended, the block says how long it took ("Thought for N s"). A reasoning part without text has nothing to open: it is a plain row without toggle, "Thinking..." while it streams, then "Thought for N s".
 - Each tool call is one block: icon, tool name, target, status (running, done, failed), duration. Collapsed by default; expanded it shows input and output (output truncated after 200 lines with "Show all").
 - Target per known tool (v2.4.x names; unknown tools use the generic rule):
 
@@ -115,13 +116,16 @@ From top to bottom:
   - The host builds the block (icon, target, input as JSON, output as text, duration from `ran` to `completed`); the webview cuts the output at 200 lines.
   - Blocks are disclosure buttons with `aria-expanded` and the stable IDs of docs/ui-elements.md; a click runs `opencode.chat.toggleBlock` through the host, which has the chat editor carry it out (`run`); from the Command Palette it acts on the focused block. "Show all" is `opencode.chat.showAll`.
   - "Thinking" is expanded while its message (the step) is not complete; the user's own choice wins. `subagent` and `question` use the generic rule until v0.6.0 and v0.3.0; targets become file links in v0.4.0 (SPEC-CHAT-12).
+  - Reasoning (issue #44): the label is "Thinking" while the part streams, then "Thought for N s" (N with two significant digits, as tool durations), from the part's `time.created` to `time.completed`; without both, "Thought". The record's times are those of the part's `.started` and `.ended` events, so the store takes the event times while it streams (contract test `store`, 2.4.1–2.4.3). A part whose text is empty or white space only is a plain row (`chat.reasoning-row`): no button, no disclosure, no body, no `data-block`. An empty `text` in `session.reasoning.ended` (or `.text.ended`) never replaces streamed deltas. A reasoning part still streaming when its step ends or fails (its `.ended` missed; on a Stop 2.4.3 sends `.ended` first) takes the step's time as its end.
+  - Providers that deliver empty reasoning text: current Anthropic Claude models think by default but return their thinking blocks with empty text and a signature (OpenCode 2.4.3, Claude Sonnet, recorded 2026-12-03): `session.reasoning.started` and `.ended` carry `native.signature`, no `.delta` comes, and `.ended` has `text: ""`; the stored part is the same. With `thinking: {"type": "adaptive", "display": "summarized"}` in the model's options they stream a summary. Simple prompts may have no reasoning part at all. The OpenAI-compatible mock LLM of the contract tests cannot produce an empty reasoning part (an empty `reasoning_content` gives none), so a store unit test replays the recorded sequence.
   - Unknown parts show their type and their JSON, collapsed (SPEC-API-08). A part marked `gap` starts with "…" until it ends; an incomplete message ends with the note of SPEC-API-09.
   - The timeline look (issue #38): the user's message is a box; the parts of the assistant messages, their notes and error blocks are steps on a vertical line, each with a dot for its state (`chat.step-dot`: `thinking`, `done`, `running`, `error`, `interrupted`, none for a finished text), by colour and shape and hidden from screen readers; the step says its state in words. A tool call is a compact row; expanded, its input, output and error are one panel with the labels on the left.
 
 **Acceptance criteria**
 
 - AC-1 Given the agent reads a file, then a collapsed block "read src/a.ts" appears; expanding it shows the tool input and the result.
-- AC-2 Given reasoning is streamed, then the "Thinking" block is expanded during the step and collapsed afterwards.
+- AC-2 Given reasoning is streamed, then the "Thinking" block is expanded during the step and collapsed afterwards, labelled "Thought for N s" once the reasoning ended.
+- AC-3 Given a reasoning part without text (a provider that does not share it), then it shows a plain row without toggle: "Thinking..." while it streams, "Thought for N s" after.
 
 ## SPEC-CHAT-05 Sending and queueing
 

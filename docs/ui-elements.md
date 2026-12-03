@@ -73,15 +73,18 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.md-inline-code` | Inline code | text | code in a line | – |
 | `chat.md-line-break` | Line break | text | a hard line break | – |
 | `chat.code-block` | Code block | text or reasoning | a fenced or indented code block (SPEC-CHAT-03) | – |
-| `chat.code-header` | Code block header | top of a code block | language and Copy | – |
+| `chat.code-header` | Code block header | top of a code block | language, "Copied" and Copy | – |
 | `chat.code-language` | Language | code block header | the language of the fence, else "Text" | – |
-| `chat.copy-code` | Copy | code block header | runs `opencode.chat.copyCode` with exactly the code | – |
+| `chat.copy-status` | Copied | code block header, left of Copy | a polite live region (`role="status"`): "Copied" for 2 s after a click on Copy, else empty | – |
+| `chat.copy-code` | Copy | code block header | an icon button named "Copy code": runs `opencode.chat.copyCode` with exactly the code. Shown while the pointer is over the code block or the button has the focus; hidden by opacity only, so Tab reaches it. `copied`: for 2 s after a click, with a check mark | `copied` |
+| `chat.copy-icon` | Copy icon | Copy | the codicon `copy`, `check` while copied | – |
 | `chat.code` | Code | code block | the code (`pre`) | – |
 | `chat.code-text` | Code text | code | the code (`code`) | – |
 | `chat.code-token` | Code token | code text | a highlighted token, with its `hljs-*` classes | – |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |
-| `chat.reasoning-label` | Reasoning label | reasoning part | the heading (level 3) that holds the Thinking button | – |
-| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it | `expanded` |
+| `chat.reasoning-label` | Reasoning label | reasoning part with text | the heading (level 3) that holds the Thinking button | – |
+| `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinking..." while it streams, then "Thought for N s" (or "Thought" without its times) | – |
+| `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it. "Thinking" while it streams, then "Thought for N s" (or "Thought") | `expanded` |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
 | `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08) | `streaming`, `running`, `completed`, `error`, `interrupted` |

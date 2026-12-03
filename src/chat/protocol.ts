@@ -31,14 +31,22 @@ export interface ChatStrings {
   you: string;
   /** Heading of an assistant message. */
   assistant: string;
-  /** Label of a reasoning part. */
+  /** Label of a reasoning part with text while it streams: its toggle (SPEC-CHAT-04). */
   thinking: string;
+  /** "Thinking...": a reasoning part without text while it streams, a plain row. */
+  thinkingNow: string;
+  /** "Thought": a reasoning part that ended, its duration unknown. */
+  thought: string;
+  /** "Thought for {0}": a reasoning part that ended, {0} its duration ("4.2 s"). */
+  thoughtFor: string;
   /** A part of a type the chat editor does not know: "Unknown content: {0}" (SPEC-API-08). */
   unknownPart: string;
   /** The raw JSON of an unknown part. */
   rawData: string;
-  /** The Copy button of a code block (SPEC-CHAT-03). */
+  /** The accessible name of the Copy button of a code block, an icon (SPEC-CHAT-03). */
   copy: string;
+  /** "Copied": shown and announced for 2 s after a click on Copy. */
+  copied: string;
   /** The language label of a code block without a language. */
   plainText: string;
   /** The status of a tool call in words (SPEC-CHAT-04, SPEC-PLAT-03). */
@@ -251,6 +259,8 @@ export type ViewPart =
       state: 'streaming' | 'done' | 'incomplete';
       /** The text lacks its beginning (SPEC-API-09): it shows a leading "…". */
       gap?: true;
+      /** Reasoning only: milliseconds from its start to its end, once it ended and both are known. */
+      duration?: number;
     }
   | ViewTool
   | { kind: 'unknown'; type: string; json: string };
