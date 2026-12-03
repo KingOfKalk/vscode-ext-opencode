@@ -1,0 +1,345 @@
+// The Integration suite (SPEC-DIST-05): runs in the extension host of a real VS Code, next to the
+// installed .vsix, with a real OpenCode and the mock LLM. It drives the extension only as a user
+// does, through commands, and observes only logs, `window.tabGroups`, commands and the turn log of
+// the mock (decision 7 of #14): the .vsix has no test API. The driver runs it; run.mjs bundles
+// both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
+// profile (the restore assertions follow with #83). Each phase ends by quitting VS Code.
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, sep } from 'node:path';
+import * as vscode from 'vscode';
+import { COMMANDS, EXTENSION_ID, VIEW_TYPES, VIEWS } from '../../src/ids';
+import type { CheckResult } from '../smoke/results.mjs';
+import { FILES, type MockLog, OPENCODE_VERSION, PROMPTS } from './shared.mjs';
+
+/** The suite is in `driver/` of the directory that run.mjs made for this run. */
+const DIR = dirname(__dirname);
+const EXTENSIONS = join(DIR, 'extensions');
+const PHASE = readFileSync(join(DIR, FILES.phase), 'utf8').trim();
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Rejects if `action` does not finish in time. */
+async function within<T>(seconds: number, what: string, action: PromiseLike<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${what} did not finish within ${seconds} s`));
+    }, seconds * 1000);
+  });
+  try {
+    return await Promise.race([action, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function until(what: string, condition: () => boolean, seconds = 30): Promise<void> {
+  const end = Date.now() + seconds * 1000;
+  while (!condition()) {
+    if (Date.now() > end) {
+      throw new Error(`waited ${seconds} s, but this did not happen: ${what}`);
+    }
+    await sleep(100);
+  }
+}
+
+const execute = (command: string, ...args: unknown[]) =>
+  within(30, `the command ${command}`, vscode.commands.executeCommand(command, ...args));
+
+/**
+ * The text of the "OpenCode" log channel of this start of VS Code, as far as it is written: VS Code
+ * starts a new log directory per start, so the newest one is this phase's.
+ */
+function ownLog(): string {
+  const logs = join(DIR, 'profile', 'logs');
+  try {
+    const newest = readdirSync(logs).sort().at(-1);
+    if (newest === undefined) return '';
+    const dir = join(logs, newest);
+    return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .filter(
+        (file) =>
+          file.endsWith(`${sep}OpenCode.log`) &&
+          file.toLowerCase().split(sep).includes(EXTENSION_ID.toLowerCase()),
+      )
+      .map((file) => readFileSync(join(dir, file), 'utf8'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+function mockLog(): MockLog {
+  const file = join(DIR, FILES.mockLog);
+  if (!existsSync(file)) return { turns: [], released: false };
+  return JSON.parse(readFileSync(file, 'utf8')) as MockLog;
+}
+
+/** The turn of a prompt that reached the mock LLM, if any. */
+const turnOf = (key: keyof typeof PROMPTS) =>
+  mockLog().turns.find((turn) => !turn.title && turn.prompts.includes(key));
+
+interface ChatTab {
+  group: vscode.ViewColumn;
+  label: string;
+  /** The active tab of the active group. */
+  active: boolean;
+}
+
+/** The chat editors (SPEC-CHAT-01) in `window.tabGroups`, also those not revived yet. */
+function chatTabs(): ChatTab[] {
+  return vscode.window.tabGroups.all.flatMap((group) =>
+    group.tabs
+      .filter(
+        (tab) =>
+          tab.input instanceof vscode.TabInputWebview &&
+          tab.input.viewType.endsWith(VIEW_TYPES.chat),
+      )
+      .map((tab) => ({
+        group: group.viewColumn,
+        label: tab.label,
+        active: group.isActive && tab.isActive,
+      })),
+  );
+}
+
+const describeTabs = () => JSON.stringify(chatTabs());
+
+function extension(): vscode.Extension<unknown> {
+  const found = vscode.extensions.getExtension(EXTENSION_ID);
+  assert.ok(found, `${EXTENSION_ID} is not installed`);
+  return found;
+}
+
+/** The driver started to record before the extension activated, so it saw all its connections. */
+function recorderFirst(): Promise<void> {
+  const file = join(DIR, FILES.recorder(PHASE));
+  assert.ok(existsSync(file), 'the network recorder of the driver did not start');
+  const { extensionActive } = JSON.parse(readFileSync(file, 'utf8')) as {
+    extensionActive: boolean;
+  };
+  assert.equal(extensionActive, false, 'the extension was active before the recording started');
+  return Promise.resolve();
+}
+
+function installed(): Promise<void> {
+  const { extensionPath } = extension();
+  assert.ok(
+    extensionPath.startsWith(`${EXTENSIONS}${sep}`),
+    `${extensionPath} is not in the extensions directory of this run (${EXTENSIONS})`,
+  );
+  return Promise.resolve();
+}
+
+/** The instance of this phase runs and the connection to it is up (SPEC-INST-03, SPEC-API-04). */
+async function instanceRuns(): Promise<void> {
+  await until('OpenCode was found', () =>
+    ownLog().includes(`OpenCode ${OPENCODE_VERSION} found at`),
+  );
+  await until('the instance runs', () => ownLog().includes('Instance state: running'), 60);
+  assert.match(
+    ownLog(),
+    new RegExp(
+      `OpenCode ${OPENCODE_VERSION.replaceAll('.', '\\.')} runs at http://127\\.0\\.0\\.1:\\d+ `,
+    ),
+  );
+  await until('the connection is up', () => ownLog().includes('Connected to OpenCode'));
+}
+
+/** SPEC-INST-02 AC-2: opening the OpenCode view container starts the instance. */
+async function viewStartsInstance(): Promise<void> {
+  assert.ok(
+    !ownLog().includes('Instance state: checking'),
+    'the instance was started before the view opened',
+  );
+  await execute(`workbench.view.extension.${VIEWS.container}`);
+  await instanceRuns();
+}
+
+/**
+ * Types a prompt into the input box of the active chat editor and sends it, as a user does: the
+ * text goes in with Paste (the webview handles Paste of VS Code), Send is the command of Enter
+ * (SPEC-CHAT-05). Until the prompt reaches the mock LLM, it tries again: the webview may not be
+ * ready yet. A text pasted twice still holds the prompt.
+ */
+async function sendPrompt(key: keyof typeof PROMPTS): Promise<void> {
+  const end = Date.now() + 60_000;
+  while (turnOf(key) === undefined) {
+    if (Date.now() > end) throw new Error(`prompt ${key} did not reach the mock LLM within 60 s`);
+    await vscode.env.clipboard.writeText(PROMPTS[key]);
+    await execute(COMMANDS.chatFocusInput);
+    await sleep(500);
+    await execute('editor.action.clipboardPasteAction');
+    await sleep(500);
+    await execute(COMMANDS.chatSend);
+    const wait = Date.now() + 5000;
+    while (turnOf(key) === undefined && Date.now() < wait) await sleep(100);
+  }
+}
+
+/** SPEC-SES-02: New session opens a chat editor in the active group; the first message goes out. */
+async function newSessionAndSend(): Promise<void> {
+  await execute(COMMANDS.sessionNew);
+  await until(`one chat editor is open: ${describeTabs()}`, () => chatTabs().length === 1);
+  const [tab] = chatTabs();
+  assert.ok(tab?.active, `the chat editor is not active: ${describeTabs()}`);
+  await sendPrompt('a');
+  // OpenCode names the session through the mock; the name reaches the tab through the event
+  // stream and the store.
+  await until(`the tab shows the session title: ${describeTabs()}`, () =>
+    chatTabs().some((candidate) => candidate.label === 'Mock title'),
+  );
+}
+
+/**
+ * SPEC-CHAT-01 AC-2: a second session in a second editor group, both turns at the mock at the
+ * same time (the mock holds the answer to A until B has arrived), and both answers stream.
+ */
+async function sideBySide(): Promise<void> {
+  assert.ok(turnOf('a'), 'prompt A is not at the mock LLM');
+  assert.equal(mockLog().released, false, 'the answer to A went out before B arrived');
+  await execute('workbench.action.newGroupRight');
+  await execute(COMMANDS.sessionNew);
+  await until(
+    `two chat editors are open in two groups: ${describeTabs()}`,
+    () => chatTabs().length === 2 && new Set(chatTabs().map(({ group }) => group)).size === 2,
+  );
+  await sendPrompt('b');
+  await until('the mock released both answers', () => mockLog().released);
+  await until(`both tabs show the session title: ${describeTabs()}`, () =>
+    chatTabs().every(({ label }) => label === 'Mock title'),
+  );
+  // The answers are a few hundred milliseconds of pieces; OpenCode reads them to the end.
+  await sleep(3000);
+  for (const key of ['a', 'b'] as const) {
+    assert.equal(turnOf(key)?.aborted, false, `the answer to ${key} was aborted`);
+  }
+}
+
+/**
+ * SPEC-CHAT-01 AC-1: opening a session that is open from the Sessions view focuses its tab, and
+ * no second tab opens. Both rows are opened in turn (a row runs `opencode.session.open` with its
+ * session); each focuses the chat editor of its group. The row of the session in the active group
+ * changes nothing, the other one moves the focus to the other group.
+ */
+async function openAgainFocuses(): Promise<void> {
+  const activeGroup = () => chatTabs().find(({ active }) => active)?.group;
+  const groups: (vscode.ViewColumn | undefined)[] = [];
+  for (const row of ['list.focusFirst', 'list.focusLast']) {
+    const before = activeGroup();
+    await execute(`${VIEWS.sessions}.focus`);
+    await execute(row);
+    await execute('list.select');
+    // The open takes a moment; a row of the active session changes nothing to wait for.
+    const end = Date.now() + 5000;
+    while (activeGroup() === before && Date.now() < end) await sleep(100);
+    assert.equal(chatTabs().length, 2, `a second tab opened: ${describeTabs()}`);
+    groups.push(activeGroup());
+  }
+  assert.equal(
+    new Set(groups).size,
+    2,
+    `the two rows did not focus the two chat editors: groups ${groups.join(', ')}`,
+  );
+}
+
+/** SPEC-CHAT-01 AC-3: no terminal for any of this. */
+function noTerminal(): Promise<void> {
+  assert.deepEqual(
+    vscode.window.terminals.map(({ name }) => name),
+    [],
+    'a terminal was created',
+  );
+  return Promise.resolve();
+}
+
+/**
+ * Phase 2, after VS Code closed and started again on the same profile: the Sessions view and the
+ * chat editors come back, and they start the instance without a command (SPEC-INST-02,
+ * SPEC-INST-09).
+ */
+async function startsByItself(): Promise<void> {
+  await instanceRuns();
+}
+
+/** Phase 2: VS Code kept both chat editors in their groups. What they show is #83's. */
+async function editorsComeBack(): Promise<void> {
+  await until(
+    `two chat editors are back in two groups: ${describeTabs()}`,
+    () => chatTabs().length === 2 && new Set(chatTabs().map(({ group }) => group)).size === 2,
+  );
+}
+
+type Check = [name: string, check: () => Promise<void>];
+
+/**
+ * Phase 1 is the session of SPEC-PLAT-05 AC-1: from before the activation to the end. In phase 2
+ * the restored Sessions view activates the extension (`onView`) before `*` activates the driver,
+ * so there the recorder may miss the first moments; what it records is still checked.
+ */
+const CHECKS: Record<string, Check[]> = {
+  '1': [
+    [
+      'the network recorder starts before the extension activates (SPEC-PLAT-05 AC-1)',
+      recorderFirst,
+    ],
+    ['is installed from the .vsix', installed],
+    ['opening the view starts OpenCode, which runs (SPEC-INST-02 AC-2)', viewStartsInstance],
+    [
+      'New session opens a chat editor; a message reaches the mock LLM (SPEC-SES-02)',
+      newSessionAndSend,
+    ],
+    ['two sessions side by side stream at the same time (SPEC-CHAT-01 AC-2)', sideBySide],
+    [
+      'opening an open session focuses its tab, no second one (SPEC-CHAT-01 AC-1)',
+      openAgainFocuses,
+    ],
+    ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
+  ],
+  '2': [
+    ['after a restart OpenCode starts again without a command (SPEC-INST-09)', startsByItself],
+    ['after a restart both chat editors are back in their groups', editorsComeBack],
+  ],
+};
+
+/**
+ * Called by the driver once it records. The results go to a file, also while a check hangs. In the
+ * end it quits VS Code as a user does, so VS Code saves the layout for the next phase.
+ */
+export async function run(): Promise<void> {
+  const checks = CHECKS[PHASE] ?? [];
+  const results = checks.map(([name]): CheckResult => ({ name, status: 'pending' }));
+  const save = () => {
+    const file = join(DIR, FILES.results(PHASE));
+    // Renamed: a VS Code that ends in between never leaves half a file.
+    writeFileSync(`${file}.part`, JSON.stringify(results));
+    renameSync(`${file}.part`, file);
+  };
+  save();
+  // The driver activates early; the workbench has started when the extension under test has
+  // activated (`onStartupFinished` at the latest).
+  try {
+    await until('the extension is active', () => extension().isActive, 60);
+  } catch {
+    // The first check that needs it says why.
+  }
+  for (const [index, [name, check]] of checks.entries()) {
+    results[index] = { name, status: 'running' };
+    save();
+    try {
+      await within(120, 'the check', check());
+      results[index] = { name, status: 'passed' };
+    } catch (error) {
+      const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+      results[index] = { name, status: 'failed', error: text };
+      // Each check builds on the one before: the rest can only fail, too.
+      break;
+    } finally {
+      save();
+    }
+  }
+  // VS Code logs an unhandled rejection only after a second.
+  await sleep(2000);
+  await vscode.commands.executeCommand('workbench.action.quit');
+}

@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -24,7 +24,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 - Public GitHub repository from the first commit, MIT license (`LICENSE`), `README.md`, `CONTRIBUTING.md`, `docs/` for the user guide, the PRD (`docs/prd/`) and the specs (`docs/specs/`).
 - Conventional Commits, branch names `<type>/<issue-number>-<slug>`, pull requests as drafts first (ADR-1).
-- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build (the `.vsix` records the commit under test, which Show Version names, SPEC-SES-06; a release `.vsix` records none), and a smoke test of the `.vsix` in the minimum and the latest stable VS Code (checks `Smoke (1.95.0)` and `Smoke (stable)`).
+- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build (the `.vsix` records the commit under test, which Show Version names, SPEC-SES-06; a release `.vsix` records none), a smoke test of the `.vsix` in the minimum and the latest stable VS Code (checks `Smoke (1.95.0)` and `Smoke (stable)`), and the integration test of the `.vsix` with a real OpenCode and the mock LLM, with the network test (check `Integration`, SPEC-DIST-05).
 
 ## SPEC-DIST-02 Release package
 
@@ -85,9 +85,13 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 | Unit | Vitest | Store reducers, status derivation, usage sums, rule construction, version parsing, redaction |
 | Webview | Vitest + Testing Library in jsdom; Playwright (Chromium) for CSP, Mermaid and axe | Rendering, streaming, popups, CSP, accessibility |
 | Contract | Vitest + real OpenCode binary + mock LLM | SPEC-DIST-04 |
-| Integration | `@vscode/test-electron` | Activation, views, commands, serializer, diff editor, Notifications, with a real instance and mock LLM |
+| Integration | The Smoke harness (`scripts/vscode.mjs`, `scripts/vscode-run.mjs`) + real OpenCode + mock LLM | Activation, views, commands, serializer, diff editor, Notifications, with a real instance and mock LLM; the network test |
 | Manual release checklist | | Environments (SPEC-INST-15), screen readers, Windows end-of-host behaviour |
 
 - Webview tests query by role first, then by `data-oc-id` and `data-oc-state` where a role does not identify the element, as cataloged in `docs/ui-elements.md`; never by CSS class. `tests/webview/ui-elements.test.tsx` keeps the catalog in sync with the code.
+- **Integration** (`tests/integration/`, `npm run test:integration`, check `Integration`): the `.vsix` of the `Build` job in the latest stable VS Code under Xvfb, with OpenCode 2.4.3 (`scripts/opencode.mjs`; Contract covers the other tested versions, Smoke the minimum VS Code) and the mock LLM of the contract tests as the only provider, in an isolated HOME. The runner (`run.mjs`) starts the mock in its own process and writes the OpenCode user config into that HOME; VS Code passes its environment to the extension and on to OpenCode (SPEC-INST-03), and `opencode.binaryPath` names the binary.
+  - A driver extension under development (`driver.ts`, `--extensionDevelopmentPath`) runs the suite (`suite.ts`) in the extension host and quits VS Code at the end of each phase. Not VS Code's test mode (`--extensionTestsPath`, which Smoke uses): there VS Code keeps the workspace state in memory only, and a restart would find nothing. Both are bundled into the run directory, never into the `.vsix`, and the extension has no test API: the suite drives it only with commands (Paste into the input box, `opencode.chat.send` as Enter does, rows of the Sessions view through `list.select`) and observes only the "OpenCode" log, `window.tabGroups`, commands and the turn log the mock writes.
+  - Phase 1 is a session: the view starts the instance, New session, a message reaches the mock, a second session in a second editor group, both turns at the mock at once (it holds both answers until both prompts arrived), opening an open session from the Sessions view (SPEC-CHAT-01 AC-1 to AC-3); it ends by quitting VS Code. Phase 2 starts VS Code again on the same profile and workspace and checks that the instance starts again and both chat editors are back; what they show is checked with SPEC-INST-07 and -09.
+  - **Network test (SPEC-PLAT-05 AC-1, decision of 2026-12-03):** the driver extension activates on `*`, in phase 1 before the extension under test (the suite fails if the extension was active first; in phase 2 the restored Sessions view activates the extension first, so there the first moments may be missed), and subscribes in the extension host process to Node's diagnostics channels `net.client.socket` (every client socket that connects, TLS included: TCP with address and port, Unix sockets with their path), `undici:client:beforeConnect` (`fetch`, also over TLS), `http.client.request.start` and `udp.socket`. Each connection is appended to a file of the run directory, so the end of the extension is recorded too. After each phase the runner fails on every connection that does not go to `127.0.0.1` or `[::1]` and a port of that phase's instances (from the "OpenCode" log line "OpenCode X runs at <url>"), and also when no connection to the instance was recorded at all. This covers every extension in the extension host; OpenCode's own connections (to the mock) are not checked. Not seen: name lookups (DNS). A local run with a `fetch` and an `https.get` to outside hosts added to the suite failed on both, with the stack of each.
 - Every acceptance criterion `AC-n` in the specs maps to at least one automated test or a release checklist line; the mapping is kept in `traceability.md` (column "Test").
 - Guidelines NFR-PERF-01 to -03 are measured after v1 with a fixture session of 500 messages and activation timing; they do not block v1.

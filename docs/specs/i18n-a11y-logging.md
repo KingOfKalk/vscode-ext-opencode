@@ -86,4 +86,4 @@ What the live regions announce on each change of a session's status: [state-mach
 
 **Acceptance criteria**
 
-- AC-1 A network test (extension host with a proxy that records connections) shows connections only to the instance's loopback port during a full session.
+- AC-1 A network test (the extension host records its connections through Node's diagnostics channels, SPEC-DIST-05 "Network test") shows connections only to the instance's loopback port during a full session.
