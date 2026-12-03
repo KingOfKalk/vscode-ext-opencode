@@ -221,6 +221,32 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     expect(tokens.get('--oc-input-max-lines')).toBe('10');
   });
 
+  it('shows Copy of a code block on hover and keyboard focus, hidden by opacity only (#44)', () => {
+    // jsdom has no :hover or layout, so the rule is checked here; the tab order in the rendering.
+    const code = readFileSync(join(DIR, 'styles', 'code.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const rule = (selector: string) =>
+      new Map(declarations(new RegExp(`\\n${selector} \\{([^}]*)\\}`).exec(code)?.[1] ?? ''));
+    expect(rule('\\.oc-copy-button').get('opacity')).toBe('0');
+    expect(
+      rule(
+        [
+          '\\.oc-code-block:hover \\.oc-copy-button,',
+          '\\.oc-code-block:focus-within \\.oc-copy-button,',
+          "\\.oc-copy-button\\[data-oc-state='copied'\\]",
+        ].join('\\n'),
+      ).get('opacity'),
+    ).toBe('1');
+    // Nothing takes it out of the tab order or the accessibility tree.
+    for (const [property, value] of declarations(code)) {
+      expect(`${property}: ${value}`).not.toMatch(
+        /^(display: none|visibility: hidden|pointer-events: none)$/,
+      );
+    }
+  });
+
   it('defines no VS Code variable: the theme sets them', () => {
     for (const [property] of declarations(css)) expect(property).not.toMatch(/^--vscode-/);
   });

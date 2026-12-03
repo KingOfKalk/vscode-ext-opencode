@@ -55,7 +55,13 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
       incomplete: false,
       tokens: { input: USAGE.prompt_tokens, output: USAGE.completion_tokens },
       parts: [
-        { kind: 'reasoning', ordinal: 0, text: 'Thinking.', state: 'done' },
+        {
+          kind: 'reasoning',
+          ordinal: 0,
+          text: 'Thinking.',
+          state: 'done',
+          time: { created: expect.any(Number), completed: expect.any(Number) },
+        },
         { kind: 'text', ordinal: 0, text: 'Hello there.', state: 'done' },
       ],
     });
@@ -63,7 +69,8 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     store.markSeen(id);
     expect(store.displayStatus(id)).toBe('idle');
 
-    // What the events built is what the durable history says.
+    // What the events built is what the durable history says, the times of the reasoning too
+    // ("Thought for N s", SPEC-CHAT-04): those of its `.started` and `.ended` events.
     const live = JSON.stringify(
       store
         .messages(id)

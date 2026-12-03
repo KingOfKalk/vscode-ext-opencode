@@ -23,7 +23,8 @@ import type { DisplayStatus } from '../store/status';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
-import { Codicon, type PartsContext } from './parts';
+import { Codicon } from './codicon';
+import type { PartsContext } from './parts';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
@@ -566,6 +567,7 @@ export function App(props: Props) {
             task: strings.task,
             plainText: strings.plainText,
             copy: strings.copy,
+            copied: strings.copied,
             copyCode: (text) => postCommand(api, sessionID, WEBVIEW_ACTIONS.copyCode, { text }),
           }
         : undefined,

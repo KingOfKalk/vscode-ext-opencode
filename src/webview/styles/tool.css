@@ -48,6 +48,17 @@
   font-style: italic;
 }
 
+/*
+ * Thinking without text (issue #44): a plain row as high as the button's, so its dot sits where a
+ * button's would; nothing to open.
+ */
+.oc-reasoning-row {
+  display: flex;
+  align-items: center;
+  min-height: max(var(--oc-row-height), 1lh + 2 * var(--oc-line));
+  color: var(--vscode-descriptionForeground);
+}
+
 .oc-reasoning-text {
   margin-top: var(--oc-space-1);
   color: var(--vscode-descriptionForeground);

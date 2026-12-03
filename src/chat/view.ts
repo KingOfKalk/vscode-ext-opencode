@@ -152,6 +152,11 @@ function viewPart(part: Part, t: Translate): ViewPart {
     case 'reasoning': {
       const view: ViewPart = { kind: part.kind, text: part.text, state: part.state };
       if (part.gap) view.gap = true;
+      // "Thought for N s" (SPEC-CHAT-04): from the start to the end of the reasoning.
+      const { created, completed } = part.time ?? {};
+      if (part.state !== 'streaming' && created !== undefined && completed !== undefined) {
+        view.duration = Math.max(0, completed - created);
+      }
       return view;
     }
     case 'tool':

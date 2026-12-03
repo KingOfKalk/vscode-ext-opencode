@@ -133,8 +133,8 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 Answers appear as OpenCode writes them. Your message is in a box; the answer below it is a timeline: its steps (text, Thinking, tool calls) follow each other on a line, each with a dot for its state: green when a tool call is done, blue and pulsing while it runs, a red diamond when it failed, a ring while the model thinks and when a step was interrupted or stopped. Each step also says its state in words.
 
 - **Text:** formatted as Markdown: headings, lists, task lists, tables, quotes, bold, italic and strikethrough. HTML in an answer is shown as text, never run. Only web links (http and https) are links; images show as a link to their address.
-- **Code:** each code block shows its language and is highlighted in colours of your theme. **Copy** puts exactly the code on the clipboard; **OpenCode: Copy Code** copies the code block that has the focus (or the last one).
-- **Thinking:** what the model reasons before it answers shows in a **Thinking** block. It is open while the model works on that step and closes when the step is done; click it to open or close it again.
+- **Code:** each code block shows its language and is highlighted in colours of your theme. **Copy code**, the copy icon at the top right of the block, puts exactly the code on the clipboard; it shows while the pointer is over the block or when you reach it with Tab. After a click it shows a check mark and "Copied" for 2 seconds, and a screen reader says "Copied". **OpenCode: Copy Code** copies the code block that has the focus (or the last one).
+- **Thinking:** what the model reasons before it answers shows in a **Thinking** block. It is open while the model works on that step and closes when the step is done; click it to open or close it again. Once the model has finished thinking, the block says how long it took, for example "Thought for 4.2 s". Some models think without sharing the text (Claude models by default): then the step is a plain row, "Thinking..." and then "Thought for N s", with nothing to open; see [Known pitfalls](#known-pitfalls) to see a summary instead.
 - **Tool calls:** each tool call is one closed row with its icon, the tool name, what it works on (a file, a command, a pattern, a web address), its status (preparing, running, done, failed) and how long it took. Click it, or press Enter or Space on it, to see the input and the output in a panel (Input, Output, and Error when it failed). Long output shows the first 200 lines and **Show all**. A tool this version does not know yet, and anything else it cannot show, appears as a block with its name and its raw data.
 - **Missing text:** after a reconnect, text whose beginning was missed starts with "…" until OpenCode sends it whole. If OpenCode stopped before it saved an answer, the answer says "Incomplete: OpenCode stopped before this was saved."
 - **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
@@ -154,6 +154,23 @@ The extension starts its own OpenCode server per window with its own session dat
 - **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
 - **Requests this version cannot answer:** until 0.3.0 the extension shows a permission request or a question of the agent but cannot answer it, so the turn waits until you stop it. With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (2.4.3 also asks before loading a skill pinned by digest); your own `"effect": "ask"` rules and agents that ask questions add more. Decide these up front with an `allow` or `deny` rule, see [Tools that ask for permission](#tools-that-ask-for-permission).
 - **One message at a time:** while a session works, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer.
+- **Thinking without text:** current Claude models (Anthropic) think by default but do not share the thinking text, so the chat editor shows only "Thought for N s". To see a summary of the thinking, set the `thinking` option of the model in your `opencode.json` to `{"type": "adaptive", "display": "summarized"}`, with the model ID in place of `<model>`:
+
+  ```json
+  {
+    "provider": {
+      "anthropic": {
+        "models": {
+          "<model>": {
+            "options": { "thinking": { "type": "adaptive", "display": "summarized" } }
+          }
+        }
+      }
+    }
+  }
+  ```
+
+  Tested with OpenCode 2.4.3 and Claude Sonnet 5.5, which rejects `{"type": "enabled", ...}`.
 
 ## Troubleshooting
 
