@@ -29,12 +29,16 @@ const catalog = (extra: Partial<Catalog> = {}): Catalog => ({
 });
 /** Models of a provider that is not enabled, has no login and is not the free one. */
 const NOT_SET_UP = catalog({ providers: [AUTO] });
-/** The catalog of the location has not loaded yet. */
-const LOADING: Catalog = { models: [], providers: [], integrations: [] };
+/** Nothing listed: not loaded yet, or the free provider is off and nothing else is configured. */
+const EMPTY: Catalog = { models: [], providers: [], integrations: [] };
 
 describe('judgeCatalog (SPEC-CFG-09)', () => {
-  it('is loading until models and providers are there', () => {
-    expect(judgeCatalog(LOADING)).toBe('loading');
+  it('is empty without models and providers, loading with only one of them', () => {
+    expect(judgeCatalog(EMPTY)).toBe('empty');
+    // Integrations alone do not make a model: nothing is listed.
+    expect(judgeCatalog({ ...EMPTY, integrations: [{ id: 'acme', connections: [KEY] }] })).toBe(
+      'empty',
+    );
     expect(judgeCatalog(catalog({ models: [] }))).toBe('loading');
     expect(judgeCatalog(catalog({ providers: [] }))).toBe('loading');
     // The integrations are not needed to know a provider is enabled.
@@ -293,29 +297,49 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
   });
 
   describe('a catalog that has not loaded', () => {
-    it('is read again before anything is said, and stays unknown (not none) if it stays empty', async () => {
-      connection.catalog.mockResolvedValue(LOADING);
+    it('is read again before anything is said, and is none if it stays empty (the free provider is off, nothing else is configured)', async () => {
+      connection.catalog.mockResolvedValue(EMPTY);
       await connect();
       for (const delay of RETRY_DELAYS_MS) {
         expect(check.state).toBe('checking');
         await vi.advanceTimersByTimeAsync(delay);
       }
       expect(connection.catalog).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+      expect(states).toEqual(['checking', 'none']);
+      // A hint only (owner decision 2026-12-02): there is no state that blocks sending.
+      expect(check).not.toHaveProperty('blocksSending');
+    });
+
+    it('stays unknown (not none) if only one of the two lists is there after the re-reads', async () => {
+      connection.catalog.mockResolvedValue(catalog({ models: [] }));
+      await connect();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
       expect(states).toEqual(['checking', 'unknown']);
     });
 
-    it('is read again when it loads late: models-dev.refreshed and the other catalog events', async () => {
-      connection.catalog.mockResolvedValue(LOADING);
+    it('does not flash none when the catalog arrives on a later read', async () => {
+      connection.catalog
+        .mockResolvedValueOnce(EMPTY)
+        .mockResolvedValueOnce(EMPTY)
+        .mockResolvedValue(catalog());
       await connect();
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(check.state).toBe('unknown');
+      expect(states).toEqual(['checking', 'ok']);
+    });
+
+    it('is read again when it loads late: models-dev.refreshed and the other catalog events correct a none', async () => {
+      connection.catalog.mockResolvedValue(EMPTY);
+      await connect();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(check.state).toBe('none');
       connection.catalog.mockResolvedValue(catalog());
       await catalogEvent('models-dev.refreshed');
       expect(check.state).toBe('ok');
     });
 
-    it('can turn out to be none when it loads late without a login', async () => {
-      connection.catalog.mockResolvedValue(LOADING);
+    it('stays none when it loads late with providers that are not set up', async () => {
+      connection.catalog.mockResolvedValue(EMPTY);
       await connect();
       await vi.advanceTimersByTimeAsync(10_000);
       connection.catalog.mockResolvedValue(NOT_SET_UP);
@@ -324,7 +348,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     });
 
     it('does not flash anything when the catalog arrives on a later read', async () => {
-      connection.catalog.mockResolvedValueOnce(LOADING).mockResolvedValue(catalog());
+      connection.catalog.mockResolvedValueOnce(EMPTY).mockResolvedValue(catalog());
       await connect();
       await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
       expect(states).toEqual(['checking', 'ok']);
@@ -437,7 +461,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     });
 
     it('leaves no timer behind when the connection ends during the waits', async () => {
-      connection.catalog.mockResolvedValue(LOADING);
+      connection.catalog.mockResolvedValue(EMPTY);
       await connect();
       expect(vi.getTimerCount()).toBe(1);
       connection.set({ state: 'disconnected' });
@@ -478,7 +502,7 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
   });
 
   it('reads nothing after dispose', async () => {
-    connection.catalog.mockResolvedValue(LOADING);
+    connection.catalog.mockResolvedValue(EMPTY);
     await connect();
     store.applyEvent({ type: 'provider.updated', data: {}, raw: {} });
     check.dispose();
