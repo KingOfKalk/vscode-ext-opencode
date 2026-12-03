@@ -285,7 +285,7 @@ function PartView({
           : format(strings.thoughtFor, seconds(part.duration, context));
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
-      if (part.text.trim() === '') {
+      if (!/\S/.test(part.text)) {
         return (
           <div {...elementProps('chat.reasoning-part', part.state)} class="oc-step oc-reasoning">
             <StepDot state={REASONING_DOTS[part.state]} />

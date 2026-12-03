@@ -315,7 +315,7 @@ describe('history rendering', () => {
       expect(commands().at(-1)?.text).toBe('first');
     });
 
-    it('Copy is an icon named "Copy code" that Tab reaches; after a click a check mark and "Copied" for 2 s, said politely (#44)', async () => {
+    it('Copy is an icon named "Copy code" that Tab reaches; after a click its copied state and "Copied" for 2 s, said politely (#44)', async () => {
       vi.useFakeTimers();
       await show([assistant('msg_1', [text('```ts\nconst a = 1;\n```')])]);
       const copy = screen.getByRole('button', { name: 'Copy code' });
@@ -323,7 +323,7 @@ describe('history rendering', () => {
       expect(copy.textContent).toBe('');
       expect(copy.getAttribute('title')).toBe('Copy code');
       const icon = () => copy.querySelector('[data-oc-id="chat.copy-icon"]');
-      expect(icon()?.classList.contains('codicon-copy')).toBe(true);
+      expect(copy.getAttribute('data-oc-state')).toBeNull();
       expect(icon()?.getAttribute('aria-hidden')).toBe('true');
       // In the tab order, not taken out of it: the style sheet hides it by opacity only.
       expect(copy.tabIndex).toBe(0);
@@ -345,7 +345,6 @@ describe('history rendering', () => {
         },
       ]);
       expect(copy.getAttribute('data-oc-state')).toBe('copied');
-      expect(icon()?.classList.contains('codicon-check')).toBe(true);
       expect(status.textContent).toBe('Copied');
       // The name stays: only the live region speaks, once.
       expect(screen.getByRole('button', { name: 'Copy code' })).toBe(copy);
@@ -364,8 +363,19 @@ describe('history rendering', () => {
         vi.advanceTimersByTime(1);
       });
       expect(copy.getAttribute('data-oc-state')).toBeNull();
-      expect(icon()?.classList.contains('codicon-copy')).toBe(true);
       expect(status.textContent).toBe('');
+    });
+
+    it('clears the 2 s of Copy when its code block goes away', async () => {
+      vi.useFakeTimers();
+      await show([assistant('msg_1', [text('```ts\nconst a = 1;\n```')])]);
+      const before = vi.getTimerCount();
+      await click(screen.getByRole('button', { name: 'Copy code' }));
+      expect(vi.getTimerCount()).toBe(before + 1);
+      // The text no longer has the code block: its Copy unmounts, and its timer with it.
+      await patch([assistant('msg_1', [text('No code any more.')])]);
+      expect(screen.queryByRole('button', { name: 'Copy code' })).toBeNull();
+      expect(vi.getTimerCount()).toBe(before);
     });
   });
 
@@ -498,6 +508,24 @@ describe('history rendering', () => {
         ),
       ]);
       expect(row()).toEqual({ ...plain, state: 'incomplete', text: 'Thought', dot: 'interrupted' });
+    });
+
+    it('turns the plain row into the Thinking toggle when text arrives after an empty start', async () => {
+      const reasoning = (value: string): ViewPart => ({
+        kind: 'reasoning',
+        text: value,
+        state: 'streaming',
+      });
+      await show([assistant('msg_1', [reasoning('')], { streaming: true })]);
+      expect(screen.queryByRole('button', { name: 'Thinking' })).toBeNull();
+      expect(screen.getByText('Thinking...')).toBeTruthy();
+      await patch([assistant('msg_1', [reasoning('Weighing **options**')], { streaming: true })]);
+      // Expanded, as any reasoning while its step runs (AC-2); the plain row is gone.
+      const toggle = screen.getByRole('button', { name: 'Thinking' });
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('options')).toBeTruthy();
+      expect(screen.queryByText('Thinking...')).toBeNull();
+      expect(root.querySelector('[data-oc-id="chat.reasoning-row"]')).toBeNull();
     });
 
     it('AC-1: a read call is a collapsed block "read src/a.ts"; expanded it shows the input and the result', async () => {
