@@ -269,7 +269,7 @@ stateDiagram-v2
 - `working` covers the server statuses `busy` and `retry` (OpenCode retries by itself, section 13).
 - `done` is the `unseen` flag: set when a turn succeeds while its chat editor is not the active editor (also for a turn that ended during a disconnect), cleared when the chat editor becomes active or the next turn starts.
 - `waiting-review` and `interrupted` are client flags that no code sets in v0.2.0 (section 18).
-- The chat editor's live region speaks on these moves: "OpenCode is answering" when a working or waiting status begins; when it ends, "The answer failed" (`error`), "The answer was stopped" (`cancelled`, `interrupted`), else "Answer finished" with the number of changed files.
+- The chat editor's live region speaks on these moves: "OpenCode is answering" when a working or waiting status begins; when it ends, "The answer failed" (`error`), "The answer was stopped" (`cancelled`, `interrupted`), else "Answer finished" with the number of changed files. A Stop adds "Stopping..." once (section 11).
 
 | Priority | Status | Icon (Sessions view row, chat editor header and tab) | Text | Activity row above the input |
 | --- | --- | --- | --- | --- |
@@ -283,7 +283,7 @@ stateDiagram-v2
 | 8 | `done` | `check`, green | "Done" | – |
 | 9 | `idle` | `circle-outline` | "Idle" | – |
 
-The activity row also shows while only a subagent works. The Sessions view lists working and waiting sessions first.
+Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", with Stop (section 11). The Sessions view lists working and waiting sessions first.
 
 ## 9. Answer step
 
@@ -303,13 +303,14 @@ stateDiagram-v2
 
 - In the code the message has `complete` and `incomplete` flags; a failed or stopped step is `complete` with an `error` (type `aborted` for a Stop).
 - A step read from a snapshot that is not finished is `streaming` while the server still runs its session, else `incomplete`.
-- The "Incomplete" note ends when the session gets a new message.
+- The "Incomplete" note ends when the session gets a new message. The step then shows as `streaming` again, because it never became `complete` (#63).
+- A failed step that already showed text, Thinking or a tool call, and whose error comes from the provider (type `provider.*`), also says "The answer above is incomplete."; the usual case is a content filter.
 
 | State | What the user sees (`chat.assistant-message` state) |
 | --- | --- |
 | `streaming` | the parts appear as they stream (`streaming`, `aria-busy`) |
 | `complete` | the parts (`complete`) |
-| complete, failed | an error block: the cause in words (for example "Authentication with the provider failed", "Rate limit reached", "Context window exceeded; compaction suggested"), "OpenCode reported: …", "Retry", and for a context overflow "Compact and retry" (section 13) |
+| complete, failed | an error block: the cause in words (for example "Authentication with the provider failed", "Rate limit reached", "The provider blocked the answer (content filter)", "Context window exceeded; compaction suggested"), "OpenCode reported: …", "The answer above is incomplete." when the provider stopped it partway, "Retry", and for a context overflow "Compact and retry" (section 13) |
 | complete, cancelled | the note "Cancelled" with a ring dot, no error block |
 | `incomplete` | the parts so far and the note "Incomplete: OpenCode stopped before this was saved." (`incomplete`) |
 
@@ -362,41 +363,72 @@ stateDiagram-v2
 | `error` | `error` "Failed"; expanded, the error; red diamond dot |
 | `interrupted` | `circle-slash` "Interrupted"; ring dot |
 
+- A step that ends while one of its tool calls has had no result yet ends the call's part but keeps its status, so the row may keep "Running" (#64, to be probed).
+- A `subagent` call is "Done" at once: the tool only starts the subagent, which runs on in the background. The row does not show the subagent's own status and duration yet (#66).
+
 ## 11. Send and Stop
 
-`src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts` (SPEC-CHAT-05, -07). The button at the right of the input box is Send while nothing works and Stop while the session or one of its subagents works. A send is on its way until the host answers; meanwhile another send is ignored.
-
-> **Changes with #43** (PR #57, not merged yet): Send will wait for the session itself only, not for its subagents; a Stop in the activity row while only subagents work; and a "Stopping..." state until the cancel is over. The diagram below is the code before that change.
+`src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts`, `view.ts` (SPEC-CHAT-05, -07). The button at the right of the input box is Send while the session itself is idle and Stop while it works. Subagents run in the background and do not block Send: while only they work, Send stays and the activity row offers its own Stop. A send is on its way until the host answers; meanwhile another send is ignored.
 
 ```mermaid
 stateDiagram-v2
   state "Send" as send
   state "Send, message on its way" as sending
+  state "Send, and Stop in the activity row" as subagents
   state "Stop" as stop
   [*] --> send
-  send --> send: not connected, empty or too long, nothing is sent
   send --> sending: Enter or Send with a draft that can be sent
+  subagents --> sending: Enter or Send with a draft that can be sent
   sending --> send: result arrives
-  send --> stop: the session or a subagent starts working
-  sending --> stop: the session starts working
-  stop --> stop: Stop or Escape, the cancel cascade runs
-  stop --> send: the session and all its subagents are idle
+  send --> subagents: only subagents work
+  subagents --> send: the last subagent is idle
+  send --> stop: the session starts working
+  subagents --> stop: the session starts working
+  stop --> subagents: the session's turn ends, subagents work on
+  stop --> send: the session and its subagents are idle
 ```
 
-- The host checks the send again: connected, the session exists, the session tree is idle, no other message on its way.
-- The webview signal for the middle state is `sending`; Stop shows while `ViewSession.busy` (`SessionStore.treeBusy`) is set.
+- After the result the button is whichever of the other states fits the session then.
+- The host checks the send again: connected, the session exists, the session itself is idle, no other message on its way.
+- In the code: the webview signal `sending`; `ViewSession.busy` is the session's own server status (`busy` or `retry`), `ViewSession.subagents` the number of working subagents at any depth (protocol 2).
+- A send while subagents work starts a parent turn; the subagents run on, and each result starts another parent turn. If a result starts one at the same moment, OpenCode refuses the send as busy and the draft stays.
 
 | State | What the user sees |
 | --- | --- |
 | Send | "Send" at the right of the input box; Enter sends. Not connected: "Not connected to OpenCode. Your message is kept." above the input. Too long: "The message is too long: 262,144 characters at most." |
 | Send, message on its way | "Send", but Enter and Send do nothing until the result. Success: the sent text leaves the draft and the history jumps to the latest. Failure: "The message was not sent. OpenCode reported: …" (or "A message to this session is already on its way.", "OpenCode is still working on this session. Wait for it or stop it."), the draft is kept |
-| Stop | "Stop" in place of Send; Escape in the input box does the same. The activity row says what happens. A failed Stop: "The session was not stopped. OpenCode reported: …" |
+| Send, and Stop in the activity row | "Send" in the input box; above it the activity row "1 subagent is working" or "N subagents are working", with Stop at its end |
+| Stop | "Stop" (`debug-stop` icon) in place of Send; Escape in the input box does the same. The activity row says what happens |
+
+### A Stop button
+
+Every Stop (input toolbar, activity row, pending area) is the same button with the same states. "Stopping..." holds from the click or Escape until the cancel cascade, its 2 s watch and its re-check are over (section 12); the host decides it (`ChatActionRunner.stopping`), so Escape and the Command Palette show it too.
+
+```mermaid
+stateDiagram-v2
+  state "Stop" as stop
+  state "Stopping..." as stopping
+  state "Stop, inert" as inert
+  [*] --> stop: the session or a subagent works
+  stop --> stopping: Stop or Escape
+  stopping --> stop: cancel failed, a message sent, or the tree still works after the re-check
+  stopping --> [*]: cascade over, nothing works
+  stop --> inert: not connected
+  inert --> stop: connected again
+  stop --> [*]: nothing works
+```
+
+| State | What the user sees (`data-oc-state`) |
+| --- | --- |
+| Stop | "Stop" with the `debug-stop` icon |
+| Stopping... | "Stopping..." (`stopping`), inert (`aria-disabled`, keeps the focus); the screen reader hears "Stopping..." once per Stop |
+| Stop, inert | "Stop", inert while the connection is not `connected` |
+
+A failed Stop says "The session was not stopped. OpenCode reported: …" below the input, and Stop works again.
 
 ## 12. Cancel cascade
 
-`src/chat/cancel.ts`, `actions.ts` (SPEC-SUB-05, SPEC-CHAT-07). Stop interrupts the session, then its working subagents, deepest first. An interrupted subagent sends a "cancelled" result to its parent, which would start a new parent turn, so for 2 s the cascade interrupts anything in the tree that starts working again, and at the end interrupts whatever still works. The steps have no state values in the code.
-
-> **Changes with #43** (PR #57): the host keeps a "stopping" flag from the Stop until this cascade is over, so every Stop says "Stopping..." and is inert meanwhile.
+`src/chat/cancel.ts`, `actions.ts` (SPEC-SUB-05, SPEC-CHAT-07). Stop interrupts the session, then its working subagents, deepest first. An interrupted subagent sends a "cancelled" result to its parent, which would start a new parent turn, so for 2 s the cascade interrupts anything in the tree that starts working again, and at the end interrupts whatever still works. The steps have no state values in the code; while any of them runs, the Stop buttons say "Stopping..." (`CancelCascade.cancelling`).
 
 ```mermaid
 stateDiagram-v2
@@ -412,19 +444,19 @@ stateDiagram-v2
 ```
 
 - Stop on an idle tree does nothing. A second Stop while one is on its way joins it.
+- A message sent during the cascade ends the watch, so its turn runs; the working subagents of the stopped turn are interrupted all the same.
 - After the subagents and again after the re-check, the permission requests of the tree are listed again, and those OpenCode no longer has disappear from the pending area: an interrupt sends no reply event.
+- After a Stop the parent does not answer by itself; it learns of the cancelled subagent with the next message. The subagent's row in the parent does not show this yet (#66).
 
 | Step | What the user sees |
 | --- | --- |
-| `interruptSession`, `interruptSubagents`, `watching`, `recheck` | Stop stays (section 11); the sessions turn `cancelled` one by one, the stopped steps show "Cancelled" |
+| `interruptSession`, `interruptSubagents`, `watching`, `recheck` | every Stop says "Stopping..." (section 11); the sessions turn `cancelled` one by one, the stopped steps show "Cancelled" |
 | end | Send again; the session shows "Cancelled" (`circle-slash`); the screen reader hears "The answer was stopped" |
-| `failed` | "The session was not stopped. OpenCode reported: …" below the input; Stop stays |
+| `failed` | "The session was not stopped. OpenCode reported: …" below the input; Stop works again |
 
 ## 13. Retry and Compact and retry
 
-`src/chat/actions.ts`, `src/webview/parts.tsx` (SPEC-CHAT-16). A failed step shows "Retry", which sends the user message of that turn again. A context overflow also shows "Compact and retry": OpenCode summarizes the session first, and only if that worked is the message sent again. The steps have no state values in the code.
-
-> **Changes with #43** (PR #57): the buttons will wait for the session itself only, not for its subagents (as Send).
+`src/chat/actions.ts`, `src/webview/parts.tsx` (SPEC-CHAT-16). A failed step shows "Retry", which sends the user message of that turn again. A context overflow also shows "Compact and retry": OpenCode summarizes the session first, and only if that worked is the message sent again. Retry waits for the session itself, like Send; Compact and retry waits for its subagents too. The steps have no state values in the code.
 
 ```mermaid
 stateDiagram-v2
@@ -432,10 +464,10 @@ stateDiagram-v2
   [*] --> errorBlock: a step failed
   errorBlock --> retrying: Retry
   errorBlock --> compacting: Compact and retry
-  retrying --> sent: connected, tree idle, message found
-  retrying --> refused: not connected, tree works, session deleted, or no message
+  retrying --> sent: connected, session idle, message found
+  retrying --> refused: not connected, session works, session deleted, or no message
   compacting --> waitCompaction: compaction accepted
-  compacting --> refused: compaction refused
+  compacting --> refused: not connected, session or a subagent works, or compaction refused
   waitCompaction --> sent: compaction succeeded
   waitCompaction --> refused: compaction failed, connection lost, session deleted, or 10 minutes
   refused --> errorBlock: reason below the input
@@ -444,7 +476,7 @@ stateDiagram-v2
 
 | Step | What the user sees |
 | --- | --- |
-| error block | "Retry" (and "Compact and retry"); hidden while the session tree works |
+| error block | "Retry", hidden while the session works; "Compact and retry" (context overflow only), hidden while the session or a subagent works |
 | `retrying`, `compacting`, `waitCompaction` | both buttons disabled until the result; Send waits too |
 | `refused` | below the input: "There is no message to send again.", "Not connected to OpenCode. Retry once it is connected again.", "This session was deleted.", "OpenCode is still working on this session. Wait for it or stop it.", "The session was not compacted. OpenCode reported: …", or "The session was not compacted, so the message was not sent again." |
 | `sent` | a new turn; the session is `working` |
@@ -607,5 +639,5 @@ These states exist in the specs or in the code's types, but v0.2.0 never reaches
 - **Stop Server and Restart Server** (SPEC-INST-08, v0.3.0): v0.2.0 has no command for them; the instance reaches `stopped` only when the extension host ends.
 - **`interrupted`** display status (SPEC-INST-07, v0.3.0): the client flag is read but never set. After a server crash or a reload, a session that was working is not marked interrupted, and there is no "Continue".
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
-- **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session works (section 11).
+- **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
 - **Answering permission requests and questions** (v0.3.0): the pending area names them read-only, with Stop.

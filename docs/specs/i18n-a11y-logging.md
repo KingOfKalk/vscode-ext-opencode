@@ -13,10 +13,12 @@ derived_from:
   prd_version: "0.6"
 traces: [NFR-UX-01, NFR-UX-02, FR-UI-02, NFR-REL-02, NFR-REL-03, NFR-SEC-03, NFR-SEC-04]
 extension_points: [NFR-REL-05, NFR-REL-06]
-relates_to: [overview.md, chat-editor.md]
+relates_to: [overview.md, chat-editor.md, state-machines.md]
 ---
 
 # Spec: Localization, accessibility, logging and privacy
+
+What the live regions announce on each change of a session's status: [state-machines.md](state-machines.md#8-session-display-status).
 
 ## SPEC-PLAT-01 Localization
 
@@ -51,7 +53,7 @@ relates_to: [overview.md, chat-editor.md]
 
 - Every button, picker, chip and card has an accessible name (`aria-label` from the l10n bundle); icons alone never carry meaning. Status icons have text alternatives.
 - Semantic structure: the history is a `role="log"` list of `article` elements (one per message) with headings for user and agent turns; tool blocks are disclosure buttons (`aria-expanded`).
-- **Announcements:** a polite live region announces "Agent is answering", the end of an answer with a short summary ("Answer finished, 2 files changed"), errors, and "Stopping..." once per Stop (SPEC-CHAT-07). An assertive live region announces new pending requests ("Permission needed: shell npm test"). Streaming deltas are not announced token by token. With `vscode-using-screen-reader` on the body, the finished answer text is announced once.
+- **Announcements:** a polite live region announces "OpenCode is answering", the end of an answer with a short summary ("Answer finished, 2 files changed"), a failed answer ("The answer failed"), a stopped one ("The answer was stopped"), and "Stopping..." once per Stop (SPEC-CHAT-07). An assertive live region announces new pending requests ("Permission needed: shell npm test"). Streaming deltas are not announced token by token. With `vscode-using-screen-reader` on the body, the finished answer text is announced once.
 - Native views set `accessibilityInformation` (Status Bar, SPEC-SES-03) and tree item labels with the status in words.
 - Motion: with `vscode-reduce-motion`, spinners and auto-scroll animations are off.
 

@@ -13,7 +13,7 @@ derived_from:
   prd_version: "0.6"
 traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
 extension_points: [FR-CHAT-09, FR-CHAT-15, FR-CHAT-18, FR-CHAT-19, FR-CHAT-23, FR-CTX-03, FR-CTX-04, FR-CTX-06]
-relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-modes.md, subagents.md, adr/webview-stack.md]
+relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-modes.md, subagents.md, adr/webview-stack.md, state-machines.md]
 ---
 
 # Spec: Chat editor

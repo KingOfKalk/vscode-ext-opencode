@@ -99,7 +99,7 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 | Waiting for review | diff | Changes wait for your review. |
 | Done | check mark | The last turn finished and you have not looked at it yet. |
 | Cancelled | crossed circle | The last turn was cancelled. |
-| Interrupted | broken plug | The server ended while the turn was running. |
+| Interrupted | broken plug | The server ended while the turn was running. Not shown yet: it comes with version 0.3.0. |
 | Error | cross | The last turn failed. |
 
 When the view cannot list sessions it says why and offers the fix; see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show).
@@ -110,7 +110,7 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 
 - **Open:** a click on a session in the Sessions view, **OpenCode: Open Session**, or **+** for a new session. The cursor is in the input box at the bottom. Opening a session that already has a chat editor brings that tab to the front; no second tab opens.
 - **Several at once:** each session has its own chat editor, and any number can be open. To see two sessions side by side, drag one chat editor tab into another editor group (or to the side of the editor area). A chat editor cannot be split or duplicated: each session has one tab.
-- **Layout:** the header shows the title on the left, then the status and, on the right, the model and the agent the session uses, as "model · agent" (you cannot change them here yet). Below the title are the folder in multi-root workspaces and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below the header are the messages (see [Reading answers](#reading-answers)), then the input box (see [Chatting](#chatting)).
+- **Layout:** the header shows the title on the left, then the status and, on the right, the model and the agent the session uses, as "model · agent" (you cannot change them here yet). Below the title are the folder in multi-root workspaces and the connection state when the extension is not connected (with **Retry** when it is disconnected or the server failed). Below the header are the messages (see [Reading answers](#reading-answers)), then the input box (see [Chatting](#chatting)).
 - **Theme, font and language:** the chat editor follows the colour theme (high contrast too), the font settings and the display language of VS Code (English or German), without reopening it.
 - **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window. A chat editor in a background tab loads only when you show it; if you open its session from the Sessions view first, a new tab opens, and the old tab, once shown, adds its draft to the new one and closes.
 - **A deleted session:** if the session is deleted elsewhere, its chat editor says "This session was deleted." and offers **Close**; **OpenCode: Close Chat Editor** does the same for the active chat editor.

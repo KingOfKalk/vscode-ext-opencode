@@ -12,12 +12,14 @@ derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
 traces: [FR-SUB-01, FR-SUB-02, FR-SUB-03, FR-SUB-04, FR-SUB-05, FR-SUB-06, FR-SUB-07, FR-CHAT-21, FR-CHG-11]
-relates_to: [overview.md, chat-editor.md, changes-review.md, permissions-modes.md, sessions-statusbar.md]
+relates_to: [overview.md, chat-editor.md, changes-review.md, permissions-modes.md, sessions-statusbar.md, state-machines.md]
 ---
 
 # Spec: Subagents and child sessions
 
 In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` = parent). The `subagent` tool returns at once; the child runs in the background and its result reaches the parent as a `<background-result kind="subagent">` message each time the child goes idle. The parent's turn does not wait for the child: the parent is busy only while a turn of its own runs (its first turn, or one a result started), so in 2.4.1–2.4.3 there is no turn in which the parent waits for a subagent. Interrupting the parent does not stop children (see the OpenCode agents docs).
+
+Send and Stop while subagents work, and the cancel cascade of SPEC-SUB-05, as the code builds them, with what the user sees in each state: [state-machines.md](state-machines.md#11-send-and-stop).
 
 ## SPEC-SUB-01 Session tree
 
