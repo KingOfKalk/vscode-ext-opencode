@@ -71,6 +71,15 @@ describe('serverVersion', () => {
     });
   });
 
+  it('takes only the X.Y.Z of what the server reports, else the checked version', () => {
+    expect(
+      serverVersion({ instance: { version: 'v2.4.2 [link](https://x)' }, checkedBinary: checked }),
+    ).toEqual({ version: '2.4.2', running: true });
+    expect(
+      serverVersion({ instance: { version: 'see https://x' }, checkedBinary: checked }),
+    ).toEqual({ version: '2.4.3', running: true });
+  });
+
   it('is the checked version, not running, when the check passed but no server runs', () => {
     expect(serverVersion({ instance: undefined, checkedBinary: checked })).toEqual({
       version: '2.4.3',

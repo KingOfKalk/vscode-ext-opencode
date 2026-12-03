@@ -150,6 +150,8 @@ describe('parseArgs', () => {
     ['--commit', 'c593eff', 'a.vsix'],
     ['a.vsix', '--commit', SHA],
     ['a.vsix', 'b.vsix'],
+    ['--commit', SHA, '-a.vsix'],
+    ['-a.vsix'],
   ])('rejects %j', (...args) => {
     expect(parseArgs(args)).toBeUndefined();
   });

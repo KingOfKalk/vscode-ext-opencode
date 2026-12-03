@@ -6,8 +6,9 @@
 // `--commit <sha>`: the commit under test, which only ci.yml passes. The packaged package.json then
 // has `build.commit`, which "OpenCode: Show Version" names. A local or release build has none.
 // vsce packages package.json as it is on disk, so the file has the field while vsce runs only; the
-// original is written back afterwards, also after a failure or an interrupt.
-import { spawnSync } from 'node:child_process';
+// original is written back afterwards, also after a failure or an interrupt, which is then raised
+// again.
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -44,57 +45,90 @@ function vscePath() {
 }
 
 /**
+ * The step that runs, for an interrupt to pass on.
+ * @type {import('node:child_process').ChildProcess | undefined}
+ */
+let running;
+
+/**
+ * Runs a step and waits for it, so that signal listeners run meanwhile.
  * @param {string} name for the log
  * @param {string} file
  * @param {string[]} args
+ * @returns {Promise<void>}
  */
 function run(name, file, args = []) {
   console.log(`> ${[name, ...args].join(' ')}`);
-  const result = spawnSync(process.execPath, [file, ...args], {
-    cwd: ROOT,
-    stdio: ['ignore', 'inherit', 'inherit'],
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, [file, ...args], {
+      cwd: ROOT,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    });
+    running = child;
+    child.on('error', (error) => {
+      rejectRun(new Failure(`cannot run ${name}: ${error.message}`));
+    });
+    child.on('close', (code, signal) => {
+      running = undefined;
+      if (code === 0) resolveRun();
+      else rejectRun(new Failure(`${name} failed (${signal ?? `exit ${String(code)}`})`));
+    });
   });
-  if (result.error) throw new Failure(`cannot run ${name}: ${result.error.message}`);
-  if (result.status !== 0) {
-    throw new Failure(`${name} failed (${result.signal ?? `exit ${String(result.status)}`})`);
-  }
 }
+
+/** Interrupts that must not leave package.json with the build commit behind. */
+const SIGNALS = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']);
 
 /**
- * Runs `work` while package.json has `build.commit`, then writes the original file back.
+ * Runs `work` while package.json has `build.commit`, then writes the original bytes back. An
+ * interrupt meanwhile is passed on to the running step, and raised again once the file is back,
+ * so the script ends by that signal and not with success.
  * @param {string} commit
- * @param {() => void} work
+ * @param {() => Promise<void>} work
  */
-function withBuildCommit(commit, work) {
+async function withBuildCommit(commit, work) {
   const file = join(ROOT, 'package.json');
-  const original = readFileSync(file, 'utf8');
-  const manifest = JSON.parse(original);
-  // An interrupt reaches vsce too, which then fails; the listeners keep this process alive until
-  // the file is written back.
-  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  const ignore = () => {};
-  for (const signal of signals) process.on(signal, ignore);
+  const original = readFileSync(file);
+  const manifest = JSON.parse(original.toString('utf8'));
+  /** @type {NodeJS.Signals | undefined} */
+  let received;
+  /** @param {NodeJS.Signals} signal */
+  const interrupted = (signal) => {
+    received ??= signal;
+    running?.kill(signal);
+  };
+  for (const signal of SIGNALS) process.on(signal, interrupted);
+  /** @type {{ error: unknown } | undefined} */
+  let failure;
   try {
     writeFileSync(file, `${JSON.stringify({ ...manifest, build: { commit } }, undefined, 2)}\n`);
-    work();
+    await work();
+  } catch (error) {
+    failure = { error };
   } finally {
     writeFileSync(file, original);
-    for (const signal of signals) process.off(signal, ignore);
+    for (const signal of SIGNALS) process.off(signal, interrupted);
   }
+  if (received !== undefined) {
+    // Without listeners the signal ends the process as it would have without this function.
+    process.kill(process.pid, received);
+    throw new Failure(`interrupted (${received})`);
+  }
+  if (failure) throw failure.error;
 }
 
-function main() {
+async function main() {
   const commit = commitArgument(process.argv.slice(2));
   const vsce = vscePath();
-  run('esbuild.mjs', join(ROOT, 'esbuild.mjs'));
+  await run('esbuild.mjs', join(ROOT, 'esbuild.mjs'));
   // --no-dependencies: everything is bundled. stdin is closed so vsce can never wait for an answer.
   const packageVsix = () => run('vsce', vsce, ['package', '--no-dependencies']);
-  if (commit === undefined) packageVsix();
-  else withBuildCommit(commit, packageVsix);
+  if (commit === undefined) await packageVsix();
+  else await withBuildCommit(commit, packageVsix);
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(error instanceof Failure ? error.message : error);
   process.exitCode = 1;

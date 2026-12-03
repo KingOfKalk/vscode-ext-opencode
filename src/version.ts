@@ -1,6 +1,7 @@
 // The command Show Version (SPEC-SES-06) and the activation log line: which build of the extension
 // runs, with which OpenCode server, in which VS Code. No VS Code API here; `t` is `vscode.l10n.t`.
 import type { Translate } from './instance/messages';
+import { parseVersion } from './instance/opencodeVersion';
 
 /**
  * The commit of a CI build: `build.commit` of the packaged package.json, which scripts/package.mjs
@@ -41,12 +42,14 @@ export interface ServerVersion {
 
 /**
  * The version of the running server, else the one of the last passed version check (the server
- * is then not running), else undefined: no check has passed yet.
+ * is then not running), else undefined: no check has passed yet. The `/api/info` text counts only
+ * as far as it is a version `X.Y.Z`, so no free text of the server reaches the message.
  */
 export function serverVersion(source: ServerVersionSource): ServerVersion | undefined {
   const checked = source.checkedBinary?.version;
   if (source.instance) {
-    const version = source.instance.version ?? checked;
+    const reported = source.instance.version;
+    const version = (reported === undefined ? undefined : parseVersion(reported)) ?? checked;
     if (version !== undefined) return { version, running: true };
   }
   return checked === undefined ? undefined : { version: checked, running: false };

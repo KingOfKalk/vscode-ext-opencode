@@ -180,7 +180,8 @@ jobs:
         run: mkdir -p "$RUNNER_TEMP/logs"
       # The commit goes into the packaged package.json (`build.commit`), which "OpenCode: Show
       # Version" names, and its short SHA into the artifact name, so both name the same build. The
-      # release workflow passes none: a release shows the plain version.
+      # release workflow passes none: a release shows the plain version. On a pull request it is the
+      # PR head commit, while the checkout is that head merged with `main` as of the run.
       - name: Commit under test and the artifact name
         id: artifact
         env:

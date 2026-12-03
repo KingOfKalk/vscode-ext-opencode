@@ -96,7 +96,8 @@ export function parseArgs(args) {
     first === '--commit' &&
     second !== undefined &&
     /^[0-9a-f]{40}$/.test(second) &&
-    third !== undefined
+    third !== undefined &&
+    !third.startsWith('-')
   ) {
     return { vsixPath: third, commit: second };
   }

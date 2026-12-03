@@ -219,7 +219,7 @@ The error block in the chat editor names the cause. What to do:
 
 To report a problem, run **OpenCode: Show Version** and choose **Copy**: it copies a line like `OpenCode extension 0.1.0 (build c593eff) · OpenCode server 2.4.3 · VS Code 1.95.0` for your report.
 
-- **(build c593eff)**: a test build from CI, made of that commit; its `.vsix` is the artifact `vsix-c593eff`. A release has no build part.
+- **(build c593eff)**: a test build from CI, made of that commit; its `.vsix` is the artifact `vsix-c593eff`. For a pull request it is the PR head commit, built merged with `main` as it was at the time of the build. A release has no build part.
 - **OpenCode server not started**: no server has started in this window yet. **(not running)** after the server version: the version OpenCode reported when it was last checked; the server does not run now.
 - After installing another `.vsix`, reload the window (**Developer: Reload Window**). Until then the window runs the build from before, and Show Version and the first line of the "OpenCode" log name that one.
 

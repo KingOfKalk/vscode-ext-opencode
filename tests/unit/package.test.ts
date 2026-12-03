@@ -42,7 +42,7 @@ describe('package.mjs', () => {
   function run(args: string[] = []) {
     const calls = join(root, 'calls');
     const path = [join(root, 'node_modules/.bin'), process.env.PATH].join(delimiter);
-    const { status, stderr } = spawnSync(
+    const { status, signal, stderr } = spawnSync(
       process.execPath,
       [join(root, 'scripts/package.mjs'), ...args],
       {
@@ -52,7 +52,7 @@ describe('package.mjs', () => {
       },
     );
     const lines = existsSync(calls) ? readFileSync(calls, 'utf8').trimEnd().split('\n') : [];
-    return { status, stderr, calls: lines.map((line) => JSON.parse(line) as unknown) };
+    return { status, signal, stderr, calls: lines.map((line) => JSON.parse(line) as unknown) };
   }
 
   beforeEach(() => {
@@ -119,6 +119,23 @@ appendFileSync(process.env.CALLS, readFileSync('package.json', 'utf8').trimEnd()
       expect(calls[1]).toMatchObject({ build: { commit: SHA } });
       expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(SOURCE_MANIFEST);
     });
+
+    // Ctrl+C or a cancelled job: the file comes back, and the script ends by the signal, not with
+    // success. The stub signals this script and waits; the script passes the signal on to it.
+    it.skipIf(process.platform === 'win32')(
+      'writes the original back on an interrupt and ends by that signal',
+      () => {
+        write(
+          'node_modules/@vscode/vsce/bin/vsce.js',
+          `${VSCE}process.kill(process.ppid, 'SIGTERM'); setTimeout(() => process.exit(1), 10_000);`,
+        );
+        const { status, signal, calls } = run(['--commit', SHA]);
+        expect(signal).toBe('SIGTERM');
+        expect(status).toBeNull();
+        expect(calls[1]).toMatchObject({ build: { commit: SHA } });
+        expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(SOURCE_MANIFEST);
+      },
+    );
 
     it('packages package.json unchanged without --commit (a local or release build)', () => {
       const { status, calls } = run();

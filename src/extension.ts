@@ -3,6 +3,7 @@ import { ChatActionRunner } from './chat/actions';
 import { ChatEditors } from './chat/editors';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
+import type { Logger } from './log/logger';
 import { registerSessionCommands } from './sessions/commands';
 import { SessionsView } from './ui/sessionsView';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
@@ -76,17 +77,18 @@ export function activate(context: vscode.ExtensionContext): void {
         t,
       );
       // Not awaited: the promise ends only when the user closes the message.
-      void showVersion(message);
+      void showVersion(message, instance.logger);
     }),
   );
 }
 
 /** The Show Version message; Copy puts its text on the clipboard, for a bug report. */
-async function showVersion(message: string): Promise<void> {
+async function showVersion(message: string, logger: Logger): Promise<void> {
   const copy = t('Copy');
-  if ((await vscode.window.showInformationMessage(message, copy)) === copy) {
-    await vscode.env.clipboard.writeText(message);
-  }
+  if ((await vscode.window.showInformationMessage(message, copy)) !== copy) return;
+  await vscode.env.clipboard
+    .writeText(message)
+    .then(undefined, (error: unknown) => logger.error('Could not copy the version', error));
 }
 
 /** Ends the own instance (SPEC-INST-05): stdin closed, SIGTERM after 2 s, SIGKILL after 2 s more. */
