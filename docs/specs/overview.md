@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -18,13 +18,14 @@ baseline:
   vscode_api: "vscode.d.ts 1.149 (minimum engine: see ADR-4)"
 relates_to:
   - traceability.md
+  - state-machines.md
 ---
 
 # Specs overview
 
 ## 1. Purpose and reading order
 
-The specs describe **how** the extension meets the PRD v0.6 requirements. The PRD stays the source of truth for **what**. Every spec item traces to one or more PRD IDs; the full mapping is in [traceability.md](traceability.md).
+The specs describe **how** the extension meets the PRD v0.6 requirements. The PRD stays the source of truth for **what**. Every spec item traces to one or more PRD IDs; the full mapping is in [traceability.md](traceability.md). To explain the extension to someone new, start with [state-machines.md](state-machines.md): every state machine of the code as a diagram, with what the user sees in each state.
 
 | File | Component | PRD areas |
 | --- | --- | --- |
@@ -39,6 +40,7 @@ The specs describe **how** the extension meets the PRD v0.6 requirements. The PR
 | `client-instructions-config.md` | Client instructions, models, agents, OpenCode config | CFG |
 | `i18n-a11y-logging.md` | Localization, accessibility, logging, bug report | NFR-UX, NFR-REL-02..06 |
 | `distribution-docs-testing.md` | Packaging, user guide, test strategy, version pinning | NFR-DIST, NFR-DOC, NFR-COMP-01/-04 |
+| `state-machines.md` | All state machines of the code as diagrams, with what the user sees (no spec items) | |
 | `adr/` | Architecture decision records | |
 
 ## 2. Conventions

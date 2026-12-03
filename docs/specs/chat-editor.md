@@ -20,6 +20,8 @@ relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-mo
 
 The chat editor is one `WebviewPanel` per session in an editor tab. The webview app renders the session from store snapshots and patches (SPEC-API-10) and sends user actions back to the extension host. It never talks to OpenCode.
 
+The states of the chat editor tab, of an answer and its parts, of the history, of Send and Stop and of Retry as the code builds them, with what the user sees in each: [state-machines.md](state-machines.md#9-answer-step).
+
 ## SPEC-CHAT-01 Panel lifecycle
 
 **Traces:** FR-CHAT-01, FR-SES-10, FR-CON-11

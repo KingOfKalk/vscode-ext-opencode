@@ -1,0 +1,611 @@
+---
+title: "State machines of the extension"
+doc_type: spec
+version: "0.1"
+status: draft
+author: KingOfKalk
+created: 2026-12-03
+updated: 2026-12-03
+language: en
+baseline: "code of v0.2.0 (src/)"
+relates_to: [overview.md, instance-lifecycle.md, api-client-state.md, chat-editor.md, sessions-statusbar.md, subagents.md, client-instructions-config.md]
+---
+
+# State machines of the extension
+
+This page explains the extension through its state machines: what states each part can be in, what moves it from one to the next, and what the user sees in each. It is drawn from the code of v0.2.0, not from the specs; the specs stay the source of what the extension must do.
+
+How to read it:
+
+- Names in `code font` are the state values in the code. Text in quotes is what the user sees.
+- Where the code has no named state (a sequence of steps), the diagram names the steps and says so.
+- Codicons are written as `$(name)` for the Status Bar and by name elsewhere ([codicon list](https://microsoft.github.io/vscode-codicons/dist/codicon.html)).
+
+## Contents
+
+1. [How the machines feed each other](#1-how-the-machines-feed-each-other)
+2. [Instance lifecycle](#2-instance-lifecycle)
+3. [Version check](#3-version-check)
+4. [Workspace Trust gate](#4-workspace-trust-gate)
+5. [Connection state](#5-connection-state)
+6. [Event stream and resync](#6-event-stream-and-resync)
+7. [Provider check](#7-provider-check)
+8. [Session display status](#8-session-display-status)
+9. [Answer step](#9-answer-step)
+10. [Parts of an answer](#10-parts-of-an-answer)
+11. [Send and Stop](#11-send-and-stop)
+12. [Cancel cascade](#12-cancel-cascade)
+13. [Retry and Compact and retry](#13-retry-and-compact-and-retry)
+14. [History: following and older pages](#14-history-following-and-older-pages)
+15. [Chat editor tab](#15-chat-editor-tab)
+16. [Sessions view welcome content](#16-sessions-view-welcome-content)
+17. [Status Bar item](#17-status-bar-item)
+18. [Not built yet](#18-not-built-yet)
+
+## 1. How the machines feed each other
+
+The extension starts its own OpenCode server per window. The instance manager runs it; the connection follows the instance and keeps an event stream open; every event goes into the session store, from which all views draw. The arrows point from a machine to the machines that read it.
+
+```mermaid
+flowchart TD
+  trust["Workspace Trust gate"] --> instance["Instance lifecycle"]
+  version["Version check"] --> instance
+  instance --> connection["Connection state"]
+  stream["Event stream and resync"] --> connection
+  stream --> store[("Session store")]
+  connection --> provider["Provider check"]
+  store --> status["Session display status"]
+  store --> answer["Answer step and its parts"]
+  connection --> bar["Status Bar item"]
+  instance --> welcome["Sessions view welcome content"]
+  connection --> welcome
+  provider --> welcome
+  connection --> chat["Chat editor"]
+  status --> chat
+  answer --> chat
+  chat --> send["Send and Stop"]
+  chat --> retry["Retry and Compact and retry"]
+  chat --> history["History following"]
+  send --> cascade["Cancel cascade"]
+  store --> cascade
+```
+
+- The session store is no state machine of its own: it holds the data (sessions, messages, permission requests) that the status and answer machines are derived from.
+- Counts, Stop and the cancel cascade use the **server status** of a session (`idle`, `busy`, `retry`); the views show the **display status** (section 8), which also knows waiting states.
+
+## 2. Instance lifecycle
+
+`src/instance/manager.ts` (SPEC-INST-02, -06, -10). The server starts on first use: the Sessions view becoming visible, a restored chat editor, or a command that needs it. After a crash it restarts by itself, with growing waits; the third crash within 2 minutes ends in `failed`, and only the user's Retry starts it again.
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle: trusted workspace
+  [*] --> untrusted: Restricted Mode
+  untrusted --> idle: trust granted
+  idle --> checking: first use
+  checking --> starting: binary ok
+  checking --> failed: binary missing, unusable or too old
+  starting --> running: address line and /api/info ok
+  starting --> failed: start failed
+  running --> restarting: unexpected exit, or a 401
+  running --> failed: third crash within 2 minutes
+  restarting --> starting: after 1 s, 5 s or 15 s
+  failed --> checking: Retry or Restart
+  running --> stopped: extension host ends
+  stopped --> [*]
+```
+
+- `restarting` goes to `starting` with the binary checked before; `failed` goes back to `checking`, because the user may have fixed the binary. Retry also starts a new crash count.
+- A 401 from the API means the running process is not the one the extension started: it is ended, and its exit counts as a crash.
+- `stopped` is reached from any state when the extension host ends (window closed or reloaded). v0.2.0 has no Stop or Restart command yet (section 18).
+
+| State | Status Bar | Sessions view (while empty) | Notification |
+| --- | --- | --- | --- |
+| `idle` | `$(hubot) disconnected` | "Connecting to OpenCode..." (the visible view starts the server at once) | – |
+| `untrusted` | `$(hubot) error: untrusted`, error background | section 4 | section 4 |
+| `checking`, `starting`, `restarting` | `$(hubot) connecting` | "Connecting to OpenCode..." | a newer version than tested: warning, once per version (section 3) |
+| `running` | `$(hubot) connecting` until the first resync is done, then `$(hubot)` (section 5) | the sessions, or section 16 | – |
+| `failed` | `$(hubot) error`, error background; the tooltip names the reason and has Retry | section 16 | error with the reason and fix actions: binary problems "Open install guide", "Set path", "Retry"; start failures "Show log", "Retry"; crashes "OpenCode stopped unexpectedly." with "Restart", "Show log" |
+| `stopped` | – (the window is closing) | – | – |
+
+## 3. Version check
+
+`src/instance/binary.ts`, `opencodeVersion.ts` (SPEC-INST-01). This is what happens inside `checking`: find the binary, ask it for its version (10 s at most), and compare the version with the supported minimum and the tested range. The steps have no state values; the outcomes are the failure kinds (`CheckFailure.kind`) and the verdict (`VersionVerdict`).
+
+```mermaid
+stateDiagram-v2
+  [*] --> resolve
+  resolve --> notFound: no executable at the set path or on PATH
+  resolve --> unsafePath: Windows .cmd path with a percent sign or a quote
+  resolve --> askVersion: found
+  askVersion --> versionTimeout: no answer within 10 s
+  askVersion --> versionFailed: the version call failed
+  askVersion --> versionUnreadable: no X.Y.Z in its output
+  askVersion --> compare: version read
+  compare --> tooOld: below the minimum
+  compare --> newer: above the tested range
+  compare --> supported: in the tested range
+  newer --> [*]: start, warn once
+  supported --> [*]: start
+```
+
+The minimum and the tested range come from `opencode-versions.json` (`minimum`, `range`).
+
+| Outcome | What the user sees |
+| --- | --- |
+| `supported` | nothing; the server starts |
+| `newer` | the server starts; warning "OpenCode X is newer than the tested range R; some features may not work.", once per version |
+| `tooOld` | instance `failed`: "OpenCode X is older than the supported minimum M." Sessions view: "The installed OpenCode is older than the supported minimum..." |
+| `notFound` | instance `failed`: "OpenCode was not found on PATH. Install it or set its path." (or "OpenCode was not found at …") Sessions view: "OpenCode was not found..." |
+| `unsafePath`, `versionTimeout`, `versionFailed`, `versionUnreadable` | instance `failed` with the reason; Sessions view: "OpenCode could not be used...", with the reason above the list |
+
+All binary problems offer the same three fix actions: "Open install guide", "Set path", "Retry".
+
+## 4. Workspace Trust gate
+
+`src/instance/manager.ts`, `host.ts` (SPEC-INST-10). In Restricted Mode nothing starts: no version check, no process, no connection. The gate is the `untrusted` state of the instance manager; trusting the workspace sends it back to `idle`, and the next use starts the server without a reload.
+
+```mermaid
+stateDiagram-v2
+  [*] --> untrusted: window opens in Restricted Mode
+  untrusted --> untrusted: a command needs OpenCode
+  untrusted --> idle: trust granted
+  idle --> checking: view visible, or next use
+  checking --> [*]
+```
+
+| State | What the user sees |
+| --- | --- |
+| `untrusted` | Status Bar `$(hubot) error: untrusted` with error background; tooltip "OpenCode needs a trusted workspace because the agent can run code from this folder." and a "Manage Workspace Trust" link. Sessions view: the same text with "Manage Workspace Trust". A command that needs OpenCode: the same text as an info Notification with "Manage Workspace Trust" |
+| `idle` after trust | Status Bar `$(hubot) disconnected` for a moment; a visible Sessions view starts the server at once |
+
+## 5. Connection state
+
+`src/api/connection.ts` (SPEC-API-04). The connection follows the instance: while the server starts it is `connecting`; once the server runs, the event stream opens and the first resync ends, it is `connected`. A lost stream is `connecting` again, and after 30 s without a connection `disconnected`; attempts go on in the background.
+
+```mermaid
+stateDiagram-v2
+  [*] --> disconnected
+  disconnected --> connecting: instance checking, starting or restarting
+  connecting --> connected: stream open and resync done
+  connected --> connecting: stream lost, or instance restarting
+  connecting --> disconnected: 30 s without a connection
+  disconnected --> connected: stream back and resync done
+  disconnected --> connecting: Retry
+  connecting --> error: instance failed
+  disconnected --> error: instance failed, or workspace untrusted
+  error --> connecting: Retry
+  error --> disconnected: trust granted
+```
+
+- The 30 s count starts anew when the instance changes state, when a new instance is attached, and on Retry ("Retry Starting the Server": an attempt now, and a new start if the instance failed).
+- `error` carries its reason: `untrusted`, or `failed` with the instance failure.
+- The idle instance (not started yet) is `disconnected` too.
+
+| State | Status Bar | Chat editor header | Send |
+| --- | --- | --- | --- |
+| `connected` | `$(hubot)` (icon only) | nothing | allowed |
+| `connecting` | `$(hubot) connecting` | "OpenCode connecting" | blocked: "Not connected to OpenCode. Your message is kept." |
+| `disconnected` | `$(hubot) disconnected`; tooltip with Retry | "OpenCode disconnected" and "Retry" | blocked, as above |
+| `error` | `$(hubot) error` or `$(hubot) error: untrusted`, error background | "OpenCode error" (with "Retry" after a failure) or "OpenCode error: untrusted workspace" | blocked, as above |
+
+## 6. Event stream and resync
+
+`src/api/events.ts`, `connection.ts` (SPEC-API-02, -05). One SSE stream per instance carries all live events. The stream has no replay, so every (re)connect is followed by a resync: the extension reads the sessions, running sessions, permission requests and questions (and the history of each open chat editor) and replaces its state with them, then replays the events that came meanwhile. The steps have no state values in the code.
+
+```mermaid
+stateDiagram-v2
+  [*] --> opening: instance running
+  opening --> resyncing: response arrived, events are buffered
+  opening --> waiting: no response, an error, or 45 s of silence
+  resyncing --> live: snapshot applied, buffered events replayed
+  resyncing --> waiting: a snapshot call failed
+  live --> waiting: server closed, network error, or 45 s of silence
+  waiting --> opening: after 0.5, 1, 2, 4, then every 8 s
+  waiting --> opening: Retry, at once
+  live --> [*]: instance gone
+```
+
+- OpenCode sends a heartbeat every 15 s; any byte counts, so 45 s of silence means the stream is dead.
+- The wait starts over at 0.5 s only after a resync worked, so a server whose snapshot calls keep failing is asked every 8 s, not every 0.5 s.
+- A 401 is handled by the connection (section 5): it follows a new instance, or has the instance manager end and restart the old one.
+
+| Step | What the user sees |
+| --- | --- |
+| `opening`, `resyncing` | Status Bar `$(hubot) connecting` |
+| `live` | Status Bar `$(hubot)`; answers stream |
+| `waiting` | `$(hubot) connecting`, after 30 s `$(hubot) disconnected` (section 5). Text that was streaming when the stream dropped starts again with "…" ("The beginning of this text is missing.") until its part ends (section 10) |
+
+## 7. Provider check
+
+`src/api/providers.ts` (SPEC-CFG-09). Once connected, the extension reads OpenCode's catalog to tell whether a model provider is set up. The answer is a hint only: nothing is blocked in any state. The catalog loads lazily, so an empty one is read again after 1, 2 and 4 s.
+
+```mermaid
+stateDiagram-v2
+  [*] --> unknown
+  unknown --> checking: connected
+  checking --> ok: a provider is set up
+  checking --> none: catalog loaded, no provider set up
+  checking --> unknown: a read failed, or the catalog stayed empty
+  ok --> none: read again after a catalog event or a login
+  none --> ok: read again after a catalog event or a login
+  ok --> unknown: connection lost
+  none --> unknown: connection lost
+```
+
+A read again keeps the last answer until the new one is there, so the hint does not flicker.
+
+| State | What the user sees |
+| --- | --- |
+| `unknown` | nothing |
+| `checking` | Sessions view, while empty: "Connecting to OpenCode..." |
+| `ok` | nothing |
+| `none` | Sessions view: "No model provider is set up in OpenCode." with "How to set one up" and "Log in" (with sessions listed: the first line above the list). Chat editor: the same text above the input box, with the same two buttons; Send stays enabled |
+
+## 8. Session display status
+
+`src/store/status.ts`, `reduce.ts` (SPEC-API-06). Each session has one display status, derived from its server status, the outcome of its last turn, its pending permission requests and questions, and client flags. The diagram shows how events move it; when several apply, the higher row of the table wins.
+
+```mermaid
+stateDiagram-v2
+  state "waiting-permission" as waitingPermission
+  state "waiting-answer" as waitingAnswer
+  [*] --> idle
+  idle --> working: execution started
+  working --> waitingPermission: permission asked
+  waitingPermission --> working: permission replied
+  working --> waitingAnswer: question asked
+  waitingAnswer --> working: question replied or cancelled
+  working --> done: succeeded, chat editor not active
+  working --> idle: succeeded, chat editor active
+  working --> error: execution failed
+  working --> cancelled: execution interrupted
+  done --> idle: user activates the chat editor
+  done --> working: next turn
+  error --> working: next turn
+  cancelled --> working: next turn
+```
+
+- `working` covers the server statuses `busy` and `retry` (OpenCode retries by itself, section 13).
+- `done` is the `unseen` flag: set when a turn succeeds while its chat editor is not the active editor (also for a turn that ended during a disconnect), cleared when the chat editor becomes active or the next turn starts.
+- `waiting-review` and `interrupted` are client flags that no code sets in v0.2.0 (section 18).
+- The chat editor's live region speaks on these moves: "OpenCode is answering" when a working or waiting status begins; when it ends, "The answer failed" (`error`), "The answer was stopped" (`cancelled`, `interrupted`), else "Answer finished" with the number of changed files.
+
+| Priority | Status | Icon (Sessions view row, chat editor header and tab) | Text | Activity row above the input |
+| --- | --- | --- | --- | --- |
+| 1 | `waiting-permission` | `shield`, warning colour | "Waiting for permission" | "Waiting for permission"; the pending area names the request, with Stop |
+| 2 | `waiting-answer` | `question`, warning colour | "Waiting for an answer" | "Waiting for an answer"; the pending area names the question, with Stop |
+| 3 | `waiting-review` | `diff`, warning colour | "Waiting for review" | (not set in v0.2.0) |
+| 4 | `working` | `sync~spin`, blue | "Working" | "Working: read src/a.ts" while a tool runs, else "OpenCode is answering" |
+| 5 | `error` | `error`, red | "Error" | – |
+| 6 | `cancelled` | `circle-slash` | "Cancelled" | – |
+| 7 | `interrupted` | `debug-disconnect`, orange | "Interrupted" | (not set in v0.2.0) |
+| 8 | `done` | `check`, green | "Done" | – |
+| 9 | `idle` | `circle-outline` | "Idle" | – |
+
+The activity row also shows while only a subagent works. The Sessions view lists working and waiting sessions first.
+
+## 9. Answer step
+
+`src/store/reduce.ts`, `state.ts`, `src/chat/view.ts` (SPEC-CHAT-04, -07, -16, SPEC-API-09). An answer is made of steps: each step is one assistant message, which streams until OpenCode ends it. A step ends well, fails with an error, or is stopped. If the server ends before the step was saved, the extension keeps what it streamed and marks it incomplete.
+
+```mermaid
+stateDiagram-v2
+  state "complete, failed" as failed
+  state "complete, cancelled" as cancelled
+  [*] --> streaming: step started, or its first part arrived
+  streaming --> complete: step ended
+  streaming --> failed: step failed with an error
+  streaming --> cancelled: step failed with type aborted
+  streaming --> incomplete: server ended before the step was saved
+  incomplete --> complete: resync finds the saved, finished step
+```
+
+- In the code the message has `complete` and `incomplete` flags; a failed or stopped step is `complete` with an `error` (type `aborted` for a Stop).
+- A step read from a snapshot that is not finished is `streaming` while the server still runs its session, else `incomplete`.
+- The "Incomplete" note ends when the session gets a new message.
+
+| State | What the user sees (`chat.assistant-message` state) |
+| --- | --- |
+| `streaming` | the parts appear as they stream (`streaming`, `aria-busy`) |
+| `complete` | the parts (`complete`) |
+| complete, failed | an error block: the cause in words (for example "Authentication with the provider failed", "Rate limit reached", "Context window exceeded; compaction suggested"), "OpenCode reported: …", "Retry", and for a context overflow "Compact and retry" (section 13) |
+| complete, cancelled | the note "Cancelled" with a ring dot, no error block |
+| `incomplete` | the parts so far and the note "Incomplete: OpenCode stopped before this was saved." (`incomplete`) |
+
+## 10. Parts of an answer
+
+`src/store/reduce.ts`, `src/chat/tools.ts`, `src/webview/parts.tsx` (SPEC-CHAT-04, SPEC-API-09). A step holds parts: text, reasoning ("Thinking") and tool calls. Each part streams on its own and ends with its own event; an ended step ends any part that is still open.
+
+### Text and reasoning
+
+Text and reasoning parts share one machine (`PartState`). A part whose beginning was missed (first seen as a delta, or the stream dropped while it streamed) carries the `gap` flag until its end event brings the whole text.
+
+```mermaid
+stateDiagram-v2
+  state "streaming, gap" as gap
+  [*] --> streaming: started
+  [*] --> gap: first seen as a delta
+  streaming --> gap: stream dropped and came back
+  streaming --> done: ended, or its step ended
+  gap --> done: ended, with the whole text
+  streaming --> incomplete: server ended first
+  gap --> incomplete: server ended first
+```
+
+| State | Text part | Reasoning part |
+| --- | --- | --- |
+| `streaming` | the text grows; pulsing dot, read as "Being written" | "Thinking", expanded; without text a plain row "Thinking..." |
+| `streaming`, gap | starts with "…" ("The beginning of this text is missing.") | the same, inside "Thinking" |
+| `done` | the text, no dot | "Thought for N s" (or "Thought"), collapsed; without text a plain row |
+| `incomplete` | the text so far, ring dot | "Thought", ring dot |
+
+### Tool call
+
+A tool call first streams its input, then runs, then ends with its result or an error (`ToolStatus`). If the server ends first, the view shows it as interrupted (a view status only, `ViewToolStatus`).
+
+```mermaid
+stateDiagram-v2
+  [*] --> streaming: input started
+  streaming --> running: tool called
+  running --> completed: tool succeeded
+  running --> error: tool failed
+  streaming --> interrupted: server ended first
+  running --> interrupted: server ended first
+```
+
+| Status | What the user sees (one collapsed row: icon, name, target, status, duration) |
+| --- | --- |
+| `streaming` | `loading~spin` "Preparing" |
+| `running` | `loading~spin` "Running"; the activity row says "Working: read src/a.ts" (tool and target) |
+| `completed` | `check` "Done" and the duration; green dot |
+| `error` | `error` "Failed"; expanded, the error; red diamond dot |
+| `interrupted` | `circle-slash` "Interrupted"; ring dot |
+
+## 11. Send and Stop
+
+`src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts` (SPEC-CHAT-05, -07). The button at the right of the input box is Send while nothing works and Stop while the session or one of its subagents works. A send is on its way until the host answers; meanwhile another send is ignored.
+
+> **Changes with #43** (PR #57, not merged yet): Send will wait for the session itself only, not for its subagents; a Stop in the activity row while only subagents work; and a "Stopping..." state until the cancel is over. The diagram below is the code before that change.
+
+```mermaid
+stateDiagram-v2
+  state "Send" as send
+  state "Send, message on its way" as sending
+  state "Stop" as stop
+  [*] --> send
+  send --> send: not connected, empty or too long, nothing is sent
+  send --> sending: Enter or Send with a draft that can be sent
+  sending --> send: result arrives
+  send --> stop: the session or a subagent starts working
+  sending --> stop: the session starts working
+  stop --> stop: Stop or Escape, the cancel cascade runs
+  stop --> send: the session and all its subagents are idle
+```
+
+- The host checks the send again: connected, the session exists, the session tree is idle, no other message on its way.
+- The webview signal for the middle state is `sending`; Stop shows while `ViewSession.busy` (`SessionStore.treeBusy`) is set.
+
+| State | What the user sees |
+| --- | --- |
+| Send | "Send" at the right of the input box; Enter sends. Not connected: "Not connected to OpenCode. Your message is kept." above the input. Too long: "The message is too long: 262,144 characters at most." |
+| Send, message on its way | "Send", but Enter and Send do nothing until the result. Success: the sent text leaves the draft and the history jumps to the latest. Failure: "The message was not sent. OpenCode reported: …" (or "A message to this session is already on its way.", "OpenCode is still working on this session. Wait for it or stop it."), the draft is kept |
+| Stop | "Stop" in place of Send; Escape in the input box does the same. The activity row says what happens. A failed Stop: "The session was not stopped. OpenCode reported: …" |
+
+## 12. Cancel cascade
+
+`src/chat/cancel.ts`, `actions.ts` (SPEC-SUB-05, SPEC-CHAT-07). Stop interrupts the session, then its working subagents, deepest first. An interrupted subagent sends a "cancelled" result to its parent, which would start a new parent turn, so for 2 s the cascade interrupts anything in the tree that starts working again, and at the end interrupts whatever still works. The steps have no state values in the code.
+
+> **Changes with #43** (PR #57): the host keeps a "stopping" flag from the Stop until this cascade is over, so every Stop says "Stopping..." and is inert meanwhile.
+
+```mermaid
+stateDiagram-v2
+  [*] --> interruptSession: Stop while the tree works
+  interruptSession --> failed: interrupt failed while the session itself worked
+  interruptSession --> interruptSubagents: interrupt sent
+  interruptSubagents --> watching: working subagents interrupted, deepest first
+  watching --> watching: a tree session starts working, interrupted at once
+  watching --> recheck: after 2 s
+  watching --> [*]: the user sends a message, its turn runs
+  recheck --> [*]: whatever still works interrupted
+  failed --> [*]
+```
+
+- Stop on an idle tree does nothing. A second Stop while one is on its way joins it.
+- After the subagents and again after the re-check, the permission requests of the tree are listed again, and those OpenCode no longer has disappear from the pending area: an interrupt sends no reply event.
+
+| Step | What the user sees |
+| --- | --- |
+| `interruptSession`, `interruptSubagents`, `watching`, `recheck` | Stop stays (section 11); the sessions turn `cancelled` one by one, the stopped steps show "Cancelled" |
+| end | Send again; the session shows "Cancelled" (`circle-slash`); the screen reader hears "The answer was stopped" |
+| `failed` | "The session was not stopped. OpenCode reported: …" below the input; Stop stays |
+
+## 13. Retry and Compact and retry
+
+`src/chat/actions.ts`, `src/webview/parts.tsx` (SPEC-CHAT-16). A failed step shows "Retry", which sends the user message of that turn again. A context overflow also shows "Compact and retry": OpenCode summarizes the session first, and only if that worked is the message sent again. The steps have no state values in the code.
+
+> **Changes with #43** (PR #57): the buttons will wait for the session itself only, not for its subagents (as Send).
+
+```mermaid
+stateDiagram-v2
+  state "error block" as errorBlock
+  [*] --> errorBlock: a step failed
+  errorBlock --> retrying: Retry
+  errorBlock --> compacting: Compact and retry
+  retrying --> sent: connected, tree idle, message found
+  retrying --> refused: not connected, tree works, session deleted, or no message
+  compacting --> waitCompaction: compaction accepted
+  compacting --> refused: compaction refused
+  waitCompaction --> sent: compaction succeeded
+  waitCompaction --> refused: compaction failed, connection lost, session deleted, or 10 minutes
+  refused --> errorBlock: reason below the input
+  sent --> [*]: a new turn starts
+```
+
+| Step | What the user sees |
+| --- | --- |
+| error block | "Retry" (and "Compact and retry"); hidden while the session tree works |
+| `retrying`, `compacting`, `waitCompaction` | both buttons disabled until the result; Send waits too |
+| `refused` | below the input: "There is no message to send again.", "Not connected to OpenCode. Retry once it is connected again.", "This session was deleted.", "OpenCode is still working on this session. Wait for it or stop it.", "The session was not compacted. OpenCode reported: …", or "The session was not compacted, so the message was not sent again." |
+| `sent` | a new turn; the session is `working` |
+
+### OpenCode retries by itself
+
+After a rate limit or a network failure OpenCode schedules a retry of its own. These are the server statuses (`ServerStatus`) of the session.
+
+```mermaid
+stateDiagram-v2
+  [*] --> busy: execution started
+  busy --> retry: retry scheduled
+  retry --> busy: next step started
+  busy --> idle: execution ended
+  retry --> idle: execution ended
+```
+
+| Status | What the user sees |
+| --- | --- |
+| `busy` | display status `working` |
+| `retry` | display status `working`; above the input "Retrying in N s (attempt n)", counting down |
+| `idle` | the display status of the outcome (section 8) |
+
+## 14. History: following and older pages
+
+`src/webview/history.tsx` (SPEC-CHAT-03, FR-CHAT-22, SPEC-API-10). While the history is at the bottom it follows new output. Only the user ends that: scrolling up by wheel, keys, scroll bar or touch (also by less than 40 px), or ending further than 40 px from the bottom. The history's own scrolling never does.
+
+```mermaid
+stateDiagram-v2
+  state "following" as following
+  state "not following" as scrolledUp
+  [*] --> following: opens at the newest content
+  [*] --> scrolledUp: restored position above the bottom
+  following --> scrolledUp: user scrolls up, or ends over 40 px from the bottom
+  scrolledUp --> following: Jump to latest, a message sent, or back within 40 px
+```
+
+The code keeps it in `follow` (and `pinned` for the button).
+
+| State | What the user sees |
+| --- | --- |
+| following | new output keeps the view at the bottom |
+| not following | the view stays where it is, also when content above changes; "Jump to latest" (`arrow-down`) below the history, also **OpenCode: Jump to Latest** |
+
+### Older pages
+
+The history loads 50 messages at a time; the next older page is asked for when the view comes within 200 px of the top.
+
+```mermaid
+stateDiagram-v2
+  state "loading" as loadingOlder
+  state "asked, no page" as noPage
+  [*] --> idle
+  idle --> loadingOlder: within 200 px of the top, older messages exist
+  loadingOlder --> idle: page arrived
+  loadingOlder --> noPage: request ended without the page
+  noPage --> loadingOlder: the user scrolls at the top again
+```
+
+| State | What the user sees |
+| --- | --- |
+| loading (`loadingOlder`) | "Loading older messages..." at the top |
+| idle, asked, no page | nothing; an empty session says "No messages yet." |
+
+## 15. Chat editor tab
+
+`src/chat/editors.ts`, `view.ts` (SPEC-CHAT-01). A chat editor shows one session. It may open before the store knows the session (a new session, or a tab restored after a reload), and it notices when the session is deleted. The state is `ViewSession.presence`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> loading: opened before the store knows the session
+  [*] --> known: session in the store
+  loading --> known: session arrives
+  loading --> deleted: a full snapshot lacks it, or its history answers 404
+  known --> deleted: session deleted, or gone from a snapshot
+  deleted --> [*]: Close
+```
+
+A hidden tab keeps no page; when it shows again it gets everything anew from the store, and its draft and scroll position from its saved state.
+
+| State | What the user sees |
+| --- | --- |
+| `loading` | "Loading the session..." and the input box; the tab shows the OpenCode icon |
+| `known` | header (title, status, model and agent), history and input box; the tab shows the status icon |
+| `deleted` | "This session was deleted." with "Close"; the tab shows the OpenCode icon |
+
+## 16. Sessions view welcome content
+
+`src/ui/sessionsWelcome.ts`, `sessionsView.ts` (SPEC-SES-01, SPEC-INST-01, -10, SPEC-CFG-09). The empty Sessions view says why it is empty and offers the fix. The state (context key `opencode.sessions.welcome`) is chosen anew on every change of the connection, the instance, the provider check and the rows; the diagram shows the usual moves.
+
+```mermaid
+stateDiagram-v2
+  [*] --> untrusted: Restricted Mode
+  [*] --> connecting: view visible, the server starts
+  untrusted --> connecting: trust granted
+  connecting --> notFound: binary not found
+  connecting --> tooOld: binary too old
+  connecting --> unusable: other binary problem
+  connecting --> disconnected: start failed, crashed, or 30 s without a connection
+  connecting --> noProvider: connected, no provider set up
+  connecting --> empty: connected, no sessions
+  connecting --> none: connected, sessions listed
+  notFound --> connecting: Retry
+  tooOld --> connecting: Retry
+  unusable --> connecting: Retry
+  disconnected --> connecting: Retry
+  noProvider --> empty: a provider is set up
+  empty --> none: first session
+  none --> empty: last session deleted
+```
+
+- Welcome content shows only while the tree is empty. With sessions listed, a failure reason, a missing provider and "No folder is open: sessions are not tied to a project." show as a message above the rows.
+- The instance `idle` shows "connecting": the visible view starts the server at once.
+
+| State | What the empty view says | Buttons |
+| --- | --- | --- |
+| `untrusted` | "OpenCode needs a trusted workspace because the agent can run code from this folder." | "Manage Workspace Trust" |
+| `notFound` | "OpenCode was not found. Install it, or tell the extension where it is." | "Open install guide", "Set path", "Retry" |
+| `tooOld` | "The installed OpenCode is older than the supported minimum. Update it, or tell the extension where a newer one is." | the same three |
+| `unusable` | "OpenCode could not be used. Fix the problem named above, or tell the extension where a working OpenCode is." | the same three |
+| `disconnected` | "OpenCode does not answer." | "Retry", "Show log" |
+| `connecting` | "Connecting to OpenCode..." (also while the first provider check runs) | – |
+| `noProvider` | "No model provider is set up in OpenCode." | "How to set one up", "Log in" |
+| `empty` | "No sessions yet." | "Start a session" |
+| `none` | the list of sessions | – |
+
+## 17. Status Bar item
+
+`src/ui/statusBar.ts`, `statusBarText.ts` (SPEC-SES-03). The item on the left of the Status Bar shows the connection state from the start of the window, also in Restricted Mode. It follows section 5, with the error split by its reason. Session counts come in v0.3.0.
+
+```mermaid
+stateDiagram-v2
+  state "error: untrusted" as untrusted
+  [*] --> disconnected
+  disconnected --> connecting: server starting
+  connecting --> connected: connected
+  connected --> connecting: connection lost
+  connecting --> disconnected: 30 s without a connection
+  disconnected --> connecting: Retry
+  connecting --> error: server failed
+  error --> connecting: Retry
+  [*] --> untrusted: Restricted Mode
+  untrusted --> disconnected: trust granted
+```
+
+| State | Text | Tooltip | Background |
+| --- | --- | --- | --- |
+| `connected` | `$(hubot)` | "OpenCode connected", "OpenCode version: X" | – |
+| `connecting` | `$(hubot) connecting` | "OpenCode connecting", the version | – |
+| `disconnected` | `$(hubot) disconnected` | "OpenCode disconnected", the version, "Retry" | – |
+| `error` | `$(hubot) error` | "OpenCode error", the reason, "Retry" | error |
+| error: untrusted | `$(hubot) error: untrusted` | "OpenCode error: untrusted workspace", the trust text, "Manage Workspace Trust" | error |
+
+Screen readers get the bold first line as the item's label.
+
+## 18. Not built yet
+
+These states exist in the specs or in the code's types, but v0.2.0 never reaches them:
+
+- **Stop Server and Restart Server** (SPEC-INST-08, v0.3.0): v0.2.0 has no command for them; the instance reaches `stopped` only when the extension host ends.
+- **`interrupted`** display status (SPEC-INST-07, v0.3.0): the client flag is read but never set. After a server crash or a reload, a session that was working is not marked interrupted, and there is no "Continue".
+- **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
+- **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session works (section 11).
+- **Answering permission requests and questions** (v0.3.0): the pending area names them read-only, with Stop.

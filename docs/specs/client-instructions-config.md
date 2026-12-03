@@ -6,17 +6,19 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
 traces: [FR-CFG-01, FR-CFG-02, FR-CFG-03, FR-CFG-04, FR-CFG-05, FR-CFG-06, FR-CFG-07, FR-CFG-08, FR-CFG-09, FR-CFG-11, FR-CFG-12, FR-CFG-13, FR-CFG-14, FR-CFG-15, FR-CFG-16, FR-CFG-17, FR-CHAT-16]
 extension_points: [FR-CFG-10]
-relates_to: [overview.md, instance-lifecycle.md]
+relates_to: [overview.md, instance-lifecycle.md, state-machines.md]
 ---
 
 # Spec: Client instructions, models, agents and OpenCode configuration
+
+The provider check of SPEC-CFG-09 as the code builds it, with what the user sees in each state: [state-machines.md](state-machines.md#7-provider-check).
 
 ## SPEC-CFG-01 Instance configuration
 

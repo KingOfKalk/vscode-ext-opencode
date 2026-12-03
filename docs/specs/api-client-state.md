@@ -6,18 +6,20 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-02
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
 traces: [FR-CON-04, FR-CON-05, FR-CON-13, FR-SES-04, FR-SES-05, NFR-COMP-02, NFR-COMP-03, NFR-REL-01, NFR-PERF-01, NFR-PERF-02]
-relates_to: [overview.md, instance-lifecycle.md, adr/api-client.md]
+relates_to: [overview.md, instance-lifecycle.md, adr/api-client.md, state-machines.md]
 ---
 
 # Spec: API client, event stream and session store
 
 All OpenCode traffic goes through one API client in the extension host. One session store holds the state every view renders. Views never call OpenCode directly.
+
+The connection state, the event stream with its resync, the session display status and the states of an answer and its parts as the code builds them, with what the user sees in each: [state-machines.md](state-machines.md#5-connection-state).
 
 ## SPEC-API-01 HTTP client
 
@@ -85,9 +87,9 @@ Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `ses
 - States: `connecting`, `connected`, `disconnected`, `error`.
   - `connecting`: instance starting or the event stream reconnecting.
   - `connected`: instance Running and stream open after a successful resync.
-  - `disconnected`: instance Stopped, or reconnecting failed for 30 s.
+  - `disconnected`: instance Idle (not started yet) or Stopped, or no connection for 30 s.
   - `error`: instance Failed or workspace untrusted; carries the reason.
-- After 30 s in `connecting` during a reconnect, the state becomes `disconnected` and a "Retry" action appears (Status Bar tooltip, Sessions view welcome content, open chat editors). Automatic attempts continue every 8 s in the background; "Retry" forces an immediate attempt, including an instance restart if the process is gone.
+- After 30 s in `connecting`, the state becomes `disconnected` (the 30 s start anew when the instance changes state, when a new instance is attached and on "Retry"; a dropped stream starts them too) and a "Retry" action appears (Status Bar tooltip, Sessions view welcome content, open chat editors). Automatic attempts continue every 8 s in the background; "Retry" forces an immediate attempt, including an instance restart if the process is gone.
 - The state is published to the Status Bar item (SPEC-SES-03) and to every chat editor (SPEC-CHAT-02).
 
 **Acceptance criteria**
