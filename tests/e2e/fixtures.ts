@@ -714,4 +714,116 @@ const history: Fixture = {
   ],
 };
 
-export const FIXTURES: Fixture[] = [turn, pending, error, interrupted, connection, history];
+/**
+ * SPEC-CHAT-03 (issue #97), in the real browser: no first block of a quote, a list item or a cell
+ * has a top margin and no last block a bottom margin, and the space above the first block of a quote
+ * is the space below its last.
+ */
+async function expectEvenSpacing(page: Page): Promise<void> {
+  const found = await page.evaluate(() => {
+    const margins: string[] = [];
+    for (const container of document.querySelectorAll(
+      '[data-oc-id="chat.md-blockquote"], [data-oc-id="chat.md-list-item"], [data-oc-id="chat.md-table-cell"], [data-oc-id="chat.md-table-header"]',
+    )) {
+      const first = container.firstElementChild;
+      if (first && getComputedStyle(first).marginTop !== '0px') {
+        margins.push(
+          `${container.getAttribute('data-oc-id') ?? ''}: first ${first.tagName} ${getComputedStyle(first).marginTop}`,
+        );
+      }
+      const last = container.lastElementChild;
+      if (last && getComputedStyle(last).marginBottom !== '0px') {
+        margins.push(
+          `${container.getAttribute('data-oc-id') ?? ''}: ${last.tagName} ${getComputedStyle(last).marginBottom}`,
+        );
+      }
+    }
+    const gaps = [...document.querySelectorAll('[data-oc-id="chat.md-blockquote"]')].flatMap(
+      (quote) => {
+        const [first, last] = [quote.firstElementChild, quote.lastElementChild];
+        if (!first || !last) return [];
+        const box = quote.getBoundingClientRect();
+        return [
+          {
+            above: first.getBoundingClientRect().top - box.top,
+            below: box.bottom - last.getBoundingClientRect().bottom,
+          },
+        ];
+      },
+    );
+    return { margins, gaps };
+  });
+  expect(found.margins, 'first blocks with a top margin, last blocks with a bottom margin').toEqual(
+    [],
+  );
+  for (const gap of found.gaps) expect(gap.below).toBeCloseTo(gap.above, 1);
+}
+
+/** What a step shows: one assistant message, replaced by the next step. */
+const quotesStep = (label: string, text: string, first = false): Step => {
+  const message: ViewMessage = {
+    id: 'msg_quotes',
+    role: 'assistant',
+    parts: [{ kind: 'text', text, state: 'done' }],
+  };
+  return {
+    label,
+    message: first
+      ? init({ messages: [user('msg_0', 'Quote it'), message] })
+      : patch({ messages: [message] }),
+    act: expectEvenSpacing,
+  };
+};
+
+/** 0, 1, n and very large, for what a quote, a list item and a cell hold (issue #97). */
+const quotes: Fixture = {
+  name: 'quotes',
+  steps: [
+    quotesStep('an empty quote', 'Before.\n\n>\n\nAfter.', true),
+    quotesStep('a quote with one paragraph', 'Before.\n\n> One paragraph in a quote.\n\nAfter.'),
+    quotesStep(
+      'a quote with several paragraphs',
+      '> First paragraph.\n>\n> Second paragraph.\n>\n> Third paragraph.\n\nAfter.',
+    ),
+    quotesStep(
+      'a quote that ends with a list',
+      '> Steps:\n>\n> - one\n> - two\n> - three\n\nAfter.',
+    ),
+    quotesStep(
+      'a quote that ends with a code block',
+      '> Run this:\n>\n> ```text\n> npm test\n> ```\n\nAfter.',
+    ),
+    quotesStep('a quote inside a quote', '> Outer text.\n>\n> > Inner text.\n\nAfter.'),
+    quotesStep(
+      'a quote that starts with a heading',
+      '> ## Title of the quote\n>\n> Text under the heading.\n\nAfter.',
+    ),
+    quotesStep('a quote that is only a heading', '> ## Only a title\n\nAfter.'),
+    quotesStep(
+      'a quote that starts with a quote and a heading',
+      '> > ## Inner title\n> >\n> > Inner text.\n>\n> Outer text.\n\nAfter.',
+    ),
+    quotesStep(
+      'a very long quote that wraps',
+      `> ${'A long sentence that wraps over many lines. '.repeat(60)}\n>\n> ${LONG_WORD}\n\nAfter.`,
+    ),
+    quotesStep(
+      'a quote with 30 paragraphs',
+      `${Array.from({ length: 30 }, (_, index) => `> Paragraph ${String(index + 1)}.`).join('\n>\n')}\n\nAfter.`,
+    ),
+    quotesStep(
+      'loose list items with one paragraph',
+      '- First item\n\n- Second item\n\n- Third item\n\nAfter.',
+    ),
+    quotesStep(
+      'loose list items with several paragraphs',
+      '- First item.\n\n  More about the first.\n\n- Second item.\n\n  More about the second.\n\n  And more.\n\nAfter.',
+    ),
+    quotesStep(
+      'a table',
+      '| Tool | Status |\n| :--- | ---: |\n| read | done |\n| `edit` | failed |\n\nAfter.',
+    ),
+  ],
+};
+
+export const FIXTURES: Fixture[] = [turn, pending, error, interrupted, connection, history, quotes];
