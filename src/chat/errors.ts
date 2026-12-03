@@ -19,16 +19,22 @@ export function errorCause(type: string, overflow: boolean, t: Translate): strin
     case 'provider.transport':
     case 'provider.timeout':
       return t('Network failure or timeout');
+    case 'provider.content-filter':
+      return t('The provider blocked the answer (content filter)');
     default:
       return t('OpenCode reported an error: {0}', type);
   }
 }
 
-/** The error block of a failed step. */
+/**
+ * The error block of a failed step. `partial`: the step shows text, Thinking or tool calls before
+ * the error; when the provider stopped it (`provider.*`), the block says the answer is incomplete.
+ */
 export function viewError(
   error: { type: string; message: string },
   overflow: boolean,
   t: Translate,
+  partial = false,
 ): ViewError {
   const view: ViewError = {
     cause: errorCause(error.type, overflow, t),
@@ -36,5 +42,6 @@ export function viewError(
     type: error.type,
   };
   if (overflow) view.overflow = true;
+  if (partial && error.type.startsWith('provider.')) view.incomplete = true;
   return view;
 }

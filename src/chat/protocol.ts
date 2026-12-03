@@ -109,6 +109,8 @@ export interface ChatStrings {
   compactAndRetry: string;
   /** "OpenCode reported: {0}": the lead-in of OpenCode's error message (SPEC-CHAT-16). */
   errorDetails: string;
+  /** "The answer above is incomplete.": the provider stopped the answer partway (SPEC-CHAT-16). */
+  answerIncomplete: string;
   /** "Retrying in {0} s (attempt {1})": OpenCode retries by itself (SPEC-CHAT-16). */
   retrying: string;
   /** "Permission needed: {0}" and "Question waiting: {0}": the pending notice (v0.2.0). */
@@ -191,6 +193,8 @@ export interface ViewError {
   type: string;
   /** A context overflow (OS-3): "Compact and retry" is offered too. */
   overflow?: true;
+  /** The provider stopped the answer partway: the block says the answer above is incomplete. */
+  incomplete?: true;
 }
 
 /** The connection state, shown in the header when it is not `connected` (SPEC-CHAT-02, SPEC-API-04). */

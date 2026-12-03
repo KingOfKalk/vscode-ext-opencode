@@ -106,6 +106,7 @@ export const ELEMENT_STATES = {
   'chat.error-cause': [],
   'chat.error-icon': [],
   'chat.error-message': [],
+  'chat.error-incomplete': [],
   'chat.error-actions': [],
   'chat.retry-message': [],
   'chat.compact-and-retry': [],
