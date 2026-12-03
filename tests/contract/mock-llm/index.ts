@@ -25,8 +25,11 @@ export type Reply =
     | { kind: 'error'; status: number; body: unknown; headers?: Record<string, string> }
     /** Sends the response headers and one chunk, then nothing until the client gives up. */
     | { kind: 'stall' }
-    /** Streams `reasoning` and `text`, then nothing until the client gives up: a half answer. */
-    | { kind: 'partial'; text: string; reasoning?: string }
+    /**
+     * Streams `reasoning`, `text` and the `calls` (their arguments complete, but no finish), then
+     * nothing until the client gives up: a half answer, or tool calls the step never finishes.
+     */
+    | { kind: 'partial'; text: string; reasoning?: string; calls?: ToolCall[] }
     /** Accepts the request and never answers until the client gives up. */
     | { kind: 'hang' }
   ) & {
@@ -210,6 +213,18 @@ export async function startMockLlm(): Promise<MockLlm> {
     if (reply.kind === 'partial') {
       if (reply.reasoning) send({ reasoning_content: reply.reasoning });
       send({ content: reply.text });
+      reply.calls?.forEach((call, index) => {
+        send({
+          tool_calls: [
+            {
+              index,
+              id: `call_${String(n)}_${String(index)}`,
+              type: 'function',
+              function: { name: call.name, arguments: JSON.stringify(call.args) },
+            },
+          ],
+        });
+      });
       open.add(res);
       return;
     }
