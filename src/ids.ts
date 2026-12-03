@@ -37,6 +37,27 @@ export const COMMANDS = {
   chatShowAll: 'opencode.chat.showAll',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
+  /**
+   * SPEC-CHAT-05, SPEC-SES-06: sends the draft of a chat editor (argument: the session ID), else of
+   * the active one; the chat editor posts it. Default keybinding Enter in the input box.
+   */
+  chatSend: 'opencode.chat.send',
+  /**
+   * SPEC-CHAT-07, SPEC-SUB-05, SPEC-SES-06: stops the session of a chat editor and its running
+   * subagents (argument: the session ID), else of the active one. Default keybinding Escape in the
+   * input box.
+   */
+  chatCancel: 'opencode.chat.cancel',
+  /** SPEC-SES-06: puts the focus into the input box of the active chat editor. */
+  chatFocusInput: 'opencode.chat.focusInput',
+  /**
+   * SPEC-CHAT-16: sends the user message of a failed answer again (arguments: the session ID and
+   * `{message}`, the ID of the failed assistant message); without them, the last failed answer of
+   * the active chat editor.
+   */
+  chatRetry: 'opencode.chat.retry',
+  /** SPEC-CHAT-16: compacts the session, then sends the message again; arguments as `chatRetry`. */
+  chatCompactAndRetry: 'opencode.chat.compactAndRetry',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
@@ -54,6 +75,11 @@ export const VIEWS = {
 export const CONTEXT = {
   /** Which welcome content the Sessions view shows (SPEC-SES-01), see `welcomeState`. */
   sessionsWelcome: 'opencode.sessions.welcome',
+  /**
+   * The input box of the active chat editor has the focus (SPEC-CHAT-05, SPEC-SES-06): the default
+   * keybindings of Send (Enter) and Stop (Escape) apply only then.
+   */
+  chatInputFocused: 'opencode.chat.inputFocused',
 } as const;
 
 /** Anchors of docs/user-guide.md that the extension opens. */

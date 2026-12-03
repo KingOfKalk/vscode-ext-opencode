@@ -1,13 +1,19 @@
 // SPEC-CHAT-01, -11, -17, SPEC-INST-09, SPEC-API-10, SPEC-SES-02 AC-1, FR-UI-01: the chat editor
 // controller with the stand-in `vscode` and a real session store.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { ChatEditors, PATCH_INTERVAL_MS } from '../../src/chat/editors';
+import { type ChatActions, ChatEditors, PATCH_INTERVAL_MS } from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
-import type { HostMessage, InitMessage, PatchMessage } from '../../src/chat/protocol';
+import {
+  type HostMessage,
+  type InitMessage,
+  MAX_PROMPT_LENGTH,
+  type PatchMessage,
+  type ResultMessage,
+} from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { SessionStore } from '../../src/store/store';
@@ -64,6 +70,8 @@ describe('ChatEditors', () => {
   const last = (panel: FakeWebviewPanel) => posted(panel).at(-1);
   const inits = (panel: FakeWebviewPanel) =>
     posted(panel).filter((message): message is InitMessage => message.type === 'init');
+  const results = (panel: FakeWebviewPanel) =>
+    posted(panel).filter((message): message is ResultMessage => message.type === 'result');
   const patches = (panel: FakeWebviewPanel) =>
     posted(panel).filter((message): message is PatchMessage => message.type === 'patch');
   const panel = (index = 0): FakeWebviewPanel => {
@@ -379,7 +387,7 @@ describe('ChatEditors', () => {
   describe('untrusted sender (overview §3.4)', () => {
     it('drops a message that fails a check and logs only its type and the reason', async () => {
       await openers.open('ses_a');
-      panel().receive({ type: 'command', command: COMMANDS.login, sessionID: 'ses_a' });
+      panel().receive({ type: 'command', command: COMMANDS.sessionOpen, sessionID: 'ses_a' });
       panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
       panel().receive({ type: 'secret plan' });
       await settle();
@@ -407,20 +415,48 @@ describe('ChatEditors', () => {
       expect(mock.clipboard).toBe('npm test');
     });
 
-    it('drops send and cancel until sending exists (next sub-issue)', async () => {
+    it('answers send and Stop with a failed result while nothing can send', async () => {
       await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
       panel().receive({ type: 'send', sessionID: 'ses_a', text: 'hi' });
-      panel().receive({ type: 'cancel', sessionID: 'ses_a' });
+      await mock.commands.get(COMMANDS.chatCancel)?.('ses_a');
       await settle();
-      expect(debug.mock.calls.map(([line]) => line)).toEqual([
-        'Dropped a chat editor message of type send: not available yet',
-        'Dropped a chat editor message of type cancel: not available yet',
+      expect(results(panel())).toEqual([
+        {
+          type: 'result',
+          protocol: 1,
+          action: 'send',
+          ok: false,
+          error: 'Not connected to OpenCode.',
+        },
+        {
+          type: 'result',
+          protocol: 1,
+          action: 'cancel',
+          ok: false,
+          error: 'Not connected to OpenCode.',
+        },
       ]);
     });
+  });
 
-    it('passes checked send and cancel messages to the actions of the next sub-issue', async () => {
-      const send = vi.fn();
-      const cancel = vi.fn();
+  describe('send, stop and retry (SPEC-CHAT-05, -07, -16)', () => {
+    let actions: {
+      send: Mock<ChatActions['send']>;
+      cancel: Mock<ChatActions['cancel']>;
+      retry: Mock<ChatActions['retry']>;
+      compactAndRetry: Mock<ChatActions['compactAndRetry']>;
+    };
+
+    beforeEach(() => {
+      actions = {
+        send: vi.fn<ChatActions['send']>(() => Promise.resolve({ ok: true })),
+        cancel: vi.fn<ChatActions['cancel']>(() => Promise.resolve({ ok: true })),
+        retry: vi.fn<ChatActions['retry']>(() =>
+          Promise.resolve({ ok: false, error: 'There is no message to send again.' }),
+        ),
+        compactAndRetry: vi.fn<ChatActions['compactAndRetry']>(() => Promise.resolve({ ok: true })),
+      };
       editors.dispose();
       editors = new ChatEditors({
         extensionUri: new Uri(EXT) as never,
@@ -429,15 +465,174 @@ describe('ChatEditors', () => {
         logger: { debug, info: () => undefined, warn: () => undefined },
         openers,
         start,
-        actions: { send, cancel },
+        actions,
       });
+    });
+
+    it('passes a checked send to the actions and posts its result; the text is never logged', async () => {
       await openers.open('ses_a');
-      const opened = mock.panels.at(-1);
-      opened?.receive({ type: 'send', sessionID: 'ses_a', text: 'hi', extra: 1 });
-      opened?.receive({ type: 'cancel', sessionID: 'ses_a' });
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'secret plan', extra: 1 });
+      // Empty, too long, or for another session: dropped before the actions.
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: '  \n ' });
+      panel().receive({
+        type: 'send',
+        sessionID: 'ses_a',
+        text: 'x'.repeat(MAX_PROMPT_LENGTH + 1),
+      });
+      panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
       await settle();
-      expect(send).toHaveBeenCalledWith({ type: 'send', sessionID: 'ses_a', text: 'hi' });
-      expect(cancel).toHaveBeenCalledWith('ses_a');
+      expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan']]);
+      expect(results(panel())).toEqual([{ type: 'result', protocol: 1, action: 'send', ok: true }]);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('secret');
+    });
+
+    it('Send from the button, Enter or the Command Palette has the chat editor post its draft', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'command', command: COMMANDS.chatSend, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toEqual([[COMMANDS.chatSend, 'ses_a']]);
+      await mock.commands.get(COMMANDS.chatSend)?.();
+      expect(posted(panel()).filter((message) => message.type === 'run')).toEqual([
+        { type: 'run', protocol: 1, action: 'send' },
+      ]);
+    });
+
+    it('Stop cancels the session of the chat editor, or of the active one', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.chatCancel)?.('ses_a');
+      await mock.commands.get(COMMANDS.chatCancel)?.();
+      panel().receive({ type: 'cancel', sessionID: 'ses_a' });
+      await settle();
+      expect(actions.cancel.mock.calls).toEqual([['ses_a'], ['ses_a'], ['ses_a']]);
+      expect(results(panel()).map((result) => result.action)).toEqual([
+        'cancel',
+        'cancel',
+        'cancel',
+      ]);
+    });
+
+    it('Retry and Compact and retry name a message of the session in the store, else none', async () => {
+      store.registerOpenSessions(() => ['ses_a']);
+      store.applyHistory(
+        'ses_a',
+        [
+          {
+            id: 'msg_2',
+            type: 'assistant',
+            time: { created: 2, completed: 3 },
+            error: { type: 'provider.auth', message: 'bad key' },
+          },
+          { id: 'msg_1', type: 'user', text: 'hi', time: { created: 1 } },
+        ],
+        [],
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatRetry,
+        sessionID: 'ses_a',
+        message: 'msg_2',
+      });
+      // A message the session does not have, or on a command that takes none: dropped.
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatRetry,
+        sessionID: 'ses_a',
+        message: 'msg_9',
+      });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatJumpToLatest,
+        sessionID: 'ses_a',
+        message: 'msg_2',
+      });
+      await settle();
+      expect(mock.executed).toEqual([[COMMANDS.chatRetry, 'ses_a', { message: 'msg_2' }]]);
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type command: unknown-message',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+      ]);
+      await mock.commands.get(COMMANDS.chatRetry)?.('ses_a', { message: 'msg_2' });
+      await mock.commands.get(COMMANDS.chatCompactAndRetry)?.();
+      expect(actions.retry.mock.calls).toEqual([['ses_a', 'msg_2']]);
+      expect(actions.compactAndRetry.mock.calls).toEqual([['ses_a', undefined]]);
+      expect(results(panel())).toEqual([
+        {
+          type: 'result',
+          protocol: 1,
+          action: 'retry',
+          ok: false,
+          error: 'There is no message to send again.',
+        },
+        { type: 'result', protocol: 1, action: 'retry', ok: true },
+      ]);
+    });
+
+    it('keeps a result for a hidden chat editor until its next init', async () => {
+      await openers.open('ses_a');
+      await mock.commands.get(COMMANDS.chatCancel)?.('ses_a');
+      expect(results(panel())).toEqual([]);
+      panel().receive({ type: 'ready' });
+      expect(posted(panel()).map((message) => message.type)).toEqual([
+        'init',
+        'result',
+        'focusInput',
+      ]);
+    });
+
+    it('sets the context key of Enter and Escape from the focus of the active input box', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'inputFocus', focused: true });
+      panel().receive({ type: 'inputFocus', focused: true });
+      panel().receive({ type: 'inputFocus', focused: 'yes' });
+      panel().receive({ type: 'inputFocus', focused: false });
+      await settle();
+      expect(mock.executed).toEqual([
+        ['setContext', 'opencode.chat.inputFocused', true],
+        ['setContext', 'opencode.chat.inputFocused', false],
+      ]);
+    });
+
+    it('Focus Input Box focuses the input of the active chat editor', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const before = posted(panel()).length;
+      await mock.commands.get(COMMANDS.chatFocusInput)?.();
+      expect(posted(panel()).slice(before)).toEqual([{ type: 'focusInput', protocol: 1 }]);
+    });
+
+    it('runs the provider hint buttons with their own arguments, not the session', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'command', command: COMMANDS.guideOpen, sessionID: 'ses_a' });
+      panel().receive({ type: 'command', command: COMMANDS.login, sessionID: 'ses_a' });
+      await settle();
+      expect(mock.executed).toEqual([[COMMANDS.guideOpen, 'provider-login'], [COMMANDS.login]]);
+    });
+
+    it('shows Stop while a subagent works, and the requests of the subagents (SPEC-SUB-05)', async () => {
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      store.applyEvent(
+        ev('permission.asked', {
+          id: 'per_1',
+          sessionID: 'ses_c',
+          action: 'read',
+          resources: ['.env'],
+        }),
+      );
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const session = patches(panel()).at(-1)?.session;
+      expect(session?.busy).toBe(true);
+      expect(session?.pending).toEqual([{ id: 'per_1', kind: 'permission', text: 'read .env' }]);
     });
   });
 

@@ -208,6 +208,92 @@ describe('incomplete messages (SPEC-API-09)', () => {
   });
 });
 
+describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', () => {
+  const input = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+
+  it('says busy while the session or a subagent works, with the retry OpenCode scheduled', () => {
+    const store = storeWith('T');
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    expect(viewSession(store, input).busy).toBeUndefined();
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    expect(viewSession(store, input).busy).toBe(true);
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(ev('session.retry.scheduled', { sessionID: 'ses_a', attempt: 3, at: 9_000 }));
+    expect(viewSession(store, input).retry).toEqual({ attempt: 3, at: 9_000 });
+    // A deleted session offers nothing.
+    expect(viewSession(store, { ...input, deleted: true }).busy).toBeUndefined();
+  });
+
+  it('names the requests of the session and its subagents, not those of others, cut at 200 characters', () => {
+    const store = storeWith('T');
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    store.applyEvent(ev('session.created', { sessionID: 'ses_x' }));
+    store.applyEvent(
+      ev('permission.asked', {
+        id: 'per_1',
+        sessionID: 'ses_c',
+        action: 'read',
+        resources: ['.env', 'a.ts'],
+      }),
+    );
+    store.applyEvent(
+      ev('permission.asked', { id: 'per_2', sessionID: 'ses_x', action: 'edit', resources: [] }),
+    );
+    store.applyEvent(
+      ev('form.created', {
+        form: { id: 'frm_1', sessionID: 'ses_a', title: 'q'.repeat(300), fields: [] },
+      }),
+    );
+    expect(viewSession(store, input).pending).toEqual([
+      { id: 'per_1', kind: 'permission', text: 'read .env, a.ts' },
+      { id: 'frm_1', kind: 'question', text: `${'q'.repeat(199)}…` },
+    ]);
+  });
+
+  it('shows a failed step with its cause and a stopped one as cancelled (SPEC-CHAT-16 AC-1)', () => {
+    const failed = viewMessage(
+      {
+        kind: 'assistant',
+        id: 'msg_1',
+        parts: [],
+        time: { created: 1 },
+        error: { type: 'provider.auth', message: 'Invalid API key' },
+        complete: true,
+        incomplete: false,
+      },
+      format,
+    );
+    expect(failed?.error).toEqual({
+      cause: 'Authentication with the provider failed',
+      message: 'Invalid API key',
+      type: 'provider.auth',
+    });
+    const stopped = viewMessage(
+      {
+        kind: 'assistant',
+        id: 'msg_2',
+        parts: [],
+        time: { created: 1 },
+        error: { type: 'aborted', message: 'Step interrupted' },
+        complete: true,
+        incomplete: false,
+      },
+      format,
+    );
+    expect(stopped?.cancelled).toBe(true);
+    expect(stopped?.error).toBeUndefined();
+  });
+
+  it('adds the provider hint to the connection; it blocks nothing (SPEC-CFG-09)', () => {
+    expect(viewConnection({ state: 'connected' }, format, true)).toEqual({
+      state: 'connected',
+      text: '',
+      retry: false,
+      noProvider: true,
+    });
+  });
+});
+
 describe('PatchTracker (SPEC-API-10)', () => {
   const head = (store: SessionStore, older = false) => ({
     session: viewSession(store, {

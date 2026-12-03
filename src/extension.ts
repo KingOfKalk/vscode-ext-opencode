@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { ChatActionRunner } from './chat/actions';
 import { ChatEditors } from './chat/editors';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
@@ -24,6 +25,15 @@ export function activate(context: vscode.ExtensionContext): void {
     rootFolder: () => host?.rootFolder() ?? '',
     start: () => host?.startForView(),
   });
+  const instance = host;
+  // Send, Stop and Retry (SPEC-CHAT-05, -07, -16); the text of a message is never logged.
+  const actions = new ChatActionRunner({
+    store: instance.store,
+    client: () =>
+      instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
+    log: instance.logger,
+    t: vscode.l10n.t,
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -32,10 +42,13 @@ export function activate(context: vscode.ExtensionContext): void {
     logger: host.logger,
     openers: host.openers,
     start: () => host?.startForView(),
+    actions,
+    providers: host.providers,
   });
   context.subscriptions.push(
     sessions,
     chats,
+    { dispose: () => actions.dispose() },
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,

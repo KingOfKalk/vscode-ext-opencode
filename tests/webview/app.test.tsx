@@ -12,7 +12,7 @@ import type {
   ViewMessage,
   ViewTool,
 } from '../../src/chat/protocol';
-import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { MAX_PROMPT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { SAVE_DELAY_MS, start } from '../../src/webview/app';
 import { format, restoredState } from '../../src/webview/state';
@@ -166,13 +166,14 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
-    // Retry, the history, the Thinking and the tool block in it, the input box.
+    // Retry, the history, the Thinking and the tool block in it, the input box, Send.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
       'BUTTON',
       'log',
       'BUTTON',
       'BUTTON',
       'TEXTAREA',
+      'BUTTON',
     ]);
     expect(focusable.every((element) => element.tabIndex === 0)).toBe(true);
     expect(focusable[0]?.textContent).toBe('Retry');
@@ -186,9 +187,10 @@ describe('chat editor webview', () => {
     const actions = Object.values(WEBVIEW_ACTIONS);
     for (const { command } of actions) expect(contributed).toContain(command);
 
-    // Every state that has buttons: disconnected (Retry), a history with a code block, an
+    // Every state that has buttons: disconnected (Retry) without a provider (its hint), a history
+    // with a code block, a failed answer (Retry, Compact and retry), an
     // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
-    // to latest), and deleted (Close).
+    // to latest, Send), working with a pending request (Stop twice), and deleted (Close).
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
       ...MESSAGES,
@@ -215,7 +217,11 @@ describe('chat editor webview', () => {
         posted = [];
         fireEvent.click(button);
         expect(posted).toHaveLength(1);
-        const { text, block, ...rest } = posted[0] as { text?: unknown; block?: unknown };
+        const { text, block, message, ...rest } = posted[0] as {
+          text?: unknown;
+          block?: unknown;
+          message?: unknown;
+        };
         expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
         // Exactly the argument its action takes.
         expect(typeof text, element).toBe(
@@ -224,10 +230,18 @@ describe('chat editor webview', () => {
         expect(typeof block, element).toBe(
           action && 'arg' in action && action.arg === 'block' ? 'string' : 'undefined',
         );
+        expect(typeof message, element).toBe(
+          action && 'arg' in action && action.arg === 'message' ? 'string' : 'undefined',
+        );
         seen.add(action?.command ?? '');
       }
     };
-    await host(init({ connection: { state: 'disconnected', text: 'x', retry: true }, messages }));
+    await host(
+      init({
+        connection: { state: 'disconnected', text: 'x', retry: true, noProvider: true },
+        messages,
+      }),
+    );
     await host({
       type: 'run',
       protocol: PROTOCOL,
@@ -240,6 +254,35 @@ describe('chat editor webview', () => {
       1000,
     );
     await act(() => undefined);
+    check();
+    await host(
+      init({
+        messages: [
+          {
+            id: 'msg_4',
+            role: 'assistant',
+            parts: [],
+            error: {
+              cause: 'Context window exceeded',
+              message: 'too long',
+              type: 'x',
+              overflow: true,
+            },
+          },
+        ],
+      }),
+    );
+    check();
+    await host(
+      init({
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+        },
+        messages: [],
+      }),
+    );
     check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
@@ -294,8 +337,12 @@ describe('chat editor webview', () => {
         messages: [],
       }),
     );
-    expect(screen.getByRole('status').textContent).toBe('OpenCode connecting');
-    expect(screen.queryByRole('button')).toBeNull();
+    // The header says so; the input box says the draft stays (SPEC-CHAT-05).
+    expect(screen.getAllByRole('status').map((element) => element.textContent)).toEqual([
+      'OpenCode connecting',
+      'Not connected to OpenCode. Your message is kept.',
+    ]);
+    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual(['Send']);
     await host({
       type: 'patch',
       protocol: PROTOCOL,
@@ -452,6 +499,278 @@ describe('chat editor webview', () => {
         }),
       ).toEqual({ draft: 'a' });
       expect(restoredState('junk')).toEqual({});
+    });
+  });
+
+  describe('send, stop and retry (SPEC-CHAT-05, -06, -07, -16, SPEC-SES-06)', () => {
+    const sendRun: HostMessage = { type: 'run', protocol: PROTOCOL, action: 'send' };
+    const typed = (text: string) =>
+      fireEvent.input(screen.getByRole('textbox'), { target: { value: text } });
+    const sent = () => posted.filter((message) => (message as { type?: string }).type === 'send');
+    const keydown = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      let reached = false;
+      const listener = () => {
+        reached = true;
+      };
+      window.addEventListener('keydown', listener);
+      screen.getByRole('textbox').dispatchEvent(event);
+      window.removeEventListener('keydown', listener);
+      return { prevented: event.defaultPrevented, reached };
+    };
+
+    it('Enter inserts no newline and reaches VS Code (its keybinding sends); Shift+Enter inserts one', async () => {
+      await run();
+      posted = [];
+      expect(keydown({ key: 'Enter' })).toEqual({ prevented: true, reached: true });
+      expect(keydown({ key: 'Enter', shiftKey: true })).toEqual({
+        prevented: false,
+        reached: true,
+      });
+      // An IME picks a candidate with Enter: not a send.
+      expect(keydown({ key: 'Enter', isComposing: true })).toEqual({
+        prevented: false,
+        reached: false,
+      });
+      expect(keydown({ key: 'Escape' })).toEqual({ prevented: false, reached: true });
+      // The keydown alone posts nothing: VS Code runs opencode.chat.send, which comes back as `run`.
+      expect(posted).toEqual([]);
+    });
+
+    it('posts the draft on `run send`, and clears it only after the host says it was sent', async () => {
+      await run();
+      typed('Fix the tests');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text: 'Fix the tests' }]);
+      // A second Enter while the first is on its way sends nothing.
+      await host(sendRun);
+      expect(sent()).toHaveLength(1);
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Fix the tests');
+      saved = [];
+      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: true });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+      expect(saved.at(-1)).toMatchObject({ draft: '' });
+    });
+
+    it('keeps the draft and says why when the send failed', async () => {
+      await run();
+      typed('Fix the tests');
+      await host(sendRun);
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: 'The message was not sent. OpenCode reported: busy',
+      });
+      expect(screen.getByRole('alert').textContent).toBe(
+        'The message was not sent. OpenCode reported: busy',
+      );
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('Fix the tests');
+      // The next send that works clears the error.
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toHaveLength(1);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps text typed while the send was on its way', async () => {
+      await run();
+      typed('first');
+      await host(sendRun);
+      typed('first and more');
+      await host({ type: 'result', protocol: PROTOCOL, action: 'send', ok: true });
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('first and more');
+    });
+
+    it('blocks Send with a hint while not connected and keeps the draft', async () => {
+      await run(
+        init({ connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true } }),
+      );
+      typed('later');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+      expect(screen.getByText('Not connected to OpenCode. Your message is kept.')).toBeTruthy();
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('later');
+      // Connected again: the hint goes and the same draft is sent.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        connection: { state: 'connected', text: '', retry: false },
+      });
+      expect(screen.queryByText('Not connected to OpenCode. Your message is kept.')).toBeNull();
+      await host(sendRun);
+      expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text: 'later' }]);
+    });
+
+    it('sends neither an empty nor a too long draft, and says when it is too long', async () => {
+      await run();
+      typed('  \n ');
+      posted = [];
+      await host(sendRun);
+      typed('x'.repeat(MAX_PROMPT_LENGTH + 1));
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+      expect(
+        screen.getByText(/The message is too long: 262,144 characters at most\./),
+      ).toBeTruthy();
+    });
+
+    it('shows the provider hint with its two buttons, and Send stays (SPEC-CFG-09)', async () => {
+      await run(
+        init({ connection: { state: 'connected', text: '', retry: false, noProvider: true } }),
+      );
+      expect(screen.getByRole('note').textContent).toContain(
+        'No model provider is set up in OpenCode.',
+      );
+      expect(screen.getByRole('button', { name: 'How to set one up' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Log in' })).toBeTruthy();
+      typed('hi');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toHaveLength(1);
+    });
+
+    it('turns Send into Stop while the session or a subagent works, and back (SPEC-CHAT-07)', async () => {
+      await run();
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+      expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.cancel.command, sessionID: 'ses_a' },
+      ]);
+      // Enter while it works sends nothing; the draft stays (queueing comes with v0.4.0).
+      typed('next');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, statusText: 'Cancelled' },
+      });
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+    });
+
+    it("shows the error block with the cause, OpenCode's message and Retry (SPEC-CHAT-16 AC-1)", async () => {
+      const failed: ViewMessage = {
+        id: 'msg_9',
+        role: 'assistant',
+        parts: [],
+        error: {
+          cause: 'Authentication with the provider failed',
+          message: 'Invalid API key',
+          type: 'provider.auth',
+        },
+      };
+      await run(init({ messages: [...MESSAGES, failed] }));
+      const block = screen.getByRole('group', { name: 'Authentication with the provider failed' });
+      expect(within(block).getByText('OpenCode reported: Invalid API key')).toBeTruthy();
+      expect(within(block).queryByRole('button', { name: 'Compact and retry' })).toBeNull();
+      posted = [];
+      fireEvent.click(within(block).getByRole('button', { name: 'Retry' }));
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.retryMessage.command,
+          sessionID: 'ses_a',
+          message: 'msg_9',
+        },
+      ]);
+      // While the session works, Retry waits.
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+      expect(within(block).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it('offers Compact and retry for a context overflow, and says "Cancelled" for a stopped step', async () => {
+      await run(
+        init({
+          messages: [
+            {
+              id: 'msg_8',
+              role: 'assistant',
+              parts: [],
+              error: {
+                cause: 'Context window exceeded; compaction suggested',
+                message: 'too long',
+                type: 'provider.invalid-request',
+                overflow: true,
+              },
+            },
+            {
+              id: 'msg_9',
+              role: 'assistant',
+              parts: [{ kind: 'text', text: 'Partial', state: 'done' }],
+              cancelled: true,
+            },
+          ],
+        }),
+      );
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Compact and retry' }));
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.compactAndRetry.command,
+          sessionID: 'ses_a',
+          message: 'msg_8',
+        },
+      ]);
+      expect(screen.getByText('Cancelled')).toBeTruthy();
+    });
+
+    it('counts down while OpenCode retries by itself', async () => {
+      await run(
+        init({
+          session: { ...init().session, busy: true, retry: { attempt: 2, at: Date.now() + 5000 } },
+        }),
+      );
+      expect(screen.getByText('Retrying in 5 s (attempt 2)')).toBeTruthy();
+      await act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByText('Retrying in 3 s (attempt 2)')).toBeTruthy();
+    });
+
+    it('names a waiting request read-only, offers Stop, and announces it assertively', async () => {
+      await run();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: {
+          ...init().session,
+          busy: true,
+          pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }],
+        },
+      });
+      const area = root.querySelector<HTMLElement>('[data-oc-id="chat.pending-area"]');
+      expect(area && within(area).getByText('Permission needed: read .env')).toBeTruthy();
+      const live = root.querySelector('[aria-live="assertive"]');
+      expect(live?.textContent).toBe('Permission needed: read .env');
+      // No way to answer it here, only Stop (twice: the pending area and the input row).
+      expect(screen.queryByRole('button', { name: /allow|deny|reject/i })).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(2);
+    });
+
+    it('tells the host whether the input box has the focus, also when the window loses it', async () => {
+      await run();
+      posted = [];
+      const textbox = screen.getByRole('textbox');
+      textbox.focus();
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+      textbox.blur();
+      expect(posted).toEqual([
+        { type: 'inputFocus', focused: true },
+        { type: 'inputFocus', focused: false },
+        { type: 'inputFocus', focused: true },
+        { type: 'inputFocus', focused: false },
+      ]);
     });
   });
 

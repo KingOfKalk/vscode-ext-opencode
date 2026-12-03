@@ -1,0 +1,145 @@
+// Cancel including subagents (SPEC-SUB-05, SPEC-CHAT-07): Stop interrupts the session and every
+// session below it that works, and keeps them stopped for 2 s, because an interrupted subagent
+// hands a "cancelled" background result to its parent, which starts a new parent turn (2.4.1–2.4.3).
+// No VS Code API here: the unit tests drive it with a fake store and fake timers.
+import type { ServerStatus } from '../store/model';
+import type { Descendant, StoreChange } from '../store/store';
+
+/** SPEC-SUB-05 step 3: how long after the cancel the sessions are checked again. */
+export const RECHECK_MS = 2_000;
+
+/** What the cascade needs of the session store (`SessionStore` has all of it). */
+export interface CascadeStore {
+  serverStatus(id: string): ServerStatus;
+  /** Every session below `id`, deepest first. */
+  descendants(id: string): Descendant[];
+  onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
+}
+
+export interface CascadeDeps {
+  store: CascadeStore;
+  /** `POST /api/session/{sessionID}/interrupt`. */
+  interrupt(sessionID: string): Promise<void>;
+  /**
+   * Lists the pending permission requests again and withdraws the prompts of those that are gone:
+   * an interrupt emits no `permission.replied` (SPEC-CHAT-07).
+   */
+  relistPermissions(): Promise<void>;
+  log: { debug(message: string): void; warn(message: string): void };
+}
+
+interface Watch {
+  timer: ReturnType<typeof setTimeout>;
+  subscription: { dispose(): void };
+  /** The sessions of the tree and whether each worked when last seen. */
+  working: Map<string, boolean>;
+}
+
+const works = (status: ServerStatus) => status !== 'idle';
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * The cancel cascade. Steps of SPEC-SUB-05:
+ * 1. interrupt the session, so it starts no new subagents;
+ * 2. interrupt its descendants that work (`busy` or `retry`), deepest first;
+ * 3. for 2 s, interrupt the session or a descendant again as soon as it starts working again (a
+ *    new turn, or a new subagent), and at the end interrupt whatever still works.
+ * After steps 2 and 3 the permission requests are listed again. A message the user sends to the
+ * session ends its watch: that turn is wanted.
+ */
+export class CancelCascade {
+  private readonly watches = new Map<string, Watch>();
+
+  constructor(private readonly deps: CascadeDeps) {}
+
+  /** Steps 1 and 2, then the watch of step 3. Fails only if the session itself was not interrupted. */
+  async cancel(sessionID: string): Promise<void> {
+    this.endWatch(sessionID);
+    await this.deps.interrupt(sessionID);
+    for (const descendant of this.deps.store.descendants(sessionID)) {
+      if (works(this.deps.store.serverStatus(descendant.id))) await this.interrupt(descendant.id);
+    }
+    this.watch(sessionID);
+    await this.relist();
+  }
+
+  /** The user sent a message to the session: its new turn is not cancelled. */
+  endWatch(sessionID: string): void {
+    const watch = this.watches.get(sessionID);
+    if (!watch) return;
+    this.watches.delete(sessionID);
+    clearTimeout(watch.timer);
+    watch.subscription.dispose();
+  }
+
+  /** Whether a cancel of the session is still watching (for tests and the log). */
+  watching(sessionID: string): boolean {
+    return this.watches.has(sessionID);
+  }
+
+  dispose(): void {
+    for (const sessionID of [...this.watches.keys()]) this.endWatch(sessionID);
+  }
+
+  /** The session and its descendants, deepest first, the session last. */
+  private tree(sessionID: string): string[] {
+    return [...this.deps.store.descendants(sessionID).map((d) => d.id), sessionID];
+  }
+
+  private watch(sessionID: string): void {
+    const { store } = this.deps;
+    // A session that still works now is one whose interrupt has not ended yet: only a change from
+    // idle to working (or a new session) is a new turn. The final re-check catches the rest.
+    const working = new Map(this.tree(sessionID).map((id) => [id, works(store.serverStatus(id))]));
+    const watch: Watch = {
+      working,
+      subscription: store.onDidChange(() => {
+        for (const id of this.tree(sessionID)) {
+          const now = works(store.serverStatus(id));
+          const before = watch.working.get(id);
+          watch.working.set(id, now);
+          if (now && before !== true) {
+            this.deps.log.debug('Interrupted a session that started again after a cancel');
+            void this.interrupt(id);
+          }
+        }
+      }),
+      timer: setTimeout(() => {
+        this.endWatch(sessionID);
+        void this.recheck(sessionID);
+      }, RECHECK_MS),
+    };
+    this.watches.set(sessionID, watch);
+  }
+
+  /** Step 3 at 2 s: whatever of the tree still works is interrupted, deepest first. */
+  private async recheck(sessionID: string): Promise<void> {
+    let interrupted = false;
+    for (const id of this.tree(sessionID)) {
+      if (!works(this.deps.store.serverStatus(id))) continue;
+      interrupted = true;
+      await this.interrupt(id);
+    }
+    if (interrupted) this.deps.log.debug('The re-check after a cancel interrupted a session again');
+    await this.relist();
+  }
+
+  private async interrupt(sessionID: string): Promise<void> {
+    try {
+      await this.deps.interrupt(sessionID);
+    } catch (error) {
+      this.deps.log.warn(`Interrupting a session failed: ${messageOf(error)}`);
+    }
+  }
+
+  private async relist(): Promise<void> {
+    try {
+      await this.deps.relistPermissions();
+    } catch (error) {
+      this.deps.log.warn(
+        `Listing the permission requests after a cancel failed: ${messageOf(error)}`,
+      );
+    }
+  }
+}

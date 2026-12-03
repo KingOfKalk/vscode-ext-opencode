@@ -6,7 +6,10 @@
 //    (except for the actions that do not need it, `needsSession`: Retry, Close and the actions on
 //    the rendered history).
 // 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`), each with exactly
-//    the argument its action takes (`arg`), of the right type and size.
+//    the argument its action takes (`arg`), of the right type and size; a message to retry must
+//    be one of the session's in the store.
+// A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
+// passed to OpenCode as it is and never logged.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
@@ -14,6 +17,7 @@ import { isRecord } from '../api/json';
 import {
   type CommandMessage,
   MAX_BLOCK_LENGTH,
+  MAX_PROMPT_LENGTH,
   MAX_TEXT_LENGTH,
   type SavedState,
   type ScrollAnchor,
@@ -32,10 +36,16 @@ const ALLOWED_COMMANDS: ReadonlyMap<string, WebviewAction> = new Map(
 );
 const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
 
+/** The action of an allowed command, or undefined. */
+export function actionOf(command: string): WebviewAction | undefined {
+  return ALLOWED_COMMANDS.get(command);
+}
+
 export type DropReason =
   | 'shape'
   | 'wrong-session'
   | 'unknown-session'
+  | 'unknown-message'
   | 'command-not-allowed'
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
@@ -48,6 +58,8 @@ export interface SenderContext {
   sessionID: string;
   /** Whether the store has the session. */
   exists(sessionID: string): boolean;
+  /** Whether the store has the message in the session's history. */
+  hasMessage?(sessionID: string, messageID: string): boolean;
 }
 
 const isId = (value: unknown): value is string =>
@@ -100,8 +112,15 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
     case 'ready':
       return { type: 'ready' };
     case 'send':
-      return isSessionID(raw.sessionID) && isText(raw.text)
+      return isSessionID(raw.sessionID) &&
+        typeof raw.text === 'string' &&
+        raw.text.length <= MAX_PROMPT_LENGTH &&
+        raw.text.trim() !== ''
         ? { type: 'send', sessionID: raw.sessionID, text: raw.text }
+        : undefined;
+    case 'inputFocus':
+      return typeof raw.focused === 'boolean'
+        ? { type: 'inputFocus', focused: raw.focused }
         : undefined;
     case 'cancel':
       return isSessionID(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
@@ -125,6 +144,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       if (raw.block !== undefined) {
         if (typeof raw.block !== 'string' || raw.block.length > MAX_BLOCK_LENGTH) return undefined;
         command.block = raw.block;
+      }
+      if (raw.message !== undefined) {
+        if (!isId(raw.message)) return undefined;
+        command.message = raw.message;
       }
       return command;
     }
@@ -174,13 +197,25 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         // Only the argument of the action, and the action's own: nothing else is passed on.
         const text = message.text !== undefined;
         const block = message.block !== undefined;
-        if ((text && action.arg !== 'text') || (block && action.arg !== 'block')) {
+        const retried = message.message !== undefined;
+        if (
+          (text && action.arg !== 'text') ||
+          (block && action.arg !== 'block') ||
+          (retried && action.arg !== 'message')
+        ) {
           return { ok: false, reason: 'argument-not-allowed' };
         }
       }
       const needsSession = action?.needsSession ?? true;
       if (needsSession && !sender.exists(message.sessionID)) {
         return { ok: false, reason: 'unknown-session' };
+      }
+      if (
+        message.type === 'command' &&
+        message.message !== undefined &&
+        !(sender.hasMessage?.(message.sessionID, message.message) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-message' };
       }
       return { ok: true, message };
     }
@@ -194,6 +229,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         : { ok: true, message };
     case 'ready':
     case 'copy':
+    case 'inputFocus':
       return { ok: true, message };
   }
 }

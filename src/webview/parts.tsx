@@ -31,8 +31,10 @@ export interface PartsContext {
   expanded: ReadonlyMap<string, boolean>;
   /** Tool blocks whose whole output is shown. */
   showAll: ReadonlySet<string>;
+  /** The session or a subagent works: Retry waits until it is done (SPEC-CHAT-16). */
+  busy: boolean;
   /** Runs the command of a button (FR-UI-01). */
-  command: (action: WebviewAction, args?: { block?: string }) => void;
+  command: (action: WebviewAction, args?: { block?: string; message?: string }) => void;
 }
 
 /** A codicon (the icon font's own `codicon codicon-*` classes); `~spin` spins it. */
@@ -338,7 +340,67 @@ export class MessageView extends Component<MessageProps> {
             {strings.incomplete}
           </p>
         )}
+        {message.cancelled && (
+          <p {...elementProps('chat.cancelled-note')} class="oc-note">
+            {strings.cancelled}
+          </p>
+        )}
+        {message.error && <ErrorBlock message={message} context={context} />}
       </article>
     );
   }
+}
+
+/**
+ * Why the step failed (SPEC-CHAT-16): the cause in words, OpenCode's message with a lead-in, and
+ * Retry; a context overflow also offers "Compact and retry". While the session works the buttons
+ * wait: it takes no new message then.
+ */
+function ErrorBlock({ message, context }: MessageProps) {
+  const { error } = message;
+  const { strings } = context;
+  if (!error) return null;
+  const cause = `oc-cause-${message.id}`;
+  return (
+    <div
+      {...elementProps('chat.error-block')}
+      class="oc-failure"
+      role="group"
+      aria-labelledby={cause}
+    >
+      <p {...elementProps('chat.error-cause')} class="oc-failure-text oc-failure-cause" id={cause}>
+        <Codicon id="chat.error-icon" name="error" />
+        {error.cause}
+      </p>
+      {error.message !== '' && (
+        <p {...elementProps('chat.error-message')} class="oc-text">
+          {format(strings.errorDetails, error.message)}
+        </p>
+      )}
+      {!context.busy && (
+        <div {...elementProps('chat.error-actions')} class="oc-actions">
+          <button
+            {...elementProps('chat.retry-message')}
+            class="oc-button"
+            type="button"
+            onClick={() => context.command(WEBVIEW_ACTIONS.retryMessage, { message: message.id })}
+          >
+            {strings.retry}
+          </button>
+          {error.overflow && (
+            <button
+              {...elementProps('chat.compact-and-retry')}
+              class="oc-button"
+              type="button"
+              onClick={() =>
+                context.command(WEBVIEW_ACTIONS.compactAndRetry, { message: message.id })
+              }
+            >
+              {strings.compactAndRetry}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }

@@ -98,17 +98,44 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.unknown-toggle` | Unknown part button | unknown part | "Unknown content: type"; expands or collapses its data: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
 | `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
+| `chat.cancelled-note` | Cancelled note | end of a stopped step | "Cancelled": the user stopped it (SPEC-CHAT-07) | – |
+| `chat.error-block` | Error block | end of a failed step | why the step failed (SPEC-CHAT-16), a group named by its cause | – |
+| `chat.error-cause` | Error cause | error block | the cause in words, from OpenCode's error type | – |
+| `chat.error-icon` | Error icon | error cause | the error codicon | – |
+| `chat.error-message` | Error message | error block | "OpenCode reported: …" with OpenCode's own message | – |
+| `chat.error-actions` | Error actions | error block, while the session does not work | Retry, and Compact and retry for a context overflow | – |
+| `chat.retry-message` | Retry | error actions | sends the user message of the failed answer again: runs `opencode.chat.retry` | – |
+| `chat.compact-and-retry` | Compact and retry | error actions, context overflow only | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |
 | `chat.history-spacer-between` | Spacer between | history, between the message with the focus and the rendered ones | stands in for the messages between them, so that the focused message stays rendered (SPEC-PLAT-02) | – |
 | `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
 | `chat.jump-to-latest` | Jump to latest | bottom right of the history, while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
 | `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |
-| `chat.input-area` | Input area | bottom, fixed | holds the input box | – |
+| `chat.input-area` | Input area | bottom, fixed | holds the pending area, the hints and the input row | – |
+| `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown and the requests the session or its subagents wait for | – |
+| `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
+| `chat.pending-permission` | Pending permission | pending area | "Permission needed: …", read-only (answering comes with v0.3.0) | – |
+| `chat.pending-question` | Pending question | pending area | "Question waiting: …", read-only (answering comes with v0.3.0) | – |
+| `chat.pending-actions` | Pending actions | pending area, below the requests | what the user can do, and Stop | – |
+| `chat.pending-note` | Pending note | pending actions | this version cannot answer the request yet | – |
+| `chat.pending-stop` | Stop (pending) | pending actions | stops the session and its subagents: runs `opencode.chat.cancel` | – |
+| `chat.provider-hint` | Provider hint | input area, when no model provider is set up | "No model provider is set up in OpenCode." (SPEC-CFG-09); never blocks Send | – |
+| `chat.provider-hint-text` | Provider hint text | provider hint | the hint in words | – |
+| `chat.provider-guide` | How to set one up | provider hint | opens the user guide at provider login: runs `opencode.guide.open` | – |
+| `chat.provider-login` | Log in | provider hint | opens the login terminal: runs `opencode.auth.login` | – |
+| `chat.send-blocked` | Send blocked | input area, while not connected | Send waits for the connection; the draft is kept (SPEC-CHAT-05) | – |
+| `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
+| `chat.action-error` | Action error | input area | why the last send, stop or retry failed, with OpenCode's message | – |
+| `chat.input-row` | Input row | input area, bottom | the input box with Send or Stop beside it | – |
 | `chat.input` | Input box | input area | the draft (SPEC-CHAT-06) | – |
+| `chat.send` | Send | input row, while the session and its subagents do not work | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
+| `chat.stop` | Stop | input row, instead of Send while the session or a subagent works | stops them: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05) | – |
 | `chat.deleted-notice` | Deleted notice | instead of history and input | "This session was deleted." | – |
 | `chat.deleted-text` | Deleted text | deleted notice | the notice in words | – |
 | `chat.close` | Close | deleted notice | runs `opencode.chat.close` | – |
 | `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
 | `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails | – |
+| `chat.pending-announcer` | Pending announcer | end of the page, visually hidden | the assertive live region: a new permission request or question (SPEC-PLAT-03) | – |
+| `chat.pending-announcement` | Pending announcement | pending announcer | the latest new request | – |
 
 ## Chat editor tab
 
@@ -171,6 +198,11 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
+| `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor | – |
+| `command.opencode.chat.cancel` | OpenCode: Stop | Command Palette in a chat editor, Escape in the input box, Stop | stops the session and its working subagents (SPEC-SUB-05) | – |
+| `command.opencode.chat.focusInput` | OpenCode: Focus Input Box | Command Palette in a chat editor | puts the focus into the input box | – |
+| `command.opencode.chat.retry` | OpenCode: Retry Message | Command Palette in a chat editor, Retry of an error block | sends the message of a failed answer again; from the Command Palette the last failed one | – |
+| `command.opencode.chat.compactAndRetry` | OpenCode: Compact Session and Retry Message | Command Palette in a chat editor, Compact and retry of an error block | compacts the session, then sends the message again | – |
 
 ## Settings
 
@@ -183,6 +215,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `context.opencode.sessions.welcome` | Sessions welcome | `when` clauses of the welcome content | which welcome content shows | `untrusted`, `notFound`, `tooOld`, `unusable`, `disconnected`, `connecting`, `noProvider`, `empty`, `none` |
+| `context.opencode.chat.inputFocused` | Chat input focused | `when` clauses of the Enter and Escape keybindings | the input box of the active chat editor has the focus | – |
 
 ## Notifications
 

@@ -75,6 +75,14 @@ export class ChatState {
   focusHandled = 0;
   /** The input box had the focus when it went: what replaces it takes the focus. */
   focusLost = false;
+  /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
+  readonly sending = signal(false);
+  /** The text of that `send`: the draft is cleared only if it is still this text. */
+  sentText: string | undefined;
+  /** Why the last send, stop or retry failed, until the next one works. */
+  readonly actionError = signal<string | undefined>(undefined);
+  /** The input box has the focus, as last told to the host (`inputFocus`). */
+  inputFocused = false;
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -166,8 +174,45 @@ export class ChatState {
         this.draft.value =
           this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
         return true;
+      case 'result':
+        batch(() => {
+          if (typed.action === 'send') {
+            // SPEC-CHAT-06: the draft goes only after a send that worked, and only the text sent.
+            if (typed.ok && this.draft.value === this.sentText) this.draft.value = '';
+            this.sending.value = false;
+            this.sentText = undefined;
+          }
+          this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
+        });
+        return true;
       default:
         return false;
     }
+  }
+
+  /**
+   * What `send` posts, if the draft can be sent now: not empty, not too long, connected, the
+   * session idle and no send on its way. Marks it as on its way.
+   */
+  takeSend(maxLength: number): { type: 'send'; sessionID: string; text: string } | undefined {
+    const sessionID = this.sessionID.peek();
+    const text = this.draft.peek();
+    if (
+      sessionID === undefined ||
+      this.sending.peek() ||
+      this.session.peek()?.presence !== 'known' ||
+      this.session.peek()?.busy === true ||
+      this.connection.peek()?.state !== 'connected' ||
+      text.trim() === '' ||
+      text.length > maxLength
+    ) {
+      return undefined;
+    }
+    batch(() => {
+      this.sending.value = true;
+      this.actionError.value = undefined;
+    });
+    this.sentText = text;
+    return { type: 'send', sessionID, text };
   }
 }

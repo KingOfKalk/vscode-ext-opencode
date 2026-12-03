@@ -6,18 +6,21 @@ import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { OpenCodeError } from '../api/errors';
 import { isRecord } from '../api/json';
-import { COMMANDS, VIEW_TYPES } from '../ids';
+import type { ProviderCheck } from '../api/providers';
+import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
 import type { SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
-import { checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
+import type { ActionOutcome } from './actions';
+import { actionOf, checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import {
   type HostMessage,
   PROTOCOL,
-  type SendMessage,
+  type ResultAction,
+  type ResultMessage,
   type ThemeKind,
   type WebviewMessage,
   type WebviewRunAction,
@@ -40,10 +43,15 @@ const t = vscode.l10n.t;
 /** SPEC-API-10: store changes reach a chat editor at most every 50 ms. */
 export const PATCH_INTERVAL_MS = 50;
 
-/** Sending and cancelling (the next sub-issue); until then the host drops these messages. */
+/**
+ * Send, Stop, Retry and "Compact and retry" (actions.ts, `ChatActionRunner`). Without them the
+ * host answers each with a failed `result`.
+ */
 export interface ChatActions {
-  send(message: SendMessage): void | Promise<void>;
-  cancel(sessionID: string): void | Promise<void>;
+  send(sessionID: string, text: string): Promise<ActionOutcome>;
+  cancel(sessionID: string): Promise<ActionOutcome>;
+  retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
+  compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
 }
 
 export interface ChatEditorDeps {
@@ -55,6 +63,8 @@ export interface ChatEditorDeps {
   /** The lazy start (SPEC-INST-02), without a Notification for a state the editor shows. */
   start(): void;
   actions?: ChatActions;
+  /** The provider check (SPEC-CFG-09): its hint shows above the input box; it never blocks Send. */
+  providers?: Pick<ProviderCheck, 'state' | 'onDidChange'>;
 }
 
 const TYPES = new Set([
@@ -66,6 +76,7 @@ const TYPES = new Set([
   'openLink',
   'stateSaved',
   'loadOlder',
+  'inputFocus',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -89,6 +100,10 @@ class ChatPanel {
   focusPending = false;
   /** Drafts of merged chat editors, for the webview once it is ready. */
   readonly draftsPending: string[] = [];
+  /** Results that came while the webview was hidden: it gets them after its next `init`. */
+  readonly resultsPending: ResultMessage[] = [];
+  /** The input box has the focus (the webview says so): the context key of Enter and Escape. */
+  inputFocused = false;
   /** The store had the session once: when it is gone, it was deleted. */
   seen = false;
   deleted = false;
@@ -127,6 +142,8 @@ class ChatPanel {
 export class ChatEditors implements vscode.Disposable {
   private readonly panels = new Map<string, ChatPanel>();
   private readonly disposables: { dispose(): void }[] = [];
+  /** The value of the context key `opencode.chat.inputFocused` last set. */
+  private inputContext = false;
 
   constructor(private readonly deps: ChatEditorDeps) {
     this.disposables.push(
@@ -153,8 +170,27 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
       ),
+      // SPEC-CHAT-05: the chat editor posts its draft (`send`), unless it cannot be sent now.
+      vscode.commands.registerCommand(COMMANDS.chatSend, (sessionID?: unknown) =>
+        this.run('send', sessionID, undefined),
+      ),
+      vscode.commands.registerCommand(COMMANDS.chatCancel, (sessionID?: unknown) =>
+        this.cancel(sessionID),
+      ),
+      vscode.commands.registerCommand(COMMANDS.chatFocusInput, (sessionID?: unknown) => {
+        const chat = this.target(sessionID);
+        if (chat) this.focusInput(chat);
+      }),
+      vscode.commands.registerCommand(COMMANDS.chatRetry, (sessionID?: unknown, args?: unknown) =>
+        this.retry(sessionID, args, false),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.chatCompactAndRetry,
+        (sessionID?: unknown, args?: unknown) => this.retry(sessionID, args, true),
+      ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
       deps.connection.onDidChangeState(() => this.refreshAll()),
+      ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
       vscode.window.onDidChangeActiveColorTheme((theme) => {
         for (const chat of this.panels.values()) {
@@ -346,6 +382,51 @@ export class ChatEditors implements vscode.Disposable {
     );
   }
 
+  /** SPEC-CHAT-07: Stop, from the button, Escape or the Command Palette. */
+  private async cancel(sessionID: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    this.postResult(chat, 'cancel', await this.act((a) => a.cancel(chat.sessionID)));
+  }
+
+  /**
+   * SPEC-CHAT-16: Retry and "Compact and retry" of the failed answer named in `args` (`{message}`,
+   * from its error block), else of the last failed answer of the chat editor.
+   */
+  private async retry(sessionID: unknown, args: unknown, compact: boolean): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    const message = isRecord(args) && typeof args.message === 'string' ? args.message : undefined;
+    const outcome = await this.act((a) =>
+      compact ? a.compactAndRetry(chat.sessionID, message) : a.retry(chat.sessionID, message),
+    );
+    this.postResult(chat, 'retry', outcome);
+  }
+
+  private async act(run: (actions: ChatActions) => Promise<ActionOutcome>): Promise<ActionOutcome> {
+    const { actions } = this.deps;
+    if (!actions) return { ok: false, error: t('Not connected to OpenCode.') };
+    return run(actions);
+  }
+
+  /** How a send, a cancel or a retry ended; a hidden chat editor gets it after its next `init`. */
+  private postResult(chat: ChatPanel, action: ResultAction, outcome: ActionOutcome): void {
+    const result: ResultMessage = outcome.ok
+      ? { type: 'result', protocol: PROTOCOL, action, ok: true }
+      : { type: 'result', protocol: PROTOCOL, action, ok: false, error: outcome.error };
+    if (chat.ready) chat.post(result);
+    else chat.resultsPending.push(result);
+  }
+
+  /** The context key of Enter and Escape: the input box of the active chat editor has the focus. */
+  private updateInputContext(): void {
+    const active = [...this.panels.values()].find((chat) => chat.panel.active);
+    const focused = active?.inputFocused ?? false;
+    if (focused === this.inputContext) return;
+    this.inputContext = focused;
+    void vscode.commands.executeCommand('setContext', CONTEXT.chatInputFocused, focused);
+  }
+
   /** SPEC-API-10: the webview reached the top of the history; one page at a time. */
   private loadOlder(chat: ChatPanel): void {
     if (chat.loadingOlder || this.deps.store.olderCursor(chat.sessionID) === undefined) return;
@@ -368,11 +449,20 @@ export class ChatEditors implements vscode.Disposable {
   private activeChanged(): void {
     const active = [...this.panels.values()].find((chat) => chat.panel.active);
     this.deps.store.setActiveSession(active?.sessionID);
+    this.updateInputContext();
   }
 
   private storeChanged(change: StoreChange): void {
+    // A chat editor shows its subagents' status and requests too (Stop, the pending notice).
+    const concerned = new Set<string>();
+    for (const id of change.sessionIDs) {
+      for (const above of this.deps.store.ancestry(id)) concerned.add(above);
+    }
+    if (change.withdrawn.permissions.length > 0 || change.withdrawn.forms.length > 0) {
+      for (const id of this.panels.keys()) concerned.add(id);
+    }
     for (const chat of this.panels.values()) {
-      if (!change.reset && !change.sessionIDs.has(chat.sessionID)) continue;
+      if (!change.reset && !concerned.has(chat.sessionID)) continue;
       const exists = this.deps.store.session(chat.sessionID) !== undefined;
       // Gone after it was there, or not in a full snapshot: deleted (SPEC-CHAT-01).
       chat.deleted = !exists && (chat.deleted || chat.seen || change.reset);
@@ -420,7 +510,7 @@ export class ChatEditors implements vscode.Disposable {
         ),
         t,
       }),
-      connection: viewConnection(connection.status, t),
+      connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
     };
   }
@@ -450,6 +540,8 @@ export class ChatEditors implements vscode.Disposable {
     const checked = checkWebviewMessage(raw, {
       sessionID: chat.sessionID,
       exists: (id) => this.deps.store.session(id) !== undefined,
+      hasMessage: (id, messageID) =>
+        this.deps.store.messages(id).some((message) => message.id === messageID),
     });
     if (!checked.ok) {
       const type =
@@ -469,21 +561,29 @@ export class ChatEditors implements vscode.Disposable {
       case 'ready':
         this.init(chat);
         return;
-      case 'send':
-        if (this.deps.actions) await this.deps.actions.send(message);
-        else
-          this.deps.logger.debug('Dropped a chat editor message of type send: not available yet');
+      case 'send': {
+        const { sessionID, text } = message;
+        this.postResult(chat, 'send', await this.act((a) => a.send(sessionID, text)));
         return;
+      }
       case 'cancel':
-        if (this.deps.actions) await this.deps.actions.cancel(message.sessionID);
-        else
-          this.deps.logger.debug('Dropped a chat editor message of type cancel: not available yet');
+        await this.cancel(message.sessionID);
+        return;
+      case 'inputFocus':
+        chat.inputFocused = message.focused;
+        this.updateInputContext();
         return;
       case 'command': {
         const { command, sessionID, text, block } = message;
-        if (text !== undefined) await vscode.commands.executeCommand(command, sessionID, { text });
+        const fixed = actionOf(command)?.args;
+        // Commands not about a chat editor (the guide, the login) get their own fixed arguments.
+        if (fixed !== undefined) await vscode.commands.executeCommand(command, ...fixed);
+        else if (text !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { text });
         else if (block !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { block });
+        else if (message.message !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { message: message.message });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
@@ -523,6 +623,7 @@ export class ChatEditors implements vscode.Disposable {
     for (const text of chat.draftsPending.splice(0)) {
       chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
     }
+    for (const result of chat.resultsPending.splice(0)) chat.post(result);
     if (chat.focusPending) {
       chat.focusPending = false;
       chat.post({ type: 'focusInput', protocol: PROTOCOL });

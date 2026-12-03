@@ -100,6 +100,43 @@
         "command": "opencode.chat.jumpToLatest",
         "title": "%command.chat.jumpToLatest.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.send",
+        "title": "%command.chat.send.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.cancel",
+        "title": "%command.chat.cancel.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.focusInput",
+        "title": "%command.chat.focusInput.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.retry",
+        "title": "%command.chat.retry.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.compactAndRetry",
+        "title": "%command.chat.compactAndRetry.title%",
+        "category": "OpenCode"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "opencode.chat.send",
+        "key": "enter",
+        "when": "activeWebviewPanelId == 'opencode.chat' && opencode.chat.inputFocused"
+      },
+      {
+        "command": "opencode.chat.cancel",
+        "key": "escape",
+        "when": "activeWebviewPanelId == 'opencode.chat' && opencode.chat.inputFocused"
       }
     ],
     "configuration": {
@@ -203,6 +240,26 @@
         },
         {
           "command": "opencode.chat.jumpToLatest",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.send",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.cancel",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.focusInput",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.retry",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.compactAndRetry",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ]

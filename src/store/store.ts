@@ -14,12 +14,14 @@ import { isRecord, type Json, str } from '../api/json';
 import {
   type FormRequest,
   type InboxItem,
+  markOverflow,
   type Message,
   parseForm,
   parseInboxItem,
   parseMessage,
   parsePermission,
   type PermissionRequest,
+  type RetryInfo,
   parseSession,
   type ServerStatus,
   type SessionRecord,
@@ -29,14 +31,26 @@ import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
 import { type Flag, type MessageLog, StoreState, type StoreChange } from './state';
 
 export type { ChangeKind, Flag, StoreChange } from './state';
+export type { RetryInfo } from './model';
 
-/** Durable messages as the API lists them, newest first, in the order they happened. */
+/**
+ * Durable messages as the API lists them, newest first, in the order they happened; steps that
+ * failed with a context overflow are marked (OS-3).
+ */
 function durableOf(rawMessages: Json[]): Message[] {
-  return rawMessages
+  const messages = rawMessages
     .map(parseMessage)
     .filter((message): message is Message => message !== undefined)
     .reverse()
     .sort((a, b) => a.time.created - b.time.created);
+  markOverflow(messages);
+  return messages;
+}
+
+/** A session below another one, with how deep: 1 for a child. */
+export interface Descendant {
+  id: string;
+  depth: number;
 }
 
 /** What the store needs of the logger. */
@@ -171,6 +185,45 @@ export class SessionStore {
     return this.state.flags.get(sessionID)?.has(flag) ?? false;
   }
 
+  /** The scheduled retry of a session in server status `retry`, as the event reported it. */
+  retryOf(sessionID: string): RetryInfo | undefined {
+    return this.serverStatus(sessionID) === 'retry' ? this.state.retries.get(sessionID) : undefined;
+  }
+
+  /** Every session below `id`, at any depth, deepest first (SPEC-SUB-05). */
+  descendants(id: string): Descendant[] {
+    const found: Descendant[] = [];
+    const seen = new Set([id]);
+    const walk = (parent: string, depth: number): void => {
+      for (const child of this.childrenOf(parent)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        found.push({ id: child.id, depth });
+        walk(child.id, depth + 1);
+      }
+    };
+    walk(id, 1);
+    return found.sort((a, b) => b.depth - a.depth);
+  }
+
+  /** Whether the session or one of its descendants is `busy` or `retry`. */
+  treeBusy(id: string): boolean {
+    return [id, ...this.descendants(id).map((d) => d.id)].some(
+      (sessionID) => this.serverStatus(sessionID) !== 'idle',
+    );
+  }
+
+  /** The sessions from `id` up to its root, `id` first. */
+  ancestry(id: string): string[] {
+    const chain: string[] = [];
+    let current: string | undefined = id;
+    while (current !== undefined && !chain.includes(current)) {
+      chain.push(current);
+      current = this.state.sessions.get(current)?.parentID;
+    }
+    return chain;
+  }
+
   // Subscribing
 
   /**
@@ -288,6 +341,12 @@ export class SessionStore {
         const running = isRecord(snapshot.active[id]);
         state.status.set(id, running ? (earlier.get(id) === 'retry' ? 'retry' : 'busy') : 'idle');
       }
+      for (const id of [...state.retries.keys()]) {
+        if (state.status.get(id) !== 'retry') state.retries.delete(id);
+      }
+      for (const id of [...state.compactionFailed]) {
+        if (state.status.get(id) !== 'busy') state.compactionFailed.delete(id);
+      }
       for (const id of [...state.flags.keys()]) if (!sessions.has(id)) state.flags.delete(id);
       // A turn that ended while we were away still ends as "done" (SPEC-API-06 AC-2).
       for (const [id, session] of sessions) {
@@ -350,6 +409,33 @@ export class SessionStore {
       ] as const) {
         state.touch(kind);
       }
+    });
+  }
+
+  /**
+   * The pending permission requests as `GET /api/permission/request` lists them, fetched again
+   * after a cancel (SPEC-SUB-05 step 4): those gone are withdrawn.
+   */
+  applyPermissions(rawPermissions: Json[]): void {
+    this.batch(() => {
+      const { state } = this;
+      const permissions = new Map<string, PermissionRequest>();
+      for (const raw of rawPermissions) {
+        const request = parsePermission(raw);
+        if (request) permissions.set(request.id, request);
+      }
+      const gone = [...state.permissions.keys()].filter((id) => !permissions.has(id));
+      const added = [...permissions.keys()].filter((id) => !state.permissions.has(id));
+      if (gone.length === 0 && added.length === 0) return;
+      const sessionIDs = [
+        ...gone.map((id) => state.permissions.get(id)?.sessionID),
+        ...added.map((id) => permissions.get(id)?.sessionID),
+      ];
+      state.withdraw(gone, []);
+      state.permissions.clear();
+      for (const [id, request] of permissions) state.permissions.set(id, request);
+      state.touch('permissions');
+      for (const id of sessionIDs) if (id !== undefined) state.touch('permissions', id);
     });
   }
 

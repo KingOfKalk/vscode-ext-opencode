@@ -5,7 +5,7 @@
 import type { ConnectionStatus } from '../api/connection';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
-import type { Message, Part } from '../store/model';
+import type { FormRequest, Message, Part, PermissionRequest, RetryInfo } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
 import { statusBarView } from '../ui/statusBarText';
@@ -15,9 +15,11 @@ import type {
   ViewHistory,
   ViewMessage,
   ViewPart,
+  ViewPending,
   ViewSession,
 } from './protocol';
 import { PROTOCOL } from './protocol';
+import { ABORTED, viewError } from './errors';
 import { displayJson, viewTool } from './tools';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
@@ -39,6 +41,36 @@ export interface ViewSource {
   session(id: string): { title?: string } | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
+  /** Whether the session or a descendant is `busy` or `retry`. */
+  treeBusy(id: string): boolean;
+  retryOf(sessionID: string): RetryInfo | undefined;
+  descendants(id: string): { id: string }[];
+  permissions(sessionID?: string): readonly PermissionRequest[];
+  forms(sessionID?: string): readonly FormRequest[];
+}
+
+/** A pending text is cut here: the notice names the request, the details come with v0.3.0. */
+export const PENDING_TEXT_LENGTH = 200;
+
+/**
+ * The permission requests and questions the session or one of its subagents waits for (v0.2.0
+ * names them read-only; answering comes with v0.3.0).
+ */
+export function viewPending(source: ViewSource, sessionID: string): ViewPending[] {
+  const tree = new Set([sessionID, ...source.descendants(sessionID).map((d) => d.id)]);
+  const cut = (text: string) =>
+    text.length <= PENDING_TEXT_LENGTH ? text : `${text.slice(0, PENDING_TEXT_LENGTH - 1)}…`;
+  const pending: ViewPending[] = [];
+  for (const request of source.permissions()) {
+    if (!tree.has(request.sessionID)) continue;
+    const text = [request.action, request.resources.join(', ')].filter((s) => s !== '').join(' ');
+    pending.push({ id: request.id, kind: 'permission', text: cut(text) });
+  }
+  for (const form of source.forms()) {
+    if (tree.has(form.sessionID))
+      pending.push({ id: form.id, kind: 'question', text: cut(form.title) });
+  }
+  return pending;
 }
 
 export interface SessionInput {
@@ -64,18 +96,32 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     presence: input.deleted ? 'deleted' : record ? 'known' : 'loading',
   };
   if (input.folder !== undefined) view.folder = input.folder;
+  if (record && !input.deleted) {
+    if (source.treeBusy(sessionID)) view.busy = true;
+    const retry = source.retryOf(sessionID);
+    if (retry) view.retry = { attempt: retry.attempt, at: retry.at };
+    const pending = viewPending(source, sessionID);
+    if (pending.length > 0) view.pending = pending;
+  }
   return view;
 }
 
-/** The connection state for the header; the texts and Retry as in the Status Bar (SPEC-API-04). */
-export function viewConnection(status: ConnectionStatus, t: Translate): ViewConnection {
-  if (status.state === 'connected') return { state: 'connected', text: '', retry: false };
-  const view = statusBarView(status, t);
-  return {
-    state: status.state,
-    text: view.label,
-    retry: view.commands.includes(COMMANDS.retry),
-  };
+/**
+ * The connection state for the header; the texts and Retry as in the Status Bar (SPEC-API-04).
+ * `noProvider`: the provider check found none (SPEC-CFG-09), a hint that never blocks Send.
+ */
+export function viewConnection(
+  status: ConnectionStatus,
+  t: Translate,
+  noProvider = false,
+): ViewConnection {
+  let view: ViewConnection = { state: 'connected', text: '', retry: false };
+  if (status.state !== 'connected') {
+    const bar = statusBarView(status, t);
+    view = { state: status.state, text: bar.label, retry: bar.commands.includes(COMMANDS.retry) };
+  }
+  if (noProvider) view.noProvider = true;
+  return view;
 }
 
 function viewPart(part: Part, t: Translate): ViewPart {
@@ -109,6 +155,9 @@ export function viewMessage(message: Message, t: Translate): ViewMessage | undef
   if (message.incomplete) view.incomplete = true;
   else if (!message.complete) view.streaming = true;
   if (message.files && message.files.length > 0) view.files = [...message.files];
+  // A stopped step is no error: it ends with "Cancelled" (SPEC-CHAT-07).
+  if (message.error?.type === ABORTED) view.cancelled = true;
+  else if (message.error) view.error = viewError(message.error, message.overflow === true, t);
   return view;
 }
 

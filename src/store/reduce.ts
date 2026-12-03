@@ -6,6 +6,7 @@ import type { ApiEvent } from '../api/events';
 import { isRecord, type Json, num, str } from '../api/json';
 import {
   errorOf,
+  INVALID_REQUEST,
   type InboxItem,
   modelOf,
   NO_TOKENS,
@@ -48,7 +49,6 @@ const DEFERRED = new Set([
   'session.compaction.started',
   'session.compaction.delta',
   'session.compaction.ended',
-  'session.compaction.failed',
   'mcp.status.changed',
   'filesystem.changed',
   'agent.updated',
@@ -113,6 +113,8 @@ function endExecution(outcome: TurnOutcome): Reducer {
   return ofSession((context, session, sessionID) => {
     const { state, now } = context;
     state.status.set(sessionID, 'idle');
+    state.retries.delete(sessionID);
+    state.compactionFailed.delete(sessionID);
     session.outcome = outcome;
     session.time.idle = now;
     if (outcome === 'succeeded' && state.activeSession !== sessionID) {
@@ -247,6 +249,8 @@ const REDUCERS: Record<string, Reducer> = {
 
   'session.execution.started': ofSession((context, session, sessionID) => {
     context.state.status.set(sessionID, 'busy');
+    context.state.retries.delete(sessionID);
+    context.state.compactionFailed.delete(sessionID);
     session.time.busy = context.now;
     const flags = context.state.flags.get(sessionID);
     if (flags?.delete('unseen')) context.state.touch('flags', sessionID);
@@ -256,9 +260,20 @@ const REDUCERS: Record<string, Reducer> = {
   'session.execution.succeeded': endExecution('succeeded'),
   'session.execution.failed': endExecution('failed'),
   'session.execution.interrupted': endExecution('interrupted'),
+  // `attempt` is the next attempt, `at` when it starts (2.4.1–2.4.3, `probes-errors`
+  // "SPEC-CHAT-16: a rate limit schedules a retry ..."); the chat editor counts down (SPEC-CHAT-16).
   'session.retry.scheduled': ofSession((context, _session, sessionID) => {
-    context.state.status.set(sessionID, 'retry');
-    context.state.touch('status', sessionID);
+    const { data, now, state } = context;
+    const error = isRecord(data.error) ? data.error : {};
+    const at = num(data.at) ?? now + Math.max(0, num(error.retryAfterMs) ?? 0);
+    state.status.set(sessionID, 'retry');
+    state.retries.set(sessionID, { attempt: Math.max(1, Math.trunc(num(data.attempt) ?? 1)), at });
+    state.touch('status', sessionID);
+  }),
+  // OS-3: a context overflow first tries a compaction; when that fails, the execution fails with
+  // `provider.invalid-request`. Remembered until the execution ends.
+  'session.compaction.failed': ofSession((context, _session, sessionID) => {
+    context.state.compactionFailed.add(sessionID);
   }),
 
   'session.step.started': (context) => {
@@ -268,6 +283,7 @@ const REDUCERS: Record<string, Reducer> = {
       context.state.status.set(sessionID, 'busy');
       context.state.touch('status', sessionID);
     }
+    if (context.state.retries.delete(sessionID)) context.state.touch('status', sessionID);
     stepStarted(context);
   },
   'session.step.first-token': ofMessage((context, message) => {
@@ -287,8 +303,11 @@ const REDUCERS: Record<string, Reducer> = {
     message.complete = true;
     finishParts(message);
   }),
-  'session.step.failed': ofMessage((context, message) => {
+  'session.step.failed': ofMessage((context, message, sessionID) => {
     message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+    if (message.error.type === INVALID_REQUEST && context.state.compactionFailed.has(sessionID)) {
+      message.overflow = true;
+    }
     message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
     message.cost = num(context.data.cost) ?? message.cost;
     message.time.completed = context.now;

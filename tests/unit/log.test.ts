@@ -1,8 +1,11 @@
 // SPEC-PLAT-04 and SPEC-INST-13: redaction and what the extension log accepts.
 import { describe, expect, it } from 'vitest';
+import { ApiClient } from '../../src/api/client';
+import { ChatActionRunner } from '../../src/chat/actions';
 import { Logger, type LogSink, serverLineLevel } from '../../src/log/logger';
 import { REDACTED, redact } from '../../src/log/redact';
 import { basicAuthorization } from '../../src/instance/process';
+import { SessionStore } from '../../src/store/store';
 
 const PASSWORD = 'k3Y-7vQ_xZ9pLm2nB4cD6eF8gH0jK1lM3oP5qR7sT9u';
 
@@ -106,6 +109,51 @@ describe('Logger', () => {
       '[trace] event session.next.text.delta',
       '[trace] event session.created',
     ]);
+    expect(sink.lines.join('\n')).not.toMatch(/secret.plan/);
+  });
+
+  it('SPEC-PLAT-04 AC-1: a prompt sent from a chat editor never reaches the channel, sent or failed', async () => {
+    const sink = channel();
+    const logger = new Logger(sink);
+    let fail = false;
+    const client = new ApiClient({
+      origin: 'http://127.0.0.1:4096',
+      authorization: basicAuthorization(PASSWORD),
+      log: logger,
+      fetch: () =>
+        Promise.resolve(
+          fail
+            ? new Response(
+                JSON.stringify({ type: 'provider.auth', message: 'Rejected: secret plan' }),
+                { status: 400 },
+              )
+            : new Response(JSON.stringify({ data: { id: 'inb_1' } }), { status: 200 }),
+        ),
+    });
+    const store = new SessionStore(logger);
+    store.applySnapshot({
+      sessions: [{ id: 'ses_1', time: { created: 1, updated: 1 } }],
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    const actions = new ChatActionRunner({
+      store,
+      client: () => client,
+      log: logger,
+      t: (text) => text,
+    });
+    expect(await actions.send('ses_1', 'secret plan')).toEqual({ ok: true });
+    fail = true;
+    expect((await actions.send('ses_1', 'secret plan')).ok).toBe(false);
+    expect(
+      sink.lines.filter((line) =>
+        /^\[debug\] POST \/api\/session\/ses_1\/prompt \d+ \d+ ms$/.test(line),
+      ),
+    ).toHaveLength(2);
+    expect(sink.lines).toContain('[warning] Sending a message failed: provider.auth');
     expect(sink.lines.join('\n')).not.toMatch(/secret.plan/);
   });
 
