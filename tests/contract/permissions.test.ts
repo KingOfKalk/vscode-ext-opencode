@@ -145,9 +145,10 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     await actions.send(id, 'FEEDBACK');
     const [first, second] = await asked(setup, 2);
     if (!first || !second) throw new Error('no requests');
-    // The card says what a deny settles.
+    // The two reads of the step are one card (#98): a deny of it settles both.
     const card = pendingOf(setup, broker, id).find((item) => item.id === first.id);
-    expect(card?.step).toEqual([{ id: second.id, text: `read ${second.resources[0] ?? ''}` }]);
+    expect(card?.group).toEqual([second.id]);
+    expect(card?.step).toBeUndefined();
     // #94: both calls wait while their cards are shown.
     expect(toolsOf(setup, id).map((tool) => tool.status)).toEqual(['waiting', 'waiting']);
     expect(await broker.reply(id, first.id, 'reject', { message: 'Not these files.' })).toEqual({
@@ -322,6 +323,164 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     expect(toolsOf(setup, second)).toEqual([
       expect.objectContaining({ status: 'completed', permissionNote: 'saved-approval' }),
     ]);
+    dispose();
+  });
+
+  /** The note of the tool call that asked `request`. */
+  const noteOf = (setup: Setup, sessionID: string, request: PermissionRequest) =>
+    toolsOf(setup, sessionID).find((tool) => tool.id === request.source?.toolID)?.permissionNote;
+
+  it('#98: the reads of one step are one card; Allow all replies once to each on its route, skips the one another client answered meanwhile, and the turn goes on; Save is refused', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, sandbox } = setup;
+    const files = ['.env', '.env.local', '.env.test'];
+    for (const file of files) writeFileSync(join(sandbox.work, file), 'TOKEN=contract\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('ALL'), notAfterTool), calls: files.map(read) },
+      { kind: 'text', when: both(fromUser('ALL'), afterTool), text: 'Read them.' },
+    );
+    await actions.send(id, 'ALL');
+    const requests = await asked(setup, 3);
+    const ids = requests.map((request) => request.id);
+    const [card, ...others] = pendingOf(setup, broker, id);
+    expect(others).toEqual([]);
+    expect(card).toMatchObject({
+      id: ids[0],
+      kind: 'permission',
+      action: 'read',
+      group: ids.slice(1),
+    });
+    // The calls ask at the same time: the targets come in the order of their requests.
+    expect([...(card?.targets ?? [])].sort()).toEqual([...files].sort());
+    expect(card?.canSave).toBeUndefined();
+    expect(card?.step).toBeUndefined();
+    expect(await broker.replyAll(id, ids, 'always')).toEqual({
+      ok: false,
+      error: 'This request cannot be saved for the project.',
+    });
+    // The TUI answers the second; then Allow all: whether its event or a 404 comes first, it is
+    // skipped without an error.
+    const [first, second, third] = requests;
+    if (!first || !second || !third) throw new Error('no requests');
+    await setup.second().replyPermission(id, second.id, { decision: 'once' });
+    expect(await broker.replyAll(id, ids, 'once')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    expect(mock.turns().some(both(fromUser('ALL'), afterTool))).toBe(true);
+    expect(toolsOf(setup, id).map((tool) => tool.status)).toEqual([
+      'completed',
+      'completed',
+      'completed',
+    ]);
+    expect([first, second, third].map((request) => noteOf(setup, id, request))).toEqual([
+      undefined,
+      'answered-elsewhere',
+      undefined,
+    ]);
+    expect(store.permissions()).toEqual([]);
+    for (const request of [first, third]) {
+      expect(setup.lines).toContain(`debug Replied once to permission request ${request.id}`);
+    }
+    // No target in the log.
+    expect(setup.lines.filter((line) => line.includes('Replied')).join('\n')).not.toContain('.env');
+    dispose();
+  });
+
+  it('#98: a step of reads and a shell command is two cards, each naming the other as the rest of its step; Allow all of the reads refuses the other card and leaves it pending', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock, sandbox } = setup;
+    writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
+    writeFileSync(join(sandbox.work, '.env.local'), 'TOKEN=local\n');
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('MIXED'), notAfterTool),
+        calls: [read('.env'), shell('echo mixed'), read('.env.local')],
+      },
+      { kind: 'text', when: both(fromUser('MIXED'), afterTool), text: 'Done.' },
+    );
+    await actions.send(id, 'MIXED');
+    const requests = await asked(setup, 3);
+    const reads = requests.filter((request) => request.action === 'read').map((r) => r.id);
+    const command = requests.find((request) => request.action === 'shell');
+    if (!command || reads.length !== 2) throw new Error('not two reads and a command');
+    const cards = pendingOf(setup, broker, id);
+    expect(cards).toHaveLength(2);
+    const readCard = cards.find((item) => item.action === 'read');
+    const shellCard = cards.find((item) => item.action === 'shell');
+    expect([readCard?.id, ...(readCard?.group ?? [])].sort()).toEqual([...reads].sort());
+    expect(readCard?.step?.map((other) => other.id)).toEqual([command.id]);
+    expect(shellCard?.group).toBeUndefined();
+    expect(shellCard?.step?.map((other) => other.id).sort()).toEqual([...reads].sort());
+    expect(await broker.replyAll(id, [...reads, command.id], 'once')).toEqual({
+      ok: false,
+      error: 'The requests of this card changed. Check them and answer again.',
+    });
+    expect(store.permissions()).toHaveLength(3);
+    expect(await broker.replyAll(id, reads, 'once')).toEqual({ ok: true });
+    await until('the reads are settled', () => reads.every((r) => !store.permission(r)));
+    expect(store.permission(command.id)?.id).toBe(command.id);
+    expect(pendingOf(setup, broker, id)).toEqual([
+      expect.objectContaining({ id: command.id, action: 'shell' }),
+    ]);
+    expect(pendingOf(setup, broker, id)[0]?.step).toBeUndefined();
+    expect(await broker.reply(id, command.id, 'once')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    expect(toolsOf(setup, id).map((tool) => tool.permissionNote)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    dispose();
+  });
+
+  it('#98: Save for this project of a card of shell commands saves the patterns of all, each once; the requests its first `always` settles get no note', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('SAVE-ALL'), notAfterTool),
+        calls: [shell('echo one'), shell('echo two'), shell('ls -la')],
+      },
+      { kind: 'text', when: both(fromUser('SAVE-ALL'), afterTool), text: 'Saved.' },
+    );
+    await actions.send(id, 'SAVE-ALL');
+    const requests = await asked(setup, 3);
+    const [card, ...others] = pendingOf(setup, broker, id);
+    expect(others).toEqual([]);
+    expect(card).toMatchObject({ action: 'shell', canSave: true });
+    expect([...(card?.patterns ?? [])].sort()).toEqual(['echo *', 'ls *']);
+    expect(
+      await broker.replyAll(
+        id,
+        requests.map((request) => request.id),
+        'always',
+      ),
+    ).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    expect(toolsOf(setup, id).map((tool) => tool.status)).toEqual([
+      'completed',
+      'completed',
+      'completed',
+    ]);
+    expect(toolsOf(setup, id).map((tool) => tool.permissionNote)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(store.permissions()).toEqual([]);
     dispose();
   });
 });

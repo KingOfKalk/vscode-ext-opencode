@@ -1329,6 +1329,193 @@ describe('chat editor webview', () => {
       expect(screen.getAllByRole('group')).toHaveLength(4);
     });
 
+    describe('cards of several requests, many cards (#98)', () => {
+      /** A card of the `n` reads of one step, `per_1` first. */
+      const reads = (n: number, extra: Partial<Pending> = {}): Pending => ({
+        id: 'per_1',
+        kind: 'permission',
+        text: 'read f1.ts, f2.ts',
+        key: 'card-read',
+        action: 'read',
+        targets: Array.from({ length: n }, (_, index) => `f${String(index + 1)}.ts`),
+        ...(n > 1
+          ? { group: Array.from({ length: n - 1 }, (_, index) => `per_${String(index + 2)}`) }
+          : {}),
+        ...extra,
+      });
+      const ids = (n: number) =>
+        Array.from({ length: n }, (_, index) => `per_${String(index + 1)}`);
+      const named = (name: string) => screen.getByRole('group', { name });
+      const count = () => root.querySelector('[data-oc-id="chat.pending-count"]')?.textContent;
+      const announced = () => root.querySelector('[aria-live="assertive"]')?.textContent;
+
+      it('1 request is a card of its own; 3 are one card: its count, every target, Allow all (3) and Save post the requests', async () => {
+        await run(init({ messages: [] }));
+        await pending(reads(1));
+        expect(
+          within(named('Permission needed: read f1.ts, f2.ts')).getByRole('button', {
+            name: 'Allow once',
+          }),
+        ).toBeTruthy();
+        await pending(reads(3, { canSave: true, patterns: ['f*.ts'] }));
+        const three = named('Permission needed: 3 requests: read');
+        expect(within(three).getByText('3 requests')).toBeTruthy();
+        expect(
+          within(three)
+            .getAllByRole('listitem')
+            .map((item) => item.textContent),
+        ).toEqual(['f1.ts', 'f2.ts', 'f3.ts', 'f*.ts']);
+        expect(within(three).queryByRole('button', { name: 'Allow once' })).toBeNull();
+        posted = [];
+        fireEvent.click(within(three).getByRole('button', { name: 'Allow all (3)' }));
+        fireEvent.click(within(three).getByRole('button', { name: 'Save for this project' }));
+        expect(posted).toEqual([
+          command('allowOnce', { requests: ids(3) }),
+          command('allowAndSave', { requests: ids(3) }),
+        ]);
+        // The pending count counts requests, not cards.
+        expect(count()).toBeUndefined();
+        await pending(reads(4));
+        expect(count()).toBe('4 requests are waiting');
+      });
+
+      it('a deny of a card that is the whole step needs no confirmation; with another tool in the step it asks, naming the card and the others', async () => {
+        await run(init({ messages: [] }));
+        await pending(reads(3));
+        posted = [];
+        fireEvent.click(
+          within(named('Permission needed: 3 requests: read')).getByRole('button', {
+            name: 'Deny and stop',
+          }),
+        );
+        expect(posted).toEqual([command('deny', { request: 'per_1', step: ids(3) })]);
+        await pending(
+          reads(3, { step: [{ id: 'per_9', text: 'shell ls' }] }),
+          card('per_9', { step: ids(3).map((id) => ({ id, text: `read ${id}` })) }),
+        );
+        const three = named('Permission needed: 3 requests: read');
+        posted = [];
+        fireEvent.click(within(three).getByRole('button', { name: 'Deny and stop' }));
+        expect(posted).toEqual([]);
+        const confirm = within(three).getByRole('group', {
+          name: 'Deny all 4 requests of this step?',
+        });
+        expect(
+          within(confirm)
+            .getAllByRole('listitem')
+            .map((item) => item.textContent),
+        ).toEqual(['3 requests: read', 'shell ls']);
+        fireEvent.click(within(confirm).getByRole('button', { name: 'Deny all 4' }));
+        expect(posted).toEqual([command('deny', { request: 'per_1', step: [...ids(3), 'per_9'] })]);
+      });
+
+      it('the card stays while its requests settle one by one: its feedback and the focus stay', async () => {
+        await run(init({ messages: [] }));
+        await pending(reads(3));
+        const three = named('Permission needed: 3 requests: read');
+        const feedback = within(three).getByRole('textbox', {
+          name: 'Feedback for the agent (optional)',
+        });
+        fireEvent.input(feedback, { target: { value: 'Only the tests' } });
+        feedback.focus();
+        // per_1 was answered: per_2 leads the same card.
+        await pending({ ...reads(2), id: 'per_2', group: ['per_3'], sending: true });
+        const two = named('Permission needed: 2 requests: read');
+        expect(two).toBe(three);
+        expect(document.activeElement).toBe(feedback);
+        expect((feedback as HTMLTextAreaElement).value).toBe('Only the tests');
+        expect(two.getAttribute('aria-busy')).toBe('true');
+        // Down to one: Allow once again.
+        await pending({ ...reads(1), id: 'per_3' });
+        expect(document.activeElement).toBe(feedback);
+        expect(within(three).getByRole('button', { name: 'Allow once' })).toBeTruthy();
+      });
+
+      it('announces a card again when a request joins it, with its count; more than three new cards at once as the number of requests', async () => {
+        await run(init({ messages: [] }));
+        await pending();
+        await pending(reads(1));
+        expect(announced()).toBe('Permission needed: read f1.ts, f2.ts');
+        await pending(reads(2));
+        expect(announced()).toBe('Permission needed: 2 requests: read');
+        await pending(reads(2), card('per_a'), card('per_b'), card('per_c'), card('per_d'));
+        expect(announced()).toBe('6 requests are waiting');
+        // Nothing new: nothing said.
+        await pending(reads(2), card('per_a'));
+        expect(announced()).toBe('6 requests are waiting');
+      });
+
+      it('a list that scrolls is one tab stop, one that does not is none', async () => {
+        // jsdom lays nothing out: a list is as high as its content says.
+        let content = 400;
+        const list = HTMLUListElement.prototype;
+        Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => content });
+        Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 100 });
+        try {
+          await run(init({ messages: [] }));
+          await pending(reads(30));
+          const targets = within(named('Permission needed: 30 requests: read')).getByRole('list', {
+            name: 'Asks for',
+          });
+          expect(targets.getAttribute('tabindex')).toBe('0');
+          expect(targets.querySelectorAll('[tabindex]')).toHaveLength(0);
+          content = 100;
+          await pending(reads(2));
+          expect(targets.hasAttribute('tabindex')).toBe(false);
+        } finally {
+          Reflect.deleteProperty(list, 'scrollHeight');
+          Reflect.deleteProperty(list, 'clientHeight');
+        }
+      });
+
+      it('focusNext scrolls the card into view; the answer commands answer the focused card with all its requests', async () => {
+        const scrolled: Element[] = [];
+        // jsdom has no `scrollIntoView`.
+        const proto = Element.prototype as { scrollIntoView?: unknown };
+        const before = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView');
+        Object.defineProperty(proto, 'scrollIntoView', {
+          configurable: true,
+          writable: true,
+          value(this: Element) {
+            scrolled.push(this);
+          },
+        });
+        const scrollIntoView = {
+          mockRestore: () => {
+            if (before) Object.defineProperty(proto, 'scrollIntoView', before);
+            else Reflect.deleteProperty(proto, 'scrollIntoView');
+          },
+        };
+        try {
+          await run(init({ messages: [] }));
+          await pending(card('per_a'), reads(3));
+          await host({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+          await host({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+          const three = named('Permission needed: 3 requests: read');
+          expect(document.activeElement).toBe(three);
+          expect(scrolled.at(-1)).toBe(three);
+          posted = [];
+          await host({ type: 'run', protocol: PROTOCOL, action: 'allowOnce' });
+          expect(posted).toEqual([command('allowOnce', { requests: ids(3) })]);
+        } finally {
+          scrollIntoView.mockRestore();
+        }
+      });
+
+      it('very large: 1000 cards, and a card of 500 requests whose Allow all posts all 500', async () => {
+        await run(init({ messages: [] }));
+        await pending(...Array.from({ length: 1000 }, (_, index) => card(`per_${String(index)}`)));
+        expect(root.querySelectorAll('[data-oc-id="chat.permission-card"]')).toHaveLength(1000);
+        expect(count()).toBe('1000 requests are waiting');
+        await pending(reads(500));
+        const big = named('Permission needed: 500 requests: read');
+        expect(within(big).getAllByRole('listitem')).toHaveLength(500);
+        posted = [];
+        fireEvent.click(within(big).getByRole('button', { name: 'Allow all (500)' }));
+        expect(posted).toEqual([command('allowOnce', { requests: ids(500) })]);
+      });
+    });
+
     it('keyboard: focusNext walks the cards and wraps, the answer commands answer the focused card, and the focus moves on when a card goes', async () => {
       await run(init({ messages: [] }));
       await pending(card('per_1'), card('per_2'));

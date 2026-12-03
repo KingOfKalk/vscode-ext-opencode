@@ -8,7 +8,8 @@
 // 3. Command: only the commands of the webview's buttons (`WEBVIEW_ACTIONS`), each with exactly
 //    the argument its action takes (`arg`), of the right type and size; a message to retry must
 //    be one of the session's in the store; a permission request to answer must be pending in the
-//    session tree of the chat editor (the broker checks it again, permissions/broker.ts).
+//    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
+//    requests of a card ("Allow all", #98) at least one, the broker answers those that are.
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
 // passed to OpenCode as it is and never logged.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
@@ -73,6 +74,10 @@ export interface SenderContext {
 
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
+
+/** The requests of a step or a card: 1 to `MAX_STEP` IDs. */
+const isIdList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length > 0 && value.length <= MAX_STEP && value.every(isId);
 
 /**
  * The characters of an OpenCode session ID (`ses_` and letters and digits in 2.4.1–2.4.3, pinned by
@@ -168,17 +173,13 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         }
         command.feedback = raw.feedback;
       }
+      if (raw.requests !== undefined) {
+        if (!isIdList(raw.requests)) return undefined;
+        command.requests = [...raw.requests];
+      }
       if (raw.step !== undefined) {
-        const { step } = raw;
-        if (
-          !Array.isArray(step) ||
-          step.length === 0 ||
-          step.length > MAX_STEP ||
-          !step.every(isId)
-        ) {
-          return undefined;
-        }
-        command.step = [...step];
+        if (!isIdList(raw.step)) return undefined;
+        command.step = [...raw.step];
       }
       return command;
     }
@@ -230,6 +231,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const block = message.block !== undefined;
         const retried = message.message !== undefined;
         const request = message.request !== undefined;
+        // The requests of a card go with Allow once and Save only, instead of one request (#98).
+        const requests = message.requests !== undefined;
         // Feedback and the confirmed step go with a deny of a named request only.
         const denial = message.feedback !== undefined || message.step !== undefined;
         if (
@@ -237,6 +240,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (block && action.arg !== 'block') ||
           (retried && action.arg !== 'message') ||
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
+          (requests && (action.arg !== 'request' || request)) ||
           (denial && (action.arg !== 'denial' || !request))
         ) {
           return { ok: false, reason: 'argument-not-allowed' };
@@ -257,6 +261,14 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         message.type === 'command' &&
         message.request !== undefined &&
         !(sender.hasRequest?.(message.sessionID, message.request) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-request' };
+      }
+      // Of a card's requests, those settled meanwhile are skipped (the broker), but one must wait.
+      if (
+        message.type === 'command' &&
+        message.requests !== undefined &&
+        !message.requests.some((id) => sender.hasRequest?.(message.sessionID, id) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
       }

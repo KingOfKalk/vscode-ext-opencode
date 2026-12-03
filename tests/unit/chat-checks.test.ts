@@ -335,6 +335,67 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toMatchObject({ ok: true });
   });
 
+  it('#98: the requests of a card go with Allow once and Save only, 1 to MAX_STEP IDs, at least one of them pending in the tree', () => {
+    const withRequests = {
+      ...sender,
+      hasRequest: (id: string, request: string) =>
+        id === 'ses_a' && (request === 'per_1' || request === 'per_2'),
+    };
+    const answer = (
+      command: string,
+      extra: Record<string, unknown>,
+      context: SenderContext = withRequests,
+    ) => checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, context);
+    // 1, n, and some settled meanwhile: the host answers those that still wait.
+    for (const requests of [['per_1'], ['per_1', 'per_2'], ['per_gone', 'per_2']]) {
+      expect(answer(COMMANDS.pendingAllowOnce, { requests, extra: 1 })).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.pendingAllowOnce,
+          requests,
+        },
+      });
+      expect(answer(COMMANDS.pendingAllowAndSave, { requests })).toMatchObject({ ok: true });
+    }
+    // Very large: MAX_STEP IDs.
+    const most = Array.from({ length: MAX_STEP }, (_, index) => `per_${String(index + 1)}`);
+    expect(answer(COMMANDS.pendingAllowOnce, { requests: most })).toMatchObject({ ok: true });
+    // None of them waits, or no way to tell.
+    expect(answer(COMMANDS.pendingAllowOnce, { requests: ['per_gone', 'per_x'] })).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    expect(answer(COMMANDS.pendingAllowOnce, { requests: ['per_1'] }, sender)).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    // Not with a deny (one request and its confirmed step), not with `request`, not elsewhere.
+    for (const [command, extra] of [
+      [COMMANDS.pendingDeny, { requests: ['per_1'] }],
+      [COMMANDS.pendingDeny, { request: 'per_1', requests: ['per_1'] }],
+      [COMMANDS.pendingAllowOnce, { request: 'per_1', requests: ['per_1'] }],
+      [COMMANDS.chatRetry, { requests: ['per_1'] }],
+    ] as const) {
+      expect(answer(command, extra)).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    }
+    // Shape: 0 IDs, more than MAX_STEP, no list, no IDs.
+    for (const requests of [
+      [],
+      [...most, 'per_0'],
+      'per_1',
+      ['per_1', 2],
+      ['per_1', ''],
+      ['x'.repeat(257)],
+    ]) {
+      expect(answer(COMMANDS.pendingAllowOnce, { requests })).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
   it('inputFocus: a boolean only', () => {
     expect(check({ type: 'inputFocus', focused: true, extra: 1 })).toEqual({
       ok: true,

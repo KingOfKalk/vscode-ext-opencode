@@ -4,10 +4,24 @@
  * note a tool call keeps in the history when its request went without an answer from here.
  */
 
-/* With many requests the pending area scrolls, so the input box stays in view. */
+/*
+ * With many requests the cards scroll below the count, so the input box stays in view (#98): the
+ * area is at most a few lines high, and less in a short window, where it gives way to the input box
+ * (`.oc-input-area` is a column whose other rows keep their height). The count and the Stop of a
+ * question stay outside the scrolling part.
+ */
 .oc-pending {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   max-height: calc(var(--oc-pending-max-lines) * 1lh);
+}
+
+.oc-pending-cards {
+  flex: 0 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .oc-card {
@@ -44,18 +58,28 @@
   font-size: var(--oc-font-size-small);
 }
 
+/*
+ * Targets, patterns and the requests of a step: after a few lines the list scrolls inside the card,
+ * one tab stop for the whole list (it gets `tabindex` when it scrolls), so a card of 500 targets is
+ * as high as one of 6 and its buttons stay in view (#98).
+ */
 .oc-card-list {
+  max-height: calc(var(--oc-card-list-max-lines) * 1lh);
   margin: 0 0 var(--oc-space-1);
   padding: 0;
+  overflow-y: auto;
   list-style: none;
+
+  &:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 1px;
+  }
 }
 
-/* A command or path is shown whole: it wraps anywhere, and long ones scroll inside the card. */
+/* A command or path is shown whole: it wraps anywhere, and a long one scrolls with its list. */
 .oc-card-code {
-  max-height: calc(var(--oc-card-target-max-lines) * 1lh);
   margin: 0 0 var(--oc-space-half);
   padding: var(--oc-space-half) var(--oc-space-1);
-  overflow-y: auto;
   border-radius: var(--oc-radius-small);
   background: var(--vscode-textCodeBlock-background);
   font-family: var(--oc-font-mono);

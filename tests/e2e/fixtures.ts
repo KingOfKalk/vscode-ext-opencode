@@ -321,24 +321,30 @@ const pending: Fixture = {
           statusText: 'Waiting for permission',
           icon: 'shield',
           busy: true,
+          // Two reads of the step are one card (#98); its shell command is another.
           pending: [
             {
               id: 'per_2',
               kind: 'permission',
-              text: 'read: .env',
+              text: 'read .env, .env.local, .env.production',
+              key: 'card-read',
+              group: ['per_3'],
               action: 'read',
-              targets: ['.env', '.env.local'],
+              targets: ['.env', '.env.local', '.env.production'],
               subagent: 'Explore the config',
-              step: [stepRequest('per_3', 'read: .env.production')],
+              step: [stepRequest('per_4', 'shell cat .env.test')],
             },
             {
-              id: 'per_3',
+              id: 'per_4',
               kind: 'permission',
-              text: 'read: .env.production',
-              action: 'read',
-              targets: ['.env.production'],
+              text: 'shell cat .env.test',
+              action: 'shell',
+              targets: ['cat .env.test'],
               subagent: 'Explore the config',
-              step: [stepRequest('per_2', 'read: .env, .env.local')],
+              step: [
+                stepRequest('per_2', 'read .env, .env.local'),
+                stepRequest('per_3', 'read .env.production'),
+              ],
             },
           ],
         }),
@@ -475,6 +481,153 @@ const pending: Fixture = {
           },
         ],
       }),
+    },
+  ],
+};
+
+/**
+ * A card of `n` reads of one step (#98): `per_r1` first, the others in `group`; the targets as
+ * `path(i)` gives them.
+ */
+export const readCard = (
+  n: number,
+  path: (index: number) => string = (index) => `src/file-${String(index)}.ts`,
+  extra: Partial<ViewPending> = {},
+): ViewPending => {
+  const targets = Array.from({ length: n }, (_, index) => path(index + 1));
+  return {
+    id: 'per_r1',
+    kind: 'permission',
+    text: `read ${targets.join(', ')}`.slice(0, 200),
+    key: 'card-read',
+    action: 'read',
+    targets,
+    ...(n > 1
+      ? { group: Array.from({ length: n - 1 }, (_, index) => `per_r${String(index + 2)}`) }
+      : {}),
+    ...extra,
+  };
+};
+
+/** The n-th request of a list, each of its own step (another `id` than `card`). */
+const stepCard = (n: number): ViewPending => ({ ...card(n), id: `per_s${String(n)}` });
+
+/** A path of about 120 characters that wraps in the list. */
+const deepPath = (index: number) =>
+  `packages/${'nested-directory/'.repeat(6)}component-${String(index)}/index.test.ts`;
+
+/** The host runs a command of the webview: what a keybinding does (`run`). */
+export const runAction = (page: Page, action: 'focusNext' | 'allowOnce' | 'deny') =>
+  page.evaluate(
+    (data) => {
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    { type: 'run', protocol: PROTOCOL, action } satisfies HostMessage,
+  );
+
+/** Several steps, tools and a subagent at once (#98): a card each, in the order of their first. */
+export const MIXED: ViewPending[] = [
+  readCard(3, (index) => `src/a-${String(index)}.ts`, {
+    step: [stepRequest('per_sh', 'shell npm run lint')],
+  }),
+  {
+    ...card(9),
+    id: 'per_sh',
+    text: 'shell npm run lint',
+    targets: ['npm run lint'],
+    patterns: ['npm run lint *'],
+    step: ['per_r1', 'per_r2', 'per_r3'].map((id) => stepRequest(id, `read ${id}`)),
+  },
+  readCard(2, (index) => `docs/guide-${String(index)}.md`, {
+    id: 'per_c1',
+    key: 'card-child',
+    group: ['per_c2'],
+    subagent: 'Explore the docs',
+  }),
+  { ...stepCard(1), text: 'shell git status', targets: ['git status'] },
+];
+
+/**
+ * The states of the pending area with many requests (#98), for the screenshots and for the layout
+ * test, which checks them at 800×1000 and 800×600 (chat.spec.ts).
+ */
+export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
+  { label: 'nothing waits', pending: [] },
+  { label: 'one request', pending: [card(1)] },
+  {
+    label: 'three requests of one step and tool are one card',
+    pending: [readCard(3, undefined, { canSave: true, patterns: ['src/file-*.ts'] })],
+  },
+  {
+    label: 'four requests: the count',
+    pending: [
+      readCard(3, undefined, { step: [stepRequest('per_sh', 'shell npm test')] }),
+      {
+        ...card(9),
+        id: 'per_sh',
+        step: ['per_r1', 'per_r2', 'per_r3'].map((id) => stepRequest(id, `read ${id}`)),
+      },
+    ],
+  },
+  { label: '30 reads of one step', pending: [readCard(30)] },
+  {
+    label: '30 requests of different steps',
+    pending: Array.from({ length: 30 }, (_, i) => stepCard(i + 1)),
+  },
+  {
+    label: 'a card of 500 reads with long paths',
+    pending: [readCard(500, deepPath)],
+  },
+  {
+    label: 'one request with a very long command, 60 targets and 40 patterns',
+    pending: [
+      {
+        ...card(1),
+        text: `shell ${HUGE_WORD.slice(0, 190)}`,
+        targets: [
+          HUGE_WORD,
+          ...Array.from({ length: 59 }, (_, index) => `npm run task-${String(index)}`),
+        ],
+        patterns: Array.from({ length: 40 }, (_, index) => `npm run task-${String(index)} *`),
+      },
+    ],
+  },
+  { label: '1000 reads of one step', pending: [readCard(1000)] },
+  { label: 'steps, tools and a subagent mixed', pending: MIXED },
+];
+
+/** The host message of a state of `MANY_PENDING`: the `init` first, then `patch`es. */
+export const pendingMessage = (pending: ViewPending[], first: boolean): HostMessage =>
+  first
+    ? init({ session: waiting(pending), messages: [user('msg_1', 'Check the files')] })
+    : patch({ session: waiting(pending) });
+
+const manyPending: Fixture = {
+  name: 'many-pending',
+  steps: [
+    ...MANY_PENDING.map(({ label, pending }, index): Step => ({
+      label,
+      message: pendingMessage(pending, index === 0),
+    })),
+    {
+      label: 'a deny of a card whose step has another tool asks first',
+      act: async (page) => {
+        const first = page.locator('[data-oc-id="chat.permission-card"]').first();
+        await first.getByRole('button', { name: /^Deny/ }).click();
+        await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'the last of 30 cards has the focus',
+      message: patch({
+        session: waiting(Array.from({ length: 30 }, (_, i) => stepCard(i + 1))),
+      }),
+      act: async (page) => {
+        // From the input box, Focus Next starts at the first card.
+        await page.locator('[data-oc-id="chat.input"]').focus();
+        for (let index = 0; index < 30; index++) await runAction(page, 'focusNext');
+        await expect(page.locator('[data-oc-id="chat.permission-card"]').last()).toBeFocused();
+      },
     },
   ],
 };
@@ -714,4 +867,12 @@ const history: Fixture = {
   ],
 };
 
-export const FIXTURES: Fixture[] = [turn, pending, error, interrupted, connection, history];
+export const FIXTURES: Fixture[] = [
+  turn,
+  pending,
+  manyPending,
+  error,
+  interrupted,
+  connection,
+  history,
+];

@@ -71,7 +71,8 @@ export const COMMANDS = {
   pendingFocusNext: 'opencode.pending.focusNext',
   /**
    * SPEC-PERM-02: replies `once` to a permission request (arguments: the session ID of the chat
-   * editor and `{request}`); without them, the card that has the focus in the active chat editor.
+   * editor and `{request}`, or `{requests}` of a card of several: "Allow all", #98); without them,
+   * the card that has the focus in the active chat editor.
    */
   pendingAllowOnce: 'opencode.pending.allowOnce',
   /** SPEC-PERM-02: replies `always` ("Save for this project"); arguments as `pendingAllowOnce`. */

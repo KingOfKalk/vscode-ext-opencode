@@ -27,7 +27,7 @@ import type {
   ViewSession,
 } from './protocol';
 import { PROTOCOL } from './protocol';
-import { canSave, stepOf } from '../permissions/broker';
+import { canSave, groupKeyOf, groupsOf } from '../permissions/broker';
 import { ABORTED, viewError } from './errors';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 
@@ -68,16 +68,35 @@ export const PENDING_TARGET_LENGTH = 4000;
 const cutTo = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
 
-/** "read .env, a.ts": the action and its resources. */
-const requestText = (request: PermissionRequest) =>
-  [request.action, request.resources.join(', ')].filter((s) => s !== '').join(' ');
+/**
+ * "read .env, a.ts": the action and the resources of the requests (of one card), cut to `length`.
+ * Stops reading once it is long enough, so a card of 1000 requests costs no more than one.
+ */
+function requestText(requests: readonly PermissionRequest[], length = PENDING_TEXT_LENGTH): string {
+  const action = requests[0]?.action ?? '';
+  let text = '';
+  for (const request of requests) {
+    for (const resource of request.resources) {
+      text = text === '' ? resource : `${text}, ${resource}`;
+      if (text.length >= length) break;
+    }
+    if (text.length >= length) break;
+  }
+  return cutTo([action, text].filter((s) => s !== '').join(' '), length);
+}
+
+/** The key of a step: the requests of one session and one assistant message (`stepOf`). */
+const stepKey = (request: PermissionRequest) =>
+  request.source?.messageID ? JSON.stringify([request.sessionID, request.source.messageID]) : '';
 
 /**
  * The permission requests and questions the session or one of its subagents waits for, in arrival
- * order (SPEC-PERM-02, -08, SPEC-SUB-03). A permission request is a card: the tool or action, the
- * targets, the patterns "Save for this project" would save (only where it is offered), the
- * subagent that asks, the other pending requests of its step (what a deny rejects too), and
- * whether a reply is on its way. Questions are named read-only until #84.
+ * order (SPEC-PERM-02, -08, SPEC-SUB-03). The permission requests of one session, step and action
+ * are one card (#98; `groupsOf`), at most `MAX_STEP` requests; a request alone is a card of its own.
+ * A card has the tool or action, the targets, the patterns "Save for this project" would save
+ * (only where every request of it offers it), the subagent that asks, the other pending requests
+ * of its step that are not on it (what a deny rejects too), and whether a reply is on its way.
+ * Questions are named read-only until #84. Linear in the number of requests.
  */
 export function viewPending(
   source: ViewSource,
@@ -86,33 +105,54 @@ export function viewPending(
 ): ViewPending[] {
   const tree = new Set([sessionID, ...source.descendants(sessionID).map((d) => d.id)]);
   const pending: ViewPending[] = [];
-  const requests = source.permissions();
+  const requests = source.permissions().filter((request) => tree.has(request.sessionID));
+  // The steps, once: a step is in one session, so it is in the tree or not at all.
+  const steps = new Map<string, PermissionRequest[]>();
   for (const request of requests) {
-    if (!tree.has(request.sessionID)) continue;
+    const key = stepKey(request);
+    if (key === '') continue;
+    const step = steps.get(key);
+    if (step) step.push(request);
+    else steps.set(key, [request]);
+  }
+  /** How many cards a group key has had, for the key of the next (a group over `MAX_STEP`). */
+  const parts = new Map<string, number>();
+  for (const group of groupsOf(requests)) {
+    const [request] = group;
+    if (!request) continue;
     const card: ViewPending = {
       id: request.id,
       kind: 'permission',
-      text: cutTo(requestText(request), PENDING_TEXT_LENGTH),
+      text: requestText(group),
       action: request.action,
-      targets: request.resources.map((target) => cutTo(target, PENDING_TARGET_LENGTH)),
+      targets: group.flatMap((one) =>
+        one.resources.map((target) => cutTo(target, PENDING_TARGET_LENGTH)),
+      ),
     };
-    if (canSave(request)) {
+    const groupKey = groupKeyOf(request);
+    if (groupKey !== undefined) {
+      const part = parts.get(groupKey) ?? 0;
+      parts.set(groupKey, part + 1);
+      card.key = part === 0 ? groupKey : `${groupKey}#${String(part)}`;
+    }
+    if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
+    if (group.every(canSave)) {
       card.canSave = true;
-      card.patterns = request.save.map((pattern) => cutTo(pattern, PENDING_TARGET_LENGTH));
+      card.patterns = [
+        ...new Set(group.flatMap((one) => one.save.map((p) => cutTo(p, PENDING_TARGET_LENGTH)))),
+      ];
     }
     if (request.sessionID !== sessionID) {
       // SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title.
       const child = source.session(request.sessionID);
       card.subagent = child?.agent || child?.title?.trim() || request.sessionID;
     }
-    const others = stepOf(requests, request).filter((other) => other.id !== request.id);
+    const mine = new Set(group.map((one) => one.id));
+    const others = (steps.get(stepKey(request)) ?? []).filter((other) => !mine.has(other.id));
     if (others.length > 0) {
-      card.step = others.map((other) => ({
-        id: other.id,
-        text: cutTo(requestText(other), PENDING_TEXT_LENGTH),
-      }));
+      card.step = others.map((other) => ({ id: other.id, text: requestText([other]) }));
     }
-    if (replying(request.id)) card.sending = true;
+    if (group.some((one) => replying(one.id))) card.sending = true;
     pending.push(card);
   }
   for (const form of source.forms()) {

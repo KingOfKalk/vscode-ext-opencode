@@ -85,6 +85,9 @@ export function chatStrings(t: Translate): ChatStrings {
       targets: t('Asks for'),
       patterns: t('Saved for the project as'),
       allowOnce: t('Allow once'),
+      allowAll: t('Allow all ({0})', '{0}'),
+      group: t('{0} requests: {1}', '{0}', '{1}'),
+      requestCount: t('{0} requests', '{0}'),
       allowAndSave: t('Save for this project'),
       saveTooltip: t(
         'Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.',

@@ -7,15 +7,16 @@
 // only a request the store has as pending in the session tree of the chat editor that asks, on the
 // route of the session that asked (a subagent's own route, SPEC-SUB-03); `always` only where saving
 // is offered; a deny of a step with several pending requests only with the number the user
-// confirmed. Replies go per request. Log lines name the decision and the request ID, never a
-// target or the feedback text (SPEC-PLAT-04).
+// confirmed. Replies go per request, also "Allow all" of a card of several requests (#98): a list of
+// `once` replies the broker checks one by one. Log lines name the decision and the request IDs,
+// never a target or the feedback text (SPEC-PLAT-04).
 //
 // Hooks for later sub-issues: "Allow for this session" (#86) replies `once` through `reply` and
 // stores a grant; unattended mode (#81) replies `once` through it too.
 // No VS Code API here: the unit tests drive it with a real store and a fake client.
 import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
-import { MAX_FEEDBACK_LENGTH } from '../chat/protocol';
+import { MAX_FEEDBACK_LENGTH, MAX_STEP } from '../chat/protocol';
 import type { Translate } from '../instance/messages';
 import type {
   PermissionNote,
@@ -66,6 +67,49 @@ export function stepOf(
       other.id === request.id ||
       (other.sessionID === request.sessionID && other.source?.messageID === messageID),
   );
+}
+
+/**
+ * The key of the card a request is shown on (#98): the requests of one session, one step
+ * (`source.messageID`) and one action share a card. Undefined for a request without a step: it is
+ * a card of its own.
+ */
+export function groupKeyOf(request: PermissionRequest): string | undefined {
+  const messageID = request.source?.messageID;
+  if (messageID === undefined || messageID === '') return undefined;
+  return JSON.stringify([request.sessionID, messageID, request.action]);
+}
+
+/**
+ * The cards of `requests` in the order of their first requests (#98): the requests of one session,
+ * step and action together, in arrival order, at most `MAX_STEP` on one card (the next ones start
+ * another). A request without a step is a card of its own. Linear in the number of requests.
+ */
+export function groupsOf(requests: readonly PermissionRequest[]): PermissionRequest[][] {
+  const groups: PermissionRequest[][] = [];
+  const open = new Map<string, PermissionRequest[]>();
+  for (const request of requests) {
+    const key = groupKeyOf(request);
+    if (key === undefined) {
+      groups.push([request]);
+      continue;
+    }
+    let group = open.get(key);
+    if (group === undefined || group.length >= MAX_STEP) {
+      group = [];
+      open.set(key, group);
+      groups.push(group);
+    }
+    group.push(request);
+  }
+  return groups;
+}
+
+/** Whether two requests belong on one card: the same session, step and action (#98). */
+export function sameGroup(a: PermissionRequest, b: PermissionRequest): boolean {
+  if (a.id === b.id) return true;
+  const key = groupKeyOf(a);
+  return key !== undefined && key === groupKeyOf(b);
 }
 
 /** What the broker needs of the session store (`SessionStore` has all of it). */
@@ -125,6 +169,11 @@ export class PermissionBroker {
    * way. Their cards wait ("Sending..."), and a second answer sends nothing.
    */
   private readonly waiting = new Set<string>();
+  /**
+   * The requests of an "Allow all" (or a card's Save) that wait for their turn (#98): their card
+   * waits too, and a second answer sends nothing.
+   */
+  private readonly queued = new Set<string>();
   /** Settlements that came while the reply to the request was on its way: judged when it ends. */
   private readonly early = new Map<string, SettledPermission>();
   private readonly listeners = new Set<(requestID: string) => void>();
@@ -156,10 +205,13 @@ export class PermissionBroker {
 
   /**
    * A reply to the request is on its way, or answered it and its event has not come yet, or a deny
-   * of another request of its step is on its way: its card waits.
+   * of another request of its step is on its way, or it waits for its turn in an "Allow all": its
+   * card waits.
    */
   replying(requestID: string): boolean {
-    return this.inFlight.has(requestID) || this.waiting.has(requestID);
+    return (
+      this.inFlight.has(requestID) || this.waiting.has(requestID) || this.queued.has(requestID)
+    );
   }
 
   /** Called when {@link replying} of a request changed. */
@@ -262,6 +314,97 @@ export class PermissionBroker {
     } finally {
       this.changed(request.id, ...cascade.map((other) => other.id));
     }
+  }
+
+  /**
+   * "Allow all" of a card of several requests, and its "Save for this project" (#98): replies
+   * `decision` to each request of `requestIDs` that is still pending in the chat editor of
+   * `rootID`, one after the other, each checked as {@link reply} checks it. Never `reject`: a deny
+   * goes through {@link reply} with the confirmed step. Requests settled meanwhile (another client,
+   * withdrawn, the cascade of an `always`), and IDs not pending in the tree, are skipped without an
+   * error. The pending ones must be one card (the same session, step and action), at most
+   * `MAX_STEP`; `always` only if every one of them offers it. The first failure other than a 404
+   * stops it: the outcome names how many of the requests were not answered.
+   */
+  async replyAll(
+    rootID: string,
+    requestIDs: readonly string[],
+    decision: Exclude<Decision, 'reject'>,
+  ): Promise<ReplyOutcome> {
+    const { t, store, log } = this.deps;
+    const ids = [...new Set(requestIDs)];
+    if (ids.length > MAX_STEP) {
+      return { ok: false, error: t('At most {0} requests can be answered at once.', MAX_STEP) };
+    }
+    // A request whose reply is on its way or queued is being answered: skipped, as a second click.
+    const pending = ids
+      .map((id) => this.pendingIn(rootID, id))
+      .filter((request): request is PermissionRequest => request !== undefined)
+      .filter((request) => !this.replying(request.id));
+    const [first] = pending;
+    if (first === undefined) {
+      log.debug(
+        'Ignored an answer to permission requests that are not pending in this chat editor',
+      );
+      return { ok: true };
+    }
+    if (!pending.every((request) => sameGroup(first, request))) {
+      return {
+        ok: false,
+        error: t('The requests of this card changed. Check them and answer again.'),
+      };
+    }
+    if (decision === 'always' && !pending.every(canSave)) {
+      return { ok: false, error: t('This request cannot be saved for the project.') };
+    }
+    if (!this.deps.client()) {
+      return {
+        ok: false,
+        error: t('Not connected to OpenCode. Answer again once it is connected.'),
+      };
+    }
+    const queued = pending.map((request) => request.id);
+    for (const id of queued) {
+      this.queued.add(id);
+      // The patterns an `always` saves may settle the later requests of the card (SPEC-PERM-08):
+      // that is this window's answer, so they get no note.
+      if (decision === 'always') this.expected.set(id, 'always');
+    }
+    this.changed(...queued);
+    // Each reply logs its request ID (`reply`).
+    log.debug(`Replying ${decision} to ${String(queued.length)} permission requests of a card`);
+    let error: string | undefined;
+    let unanswered = 0;
+    try {
+      for (const request of pending) {
+        this.queued.delete(request.id);
+        if (error !== undefined) {
+          unanswered++;
+          continue;
+        }
+        // Settled meanwhile: nothing to answer.
+        if (!store.permission(request.id)) continue;
+        const outcome = await this.reply(rootID, request.id, decision);
+        if (!outcome.ok) {
+          error = outcome.error;
+          unanswered++;
+        }
+      }
+    } finally {
+      for (const id of queued) {
+        this.queued.delete(id);
+        // Not answered from here after all: its settlement is no longer this window's.
+        if (decision === 'always' && store.permission(id) && !this.replying(id)) {
+          this.expected.delete(id);
+        }
+      }
+      this.changed(...queued);
+    }
+    if (error === undefined) return { ok: true };
+    return {
+      ok: false,
+      error: t('{0} of {1} requests were not answered. {2}', unanswered, pending.length, error),
+    };
   }
 
   /** A deny that did not go: the other requests of its step are no longer expected to settle. */

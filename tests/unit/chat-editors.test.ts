@@ -1146,6 +1146,49 @@ describe('ChatEditors', () => {
       expect(pendingNow().map((p) => p.id)).toEqual(['per_2']);
     });
 
+    it('#98: Allow all of a card passes its requests on, and each pending one is answered once on its route; one result for all; a deny cannot carry them', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      // The two requests of the subagent's step are one card.
+      const [card] = inits(panel()).at(-1)?.session.pending ?? [];
+      expect(card).toMatchObject({ id: 'per_1', group: ['per_2'] });
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowOnce,
+        requests: ['per_1', 'per_2'],
+      });
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingDeny,
+        requests: ['per_1', 'per_2'],
+      });
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.pendingAllowOnce, 'ses_a', { requests: ['per_1', 'per_2'] }],
+      ]);
+      // As the command runs it, also from elsewhere: a request of another tree is skipped.
+      const all = mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1', 'per_2', 'per_b'],
+      });
+      await settle();
+      expect(replies).toEqual([
+        { sessionID: 'ses_c', requestID: 'per_1', body: { decision: 'once' } },
+      ]);
+      answer?.();
+      await settle();
+      answer?.();
+      await all;
+      expect(replies.map((reply) => reply.requestID)).toEqual(['per_1', 'per_2']);
+      expect(results(panel()).filter((result) => result.action === 'reply')).toEqual([
+        { type: 'result', protocol: PROTOCOL, action: 'reply', ok: true },
+      ]);
+      // A deny names one request and its step: `requests` alone answers nothing.
+      await mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', { requests: ['per_1', 'per_2'] });
+      expect(replies).toHaveLength(2);
+    });
+
     it('never answers a request outside the tree of the chat editor, whoever runs the command', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

@@ -278,6 +278,16 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           step: [{ id: 'per_1', text: 'npm test' }],
         },
         { id: 'per_3', kind: 'permission', text: 'read .env' },
+        // A card of several requests (#98): its count and "Allow all".
+        {
+          id: 'per_4',
+          kind: 'permission',
+          text: 'read a.ts, b.ts',
+          action: 'read',
+          key: 'group-4',
+          group: ['per_5'],
+          targets: ['a.ts', 'b.ts'],
+        },
         { id: 'frm_1', kind: 'question', text: 'Which one?' },
       ],
     }),

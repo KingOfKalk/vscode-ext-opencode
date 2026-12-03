@@ -37,11 +37,17 @@
   /* The input box grows with its content up to this many lines, then scrolls. */
   --oc-input-max-lines: 10;
 
-  /* The pending area grows up to this many lines, then scrolls (SPEC-PERM-08). */
+  /*
+   * The pending area grows up to this many lines, then its cards scroll (SPEC-PERM-08); in a short
+   * window less, it gives way to the input box (#98).
+   */
   --oc-pending-max-lines: 16;
 
-  /* A target of a permission card shows up to this many lines, then scrolls. */
-  --oc-card-target-max-lines: 6;
+  /*
+   * The targets, the patterns or the step of a permission card show up to this many lines, then
+   * the list scrolls (#98): a card with both lists stays lower than the pending area.
+   */
+  --oc-card-list-max-lines: 5;
 
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
