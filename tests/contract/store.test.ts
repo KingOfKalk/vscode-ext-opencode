@@ -491,28 +491,44 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
     // Nothing else is listed: no provider of the config, no catalog provider without a login.
     expect(providerIDs(catalog)).toEqual(['opencode']);
     expect(judgeCatalog(catalog)).toBe('ok');
+    // The default config (the free provider on) does not give `none`, unlike the next test.
     await until('the provider check is ok', () => setup.providers.state === 'ok');
+    expect(
+      welcomeState({
+        status: setup.connection.status,
+        instance: setup.manager.state,
+        provider: setup.providers.state,
+        rows: 0,
+      }),
+    ).toBe('empty');
   });
 
-  it('SPEC-CFG-09: with the free provider disabled and nothing else configured the catalog stays empty, so the check stays unknown and shows no hint', async () => {
-    const setup = await connect(binary, version, {
-      mockKey: false,
-      userConfig: () => ({ disabled_providers: ['opencode'] }),
-    });
-    // Read again after 1, 2 and 4 s, then it is `unknown`: an empty catalog looks like one that
-    // has not loaded (SPEC-CFG-09), and nothing is blocked.
-    await until('the provider check gave up', () => setup.providers.state === 'unknown', 30_000);
-    // The catalog passes a stage that still lists the disabled `opencode` provider (see
-    // `settled`): wait for the final, empty lists, and for the check to end on `unknown` again.
-    const catalog = await settled(
-      setup,
-      (found) => found.providers.length === 0 && found.models.length === 0,
-    );
-    expect(judgeCatalog(catalog)).toBe('loading');
-    await until(
-      'the provider check ends unknown',
-      () => setup.providers.state === 'unknown',
-      30_000,
-    );
-  });
+  it.each([
+    ['`disabled_providers`', { disabled_providers: ['opencode'] }],
+    // Another way to leave the free provider out: only a provider that does not exist is enabled.
+    ['`enabled_providers` without it', { enabled_providers: ['probe-not-there'] }],
+  ])(
+    'SPEC-CFG-09: with the free provider off by %s and nothing else configured the catalog stays empty, so the check is none and the hint shows',
+    async (_name, config) => {
+      const setup = await connect(binary, version, { mockKey: false, userConfig: () => config });
+      // The catalog passes a stage that still lists the disabled `opencode` provider (see
+      // `settled`): wait for the final, empty lists first.
+      const catalog = await settled(
+        setup,
+        (found) => found.providers.length === 0 && found.models.length === 0,
+      );
+      expect(judgeCatalog(catalog)).toBe('empty');
+      // An empty catalog looks like one that has not loaded; the check reads it again after 1, 2 and
+      // 4 s and then says `none` (owner decision 2026-12-03). It never blocks Send: no state does.
+      await until('the provider check is none', () => setup.providers.state === 'none', 30_000);
+      expect(
+        welcomeState({
+          status: setup.connection.status,
+          instance: setup.manager.state,
+          provider: setup.providers.state,
+          rows: 0,
+        }),
+      ).toBe('noProvider');
+    },
+  );
 });
