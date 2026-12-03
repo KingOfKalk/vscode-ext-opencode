@@ -707,6 +707,37 @@ describe('history rendering', () => {
       expect(root.querySelector('[data-oc-id="chat.announcer"]')?.textContent).toBe('');
     });
 
+    it('#94: 0, 1 and many calls wait at once; each row says so on its own', async () => {
+      const calls = (count: number, status: ViewTool['status']) =>
+        Array.from({ length: count }, (_, index) =>
+          tool({ id: `call_${String(index)}`, status, duration: undefined }),
+        );
+      const waiting = () =>
+        root.querySelectorAll('[data-oc-id="chat.tool-part"][data-oc-state="waiting"]').length;
+      await show([assistant('msg_1', calls(0, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(0);
+      await patch([assistant('msg_1', calls(1, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(1);
+      await patch([assistant('msg_1', calls(30, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(30);
+      expect(
+        screen.getAllByRole('button', { name: 'read src/a.ts, Waiting for you' }),
+      ).toHaveLength(30);
+      // One by one back to running.
+      await patch([
+        assistant(
+          'msg_1',
+          calls(30, 'waiting').map((call, index) =>
+            index === 29 ? { ...call, status: 'running' as const } : call,
+          ),
+          {
+            streaming: true,
+          },
+        ),
+      ]);
+      expect(waiting()).toBe(29);
+    });
+
     it('SPEC-SUB-02: a subagent row says how its child is doing in words, then how long it ran', async () => {
       const call = tool({
         id: 'call_s',
