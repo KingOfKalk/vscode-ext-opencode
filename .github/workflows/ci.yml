@@ -178,11 +178,28 @@ jobs:
         uses: ./.github/actions/setup
       - name: Create log directory
         run: mkdir -p "$RUNNER_TEMP/logs"
+      # The commit goes into the packaged package.json (`build.commit`), which "OpenCode: Show
+      # Version" names, and its short SHA into the artifact name, so both name the same build. The
+      # release workflow passes none: a release shows the plain version. On a pull request it is the
+      # PR head commit, while the checkout is that head merged with `main` as of the run.
+      - name: Commit under test and the artifact name
+        id: artifact
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          full="${PR_HEAD_SHA:-$PUSH_SHA}"
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "name=vsix-${full:0:7}" >> "$GITHUB_OUTPUT"
       - name: Package
         id: package
-        run: npm run package 2>&1 | tee "$RUNNER_TEMP/logs/package.log"
+        env:
+          COMMIT: ${{ steps.artifact.outputs.commit }}
+        run: npm run package -- --commit "$COMMIT" 2>&1 | tee "$RUNNER_TEMP/logs/package.log"
       - name: Check the .vsix
         id: check
+        env:
+          COMMIT: ${{ steps.artifact.outputs.commit }}
         run: |
           shopt -s nullglob
           files=(vscode-ext-opencode-*.vsix)
@@ -190,15 +207,7 @@ jobs:
             echo "expected exactly one .vsix, found ${#files[@]}" | tee "$RUNNER_TEMP/logs/check.log" >&2
             exit 1
           fi
-          npm run check:vsix -- "${files[0]}" 2>&1 | tee "$RUNNER_TEMP/logs/check.log"
-      - name: Artifact name with the short SHA of the commit under test
-        id: artifact
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUSH_SHA: ${{ github.sha }}
-        run: |
-          full="${PR_HEAD_SHA:-$PUSH_SHA}"
-          echo "name=vsix-${full:0:7}" >> "$GITHUB_OUTPUT"
+          npm run check:vsix -- --commit "$COMMIT" "${files[0]}" 2>&1 | tee "$RUNNER_TEMP/logs/check.log"
       - name: Upload the .vsix
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

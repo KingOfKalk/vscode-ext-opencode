@@ -3,7 +3,9 @@ import {
   OPTIONAL_FILES,
   REQUIRED_FILES,
   TAB_ICONS,
+  buildCommitProblem,
   compareListing,
+  parseArgs,
 } from '../../scripts/check-vsix.mjs';
 
 describe('compareListing', () => {
@@ -98,5 +100,59 @@ describe('tab icons of the chat editor (SPEC-CHAT-01)', () => {
         ])
         .sort(),
     );
+  });
+});
+
+// The build commit that Show Version names (SPEC-SES-06): ci.yml passes it, a release passes none.
+describe('buildCommitProblem', () => {
+  const SHA = 'c593eff0123456789abcdef0123456789abcdef0';
+
+  it('accepts the expected commit', () => {
+    expect(buildCommitProblem({ build: { commit: SHA } }, SHA)).toBeUndefined();
+  });
+
+  it('reports another or a missing commit', () => {
+    const other = SHA.replace('c', 'd');
+    expect(buildCommitProblem({ build: { commit: other } }, SHA)).toBe(
+      `build.commit: expected ${SHA}, found "${other}"`,
+    );
+    expect(buildCommitProblem({ name: 'x' }, SHA)).toBe(
+      `build.commit: expected ${SHA}, found none`,
+    );
+    expect(buildCommitProblem({ build: {} }, SHA)).toBe(
+      `build.commit: expected ${SHA}, found none`,
+    );
+  });
+
+  it('accepts no build field when no commit is expected (a local or release build)', () => {
+    expect(buildCommitProblem({ name: 'x' }, undefined)).toBeUndefined();
+  });
+
+  it('reports a build field when no commit is expected', () => {
+    expect(buildCommitProblem({ build: { commit: SHA } }, undefined)).toBe(
+      `build: expected none, found {"commit":"${SHA}"}`,
+    );
+  });
+});
+
+describe('parseArgs', () => {
+  const SHA = 'c593eff0123456789abcdef0123456789abcdef0';
+
+  it('takes a file, with or without --commit', () => {
+    expect(parseArgs(['a.vsix'])).toEqual({ vsixPath: 'a.vsix', commit: undefined });
+    expect(parseArgs(['--commit', SHA, 'a.vsix'])).toEqual({ vsixPath: 'a.vsix', commit: SHA });
+  });
+
+  it.each([
+    [],
+    ['--commit'],
+    ['--commit', SHA],
+    ['--commit', 'c593eff', 'a.vsix'],
+    ['a.vsix', '--commit', SHA],
+    ['a.vsix', 'b.vsix'],
+    ['--commit', SHA, '-a.vsix'],
+    ['-a.vsix'],
+  ])('rejects %j', (...args) => {
+    expect(parseArgs(args)).toBeUndefined();
   });
 });

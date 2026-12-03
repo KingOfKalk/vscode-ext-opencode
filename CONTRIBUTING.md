@@ -65,7 +65,7 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 | `Lint` | format check, ESLint and Stylelint, `tsc --noEmit` |
 | `Test` | Vitest unit tests (after `Lint`) |
 | `Contract` | `npm run test:contract`: the released OpenCode binaries of `opencode-versions.json` against a mock LLM (after `Lint`) |
-| `Build` | `npm run package`, `check:vsix`, uploads the `.vsix` as an artifact for 14 days (after `Test` and `Contract`) |
+| `Build` | `npm run package -- --commit <sha>` and `check:vsix -- --commit <sha>` with the commit under test (the pushed commit; on a pull request: the PR head commit, built merged with `main` as of the run), uploads the `.vsix` as the artifact `vsix-<sha7>` for 14 days (after `Test` and `Contract`). **OpenCode: Show Version** of that build names `(build <sha7>)`; a release `.vsix` has no build commit |
 | `Smoke (1.95.0)` | installs the `.vsix` into the minimum VS Code of `engines.vscode` under Xvfb (after `Build`) |
 | `Smoke (stable)` | the same in the latest stable VS Code (after `Build`) |
 
@@ -87,7 +87,7 @@ Each job writes a summary. Run `npm run check` locally first; `npm run test:smok
 
 Before merging the release PR, the owner checks by hand what CI cannot (SPEC-INST-15, SPEC-DIST-02):
 
-- DevContainer: build a DevContainer from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json) as it is on `main` (not on the release-PR branch: there it names the version being released, whose asset does not exist yet, so the `curl -f` download in `postCreateCommand` fails), and remove `postAttachCommand` from your copy (it installs the pinned release on every attach and would replace the build under test). Install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) by hand with **Extensions: Install from VSIX...**, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
+- DevContainer: build a DevContainer from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json) as it is on `main` (not on the release-PR branch: there it names the version being released, whose asset does not exist yet, so the `curl -f` download in `postCreateCommand` fails), and remove `postAttachCommand` from your copy (it installs the pinned release on every attach and would replace the build under test). Install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) by hand with **Extensions: Install from VSIX...**, reload the window, check that **OpenCode: Show Version** names the build of the artifact, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
 
 ## Dependencies
 

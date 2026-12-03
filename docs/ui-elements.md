@@ -204,7 +204,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `command.opencode.showVersion` | OpenCode: Show Version | Command Palette | shows the extension version | – |
+| `command.opencode.showVersion` | OpenCode: Show Version | Command Palette | shows the versions of the extension (with the build commit of a CI build), the OpenCode server and VS Code | – |
 | `command.opencode.logs.show` | OpenCode: Show Log | Command Palette, welcome content | opens the "OpenCode" log | – |
 | `command.opencode.logs.showServer` | OpenCode: Show Server Log | Command Palette | opens the "OpenCode Server" log | – |
 | `command.opencode.instance.retry` | OpenCode: Retry Starting the Server | Command Palette, Status Bar tooltip, welcome content, chat editor header | starts or reconnects the server | – |
@@ -247,4 +247,4 @@ Rendered by VS Code.
 | `notification.untrusted` | Untrusted workspace | information notification | a command needs a trusted workspace; Manage Workspace Trust | – |
 | `notification.session-create-failed` | Session not created | error notification | OpenCode's error type and message | – |
 | `notification.no-sessions` | No sessions | information notification | Open Session found no session | – |
-| `notification.version` | Version | information notification | Show Version | – |
+| `notification.version` | Version | information notification | Show Version: the extension, its build, the OpenCode server and VS Code; Copy copies the line | – |
