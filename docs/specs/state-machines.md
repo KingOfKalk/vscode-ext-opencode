@@ -218,15 +218,15 @@ stateDiagram-v2
 
 ## 7. Provider check
 
-`src/api/providers.ts` (SPEC-CFG-09). Once connected, the extension reads OpenCode's catalog to tell whether a model provider is set up. The answer is a hint only: nothing is blocked in any state. The catalog loads lazily, so an empty one is read again after 1, 2 and 4 s.
+`src/api/providers.ts` (SPEC-CFG-09). Once connected, the extension reads OpenCode's catalog to tell whether a model provider is set up. The answer is a hint only: nothing is blocked in any state. The catalog loads lazily, so an empty one is read again after 1, 2 and 4 s; if it stays empty (the free provider is off and nothing else is configured), that counts as no provider.
 
 ```mermaid
 stateDiagram-v2
   [*] --> unknown
   unknown --> checking: connected
   checking --> ok: a provider is set up
-  checking --> none: catalog loaded, no provider set up
-  checking --> unknown: a read failed, or the catalog stayed empty
+  checking --> none: no provider set up, or the catalog stayed empty after the re-reads
+  checking --> unknown: a read failed, or the catalog stayed half loaded
   ok --> none: read again after a catalog event or a login
   none --> ok: read again after a catalog event or a login
   ok --> unknown: connection lost
