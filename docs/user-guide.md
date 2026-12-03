@@ -170,7 +170,7 @@ The extension starts its own OpenCode server per window with its own session dat
   }
   ```
 
-  Tested with OpenCode 2.4.3. The API rejects `{"type": "enabled", ...}` for current Claude models.
+  Tested with OpenCode 2.4.3 and Claude Sonnet 5.5, which rejects `{"type": "enabled", ...}`.
 
 ## Troubleshooting
 
