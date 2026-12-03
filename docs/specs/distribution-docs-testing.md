@@ -11,8 +11,8 @@ language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
-traces: [NFR-DIST-02, NFR-DIST-03, NFR-DOC-01, NFR-DOC-02, NFR-COMP-01, NFR-COMP-04]
-extension_points: [NFR-DIST-01, NFR-ENV-04, NFR-DOC-03, NFR-PERF-01, NFR-PERF-02, NFR-PERF-03]
+traces: [NFR-DIST-02, NFR-DIST-03, NFR-ENV-04, NFR-DOC-01, NFR-DOC-02, NFR-DOC-03, NFR-COMP-01, NFR-COMP-04]
+extension_points: [NFR-DIST-01, NFR-PERF-01, NFR-PERF-02, NFR-PERF-03]
 relates_to: [overview.md, adr/repository-and-tooling.md]
 ---
 
@@ -28,11 +28,11 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 ## SPEC-DIST-02 Release package
 
-**Traces:** NFR-DIST-03
+**Traces:** NFR-DIST-03, NFR-ENV-04
 
 - Each release builds one platform-independent `.vsix` with `@vscode/vsce package` and attaches it to a GitHub Release (tag `vX.Y.Z`). The extension contains no native code; the OpenCode binary is not bundled (A-3).
 - Install: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, locally or inside a DevContainer (`docs/examples/devcontainer.json`: `postCreateCommand` downloads the release asset, `postAttachCommand` installs it once VS Code is attached and skips a version that is installed already).
-- Extension points: NFR-DIST-01 (Could) publishes the same VSIX to the Marketplace and Open VSX; NFR-ENV-04 (Should) then uses `customizations.vscode.extensions`.
+- Extension points: NFR-DIST-01 (Could) publishes the same VSIX to the Marketplace and Open VSX; NFR-ENV-04 (Should) is met until then by the example DevContainer, which installs the release package (SPEC-DIST-03), and uses `customizations.vscode.extensions` once the extension is published.
 
 **Acceptance criteria**
 
@@ -40,7 +40,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 
 ## SPEC-DIST-03 User guide
 
-**Traces:** NFR-DOC-01, NFR-DOC-02, FR-CON-09.2, NFR-REL-07.3
+**Traces:** NFR-DOC-01, NFR-DOC-02, NFR-DOC-03, FR-CON-09.2, NFR-REL-07.3
 
 - `docs/user-guide.md`, English, short. Required sections:
   1. Install (local; DevContainer, including the `.vsix` step and `otherPortsAttributes` note, SPEC-INST-15)
@@ -53,7 +53,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   8. Removing the extension (files list, SPEC-INST-14)
 - The guide is packaged in the `.vsix` (`docs/user-guide.md`); "Open install guide" (SPEC-INST-01) opens its Markdown preview. Until v0.3.0 answers permission requests, section 2 says which tools ask by default and how to decide them in the OpenCode config: a `permissions` rule with effect `allow` or `deny` decides reads of `.env` files without a request (2.4.1–2.4.3, `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run" and "SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request").
 - **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User guide (`docs/user-guide.md`) updated, or not needed"; release notes are generated from Conventional Commits.
-- Extension point NFR-DOC-03 (Should): `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`.
+- **Example DevContainer (NFR-DOC-03, Should; delivered with v0.2.0, PR #39):** `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`; a unit test keeps its versions in step with `opencode-versions.json` and the release.
 
 **Acceptance criteria**
 

@@ -1,23 +1,23 @@
 ---
-title: "Traceability: PRD v0.6 to specs"
+title: "Traceability: PRD v0.7 to specs"
 doc_type: traceability
 version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
-  prd_version: "0.6"
+  prd_version: "0.7"
 coverage:
-  requirements: 161
+  requirements: 162
   must: 126
   must_without_spec: 0
 generated_by: "script over the specs' Traces lines and extension_points frontmatter"
 ---
 
-# Traceability: PRD v0.6 to specs
+# Traceability: PRD v0.7 to specs
 
 ## Split PRD rows
 
@@ -96,6 +96,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |
 | FR-CHAT-20 | Must | SPEC-CHAT-16 | specified |
 | FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
+| FR-CHAT-23 | Should | - | extension point (chat-editor), planned for v0.4.0 (#15) |
 | FR-CTX-01 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-02 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-03 | Should | - | extension point (chat-editor) |
@@ -151,7 +152,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-02 | Must | SPEC-CFG-07 | specified |
 | FR-CFG-03 | Must | SPEC-CFG-01 | specified |
 | FR-CFG-04 | Must | SPEC-CFG-08 | specified |
-| FR-CFG-05 | Could | - | extension point (client-instructions-config) |
+| FR-CFG-05 | Could | SPEC-CFG-09 | specified (pulled in: done by the guided login `opencode.auth.login`) |
 | FR-CFG-06 | Must | SPEC-CFG-01 (FR-CFG-06.2), SPEC-CFG-04 (FR-CFG-06.2), SPEC-CFG-05 (FR-CFG-06.1) | specified |
 | FR-CFG-07 | Must | SPEC-CFG-03 | specified |
 | FR-CFG-17 | Must | SPEC-CFG-06 | specified |
@@ -166,7 +167,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified |
 | FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06 | specified |
 | FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
-| FR-UI-03 | Should | - | extension point (sessions-statusbar) |
+| FR-UI-03 | Should | - | extension point (sessions-statusbar), planned for v0.4.0 (#15) |
 | FR-UI-04 | Must | SPEC-CHAT-12 | specified |
 | FR-UI-05 | Could | SPEC-INST-11 | specified (beyond v1 scope) |
 | FR-UI-06 | Must | SPEC-SES-01 | specified |
@@ -198,7 +199,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-ENV-01 | Must | SPEC-INST-15 | specified |
 | NFR-ENV-02 | Must | SPEC-INST-01, SPEC-INST-15 | specified |
 | NFR-ENV-03 | Must | SPEC-INST-03, SPEC-INST-15 | specified |
-| NFR-ENV-04 | Should | - | extension point (distribution-docs-testing) |
+| NFR-ENV-04 | Should | SPEC-DIST-02 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-PERF-01 | Should | SPEC-API-10 | specified (beyond v1 scope) |
 | NFR-PERF-02 | Should | SPEC-API-10, SPEC-CHAT-03 | specified (beyond v1 scope) |
 | NFR-PERF-03 | Should | SPEC-INST-02 | specified (beyond v1 scope) |
@@ -215,11 +216,11 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | NFR-DIST-03 | Must | SPEC-DIST-02 | specified |
 | NFR-DOC-01 | Must | SPEC-DIST-03 | specified |
 | NFR-DOC-02 | Must | SPEC-DIST-03 | specified |
-| NFR-DOC-03 | Should | - | extension point (distribution-docs-testing) |
+| NFR-DOC-03 | Should | SPEC-DIST-03 | specified (pulled in: delivered with v0.2.0, PR #39) |
 | NFR-REL-03 | Must | SPEC-PLAT-04, SPEC-INST-13 | specified |
 | NFR-REL-04 | Must | SPEC-INST-13 | specified |
 | NFR-REL-05 | Should | - | not planned (owner, 2026-12-02; i18n-a11y-logging) |
-| NFR-REL-06 | Should | - | extension point (i18n-a11y-logging) |
+| NFR-REL-06 | Should | - | extension point (i18n-a11y-logging), planned for v1.0.0 (#20) |
 | NFR-REL-07 | Must | SPEC-DIST-03 (NFR-REL-07.3), SPEC-INST-05 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.1), SPEC-INST-14 (NFR-REL-07.2), SPEC-INST-14 (NFR-REL-07.3) | specified |
 
 ## Errata
@@ -229,6 +230,7 @@ Deviations from the PRD wording that the owner accepted. The PRD text is unchang
 | PRD ID | Erratum | Decided | Spec |
 | --- | --- | --- | --- |
 | NFR-SEC-06 | "Inline styles only where diagram rendering requires them" cannot be enforced: a content security policy cannot limit inline styles to the diagram elements. The chat editor page allows `style-src 'unsafe-inline'` as a whole, because Mermaid injects inline styles (spike F3); scripts stay nonce-only. Accepted risk: CSS injection only, mitigated by escaped HTML, Mermaid strict mode and DOMPurify. No sandboxed iframe per diagram (OS-6) | 2026-11-29 | SPEC-CHAT-11 |
+| NFR-SEC-03 | "Store credentials only in VSCode's secret storage" does not hold for logins made with `opencode.auth.login`. Since OS-5 (#22, PR #30), OpenCode itself stores such API keys and OAuth tokens in its database (table `credential`), which the extension creates per workspace under `storageUri` (`opencode/opencode.db`, one database per workspace). The extension stores no credentials itself, and `GET /api/credential` (clear text) is not used. | 2026-12-02 | SPEC-PLAT-05, SPEC-INST-03 |
 
 ## Tests
 
