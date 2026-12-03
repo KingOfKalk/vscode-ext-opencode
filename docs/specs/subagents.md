@@ -74,6 +74,11 @@ In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` =
   2. Collect all descendants of S with server status `busy` or `retry` (including those waiting for permission, an answer or review, SPEC-API-06) and interrupt them, deepest first.
   3. Re-check after 2 s: interrupt S again if it started a new turn (for example, from a background result of an interrupted child), and interrupt any descendant that is busy again or new. 2.4.1–2.4.3 do start a parent turn on an interrupted child: the child sends a background result with `state="cancelled"` to the parent's inbox (`probes-session` "SPEC-SUB-05: an interrupted child sends a cancelled result to the parent and starts a parent turn"), so this re-check is required.
 - Cancel in a child's chat editor interrupts only that child and its descendants; the parent continues and receives OpenCode's notification.
+- **How v0.2.0 builds it** (`src/chat/cancel.ts`, `actions.ts`):
+  - Steps 1 and 2 as above. A failed interrupt of S fails the cancel; a failed interrupt of a descendant is logged and the others go on. Cancel on a tree where nothing works does nothing.
+  - Step 3 also watches: for 2 s (`RECHECK_MS`) every store change is checked, and a tree session that goes from idle to working, or a new working descendant, is interrupted at once. At 2 s the re-check interrupts whatever of the tree still works, deepest first, then S.
+  - Pending permission requests are listed again after step 2 and after the re-check (`SessionStore.applyPermissions`), so prompts of requests that are gone are withdrawn.
+  - A message the user sends to S ends the watch, so that turn runs.
 
 **Acceptance criteria**
 

@@ -125,6 +125,10 @@ From top to bottom:
 - While the session is working, the input stays enabled. Sending then uses `delivery: "queue"`; the message appears as a queued chip in the pending area with "Edit" (`PATCH .../inbox/{inboxID}`) and "Remove" (`DELETE .../inbox/{inboxID}`), and moves into the history when `session.inbox.delivered` arrives.
 - Before sending, all attached context items are visible as chips (FR-CTX-05); nothing is attached that is not shown.
 - Sending is blocked with a hint when the connection is not `connected`; the draft is kept. "No model provider is set up" (SPEC-CFG-09) is a hint above the input only: it never blocks Send (owner decision 2026-12-02).
+- **How v0.2.0 builds it** (`src/chat/actions.ts`, `checks.ts`, `editors.ts`, `src/webview/app.tsx`):
+  - Plain Enter in the input: the webview calls `preventDefault` (no newline) and lets the key reach VS Code, whose keybinding runs `opencode.chat.send`. Enter with Shift, Alt, Ctrl or Meta inserts a newline; Enter during an IME composition stays in the webview. The context key `opencode.chat.inputFocused` follows the focus of the input (`inputFocus` message). If the user rebinds Send, plain Enter still inserts no newline; Shift+Enter does.
+  - The command posts `run {action: "send"}` to the webview, which answers with `send {sessionID, text}`; the Send button goes through the command too. The host checks the message (its own session, a string, not empty after trimming, at most `MAX_PROMPT_LENGTH` = 262,144 UTF-16 code units) and refuses the send when not connected, when the session was deleted, and while the session or one of its descendants works. It sends `text` unchanged and answers `result {action: "send", ok, error?}`. The text is never logged, only the action and OpenCode's error type.
+  - Queueing (`delivery: "queue"`), files and agents follow in v0.4.0 and later. Until then Stop replaces Send while the session tree works, and the draft stays.
 
 **Acceptance criteria**
 
@@ -137,6 +141,7 @@ From top to bottom:
 
 - The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` on every change (`setState` is cheap and local, so a reload right after a keystroke keeps it), and reports it to the host (`stateSaved`) 300 ms after the last change and on `visibilitychange`.
 - The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
+- **How v0.2.0 builds it:** on `result {action: "send", ok: true}` the webview clears the draft only if it is still the text it sent (text typed meanwhile stays) and saves at once. A result for a hidden chat editor is kept by the host and posted after the next `init`.
 
 **Acceptance criteria**
 
@@ -152,6 +157,10 @@ From top to bottom:
   - changes already written stay listed in the review manager (SPEC-CHG-01);
   - the turn shows "Cancelled" and the session status becomes `cancelled`.
 - Queued messages must not restart the agent on their own after a cancel. OpenCode does not deliver the inbox after an interrupt: queued items (`delivery: "queue"`) stay in the inbox and no turn starts (2.4.1–2.4.3, `probes-session` "SPEC-CHAT-07: queued messages stay in the inbox after an interrupt and do not start a turn"). The extension leaves them there; the pending area shows "2 queued messages held" with "Send now" and "Remove all" (`DELETE /api/session/{sessionID}/inbox/{inboxID}`). How "Send now" starts a turn for a held item on an idle session is not probed yet.
+- **How v0.2.0 builds it** (`src/chat/actions.ts`, `cancel.ts`, `src/webview/app.tsx`):
+  - Stop shows while the session or a descendant has server status `busy` or `retry` (`SessionStore.treeBusy`); `opencode.chat.cancel` runs the cascade of SPEC-SUB-05.
+  - An interrupt ends the step with error type `aborted` (2.4.1–2.4.3); such an answer shows "Cancelled" instead of an error block, and the display status is `cancelled`.
+  - Until v0.3.0 answers them, the pending area above the input names the permission requests and questions of the session and its descendants read-only (text cut at 200 characters), with Stop and a note that points to the user guide; a new request is announced in an assertive live region. Nothing is queued before v0.4.0, so there are no held items. The changed-files list follows in v0.5.0.
 
 **Acceptance criteria**
 
@@ -321,6 +330,10 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 - What 2.4.1–2.4.3 report (`probes-errors`): an invalid key fails at once with `provider.auth` (status 401); a rate limit is retried by OpenCode (`session.retry.scheduled` with `provider.rate-limit` and `retryAfterMs`); an exhausted quota fails at once with `provider.quota` (status 429); a stalled stream is retried as `provider.transport` "Timed out waiting for response data". A context overflow has no own type (OS-3): OpenCode first compacts (`session.compaction.started` with `reason: "auto"`), and when that fails (`session.compaction.failed`) the execution fails with `provider.invalid-request` (status 400) and the provider's message ("OS-3: a context overflow first tries compaction, then fails with provider.invalid-request"). The extension shows the overflow cause only for that sequence; a `provider.invalid-request` without it is "other".
 - The block offers "Retry": the same user message (text, files, agents) is sent again as a new prompt. For context overflow it also offers "Compact and retry".
 - While OpenCode retries by itself (`retry` status), the turn shows "Retrying in N s (attempt n)".
+- **How v0.2.0 builds it** (`src/chat/errors.ts`, `actions.ts`, `src/store/`):
+  - Overflow: live, the store marks a `step.failed` with `provider.invalid-request` that follows a `session.compaction.failed` of the same execution. In a fetched history OpenCode stores the failed compaction after the failed answer, so the store marks every `provider.invalid-request` answer of an execution (from the user message to the idle marker) that has a compaction record with an error.
+  - Retry sends the text of the user message before the failed answer again (files and agents follow with v0.4.0); from the Command Palette it takes the last failed answer. "Compact and retry" calls `POST /api/session/{sessionID}/compact`, then sends the text with `delivery: "queue"`, so it runs after the compaction. Both buttons hide while the session tree works.
+  - `session.retry.scheduled` gives `attempt` and `at` (else the event time plus `retryAfterMs`); the countdown shows in the pending area above the input and ends with the next step or the end of the execution.
 
 **Acceptance criteria**
 

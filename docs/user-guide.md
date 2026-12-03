@@ -14,6 +14,16 @@ The extension gives [OpenCode](https://opencode.ai) a native UI in VS Code. This
 
 The extension runs where the workspace is: in a DevContainer it runs inside the container, and so does OpenCode. Nothing runs on your local machine.
 
+**The quick way:** copy the [example configuration](https://github.com/KingOfKalk/vscode-ext-opencode/blob/main/docs/examples/devcontainer.json) to `.devcontainer/devcontainer.json` (or merge its keys into yours) and run **Dev Containers: Rebuild and Reopen in Container**. It does the three steps below:
+
+- `postCreateCommand` installs OpenCode in the version of `OPENCODE_VERSION` (the newest tested one) with the official install script, links it to `/usr/local/bin/opencode`, and downloads the `.vsix` of the release in `VSCODE_EXT_OPENCODE_VERSION` from GitHub.
+- `postAttachCommand` installs that `.vsix` into the container once VS Code is attached (the `code` command is available only then).
+- `otherPortsAttributes` keeps VS Code from forwarding the port of the OpenCode server.
+
+The example on `main` names the latest release; to update, change the two versions and rebuild the container. Add your provider keys with `remoteEnv` (see [Provider login](#provider-login)), never in a committed file.
+
+**By hand:**
+
 1. Install OpenCode **inside the container**, for example in the Dockerfile or a `postCreateCommand`, so that `opencode` is on the `PATH` of the container user. Otherwise set **OpenCode: Binary Path** (`opencode.binaryPath`) in the remote settings of the container. Note that `devcontainer.json` decides which binary runs: `customizations.vscode.settings` can set `opencode.binaryPath` and `remoteEnv` can change `PATH`, so open only DevContainer configurations you trust.
 2. Install the `.vsix` into the container: open the container window and run **Extensions: Install from VSIX...** there. VS Code installs it on the container side.
 3. The OpenCode server listens on a random port on the container's loopback address and needs a password, so it is not reachable from outside. To stop VS Code from forwarding that port, add this to `devcontainer.json`:
@@ -98,11 +108,23 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 
 - **Open:** a click on a session in the Sessions view, **OpenCode: Open Session**, or **+** for a new session. The cursor is in the input box at the bottom. Opening a session that already has a chat editor brings that tab to the front; no second tab opens.
 - **Several at once:** each session has its own chat editor, and any number can be open. To see two sessions side by side, drag one chat editor tab into another editor group (or to the side of the editor area). A chat editor cannot be split or duplicated: each session has one tab.
-- **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages (see [Reading answers](#reading-answers)), then the input box. For now the input box keeps a draft only: sending comes before the 0.2.0 release.
+- **Layout:** the header shows the title, the status, the folder in multi-root workspaces, and the connection state when the extension is not connected (with **Retry** when it is disconnected). Below are the messages (see [Reading answers](#reading-answers)), then the input box (see [Chatting](#chatting)).
 - **Theme, font and language:** the chat editor follows the colour theme (high contrast too), the font settings and the display language of VS Code (English or German), without reopening it.
 - **After a reload:** chat editors that were open come back after **Developer: Reload Window** or a restart of VS Code, in the same editor groups, with their draft. Opening them starts the OpenCode server of the window. A chat editor in a background tab loads only when you show it; if you open its session from the Sessions view first, a new tab opens, and the old tab, once shown, adds its draft to the new one and closes.
 - **A deleted session:** if the session is deleted elsewhere, its chat editor says "This session was deleted." and offers **Close**; **OpenCode: Close Chat Editor** does the same for the active chat editor.
 - **Links:** web links (http and https) open in your browser after VS Code asks; other links do nothing.
+
+### Chatting
+
+- **Send:** type in the input box and press Enter or **Send**. Shift+Enter adds a new line. **OpenCode: Focus Input Box** puts the cursor in the input box of the active chat editor. Enter and Escape are keybindings of **OpenCode: Send Message** and **OpenCode: Stop**; you can change them under **Preferences: Open Keyboard Shortcuts**. A message can be up to 262,144 characters long.
+- **While OpenCode works:** **Stop** takes the place of **Send** until the answer is finished, and you can go on typing: the text stays in the input box, and you send it when OpenCode is done. Sending while OpenCode works comes in a later version.
+- **Stop:** **Stop**, Escape in the input box, or **OpenCode: Stop** stops the session and every subagent it started. The answer then says **Cancelled**, and the session gets the status cancelled. A subagent that starts within 2 seconds of the Stop is stopped too. In the chat editor of a subagent, Stop stops that subagent and the ones it started, not its parent.
+- **Drafts:** what you type is kept when you hide the tab, when the connection drops, and after a reload. It is cleared only once OpenCode has accepted the message; if the send fails, the text stays.
+- **Not connected:** while the extension is not connected to OpenCode, sending is blocked, and above the input box it says "Not connected to OpenCode. Your message is kept." Send again once the header no longer shows the connection state.
+- **No model provider:** if OpenCode has no model provider set up, a note above the input box says so, with **How to set one up** and **Log in** (see [Provider login](#provider-login)). This is only a hint: you can still send, and OpenCode reports an error if it cannot answer.
+- **When an answer fails:** the answer shows an error block with the cause in words (for example "Authentication with the provider failed" or "Rate limit reached") and OpenCode's own message. **Retry** (or **OpenCode: Retry Message**) sends the same message again. When the context window of the model is full, the cause is "Context window exceeded; compaction suggested", and **Compact and retry** (or **OpenCode: Compact Session and Retry Message**) lets OpenCode summarize the session first, then sends the message again. See [An answer failed](#an-answer-failed).
+- **When OpenCode retries by itself:** after a rate limit or a network failure OpenCode tries again on its own. Above the input box it then shows "Retrying in N s (attempt n)" and counts down.
+- **When OpenCode waits for you:** if a tool needs a permission or the agent asks a question, the line above the input box names the request, for example "Permission needed: read .env". This version cannot answer it yet (that comes in 0.3.0): **Stop** the session, or decide such requests up front, see [Known pitfalls](#known-pitfalls). A screen reader announces the request at once.
 
 ### Reading answers
 
@@ -124,6 +146,13 @@ The extension starts its own OpenCode server per window with its own session dat
 - It runs in the first folder of the workspace; in a window without a folder it runs in your home directory.
 - Each workspace has its own database, so sessions of one workspace do not show in another.
 
+## Known pitfalls
+
+- **Workspace Trust:** OpenCode starts only in a trusted workspace. In Restricted Mode nothing runs, and the chat editor cannot send; see [Workspace Trust](#workspace-trust).
+- **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
+- **Requests this version cannot answer:** until 0.3.0 the extension shows a permission request or a question of the agent but cannot answer it, so the turn waits until you stop it. With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (2.4.3 also asks before loading a skill pinned by digest); your own `"effect": "ask"` rules and agents that ask questions add more. Decide these up front with an `allow` or `deny` rule, see [Tools that ask for permission](#tools-that-ask-for-permission).
+- **One message at a time:** while a session works, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer.
+
 ## Troubleshooting
 
 ### The Sessions view says it cannot start or has nothing to show
@@ -141,6 +170,23 @@ The Sessions view shows one of these messages instead of the list. Each has butt
 | **No model provider is set up in OpenCode** | The server runs, but OpenCode lists no model of a provider that is set up: none has a key in an environment variable or a login, none is enabled in your OpenCode configuration, and the free built-in provider is off. This is only a hint: nothing is blocked, and you can still create sessions and send messages; OpenCode reports an error if a turn cannot run. | **How to set one up** opens [Provider login](#provider-login); **Log in** opens a terminal with `opencode auth login` for this server. The view updates when the login is saved. |
 | **No sessions yet** | All is well; the workspace has no session. | **Start a session**, or **+** in the title bar. |
 | **No folder is open** (above the list) | The window has no folder; the server runs in your home directory. | Open a folder if you want sessions tied to a project. |
+
+### An answer failed
+
+The error block in the chat editor names the cause. What to do:
+
+| Cause | What to do |
+| --- | --- |
+| **Authentication with the provider failed** | The API key or login is wrong or expired. Fix it (see [Provider login](#provider-login)), then **Retry**. |
+| **Rate limit reached** | Wait a moment, then **Retry**. OpenCode often retries by itself first ("Retrying in N s"). |
+| **Quota exceeded** | Your plan with the provider has no credit left. Top it up or switch the model, then **Retry**. |
+| **Network failure or timeout** | Check the network (in a DevContainer: the network of the container), then **Retry**. |
+| **Context window exceeded; compaction suggested** | The session is too long for the model. **Compact and retry**, or start a new session. |
+| **OpenCode reported an error** | Any other error; its type follows the colon, and OpenCode's message is below. **OpenCode: Show Server Log** may say more. |
+
+- **"The message was not sent. OpenCode reported: ..."** below the input box: OpenCode refused the message, for example because the session was busy. The text stays in the input box; send it again.
+- **"The session was not stopped. OpenCode reported: ..."**: the Stop did not reach OpenCode, for example because the connection dropped. Choose **Stop** again once connected.
+- A stopped answer shows **Cancelled**, not an error.
 
 ### Log channels
 
