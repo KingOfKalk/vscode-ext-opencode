@@ -715,8 +715,9 @@ const history: Fixture = {
 };
 
 /**
- * SPEC-CHAT-03 (issue #97), in the real browser: no last block of a quote, a list item or a cell
- * has a bottom margin, and the space above the first block of a quote is the space below its last.
+ * SPEC-CHAT-03 (issue #97), in the real browser: no first block of a quote, a list item or a cell
+ * has a top margin and no last block a bottom margin, and the space above the first block of a quote
+ * is the space below its last.
  */
 async function expectEvenSpacing(page: Page): Promise<void> {
   const found = await page.evaluate(() => {
@@ -724,6 +725,12 @@ async function expectEvenSpacing(page: Page): Promise<void> {
     for (const container of document.querySelectorAll(
       '[data-oc-id="chat.md-blockquote"], [data-oc-id="chat.md-list-item"], [data-oc-id="chat.md-table-cell"], [data-oc-id="chat.md-table-header"]',
     )) {
+      const first = container.firstElementChild;
+      if (first && getComputedStyle(first).marginTop !== '0px') {
+        margins.push(
+          `${container.getAttribute('data-oc-id') ?? ''}: first ${first.tagName} ${getComputedStyle(first).marginTop}`,
+        );
+      }
       const last = container.lastElementChild;
       if (last && getComputedStyle(last).marginBottom !== '0px') {
         margins.push(
@@ -746,7 +753,9 @@ async function expectEvenSpacing(page: Page): Promise<void> {
     );
     return { margins, gaps };
   });
-  expect(found.margins, 'last blocks with a bottom margin').toEqual([]);
+  expect(found.margins, 'first blocks with a top margin, last blocks with a bottom margin').toEqual(
+    [],
+  );
   for (const gap of found.gaps) expect(gap.below).toBeCloseTo(gap.above, 1);
 }
 
@@ -785,6 +794,15 @@ const quotes: Fixture = {
       '> Run this:\n>\n> ```text\n> npm test\n> ```\n\nAfter.',
     ),
     quotesStep('a quote inside a quote', '> Outer text.\n>\n> > Inner text.\n\nAfter.'),
+    quotesStep(
+      'a quote that starts with a heading',
+      '> ## Title of the quote\n>\n> Text under the heading.\n\nAfter.',
+    ),
+    quotesStep('a quote that is only a heading', '> ## Only a title\n\nAfter.'),
+    quotesStep(
+      'a quote that starts with a quote and a heading',
+      '> > ## Inner title\n> >\n> > Inner text.\n>\n> Outer text.\n\nAfter.',
+    ),
     quotesStep(
       'a very long quote that wraps',
       `> ${'A long sentence that wraps over many lines. '.repeat(60)}\n>\n> ${LONG_WORD}\n\nAfter.`,

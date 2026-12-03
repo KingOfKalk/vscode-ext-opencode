@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// SPEC-CHAT-03 (issue #97): the last block inside a quote, a list item or a cell has no bottom
+// SPEC-CHAT-03 (issue #97): the first block inside a quote, a list item or a cell has no top margin and the last no bottom
 // margin, so the space above and below the content of a quote is the same. The computed margins
 // come from the real `styles/markdown.css`: jsdom cannot read native nesting, so the sheet is
 // flattened first (esbuild, in a child process: esbuild does not run inside jsdom) and the spacing
@@ -73,6 +73,8 @@ function answer(source: string): HTMLElement {
 /** The bottom margin of `element`, in px. */
 const bottom = (element: Element): number =>
   Number.parseFloat(getComputedStyle(element).marginBottom);
+/** The top margin of `element`, in px. */
+const top = (element: Element): number => Number.parseFloat(getComputedStyle(element).marginTop);
 /** The block children of `element`. */
 const children = (element: Element): Element[] => [...element.children];
 const quotes = (root: ParentNode): HTMLElement[] => [
@@ -234,6 +236,100 @@ describe('a table cell (SPEC-CHAT-03, #97)', () => {
       '<table class="oc-table"><tbody><tr><th><p>one</p><p>two</p></th><td><p>only</p></td></tr></tbody></table>';
     const paragraphs = [...root.querySelectorAll('p')];
     expect(paragraphs.map((paragraph) => bottom(paragraph))).toEqual([GAP, 0, 0]);
+  });
+});
+
+describe('the first block (SPEC-CHAT-03, #97)', () => {
+  const HEADING_GAP = Number.parseFloat(spacing().get('--oc-space-1') ?? '');
+
+  it('is what makes the difference: without its rule a heading first in a quote keeps its top margin', () => {
+    const rule = /\.oc-markdown :is\(blockquote, li, td, th\) > :first-child \{[^}]*\}/;
+    expect(rule.test(style.textContent ?? '')).toBe(true);
+    const heading = quotes(answer('> # Title\n>\n> text'))[0]?.firstElementChild as Element;
+    expect(top(heading)).toBe(0);
+    const control = document.createElement('style');
+    control.textContent = (style.textContent ?? '').replace(rule, '');
+    style.disabled = true;
+    document.head.append(control);
+    expect(top(heading)).toBe(GAP);
+    control.remove();
+    style.disabled = false;
+    expect(top(heading)).toBe(0);
+  });
+
+  it('1: a heading first in a quote has no top margin, and keeps the gap below it', () => {
+    const [quote] = quotes(answer('> # Title\n>\n> text'));
+    expect(
+      children(quote as Element).map((child) => [child.tagName, top(child), bottom(child)]),
+    ).toEqual([
+      ['H3', 0, HEADING_GAP],
+      ['P', 0, 0],
+    ]);
+  });
+
+  it('1: a heading alone in a quote has no margin at either end', () => {
+    const [quote] = quotes(answer('> # Title'));
+    expect(
+      children(quote as Element).map((child) => [child.tagName, top(child), bottom(child)]),
+    ).toEqual([['H3', 0, 0]]);
+  });
+
+  it('n: a heading in the middle of a quote keeps both margins', () => {
+    const [quote] = quotes(answer('> one\n>\n> # Title\n>\n> two'));
+    expect(
+      children(quote as Element).map((child) => [child.tagName, top(child), bottom(child)]),
+    ).toEqual([
+      ['P', 0, GAP],
+      ['H3', GAP, HEADING_GAP],
+      ['P', 0, 0],
+    ]);
+  });
+
+  it('a quote first in a quote has no top margin, and a heading first in the inner one has none either', () => {
+    const [outer, inner] = quotes(answer('> > # Inner title\n> >\n> > inner\n>\n> outer'));
+    expect(
+      children(outer as Element).map((child) => [child.tagName, top(child), bottom(child)]),
+    ).toEqual([
+      ['BLOCKQUOTE', 0, GAP],
+      ['P', 0, 0],
+    ]);
+    expect(top(inner?.firstElementChild as Element)).toBe(0);
+  });
+
+  it('0: an empty quote has no first block', () => {
+    const [quote] = quotes(answer('>'));
+    expect(quote?.firstElementChild).toBeNull();
+  });
+
+  it('a heading first in a loose list item has no top margin', () => {
+    const [item] = [...answer('- # Title\n\n  text\n\n- next').querySelectorAll('li')];
+    expect(children(item as Element).map((child) => [child.tagName, top(child)])).toEqual([
+      ['H3', 0],
+      ['P', 0],
+    ]);
+  });
+
+  it('a heading first in a cell has no top margin', () => {
+    const root = answer('');
+    root.innerHTML =
+      '<table class="oc-table"><tbody><tr><th><h3>one</h3><p>two</p></th></tr></tbody></table>';
+    expect(top(root.querySelector('h3') as Element)).toBe(0);
+  });
+
+  it('very large: 1000 paragraphs after a heading, only the heading was at risk', () => {
+    const source = [
+      '> # Title',
+      ...Array.from({ length: 1000 }, (_, index) => `> paragraph ${String(index)}`),
+    ].join('\n>\n');
+    const [quote] = quotes(answer(source));
+    expect(children(quote as Element)).toHaveLength(1001);
+    expect(top(quote?.firstElementChild as Element)).toBe(0);
+    expect(bottom(quote?.lastElementChild as Element)).toBe(0);
+  });
+
+  it('very large: a very long wrapping heading', () => {
+    const [quote] = quotes(answer(`> # ${'word '.repeat(20_000)}\n>\n> text`));
+    expect(top(quote?.firstElementChild as Element)).toBe(0);
   });
 });
 

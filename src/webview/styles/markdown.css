@@ -26,7 +26,11 @@
     margin-bottom: 0;
   }
 
-  /* Inside a block that holds others (a quote, a list item, a cell) the last one ends at the padding. */
+  /* Inside a block that holds others (a quote, a list item, a cell) the first starts and the last ends at the padding. */
+  & :is(blockquote, li, td, th) > :first-child {
+    margin-top: 0;
+  }
+
   & :is(blockquote, li, td, th) > :last-child {
     margin-bottom: 0;
   }
