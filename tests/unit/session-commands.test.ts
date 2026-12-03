@@ -1,5 +1,6 @@
-// SPEC-SES-02, SPEC-SES-06: `opencode.session.new`, `opencode.session.open` and the command the
-// welcome content uses to open the user guide, with the stand-in `vscode`.
+// SPEC-SES-02, -04, SPEC-SES-06: `opencode.session.new`, `opencode.session.open`,
+// `opencode.session.quickPick` and the command the welcome content uses to open the user guide,
+// with the stand-in `vscode`.
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { Connection } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
@@ -7,6 +8,7 @@ import type { RunningInstance } from '../../src/instance/process';
 import type { Logger } from '../../src/log/logger';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { escapeCodicons, registerSessionCommands } from '../../src/sessions/commands';
+import type { PickEntry } from '../../src/ui/sessionOverview';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { mock } from './vscode-mock';
 
@@ -27,6 +29,8 @@ describe('session commands', () => {
   let ensureInstance: Mock<() => Promise<RunningInstance | undefined>>;
   let openGuide: Mock<(section: string) => Promise<void>>;
   let opened: string[];
+  let targets: (string | undefined)[];
+  let entries: PickEntry[];
   let logger: { info: Mock<(message: string) => void>; warn: Mock<(message: string) => void> };
   let rows: SessionRow[];
   let client: { createSession: typeof createSession } | undefined;
@@ -50,9 +54,12 @@ describe('session commands', () => {
     logger = { info: vi.fn<(message: string) => void>(), warn: vi.fn<(message: string) => void>() };
     rows = [row('a', 'Alpha', 'Working'), row('b', 'Beta', 'Idle')];
     opened = [];
+    targets = [];
+    entries = [];
     const openers = new SessionOpeners();
-    openers.register((id) => {
+    openers.register((id, target) => {
       opened.push(id);
+      targets.push(target);
     });
     registerSessionCommands({
       connection: {
@@ -65,15 +72,17 @@ describe('session commands', () => {
       rootFolder: () => '/work/api',
       ensureInstance,
       rows: () => rows,
+      pickEntries: () => entries,
       openGuide,
     });
   });
 
-  it('registers the three commands', () => {
+  it('registers the four commands', () => {
     expect([...mock.commands.keys()].sort()).toEqual([
       'opencode.guide.open',
       'opencode.session.new',
       'opencode.session.open',
+      'opencode.session.quickPick',
     ]);
   });
 
@@ -139,6 +148,7 @@ describe('session commands', () => {
         rootFolder: () => '/work/api',
         ensureInstance,
         rows: () => rows,
+        pickEntries: () => entries,
         openGuide,
       });
       await run('opencode.session.new');
@@ -232,6 +242,72 @@ describe('session commands', () => {
       await run('opencode.session.open', { label: 'x' });
       expect(mock.quickPicks).toHaveLength(1);
       expect(opened).toEqual(['a']);
+    });
+  });
+
+  describe('opencode.session.quickPick (SPEC-SES-04)', () => {
+    const entry = (id: string, waiting: boolean, label = id): PickEntry => ({
+      id,
+      icon: waiting ? 'shield' : 'circle-outline',
+      label,
+      description: '5 min. ago',
+      detail: waiting ? 'Waiting for permission' : 'Idle',
+      waiting,
+    });
+
+    it('lists the entries in the given order and, for a waiting session, opens it with what waits focused (AC-1)', async () => {
+      entries = [entry('w', true, 'Waits'), entry('i', false, '$(rocket) Idle')];
+      mock.pick = (items) => items[0];
+      await run('opencode.session.quickPick');
+      expect(mock.quickPicks[0]?.items).toEqual([
+        {
+          label: '$(shield) Waits',
+          description: '5 min. ago',
+          detail: 'Waiting for permission',
+          id: 'w',
+          waiting: true,
+        },
+        {
+          label: '$(circle-outline) \\$(rocket) Idle',
+          description: '5 min. ago',
+          detail: 'Idle',
+          id: 'i',
+          waiting: false,
+        },
+      ]);
+      expect(opened).toEqual(['w']);
+      expect(targets).toEqual(['pending']);
+    });
+
+    it('draws no icon for a codicon in the description either (the agent name comes from outside)', async () => {
+      entries = [{ ...entry('i', false), description: '$(rocket) explore, 5 min. ago' }];
+      mock.pick = (items) => items[0];
+      await run('opencode.session.quickPick');
+      expect(mock.quickPicks[0]?.items[0]).toMatchObject({
+        description: '\\$(rocket) explore, 5 min. ago',
+      });
+    });
+
+    it('opens a session that does not wait with the default focus', async () => {
+      entries = [entry('w', true), entry('i', false)];
+      mock.pick = (items) => items[1];
+      await run('opencode.session.quickPick');
+      expect(opened).toEqual(['i']);
+      expect(targets).toEqual([undefined]);
+    });
+
+    it('opens nothing when the Quick Pick is dismissed', async () => {
+      entries = [entry('w', true)];
+      await run('opencode.session.quickPick');
+      expect(opened).toEqual([]);
+    });
+
+    it('says so when there is no session to pick', async () => {
+      await run('opencode.session.quickPick');
+      expect(mock.quickPicks).toEqual([]);
+      expect(mock.notifications).toEqual([
+        { kind: 'info', message: 'There are no sessions yet.', items: [] },
+      ]);
     });
   });
 

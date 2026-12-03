@@ -88,6 +88,7 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 - **Row:** the session title, the time of its last activity ("5 min. ago"), and an icon for its status. The tooltip adds the exact time, the model, the agent and the folder. Screen readers read the status as a word.
 - **New session:** the **+** button in the title bar of the view (or **OpenCode: New Session**) creates a session in the workspace folder. If OpenCode refuses, a notification shows OpenCode's error type and message.
 - **Open session:** a click on a row (or **OpenCode: Open Session**, which asks with a Quick Pick) opens the session in a chat editor, see [Chat editors](#chat-editors). A new session opens in one too.
+- **Badge:** while sessions wait for you (for a permission, an answer or a review), the icon of the view in the Activity Bar shows their number; its tooltip says "n sessions waiting for you". The badge counts sessions, subagent sessions included, not requests, and goes away when nothing waits. See [Status Bar and notifications](#status-bar-and-notifications).
 - **Folder:** with several folders in the workspace the view shows the folder in use (the first one) next to its title. Without a folder the view says that sessions are not tied to a project, and the server runs in your home directory.
 
 | Status | Icon | Meaning |
@@ -140,6 +141,34 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Missing text:** after a reconnect, text whose beginning was missed starts with "…" until OpenCode sends it whole. If OpenCode stopped before it saved an answer, the answer says "Incomplete: OpenCode stopped before this was saved."
 - **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
 - **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once.
+
+## Status Bar and notifications
+
+The OpenCode item on the left of the Status Bar, the badge of the Sessions view and notifications tell you who works and who waits for you, without opening each session.
+
+### Counts
+
+While connected, the item shows the icon and four counts: `$(window)` sessions with an open chat editor, `$(sync)` sessions that work, `$(bell)` sessions that wait for you (permission, answer or review, subagent sessions included) and `$(organization)` running subagents. A count of zero is hidden, except the open chat editors. With at least one session waiting for you, the item has the warning background. Screen readers read the counts in words, for example "OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running".
+
+The tooltip has a table with one row per session that has an open chat editor, works or waits: its title, its status and its running subagents (up to ten rows). It also has the connection state and the OpenCode version. A subagent's session is named after its parent and the subagent, for example "Fix the build (explore)".
+
+Without a connection the item shows the connection state only, see [Connection status](#connection-status). A server that failed to start keeps the red error background, and restricted mode has none.
+
+### Quick Pick
+
+A click on the item (or **OpenCode: Show Sessions**) opens a Quick Pick of the sessions of the workspace folder, subagent sessions included: the sessions waiting for you first, the one that has waited longest at the top, then the working ones, then all others, newest activity first. Each entry has the status icon, the title, the subagent's name for a subagent session, the time of the last activity and the status in words. Enter opens the chat editor of the entry. For a waiting session the focus goes to the area above the input box, where the pending requests are named. The permission cards that sit there come with a later version.
+
+### Notifications
+
+OpenCode shows a notification when
+
+- a task finished: the session and all its subagents have been idle for a second and there is no result of a subagent waiting to be delivered. A task can take several turns of the parent, because a subagent's result starts a new one;
+- a turn failed;
+- a session needs you: a permission request, a question, or a review.
+
+The text is the session title and the event, for example "Fix the build: needs your approval" or "Fix the build: finished". It never contains your prompt, the output of a tool or your answers. For a subagent the title is the parent's, with the subagent's name. **Open** opens the chat editor of the session.
+
+A notification appears only while the chat editor of the session is not visible (another tab is in front, or it is closed) or the VS Code window has no focus. A session that runs unattended (a later version) always notifies. A stopped task does not notify, and a task that failed notifies once, as failed. For each session one notification is sent per event, and while one of the same kind for a session is still pending no second one is added, for at most a minute and only while the request, question or review is still open; VS Code cannot withdraw a notification, so an older one stays until you close it. When more than three sessions need you at once, one notification "n sessions need you" with the button **Show Sessions** opens the Quick Pick. Only sessions of the workspace folder that are not archived notify. A task that was cut off because the OpenCode server ended is not reported as finished.
 
 ## Sessions and the TUI
 
@@ -245,7 +274,7 @@ The Status Bar item on the left shows whether the extension is connected to the 
 
 | Item | Meaning |
 | --- | --- |
-| only the icon | Connected. |
+| the icon and the counts of your sessions | Connected, see [Status Bar and notifications](#status-bar-and-notifications). |
 | **connecting** | The server is starting or restarting, or the connection to it dropped and is being re-established. |
 | **disconnected** | No server runs yet (it starts when you first use OpenCode in the window), it was stopped, or the connection did not come back within 30 s. The extension keeps trying every 8 s. |
 | **error** | The server did not start. The tooltip says why. The item has the red error background. |

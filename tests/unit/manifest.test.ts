@@ -154,6 +154,7 @@ describe('commands', () => {
       ['opencode.auth.login', 'Log In to a Model Provider', 'OpenCode'],
       ['opencode.session.new', 'New Session', 'OpenCode'],
       ['opencode.session.open', 'Open Session', 'OpenCode'],
+      ['opencode.session.quickPick', 'Show Sessions', 'OpenCode'],
       ['opencode.guide.open', 'Open User Guide', 'OpenCode'],
       ['opencode.chat.close', 'Close Chat Editor', 'OpenCode'],
       ['opencode.chat.copyCode', 'Copy Code', 'OpenCode'],

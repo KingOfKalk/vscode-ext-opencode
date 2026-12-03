@@ -214,6 +214,82 @@ describe('SessionsView', () => {
     });
   });
 
+  describe('badge (SPEC-SES-05)', () => {
+    const ask = (id: string, sessionID: string) =>
+      store.applyEvent({
+        type: 'permission.asked',
+        data: { id, sessionID, action: 'read', resources: ['.env'] },
+        raw: {},
+      });
+    const badge = () => treeView().badge;
+    beforeEach(() => {
+      connection.set({ state: 'connected', version: '2.4.2' });
+    });
+
+    it('shows only while connected, like the counts of the Status Bar', () => {
+      fill(session('A', NOW));
+      ask('per_1', 'A');
+      vi.advanceTimersByTime(300);
+      expect(badge()).toEqual({ value: 1, tooltip: '1 session waiting for you' });
+      connection.set({ state: 'connecting' });
+      vi.advanceTimersByTime(300);
+      expect(badge()).toBeUndefined();
+      connection.set({ state: 'connected', version: '2.4.2' });
+      vi.advanceTimersByTime(300);
+      expect(badge()?.value).toBe(1);
+    });
+
+    it('has none while nobody waits', () => {
+      fill(session('A', NOW), session('B', NOW));
+      vi.advanceTimersByTime(300);
+      expect(badge()).toBeUndefined();
+    });
+
+    it('shows 1 while a permission request is pending, and goes once it is answered (AC-1)', () => {
+      fill(session('A', NOW), session('B', NOW));
+      vi.advanceTimersByTime(300);
+      ask('per_1', 'A');
+      vi.advanceTimersByTime(300);
+      expect(badge()).toEqual({ value: 1, tooltip: '1 session waiting for you' });
+      store.applyEvent({
+        type: 'permission.replied',
+        data: { requestID: 'per_1', sessionID: 'A', reply: 'once' },
+        raw: {},
+      });
+      vi.advanceTimersByTime(300);
+      expect(badge()).toBeUndefined();
+    });
+
+    it('counts sessions, not requests, and names the number in the tooltip', () => {
+      fill(session('A', NOW), session('B', NOW), session('C', NOW));
+      ask('per_1', 'A');
+      ask('per_2', 'A');
+      ask('per_3', 'B');
+      store.setFlag('C', 'review', true);
+      vi.advanceTimersByTime(300);
+      expect(badge()).toEqual({ value: 3, tooltip: '3 sessions waiting for you' });
+    });
+
+    it('counts a subagent that waits, and ignores another folder', () => {
+      store.applySnapshot({
+        sessions: [
+          session('A', NOW),
+          { ...session('C', NOW), parentID: 'A' },
+          session('web', NOW, 'web', '/work/web'),
+        ],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map(),
+        inbox: new Map(),
+      });
+      ask('per_1', 'C');
+      ask('per_2', 'web');
+      vi.advanceTimersByTime(300);
+      expect(badge()).toEqual({ value: 1, tooltip: '1 session waiting for you' });
+    });
+  });
+
   describe('refresh at most every 250 ms (SPEC-API-10)', () => {
     it('collapses a burst of changes into one refresh per interval', () => {
       let refreshes = 0;

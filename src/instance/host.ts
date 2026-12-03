@@ -11,7 +11,7 @@ import { BUILTIN_COMMANDS, COMMANDS, GUIDE_SECTIONS, SETTINGS, STATE, USER_GUIDE
 import { Logger, serverLineLevel } from '../log/logger';
 import { SessionOpeners } from '../sessions/actions';
 import { SessionStore } from '../store/store';
-import { ConnectionStatusBar } from '../ui/statusBar';
+import { StatusBar } from '../ui/statusBar';
 import { type CheckedBinary, type CheckOutcome, checkBinary } from './binary';
 import { InstanceManager, type InstanceFailure } from './manager';
 import {
@@ -45,6 +45,8 @@ export class InstanceHost implements vscode.Disposable {
   readonly providers: ProviderCheck;
   /** The seam to the chat editor: it registers how a session opens (SPEC-SES-02 "Open"). */
   readonly openers = new SessionOpeners();
+  /** The Status Bar item (SPEC-SES-03): connection and session counts, from the start of the window. */
+  readonly statusBar: StatusBar;
   private readonly channel: vscode.LogOutputChannel;
   private server: vscode.LogOutputChannel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -66,11 +68,16 @@ export class InstanceHost implements vscode.Disposable {
       directory: () => this.rootFolder(),
       log: this.logger,
     });
+    this.statusBar = new StatusBar({
+      connection: this.connection,
+      store: this.store,
+      rootFolder: () => this.rootFolder(),
+    });
     this.disposables.push(
       this.channel,
       this.connection,
       this.providers,
-      new ConnectionStatusBar(this.connection),
+      this.statusBar,
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
         if (failure) void this.showFailure(failure);

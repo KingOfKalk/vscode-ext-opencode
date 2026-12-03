@@ -104,6 +104,8 @@ export interface FakeTreeView {
   visible: boolean;
   message: string | undefined;
   description: string | undefined;
+  /** `TreeView.badge`: undefined removes it. */
+  badge: { value: number; tooltip: string } | undefined;
   disposed: boolean;
   /** Shows or hides the view, as VS Code does when the user opens or closes its container. */
   setVisible(visible: boolean): void;
@@ -150,6 +152,12 @@ export const mock = {
   treeViews: [] as FakeTreeView[],
   /** Whether a tree view is visible when it is created (a restored window with the view open). */
   viewVisible: false,
+  /** `window.state.focused`: whether the window has the focus. */
+  windowFocused: true,
+  /** The button the user clicks in a Notification: given the message and its buttons, the one to click. */
+  answer: undefined as
+    | ((message: string, items: string[]) => string | undefined | Promise<string | undefined>)
+    | undefined,
   /** What the user picks in `showQuickPick`: given the items, the one to pick. */
   pick: undefined as ((items: unknown[]) => unknown) | undefined,
   /** The options and items of every `showQuickPick`. */
@@ -203,6 +211,7 @@ export const mock = {
     mock.external.length = 0;
     mock.clipboard = '';
     mock.themeKind = 2;
+    mock.windowFocused = true;
     mock.themeChanged.dispose();
     mock.logLevel = 3;
     mock.trusted = true;
@@ -214,6 +223,7 @@ export const mock = {
     mock.treeViews.length = 0;
     mock.viewVisible = false;
     mock.pick = undefined;
+    mock.answer = undefined;
     mock.quickPicks.length = 0;
     mock.notifications.length = 0;
     mock.terminals.length = 0;
@@ -231,7 +241,7 @@ export const mock = {
 function notify(kind: 'error' | 'warning' | 'info') {
   return (message: string, ...items: string[]) => {
     mock.notifications.push({ kind, message, items });
-    return Promise.resolve(undefined);
+    return Promise.resolve(mock.answer?.(message, items));
   };
 }
 
@@ -282,6 +292,7 @@ export const window = {
       visible: mock.viewVisible,
       message: undefined,
       description: undefined,
+      badge: undefined,
       disposed: false,
       setVisible: (visible) => {
         view.visible = visible;
@@ -323,6 +334,9 @@ export const window = {
   ) => {
     mock.serializers.set(viewType, serializer);
     return { dispose: () => mock.serializers.delete(viewType) };
+  },
+  get state() {
+    return { focused: mock.windowFocused };
   },
   get activeColorTheme() {
     return { kind: mock.themeKind };

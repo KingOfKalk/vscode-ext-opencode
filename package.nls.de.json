@@ -27,5 +27,6 @@
   "command.chat.cancel.title": "Stoppen",
   "command.chat.focusInput.title": "Eingabefeld fokussieren",
   "command.chat.retry.title": "Nachricht erneut senden",
-  "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden"
+  "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden",
+  "command.session.quickPick.title": "Sitzungen anzeigen"
 }
