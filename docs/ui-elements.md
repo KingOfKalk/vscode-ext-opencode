@@ -120,16 +120,17 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.jump-to-latest` | Jump to latest | bottom right, below the history (covers no content), while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
 | `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |
 | `chat.input-area` | Input area | bottom, fixed | holds the activity row, the pending area, the hints and the input box | – |
-| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, else "OpenCode is answering"; no live region (the announcers speak) | – |
+| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work, else "OpenCode is answering"; no live region (the announcers speak) | – |
 | `chat.activity-dot` | Activity dot | activity row | the running dot, hidden from screen readers | – |
 | `chat.activity-text` | Activity text | activity row | what happens, in words | – |
+| `chat.activity-stop` | Stop (activity) | activity row, at its end, while only subagents work (Send stays) | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
 | `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown and the requests the session or its subagents wait for | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-permission` | Pending permission | pending area | "Permission needed: …", read-only (answering comes with v0.3.0) | – |
 | `chat.pending-question` | Pending question | pending area | "Question waiting: …", read-only (answering comes with v0.3.0) | – |
 | `chat.pending-actions` | Pending actions | pending area, below the requests | what the user can do, and Stop | – |
 | `chat.pending-note` | Pending note | pending actions | this version cannot answer the request yet | – |
-| `chat.pending-stop` | Stop (pending) | pending actions | stops the session and its subagents: runs `opencode.chat.cancel` | – |
+| `chat.pending-stop` | Stop (pending) | pending actions | stops the session and its subagents: runs `opencode.chat.cancel`; "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
 | `chat.provider-hint` | Provider hint | input area, when no model provider is set up | "No model provider is set up in OpenCode." (SPEC-CFG-09); never blocks Send | – |
 | `chat.provider-hint-text` | Provider hint text | provider hint | the hint in words | – |
 | `chat.provider-guide` | How to set one up | provider hint | opens the user guide at provider login: runs `opencode.guide.open` | – |
@@ -143,13 +144,14 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.input-controls` | Input controls | input toolbar, left | empty for now; later the approval mode (v0.3.0), model, agent, `+` context and `/` commands (v0.4.0) | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound) | – |
 | `chat.input-status` | Input status | input toolbar, before Send or Stop | empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
-| `chat.send` | Send | input toolbar, right, while the session and its subagents do not work | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
-| `chat.stop` | Stop | input toolbar, right, instead of Send while the session or a subagent works | stops them: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05) | – |
+| `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
+| `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
+| `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
 | `chat.deleted-notice` | Deleted notice | instead of history and input | "This session was deleted." | – |
 | `chat.deleted-text` | Deleted text | deleted notice | the notice in words | – |
 | `chat.close` | Close | deleted notice | runs `opencode.chat.close` | – |
 | `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
-| `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails | – |
+| `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails, or a Stop is under way ("Stopping...") | – |
 | `chat.pending-announcer` | Pending announcer | end of the page, visually hidden | the assertive live region: a new permission request or question (SPEC-PLAT-03) | – |
 | `chat.pending-announcement` | Pending announcement | pending announcer | the latest new request | – |
 

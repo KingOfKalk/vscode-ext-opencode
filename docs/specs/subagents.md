@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-01
+updated: 2026-12-03
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -17,7 +17,7 @@ relates_to: [overview.md, chat-editor.md, changes-review.md, permissions-modes.m
 
 # Spec: Subagents and child sessions
 
-In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` = parent). The `subagent` tool returns at once; the child runs in the background and its result reaches the parent as a `<background-result kind="subagent">` message each time the child goes idle. Interrupting the parent does not stop children (see the OpenCode agents docs).
+In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` = parent). The `subagent` tool returns at once; the child runs in the background and its result reaches the parent as a `<background-result kind="subagent">` message each time the child goes idle. The parent's turn does not wait for the child: the parent is busy only while a turn of its own runs (its first turn, or one a result started), so in 2.4.1–2.4.3 there is no turn in which the parent waits for a subagent. Interrupting the parent does not stop children (see the OpenCode agents docs).
 
 ## SPEC-SUB-01 Session tree
 
@@ -58,6 +58,7 @@ In OpenCode 2.4.x a subagent runs in its own child session (`Session.parentID` =
 
 - A task of root session R starts with a user message to R and ends when all of these hold: R and every descendant have server status `idle`; R has no undelivered inbox entry (`GET /api/session/{sessionID}/inbox` empty, which includes background results waiting for delivery: a child's result arrives as `session.inbox.enqueued` with an item of type `synthetic`, text `<background-result kind="subagent" sessionID="..." state="completed" ...>` and `payload.metadata` `{source: "subagent", childID, state}`, and starts a parent turn; 2.4.1–2.4.3, `probes-session` "SPEC-SUB-05: a subagent result reaches the parent through its inbox and starts a parent turn"); no `session.execution.started` arrived for R or a descendant after the last idle; and this has held for 1 s.
 - A task can span several turns of R: the first one and each follow-up turn started by a `<background-result>`. All of them belong to the task.
+- A user message to R while R is idle and descendants still work is accepted: `POST /api/session/{sessionID}/prompt` starts a turn of R at once, the descendants run on, and a later result reaches R's inbox as usual and starts another turn of R (2.4.1–2.4.3, `probes-session` "SPEC-CHAT-05: a prompt to an idle parent whose background subagent works starts a parent turn; the subagent runs on and its result comes afterwards"). So the chat editor allows Send while only descendants work (SPEC-CHAT-05); that turn belongs to the same task.
 - At task end the review manager builds the result summary (SPEC-CHG-10), the session gets "done" or "waiting for review", and notifications fire (SPEC-PERM-07).
 - The store exposes `runningChildren(R)` = number of descendants with server status `busy` or `retry` (SPEC-API-06); the Status Bar counts running subagents as the sum over all root sessions (SPEC-SES-03).
 
