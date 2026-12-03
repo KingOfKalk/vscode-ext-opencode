@@ -1,0 +1,13 @@
+{
+  "name": "OpenCode for VS Code",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-trixie",
+  "containerEnv": {
+    "OPENCODE_VERSION": "2.4.3",
+    "VSCODE_EXT_OPENCODE_VERSION": "0.1.0"
+  },
+  "postCreateCommand": "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version \"$OPENCODE_VERSION\" --no-modify-path && sudo ln -sf \"$HOME/.opencode/bin/opencode\" /usr/local/bin/opencode && mkdir -p \"$HOME/.cache\" && curl -fsSL -o \"$HOME/.cache/vscode-ext-opencode.vsix\" \"https://github.com/KingOfKalk/vscode-ext-opencode/releases/download/v$VSCODE_EXT_OPENCODE_VERSION/vscode-ext-opencode-$VSCODE_EXT_OPENCODE_VERSION.vsix\"",
+  "postAttachCommand": "code --install-extension \"$HOME/.cache/vscode-ext-opencode.vsix\"",
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  }
+}
