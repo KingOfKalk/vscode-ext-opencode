@@ -88,7 +88,7 @@ Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `ses
   - `connecting`: instance starting or the event stream reconnecting.
   - `connected`: instance Running and stream open after a successful resync.
   - `disconnected`: instance Idle (not started yet) or Stopped, or no connection for 30 s.
-  - `error`: instance Failed or workspace untrusted; carries the reason.
+  - `error`: instance Failed or workspace untrusted; carries the reason. The Status Bar item shows the reason `untrusted` as "restricted" without the error colour (SPEC-SES-03); the state value stays `error`.
 - After 30 s in `connecting`, the state becomes `disconnected` (the 30 s start anew when the instance changes state, when a new instance is attached and on "Retry"; a dropped stream starts them too) and a "Retry" action appears (Status Bar tooltip, Sessions view welcome content, open chat editors). Automatic attempts continue every 8 s in the background; "Retry" forces an immediate attempt, including an instance restart if the process is gone.
 - The state is published to the Status Bar item (SPEC-SES-03) and to every chat editor (SPEC-CHAT-02).
 

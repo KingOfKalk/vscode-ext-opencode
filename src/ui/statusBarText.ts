@@ -19,7 +19,7 @@ export interface StatusBarView {
   tooltip: string;
   /** `accessibilityInformation.label`: the state in words (SPEC-SES-03). */
   label: string;
-  /** `statusBarItem.errorBackground`. */
+  /** `statusBarItem.errorBackground`: a real error only; restricted mode is the user's choice, not a failure. */
   error: boolean;
   /** The commands the tooltip may run. */
   commands: string[];
@@ -41,7 +41,7 @@ export function statusBarView(status: ConnectionStatus, t: Translate): StatusBar
         : state === 'disconnected'
           ? t('OpenCode disconnected')
           : untrusted
-            ? t('OpenCode error: untrusted workspace')
+            ? t('OpenCode in restricted mode')
             : t('OpenCode error');
   const text =
     state === 'connected'
@@ -52,7 +52,7 @@ export function statusBarView(status: ConnectionStatus, t: Translate): StatusBar
             : state === 'disconnected'
               ? t('disconnected')
               : untrusted
-                ? t('error: untrusted')
+                ? t('restricted')
                 : t('error')
         }`;
 
@@ -75,5 +75,11 @@ export function statusBarView(status: ConnectionStatus, t: Translate): StatusBar
     commands.push(COMMANDS.retry);
     lines.push(`[${escapeMarkdown(t('Retry'))}](command:${COMMANDS.retry})`);
   }
-  return { text, tooltip: lines.join('\n\n'), label, error: state === 'error', commands };
+  return {
+    text,
+    tooltip: lines.join('\n\n'),
+    label,
+    error: state === 'error' && !untrusted,
+    commands,
+  };
 }
