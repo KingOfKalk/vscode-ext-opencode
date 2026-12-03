@@ -6,7 +6,7 @@
 // state (elements.ts, docs/ui-elements.md); classes are for styling only, prefixed `oc-`, and
 // never name a state.
 import { useSignalEffect } from '@preact/signals';
-import { render } from 'preact';
+import { type Ref, render } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
@@ -15,6 +15,7 @@ import {
   type RunMessage,
   type ViewMessage,
   type ViewRetry,
+  type ViewSession,
   type ViewTool,
   WEBVIEW_ACTIONS,
   type WebviewAction,
@@ -46,6 +47,43 @@ function postCommand(
   args: { text?: string; block?: string; message?: string } = {},
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
+}
+
+/** The Stop buttons: in the input toolbar, in the activity row, and in the pending area. */
+type StopId = 'chat.stop' | 'chat.activity-stop' | 'chat.pending-stop';
+
+/**
+ * A Stop button (SPEC-CHAT-07): runs `opencode.chat.cancel`, which stops the session and its
+ * subagents (SPEC-SUB-05). While a Stop is under way it says "Stopping..." and does nothing, and
+ * so it does while not connected; `aria-disabled` keeps it focusable, so the focus stays on it. A
+ * function, not a component: in the input toolbar, Stop and Send are then one `button` element,
+ * which keeps the focus when the one turns into the other.
+ */
+function stopButton(
+  id: StopId,
+  session: ViewSession,
+  strings: ChatStrings,
+  connected: boolean,
+  api: WebviewApi,
+  ref?: Ref<HTMLButtonElement>,
+) {
+  const stopping = session.stopping === true;
+  const disabled = stopping || !connected;
+  return (
+    <button
+      {...elementProps(id, stopping ? 'stopping' : undefined)}
+      ref={ref}
+      class="oc-button oc-stop-button"
+      type="button"
+      aria-disabled={disabled ? 'true' : undefined}
+      onClick={() => {
+        if (!disabled) postCommand(api, session.id, WEBVIEW_ACTIONS.cancel);
+      }}
+    >
+      <Codicon id="chat.stop-icon" name="debug-stop" />
+      {stopping ? strings.stopping : strings.stop}
+    </button>
+  );
 }
 
 function Header({ state, api }: Props) {
@@ -157,18 +195,26 @@ function finished(strings: ChatStrings, turn: readonly ViewMessage[]): string {
 function Announcer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
   const last = useRef<DisplayStatus | undefined>(undefined);
+  const stopping = useRef(false);
   useSignalEffect(() => {
     const session = state.session.value;
     const strings = state.strings.value;
     if (!session || !strings) return;
     const before = last.current;
     last.current = session.status;
-    // Nothing on the first status (a restored or reopened editor) and nothing without a change.
-    if (before === undefined || before === session.status) return;
+    const stoppedBefore = stopping.current;
+    stopping.current = session.stopping === true;
+    // Nothing on the first status (a restored or reopened editor).
+    if (before === undefined) return;
     const was = ANSWERING.includes(before);
     const is = ANSWERING.includes(session.status);
     let text: string | undefined;
-    if (is && !was) {
+    if (session.stopping && !stoppedBefore) {
+      // SPEC-CHAT-07: once per Stop, whichever button or key started it.
+      text = strings.stopping;
+    } else if (before === session.status) {
+      return;
+    } else if (is && !was) {
       text = strings.answering;
     } else if (was && !is) {
       const turn = lastTurn(state.messages.peek());
@@ -259,14 +305,13 @@ function PendingArea({ state, api }: Props) {
           <p {...elementProps('chat.pending-note')} class="oc-note">
             {strings.pendingNote}
           </p>
-          <button
-            {...elementProps('chat.pending-stop')}
-            class="oc-button"
-            type="button"
-            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
-          >
-            {strings.stop}
-          </button>
+          {stopButton(
+            'chat.pending-stop',
+            session,
+            strings,
+            state.connection.value?.state === 'connected',
+            api,
+          )}
         </div>
       )}
     </div>
@@ -358,17 +403,50 @@ function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
 }
 
 /**
- * The activity row above the input box while the session or a subagent works: the running dot and
- * what happens, "Working: read src/a.ts". No live region: the announcer says when an answer starts
- * and ends (SPEC-PLAT-03), the pending area what the session waits for.
+ * Stop in the activity row while only subagents work (SPEC-CHAT-07): Send stays in the input box.
+ * When it goes with the last working subagent while it has the focus, the input box takes it.
  */
-function Activity({ state }: { state: ChatState }) {
+function ActivityStop({
+  state,
+  api,
+  session,
+  strings,
+}: {
+  state: ChatState;
+  api: WebviewApi;
+  session: ViewSession;
+  strings: ChatStrings;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = ref.current;
+    return () => {
+      if (button !== null && document.activeElement === button) state.focusRequest.value++;
+    };
+  }, [state]);
+  const connected = state.connection.value?.state === 'connected';
+  return stopButton('chat.activity-stop', session, strings, connected, api, ref);
+}
+
+/**
+ * The activity row above the input box while the session or a subagent works: the running dot and
+ * what happens, "Working: read src/a.ts", or "2 subagents are working" with Stop while only they
+ * work. No live region: the announcer says when an answer starts and ends (SPEC-PLAT-03), the
+ * pending area what the session waits for.
+ */
+function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
   const session = state.session.value;
   const strings = state.strings.value;
   const messages = state.messages.value;
-  if (!session?.busy || !strings) return null;
+  const subagents = session?.subagents ?? 0;
+  if (!session || !strings || (!session.busy && subagents === 0)) return null;
   let text = strings.answering;
-  if (session.status === 'working') {
+  if (!session.busy) {
+    text =
+      subagents === 1
+        ? strings.subagentWorking
+        : format(strings.subagentsWorking, String(subagents));
+  } else if (session.status === 'working') {
     const tool = runningTool(messages);
     if (tool) {
       text = format(
@@ -389,6 +467,9 @@ function Activity({ state }: { state: ChatState }) {
       <span {...elementProps('chat.activity-text')} class="oc-activity-text">
         {text}
       </span>
+      {!session.busy && (
+        <ActivityStop state={state} api={api} session={session} strings={strings} />
+      )}
     </p>
   );
 }
@@ -430,7 +511,7 @@ function Input(props: Props) {
   const error = state.actionError.value;
   return (
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
-      <Activity state={state} />
+      <Activity state={state} api={api} />
       <PendingArea {...props} />
       <ProviderHint {...props} />
       {!connected && (
@@ -488,15 +569,9 @@ function Input(props: Props) {
             {strings.keyHint}
           </span>
           <div {...elementProps('chat.input-status')} class="oc-input-slot" />
+          {/* Stop while the session itself works; its subagents alone leave Send here. */}
           {session?.busy ? (
-            <button
-              {...elementProps('chat.stop')}
-              class="oc-button"
-              type="button"
-              onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
-            >
-              {strings.stop}
-            </button>
+            stopButton('chat.stop', session, strings, connected, api)
           ) : (
             <button
               {...elementProps('chat.send')}

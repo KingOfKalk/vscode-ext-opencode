@@ -32,7 +32,7 @@ export interface PartsContext {
   expanded: ReadonlyMap<string, boolean>;
   /** Tool blocks whose whole output is shown. */
   showAll: ReadonlySet<string>;
-  /** The session or a subagent works: Retry waits until it is done (SPEC-CHAT-16). */
+  /** The session itself works: Retry waits until it is done (SPEC-CHAT-05, SPEC-CHAT-16). */
   busy: boolean;
   /** A Retry or "Compact and retry" is on its way: their buttons wait for its result. */
   retrying: boolean;

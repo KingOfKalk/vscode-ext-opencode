@@ -22,6 +22,35 @@
   }
 }
 
+/*
+ * Stop (SPEC-CHAT-07): a neutral button with the stop icon and a red border, the colour of Stop in
+ * VS Code's debug toolbar; high contrast keeps its contrast border. While a Stop is under way or
+ * the connection is down it does nothing (`aria-disabled`, so it keeps the focus).
+ */
+.oc-stop-button {
+  display: inline-flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+  border: 1px solid var(--vscode-debugIcon-stopForeground);
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+
+  &:hover {
+    background: var(--vscode-button-secondaryHoverBackground);
+  }
+
+  &[aria-disabled='true'] {
+    background: var(--vscode-button-secondaryBackground);
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.vscode-high-contrast .oc-stop-button,
+.vscode-high-contrast-light .oc-stop-button {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
 .oc-link-button {
   padding: 0;
   border: none;
