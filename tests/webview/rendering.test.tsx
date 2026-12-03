@@ -16,7 +16,7 @@ import { chatStrings } from '../../src/chat/strings';
 import hljs from 'highlight.js/lib/common';
 import MarkdownIt from 'markdown-it';
 import { start } from '../../src/webview/app';
-import { COPIED_MS } from '../../src/webview/markdown';
+import { COPIED_MS, lineCount } from '../../src/webview/markdown';
 import { OLDER_RETRY_MS } from '../../src/webview/history';
 import { MessageView } from '../../src/webview/parts';
 import type { WebviewApi } from '../../src/webview/state';
@@ -303,6 +303,101 @@ describe('history rendering', () => {
       ]);
       expect(screen.getByText('nolang')).toBeTruthy();
       expect(screen.getByText('Text')).toBeTruthy();
+    });
+
+    describe('line numbers (SPEC-CHAT-03 AC-4, issue #69)', () => {
+      const gutters = () =>
+        [...screen.getByRole('log').querySelectorAll('[data-oc-id="chat.code-gutter"]')].map(
+          (gutter) => gutter.textContent,
+        );
+      const codes = () => [...screen.getByRole('log').querySelectorAll('pre code')];
+
+      it('numbers every line in a gutter hidden from screen readers; the code text stays exactly the code', async () => {
+        await show([assistant('msg_1', [text(`\`\`\`ts\n${CODE}\n\`\`\``)])]);
+        const gutter = screen
+          .getByRole('log')
+          .querySelector('[data-oc-id="chat.code-gutter"]') as HTMLElement;
+        expect(gutter.textContent).toBe('1\n2');
+        expect(gutter.getAttribute('aria-hidden')).toBe('true');
+        // The gutter is beside the code, not in it: the code's text is the code only. That a
+        // mouse or keyboard selection copies no number needs a real engine (jsdom has no
+        // selection copy): an owner check until the E2E job covers it.
+        expect(codes()[0]?.textContent).toBe(CODE);
+        expect(codes()[0]?.contains(gutter)).toBe(false);
+      });
+
+      it('has as many numbers as lines: one line, a blank line, trailing line breaks, no code', async () => {
+        const block = (code: string) => `\`\`\`\n${code}\n\`\`\``;
+        await show([
+          assistant('msg_1', [
+            // A final line break ends the last line (a browser draws no line for it); a blank line is one.
+            text(
+              [block('one'), block('a\n\nc'), block('a\n'), block('a\n\n'), '```\n```'].join(
+                '\n\n',
+              ),
+            ),
+          ]),
+        ]);
+        expect(gutters()).toEqual(['1', '1\n2\n3', '1', '1\n2', '']);
+        expect(codes().map((code) => code.textContent)).toEqual([
+          'one',
+          'a\n\nc',
+          'a\n',
+          'a\n\n',
+          '',
+        ]);
+      });
+
+      it('counts the lines of the code (the trailing newline case)', () => {
+        expect(['', 'a', 'a\n', 'a\n\n', 'a\nb', '\n'].map((code) => lineCount(code))).toEqual([
+          0, 1, 1, 2, 2, 1,
+        ]);
+      });
+
+      it('numbers a tall block up to its last line', async () => {
+        const lines = Array.from({ length: 120 }, (_, index) => `line ${String(index + 1)}`);
+        await show([assistant('msg_1', [text(`\`\`\`\n${lines.join('\n')}\n\`\`\``)])]);
+        const numbers = gutters()[0]?.split('\n');
+        expect(numbers).toHaveLength(120);
+        expect(numbers?.at(0)).toBe('1');
+        expect(numbers?.at(-1)).toBe('120');
+        expect(codes()[0]?.textContent).toBe(lines.join('\n'));
+      });
+
+      it('keeps a token over several lines whole, so it is coloured on every line', async () => {
+        const code = 'const a = 1;\n/* one\n two\n three */\nconst b = 2;';
+        await show([assistant('msg_1', [text(`\`\`\`ts\n${code}\n\`\`\``)])]);
+        expect(gutters()).toEqual(['1\n2\n3\n4\n5']);
+        const comment = codes()[0]?.querySelector('.hljs-comment');
+        expect(comment?.textContent).toBe('/* one\n two\n three */');
+        expect(codes()[0]?.textContent).toBe(code);
+      });
+
+      it('numbers the block a stream is still writing, before it is highlighted', async () => {
+        const streaming = (value: string) =>
+          assistant('msg_1', [text(value, 'streaming')], { streaming: true });
+        await show([streaming('```ts\nconst a')]);
+        expect(gutters()).toEqual(['1']);
+        await patch([streaming('```ts\nconst a = 1;\nconst b = 2;')]);
+        expect(gutters()).toEqual(['1\n2']);
+        // Still plain (not highlighted), and the code is exactly what was written.
+        expect(codes()[0]?.querySelector('span')).toBeNull();
+        expect(codes()[0]?.textContent).toBe('const a = 1;\nconst b = 2;');
+      });
+
+      it('numbers each block from 1, also in reasoning', async () => {
+        await show([
+          assistant(
+            'msg_1',
+            [
+              { kind: 'reasoning', text: '```\nx\ny\nz\n```', state: 'streaming' },
+              text('```\na\nb\n```\n\n```\nc\n```'),
+            ],
+            { streaming: true },
+          ),
+        ]);
+        expect(gutters()).toEqual(['1\n2\n3', '1\n2', '1']);
+      });
     });
 
     it('copies the focused code block, else the last, when Copy Code runs from the Command Palette', async () => {

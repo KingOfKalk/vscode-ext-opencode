@@ -4,7 +4,8 @@
  */
 
 .oc-inline-code,
-.oc-code {
+.oc-code,
+.oc-code-gutter {
   font-family: var(--oc-font-mono);
   font-size: var(--oc-font-size-mono);
 }
@@ -52,6 +53,34 @@
 .oc-code-block:focus-within .oc-copy-button,
 .oc-copy-button[data-oc-state='copied'] {
   opacity: 1;
+}
+
+/* The line numbers (issue #69) beside the code; they do not scroll with it. */
+.oc-code-body {
+  display: flex;
+}
+
+/*
+ * The gutter is never part of a copied text: `user-select: none` leaves it out of a selection
+ * that spans it (Chromium), and the numbers are plain text, so no generated content is needed.
+ * Same vertical padding as the code, so a number is beside its line.
+ */
+.oc-code-gutter {
+  box-sizing: content-box;
+  flex: none;
+  min-width: var(--oc-gutter-min-width);
+  padding: var(--oc-space-1) var(--oc-gutter-gap) var(--oc-space-2) var(--oc-gutter-inset);
+  background: var(--vscode-textCodeBlock-background);
+  color: var(--vscode-editorLineNumber-foreground);
+  text-align: right;
+  white-space: pre;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.oc-code-body > .oc-code {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .oc-code {
