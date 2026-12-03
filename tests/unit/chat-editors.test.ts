@@ -16,6 +16,7 @@ import {
   type ResultMessage,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
+import { PermissionBroker } from '../../src/permissions/broker';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { SessionStore } from '../../src/store/store';
 import { type FakeWebviewPanel, mock, Uri } from './vscode-mock';
@@ -698,7 +699,16 @@ describe('ChatEditors', () => {
       const session = patches(panel()).at(-1)?.session;
       expect(session?.busy).toBeUndefined();
       expect(session?.subagents).toBe(1);
-      expect(session?.pending).toEqual([{ id: 'per_1', kind: 'permission', text: 'read .env' }]);
+      expect(session?.pending).toEqual([
+        {
+          id: 'per_1',
+          kind: 'permission',
+          text: 'read .env',
+          action: 'read',
+          targets: ['.env'],
+          subagent: 'Child',
+        },
+      ]);
     });
 
     it('SPEC-CHAT-07: says stopping while the actions say a Stop is under way, also while the tree is idle for a moment', async () => {
@@ -970,6 +980,174 @@ describe('ChatEditors', () => {
         expect(restored.disposed, JSON.stringify(state)).toBe(true);
       }
       expect(start).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('permission cards (SPEC-PERM-02, -08, SPEC-SUB-03, SPEC-PLAT-02)', () => {
+    let broker: PermissionBroker;
+    let replies: { sessionID: string; requestID: string; body: unknown }[];
+    let answer: (() => void) | undefined;
+
+    beforeEach(() => {
+      replies = [];
+      answer = undefined;
+      broker = new PermissionBroker({
+        store,
+        client: () => ({
+          replyPermission: (sessionID, requestID, body) => {
+            replies.push({ sessionID, requestID, body });
+            return new Promise<void>((resolve) => {
+              answer = resolve;
+            });
+          },
+        }),
+        log: { debug: () => undefined, warn: () => undefined },
+        t: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)])),
+      });
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        permissions: broker,
+      });
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      for (const [id, sessionID] of [
+        ['per_1', 'ses_c'],
+        ['per_2', 'ses_c'],
+        ['per_b', 'ses_b'],
+      ] as const) {
+        store.applyEvent(
+          ev('permission.asked', {
+            id,
+            sessionID,
+            action: 'shell',
+            resources: ['npm test'],
+            save: ['npm test *'],
+            source: { type: 'tool', messageID: `msg_${sessionID}`, id: `call_${id}` },
+          }),
+        );
+      }
+    });
+
+    afterEach(() => broker.dispose());
+
+    it('passes on only replies to a request pending in the tree of the chat editor, with the arguments of their action', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const command = (extra: Record<string, unknown>) =>
+        panel().receive({ type: 'command', sessionID: 'ses_a', ...extra });
+      command({ command: COMMANDS.pendingAllowOnce, request: 'per_1' });
+      command({ command: COMMANDS.pendingDeny, request: 'per_1', feedback: 'No.', step: 2 });
+      // Another session's request, an unknown one, feedback where it does not belong, a step
+      // without a request, a step that is no count: dropped.
+      command({ command: COMMANDS.pendingAllowOnce, request: 'per_b' });
+      command({ command: COMMANDS.pendingAllowOnce, request: 'per_9' });
+      command({ command: COMMANDS.pendingAllowOnce, request: 'per_1', feedback: 'x' });
+      command({ command: COMMANDS.pendingDeny, step: 2 });
+      command({ command: COMMANDS.pendingDeny, request: 'per_1', step: 0 });
+      command({ command: COMMANDS.chatRetry, request: 'per_1' });
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.pendingAllowOnce, 'ses_a', { request: 'per_1' }],
+        [COMMANDS.pendingDeny, 'ses_a', { request: 'per_1', feedback: 'No.', step: 2 }],
+      ]);
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type command: unknown-request',
+        'Dropped a chat editor message of type command: unknown-request',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+        'Dropped a chat editor message of type command: shape',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+      ]);
+    });
+
+    it("answers a subagent's request on the child's route, shows the card waiting, and reports the result", async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const reply = mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', { request: 'per_1' });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const waiting = patches(panel())
+        .at(-1)
+        ?.session?.pending?.find((p) => p.id === 'per_1');
+      expect(waiting?.sending).toBe(true);
+      expect(replies).toEqual([
+        { sessionID: 'ses_c', requestID: 'per_1', body: { decision: 'once' } },
+      ]);
+      answer?.();
+      await reply;
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'reply',
+        ok: true,
+      });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const after = patches(panel())
+        .at(-1)
+        ?.session?.pending?.find((p) => p.id === 'per_1');
+      expect(after?.sending).toBeUndefined();
+    });
+
+    it('never answers a request outside the tree of the chat editor, whoever runs the command', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', { request: 'per_b' });
+      // No chat editor of ses_b is open: nothing to answer from.
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_b', { request: 'per_b' });
+      await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', { request: 'per_x' });
+      expect(replies).toEqual([]);
+    });
+
+    it('a deny of a step with two pending requests needs the confirmed count', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', { request: 'per_1' });
+      expect(replies).toEqual([]);
+      expect(results(panel()).at(-1)).toMatchObject({
+        action: 'reply',
+        ok: false,
+        error: 'The requests of this step changed. Check them and deny again.',
+      });
+      const deny = mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', {
+        request: 'per_1',
+        feedback: ' Use the other file. ',
+        step: 2,
+      });
+      answer?.();
+      await deny;
+      expect(replies).toEqual([
+        {
+          sessionID: 'ses_c',
+          requestID: 'per_1',
+          body: { decision: 'reject', message: 'Use the other file.' },
+        },
+      ]);
+    });
+
+    it('from the Command Palette, the chat editor answers with its focused card; Focus Next reveals the chat editor named', async () => {
+      await openers.open('ses_a');
+      await mock.commands.get(COMMANDS.pendingFocusNext)?.('ses_a');
+      panel().receive({ type: 'ready' });
+      const before = posted(panel()).length;
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.();
+      await mock.commands.get(COMMANDS.pendingAllowAndSave)?.();
+      await mock.commands.get(COMMANDS.pendingDeny)?.();
+      panel().setState({ active: false });
+      await mock.commands.get(COMMANDS.pendingFocusNext)?.('ses_a');
+      expect(posted(panel()).slice(before - 1)).toEqual([
+        // After the init: the focus asked for before the webview was ready.
+        { type: 'run', protocol: PROTOCOL, action: 'focusNext' },
+        { type: 'run', protocol: PROTOCOL, action: 'allowOnce' },
+        { type: 'run', protocol: PROTOCOL, action: 'allowAndSave' },
+        { type: 'run', protocol: PROTOCOL, action: 'deny' },
+        { type: 'run', protocol: PROTOCOL, action: 'focusNext' },
+      ]);
+      expect(panel().active).toBe(true);
+      expect(replies).toEqual([]);
     });
   });
 

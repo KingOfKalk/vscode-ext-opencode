@@ -13,6 +13,7 @@ import type { SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
+import type { Decision, ReplyOptions } from '../permissions/broker';
 import type { ActionOutcome } from './actions';
 import { actionOf, checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
@@ -57,6 +58,31 @@ export interface ChatActions {
   onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
 }
 
+/**
+ * Answers to permission requests (permissions/broker.ts, `PermissionBroker`). Without it the host
+ * answers each with a failed `result`.
+ */
+export interface PermissionReplies {
+  /** The request if it is pending in the session tree of `rootID`, else undefined. */
+  pendingIn(rootID: string, requestID: string): unknown;
+  reply(
+    rootID: string,
+    requestID: string,
+    decision: Decision,
+    options?: ReplyOptions,
+  ): Promise<ActionOutcome>;
+  /** A reply to the request is on its way: its card waits. */
+  replying(requestID: string): boolean;
+  onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
+}
+
+/** The `run` action of each answer, for the commands run without a request. */
+const ANSWER_RUNS: Record<Decision, WebviewRunAction> = {
+  once: 'allowOnce',
+  always: 'allowAndSave',
+  reject: 'deny',
+};
+
 export interface ChatEditorDeps {
   extensionUri: vscode.Uri;
   store: SessionStore;
@@ -68,6 +94,8 @@ export interface ChatEditorDeps {
   actions?: ChatActions;
   /** The provider check (SPEC-CFG-09): its hint shows above the input box; it never blocks Send. */
   providers?: Pick<ProviderCheck, 'state' | 'onDidChange'>;
+  /** The permission broker (SPEC-PERM-02, -08). */
+  permissions?: PermissionReplies;
 }
 
 const TYPES = new Set([
@@ -101,6 +129,8 @@ class ChatPanel {
   ready = false;
   /** Focus the input box once the webview is ready. */
   focusPending = false;
+  /** Focus the next pending card once the webview is ready (`opencode.pending.focusNext`). */
+  cardFocusPending = false;
   /** Drafts of merged chat editors, for the webview once it is ready. */
   readonly draftsPending: string[] = [];
   /** The panel was closed: nothing is posted to it any more. */
@@ -198,6 +228,20 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.chatCompactAndRetry,
         (sessionID?: unknown, args?: unknown) => this.retry(sessionID, args, true),
       ),
+      vscode.commands.registerCommand(COMMANDS.pendingFocusNext, (sessionID?: unknown) =>
+        this.focusNextCard(sessionID),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingAllowOnce,
+        (sessionID?: unknown, args?: unknown) => this.answer('once', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingAllowAndSave,
+        (sessionID?: unknown, args?: unknown) => this.answer('always', sessionID, args),
+      ),
+      vscode.commands.registerCommand(COMMANDS.pendingDeny, (sessionID?: unknown, args?: unknown) =>
+        this.answer('reject', sessionID, args),
+      ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
       ...(deps.actions?.onDidChangeStopping
         ? [
@@ -207,6 +251,8 @@ export class ChatEditors implements vscode.Disposable {
             }),
           ]
         : []),
+      // A reply on its way, or no longer: the card waits, or not.
+      ...(deps.permissions ? [deps.permissions.onDidChangeReplying(() => this.refreshAll())] : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
@@ -429,6 +475,46 @@ export class ChatEditors implements vscode.Disposable {
     this.postResult(chat, 'retry', outcome);
   }
 
+  /**
+   * SPEC-PLAT-02: the focus goes to the next pending card. With a session ID (a notification's
+   * "Open", #80), its chat editor is revealed first; else the active chat editor's.
+   */
+  private focusNextCard(sessionID: unknown): void {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    if (typeof sessionID === 'string' && !chat.panel.active) chat.panel.reveal(undefined, false);
+    if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+    else chat.cardFocusPending = true;
+  }
+
+  /**
+   * SPEC-PERM-02, -08: answers a permission request of the chat editor of `sessionID`. The
+   * arguments come from the webview (checked, checks.ts) or from anyone who runs the command: the
+   * broker answers only a request pending in that chat editor's session tree. Without a request
+   * (the Command Palette, a keybinding), the chat editor answers with the card that has the focus.
+   */
+  private async answer(decision: Decision, sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    const request = isRecord(args) && typeof args.request === 'string' ? args.request : undefined;
+    if (request === undefined) {
+      if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: ANSWER_RUNS[decision] });
+      return;
+    }
+    const { permissions } = this.deps;
+    if (!permissions) {
+      this.postResult(chat, 'reply', { ok: false, error: t('Not connected to OpenCode.') });
+      return;
+    }
+    const options: ReplyOptions = {};
+    if (decision === 'reject' && isRecord(args)) {
+      if (typeof args.feedback === 'string') options.message = args.feedback;
+      if (typeof args.step === 'number') options.step = args.step;
+    }
+    const outcome = await permissions.reply(chat.sessionID, request, decision, options);
+    this.postResult(chat, 'reply', outcome);
+  }
+
   private async act(run: (actions: ChatActions) => Promise<ActionOutcome>): Promise<ActionOutcome> {
     const { actions } = this.deps;
     if (!actions) return { ok: false, error: t('Not connected to OpenCode.') };
@@ -550,6 +636,7 @@ export class ChatEditors implements vscode.Disposable {
         ),
         t,
         stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
+        replying: (id) => this.deps.permissions?.replying(id) ?? false,
       }),
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
@@ -583,6 +670,7 @@ export class ChatEditors implements vscode.Disposable {
       exists: (id) => this.deps.store.session(id) !== undefined,
       hasMessage: (id, messageID) =>
         this.deps.store.messages(id).some((message) => message.id === messageID),
+      hasRequest: (id, requestID) => this.deps.permissions?.pendingIn(id, requestID) !== undefined,
     });
     if (!checked.ok) {
       const type =
@@ -619,7 +707,7 @@ export class ChatEditors implements vscode.Disposable {
         this.updateInputContext();
         return;
       case 'command': {
-        const { command, sessionID, text, block } = message;
+        const { command, sessionID, text, block, request } = message;
         const fixed = actionOf(command)?.args;
         // Commands not about a chat editor (the guide, the login) get their own fixed arguments.
         if (fixed !== undefined) await vscode.commands.executeCommand(command, ...fixed);
@@ -629,7 +717,14 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { block });
         else if (message.message !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { message: message.message });
-        else await vscode.commands.executeCommand(command, sessionID);
+        else if (request !== undefined) {
+          const { feedback, step } = message;
+          await vscode.commands.executeCommand(command, sessionID, {
+            request,
+            ...(feedback === undefined ? {} : { feedback }),
+            ...(step === undefined ? {} : { step }),
+          });
+        } else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
       case 'loadOlder':
@@ -672,6 +767,10 @@ export class ChatEditors implements vscode.Disposable {
     if (chat.focusPending) {
       chat.focusPending = false;
       chat.post({ type: 'focusInput', protocol: PROTOCOL });
+    }
+    if (chat.cardFocusPending) {
+      chat.cardFocusPending = false;
+      chat.post({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
     }
   }
 }

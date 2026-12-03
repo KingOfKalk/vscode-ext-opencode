@@ -21,6 +21,8 @@ export type CreateSessionBody =
 export type PromptBody = operations['session.prompt']['requestBody']['content']['application/json'];
 export type UpdateSessionBody =
   operations['session.update']['requestBody']['content']['application/json'];
+export type PermissionReplyBody =
+  operations['session.permission.reply']['requestBody']['content']['application/json'];
 
 /** The lists of `ApiClient.catalog`, as plain JSON records (NFR-COMP-02). */
 export interface Catalog {
@@ -249,6 +251,23 @@ export class ApiClient {
   /** `GET /api/permission/request`: all pending permission requests of the instance. */
   async permissionRequests(): Promise<Json[]> {
     return records(dataOf(await this.request('GET', '/api/permission/request')));
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/permission/{requestID}/reply` (SPEC-PERM-02, SPEC-SUB-03: the
+   * route of the session that asked, also a child's). `message` goes with `reject` only. Never
+   * retried; a request that is no longer pending is 404 `PermissionNotFoundError` (SPEC-PERM-08).
+   */
+  async replyPermission(
+    sessionID: string,
+    requestID: string,
+    body: PermissionReplyBody,
+  ): Promise<void> {
+    await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionID)}/permission/${encodeURIComponent(requestID)}/reply`,
+      { body },
+    );
   }
 
   /** `GET /api/form`: all pending forms and questions of the instance. */

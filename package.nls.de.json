@@ -27,5 +27,9 @@
   "command.chat.cancel.title": "Stoppen",
   "command.chat.focusInput.title": "Eingabefeld fokussieren",
   "command.chat.retry.title": "Nachricht erneut senden",
-  "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden"
+  "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden",
+  "command.pending.focusNext.title": "Nächste offene Anfrage fokussieren",
+  "command.pending.allowOnce.title": "Einmal erlauben",
+  "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
+  "command.pending.deny.title": "Berechtigungsanfrage ablehnen"
 }

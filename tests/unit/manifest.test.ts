@@ -165,6 +165,10 @@ describe('commands', () => {
       ['opencode.chat.focusInput', 'Focus Input Box', 'OpenCode'],
       ['opencode.chat.retry', 'Retry Message', 'OpenCode'],
       ['opencode.chat.compactAndRetry', 'Compact Session and Retry Message', 'OpenCode'],
+      ['opencode.pending.focusNext', 'Focus Next Pending Request', 'OpenCode'],
+      ['opencode.pending.allowOnce', 'Allow Once', 'OpenCode'],
+      ['opencode.pending.allowAndSave', 'Allow and Save for This Project', 'OpenCode'],
+      ['opencode.pending.deny', 'Deny Permission Request', 'OpenCode'],
     ]);
   });
 
@@ -182,14 +186,20 @@ describe('commands', () => {
       { command: COMMANDS.chatFocusInput, when: inChat },
       { command: COMMANDS.chatRetry, when: inChat },
       { command: COMMANDS.chatCompactAndRetry, when: inChat },
+      { command: COMMANDS.pendingFocusNext, when: inChat },
+      { command: COMMANDS.pendingAllowOnce, when: inChat },
+      { command: COMMANDS.pendingAllowAndSave, when: inChat },
+      { command: COMMANDS.pendingDeny, when: inChat },
     ]);
   });
 
-  it('binds Enter to Send and Escape to Stop in the input box of a chat editor, rebindable (SPEC-SES-06)', () => {
-    const when = `activeWebviewPanelId == '${VIEW_TYPES.chat}' && ${CONTEXT.chatInputFocused}`;
+  it('binds Enter to Send and Escape to Stop in the input box of a chat editor, and Ctrl/Cmd+Alt+P to the next pending card in a chat editor, rebindable (SPEC-SES-06)', () => {
+    const inChat = `activeWebviewPanelId == '${VIEW_TYPES.chat}'`;
+    const when = `${inChat} && ${CONTEXT.chatInputFocused}`;
     expect(pkg.contributes.keybindings).toEqual([
       { command: COMMANDS.chatSend, key: 'enter', when },
       { command: COMMANDS.chatCancel, key: 'escape', when },
+      { command: COMMANDS.pendingFocusNext, key: 'ctrl+alt+p', mac: 'cmd+alt+p', when: inChat },
     ]);
   });
 

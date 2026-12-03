@@ -227,6 +227,15 @@ function ToolBlock({
           </span>
         )}
       </Disclosure>
+      {part.permissionNote !== undefined && (
+        // SPEC-PERM-08: the request went without an answer from here; the note stays.
+        <p
+          {...elementProps('chat.permission-note', part.permissionNote)}
+          class="oc-note oc-tool-note"
+        >
+          {strings.permissionNotes[part.permissionNote]}
+        </p>
+      )}
       {open && (
         <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>
           <p {...elementProps('chat.tool-input-label')} class="oc-detail-label">

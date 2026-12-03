@@ -125,6 +125,26 @@
         "command": "opencode.chat.compactAndRetry",
         "title": "%command.chat.compactAndRetry.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.focusNext",
+        "title": "%command.pending.focusNext.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.allowOnce",
+        "title": "%command.pending.allowOnce.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.allowAndSave",
+        "title": "%command.pending.allowAndSave.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.deny",
+        "title": "%command.pending.deny.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -137,6 +157,12 @@
         "command": "opencode.chat.cancel",
         "key": "escape",
         "when": "activeWebviewPanelId == 'opencode.chat' && opencode.chat.inputFocused"
+      },
+      {
+        "command": "opencode.pending.focusNext",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "activeWebviewPanelId == 'opencode.chat'"
       }
     ],
     "configuration": {
@@ -260,6 +286,22 @@
         },
         {
           "command": "opencode.chat.compactAndRetry",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.focusNext",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.allowOnce",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.allowAndSave",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.deny",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ]

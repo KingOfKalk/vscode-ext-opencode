@@ -58,6 +58,25 @@ export const COMMANDS = {
   chatRetry: 'opencode.chat.retry',
   /** SPEC-CHAT-16: compacts the session, then sends the message again; arguments as `chatRetry`. */
   chatCompactAndRetry: 'opencode.chat.compactAndRetry',
+  /**
+   * SPEC-PLAT-02, SPEC-SES-06: puts the focus on the next pending card of a chat editor (argument:
+   * the session ID, which also reveals its chat editor), else of the active one. Default keybinding
+   * Ctrl+Alt+P / Cmd+Alt+P.
+   */
+  pendingFocusNext: 'opencode.pending.focusNext',
+  /**
+   * SPEC-PERM-02: replies `once` to a permission request (arguments: the session ID of the chat
+   * editor and `{request}`); without them, the card that has the focus in the active chat editor.
+   */
+  pendingAllowOnce: 'opencode.pending.allowOnce',
+  /** SPEC-PERM-02: replies `always` ("Save for this project"); arguments as `pendingAllowOnce`. */
+  pendingAllowAndSave: 'opencode.pending.allowAndSave',
+  /**
+   * SPEC-PERM-02, -08: replies `reject` (arguments: the session ID and `{request, feedback?,
+   * step?}`, `step` the number of requests of the step the user confirmed); without them, the
+   * card that has the focus, with its feedback and its confirmation.
+   */
+  pendingDeny: 'opencode.pending.deny',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

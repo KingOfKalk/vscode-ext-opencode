@@ -426,9 +426,113 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       }),
     );
     expect(viewSession(store, input).pending).toEqual([
-      { id: 'per_1', kind: 'permission', text: 'read .env, a.ts' },
+      {
+        id: 'per_1',
+        kind: 'permission',
+        text: 'read .env, a.ts',
+        action: 'read',
+        targets: ['.env', 'a.ts'],
+        subagent: 'ses_c',
+      },
       { id: 'frm_1', kind: 'question', text: `${'q'.repeat(199)}…` },
     ]);
+  });
+
+  describe('permission cards (SPEC-PERM-02, -08, SPEC-SUB-03)', () => {
+    const asked = (id: string, data: Record<string, unknown>) =>
+      ev('permission.asked', { id, sessionID: 'ses_a', resources: [], ...data });
+    const source = (messageID: string, call: string) => ({ type: 'tool', messageID, id: call });
+
+    it('offers "Save for this project" with the exact patterns for shell, never for edits or `*`', () => {
+      const store = storeWith('T');
+      store.applyEvent(
+        asked('per_shell', {
+          action: 'shell',
+          resources: ['echo hi', 'ls -la'],
+          save: ['echo *', 'ls *'],
+        }),
+      );
+      store.applyEvent(asked('per_read', { action: 'read', resources: ['.env'], save: ['*'] }));
+      store.applyEvent(asked('per_edit', { action: 'edit', resources: ['a.ts'], save: ['a.ts'] }));
+      store.applyEvent(asked('per_none', { action: 'webfetch', resources: ['https://x.y/'] }));
+      store.applyEvent(
+        asked('per_wide', { action: 'shell', resources: ['x'], save: ['git *', '*'] }),
+      );
+      const pending = viewSession(store, input).pending ?? [];
+      expect(pending.map(({ id, canSave, patterns }) => ({ id, canSave, patterns }))).toEqual([
+        { id: 'per_shell', canSave: true, patterns: ['echo *', 'ls *'] },
+        { id: 'per_read', canSave: undefined, patterns: undefined },
+        { id: 'per_edit', canSave: undefined, patterns: undefined },
+        { id: 'per_none', canSave: undefined, patterns: undefined },
+        { id: 'per_wide', canSave: undefined, patterns: undefined },
+      ]);
+      expect(pending[0]).toMatchObject({ action: 'shell', targets: ['echo hi', 'ls -la'] });
+    });
+
+    it('shows a whole long target (up to 4000 characters) but cuts the name at 200', () => {
+      const store = storeWith('T');
+      const command = `npm run ${'x'.repeat(3000)}`;
+      store.applyEvent(asked('per_1', { action: 'shell', resources: [command, 'y'.repeat(5000)] }));
+      const [card] = viewSession(store, input).pending ?? [];
+      expect(card?.targets).toEqual([command, `${'y'.repeat(3999)}…`]);
+      expect(card?.text).toHaveLength(200);
+    });
+
+    it('names the other pending requests of the same step, not those of other steps or sessions', () => {
+      const store = storeWith('T');
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      store.applyEvent(
+        asked('per_1', {
+          action: 'read',
+          resources: ['.env'],
+          source: source('msg_s1', 'call_1'),
+        }),
+      );
+      store.applyEvent(
+        asked('per_2', {
+          action: 'read',
+          resources: ['.env.local'],
+          source: source('msg_s1', 'call_2'),
+        }),
+      );
+      store.applyEvent(
+        asked('per_3', { action: 'read', resources: ['b'], source: source('msg_s2', 'call_3') }),
+      );
+      // The same message ID in another session is another step.
+      store.applyEvent(
+        ev('permission.asked', {
+          id: 'per_4',
+          sessionID: 'ses_c',
+          action: 'read',
+          resources: ['c'],
+          source: source('msg_s1', 'call_4'),
+        }),
+      );
+      const steps = (viewSession(store, input).pending ?? []).map(({ id, step }) => ({ id, step }));
+      expect(steps).toEqual([
+        { id: 'per_1', step: ['read .env.local'] },
+        { id: 'per_2', step: ['read .env'] },
+        { id: 'per_3', step: undefined },
+        { id: 'per_4', step: undefined },
+      ]);
+    });
+
+    it('names the subagent by its agent, else its title; marks a card whose reply is on its way', () => {
+      const store = storeWith('T');
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', agent: 'general' }),
+      );
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_d', parentID: 'ses_c', title: 'Deep task' }),
+      );
+      store.applyEvent(asked('per_1', { sessionID: 'ses_c', action: 'shell', resources: ['x'] }));
+      store.applyEvent(asked('per_2', { sessionID: 'ses_d', action: 'shell', resources: ['y'] }));
+      const pending = viewSession(store, { ...input, replying: (id) => id === 'per_2' }).pending;
+      expect(pending?.map(({ id, subagent, sending }) => ({ id, subagent, sending }))).toEqual([
+        { id: 'per_1', subagent: 'general', sending: undefined },
+        { id: 'per_2', subagent: 'Deep task', sending: true },
+      ]);
+    });
   });
 
   it('shows a failed step with its cause and a stopped one as cancelled (SPEC-CHAT-16 AC-1)', () => {

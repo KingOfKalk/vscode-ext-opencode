@@ -7,7 +7,7 @@
 // never name a state.
 import { useSignalEffect } from '@preact/signals';
 import { type Ref, render } from 'preact';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
   MAX_PROMPT_LENGTH,
@@ -26,6 +26,7 @@ import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import type { PartsContext } from './parts';
+import { answerFocused, firstCard, focusNextCard, PermissionCard } from './permission';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
@@ -277,42 +278,67 @@ function RetryCountdown({ retry, strings }: { retry: ViewRetry; strings: ChatStr
   );
 }
 
+/** More pending requests than this, and the pending area says how many (SPEC-PERM-08). */
+const COUNT_FROM = 4;
+
 /**
- * The pending area above the input box: OpenCode retrying by itself (SPEC-CHAT-16), and the
- * permission requests and questions the session or a subagent waits for, named read-only with
- * Stop (answering comes with v0.3.0).
+ * The pending area above the input box: OpenCode retrying by itself (SPEC-CHAT-16), a card per
+ * permission request of the session or a subagent (SPEC-PERM-02, SPEC-SUB-03) in arrival order,
+ * and the questions, named read-only with Stop until #84. With more than three requests it says
+ * how many, and it scrolls (SPEC-PERM-08).
  */
 function PendingArea({ state, api }: Props) {
   const session = state.session.value;
   const strings = state.strings.value;
+  // A card that had the focus went (answered here or elsewhere): the next card takes it, or the
+  // input box when none is left.
+  const lost = useRef(false);
+  const area = useRef<HTMLDivElement>(null);
+  const focusLost = useCallback(() => {
+    lost.current = true;
+  }, []);
+  useLayoutEffect(() => {
+    if (!lost.current) return;
+    lost.current = false;
+    const next = area.current ? firstCard(area.current) : undefined;
+    if (next) next.focus();
+    else state.focusRequest.value++;
+  });
   if (!session || !strings || (!session.retry && !session.pending)) return null;
   const pending = session.pending ?? [];
+  const questions = pending.some((item) => item.kind === 'question');
+  const connected = state.connection.value?.state === 'connected';
   return (
-    <div {...elementProps('chat.pending-area')} class="oc-pending">
+    <div {...elementProps('chat.pending-area')} ref={area} class="oc-pending">
       {session.retry && <RetryCountdown retry={session.retry} strings={strings} />}
+      {pending.length >= COUNT_FROM && (
+        <p {...elementProps('chat.pending-count')} class="oc-pending-line oc-card-label">
+          {format(strings.pendingCount, String(pending.length))}
+        </p>
+      )}
       {pending.map((item) =>
         item.kind === 'permission' ? (
-          <p key={item.id} {...elementProps('chat.pending-permission')} class="oc-pending-line">
-            {format(strings.pendingPermission, item.text)}
-          </p>
+          <PermissionCard
+            key={item.id}
+            item={item}
+            strings={strings}
+            sessionID={session.id}
+            connected={connected}
+            api={api}
+            focusLost={focusLost}
+          />
         ) : (
           <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
             {format(strings.pendingQuestion, item.text)}
           </p>
         ),
       )}
-      {pending.length > 0 && (
+      {questions && (
         <div {...elementProps('chat.pending-actions')} class="oc-actions">
           <p {...elementProps('chat.pending-note')} class="oc-note">
             {strings.pendingNote}
           </p>
-          {stopButton(
-            'chat.pending-stop',
-            session,
-            strings,
-            state.connection.value?.state === 'connected',
-            api,
-          )}
+          {stopButton('chat.pending-stop', session, strings, connected, api)}
         </div>
       )}
     </div>
@@ -777,6 +803,15 @@ function run(
       return;
     case 'jumpToLatest':
       controls.jump();
+      return;
+    // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
+    case 'focusNext':
+      focusNextCard(root);
+      return;
+    case 'allowOnce':
+    case 'allowAndSave':
+    case 'deny':
+      answerFocused(root, message.action);
       return;
     case 'send': {
       // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
