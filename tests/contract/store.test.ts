@@ -432,8 +432,13 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
       }),
     ).toBe('empty');
     const catalog = await settled(setup, (found) => {
-      const { connections } = recordOf(found, PROVIDER);
-      return Array.isArray(connections) && connections.length === 1;
+      // The connection and the model are listed separately: wait for both.
+      const { connections, models } = recordOf(found, PROVIDER);
+      return (
+        Array.isArray(connections) &&
+        connections.length === 1 &&
+        models.some((model) => model.id === MODEL)
+      );
     });
     const { connections, models } = recordOf(catalog, PROVIDER);
     expect(connections).toEqual([{ type: 'env', name: KEY_VARIABLE }]);
@@ -469,8 +474,13 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
           providers: { probe: provider(url) },
         }),
       });
-      // Not "the check is ok" alone: it can be ok on the stage that still lists `opencode`.
-      const catalog = await settled(setup, (found) => providerIDs(found).join() === 'probe');
+      // Not "the check is ok" alone: it can be ok on the stage that still lists `opencode`. And not
+      // the provider alone: on a loaded runner it is listed before its model.
+      const catalog = await settled(
+        setup,
+        (found) =>
+          providerIDs(found).join() === 'probe' && recordOf(found, 'probe').models.length > 0,
+      );
       const { provider: listed, connections, models } = recordOf(catalog, 'probe');
       expect(listed).toMatchObject({ id: 'probe', activation: 'enabled' });
       // No login of any kind: the rule that counts it is "OpenCode reports it enabled".
@@ -483,7 +493,11 @@ describe.each(TARGETS)('OpenCode $version: Sessions view', ({ binary, version })
 
   it('SPEC-CFG-09 (b): the free built-in provider with nothing configured is listed offline, so the check is ok', async () => {
     const setup = await connect(binary, version, { mockKey: false, userConfig: () => ({}) });
-    const catalog = await settled(setup, (found) => providerIDs(found).includes('opencode'));
+    const catalog = await settled(
+      setup,
+      (found) =>
+        providerIDs(found).includes('opencode') && recordOf(found, 'opencode').models.length > 0,
+    );
     const { provider, connections, models } = recordOf(catalog, 'opencode');
     expect(provider).toMatchObject({ id: 'opencode', activation: 'enabled' });
     expect(connections ?? []).toEqual([]);

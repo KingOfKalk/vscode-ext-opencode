@@ -238,7 +238,14 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       name: 'Mock LLM',
       settings: { baseURL: mock.url },
     });
-    const models = await instance.api('GET', `/api/model${at}`);
+    // The provider can be listed before its model: wait for the model too.
+    const models = await eventually('the mock model is listed', async () => {
+      const found = await instance.api('GET', `/api/model${at}`);
+      const listed = (found.body.data as any[] | undefined)?.some(
+        (entry) => entry.providerID === PROVIDER,
+      );
+      return listed ? found : undefined;
+    });
     expect(models.status).toBe(200);
     const model = (models.body.data as any[]).find((entry) => entry.providerID === PROVIDER);
     expect(model).toMatchObject({
