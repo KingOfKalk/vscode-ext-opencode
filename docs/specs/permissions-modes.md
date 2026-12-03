@@ -150,6 +150,14 @@ Goal: every edit-tool call waits for the user, without weakening any deny rule.
 - AC-1 Given the chat editor is in a background tab, when the task finishes, then a Notification "<title>: finished" with "Open" appears.
 - AC-2 Given an unattended session whose chat editor is visible, when it finishes, then the Notification appears anyway.
 
+**How v0.3.0 builds it** (`src/notify/signals.ts`, `taskEnd.ts`, `notifier.ts`; the first two are pure):
+
+- `Notifier` watches the store (kinds `sessions`, `status`, `permissions`, `forms`, `flags`, `inbox`). `SignalDetector` turns the changes into signals: a **new** permission request ("needs your approval"), form ("asks a question"), or a `review` flag turned on ("waits for review"), in the session or one of its subagents; a turn that ended `failed` ("failed", the session's `time.idle` moved with the outcome `failed`); and a **finished** task (SPEC-SUB-04, below). What was pending when the first snapshot of a connection arrived is not news; later resyncs signal only what is new.
+- A task that ended is told as "finished" only if the root's last turn `succeeded` and the session does not wait for review: a failed task has told so, a stopped one (outcome `interrupted`) needs no word, and a review hold says so instead.
+- The Notification is shown if the unattended flag is set on the session or one of its ancestors, or none of the chat editors of the session and its ancestors is visible (`WebviewPanel.visible`; the pending area of a root shows its subagents' requests, SPEC-SUB-03), or the window has no focus (`window.state.focused`). The unattended flag is `flags.unattended` of the store; #81 only has to set it.
+- The text is the title of the root session (shortened to 60 characters, on one line, "Untitled session" without one) and for a subagent " (<agent>)" after it. Only the title and the kind: no prompt, tool output, form answer or failure cause (SPEC-PLAT-04; the specified "failed: <cause>" is not built, because the cause can carry such text), and the log has only the kind. A failure is an error message, a finished task an information message, the rest warnings. "Open" opens the root's chat editor with `target: 'pending'` for the kinds that need the user (see SPEC-SES-04), else with the default focus.
+- One per session: signals of one root that arise in one store change collapse into the newest, and each signal is shown once. VS Code has no API to withdraw a Notification, so an older one that is still on screen stays until closed; its "Open" works.
+
 ## SPEC-PERM-08 Answered elsewhere, withdrawn, several pending
 
 **Traces:** FR-PERM-10, FR-PERM-11

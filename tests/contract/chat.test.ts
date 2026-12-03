@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { RECHECK_MS } from '../../src/chat/cancel';
 import { viewMessage, viewSession } from '../../src/chat/view';
+import { type Signal, SignalDetector } from '../../src/notify/signals';
 import type { RetryInfo } from '../../src/store/store';
 import { format } from '../unit/l10n-format';
 import { cleanUp, sleep } from './harness';
@@ -289,6 +290,60 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
         duration: run(setup, child()),
       });
       expect(run(setup, child())).toBeGreaterThan(0);
+      actions.dispose();
+    });
+
+    it('SPEC-SUB-04 AC-1: the task ends 1 s after the subagent and the parent follow-up turn are both idle, not when the parent turn ends', async () => {
+      const setup = await connect(binary, version);
+      const { store, mock } = setup;
+      const parent = await newSession(setup);
+      store.registerOpenSessions(() => [parent]);
+      const actions = actionsOf(setup);
+      let answerChild = () => {};
+      const childMayAnswer = new Promise<void>((resolve) => {
+        answerChild = resolve;
+      });
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started a subagent.' },
+        { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+      );
+      const detector = new SignalDetector();
+      const ended: Signal[] = [];
+      detector.update(store, Date.now(), true);
+      store.onDidChange(() => {
+        detector.update(store, Date.now());
+      });
+      await actions.send(parent, 'PARENT');
+      const child = () => store.descendants(parent)[0]?.id ?? '';
+      await until(
+        'the parent is idle while its subagent works',
+        () => idle(setup, parent)() && child() !== '' && store.serverStatus(child()) !== 'idle',
+      );
+      // The parent turn ended, a subagent still works: no end, however long it takes.
+      await sleep(1_500);
+      expect(detector.due(store, Date.now())).toEqual([]);
+
+      answerChild();
+      await until('the subagent ended', () => store.serverStatus(child()) === 'idle');
+      // The result starts a follow-up turn of the parent; the task ends with it.
+      await until('the parent answered the result', () => !store.treeBusy(parent));
+      await until('the task ended', () => {
+        ended.push(...detector.due(store, Date.now()));
+        return ended.length > 0;
+      });
+      expect(ended).toEqual([{ kind: 'finished', sessionID: parent, rootID: parent }]);
+      // Not before the whole tree had been idle for 1 s.
+      const lastIdle = Math.max(
+        store.session(parent)?.time.idle ?? 0,
+        store.session(child())?.time.idle ?? 0,
+      );
+      expect(Date.now() - lastIdle).toBeGreaterThanOrEqual(950);
+      expect(store.session(parent)?.outcome).toBe('succeeded');
       actions.dispose();
     });
 

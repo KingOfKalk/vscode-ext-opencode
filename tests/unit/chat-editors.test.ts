@@ -310,6 +310,41 @@ describe('ChatEditors', () => {
       expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
     });
 
+    it('opens with the pending area as the target: the focus goes where the user acts (SPEC-SES-04 AC-1)', async () => {
+      await openers.open('ses_a', 'pending');
+      panel().receive({ type: 'ready' });
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'focusInput']);
+      // An open chat editor is revealed and focused the same way.
+      await openers.open('ses_a', 'pending');
+      expect(panel().revealed).toEqual([[undefined, false]]);
+      expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
+    });
+
+    it('says whether a chat editor is on screen (SPEC-PERM-07)', async () => {
+      expect(editors.isVisible('ses_a')).toBe(false);
+      await openers.open('ses_a');
+      expect(editors.isVisible('ses_a')).toBe(true);
+      expect(editors.isVisible('ses_b')).toBe(false);
+      panel().setState({ visible: false });
+      expect(editors.isVisible('ses_a')).toBe(false);
+      panel().setState({ visible: true });
+      expect(editors.isVisible('ses_a')).toBe(true);
+      panel().dispose();
+      expect(editors.isVisible('ses_a')).toBe(false);
+    });
+
+    it('reports a chat editor that opens or closes (the Status Bar counts them)', async () => {
+      const changes = vi.fn<() => void>();
+      editors.onDidChangeOpenSessions(changes);
+      await openers.open('ses_a');
+      await openers.open('ses_a');
+      expect(changes).toHaveBeenCalledTimes(1);
+      await openers.open('ses_b');
+      expect(changes).toHaveBeenCalledTimes(2);
+      panel().dispose();
+      expect(changes).toHaveBeenCalledTimes(3);
+    });
+
     it('sends store changes as patches at most every 50 ms (SPEC-API-10)', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

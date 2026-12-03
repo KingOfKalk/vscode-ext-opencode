@@ -87,6 +87,15 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 - AC-3 Given a workspace in restricted mode, then the item shows "restricted" with no background colour, its tooltip offers "Manage Workspace Trust", and a failed instance still shows "error" on `statusBarItem.errorBackground`.
 - AC-2 Given the connection drops, then the item text shows "connecting" within 1 s.
 
+**How v0.3.0 builds it** (`src/ui/statusBar.ts`, `statusBarText.ts`, `sessionOverview.ts`):
+
+- The counts come from the session store, for the sessions of the session root folder (SPEC-INST-12; archived roots out), root and child alike. "Open" is `SessionStore.openSessions()`; "working" counts root sessions with the server status `busy` or `retry` (a subagent is in the fourth count, not in this one); "waiting" counts sessions of any depth in a waiting display status (SPEC-API-06), the same number as the badge (SPEC-SES-05); "subagents" counts child sessions of any depth that are `busy` or `retry` (`runningChildren`, SPEC-SUB-04). A working session that waits for a permission counts as working and as waiting.
+- The text is `$(hubot) $(window) 3  $(sync) 1  $(bell) 2  $(organization) 1`, only while connected. In the other connection states the text, the label and the colours are those of the connection alone (no counts, no warning colour), and the error and restricted rules stay as above. The warning background needs "connected" and waiting > 0.
+- The tooltip table has the columns Session, Status and Subagents, one row per session (root or child) with an open chat editor, working or waiting, the waiting ones first, then the working ones, then the rest by last activity, at most ten rows and "and n more". A child's row is named "<parent title> (<agent>)", or "<parent title> (<own title>)" without an agent. Titles are escaped as Markdown and may not break the row.
+- The item redraws at once on every connection change and at most every 250 ms on store changes of the kinds `sessions`, `status`, `permissions`, `forms` and `flags` (SPEC-API-10); a chat editor that opens or closes redraws it too (`ChatEditors.onDidChangeOpenSessions`).
+- The label reads "OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running": the open count always, the others when above zero.
+- Clicking the item runs `opencode.session.quickPick` (SPEC-SES-04).
+
 ## SPEC-SES-04 Quick Pick of sessions
 
 **Traces:** FR-UI-09
@@ -98,6 +107,11 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 
 - AC-1 Given one waiting session among five, when the user clicks the Status Bar item, then the waiting session is the first item, and Enter opens it with the pending card focused.
 
+**How v0.3.0 builds it** (`pickEntries` in `sessionOverview.ts`, `quickPick` in `sessions/commands.ts`):
+
+- The command is `opencode.session.quickPick` (title "Show Sessions"). The entries are the sessions of the session root folder, root and child (a child shows its own title, and its subagent name before the time in the description). Order: waiting first, the longest wait first (the extension records when it first saw each session waiting, `WaitClock`: the store has no time for a request), then working, then the rest, newest activity first within each group (ties by ID). The label has the status icon and the title (codicon syntax in a title is escaped), the description the relative time, the detail the status in words. No session: "There are no sessions yet." as an information message.
+- Choosing an entry opens its chat editor through the `SessionOpeners` seam with `target: 'pending'` for a waiting session (the input box otherwise). `ChatEditors.focusPending` is the one hook for "focus what waits": until the permission cards exist (#79) the pending area names the requests read-only and has nothing to focus, so it focuses the input box; #79 focuses the first card there. No webview change.
+
 ## SPEC-SES-05 Activity Bar badge
 
 **Traces:** FR-UI-10, FR-PERM-02
@@ -107,6 +121,8 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 **Acceptance criteria**
 
 - AC-1 Given a permission request arrives, then the badge shows 1 until it is answered.
+
+**How v0.3.0 builds it** (`SessionsView.updateBadge`): the number is `waitingIDs` (`sessionOverview.ts`): sessions of the session root folder, root and child, in a waiting display status; a session with three requests counts once. The tooltip is "1 session waiting for you" or "n sessions waiting for you". With none the badge is set to `undefined`, which removes it (the same as `value: 0`). It is updated with the throttled refresh of the view (SPEC-API-10) and only when the number changed. The contract test `SPEC-SES-05 AC-1` runs a real permission request, its answer and the task end.
 
 ## SPEC-SES-06 Commands and keybindings
 

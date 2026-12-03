@@ -84,6 +84,14 @@ describe('SessionOpeners (the seam of the chat editor)', () => {
     one.dispose();
     await openers.open('a');
     expect(first).not.toHaveBeenCalled();
-    expect(second).toHaveBeenCalledWith('a');
+    expect(second).toHaveBeenCalledWith('a', undefined);
+  });
+
+  it('hands the target (what to focus) to the opener', async () => {
+    const openers = new SessionOpeners();
+    const opener = vi.fn();
+    openers.register(opener);
+    await openers.open('a', 'pending');
+    expect(opener).toHaveBeenCalledWith('a', 'pending');
   });
 });

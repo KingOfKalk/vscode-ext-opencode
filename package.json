@@ -72,6 +72,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.session.quickPick",
+        "title": "%command.session.quickPick.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.guide.open",
         "title": "%command.guide.open.title%",
         "category": "OpenCode"

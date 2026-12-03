@@ -143,5 +143,22 @@
   "Agent": "Agent",
   "Being written": "Being written",
   "Working...": "Working...",
-  "Waiting for you": "Waiting for you"
+  "Waiting for you": "Waiting for you",
+  "{0} open": "{0} open",
+  "{0} working": "{0} working",
+  "{0} waiting for you": "{0} waiting for you",
+  "{0} subagent running": "{0} subagent running",
+  "{0} subagents running": "{0} subagents running",
+  "Session": "Session",
+  "Status": "Status",
+  "Subagents": "Subagents",
+  "and {0} more": "and {0} more",
+  "{0} session waiting for you": "{0} session waiting for you",
+  "{0} sessions waiting for you": "{0} sessions waiting for you",
+  "{0}: finished": "{0}: finished",
+  "{0}: failed": "{0}: failed",
+  "{0}: needs your approval": "{0}: needs your approval",
+  "{0}: asks a question": "{0}: asks a question",
+  "{0}: waits for review": "{0}: waits for review",
+  "Open": "Open"
 }

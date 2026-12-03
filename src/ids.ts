@@ -16,6 +16,11 @@ export const COMMANDS = {
   sessionNew: 'opencode.session.new',
   /** SPEC-SES-02, SPEC-SES-06: a row click, or a Quick Pick without a session ID. */
   sessionOpen: 'opencode.session.open',
+  /**
+   * SPEC-SES-04, SPEC-SES-06: the Quick Pick of the sessions, waiting ones first; the click on the
+   * Status Bar item runs it. Choosing a waiting session opens its chat editor with what waits focused.
+   */
+  sessionQuickPick: 'opencode.session.quickPick',
   /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
   guideOpen: 'opencode.guide.open',
   /**

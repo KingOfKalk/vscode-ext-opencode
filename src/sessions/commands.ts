@@ -1,11 +1,13 @@
-// The session commands (SPEC-SES-02, SPEC-SES-06): `opencode.session.new` and
-// `opencode.session.open`, plus the command the welcome content uses to open the user guide. What
-// they do is in actions.ts; this file connects it to the VS Code API.
+// The session commands (SPEC-SES-02, -04, SPEC-SES-06): `opencode.session.new`,
+// `opencode.session.open` and `opencode.session.quickPick` (the click on the Status Bar item), plus
+// the command the welcome content uses to open the user guide. What they do is in actions.ts and
+// ui/sessionOverview.ts; this file connects it to the VS Code API.
 import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
+import type { PickEntry } from '../ui/sessionOverview';
 import type { SessionRow } from '../ui/sessionRows';
 import { type CreateOutcome, createSession, type SessionOpeners } from './actions';
 
@@ -21,6 +23,8 @@ export interface SessionCommandDeps {
   ensureInstance(): Promise<RunningInstance | undefined>;
   /** The rows of the Sessions view, in its order. */
   rows(): readonly SessionRow[];
+  /** The sessions of the Quick Pick in its order (SPEC-SES-04). */
+  pickEntries(): readonly PickEntry[];
   openGuide(section: string): Promise<void>;
 }
 
@@ -36,6 +40,7 @@ export function registerSessionCommands(deps: SessionCommandDeps): vscode.Dispos
     vscode.commands.registerCommand(COMMANDS.sessionOpen, (sessionID?: unknown) =>
       openSession(deps, sessionID),
     ),
+    vscode.commands.registerCommand(COMMANDS.sessionQuickPick, () => quickPick(deps)),
     vscode.commands.registerCommand(COMMANDS.guideOpen, (section?: unknown) => {
       // Only the anchors we know: a command link in a Markdown text must not open anything else.
       const known = Object.values<string>(GUIDE_SECTIONS);
@@ -99,4 +104,28 @@ async function openSession(deps: SessionCommandDeps, sessionID: unknown): Promis
     { placeHolder: t('Select a session to open') },
   );
   if (picked) await deps.openers.open(picked.id);
+}
+
+/**
+ * SPEC-SES-04: the click on the Status Bar item. All sessions, those waiting for the user first;
+ * choosing one opens its chat editor, and for a waiting one it focuses what waits.
+ */
+async function quickPick(deps: SessionCommandDeps): Promise<void> {
+  const entries = deps.pickEntries();
+  if (entries.length === 0) {
+    void vscode.window.showInformationMessage(t('There are no sessions yet.'));
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(
+    entries.map((entry) => ({
+      // A title like "$(rocket) x" would draw an icon: escape the codicon syntax.
+      label: `$(${entry.icon}) ${escapeCodicons(entry.label)}`,
+      description: entry.description,
+      detail: entry.detail,
+      id: entry.id,
+      waiting: entry.waiting,
+    })),
+    { placeHolder: t('Select a session to open'), matchOnDescription: true },
+  );
+  if (picked) await deps.openers.open(picked.id, picked.waiting ? 'pending' : undefined);
 }

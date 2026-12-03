@@ -7,8 +7,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClient } from '../../src/api/client';
 import { judgeCatalog } from '../../src/api/providers';
+import { type Signal, SignalDetector } from '../../src/notify/signals';
 import { createSession } from '../../src/sessions/actions';
+import { statusSummary, waitingIDs } from '../../src/ui/sessionOverview';
 import { sessionRows } from '../../src/ui/sessionRows';
+import { statusBarView } from '../../src/ui/statusBarText';
 import { welcomeState } from '../../src/ui/sessionsWelcome';
 import { format } from '../unit/l10n-format';
 import { cleanUp, eventually, KEY_VARIABLE, MODEL, PROVIDER, type Sandbox, sleep } from './harness';
@@ -221,6 +224,69 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     expect(store.permissions()).toEqual([]);
     await until('the turn is over in the store', idle(setup, id));
     expect(store.displayStatus(id)).toBe('done');
+  });
+
+  it('SPEC-SES-05 AC-1, SPEC-SES-03, SPEC-PERM-07, SPEC-SUB-04: a permission request shows in the badge and the waiting count, a notification signal fires, and all go to 0 when it is answered; the task ends 1 s after the turn', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection, sandbox } = setup;
+    writeEnv(sandbox);
+    const root = sandbox.work;
+    const id = await newSession(setup);
+    const detector = new SignalDetector();
+    const signals: Signal[] = [];
+    const ended: Signal[] = [];
+    detector.update(store, Date.now(), true);
+    store.onDidChange(() => {
+      signals.push(...detector.update(store, Date.now()));
+    });
+    expect(waitingIDs(store, root)).toEqual([]);
+    expect(statusSummary(store, root, format)).toMatchObject({ working: 0, waiting: 0 });
+
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('SECRET'), notAfterTool),
+        calls: [{ name: 'read', args: { path: '.env' } }],
+      },
+      { kind: 'text', when: both(fromUser('SECRET'), afterTool), text: 'Done.' },
+    );
+    await connection.client?.prompt(id, { text: 'SECRET' });
+    await until('the request is pending', () => store.permissions(id).length === 1);
+    // The badge counts 1, the Status Bar counts the session as working and as waiting.
+    expect(waitingIDs(store, root)).toEqual([id]);
+    expect(statusSummary(store, root, format)).toMatchObject({ working: 1, waiting: 1 });
+    expect(
+      statusBarView({ state: 'connected' }, format, statusSummary(store, root, format)),
+    ).toMatchObject({
+      warning: true,
+    });
+    // The signal names the request, not its content.
+    expect(signals).toEqual([{ kind: 'approval', sessionID: id, rootID: id }]);
+    // The task does not end while the turn waits.
+    await sleep(1_200);
+    expect(detector.due(store, Date.now())).toEqual([]);
+
+    const request = store.permissions(id)[0];
+    await connection.client?.request(
+      'POST',
+      `/api/session/${id}/permission/${request?.id ?? ''}/reply`,
+      { body: { decision: 'once' } },
+    );
+    await until('the request is answered', () => store.permissions().length === 0);
+    // Badge and count go 1 -> 0.
+    expect(waitingIDs(store, root)).toEqual([]);
+    expect(statusSummary(store, root, format).waiting).toBe(0);
+    await until('the turn ended', idle(setup, id));
+    expect(statusSummary(store, root, format)).toMatchObject({ working: 0, waiting: 0 });
+
+    // The task ends once the tree has been idle for 1 s (SPEC-SUB-04), and ended well.
+    await until('the task ended', () => {
+      ended.push(...detector.due(store, Date.now()));
+      return ended.length > 0;
+    });
+    expect(ended).toEqual([{ kind: 'finished', sessionID: id, rootID: id }]);
+    // No other signal on the way: no failure, no second approval.
+    expect(signals).toEqual([{ kind: 'approval', sessionID: id, rootID: id }]);
   });
 
   it('shows the final answer of a turn that ended during a disconnect (SPEC-API-05 AC-3)', async () => {

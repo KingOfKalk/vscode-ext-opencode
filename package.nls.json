@@ -27,5 +27,6 @@
   "command.chat.cancel.title": "Stop",
   "command.chat.focusInput.title": "Focus Input Box",
   "command.chat.retry.title": "Retry Message",
-  "command.chat.compactAndRetry.title": "Compact Session and Retry Message"
+  "command.chat.compactAndRetry.title": "Compact Session and Retry Message",
+  "command.session.quickPick.title": "Show Sessions"
 }

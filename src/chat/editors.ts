@@ -9,7 +9,7 @@ import { isRecord } from '../api/json';
 import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
-import type { SessionOpeners } from '../sessions/actions';
+import type { OpenTarget, SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
@@ -153,11 +153,15 @@ export class ChatEditors implements vscode.Disposable {
   private active: string | undefined;
   /** The session of the active chat editor changed (undefined: no chat editor is active). */
   readonly onDidChangeActiveSession = this.activeEmitter.event;
+  private readonly openEmitter = new vscode.EventEmitter<void>();
+  /** A chat editor opened or closed: the Status Bar counts the open ones (SPEC-SES-03). */
+  readonly onDidChangeOpenSessions = this.openEmitter.event;
 
   constructor(private readonly deps: ChatEditorDeps) {
     this.disposables.push(
       this.activeEmitter,
-      deps.openers.register((sessionID) => this.open(sessionID)),
+      this.openEmitter,
+      deps.openers.register((sessionID, target) => this.open(sessionID, target)),
       // SPEC-API-05 step 3: every resync fetches the history of the open chat editors.
       deps.store.registerOpenSessions(() => this.panels.keys()),
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPES.chat, {
@@ -225,15 +229,24 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
+   * Whether the chat editor of a session is on screen (SPEC-PERM-07: no Notification for what the
+   * user sees). False for a hidden tab and for a session without a chat editor.
+   */
+  isVisible(sessionID: string): boolean {
+    return this.panels.get(sessionID)?.panel.visible ?? false;
+  }
+
+  /**
    * Opens the chat editor of a session (SPEC-CHAT-01): reveals the one that is open (AC-1), else
    * opens a new one in the active editor group. Either way the input box gets the focus
-   * (SPEC-SES-02 AC-1).
+   * (SPEC-SES-02 AC-1), or, for the target `pending` (the Quick Pick and the Notifications,
+   * SPEC-SES-04, SPEC-PERM-07), what waits for the user.
    */
-  open(sessionID: string): void {
+  open(sessionID: string, target?: OpenTarget): void {
     const existing = this.panels.get(sessionID);
     if (existing) {
       existing.panel.reveal(undefined, false);
-      this.focusInput(existing);
+      this.focusTarget(existing, target);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
@@ -248,7 +261,7 @@ export class ChatEditors implements vscode.Disposable {
       },
     );
     const chat = this.attach(sessionID, panel);
-    this.focusInput(chat);
+    this.focusTarget(chat, target);
   }
 
   /**
@@ -312,6 +325,7 @@ export class ChatEditors implements vscode.Disposable {
   private attach(sessionID: string, panel: vscode.WebviewPanel): ChatPanel {
     const chat = new ChatPanel(sessionID, panel, (target) => this.flush(target));
     this.panels.set(sessionID, chat);
+    this.openEmitter.fire();
     const { webview } = panel;
     const base = vscode.Uri.joinPath(this.deps.extensionUri, ...WEBVIEW_DIR);
     webview.html = chatPage({
@@ -336,6 +350,7 @@ export class ChatEditors implements vscode.Disposable {
         if (this.panels.get(sessionID) === chat) this.panels.delete(sessionID);
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         this.activeChanged();
+        this.openEmitter.fire();
       }),
     );
     this.updateTab(chat);
@@ -362,6 +377,20 @@ export class ChatEditors implements vscode.Disposable {
   private addDraft(chat: ChatPanel, text: string): void {
     if (chat.ready) chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
     else chat.draftsPending.push(text);
+  }
+
+  private focusTarget(chat: ChatPanel, target: OpenTarget | undefined): void {
+    if (target === 'pending') this.focusPending(chat);
+    else this.focusInput(chat);
+  }
+
+  /**
+   * The hook for what waits for the user (SPEC-SES-04 AC-1). The pending area names the requests
+   * read-only and has no control to focus before the permission cards (#79) exist, so the input
+   * box, the next place the user acts, gets the focus; #79 focuses the first card here.
+   */
+  private focusPending(chat: ChatPanel): void {
+    this.focusInput(chat);
   }
 
   private focusInput(chat: ChatPanel): void {

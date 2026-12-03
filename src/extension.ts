@@ -4,7 +4,9 @@ import { ChatEditors } from './chat/editors';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
+import { Notifier } from './notify/notifier';
 import { registerSessionCommands } from './sessions/commands';
+import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { buildCommit, extensionVersionLabel, serverVersion, versionMessage } from './version';
 
@@ -51,9 +53,26 @@ export function activate(context: vscode.ExtensionContext): void {
     actions,
     providers: host.providers,
   });
+  // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
+  const waits = new WaitClock();
+  const watchWaits = () => waits.update(instance.store.waitingSessions(), Date.now());
+  watchWaits();
+  const notifier = new Notifier({
+    store: instance.store,
+    chats,
+    openers: instance.openers,
+    logger: instance.logger,
+  });
   context.subscriptions.push(
     sessions,
     chats,
+    notifier,
+    instance.store.onDidChange((change) => {
+      const waiting = ['status', 'permissions', 'forms', 'flags', 'sessions'] as const;
+      if (change.reset || waiting.some((kind) => change.kinds.has(kind))) watchWaits();
+    }),
+    // The Status Bar counts the open chat editors (SPEC-SES-03).
+    chats.onDidChangeOpenSessions(() => instance.statusBar.refresh()),
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
@@ -64,6 +83,14 @@ export function activate(context: vscode.ExtensionContext): void {
       rootFolder: () => host?.rootFolder() ?? '',
       ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
       rows: () => sessions.rows,
+      pickEntries: () =>
+        pickEntries(instance.store, {
+          root: instance.rootFolder(),
+          now: Date.now(),
+          language: vscode.env.language,
+          t,
+          waits,
+        }),
       openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
