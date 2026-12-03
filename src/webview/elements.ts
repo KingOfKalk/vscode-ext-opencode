@@ -72,6 +72,8 @@ export const ELEMENT_STATES = {
   'chat.copy-status': [],
   'chat.copy-code': ['copied'],
   'chat.copy-icon': [],
+  'chat.code-body': [],
+  'chat.code-gutter': [],
   'chat.code': [],
   'chat.code-text': [],
   'chat.code-token': [],

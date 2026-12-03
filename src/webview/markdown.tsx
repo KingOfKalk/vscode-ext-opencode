@@ -267,8 +267,35 @@ function CopyButton({ code, context }: { code: string; context: MarkdownContext 
 }
 
 /**
+ * How many lines of code a block shows: its line breaks plus one, where a final line break ends
+ * the last line instead of starting another (a browser draws no empty line for it); no code has
+ * no line.
+ */
+export function lineCount(code: string): number {
+  if (code === '') return 0;
+  return code.split('\n').length - (code.endsWith('\n') ? 1 : 0);
+}
+
+/** The text of the gutter: the numbers 1 to the line count, one per line. */
+function gutterText(code: string): string {
+  return Array.from({ length: lineCount(code) }, (_, index) => String(index + 1)).join('\n');
+}
+
+/**
  * A code block (SPEC-CHAT-03): the language, a Copy button (exactly the code, through the
- * host: `opencode.chat.copyCode`, AC-1), and the code, highlighted.
+ * host: `opencode.chat.copyCode`, AC-1), and the code, highlighted, with line numbers (issue #69).
+ *
+ * The line numbers are never part of what is copied (a mouse or keyboard selection with Ctrl+C or
+ * Cmd+C, the context menu, Copy): they are a gutter beside the code, not inside it. The gutter is
+ * one element of its own with `user-select: none` (styles/code.css), and the webview engine
+ * (Chromium) leaves such an element out of a copied selection that spans it. It is `aria-hidden`,
+ * so a screen reader does not read the numbers. The `code` element holds exactly the code, as
+ * before, so its text stays right for Copy and for "OpenCode: Copy Code". Why not CSS counters in
+ * `::before` of per-line spans: that needs the highlighted tokens split at line breaks (a block
+ * comment or template string spans lines and must keep its colour on every line), and the lines
+ * would then be elements to join again; the gutter leaves the token tree as it is. The gutter sits
+ * outside the scrolling `pre`, so it stays in place while long lines scroll sideways, and both
+ * share the font and line height, so a number is always beside its line.
  */
 export function CodeBlock({
   code,
@@ -286,6 +313,7 @@ export function CodeBlock({
     () => (highlighted ? highlight(code, language) : [code]),
     [code, language, highlighted],
   );
+  const gutter = useMemo(() => gutterText(code), [code]);
   return (
     <div
       {...elementProps('chat.code-block')}
@@ -301,11 +329,16 @@ export function CodeBlock({
         </span>
         <CopyButton code={code} context={context} />
       </div>
-      <pre {...elementProps('chat.code')} class="oc-code">
-        <code {...elementProps('chat.code-text')}>
-          <CodeNodes nodes={nodes} />
-        </code>
-      </pre>
+      <div {...elementProps('chat.code-body')} class="oc-code-body">
+        <div {...elementProps('chat.code-gutter')} class="oc-code-gutter" aria-hidden="true">
+          {gutter}
+        </div>
+        <pre {...elementProps('chat.code')} class="oc-code">
+          <code {...elementProps('chat.code-text')}>
+            <CodeNodes nodes={nodes} />
+          </code>
+        </pre>
+      </div>
     </div>
   );
 }

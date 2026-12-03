@@ -78,7 +78,9 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.copy-status` | Copied | code block header, left of Copy | a polite live region (`role="status"`): "Copied" for 2 s after a click on Copy, else empty | – |
 | `chat.copy-code` | Copy | code block header | an icon button named "Copy code": runs `opencode.chat.copyCode` with exactly the code. Shown while the pointer is over the code block or the button has the focus; hidden by opacity only, so Tab reaches it. `copied`: for 2 s after a click, with a check mark | `copied` |
 | `chat.copy-icon` | Copy icon | Copy | the codicon `copy`, `check` while copied | – |
-| `chat.code` | Code | code block | the code (`pre`) | – |
+| `chat.code-body` | Code body | code block | the line numbers and the code side by side | – |
+| `chat.code-gutter` | Line numbers | code body, left of the code | the numbers of the code's lines, right-aligned, `aria-hidden` and `user-select: none` so that no copy of the code holds them (issue #69); outside the scrolling code, so they stay in place | – |
+| `chat.code` | Code | code body | the code (`pre`; scrolls sideways) | – |
 | `chat.code-text` | Code text | code | the code (`code`) | – |
 | `chat.code-token` | Code token | code text | a highlighted token, with its `hljs-*` classes | – |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |

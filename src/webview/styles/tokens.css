@@ -36,6 +36,11 @@
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 
+  /* The line numbers of a code block: at least two digits wide, and their space around. */
+  --oc-gutter-min-width: 2ch;
+  --oc-gutter-inset: var(--oc-space-2);
+  --oc-gutter-gap: var(--oc-space-1);
+
   /* Fonts: the UI font for text, the editor font for code. */
   --oc-font-family: var(--vscode-font-family);
   --oc-font-size: var(--vscode-font-size);
