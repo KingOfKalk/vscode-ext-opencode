@@ -33,9 +33,12 @@
   }
 }
 
+/* A read-only checkbox: the browser's own grey and blue would not follow the theme. */
 .oc-task {
   margin: 0 var(--oc-space-1) 0 0;
+  color: var(--vscode-foreground);
   vertical-align: middle;
+  accent-color: var(--vscode-button-background);
 }
 
 .oc-table {
@@ -62,7 +65,9 @@
   text-align: right;
 }
 
+/* The browser's rule is grey: its border is the line, and its colour is the page's. */
 .oc-rule {
   border: 0;
   border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  color: inherit;
 }
