@@ -15,6 +15,12 @@ export function errorCause(type: string, overflow: boolean, t: Translate): strin
     case 'provider.rate-limit':
       return t('Rate limit reached');
     case 'provider.quota':
+    case 'provider.free-limit':
+    case 'provider.go-limit':
+    case 'provider.budget-limit':
+    case 'provider.model-budget-limit':
+    case 'provider.chatgpt-limit':
+    case 'provider.chatgpt-workspace-limit':
       return t('Quota exceeded');
     case 'provider.transport':
     case 'provider.timeout':

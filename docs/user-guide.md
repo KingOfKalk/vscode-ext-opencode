@@ -198,7 +198,7 @@ The error block in the chat editor names the cause. What to do:
 | --- | --- |
 | **Authentication with the provider failed** | The API key or login is wrong or expired. Fix it (see [Provider login](#provider-login)), then **Retry**. |
 | **Rate limit reached** | Wait a moment, then **Retry**. OpenCode often retries by itself first ("Retrying in N s"). |
-| **Quota exceeded** | Your plan with the provider has no credit left. Top it up or switch the model, then **Retry**. |
+| **Quota exceeded** | Your plan with the provider, or the free tier, has no credit left, or a usage or budget limit is reached; OpenCode's message below says which. Top it up, wait for the limit to reset, or switch the model, then **Retry**. |
 | **Network failure or timeout** | Check the network (in a DevContainer: the network of the container), then **Retry**. |
 | **The provider blocked the answer (content filter)** | The provider's content filter stopped the answer, often partway: the block then adds "The answer above is incomplete." and the text above it is what arrived before. **Retry** usually gets the same result, because the same request meets the same filter. Rephrase the request instead, for example without asking for well-known text word for word, or try another model. |
 | **Context window exceeded; compaction suggested** | The session is too long for the model. **Compact and retry**, or start a new session. |
