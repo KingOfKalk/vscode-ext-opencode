@@ -74,16 +74,17 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 
 **Traces:** FR-UI-08, FR-UI-11, FR-CON-04, FR-PERM-02
 
-- One `StatusBarItem`, alignment left, priority 100, always shown from `onStartupFinished` (SPEC-INST-02), also in untrusted workspaces, where it shows "error: untrusted" with the trust action in the tooltip.
+- One `StatusBarItem`, alignment left, priority 100, always shown from `onStartupFinished` (SPEC-INST-02), also in untrusted workspaces, where it shows "OpenCode: restricted" with the trust action in the tooltip. Restricted mode is the user's own choice, not a failure, so it has no error colour (owner decision 2026-12-02).
 - **Icon:** the extension contributes no icon font (`media/opencode.svg` is the view container icon only), so the item uses the codicon `$(hubot)` in place of `$(opencode-icon)`.
-- **Text:** `$(opencode-icon) <connection>` plus counts when connected: `$(window) 3  $(sync) 1  $(bell) 2  $(organization) 1` = sessions with an open chat editor, sessions working, sessions waiting for the user (waiting for permission, answer or review), running subagents. Zero counts are hidden except the open-editor count. Connection text: none when connected, "connecting", "disconnected", "error" otherwise (FR-CON-04).
-- **Colors:** waiting count > 0 uses `statusBarItem.warningBackground`; error state uses `statusBarItem.errorBackground`.
-- **Tooltip (FR-UI-11):** Markdown table, one row per session with an open chat editor or a non-idle status: title, status, number of running subagents; plus connection state and OpenCode version. In `disconnected`, and in `error` after an instance failure, it contains the Retry link (`command:opencode.instance.retry`).
-- **Accessibility:** `accessibilityInformation.label` spells the counts out ("OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running").
+- **Text:** `$(opencode-icon) <connection>` plus counts when connected: `$(window) 3  $(sync) 1  $(bell) 2  $(organization) 1` = sessions with an open chat editor, sessions working, sessions waiting for the user (waiting for permission, answer or review), running subagents. Zero counts are hidden except the open-editor count. Connection text: none when connected, "connecting", "disconnected", "error" otherwise (FR-CON-04); in an untrusted workspace "OpenCode: restricted" instead of "error".
+- **Colors:** waiting count > 0 uses `statusBarItem.warningBackground`; the `error` state after an instance failure uses `statusBarItem.errorBackground`; restricted mode (`error` with the reason `untrusted`) has no background colour.
+- **Tooltip (FR-UI-11):** Markdown table, one row per session with an open chat editor or a non-idle status: title, status, number of running subagents; plus connection state and OpenCode version. In `disconnected`, and in `error` after an instance failure, it contains the Retry link (`command:opencode.instance.retry`); in restricted mode it has the trust text and a "Manage Workspace Trust" link (`command:workbench.trust.manage`).
+- **Accessibility:** `accessibilityInformation.label` spells the counts out ("OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running"); restricted mode reads "OpenCode in restricted mode".
 
 **Acceptance criteria**
 
 - AC-1 Given 2 open chat editors, 1 working session, 1 session waiting for permission and 1 running subagent, then the item shows those four numbers and the tooltip lists the sessions.
+- AC-3 Given a workspace in restricted mode, then the item shows "OpenCode: restricted" with no background colour, its tooltip offers "Manage Workspace Trust", and a failed instance still shows "error" on `statusBarItem.errorBackground`.
 - AC-2 Given the connection drops, then the item text shows "connecting" within 1 s.
 
 ## SPEC-SES-04 Quick Pick of sessions

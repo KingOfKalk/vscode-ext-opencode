@@ -196,7 +196,7 @@ Rendered by VS Code (SPEC-SES-03).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; the tooltip has the version and Retry | `connected`, `connecting`, `disconnected`, `error` |
+| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
 
 ## Commands
 

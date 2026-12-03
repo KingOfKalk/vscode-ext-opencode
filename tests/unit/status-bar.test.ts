@@ -33,7 +33,7 @@ describe('statusBarView (SPEC-SES-03)', () => {
       ICON,
       `${ICON} connecting`,
       `${ICON} disconnected`,
-      `${ICON} error: untrusted`,
+      `${ICON} OpenCode: restricted`,
       `${ICON} error`,
     ]);
   });
@@ -44,7 +44,7 @@ describe('statusBarView (SPEC-SES-03)', () => {
       'OpenCode connected',
       'OpenCode connecting',
       'OpenCode disconnected',
-      'OpenCode error: untrusted workspace',
+      'OpenCode in restricted mode',
       'OpenCode error',
     ]);
   });
@@ -67,12 +67,21 @@ describe('statusBarView (SPEC-SES-03)', () => {
     expect(failed?.tooltip).toContain('(command:opencode.instance.retry)');
   });
 
-  it('uses the error colour in the error state only', () => {
+  it('does not call restricted mode an error, in English or German', () => {
+    const [, status] = CASES.find(([name]) => name === 'untrusted') ?? [];
+    if (!status) throw new Error('no case');
+    for (const translate of [format, inGerman]) {
+      const view = statusBarView(status, translate);
+      expect(`${view.text} ${view.label}`).not.toMatch(/error|fehler/i);
+    }
+  });
+
+  it('uses the error colour for a real error only, not for restricted mode (owner decision 2026-12-02)', () => {
     expect(CASES.map(([, status]) => statusBarView(status, format).error)).toEqual([
       false,
       false,
       false,
-      true,
+      false,
       true,
     ]);
   });
@@ -98,14 +107,14 @@ describe('statusBarView (SPEC-SES-03)', () => {
       ICON,
       `${ICON} verbindet`,
       `${ICON} getrennt`,
-      `${ICON} Fehler: nicht vertrauenswürdig`,
+      `${ICON} OpenCode: eingeschränkt`,
       `${ICON} Fehler`,
     ]);
     expect(CASES.map(([, status]) => statusBarView(status, inGerman).label)).toEqual([
       'OpenCode verbunden',
       'OpenCode stellt die Verbindung her',
       'OpenCode ist nicht verbunden',
-      'OpenCode-Fehler: Arbeitsbereich nicht vertrauenswürdig',
+      'OpenCode im eingeschränkten Modus',
       'OpenCode-Fehler',
     ]);
     expect(statusBarView({ state: 'connected', version: '2.4.2' }, inGerman).tooltip).toContain(
@@ -190,12 +199,16 @@ describe('ConnectionStatusBar', () => {
     });
     source.set('untrusted');
     expect(item()).toMatchObject({
-      text: `${ICON} error: untrusted`,
-      accessibilityInformation: { label: 'OpenCode error: untrusted workspace' },
+      text: `${ICON} OpenCode: restricted`,
+      accessibilityInformation: { label: 'OpenCode in restricted mode' },
     });
-    expect(item().backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
+    expect(item().backgroundColor).toBeUndefined();
+    expect((item().tooltip as MarkdownString).isTrusted).toEqual({
+      enabledCommands: ['workbench.trust.manage'],
+    });
     source.set('failed', NOT_FOUND);
     expect(item().text).toBe(`${ICON} error`);
+    expect(item().backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
     source.set('idle');
     expect(item().backgroundColor).toBeUndefined();
   });
