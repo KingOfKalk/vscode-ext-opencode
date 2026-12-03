@@ -1524,6 +1524,40 @@ describe('reasoning without text (SPEC-CHAT-04, #44)', () => {
     expect(assistant('msg_a').parts[1]).toMatchObject({ text: 'Hello there' });
   });
 
+  it('ends reasoning that never got its end with the step, stopped or failed, at the step time', () => {
+    for (const [type, data] of [
+      ['session.step.failed', { error: { type: 'aborted', message: 'Step interrupted' } }],
+      ['session.step.ended', { finish: 'stop', tokens: TOKENS, cost: 0 }],
+    ] as const) {
+      store = new SessionStore(log);
+      store.registerOpenSessions(() => open);
+      apply(
+        create('ses_1'),
+        ev('session.step.started', { ...base, started: 5 }, 1_000),
+        ev('session.reasoning.started', { ...base, ...signature }, 1_010),
+        // A second part whose start was missed has no start time: it gets no end time either.
+        ev('session.reasoning.delta', { ...base, ordinal: 1, delta: 'rest' }, 1_020),
+        ev(type, { ...base, ...data }, 3_010),
+      );
+      expect(assistant('msg_a').parts, type).toMatchObject([
+        { kind: 'reasoning', state: 'done', time: { created: 1_010, completed: 3_010 } },
+        { kind: 'reasoning', ordinal: 1, state: 'done' },
+      ]);
+      expect((assistant('msg_a').parts[1] as TextPart).time, type).toBeUndefined();
+    }
+    // A part that ended keeps its own end.
+    store = new SessionStore(log);
+    store.registerOpenSessions(() => open);
+    apply(
+      create('ses_1'),
+      ev('session.step.started', { ...base, started: 5 }, 1_000),
+      ev('session.reasoning.started', base, 1_010),
+      ev('session.reasoning.ended', { ...base, text: '' }, 2_000),
+      ev('session.step.ended', { ...base, finish: 'stop', tokens: TOKENS, cost: 0 }, 3_010),
+    );
+    expect(textPart().time).toEqual({ created: 1_010, completed: 2_000 });
+  });
+
   it('keeps a gap marked when the end brings no text to replace the rest that arrived', () => {
     apply(
       create('ses_1'),

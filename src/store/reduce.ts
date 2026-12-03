@@ -125,10 +125,18 @@ function endExecution(outcome: TurnOutcome): Reducer {
   });
 }
 
-/** Parts that were streaming are final once their step is over. */
-function finishParts(message: ReturnType<StoreState['assistant']>): void {
+/**
+ * Parts that were streaming are final once their step is over. A reasoning part that never got
+ * its `.ended` (missed) ends with the step, so it still says how long it took (SPEC-CHAT-04).
+ * OpenCode 2.4.3 sends `.ended` before `step.failed` on a Stop, so this is only the fallback.
+ */
+function finishParts(message: ReturnType<StoreState['assistant']>, now: number): void {
   for (const part of message.parts) {
-    if ('state' in part && part.state === 'streaming') part.state = 'done';
+    if (!('state' in part) || part.state !== 'streaming') continue;
+    part.state = 'done';
+    if (part.kind === 'reasoning' && part.time?.created !== undefined) {
+      part.time.completed ??= now;
+    }
   }
 }
 
@@ -321,7 +329,7 @@ const REDUCERS: Record<string, Reducer> = {
     }
     message.time.completed = context.now;
     message.complete = true;
-    finishParts(message);
+    finishParts(message, context.now);
   }),
   'session.step.failed': ofMessage((context, message, sessionID) => {
     message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
@@ -332,7 +340,7 @@ const REDUCERS: Record<string, Reducer> = {
     message.cost = num(context.data.cost) ?? message.cost;
     message.time.completed = context.now;
     message.complete = true;
-    finishParts(message);
+    finishParts(message, context.now);
   }),
 
   'session.text.started': textEvent('text', 'started'),
