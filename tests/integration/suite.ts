@@ -76,9 +76,12 @@ function mockLog(): MockLog {
   return JSON.parse(readFileSync(file, 'utf8')) as MockLog;
 }
 
+/** The turns (not the title requests) of a prompt that reached the mock LLM. */
+const turnsOf = (key: keyof typeof PROMPTS) =>
+  mockLog().turns.filter((turn) => !turn.title && turn.prompts.includes(key));
+
 /** The turn of a prompt that reached the mock LLM, if any. */
-const turnOf = (key: keyof typeof PROMPTS) =>
-  mockLog().turns.find((turn) => !turn.title && turn.prompts.includes(key));
+const turnOf = (key: keyof typeof PROMPTS) => turnsOf(key)[0];
 
 interface ChatTab {
   group: vscode.ViewColumn;
@@ -110,17 +113,6 @@ function extension(): vscode.Extension<unknown> {
   const found = vscode.extensions.getExtension(EXTENSION_ID);
   assert.ok(found, `${EXTENSION_ID} is not installed`);
   return found;
-}
-
-/** The driver started to record before the extension activated, so it saw all its connections. */
-function recorderFirst(): Promise<void> {
-  const file = join(DIR, FILES.recorder(PHASE));
-  assert.ok(existsSync(file), 'the network recorder of the driver did not start');
-  const { extensionActive } = JSON.parse(readFileSync(file, 'utf8')) as {
-    extensionActive: boolean;
-  };
-  assert.equal(extensionActive, false, 'the extension was active before the recording started');
-  return Promise.resolve();
 }
 
 function installed(): Promise<void> {
@@ -157,25 +149,36 @@ async function viewStartsInstance(): Promise<void> {
   await instanceRuns();
 }
 
+/** Tries to send a prompt this often; each try waits this long for it at the mock. */
+const SEND_TRIES = 3;
+const SEND_WAIT_MS = 15_000;
+
 /**
  * Types a prompt into the input box of the active chat editor and sends it, as a user does: the
  * text goes in with Paste (the webview handles Paste of VS Code), Send is the command of Enter
- * (SPEC-CHAT-05). Until the prompt reaches the mock LLM, it tries again: the webview may not be
- * ready yet. A text pasted twice still holds the prompt.
+ * (SPEC-CHAT-05). It tries again only if the prompt has not reached the mock after a long wait: a
+ * webview that was not ready yet took neither the paste nor the send. A send that went out is
+ * never repeated, and the check fails if the mock got a prompt twice (`exactlyOnce`).
  */
 async function sendPrompt(key: keyof typeof PROMPTS): Promise<void> {
-  const end = Date.now() + 60_000;
-  while (turnOf(key) === undefined) {
-    if (Date.now() > end) throw new Error(`prompt ${key} did not reach the mock LLM within 60 s`);
+  for (let attempt = 1; turnOf(key) === undefined; attempt++) {
+    if (attempt > SEND_TRIES) {
+      throw new Error(`prompt ${key} did not reach the mock LLM in ${String(SEND_TRIES)} tries`);
+    }
     await vscode.env.clipboard.writeText(PROMPTS[key]);
     await execute(COMMANDS.chatFocusInput);
     await sleep(500);
     await execute('editor.action.clipboardPasteAction');
     await sleep(500);
     await execute(COMMANDS.chatSend);
-    const wait = Date.now() + 5000;
+    const wait = Date.now() + SEND_WAIT_MS;
     while (turnOf(key) === undefined && Date.now() < wait) await sleep(100);
   }
+}
+
+/** The mock got each prompt once: no send went out twice. */
+function exactlyOnce(key: keyof typeof PROMPTS): void {
+  assert.equal(turnsOf(key).length, 1, `prompt ${key} reached the mock LLM more than once`);
 }
 
 /** SPEC-SES-02: New session opens a chat editor in the active group; the first message goes out. */
@@ -210,10 +213,13 @@ async function sideBySide(): Promise<void> {
   await until(`both tabs show the session title: ${describeTabs()}`, () =>
     chatTabs().every(({ label }) => label === 'Mock title'),
   );
-  // The answers are a few hundred milliseconds of pieces; OpenCode reads them to the end.
-  await sleep(3000);
+  // OpenCode reads both answers to the end.
+  await until('both answers went out to their end', () =>
+    (['a', 'b'] as const).every((key) => turnOf(key)?.finished === true),
+  );
   for (const key of ['a', 'b'] as const) {
     assert.equal(turnOf(key)?.aborted, false, `the answer to ${key} was aborted`);
+    exactlyOnce(key);
   }
 }
 
@@ -273,17 +279,9 @@ async function editorsComeBack(): Promise<void> {
 
 type Check = [name: string, check: () => Promise<void>];
 
-/**
- * Phase 1 is the session of SPEC-PLAT-05 AC-1: from before the activation to the end. In phase 2
- * the restored Sessions view activates the extension (`onView`) before `*` activates the driver,
- * so there the recorder may miss the first moments; what it records is still checked.
- */
+/** The checks of each phase; the network test (SPEC-PLAT-05 AC-1) is the runner's. */
 const CHECKS: Record<string, Check[]> = {
   '1': [
-    [
-      'the network recorder starts before the extension activates (SPEC-PLAT-05 AC-1)',
-      recorderFirst,
-    ],
     ['is installed from the .vsix', installed],
     ['opening the view starts OpenCode, which runs (SPEC-INST-02 AC-2)', viewStartsInstance],
     [
@@ -303,10 +301,7 @@ const CHECKS: Record<string, Check[]> = {
   ],
 };
 
-/**
- * Called by the driver once it records. The results go to a file, also while a check hangs. In the
- * end it quits VS Code as a user does, so VS Code saves the layout for the next phase.
- */
+/** Called by the driver once it records. The results go to a file, also while a check hangs. */
 export async function run(): Promise<void> {
   const checks = CHECKS[PHASE] ?? [];
   const results = checks.map(([name]): CheckResult => ({ name, status: 'pending' }));
@@ -341,5 +336,4 @@ export async function run(): Promise<void> {
   }
   // VS Code logs an unhandled rejection only after a second.
   await sleep(2000);
-  await vscode.commands.executeCommand('workbench.action.quit');
 }

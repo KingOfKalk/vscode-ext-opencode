@@ -1,16 +1,20 @@
 // What the Integration runner reads after each phase: the logs of that start of VS Code and the
 // ports of its OpenCode instances. Pure where it can be, for the unit tests.
-import { globSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXTENSION_LOG_ID } from '../smoke/results.mjs';
 
 /**
- * The log directories of a profile, oldest first: VS Code starts one per start, named by its time.
+ * The log directories of a profile that hold the logs of a window, oldest first: VS Code starts
+ * one per start, named by its time in seconds. The command line that installs the .vsix makes one
+ * without a window, and a VS Code started in the same second writes into that one.
  * @param {string} profile
  */
 export function logDirs(profile) {
   try {
-    return readdirSync(join(profile, 'logs')).sort();
+    return readdirSync(join(profile, 'logs'))
+      .filter((name) => existsSync(join(profile, 'logs', name, 'window1')))
+      .sort();
   } catch {
     return [];
   }
@@ -62,4 +66,47 @@ export function instancePorts(log) {
       ),
     ),
   ];
+}
+
+/**
+ * The pids of the instances in an "OpenCode" log, from the same lines as `instancePorts`. The
+ * extension starts OpenCode in its own process group, so ending VS Code does not end it.
+ * @param {string} log
+ * @returns {number[]}
+ */
+export function instancePids(log) {
+  return [
+    ...new Set([...log.matchAll(/ runs at \S+ \(pid (\d+)\)/g)].map((match) => Number(match[1]))),
+  ];
+}
+
+/**
+ * The time of the first line of a log that contains `text`, in milliseconds since the epoch; VS
+ * Code writes local times ("2026-12-03 18:31:36.530 [info] …"). Undefined if no line has it.
+ * @param {string} log
+ * @param {string} text
+ */
+export function firstLogTime(log, text) {
+  for (const line of log.split('\n')) {
+    if (!line.includes(text)) continue;
+    const match = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d\.\d{3}) /.exec(line);
+    if (match) return new Date(`${match[1]}T${match[2]}`).getTime();
+  }
+  return undefined;
+}
+
+/**
+ * Variables that would give OpenCode another config or a real provider: OpenCode's own, and API
+ * keys, tokens and cloud credentials. The runner sets what OpenCode needs after dropping these.
+ */
+const CREDENTIALS =
+  /^OPENCODE_|_API_KEY$|_TOKEN$|_SECRET|_ACCESS_KEY|_CREDENTIALS$|^(AWS|AZURE|GOOGLE|VERTEX|ANTHROPIC|OPENAI)_/;
+
+/**
+ * An environment without the variables of `CREDENTIALS`.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function withoutCredentials(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !CREDENTIALS.test(name)));
 }

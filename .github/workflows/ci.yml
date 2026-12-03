@@ -350,17 +350,17 @@ jobs:
         run: |
           version="$(node scripts/vscode-version.mjs stable)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # Only the archive: scripts/vscode.mjs compares its SHA-256 before every use. The same key as
-      # in Smoke (stable), so both use one download.
-      - name: Cache VS Code
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore only: Smoke saves this cache (the same key, stable), this job never writes one. Only
+      # the archive: scripts/vscode.mjs compares its SHA-256 before every use; a miss downloads it.
+      - name: Restore VS Code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vscode-test/*.tar.gz
           key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
-      # Only the tarballs: scripts/opencode.mjs checks their integrity before every use. The same key
-      # as in Contract, which saves all tested versions before this job starts.
-      - name: Cache OpenCode
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore only: Contract saves this cache (the same key, all tested versions). Only the
+      # tarballs: scripts/opencode.mjs checks their integrity before every use; a miss downloads.
+      - name: Restore OpenCode
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .opencode-test/*.tgz
           key: opencode-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}

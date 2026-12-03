@@ -1,12 +1,14 @@
 // Integration tests (SPEC-DIST-05): the .vsix in a real VS Code under Xvfb, with a real OpenCode
-// (OPENCODE_VERSION of shared.mjs) and the mock LLM of the contract tests, in an isolated HOME.
-// driver.ts runs in the extension host: it records the connections of the extension host
-// (SPEC-PLAT-05 AC-1) and runs suite.ts, which drives the extension through commands and quits VS
-// Code in the end. Phase 1 is a session; phase 2 starts VS Code again on the same profile.
+// (OPENCODE_VERSION of shared.mjs) and the mock LLM of the contract tests, in an isolated HOME and
+// environment. driver.ts runs in the extension host: it records the connections of the extension
+// host (SPEC-PLAT-05 AC-1), runs the canaries in phase 1, runs suite.ts, which drives the extension
+// through commands, and quits VS Code in the end. Phase 1 is a session; phase 2 starts VS Code
+// again on the same profile.
 // Usage: npm run test:integration -- [--vscode <min|stable|X.Y.Z>] [--report <file>] [<file.vsix>]
 // --vscode: `stable` (default) is the latest stable release. Without a .vsix it builds and packages
 // one. `--report` writes a JSON report for ci-summary.mjs.
 import { build } from 'esbuild';
+import dgram from 'node:dgram';
 import {
   cpSync,
   existsSync,
@@ -16,7 +18,9 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cacheDir, ensureOpencode } from '../../scripts/opencode.mjs';
@@ -33,26 +37,41 @@ import {
   vscodeFlags,
 } from '../../scripts/vscode-run.mjs';
 import { hostProblems, problems, toReport } from '../smoke/results.mjs';
-import { instancePorts, logDirs, readHostLog, readOwnLog } from './results.mjs';
-import { FILES, OPENCODE_VERSION, PHASES } from './shared.mjs';
+import {
+  firstLogTime,
+  instancePids,
+  instancePorts,
+  logDirs,
+  readHostLog,
+  readOwnLog,
+  withoutCredentials,
+} from './results.mjs';
+import { CANARIES, FILES, OPENCODE_VERSION, PHASES, TAGGED_CANARIES } from './shared.mjs';
 
 /** @typedef {import('../smoke/results.mjs').CheckResult} CheckResult */
 /** @typedef {import('../smoke/results.mjs').Stage} Stage */
+/** @typedef {import('./shared.mjs').CanaryPorts} CanaryPorts */
+/** @typedef {import('./shared.mjs').RecorderState} RecorderState */
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const CACHE = process.env.VSCODE_TEST_CACHE ?? join(ROOT, '.vscode-test');
 const TIMEOUT_MS = 5 * 60_000;
+/** How long OpenCode may take to end after VS Code ended. */
+const INSTANCE_END_MS = 5000;
 
 /** @type {Set<import('node:child_process').ChildProcess>} */
 const children = new Set();
+/** @type {Set<number>} The OpenCode instances of the phase that ran, each the first of its group. */
+const instances = new Set();
 
 function killAll() {
   for (const { pid } of children) killGroup(pid);
+  for (const pid of instances) killGroup(pid);
 }
 
 /**
- * Runs VS Code until it ends, then ends the rest of its process group (and with it OpenCode, if
- * the extension left it behind).
+ * Runs VS Code until it ends, then ends the rest of its process group. OpenCode is not in it: the
+ * extension starts it in a group of its own, so `endInstances` waits for it.
  * @param {string} command
  * @param {string[]} args
  * @param {NodeJS.ProcessEnv} env
@@ -78,6 +97,113 @@ function runVscode(command, args, env) {
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
     });
   });
+}
+
+/**
+ * The loopback ports of the canaries of driver.ts: per TCP canary a server that closes every
+ * connection at once, and for UDP a socket that drops what it gets. A lookup needs none.
+ * @returns {Promise<{ ports: CanaryPorts, close: () => void }>}
+ */
+async function startCanaryServers() {
+  /** @type {(() => void)[]} */
+  const closers = [];
+  /** @type {Record<string, number>} */
+  const ports = {};
+  for (const kind of CANARIES) {
+    if (kind === 'dns.lookup') continue;
+    if (kind === 'dgram.send') {
+      const socket = dgram.createSocket('udp4');
+      closers.push(() => socket.close());
+      await new Promise((resolve) => socket.bind(0, '127.0.0.1', () => resolve(undefined)));
+      ports[kind] = socket.address().port;
+    } else {
+      const server = createServer((socket) => socket.destroy());
+      closers.push(() => server.close());
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+      ports[kind] = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    }
+  }
+  return {
+    ports: /** @type {CanaryPorts} */ (ports),
+    close: () => {
+      for (const close of closers) close();
+    },
+  };
+}
+
+/**
+ * Whether a process still runs; a zombie (ended, not yet reaped) does not.
+ * @param {number} pid
+ */
+function running(pid) {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    // "pid (name) state …": the name may hold spaces and parentheses.
+    const state = stat.slice(stat.lastIndexOf(')') + 2).charAt(0);
+    return state !== 'Z' && state !== 'X';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * After VS Code ended: waits for the OpenCode instances of the phase to end (the extension stops
+ * them when VS Code ends), then kills the group of each one still running.
+ * @param {readonly number[]} pids from the "OpenCode" log of the phase
+ * @returns {Promise<string[]>} a problem per instance that had to be killed
+ */
+async function endInstances(pids) {
+  for (const pid of pids) instances.add(pid);
+  const end = Date.now() + INSTANCE_END_MS;
+  while (pids.some(running) && Date.now() < end) await sleep(100);
+  const left = pids.filter(running);
+  for (const pid of pids) {
+    killGroup(pid);
+    instances.delete(pid);
+  }
+  return left.map(
+    (pid) =>
+      `OpenCode (pid ${String(pid)}) still ran ${String(INSTANCE_END_MS / 1000)} s after VS Code ended; the runner killed it.`,
+  );
+}
+
+/**
+ * The problems of the driver's recording in one phase: it must have written every record, and
+ * started in time. In phase 1 before the extension activated and checked for an instance. In
+ * phase 2 the restored Sessions view activates the extension, which checks at once, before `*`
+ * activates the driver (local runs: 17 ms after "checking"); there the recording must have
+ * started before the instance ran, since its address is known only from then: no connection to it
+ * is missed, but one elsewhere in those first milliseconds would be. Phase 1 runs the same code
+ * from the start.
+ * @param {RecorderState | undefined} state
+ * @param {string} ownLog the "OpenCode" log of the phase
+ * @param {number} phase
+ * @returns {string[]}
+ */
+function recorderProblems(state, ownLog, phase) {
+  if (state === undefined) return ['the driver did not start to record'];
+  /** @type {[text: string, what: string][]} */
+  const moments =
+    phase === 1
+      ? [
+          [' activated; ', 'the extension activated'],
+          ['Instance state: checking', 'the extension checked for an instance'],
+        ]
+      : [['Instance state: running', 'the instance ran']];
+  return [
+    ...(state.failures > 0
+      ? [`the driver could not write ${String(state.failures)} records of connections`]
+      : []),
+    ...moments.flatMap(([text, what]) => {
+      const time = firstLogTime(ownLog, text);
+      if (time === undefined) return [`the "OpenCode" log does not say when ${what}`];
+      return state.startedAt <= time
+        ? []
+        : [
+            `the recording started ${String(state.startedAt - time)} ms after ${what}: it may have missed connections`,
+          ];
+    }),
+  ];
 }
 
 /** @param {string} text */
@@ -167,13 +293,21 @@ async function main() {
   mkdirSync(join(profile, 'User'), { recursive: true });
   const settings = { ...QUIET_SETTINGS, 'opencode.binaryPath': opencode };
   writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(settings));
-  installVsix(vscode, vscodeFlags(profile, extensions), vsix, cleanEnv(home));
+  // Nothing of OpenCode's own variables or of real providers' credentials gets in.
+  const isolated = withoutCredentials(cleanEnv(home));
+  installVsix(vscode, vscodeFlags(profile, extensions), vsix, isolated);
   const { mock, connections } = await bundle(dir);
   const llm = await mock.startIntegrationMock(dir);
+  const canaries = await startCanaryServers();
+  writeFileSync(join(dir, FILES.canaries), JSON.stringify(canaries.ports));
+  // A UDP socket and a lookup have no port in the records: their canaries are told by the tag.
+  const canaryList = CANARIES.map((kind) =>
+    TAGGED_CANARIES.includes(kind) ? { kind } : { kind, port: canaries.ports[kind] },
+  );
   // OpenCode reads its user config from the isolated HOME: the mock is its only provider.
   mock.writeOpencodeConfig(home, llm.url);
   const env = {
-    ...cleanEnv(home),
+    ...isolated,
     DISPLAY: display,
     // The extension passes its environment on to OpenCode (SPEC-INST-03).
     [mock.KEY_VARIABLE]: 'mock-key',
@@ -206,6 +340,7 @@ async function main() {
       const logs = logDirs(profile).filter((name) => !before.includes(name));
       const hostLog = logs.map((name) => readHostLog(profile, name)).join('');
       const ownLog = logs.map((name) => readOwnLog(profile, name)).join('');
+      const leftOver = await endInstances(instancePids(ownLog));
 
       /** @type {CheckResult[]} none if the suite did not start */
       const results = readJson(join(dir, FILES.results(phase))) ?? [];
@@ -214,7 +349,16 @@ async function main() {
       const records = connections.parseRecords(
         existsSync(recordFile) ? readFileSync(recordFile, 'utf8') : '',
       );
-      // The suite quits VS Code in the end, whatever the results.
+      /** @type {RecorderState | undefined} */
+      const state = readJson(join(dir, FILES.recorder(phase)));
+      // SPEC-PLAT-05 AC-1, over the whole phase, the end of the extension included. The canaries
+      // are the control of phase 1.
+      const verdict = connections.judgeConnections(
+        records,
+        instancePorts(ownLog),
+        phase === 1 ? canaryList : [],
+      );
+      // The driver quits VS Code in the end, whatever the results.
       const endedWell = ending === 'exit 0';
       const outside = [
         ...(results.length === 0 ? ['The suite did not start.'] : []),
@@ -224,14 +368,15 @@ async function main() {
         ...(hostLog === '' ? ['There is no extension host log.'] : []),
         ...hostProblems(hostLog).map((entry) => `Extension host log: ${entry}`),
         ...problems(ownLog).map((entry) => `"OpenCode" log: ${entry}`),
-        // SPEC-PLAT-05 AC-1, over the whole phase, the end of the extension included.
-        ...(results.length === 0
-          ? []
-          : connections
-              .connectionProblems(records, instancePorts(ownLog))
-              .map((problem) => `Network: ${problem}`)),
+        ...leftOver,
+        ...recorderProblems(state, ownLog, phase).map((problem) => `Network: ${problem}`),
+        ...(results.length === 0 ? [] : verdict.problems.map((problem) => `Network: ${problem}`)),
       ];
+      const { total, instance, canaries: canaryCount } = verdict.counts;
       console.log(`Phase ${String(phase)} (${ending}):`);
+      console.log(
+        `${String(total)} connections recorded, ${String(instance)} to instance ports, ${String(canaryCount)} canaries`,
+      );
       print(results);
       for (const line of outside) console.error(line);
       stages.push({
@@ -250,6 +395,7 @@ async function main() {
       }
     }
   } finally {
+    canaries.close();
     await llm.close();
   }
   const skipped = PHASES.slice(stages.length).map((phase) => ({
