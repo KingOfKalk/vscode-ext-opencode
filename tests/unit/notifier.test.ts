@@ -1,12 +1,13 @@
 // SPEC-PERM-07, SPEC-SUB-04: the Notifications with the stand-in `vscode` and a real store: when
 // they show, what they say, "Open", one per session, and the 1 s of the task-end hold.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Notifier } from '../../src/notify/notifier';
+import { Notifier, SUPPRESS_MS } from '../../src/notify/notifier';
 import { type OpenTarget, SessionOpeners } from '../../src/sessions/actions';
 import type { SessionStore } from '../../src/store/store';
 import { mock } from './vscode-mock';
 import {
   answered,
+  answeredForm,
   asks,
   failed,
   fill,
@@ -281,8 +282,12 @@ describe('Notifier', () => {
     });
   });
 
-  describe('while a Notification is on screen', () => {
-    it('drops the next signals of that session, so requests that arrive one by one show one toast', async () => {
+  describe('while a Notification of the same kind is pending', () => {
+    const pendingForever = () => {
+      mock.answer = () => new Promise<string | undefined>(() => undefined);
+    };
+
+    it('drops the next signals of that root and kind, so requests that arrive one by one show one toast', async () => {
       const closers: ((choice?: string) => void)[] = [];
       mock.answer = () =>
         new Promise<string | undefined>((resolve) => {
@@ -291,7 +296,6 @@ describe('Notifier', () => {
       asks(store, 'per_1', 'R');
       asks(store, 'per_2', 'R');
       asks(store, 'per_3', 'C');
-      question(store, 'form_1', 'R');
       expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
       // Another session is told of on its own.
       asks(store, 'per_4', 'U');
@@ -307,14 +311,86 @@ describe('Notifier', () => {
       ]);
     });
 
-    it('drops a finished notice too, while one of the session is on screen', async () => {
-      mock.answer = () => new Promise<string | undefined>(() => undefined);
+    it('does not let it silence other kinds: a pending approval toast, then a question, a failure and a finished task', async () => {
+      pendingForever();
       asks(store, 'per_1', 'R');
+      question(store, 'form_1', 'R');
+      expect(texts()).toEqual([
+        'warning: Fix the build: needs your approval',
+        'warning: Fix the build: asks a question',
+      ]);
       answered(store, 'per_1', 'R');
+      answeredForm(store, 'form_1', 'R');
       started(store, 'R');
       succeeded(store, 'R');
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(texts()).toEqual(['warning: Fix the build: needs your approval']);
+      expect(texts().at(-1)).toBe('info: Fix the build: finished');
+      started(store, 'C');
+      failed(store, 'C');
+      expect(texts().at(-1)).toBe('error: Fix the build (explore): failed');
+    });
+
+    it('also shows a finished task while the approval toast of the same step is still pending', async () => {
+      pendingForever();
+      asks(store, 'per_1', 'R');
+      started(store, 'R');
+      succeeded(store, 'R');
+      answered(store, 'per_1', 'R');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(texts()).toEqual([
+        'warning: Fix the build: needs your approval',
+        'info: Fix the build: finished',
+      ]);
+    });
+
+    it('suppresses a second request of the same step within the window, not after it', async () => {
+      pendingForever();
+      asks(store, 'per_1', 'R');
+      await vi.advanceTimersByTimeAsync(SUPPRESS_MS - 1_000);
+      asks(store, 'per_2', 'R');
+      expect(texts()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      asks(store, 'per_3', 'R');
+      expect(texts()).toHaveLength(2);
+      // The new one holds again.
+      asks(store, 'per_4', 'R');
+      expect(texts()).toHaveLength(2);
+    });
+
+    it('tells a new request again once nothing waits in the root any more, although the old toast is still pending', () => {
+      pendingForever();
+      asks(store, 'per_1', 'R');
+      asks(store, 'per_2', 'C');
+      answered(store, 'per_1', 'R');
+      asks(store, 'per_3', 'R');
+      expect(texts()).toHaveLength(1);
+      answered(store, 'per_2', 'C');
+      answered(store, 'per_3', 'R');
+      asks(store, 'per_4', 'R');
+      expect(texts()).toEqual([
+        'warning: Fix the build: needs your approval',
+        'warning: Fix the build: needs your approval',
+      ]);
+    });
+
+    it('does the same for a question and for a review hold', () => {
+      pendingForever();
+      question(store, 'form_1', 'R');
+      question(store, 'form_2', 'R');
+      expect(texts()).toHaveLength(1);
+      answeredForm(store, 'form_1', 'R');
+      answeredForm(store, 'form_2', 'R');
+      question(store, 'form_3', 'R');
+      expect(texts()).toHaveLength(2);
+
+      store.setFlag('C', 'review', true);
+      expect(texts()).toHaveLength(3);
+      store.setFlag('R', 'review', true);
+      expect(texts()).toHaveLength(3);
+      store.setFlag('R', 'review', false);
+      store.setFlag('C', 'review', false);
+      store.setFlag('R', 'review', true);
+      expect(texts()).toHaveLength(4);
     });
   });
 

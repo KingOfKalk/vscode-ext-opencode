@@ -7,8 +7,11 @@
 //
 // VS Code has no way to withdraw a Notification, so "one per session, a newer replaces the older"
 // holds like this: signals of one root session that arise together collapse into the newest, and
-// while a Notification of a root is still on screen (its promise is pending until the user closes it
-// or clicks a button) a further signal of that root is dropped instead of stacking a second one.
+// while a Notification of the same root and kind is still pending (its promise stays pending until
+// the user closes it or clicks a button, also after the toast hid into the notification center) a
+// further signal of that root and kind is dropped instead of stacking a second one. The
+// suppression ends with the reason (the root has no pending request, question or review hold any
+// more) or after SUPPRESS_MS, whichever comes first, so an old toast never silences other news.
 // More than three roots with news in one change (a resync that found much) become one
 // Notification "n sessions need you" whose button opens the Quick Pick.
 import * as vscode from 'vscode';
@@ -23,6 +26,7 @@ import {
   needsInput,
   type Signal,
   SignalDetector,
+  type SignalKind,
   signalLabel,
   signalText,
   shouldNotify,
@@ -33,8 +37,13 @@ const t = vscode.l10n.t;
 /** More roots than this with news at once become one Notification. */
 export const MAX_NOTIFICATIONS = 3;
 
-/** The key of the summary Notification among those on screen. */
+/** How long a pending Notification suppresses a further signal of the same root and kind. */
+export const SUPPRESS_MS = 60_000;
+
+/** The key of the summary Notification among those pending. */
 const SUMMARY = '*';
+
+const keyOf = (rootID: string, kind: SignalKind): string => `${rootID}\u0000${kind}`;
 
 export interface NotifierDeps {
   store: SessionStore;
@@ -54,8 +63,8 @@ export class Notifier implements vscode.Disposable {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The first snapshot of the store only sets the baseline: what waited before is not news. */
   private snapshotSeen: boolean;
-  /** The roots (and the summary) with a Notification still on screen. */
-  private readonly onScreen = new Set<string>();
+  /** The Notifications still pending, by root and kind (and the summary), with the time they were shown. */
+  private readonly pending = new Map<string, { root?: string; kind?: SignalKind; at: number }>();
 
   constructor(private readonly deps: NotifierDeps) {
     this.snapshotSeen = deps.store.sessions().length > 0;
@@ -65,6 +74,7 @@ export class Notifier implements vscode.Disposable {
       if (!change.reset && !relevant.some((kind) => change.kinds.has(kind))) return;
       const quiet = change.reset && !this.snapshotSeen;
       if (change.reset) this.snapshotSeen = true;
+      this.expire();
       this.deliver(
         this.detector.update(deps.store, Date.now(), {
           quiet,
@@ -95,8 +105,41 @@ export class Notifier implements vscode.Disposable {
     }, wait);
   }
 
+  /** Drops the suppression whose reason is over (nothing of that kind waits in the root) or that is old. */
+  private expire(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.pending) {
+      if (
+        now - entry.at >= SUPPRESS_MS ||
+        (entry.kind && !this.stillWaits(entry.root, entry.kind))
+      ) {
+        this.pending.delete(key);
+      }
+    }
+  }
+
+  /** Whether what the kind tells of still holds in the tree of the root; failed and finished are over once told. */
+  private stillWaits(rootID: string | undefined, kind: SignalKind): boolean {
+    const { store } = this.deps;
+    if (rootID === undefined) return false;
+    const inTree = (sessionID: string) => store.ancestry(sessionID).at(-1) === rootID;
+    switch (kind) {
+      case 'approval':
+        return store.permissions().some((request) => inTree(request.sessionID));
+      case 'question':
+        return store.forms().some((form) => inTree(form.sessionID));
+      case 'review':
+        return [rootID, ...store.descendants(rootID).map((s) => s.id)].some((id) =>
+          store.hasFlag(id, 'review'),
+        );
+      default:
+        return true;
+    }
+  }
+
   private deliver(signals: readonly Signal[]): void {
     if (signals.length === 0) return;
+    this.expire();
     const { store } = this.deps;
     const inScope = new Set(scopedSessions(store, this.deps.rootFolder()).map((s) => s.id));
     const tell = latestPerRoot(signals.filter((signal) => inScope.has(signal.sessionID))).filter(
@@ -122,7 +165,8 @@ export class Notifier implements vscode.Disposable {
 
   private show(signal: Signal): void {
     const { store, openers, logger } = this.deps;
-    if (this.onScreen.has(signal.rootID)) return;
+    const key = keyOf(signal.rootID, signal.kind);
+    if (this.pending.has(key)) return;
     const text = signalText(signal.kind, signalLabel(store, signal, t), t);
     const open = t('Open');
     // Only the kind is logged: the title is the user's text.
@@ -133,33 +177,37 @@ export class Notifier implements vscode.Disposable {
         : signal.kind === 'finished'
           ? vscode.window.showInformationMessage(text, open)
           : vscode.window.showWarningMessage(text, open);
-    this.onScreen.add(signal.rootID);
+    const entry = { root: signal.rootID, kind: signal.kind, at: Date.now() };
+    this.pending.set(key, entry);
+    const settle = () => {
+      if (this.pending.get(key) === entry) this.pending.delete(key);
+    };
     void Promise.resolve(shown)
       .then(async (choice) => {
-        this.onScreen.delete(signal.rootID);
+        settle();
         // The subagents' requests are in the root's pending area (SPEC-SUB-03).
         if (choice === open) {
           await openers.open(signal.rootID, needsInput(signal.kind) ? 'pending' : undefined);
         }
       })
-      .catch(() => {
-        this.onScreen.delete(signal.rootID);
-      });
+      .catch(settle);
   }
 
   /** News of many sessions at once: one Notification, its button opens the Quick Pick. */
   private showSummary(count: number): void {
-    if (this.onScreen.has(SUMMARY)) return;
+    if (this.pending.has(SUMMARY)) return;
     const show = t('Show Sessions');
     this.deps.logger.debug(`Notified: ${String(count)} sessions`);
-    this.onScreen.add(SUMMARY);
+    const entry = { at: Date.now() };
+    this.pending.set(SUMMARY, entry);
+    const settle = () => {
+      if (this.pending.get(SUMMARY) === entry) this.pending.delete(SUMMARY);
+    };
     void Promise.resolve(vscode.window.showWarningMessage(t('{0} sessions need you', count), show))
       .then(async (choice) => {
-        this.onScreen.delete(SUMMARY);
+        settle();
         if (choice === show) await vscode.commands.executeCommand(COMMANDS.sessionQuickPick);
       })
-      .catch(() => {
-        this.onScreen.delete(SUMMARY);
-      });
+      .catch(settle);
   }
 }
