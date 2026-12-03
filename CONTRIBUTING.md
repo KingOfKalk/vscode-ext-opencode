@@ -58,7 +58,7 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 
 ## Checks
 
-[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All seven checks must pass; the `main` ruleset requires the first six, and `Integration` once it has run green on `main`:
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All eight checks must pass; the `main` ruleset requires the first six, and `Integration` and `E2E` once they have run green on `main`:
 
 | Check | Runs |
 | --- | --- |
@@ -69,8 +69,9 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 | `Smoke (1.95.0)` | installs the `.vsix` into the minimum VS Code of `engines.vscode` under Xvfb (after `Build`) |
 | `Smoke (stable)` | the same in the latest stable VS Code (after `Build`) |
 | `Integration` | `npm run test:integration`: the `.vsix` in the latest stable VS Code under Xvfb with OpenCode 2.4.3 and the mock LLM, in an isolated HOME: a session in two chat editors, then VS Code closes and starts again on the same profile; fails on any connection of the extension host other than to its OpenCode instance (after `Build`) |
+| `E2E` | `npm run test:e2e`: the real chat page (`chatPage()` with its content security policy, `dist/webview`) in Chromium with Playwright, for every state of `tests/e2e/fixtures.ts` in a loud test palette, Dark Modern and Light Modern: fails on any content security policy violation, on any colour that is no variable's (loud palette), and on axe critical and serious findings (real themes; the known ones are listed in `tests/e2e/known-axe.ts`). Uploads the screenshots as the artifact `e2e-screenshots` for 14 days, no visual diff (after `Build`) |
 
-Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` and `npm run test:integration` need Xvfb and `npm run test:contract` Linux x64 or arm64, see [AGENTS.md](AGENTS.md#build-and-test).
+Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` and `npm run test:integration` need Xvfb, `npm run test:e2e` Chromium (`npx playwright install chromium`, after `npm run build`) and `npm run test:contract` Linux x64 or arm64, see [AGENTS.md](AGENTS.md#build-and-test).
 
 ## Releases
 

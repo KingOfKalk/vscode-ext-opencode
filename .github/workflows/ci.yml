@@ -408,3 +408,82 @@ jobs:
             opencode="$(node -p "require('./tests/integration/shared.mjs').OPENCODE_VERSION")"
             printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # The real chat page in Chromium (Playwright): its content security policy, axe and screenshots in
+  # a loud test palette, Dark Modern and Light Modern (SPEC-DIST-05, SPEC-CHAT-11, SPEC-CHAT-17).
+  # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
+  e2e:
+    name: E2E
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        id: setup
+        uses: ./.github/actions/setup
+      - name: Create log directory
+        run: mkdir -p "$RUNNER_TEMP/logs"
+      - name: Build
+        id: build
+        run: npm run build 2>&1 | tee "$RUNNER_TEMP/logs/build.log"
+      - name: Resolve the Playwright version
+        id: playwright
+        run: |
+          version="$(node -p "require('@playwright/test/package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # This job owns the key: it saves the browsers on a miss. Playwright downloads them for its own
+      # version (the key), so a new version is a new key.
+      - name: Cache Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ steps.playwright.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      # Explicit, so `npm ci --ignore-scripts` stays. --with-deps also installs the system libraries
+      # (apt), which the cache does not hold; the download is skipped when the cache has Chromium.
+      - name: Install Chromium
+        id: browser
+        run: npx playwright install --with-deps chromium 2>&1 | tee "$RUNNER_TEMP/logs/browser.log"
+      # No Chromium sandbox: the runner image restricts unprivileged user namespaces, which it needs
+      # (as the Smoke job runs VS Code with --no-sandbox). The page is the harness with fixtures, no
+      # untrusted content.
+      - name: E2E tests
+        id: e2e
+        env:
+          E2E_NO_SANDBOX: '1'
+        run: npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
+      # Screenshots of every state in the three themes, for a look by eye: no visual diff.
+      - name: Upload the screenshots
+        id: upload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-screenshots
+          path: e2e-output/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BROWSER_OUTCOME: ${{ steps.browser.outcome }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+        run: |
+          node scripts/ci-summary.mjs steps --title "E2E" \
+            --step "Set up=$SETUP_OUTCOME=" \
+            --step "Build=$BUILD_OUTCOME=$RUNNER_TEMP/logs/build.log" \
+            --step "Install Chromium=$BROWSER_OUTCOME=$RUNNER_TEMP/logs/browser.log" \
+            --step "E2E tests=$E2E_OUTCOME=$RUNNER_TEMP/logs/e2e.log" \
+            --step "Upload the screenshots=$UPLOAD_OUTCOME=" \
+            >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$PLAYWRIGHT_VERSION" ]; then
+            printf '\nPlaywright %s, Chromium\n' "$PLAYWRIGHT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          fi
