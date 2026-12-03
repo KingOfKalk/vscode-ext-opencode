@@ -31,7 +31,7 @@ The permission broker receives every `permission.asked` and `form.created` event
 
 **Traces:** FR-PERM-06
 
-- The chat editor header shows four controls, always visible: model, agent, approval mode, review mode. Each opens a picker in place (webview dropdown with keyboard support) and has a command for the Command Palette: `opencode.session.selectModel`, `opencode.session.selectAgent`, `opencode.session.setApprovalMode`, `opencode.session.setReviewMode` (FR-UI-01).
+- The chat editor shows four controls, always visible (placement per SPEC-CHAT-02: the toolbar of the input box): model, agent, approval mode, review mode. Each opens a picker in place (webview dropdown with keyboard support) and has a command for the Command Palette: `opencode.session.selectModel`, `opencode.session.selectAgent`, `opencode.session.setApprovalMode`, `opencode.session.setReviewMode` (FR-UI-01).
 - Model and agent switching: SPEC-CFG-07. Review mode: SPEC-CHG-11. Approval mode: SPEC-PERM-04.
 
 **Acceptance criteria**

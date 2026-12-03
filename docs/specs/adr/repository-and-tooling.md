@@ -23,7 +23,7 @@ Open source from the first commit (NFR-DIST-02), VSIX releases from GitHub (NFR-
 - Package manager: npm (no extra tool needed in DevContainers).
 - Bundler: esbuild, two bundles: `dist/extension.js` (CommonJS, Node target of the minimum VSCode, ADR-4) and `dist/webview/main.js` (ESM, browser).
 - Tests: Vitest (unit, webview with jsdom, contract), Playwright Chromium (CSP, Mermaid, axe), `@vscode/test-electron` (integration).
-- Lint and format: ESLint (typescript-eslint) and Prettier.
+- Lint and format: ESLint (typescript-eslint), Stylelint 18.2.0 with stylelint-order 9.0.0 for the chat editor style sheets, and Prettier.
 - Conventional Commits; draft pull requests; CI on GitHub Actions.
 
 ## Consequences

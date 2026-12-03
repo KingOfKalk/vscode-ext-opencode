@@ -25,7 +25,7 @@ The chat editor is one `WebviewPanel` per session in an editor tab. The webview 
 **Traces:** FR-CHAT-01, FR-SES-10, FR-CON-11
 
 - View type `opencode.chat`. Opening a session reveals its existing panel if one is open, else creates a panel in the active editor group. Any number of panels can be open at once; each shows exactly one session.
-- Tab title: session title (truncated to 40 characters); tab icon: the icon of the session's display status (SPEC-API-06), falling back to the OpenCode icon; the tab tooltip shows title and status.
+- Tab title: session title (truncated to 40 characters); tab icon: the icon of the session's display status (SPEC-API-06), falling back to the OpenCode icon.
 - `retainContextWhenHidden: false`. A hidden panel keeps no DOM; when it becomes visible again, the host sends a fresh `init` from the store and the webview restores scroll position and draft from its saved state (SPEC-CHAT-06).
 - `registerWebviewPanelSerializer("opencode.chat")` restores panels after reload; the saved state contains `{protocol, sessionID, draft, contextItems, scrollAnchor}`.
 - If the session no longer exists (deleted elsewhere), the panel shows "This session was deleted." and offers "Close".
@@ -49,11 +49,11 @@ The chat editor is one `WebviewPanel` per session in an editor tab. The webview 
 
 From top to bottom:
 
-1. **Header bar** (fixed): session title, folder (multi-root only, SPEC-INST-12), connection state when not `connected`, the four mode controls (model, agent, approval mode, review mode; SPEC-PERM-01 and SPEC-CFG-07), the usage summary (SPEC-CHAT-14), an "unattended" marker when active (SPEC-PERM-04).
+1. **Header bar** (fixed): session title, status, "model · agent" (read-only until the pickers of v0.4.0), folder (multi-root only, SPEC-INST-12), connection state when not `connected`, an "unattended" marker when active (SPEC-PERM-04). The controls and the usage summary are not in the header; they sit in the toolbar of the input box (item 5).
 2. **Todo panel** (fixed, collapsible, only when the session has a todo list): SPEC-CHAT-13.
 3. **History** (scrolls): messages, parts, tool blocks, subagent blocks, prompts, result summaries.
 4. **Pending area** (fixed above the input, only when needed): permission requests, questions, review holds (SPEC-PERM), queued messages (SPEC-CHAT-05).
-5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups.
+5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups, and a toolbar with slots for the controls: approval mode (v0.3.0), review mode (next to the approval mode), model and agent pickers, context, commands and the usage summary (SPEC-CHAT-14) (v0.4.0), running subagents (v0.6.0); see SPEC-PERM-01 and SPEC-CFG-07.
 
 - **How v0.2.0 builds it** (`src/webview/app.tsx`, `src/chat/view.ts`; the look of issue #38):
   - Header: the session title on the left, then the status, and "model · agent" on the right, read-only until the pickers of v0.4.0. The host sends them with the session: its selected model and agent (`session.model.selected`, `session.agent.selected`), else those of its latest assistant message; unknown ones are left out. On a narrow editor the model and agent are cut before the title; a screen reader reads them as "Model …, Agent …".
@@ -300,7 +300,7 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 **Traces:** FR-CHAT-08
 
 - **Totals including subagents:** two recursive sums, `tokens(s) = s.tokens + sum(tokens(c) for every child c of s)` (summed per token kind) and `cost(s) = s.cost + sum(cost(c) for every child c of s)`, using `Session.tokens` and `Session.cost` as reported by OpenCode (not re-summed from messages; spike F4). Live updates on `session.usage.updated` for any session in the tree.
-- **Displayed tokens:** input, output, reasoning, cache read, cache write; the header shows the sum as "12.6k tokens", cost as "$0.0116".
+- **Displayed tokens:** input, output, reasoning, cache read, cache write; the usage indicator in the input bar (placement per SPEC-CHAT-02) shows the sum as "12.6k tokens", cost as "$0.0116".
 - **Context fill (own session only):** tokens of the session's last assistant message (input + output + reasoning + cache read + cache write) divided by `limit.context` of that message's model (`GET /api/model`), shown as "context 34 %". Unknown limit: "context n/a".
 - Tooltip: breakdown "this session" vs "subagents (n)", per token kind.
 - Extension points: FR-CHAT-18 (Should) warns at a threshold from the same fill value; FR-CHAT-19 (Could) uses `/api/experimental/session/stats`.
