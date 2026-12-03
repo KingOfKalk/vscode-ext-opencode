@@ -58,7 +58,7 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 
 ## Checks
 
-[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All six checks must pass:
+[`ci.yml`](.github/workflows/ci.yml) runs on every pull request and every push to `main`. All seven checks must pass; the `main` ruleset requires the first six, and `Integration` once it has run green on `main`:
 
 | Check | Runs |
 | --- | --- |
@@ -68,8 +68,9 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 | `Build` | `npm run package -- --commit <sha>` and `check:vsix -- --commit <sha>` with the commit under test (the pushed commit; on a pull request: the PR head commit, built merged with `main` as of the run), uploads the `.vsix` as the artifact `vsix-<sha7>` for 14 days (after `Test` and `Contract`). **OpenCode: Show Version** of that build names `(build <sha7>)`; a release `.vsix` has no build commit |
 | `Smoke (1.95.0)` | installs the `.vsix` into the minimum VS Code of `engines.vscode` under Xvfb (after `Build`) |
 | `Smoke (stable)` | the same in the latest stable VS Code (after `Build`) |
+| `Integration` | `npm run test:integration`: the `.vsix` in the latest stable VS Code under Xvfb with OpenCode 2.4.3 and the mock LLM, in an isolated HOME: a session in two chat editors, then VS Code closes and starts again on the same profile; fails on any connection of the extension host other than to its OpenCode instance (after `Build`) |
 
-Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` needs Xvfb and `npm run test:contract` Linux x64 or arm64, see [AGENTS.md](AGENTS.md#build-and-test).
+Each job writes a summary. Run `npm run check` locally first; `npm run test:smoke` and `npm run test:integration` need Xvfb and `npm run test:contract` Linux x64 or arm64, see [AGENTS.md](AGENTS.md#build-and-test).
 
 ## Releases
 
