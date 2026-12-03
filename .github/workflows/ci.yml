@@ -321,3 +321,90 @@ jobs:
           if [ -n "$VSCODE_VERSION" ]; then
             printf '\nVS Code %s\n' "$VSCODE_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # The .vsix in a real VS Code with a real OpenCode and the mock LLM (SPEC-DIST-05), with the
+  # network test of the extension host (SPEC-PLAT-05 AC-1). OpenCode 2.4.3 in the latest stable
+  # VS Code only (decision 9 of #14): Contract covers the other versions, Smoke the minimum VS Code.
+  integration:
+    name: Integration
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        id: setup
+        uses: ./.github/actions/setup
+      - name: Install system packages
+        id: system
+        run: scripts/install-system-deps.sh
+      - name: Resolve the VS Code version
+        id: vscode
+        run: |
+          version="$(node scripts/vscode-version.mjs stable)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Restore only: Smoke saves this cache (the same key, stable), this job never writes one. Only
+      # the archive: scripts/vscode.mjs compares its SHA-256 before every use; a miss downloads it.
+      - name: Restore VS Code
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vscode-test/*.tar.gz
+          key: vscode-${{ steps.vscode.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+      # Restore only: Contract saves this cache (the same key, all tested versions). Only the
+      # tarballs: scripts/opencode.mjs checks their integrity before every use; a miss downloads.
+      - name: Restore OpenCode
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .opencode-test/*.tgz
+          key: opencode-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Download the .vsix
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+      - name: Integration tests
+        id: integration
+        env:
+          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
+        run: |
+          shopt -s nullglob
+          files=(vscode-ext-opencode-*.vsix)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "expected exactly one .vsix, found ${#files[@]}" >&2
+            exit 1
+          fi
+          npm run test:integration -- --vscode "$VSCODE_VERSION" \
+            --report "$RUNNER_TEMP/integration.json" "${files[0]}"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          SYSTEM_OUTCOME: ${{ steps.system.outcome }}
+          VERSION_OUTCOME: ${{ steps.vscode.outcome }}
+          INTEGRATION_OUTCOME: ${{ steps.integration.outcome }}
+          VSCODE_VERSION: ${{ steps.vscode.outputs.version }}
+        run: |
+          # The first step that did not succeed before the tests, or the tests themselves.
+          outcome="$INTEGRATION_OUTCOME"
+          step="Integration tests"
+          for pair in "Set up=$SETUP_OUTCOME" "Install system packages=$SYSTEM_OUTCOME" \
+            "Resolve the VS Code version=$VERSION_OUTCOME"; do
+            if [ "${pair#*=}" != success ]; then
+              outcome="${pair#*=}"
+              step="${pair%%=*}"
+              break
+            fi
+          done
+          node scripts/ci-summary.mjs test --title "Integration" \
+            --report "$RUNNER_TEMP/integration.json" --root "$GITHUB_WORKSPACE" \
+            --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$VSCODE_VERSION" ]; then
+            opencode="$(node -p "require('./tests/integration/shared.mjs').OPENCODE_VERSION")"
+            printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
+          fi

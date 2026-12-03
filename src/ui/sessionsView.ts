@@ -9,6 +9,7 @@ import type { ProviderCheck } from '../api/providers';
 import { CONTEXT, COMMANDS, VIEWS } from '../ids';
 import type { InstanceManager } from '../instance/manager';
 import type { SessionStore } from '../store/store';
+import { waitingIDs } from './sessionOverview';
 import { type SessionRow, sessionRows } from './sessionRows';
 import {
   folderInUse,
@@ -54,6 +55,8 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   private clock: ReturnType<typeof setInterval> | undefined;
   /** The session of the active chat editor that is not in the tree yet; selected once it is. */
   private pending: string | undefined;
+  /** The number on the badge now (SPEC-SES-05), so an unchanged one is not set again. */
+  private badge = 0;
 
   constructor(private readonly deps: SessionsViewDeps) {
     this.throttle = new Throttle(() => this.update());
@@ -163,6 +166,30 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     this.clock = on ? setInterval(() => this.throttle.trigger(), TIME_REFRESH_MS) : undefined;
   }
 
+  /**
+   * SPEC-SES-05: the Activity Bar badge counts the sessions, root and child, that wait for the
+   * user (permission, answer or review); none removes it.
+   */
+  private updateBadge(): void {
+    // Like the Status Bar counts, only while connected: without a connection they would be stale.
+    const count =
+      this.deps.connection.status.state === 'connected'
+        ? waitingIDs(this.deps.store, this.deps.rootFolder()).length
+        : 0;
+    if (count === this.badge) return;
+    this.badge = count;
+    this.view.badge =
+      count === 0
+        ? undefined
+        : {
+            value: count,
+            tooltip:
+              count === 1
+                ? t('{0} session waiting for you', count)
+                : t('{0} sessions waiting for you', count),
+          };
+  }
+
   /** Reads the store and redraws: rows, the notices, the description and the welcome content. */
   private update(): void {
     const { store, connection, manager, providers } = this.deps;
@@ -189,6 +216,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     }
     this.view.message = treeMessage({ ...input, hasFolder: folderInUse(folders) !== undefined }, t);
     this.view.description = viewDescription(folders);
+    this.updateBadge();
     this.changed.fire();
     if (this.pending !== undefined) this.select(this.pending);
   }

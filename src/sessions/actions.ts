@@ -38,8 +38,15 @@ export async function createSession(
   }
 }
 
+/**
+ * What to focus once the chat editor is open: the input box (the default), or what waits for the
+ * user, the pending area (SPEC-SES-04, SPEC-PERM-07). The permission cards extend what `pending`
+ * focuses.
+ */
+export type OpenTarget = 'input' | 'pending';
+
 /** Opens the chat editor of a session. Resolves when it is open. */
-export type SessionOpener = (sessionID: string) => void | Promise<void>;
+export type SessionOpener = (sessionID: string, target?: OpenTarget) => void | Promise<void>;
 
 /**
  * The seam between the Sessions view and the chat editor (SPEC-SES-02 "Open", SPEC-CHAT-01): the
@@ -64,9 +71,9 @@ export class SessionOpeners {
   }
 
   /** False if no chat editor is registered. */
-  async open(sessionID: string): Promise<boolean> {
+  async open(sessionID: string, target?: OpenTarget): Promise<boolean> {
     if (!this.opener) return false;
-    await this.opener(sessionID);
+    await this.opener(sessionID, target);
     return true;
   }
 }

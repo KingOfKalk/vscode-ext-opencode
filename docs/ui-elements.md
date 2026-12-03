@@ -202,6 +202,7 @@ Rendered by VS Code (SPEC-SES-01).
 | `view.opencode.sessions` | Sessions | OpenCode view container | the sessions of the workspace folder | – |
 | `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `sessions.message` | View message | above the rows | a failure reason, a missing provider, or "no folder is open" | – |
+| `sessions.badge` | Waiting badge | Activity Bar icon of the Sessions view | the number of sessions (subagents included) that wait for you; none removes it (SPEC-SES-05) | – |
 
 ### Welcome content
 
@@ -224,7 +225,7 @@ Rendered by VS Code (SPEC-SES-03).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
+| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; while connected the counts of open, working and waiting sessions and running subagents, with a table of the sessions in the tooltip and the warning colour while a session waits; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode; a click opens the Quick Pick of sessions | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
 
 ## Commands
 
@@ -239,6 +240,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.auth.login` | OpenCode: Log In to a Model Provider | Command Palette, welcome content | opens the login terminal | – |
 | `command.opencode.session.new` | OpenCode: New Session | Command Palette, Sessions view title bar, welcome content | creates a session and opens its chat editor | – |
 | `command.opencode.session.open` | OpenCode: Open Session | Command Palette, Sessions view row | opens the chat editor of a session | – |
+| `command.opencode.session.quickPick` | OpenCode: Show Sessions | Command Palette, Status Bar item | a Quick Pick of the sessions, waiting for you first; opens the chosen one, with what waits focused (SPEC-SES-04) | – |
 | `command.opencode.guide.open` | OpenCode: Open User Guide | welcome content only | opens a section of the user guide | – |
 | `command.opencode.chat.close` | OpenCode: Close Chat Editor | Command Palette in a chat editor, deleted notice | closes a chat editor | – |
 | `command.opencode.chat.copyCode` | OpenCode: Copy Code | Command Palette in a chat editor, Copy of a code block | copies a code block; from the Command Palette the one with the focus, else the last | – |

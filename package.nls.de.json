@@ -31,5 +31,6 @@
   "command.pending.focusNext.title": "Nächste offene Anfrage fokussieren",
   "command.pending.allowOnce.title": "Einmal erlauben",
   "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
-  "command.pending.deny.title": "Berechtigungsanfrage ablehnen"
+  "command.pending.deny.title": "Berechtigungsanfrage ablehnen",
+  "command.session.quickPick.title": "Sitzungen anzeigen"
 }

@@ -633,7 +633,7 @@ stateDiagram-v2
 
 ## 17. Status Bar item
 
-`src/ui/statusBar.ts`, `statusBarText.ts` (SPEC-SES-03). The item on the left of the Status Bar shows the connection state from the start of the window, also in Restricted Mode. It follows section 5, with the error split by its reason: a failure is an error, restricted mode is not (owner decision 2026-12-02: the user chose it, so no error colour and no "error" in the words). Session counts come in v0.3.0.
+`src/ui/statusBar.ts`, `statusBarText.ts` (SPEC-SES-03). The item on the left of the Status Bar shows the connection state from the start of the window, also in Restricted Mode. It follows section 5, with the error split by its reason: a failure is an error, restricted mode is not (owner decision 2026-12-02: the user chose it, so no error colour and no "error" in the words). While connected the item also shows the session counts and turns to the warning colour while a session waits for the user (v0.3.0, SPEC-SES-03).
 
 ```mermaid
 stateDiagram-v2
@@ -652,13 +652,13 @@ stateDiagram-v2
 
 | State | Text | Tooltip | Background |
 | --- | --- | --- | --- |
-| `connected` | `$(hubot)` | "OpenCode connected", "OpenCode version: X" | – |
+| `connected` | `$(hubot) $(window) 2  $(sync) 1  $(bell) 2  $(organization) 1`: open chat editors, working, waiting, running subagents; zero counts hidden except the open one | "OpenCode connected", a table of the sessions that are open, working or waiting, "OpenCode version: X" | warning while a session waits, else – |
 | `connecting` | `$(hubot) connecting` | "OpenCode connecting", the version | – |
 | `disconnected` | `$(hubot) disconnected` | "OpenCode disconnected", the version, "Retry" | – |
 | `error` | `$(hubot) error` | "OpenCode error", the reason, "Retry" | error |
 | restricted (`error` with the reason `untrusted`) | `$(hubot) restricted` | "OpenCode in restricted mode", the trust text, "Manage Workspace Trust" | – |
 
-Screen readers get the bold first line as the item's label.
+Screen readers get the label of the item: the state and the counts in words ("OpenCode connected, 2 open, 1 working, 2 waiting for you, 1 subagent running"). A click runs the Quick Pick of sessions (SPEC-SES-04); the badge of the Sessions view counts the waiting sessions (SPEC-SES-05); Notifications for a finished task, a failed turn and a session that needs the user are in SPEC-PERM-07. The counts, the order of the Quick Pick and the signals are in `src/ui/sessionOverview.ts` and `src/notify/`.
 
 ## 18. Not built yet
 

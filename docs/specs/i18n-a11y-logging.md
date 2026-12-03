@@ -41,7 +41,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 - Native parts (tree view, Quick Pick, Status Bar, Notifications, diff editors) are keyboard operable by VSCode.
 - In the chat editor every control is reachable with Tab in visual order, operable with Enter or Space, and has a visible focus outline (`--vscode-focusBorder`). Popups (mentions, slash commands, pickers) use arrow keys, Enter and Escape, and return focus to the input.
-- Shortcuts inside the chat editor are commands with `when` clauses (SPEC-SES-06), so users can rebind them. The history is a focusable region; Page Up and Page Down scroll it; `opencode.pending.focusNext` jumps to the next pending card.
+- Shortcuts inside the chat editor are commands with `when` clauses (SPEC-SES-06), so users can rebind them. The history is a focusable region, outlined on keyboard focus only (`:focus-visible`), so a click into it shows no frame; Page Up and Page Down scroll it; `opencode.pending.focusNext` jumps to the next pending card.
 
 **Acceptance criteria**
 
@@ -86,4 +86,4 @@ What the live regions announce on each change of a session's status: [state-mach
 
 **Acceptance criteria**
 
-- AC-1 A network test (extension host with a proxy that records connections) shows connections only to the instance's loopback port during a full session.
+- AC-1 A network test (the extension host records its connections through Node's diagnostics channels, SPEC-DIST-05 "Network test") shows connections only to the instance's loopback port during a full session.

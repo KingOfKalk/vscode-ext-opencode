@@ -72,6 +72,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.session.quickPick",
+        "title": "%command.session.quickPick.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.guide.open",
         "title": "%command.guide.open.title%",
         "category": "OpenCode"
@@ -316,6 +321,7 @@
     "test": "vitest run",
     "test:smoke": "node tests/smoke/run.mjs",
     "test:contract": "vitest run --config vitest.contract.config.mjs",
+    "test:integration": "node tests/integration/run.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
     "package": "node scripts/package.mjs",
     "check:vsix": "node scripts/check-vsix.mjs",

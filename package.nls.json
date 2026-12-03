@@ -31,5 +31,6 @@
   "command.pending.focusNext.title": "Focus Next Pending Request",
   "command.pending.allowOnce.title": "Allow Once",
   "command.pending.allowAndSave.title": "Allow and Save for This Project",
-  "command.pending.deny.title": "Deny Permission Request"
+  "command.pending.deny.title": "Deny Permission Request",
+  "command.session.quickPick.title": "Show Sessions"
 }
