@@ -1371,16 +1371,21 @@ describe('retries, context overflow and the session tree (SPEC-CHAT-16, SPEC-SUB
     store.applyHistory(
       'ses_1',
       [
-        { id: 'msg_5', type: 'assistant', time: { created: 5, completed: 5 }, error: invalid },
-        { id: 'msg_4', type: 'compaction', reason: 'auto', error: invalid, time: { created: 4 } },
-        { id: 'msg_3', type: 'user', text: 'again', time: { created: 3 } },
-        { id: 'msg_2', type: 'assistant', time: { created: 2, completed: 2 }, error: invalid },
+        // As 2.4.x lists it, newest first: the compaction record is newer than the failed step.
+        { id: 'msg_8', type: 'idle', outcome: 'failed', error: invalid, time: { created: 8 } },
+        { id: 'msg_7', type: 'compaction', reason: 'auto', error: invalid, time: { created: 7 } },
+        { id: 'msg_6', type: 'assistant', time: { created: 6, completed: 6 }, error: invalid },
+        { id: 'msg_5', type: 'user', text: 'again', time: { created: 5 } },
+        // An invalid request without a failed compaction is no overflow.
+        { id: 'msg_4', type: 'idle', outcome: 'failed', error: invalid, time: { created: 4 } },
+        { id: 'msg_3', type: 'assistant', time: { created: 3, completed: 3 }, error: invalid },
+        { id: 'msg_2', type: 'compaction', reason: 'auto', time: { created: 2 } },
         { id: 'msg_1', type: 'user', text: 'hi', time: { created: 1 } },
       ],
       [],
     );
-    expect(assistant('msg_5').overflow).toBe(true);
-    expect(assistant('msg_2').overflow).toBeUndefined();
+    expect(assistant('msg_6').overflow).toBe(true);
+    expect(assistant('msg_3').overflow).toBeUndefined();
   });
 
   it('lists the descendants deepest first, the ancestry, and whether the tree works', () => {

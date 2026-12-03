@@ -369,24 +369,29 @@ export const INVALID_REQUEST = 'provider.invalid-request';
 
 /**
  * Marks the steps of a durable history that failed with a context overflow (OS-3, SPEC-CHAT-16):
- * `provider.invalid-request` after a failed compaction (a `compaction` record with an `error`) in
- * the same execution. An execution ends at its `idle` record; a user message starts a new one
- * (2.4.1–2.4.3, `probes-errors` "OS-3: ..."). Messages oldest first; changed in place.
+ * `provider.invalid-request` in an execution that has a failed compaction (a `compaction` record
+ * with an `error`). An execution ends at its `idle` record; a user message starts a new one. The
+ * failed step's record is older than the compaction record, although the events come the other
+ * way round, so the whole execution counts (2.4.1–2.4.3, contract test `chat` "OS-3: ...").
+ * Messages oldest first; changed in place.
  */
 export function markOverflow(messages: readonly Message[]): void {
+  let execution: AssistantMessage[] = [];
   let compactionFailed = false;
-  for (const message of messages) {
-    if (message.kind === 'user') {
-      compactionFailed = false;
-    } else if (message.kind === 'other') {
-      if (message.type === 'idle') compactionFailed = false;
-      else if (message.type === 'compaction' && isRecord(message.raw.error)) {
-        compactionFailed = true;
-      }
-    } else if (compactionFailed && message.error?.type === INVALID_REQUEST) {
-      message.overflow = true;
+  const end = () => {
+    if (compactionFailed) {
+      for (const step of execution) if (step.error?.type === INVALID_REQUEST) step.overflow = true;
     }
+    execution = [];
+    compactionFailed = false;
+  };
+  for (const message of messages) {
+    if (message.kind === 'user') end();
+    else if (message.kind === 'assistant') execution.push(message);
+    else if (message.type === 'compaction' && isRecord(message.raw.error)) compactionFailed = true;
+    else if (message.type === 'idle') end();
   }
+  end();
 }
 
 /** A retry OpenCode scheduled (`session.retry.scheduled`, SPEC-CHAT-16). */
