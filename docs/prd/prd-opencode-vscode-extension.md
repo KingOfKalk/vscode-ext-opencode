@@ -1,21 +1,21 @@
 ---
 title: "PRD: OpenCode extension for VSCode"
 doc_type: prd
-version: "0.6"
+version: "0.7"
 status: approved
 approved: 2026-11-29
 author: KingOfKalk
 created: 2026-11-28
-updated: 2026-11-29
+updated: 2026-12-03
 language: en
 license: MIT
 requirements:
-  functional: 129
+  functional: 130
   rejected: 1
   areas: [CON, CHAT, CTX, CHG, PERM, SES, CFG, UI, SUB, WT]
 reviews:
   - spike-results.md
-next_steps: [specs]
+next_steps: ["implementation (roadmap #12)", "spec for FR-CHAT-23 with v0.4.0 (#15)"]
 ---
 
 # PRD: OpenCode extension for VSCode
@@ -123,9 +123,11 @@ v1 delivers an OpenCode view container with a Sessions view and native, streamin
 
 **After v1:** Should and Could requirements unless listed above, including quality-of-life features (NG-6) such as Git worktrees for parallel agents (WT).
 
+**Pulled in and planned (owner decisions 2026-12-02 and 2026-12-03):** NFR-DOC-03 and NFR-ENV-04 are delivered with v0.2.0 (the example DevContainer in `docs/examples/devcontainer.json`, PR #39); FR-CFG-05 (provider login) is done by the guided login `opencode.auth.login` (SPEC-INST-03, SPEC-CFG-09); FR-UI-03 and the new FR-CHAT-23 (clock times, Should) are planned for v0.4.0 (#15); NFR-REL-06 is planned for v1.0.0 (#20). NFR-REL-05 is not planned.
+
 ## Functional requirements
 
-129 requirements in 10 areas (1 rejected). "The extension" = the VSCode extension to be built, "OpenCode" = the OpenCode instance it works with.
+130 requirements in 10 areas (1 rejected). "The extension" = the VSCode extension to be built, "OpenCode" = the OpenCode instance it works with.
 
 ### CON - Connection to OpenCode
 
@@ -172,6 +174,7 @@ v1 delivers an OpenCode view container with a Sessions view and native, streamin
 | FR-CHAT-19 | Could | The extension SHALL show aggregated token usage and cost across sessions, per day and per model. |
 | FR-CHAT-20 | Must | IF OpenCode reports an error for a message (such as failed authentication, rate limit, quota exceeded, network failure or context overflow), THEN the extension SHALL show the error and its cause in the chat editor and offer to retry the message. |
 | FR-CHAT-21 | Must | WHEN the user cancels, the extension SHALL stop the agent, explicitly interrupt all its running child sessions, withdraw pending permission requests and questions, keep changes already written listed (FR-CHG-01) and show the session as cancelled. |
+| FR-CHAT-23 | Should | The extension SHALL show the clock time of every user message and answer step (HH:MM in the VSCode locale, full date and seconds on hover). Designed together with FR-CHAT-17. |
 
 ### CTX - Editor context
 

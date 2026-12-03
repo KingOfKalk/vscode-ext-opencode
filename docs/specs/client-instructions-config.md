@@ -11,8 +11,8 @@ language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
-traces: [FR-CFG-01, FR-CFG-02, FR-CFG-03, FR-CFG-04, FR-CFG-06, FR-CFG-07, FR-CFG-08, FR-CFG-09, FR-CFG-11, FR-CFG-12, FR-CFG-13, FR-CFG-14, FR-CFG-15, FR-CFG-16, FR-CFG-17, FR-CHAT-16]
-extension_points: [FR-CFG-05, FR-CFG-10]
+traces: [FR-CFG-01, FR-CFG-02, FR-CFG-03, FR-CFG-04, FR-CFG-05, FR-CFG-06, FR-CFG-07, FR-CFG-08, FR-CFG-09, FR-CFG-11, FR-CFG-12, FR-CFG-13, FR-CFG-14, FR-CFG-15, FR-CFG-16, FR-CFG-17, FR-CHAT-16]
+extension_points: [FR-CFG-10]
 relates_to: [overview.md, instance-lifecycle.md]
 ---
 
@@ -133,7 +133,8 @@ relates_to: [overview.md, instance-lifecycle.md]
   - **MCP servers:** from `GET /api/mcp`, live via `mcp.status.changed`: name, status (connected, connecting, failed, disabled, needs authentication), error message in the tooltip.
   - **Providers:** from `GET /api/provider` with `GET /api/integration` and `GET /api/credential`: name, logged in or not, auth kind (key, OAuth, env).
 - The chat editor's model picker (placement per SPEC-CHAT-02) marks models of providers that are not logged in as unavailable.
-- Extension points: FR-CFG-05 (Could) adds "Log in" actions via `/api/integration/{integrationID}/connect/*`; FR-CFG-10 (Should) adds a third group "Instructions, skills, agents, commands" with origin.
+- FR-CFG-05 (Could, pulled into v1) is met by the guided login `opencode.auth.login` (SPEC-CFG-09, SPEC-INST-03); no `/api/integration/{integrationID}/connect/*` flow is built.
+- Extension point FR-CFG-10 (Should) adds a third group "Instructions, skills, agents, commands" with origin.
 
 **Acceptance criteria**
 
@@ -141,7 +142,7 @@ relates_to: [overview.md, instance-lifecycle.md]
 
 ## SPEC-CFG-09 No provider set up
 
-**Traces:** FR-CFG-13
+**Traces:** FR-CFG-05, FR-CFG-13
 
 - After start and after every credential or provider change, the extension checks whether OpenCode has a provider set up (below). IF none, THEN the Sessions view welcome content and every chat editor input show "No model provider is set up in OpenCode." with "How to set one up" (user guide section) and "Log in" (command `opencode.auth.login`: a terminal in the session folder running OpenCode's login command `opencode auth login --server <url>` against this instance, with the password in the terminal's `OPENCODE_PASSWORD`; OS-5 decision, see SPEC-INST-03; 2.4.1–2.4.3, `probes-instance` "names the login command `opencode auth login` (SPEC-CFG-09)").
 - **The hint never blocks (owner decision 2026-12-02):** Send stays enabled and drafts are untouched. If a turn needs a provider that does not work, OpenCode reports it as an error of that turn (SPEC-CHAT-16). The login terminal's closing and OpenCode's credential events read the check again, so the hint goes away by itself.
@@ -149,11 +150,12 @@ relates_to: [overview.md, instance-lifecycle.md]
   - (a) a provider with a login: its integration (`provider.integrationID`, else the provider's own ID: a provider from the user's config has none) has at least one connection in `GET /api/integration`, of type `env` (a key in an environment variable) or `credential` (a stored login), not in status `needs_auth`;
   - (b) the free built-in provider `opencode`, with at least one model. It needs no login, and its models are listed from the catalog bundled with the binary, without a network;
   - (c) a provider OpenCode reports as enabled (`GET /api/provider`, `activation: "enabled"`). This covers a provider of the user's config with only a `baseURL` (a local model), one with an API key in `settings` or `options`, and one whose key variable is unset: none of them has a connection.
-- **What 2.4.x shows:** `GET /api/provider` lists only active providers and `GET /api/model` only their models; every provider listed is `enabled`, so (c) holds for all of them and (a) and (b) are not needed to say "ok" there. The free provider is always active unless the config disables it (`disabled_providers`); with it disabled and nothing else configured both lists are empty, which looks the same as a catalog that has not loaded, so the state stays `unknown` and no hint shows. `none` is therefore reached only by a catalog that lists models of providers that are not enabled, have no login and are not the free one (a later OpenCode may). `GET /api/credential` is not used: it returns secrets in clear text.
-- **The catalog loads lazily, in stages (overview §4):** the first call for a location starts the load, and models and providers are empty until it is done. The load is not atomic: on 2.4.1 under load the lists were seen to pass a stage of about 60 to 150 ms that still lists the built-in `opencode` provider although the config disables it, before the final lists. A check can say `ok` on such a stage and is corrected by the events that follow, so tests (and any code) that look at the lists wait until they are settled instead of reading once. An empty catalog is read again after 1, 2 and 4 s; if it is still empty the state is `unknown`. A failed call is `unknown` too. The check reads again on `integration.updated`, `provider.updated`, `model.updated`, `models-dev.refreshed`, `credential.updated` and `credential.switched` (the store reports them as a change of kind `catalog`), after every reconnect and when the login terminal closes. Events of one burst start one read, 300 ms after the last; a newer read aborts the calls and the wait of the older one, and the older answer is dropped.
+- **What 2.4.x shows:** `GET /api/provider` lists only active providers and `GET /api/model` only their models; every provider listed is `enabled`, so (c) holds for all of them and (a) and (b) are not needed to say "ok" there. The free provider is always active unless the config disables it (`disabled_providers`); with it disabled and nothing else configured both lists are empty, which looks the same as a catalog that has not loaded. **Owner decision 2026-12-03:** this case counts as `none`, so the hint shows (it never blocks Send); an empty catalog is told from one that has not loaded by the re-reads below. `none` is also reached by a catalog that lists models of providers that are not enabled, have no login and are not the free one (a later OpenCode may). **Not built yet:** until a follow-up fix lands, the code keeps `unknown` for the empty case and shows no hint. `GET /api/credential` is not used: it returns secrets in clear text.
+- **The catalog loads lazily, in stages (overview §4):** the first call for a location starts the load, and models and providers are empty until it is done. The load is not atomic: on 2.4.1 under load the lists were seen to pass a stage of about 60 to 150 ms that still lists the built-in `opencode` provider although the config disables it, before the final lists. A check can say `ok` on such a stage and is corrected by the events that follow, so tests (and any code) that look at the lists wait until they are settled instead of reading once. An empty catalog is read again after 1, 2 and 4 s; if it is still empty the state is `none` (decision 2026-12-03, see above; the code still says `unknown` until the follow-up fix). A failed call is `unknown`. The check reads again on `integration.updated`, `provider.updated`, `model.updated`, `models-dev.refreshed`, `credential.updated` and `credential.switched` (the store reports them as a change of kind `catalog`), after every reconnect and when the login terminal closes. Events of one burst start one read, 300 ms after the last; a newer read aborts the calls and the wait of the older one, and the older answer is dropped.
 - **Seam for the chat editor:** the check lives in `src/api/providers.ts` (`ProviderCheck`, reached as `host.providers`); `state` is `unknown`, `checking`, `ok` or `none`. The chat editor shows the hint when it is `none` and subscribes with `onDidChange`; nothing in it blocks Send.
 
 **Acceptance criteria**
 
 - AC-1 Given a catalog that lists models of providers that are not enabled, have no login and are not the free provider, when the user opens the Sessions view or a new session, then the hint "No model provider is set up in OpenCode." is shown with its two actions, and Send is not disabled (unit tests `provider-check`, `sessions-welcome`).
+- AC-3 Given the free provider is disabled and nothing else is configured, then the catalog stays empty after the re-reads, the state is `none`, and the hint is shown without blocking Send (owner decision 2026-12-03; not built yet: the contract test `store` "SPEC-CFG-09: with the free provider disabled ..." and the unit tests still pin `unknown`, a follow-up fix changes them).
 - AC-2 Given OpenCode 2.4.1–2.4.3 with a key in an environment variable, a keyless provider with only a `baseURL`, a provider with an API key in its config, or nothing configured (the free provider), then the check is ok (contract tests `store` "SPEC-CFG-09 (a)", "(c)", "(b)").
