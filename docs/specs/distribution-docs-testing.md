@@ -23,15 +23,15 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 **Traces:** NFR-DIST-02
 
 - Public GitHub repository from the first commit, MIT license (`LICENSE`), `README.md`, `CONTRIBUTING.md`, `docs/` for the user guide, the PRD (`docs/prd/`) and the specs (`docs/specs/`).
-- Conventional Commits, branch names `<type>/<slug>`, pull requests as drafts first (ADR-1).
-- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build.
+- Conventional Commits, branch names `<type>/<issue-number>-<slug>`, pull requests as drafts first (ADR-1).
+- CI on every pull request: lint, type check, unit tests, webview tests, contract tests against the pinned OpenCode versions (check `Contract`, SPEC-DIST-04), package build, and a smoke test of the `.vsix` in the minimum and the latest stable VS Code (checks `Smoke (1.95.0)` and `Smoke (stable)`).
 
 ## SPEC-DIST-02 Release package
 
 **Traces:** NFR-DIST-03
 
 - Each release builds one platform-independent `.vsix` with `@vscode/vsce package` and attaches it to a GitHub Release (tag `vX.Y.Z`). The extension contains no native code; the OpenCode binary is not bundled (A-3).
-- Install: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, locally or inside a DevContainer (e.g. in `postCreateCommand` after downloading the release asset).
+- Install: `code --install-extension vscode-ext-opencode-X.Y.Z.vsix`, locally or inside a DevContainer (`docs/examples/devcontainer.json`: `postCreateCommand` downloads the release asset, `postAttachCommand` installs it once VS Code is attached and skips a version that is installed already).
 - Extension points: NFR-DIST-01 (Could) publishes the same VSIX to the Marketplace and Open VSX; NFR-ENV-04 (Should) then uses `customizations.vscode.extensions`.
 
 **Acceptance criteria**
@@ -52,7 +52,7 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   7. Troubleshooting (log channels, restart server, version warnings)
   8. Removing the extension (files list, SPEC-INST-14)
 - The guide is packaged in the `.vsix` (`docs/user-guide.md`); "Open install guide" (SPEC-INST-01) opens its Markdown preview. Until v0.3.0 answers permission requests, section 2 says which tools ask by default and how to decide them in the OpenCode config: a `permissions` rule with effect `allow` or `deny` decides reads of `.env` files without a request (2.4.1–2.4.3, `probes-instance` "SPEC-PERM: by default only reads of .env files ask; shell, edits, writes, other reads and subagents run" and "SPEC-DIST-03: a user config rule with effect %s decides reads of .env files without a request").
-- **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User-visible behaviour changed: user guide updated"; release notes are generated from Conventional Commits, and a release with `feat` or `fix` commits touching `src/` but no change under `docs/` needs an explicit "docs: none needed" line in the release PR.
+- **Doc gate (NFR-DOC-02):** the pull request template has the checkbox "User guide (`docs/user-guide.md`) updated, or not needed"; release notes are generated from Conventional Commits.
 - Extension point NFR-DOC-03 (Should): `docs/examples/devcontainer.json` with OpenCode install, VSIX install and `otherPortsAttributes`.
 
 **Acceptance criteria**
@@ -88,5 +88,6 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
 | Integration | `@vscode/test-electron` | Activation, views, commands, serializer, diff editor, Notifications, with a real instance and mock LLM |
 | Manual release checklist | | Environments (SPEC-INST-15), screen readers, Windows end-of-host behaviour |
 
+- Webview tests query by role first, then by `data-oc-id` and `data-oc-state` where a role does not identify the element, as cataloged in `docs/ui-elements.md`; never by CSS class. `tests/webview/ui-elements.test.tsx` keeps the catalog in sync with the code.
 - Every acceptance criterion `AC-n` in the specs maps to at least one automated test or a release checklist line; the mapping is kept in `traceability.md` (column "Test").
 - Guidelines NFR-PERF-01 to -03 are measured after v1 with a fixture session of 500 messages and activation timing; they do not block v1.

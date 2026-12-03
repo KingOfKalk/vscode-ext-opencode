@@ -27,6 +27,7 @@ The chat editor renders streaming Markdown, code, diffs, Mermaid, forms and long
 | Syntax highlighting | highlight.js, CSS mapped to VSCode theme variables | No WASM, no `wasm-unsafe-eval` in the CSP; colors follow the theme approximately |
 | Diagrams | Mermaid, pinned to 11.17.x (the version tested in spike F3), `securityLevel: "strict"` | Mermaid 12 exists; moving to it needs the spike F3 CSP and security tests to pass first |
 | Icons | `@vscode/codicons` font, bundled | Native look |
+| Styling | Plain CSS with native nesting, tokens as CSS variables, one file per component bundled by esbuild, no Sass; colours only from `--vscode-*` variables | No extra build step; the theme drives every colour (SPEC-CHAT-17) |
 | Native look of controls | Own CSS on `--vscode-*` variables | `@vscode/webview-ui-toolkit` is deprecated |
 
 ## Consequences
