@@ -77,6 +77,7 @@ const REASONING_DOTS: Record<'streaming' | 'done' | 'incomplete', DotState> = {
 const TOOL_DOTS: Record<ViewTool['status'], DotState> = {
   streaming: 'running',
   running: 'running',
+  waiting: 'running',
   completed: 'done',
   error: 'error',
   interrupted: 'interrupted',
@@ -129,6 +130,7 @@ function Disclosure({
 const STATUS_ICONS: Record<ViewTool['status'], string> = {
   streaming: 'loading~spin',
   running: 'loading~spin',
+  waiting: 'bell',
   completed: 'check',
   error: 'error',
   interrupted: 'circle-slash',
@@ -212,7 +214,13 @@ function ToolBlock({
             {part.target}
           </span>
         )}
-        <span {...elementProps('chat.tool-status', subagent)} class="oc-tool-status">
+        <span
+          {...elementProps(
+            'chat.tool-status',
+            subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
+          )}
+          class="oc-tool-status"
+        >
           {' '}
           <Codicon
             id="chat.tool-status-icon"

@@ -423,6 +423,7 @@ const REDUCERS: Record<string, Reducer> = {
   'permission.asked': (context) => {
     const request = need(context, 'id and sessionID', parsePermission(context.data));
     context.state.permissions.set(request.id, request);
+    context.state.touchRequestRow(request);
     context.state.touch('permissions', request.sessionID);
   },
   'permission.replied': (context) => {

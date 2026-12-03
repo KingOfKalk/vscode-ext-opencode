@@ -25,6 +25,7 @@ export function chatStrings(t: Translate): ChatStrings {
     toolStatus: {
       streaming: t('Preparing'),
       running: t('Running'),
+      waiting: t('Waiting for you'),
       completed: t('Done'),
       error: t('Failed'),
       interrupted: t('Interrupted'),

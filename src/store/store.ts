@@ -195,6 +195,14 @@ export class SessionStore {
     return this.state.notes.get(noteKey(messageID, toolID));
   }
 
+  /** Whether a pending permission request was asked by this tool call (#94). */
+  permissionPending(messageID: string, toolID: string): boolean {
+    for (const request of this.state.permissions.values()) {
+      if (request.source?.messageID === messageID && request.source.toolID === toolID) return true;
+    }
+    return false;
+  }
+
   /** The latest permission note of a child session, for its parent's `subagent` row (SPEC-SUB-03). */
   subagentNote(childID: string): PermissionNote | undefined {
     return this.state.childNotes.get(childID);

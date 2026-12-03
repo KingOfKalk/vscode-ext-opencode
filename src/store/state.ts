@@ -202,13 +202,27 @@ export class StoreState {
     this.reset = true;
   }
 
+  /**
+   * The tool call that asked `request` says "Waiting for you" while the request is pending (#94):
+   * its message is built again when the request comes or goes.
+   */
+  touchRequestRow(request: PermissionRequest): void {
+    const { source } = request;
+    const log = this.messages.get(request.sessionID);
+    if (!source || !log?.get(source.messageID)) return;
+    log.touch(source.messageID);
+    this.touch('messages', request.sessionID);
+  }
+
   /** Call before the requests are deleted: their records go with the change (`settled`). */
   withdraw(permissions: string[], forms: string[]): void {
     this.withdrawn.permissions.push(...permissions);
     this.withdrawn.forms.push(...forms);
     for (const id of permissions) {
       const request = this.permissions.get(id);
-      if (request) this.settled.push({ request, how: 'withdrawn' });
+      if (!request) continue;
+      this.settled.push({ request, how: 'withdrawn' });
+      this.touchRequestRow(request);
     }
   }
 
@@ -218,6 +232,7 @@ export class StoreState {
     if (!request) return;
     this.permissions.delete(id);
     this.settled.push({ request, how });
+    this.touchRequestRow(request);
   }
 
   /**

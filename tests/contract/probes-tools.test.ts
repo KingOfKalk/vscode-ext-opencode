@@ -179,7 +179,11 @@ describe.each(TARGETS)('OpenCode $version: the chat editor', ({ binary, version 
       if (phase === 'permission') {
         await until('the permission is pending', () => store.permissions().length === 1);
       }
-      expect(tools(setup, id)[0]).toMatchObject({ name, status: 'running' });
+      // #94: a call that waits for its permission says so; the store still has it as running.
+      expect(tools(setup, id)[0]).toMatchObject({
+        name,
+        status: phase === 'permission' ? 'waiting' : 'running',
+      });
 
       expect(await actions.cancel(id)).toEqual({ ok: true });
       await until('the turn ended', idle(setup, id), 3_000);

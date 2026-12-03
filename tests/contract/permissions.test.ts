@@ -106,7 +106,15 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
       ok: false,
       error: 'This request cannot be saved for the project.',
     });
+    // #94: the row says "Waiting for you" while the card is shown, and "Running" is not its status.
+    expect(toolsOf(setup, id)).toEqual([
+      expect.objectContaining({ name: 'read', status: 'waiting' }),
+    ]);
     expect(await broker.reply(id, request.id, 'once')).toEqual({ ok: true });
+    await until(
+      'the row does not wait any more',
+      () => toolsOf(setup, id)[0]?.status !== 'waiting',
+    );
     await until('the turn ended', idle(setup, id));
     expect(store.session(id)?.outcome).toBe('succeeded');
     expect(mock.turns().some(both(fromUser('ONCE'), afterTool))).toBe(true);
@@ -140,6 +148,8 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     // The card says what a deny settles.
     const card = pendingOf(setup, broker, id).find((item) => item.id === first.id);
     expect(card?.step).toEqual([{ id: second.id, text: `read ${second.resources[0] ?? ''}` }]);
+    // #94: both calls wait while their cards are shown.
+    expect(toolsOf(setup, id).map((tool) => tool.status)).toEqual(['waiting', 'waiting']);
     expect(await broker.reply(id, first.id, 'reject', { message: 'Not these files.' })).toEqual({
       ok: false,
       error: 'The requests of this step changed. Check them and deny again.',
@@ -220,6 +230,8 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     expect(childCard?.subagent).toBeTruthy();
     expect(childCard?.step).toBeUndefined();
     expect(pending.find((item) => item.id === own.id)?.step).toBeUndefined();
+    // #94: the parent's own `read` call waits for its card.
+    expect(toolsOf(setup, parent).find((tool) => tool.name === 'read')?.status).toBe('waiting');
     // A child's chat editor does not answer its parent's request.
     expect(broker.pendingIn(child.sessionID, own.id)).toBeUndefined();
 
@@ -227,6 +239,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     expect(await broker.reply(parent, own.id, 'reject')).toEqual({ ok: true });
     await until('the parent request is gone', () => store.permission(own.id) === undefined);
     await until('the parent turn ended', () => store.serverStatus(parent) === 'idle');
+    expect(toolsOf(setup, parent).find((tool) => tool.name === 'read')?.status).toBe('error');
     expect(store.permission(child.id)?.id).toBe(child.id);
     expect(await setup.second().permissionRequests()).toEqual([
       expect.objectContaining({ id: child.id }),
@@ -262,6 +275,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     await actions.send(id, 'ELSEWHERE');
     const [request] = await asked(setup, 1);
     if (!request) throw new Error('no request');
+    expect(toolsOf(setup, id)[0]?.status).toBe('waiting');
     // The TUI answers; this window answers at the same time: whether the event or the 404 comes
     // first, the outcome is the same.
     await setup.second().replyPermission(id, request.id, { decision: 'once' });

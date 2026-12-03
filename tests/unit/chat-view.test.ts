@@ -800,6 +800,7 @@ describe('chatStrings (SPEC-PLAT-01)', () => {
     expect(strings.toolStatus).toEqual({
       streaming: 'Preparing',
       running: 'Running',
+      waiting: 'Waiting for you',
       completed: 'Done',
       error: 'Failed',
       interrupted: 'Interrupted',

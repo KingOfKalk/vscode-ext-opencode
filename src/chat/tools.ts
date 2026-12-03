@@ -27,6 +27,8 @@ export interface SubagentSource {
   permissionNote?(messageID: string, toolID: string): PermissionNote | undefined;
   /** The latest such note of a child session: its `subagent` row shows it (SPEC-SUB-03). */
   subagentNote?(childID: string): PermissionNote | undefined;
+  /** Whether a permission request of this call is pending: the row says "Waiting for you" (#94). */
+  permissionPending?(messageID: string, toolID: string): boolean;
 }
 
 /** The codicon per tool; any other tool has `tools`. */
@@ -209,11 +211,18 @@ export function viewTool(
   // A call the instance never ended stays so: interrupted, not running (SPEC-API-09).
   const interrupted =
     part.state === 'incomplete' && (part.status === 'streaming' || part.status === 'running');
+  // A call whose permission request is pending waits for the user, not for its tool (#94): it is
+  // "Running" again once the request is allowed, and has its end state after a deny.
+  const waiting =
+    !interrupted &&
+    (part.status === 'streaming' || part.status === 'running') &&
+    messageID !== undefined &&
+    children?.permissionPending?.(messageID, part.id) === true;
   const view: ViewTool = {
     kind: 'tool',
     id: part.id,
     name: part.name,
-    status: interrupted ? 'interrupted' : part.status,
+    status: interrupted ? 'interrupted' : waiting ? 'waiting' : part.status,
     icon: toolIcon(part.name),
     input: part.input === undefined ? '' : displayJson(part.input),
   };

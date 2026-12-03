@@ -120,6 +120,7 @@ const MESSAGES: ViewMessage[] = [
       { kind: 'text', text: 't', state: 'streaming', gap: true },
       tool('c1', 'streaming'),
       tool('c2', 'running'),
+      tool('c2w', 'waiting'),
     ],
   }),
   assistant('msg_c', {

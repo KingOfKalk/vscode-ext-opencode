@@ -661,6 +661,83 @@ describe('history rendering', () => {
       expect(screen.getByText('exit 1')).toBeTruthy();
     });
 
+    it('#94, SPEC-PERM-08: a call with a pending request says "Waiting for you" with the bell, then Running after Allow once, or its end state after a deny', async () => {
+      const call = tool({
+        id: 'call_w',
+        name: 'shell',
+        icon: 'terminal',
+        target: 'npm test',
+        status: 'waiting',
+        input: '{"command":"npm test"}',
+        output: undefined,
+        duration: undefined,
+      });
+      const row = () => ({
+        part: root.querySelector('[data-oc-id="chat.tool-part"]')?.getAttribute('data-oc-state'),
+        status: root
+          .querySelector('[data-oc-id="chat.tool-status"]')
+          ?.getAttribute('data-oc-state'),
+        icon: root
+          .querySelector('[data-oc-id="chat.tool-status-icon"]')
+          ?.className.match(/codicon-([a-z~-]+)/)?.[1],
+        dot: root
+          .querySelector('[data-oc-id="chat.tool-part"] [data-oc-id="chat.step-dot"]')
+          ?.getAttribute('data-oc-state'),
+      });
+      await show([assistant('msg_1', [call], { streaming: true })]);
+      expect(screen.getByRole('button', { name: 'shell npm test, Waiting for you' })).toBeTruthy();
+      expect(row()).toEqual({ part: 'waiting', status: 'waiting', icon: 'bell', dot: 'running' });
+      // Allow once: the call runs.
+      await patch([assistant('msg_1', [{ ...call, status: 'running' }], { streaming: true })]);
+      expect(screen.getByRole('button', { name: 'shell npm test, Running' })).toBeTruthy();
+      expect(row()).toEqual({
+        part: 'running',
+        status: null,
+        icon: 'loading',
+        dot: 'running',
+      });
+      // A deny, the call failed: its end state.
+      await patch([assistant('msg_1', [{ ...call, status: 'waiting' }], { streaming: true })]);
+      await patch([
+        assistant('msg_1', [{ ...call, status: 'error', error: 'rejected', duration: 100 }]),
+      ]);
+      expect(screen.getByRole('button', { name: 'shell npm test, Failed, 0.1 s' })).toBeTruthy();
+      expect(row().status).toBeNull();
+      // The row adds no live announcement of its own.
+      expect(root.querySelector('[data-oc-id="chat.announcer"]')?.textContent).toBe('');
+    });
+
+    it('#94: 0, 1 and many calls wait at once; each row says so on its own', async () => {
+      const calls = (count: number, status: ViewTool['status']) =>
+        Array.from({ length: count }, (_, index) =>
+          tool({ id: `call_${String(index)}`, status, duration: undefined }),
+        );
+      const waiting = () =>
+        root.querySelectorAll('[data-oc-id="chat.tool-part"][data-oc-state="waiting"]').length;
+      await show([assistant('msg_1', calls(0, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(0);
+      await patch([assistant('msg_1', calls(1, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(1);
+      await patch([assistant('msg_1', calls(30, 'waiting'), { streaming: true })]);
+      expect(waiting()).toBe(30);
+      expect(
+        screen.getAllByRole('button', { name: 'read src/a.ts, Waiting for you' }),
+      ).toHaveLength(30);
+      // One by one back to running.
+      await patch([
+        assistant(
+          'msg_1',
+          calls(30, 'waiting').map((call, index) =>
+            index === 29 ? { ...call, status: 'running' as const } : call,
+          ),
+          {
+            streaming: true,
+          },
+        ),
+      ]);
+      expect(waiting()).toBe(29);
+    });
+
     it('SPEC-SUB-02: a subagent row says how its child is doing in words, then how long it ran', async () => {
       const call = tool({
         id: 'call_s',

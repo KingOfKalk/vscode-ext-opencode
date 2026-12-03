@@ -128,6 +128,47 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
   });
 });
 
+describe('a call with a pending permission request (#94, SPEC-PERM-08)', () => {
+  const part = (status: ToolPart['status'], state: ToolPart['state'] = 'streaming'): ToolPart => ({
+    kind: 'tool',
+    id: 'call_1',
+    name: 'shell',
+    status,
+    state,
+    input: { command: 'npm test' },
+    time: { created: 1000, ran: 1100 },
+  });
+  const pending = (asked: boolean): SubagentSource => ({
+    session: () => undefined,
+    displayStatus: () => 'idle',
+    permissionPending: (messageID, toolID) => asked && messageID === 'msg_1' && toolID === 'call_1',
+  });
+
+  it('waits while it streams or runs and its request is pending, with no duration', () => {
+    expect(viewTool(part('running'), format, pending(true), 'msg_1').status).toBe('waiting');
+    expect(viewTool(part('streaming'), format, pending(true), 'msg_1').status).toBe('waiting');
+    expect(viewTool(part('running'), format, pending(true), 'msg_1').duration).toBeUndefined();
+  });
+
+  it('is running again without a pending request, and ends as the call ends', () => {
+    expect(viewTool(part('running'), format, pending(false), 'msg_1').status).toBe('running');
+    // Another message or call, no message ID, no store: the call's own status.
+    expect(viewTool(part('running'), format, pending(true), 'msg_2').status).toBe('running');
+    expect(viewTool(part('running'), format, pending(true)).status).toBe('running');
+    expect(viewTool(part('running'), format).status).toBe('running');
+    expect(viewTool(part('error', 'done'), format, pending(true), 'msg_1').status).toBe('error');
+    expect(viewTool(part('completed', 'done'), format, pending(true), 'msg_1').status).toBe(
+      'completed',
+    );
+  });
+
+  it('is interrupted, not waiting, when the instance ended first (SPEC-API-09)', () => {
+    expect(viewTool(part('running', 'incomplete'), format, pending(true), 'msg_1').status).toBe(
+      'interrupted',
+    );
+  });
+});
+
 describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
   const call: ToolPart = {
     kind: 'tool',

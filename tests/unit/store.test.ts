@@ -3,8 +3,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
+import type { ViewTool } from '../../src/chat/protocol';
+import { viewMessages } from '../../src/chat/view';
 import type { AssistantMessage, TextPart, ToolPart } from '../../src/store/model';
 import { type Snapshot, type StoreChange, SessionStore } from '../../src/store/store';
+import { format } from './l10n-format';
 
 const anyNumber = expect.any(Number) as number;
 const log = { debug: vi.fn<(m: string) => void>(), warn: vi.fn<(m: string) => void>() };
@@ -627,6 +630,158 @@ describe('the inbox, permissions and forms', () => {
       'withdrawn',
     );
     expect(changes).toEqual([]);
+  });
+});
+
+describe('the tool call of a pending permission request (#94, SPEC-PERM-08)', () => {
+  const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a' };
+  const row = (sessionID = 'ses_1', index = 0) =>
+    viewMessages(store.messages(sessionID), format, store)
+      .flatMap((message) => message.parts ?? [])
+      .filter((part): part is ViewTool => part.kind === 'tool')[index];
+  const asked = (id: string, extra: Json = {}) =>
+    ev('permission.asked', {
+      id,
+      sessionID: 'ses_1',
+      action: 'shell',
+      resources: ['npm test'],
+      source: { type: 'tool', messageID: 'msg_a', id: 'call_1' },
+      ...extra,
+    });
+  const running = () => [
+    create('ses_1'),
+    ev('session.step.started', { ...base, started: 5 }),
+    ev('session.tool.input.started', { ...base, id: 'call_1', name: 'shell' }),
+    ev('session.tool.called', { ...base, id: 'call_1', input: { command: 'npm test' } }),
+  ];
+
+  it('waits while the request is pending, runs again once it is allowed, and rebuilds the message each time', () => {
+    store.registerOpenSessions(() => ['ses_1']);
+    apply(...running());
+    expect(row()?.status).toBe('running');
+    const before = store.messageVersion('ses_1', 'msg_a');
+    apply(asked('per_1'));
+    expect(row()?.status).toBe('waiting');
+    const waiting = store.messageVersion('ses_1', 'msg_a');
+    expect(waiting).not.toBe(before);
+    expect(store.permissionPending('msg_a', 'call_1')).toBe(true);
+    expect(store.permissionPending('msg_a', 'call_2')).toBe(false);
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }));
+    expect(row()?.status).toBe('running');
+    expect(store.messageVersion('ses_1', 'msg_a')).not.toBe(waiting);
+    apply(ev('session.tool.success', { ...base, id: 'call_1', content: [], executed: true }));
+    expect(row()?.status).toBe('completed');
+  });
+
+  it('ends as the call ends after a deny, and is not waiting any more', () => {
+    store.registerOpenSessions(() => ['ses_1']);
+    apply(...running(), asked('per_1'));
+    expect(row()?.status).toBe('waiting');
+    apply(
+      ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'reject' }),
+      ev('session.tool.failed', {
+        ...base,
+        id: 'call_1',
+        error: { type: 'permission.rejected', message: 'No' },
+      }),
+    );
+    expect(row()).toMatchObject({ status: 'error', error: 'No' });
+  });
+
+  it('is running again, with nothing stale, when the request is withdrawn or answered in another client', () => {
+    store.registerOpenSessions(() => ['ses_1']);
+    apply(...running(), asked('per_1'));
+    expect(row()?.status).toBe('waiting');
+    // Withdrawn by a Stop's relist.
+    store.withdrawPermissions(['per_1'], []);
+    expect(row()?.status).toBe('running');
+    // Asked again, then a resync that no longer has it.
+    apply(asked('per_2'));
+    expect(row()?.status).toBe('waiting');
+    store.applySnapshot(emptySnapshot({ sessions: [sessionJson('ses_1')] }));
+    expect(store.permissionPending('msg_a', 'call_1')).toBe(false);
+  });
+
+  it('does not wait for a request of another call, and only while the call runs', () => {
+    store.registerOpenSessions(() => ['ses_1']);
+    apply(
+      ...running(),
+      asked('per_1', { source: { type: 'tool', messageID: 'msg_a', id: 'call_x' } }),
+    );
+    expect(row()?.status).toBe('running');
+    apply(
+      ev('session.tool.success', { ...base, id: 'call_1', content: [], executed: true }),
+      asked('per_2'),
+    );
+    expect(row()?.status).toBe('completed');
+  });
+
+  it('0, 1, n requests on one call: waits until the last one is gone', () => {
+    store.registerOpenSessions(() => ['ses_1']);
+    apply(...running());
+    // 0: running.
+    expect(row()?.status).toBe('running');
+    // 1: waiting; n: still waiting after one of two is answered.
+    apply(asked('per_1'), asked('per_2'));
+    expect(row()?.status).toBe('waiting');
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_1', reply: 'once' }));
+    expect(row()?.status).toBe('waiting');
+    apply(ev('permission.replied', { sessionID: 'ses_1', requestID: 'per_2', reply: 'once' }));
+    expect(row()?.status).toBe('running');
+  });
+
+  it.each([1, 30, 1000])(
+    '%i calls wait at once, each for its own request, and go one by one',
+    (count) => {
+      store.registerOpenSessions(() => ['ses_1']);
+      const ids = Array.from({ length: count }, (_, index) => `call_${String(index)}`);
+      apply(
+        create('ses_1'),
+        ev('session.step.started', { ...base, started: 5 }),
+        ...ids.flatMap((id) => [
+          ev('session.tool.input.started', { ...base, id, name: 'shell' }),
+          ev('session.tool.called', { ...base, id, input: { command: id } }),
+          asked(`per_${id}`, { source: { type: 'tool', messageID: 'msg_a', id } }),
+        ]),
+      );
+      const statuses = () =>
+        viewMessages(store.messages('ses_1'), format, store)
+          .flatMap((message) => message.parts ?? [])
+          .filter((part): part is ViewTool => part.kind === 'tool')
+          .map((tool) => tool.status);
+      expect(statuses()).toEqual(ids.map(() => 'waiting'));
+      // Answer the first and the last: only those two run again.
+      const first = ids[0] ?? '';
+      const last = ids[count - 1] ?? '';
+      apply(
+        ev('permission.replied', { sessionID: 'ses_1', requestID: `per_${first}`, reply: 'once' }),
+        ev('permission.replied', { sessionID: 'ses_1', requestID: `per_${last}`, reply: 'once' }),
+      );
+      const expected = ids.map((id) => (id === first || id === last ? 'running' : 'waiting'));
+      expect(statuses()).toEqual(expected);
+      // A resync without any request: nothing waits.
+      store.applySnapshot(emptySnapshot({ sessions: [sessionJson('ses_1')] }));
+      expect(ids.some((id) => store.permissionPending('msg_a', id))).toBe(false);
+    },
+  );
+
+  it("shows a subagent's call as waiting in the history of the subagent's session", () => {
+    store.registerOpenSessions(() => ['ses_1', 'ses_2']);
+    const child = { sessionID: 'ses_2', assistantMessageID: 'msg_c' };
+    apply(
+      create('ses_1'),
+      create('ses_2', { parentID: 'ses_1' }),
+      ev('session.step.started', { ...child, started: 5 }),
+      ev('session.tool.input.started', { ...child, id: 'call_c', name: 'shell' }),
+      ev('session.tool.called', { ...child, id: 'call_c', input: { command: 'ls' } }),
+      asked('per_c', {
+        sessionID: 'ses_2',
+        source: { type: 'tool', messageID: 'msg_c', id: 'call_c' },
+      }),
+    );
+    expect(row('ses_2')?.status).toBe('waiting');
+    apply(ev('permission.replied', { sessionID: 'ses_2', requestID: 'per_c', reply: 'once' }));
+    expect(row('ses_2')?.status).toBe('running');
   });
 });
 

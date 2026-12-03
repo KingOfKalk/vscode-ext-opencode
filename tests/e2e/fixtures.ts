@@ -236,10 +236,11 @@ const turn: Fixture = {
   ],
 };
 
-const bashRunning = tool({
+/** The call whose request the cards show: "Waiting for you" (#94). */
+const bashWaiting = tool({
   id: 'call_bash',
   name: 'bash',
-  status: 'running',
+  status: 'waiting',
   icon: 'terminal',
   target: 'rm -rf build',
   input: '{"command": "rm -rf build"}',
@@ -306,7 +307,7 @@ const pending: Fixture = {
             streaming: true,
             parts: [
               { kind: 'text', text: 'I will remove the old build first.', state: 'done' },
-              bashRunning,
+              bashWaiting,
             ],
           },
         ],
@@ -452,20 +453,20 @@ const pending: Fixture = {
             streaming: true,
             parts: [
               tool({
-                ...bashRunning,
+                ...bashWaiting,
                 id: 'call_a',
                 status: 'completed',
                 permissionNote: 'answered-elsewhere',
               }),
               tool({
-                ...bashRunning,
+                ...bashWaiting,
                 id: 'call_b',
                 status: 'error',
                 error: 'The request was withdrawn.',
                 permissionNote: 'withdrawn',
               }),
               tool({
-                ...bashRunning,
+                ...bashWaiting,
                 id: 'call_c',
                 status: 'completed',
                 permissionNote: 'saved-approval',
