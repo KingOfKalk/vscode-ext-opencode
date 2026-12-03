@@ -17,6 +17,7 @@ import {
   viewSession,
   type ViewState,
 } from '../../src/chat/view';
+import type { AssistantMessage, Part } from '../../src/store/model';
 import { WAITING_STATUSES } from '../../src/store/status';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -422,6 +423,40 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     );
     expect(stopped?.cancelled).toBe(true);
     expect(stopped?.error).toBeUndefined();
+  });
+
+  it('says a content-filter block left the answer incomplete only when the step has output (SPEC-CHAT-16)', () => {
+    const step = (
+      id: string,
+      parts: Part[],
+      type = 'provider.content-filter',
+    ): AssistantMessage => ({
+      kind: 'assistant',
+      id,
+      parts,
+      time: { created: 1 },
+      error: { type, message: 'Output blocked by content filtering policy' },
+      complete: true,
+      incomplete: false,
+    });
+    const text: Part = { kind: 'text', ordinal: 0, text: 'Lorem ipsum', state: 'done' };
+    expect(viewMessage(step('msg_1', [text]), format)?.error).toEqual({
+      cause: 'The provider blocked the answer (content filter)',
+      message: 'Output blocked by content filtering policy',
+      type: 'provider.content-filter',
+      incomplete: true,
+    });
+    // An error before any output, or a part that has only started and is still empty.
+    expect(viewMessage(step('msg_2', []), format)?.error?.incomplete).toBeUndefined();
+    const empty: Part = { kind: 'text', ordinal: 0, text: '', state: 'streaming' };
+    expect(viewMessage(step('msg_3', [empty]), format)?.error?.incomplete).toBeUndefined();
+    // Other provider errors after output are incomplete too; an error of a tool is not the provider's.
+    expect(
+      viewMessage(step('msg_4', [text], 'provider.transport'), format)?.error?.incomplete,
+    ).toBe(true);
+    expect(
+      viewMessage(step('msg_5', [text], 'tool.crashed'), format)?.error?.incomplete,
+    ).toBeUndefined();
   });
 
   it('adds the provider hint to the connection; it blocks nothing (SPEC-CFG-09)', () => {

@@ -987,6 +987,48 @@ describe('chat editor webview', () => {
       expect(screen.queryByRole('button', { name: 'Compact and retry' })).toBeNull();
     });
 
+    it('names a content-filter block and says the answer above is incomplete, with Retry (SPEC-CHAT-16)', async () => {
+      await run(
+        init({
+          messages: [
+            {
+              id: 'msg_f',
+              role: 'assistant',
+              parts: [{ kind: 'text', text: 'Lorem ipsum', state: 'done' }],
+              error: {
+                cause: 'The provider blocked the answer (content filter)',
+                message: 'invalid_request_error: Output blocked by content filtering policy',
+                type: 'provider.content-filter',
+                incomplete: true,
+              },
+            },
+            {
+              id: 'msg_g',
+              role: 'assistant',
+              parts: [],
+              error: {
+                cause: 'Rate limit reached',
+                message: 'slow down',
+                type: 'provider.rate-limit',
+              },
+            },
+          ],
+        }),
+      );
+      const blocked = within(
+        screen.getByRole('group', { name: 'The provider blocked the answer (content filter)' }),
+      );
+      expect(
+        blocked.getByText(
+          'OpenCode reported: invalid_request_error: Output blocked by content filtering policy',
+        ),
+      ).toBeTruthy();
+      expect(blocked.getByText('The answer above is incomplete.')).toBeTruthy();
+      expect(blocked.getByRole('button', { name: 'Retry' })).toBeTruthy();
+      // An error before any output says nothing about an incomplete answer.
+      expect(screen.getAllByText('The answer above is incomplete.')).toHaveLength(1);
+    });
+
     it('counts down while OpenCode retries by itself', async () => {
       await run(
         init({

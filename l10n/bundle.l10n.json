@@ -111,6 +111,8 @@
   "Permission needed: {0}": "Permission needed: {0}",
   "Question waiting: {0}": "Question waiting: {0}",
   "Quota exceeded": "Quota exceeded",
+  "The provider blocked the answer (content filter)": "The provider blocked the answer (content filter)",
+  "The answer above is incomplete.": "The answer above is incomplete.",
   "Rate limit reached": "Rate limit reached",
   "Retrying in {0} s (attempt {1})": "Retrying in {0} s (attempt {1})",
   "Send": "Send",

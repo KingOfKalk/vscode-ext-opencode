@@ -146,6 +146,16 @@ const MESSAGES: ViewMessage[] = [
   assistant('msg_e', {
     error: { cause: 'Context window exceeded', message: 'too long', type: 'x', overflow: true },
   }),
+  // The provider stopped the answer partway: the note that it is incomplete.
+  assistant('msg_p', {
+    parts: [{ kind: 'text', text: 'Partial', state: 'done' }],
+    error: {
+      cause: 'The provider blocked the answer (content filter)',
+      message: 'blocked',
+      type: 'provider.content-filter',
+      incomplete: true,
+    },
+  }),
   assistant('msg_x', {
     cancelled: true,
     parts: [{ kind: 'text', text: 't', state: 'done' }],

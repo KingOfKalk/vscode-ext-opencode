@@ -65,6 +65,7 @@ export function chatStrings(t: Translate): ChatStrings {
     cancelled: t('Cancelled'),
     compactAndRetry: t('Compact and retry'),
     errorDetails: t('OpenCode reported: {0}', '{0}'),
+    answerIncomplete: t('The answer above is incomplete.'),
     retrying: t('Retrying in {0} s (attempt {1})', '{0}', '{1}'),
     pendingPermission: t('Permission needed: {0}', '{0}'),
     pendingQuestion: t('Question waiting: {0}', '{0}'),

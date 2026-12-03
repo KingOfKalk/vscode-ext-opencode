@@ -24,8 +24,15 @@ describe('errorCause (SPEC-CHAT-16)', () => {
         'provider.auth',
         'provider.rate-limit',
         'provider.quota',
+        'provider.free-limit',
+        'provider.go-limit',
+        'provider.budget-limit',
+        'provider.model-budget-limit',
+        'provider.chatgpt-limit',
+        'provider.chatgpt-workspace-limit',
         'provider.transport',
         'provider.timeout',
+        'provider.content-filter',
         'provider.invalid-request',
         'tool.crashed',
       ].map((type) => errorCause(type, false, format)),
@@ -33,11 +40,25 @@ describe('errorCause (SPEC-CHAT-16)', () => {
       'Authentication with the provider failed',
       'Rate limit reached',
       'Quota exceeded',
+      'Quota exceeded',
+      'Quota exceeded',
+      'Quota exceeded',
+      'Quota exceeded',
+      'Quota exceeded',
+      'Quota exceeded',
       'Network failure or timeout',
       'Network failure or timeout',
+      'The provider blocked the answer (content filter)',
       'OpenCode reported an error: provider.invalid-request',
       'OpenCode reported an error: tool.crashed',
     ]);
+  });
+
+  it('keeps the other provider errors without own wording as "other", with the type', () => {
+    // 2.4.1-2.4.3 have no own type for an overloaded provider (SPEC-CHAT-16).
+    expect(errorCause('provider.internal', false, format)).toBe(
+      'OpenCode reported an error: provider.internal',
+    );
   });
 
   it('names a context overflow only for the OS-3 sequence, and then offers Compact and retry', () => {
@@ -56,6 +77,14 @@ describe('errorCause (SPEC-CHAT-16)', () => {
         type: 'provider.auth',
       },
     );
+    const blocked = { type: 'provider.content-filter', message: 'Output blocked' };
+    expect(viewError(blocked, false, format, true)).toEqual({
+      cause: 'The provider blocked the answer (content filter)',
+      message: 'Output blocked',
+      type: 'provider.content-filter',
+      incomplete: true,
+    });
+    expect(viewError(blocked, false, format).incomplete).toBeUndefined();
   });
 });
 

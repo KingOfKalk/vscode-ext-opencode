@@ -112,6 +112,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.error-cause` | Error cause | error block | the cause in words, from OpenCode's error type | – |
 | `chat.error-icon` | Error icon | error cause | the error codicon | – |
 | `chat.error-message` | Error message | error block | "OpenCode reported: …" with OpenCode's own message | – |
+| `chat.error-incomplete` | Incomplete answer note | error block, when the provider stopped the answer partway | "The answer above is incomplete." (SPEC-CHAT-16) | – |
 | `chat.error-actions` | Error actions | error block, while the session does not work | Retry, and Compact and retry for a context overflow | – |
 | `chat.retry-message` | Retry | error actions | sends the user message of the failed answer again: runs `opencode.chat.retry` | – |
 | `chat.compact-and-retry` | Compact and retry | error actions, context overflow only, while neither the session nor a subagent works | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |

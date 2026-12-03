@@ -111,6 +111,8 @@
   "Permission needed: {0}": "Berechtigung erforderlich: {0}",
   "Question waiting: {0}": "Offene Frage: {0}",
   "Quota exceeded": "Kontingent überschritten",
+  "The provider blocked the answer (content filter)": "Der Anbieter hat die Antwort blockiert (Inhaltsfilter)",
+  "The answer above is incomplete.": "Die Antwort oben ist unvollständig.",
   "Rate limit reached": "Ratenlimit erreicht",
   "Retrying in {0} s (attempt {1})": "Neuer Versuch in {0} s (Versuch {1})",
   "Send": "Senden",

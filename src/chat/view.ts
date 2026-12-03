@@ -197,7 +197,9 @@ export function viewMessage(message: Message, t: Translate): ViewMessage | undef
   if (message.files && message.files.length > 0) view.files = [...message.files];
   // A stopped step is no error: it ends with "Cancelled" (SPEC-CHAT-07).
   if (message.error?.type === ABORTED) view.cancelled = true;
-  else if (message.error) view.error = viewError(message.error, message.overflow === true, t);
+  else if (message.error) {
+    view.error = viewError(message.error, message.overflow === true, t, hasContent(message));
+  }
   return view;
 }
 
