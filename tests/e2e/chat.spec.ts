@@ -10,7 +10,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { strayColours } from './colors';
 import { FIXTURES } from './fixtures';
-import { KNOWN_FINDINGS, type KnownFinding } from './known-axe';
+import { type Finding, isKnown, KNOWN_FINDINGS, type KnownFinding } from './known-axe';
 import { openChat, type Chat } from './harness';
 import { DARK_MODERN, LOUD, PALETTE, THEMES } from './themes';
 
@@ -51,11 +51,13 @@ async function expectPaletteOnly(chat: Chat): Promise<void> {
   expect(strayColours(found, PALETTE)).toEqual([]);
 }
 
-interface Finding {
-  rule: string;
-  impact: string;
-  help: string;
-  target: string;
+/** A node of an axe finding. */
+type NodeResult = Awaited<ReturnType<AxeBuilder['analyze']>>['violations'][number]['nodes'][number];
+
+/** `color-contrast`: the colours axe measured. */
+function contrastColours(node: NodeResult): { fg?: string; bg?: string } {
+  const data = node.any[0]?.data as { fgColor?: string; bgColor?: string } | undefined;
+  return data?.fgColor === undefined ? {} : { fg: data.fgColor, bg: data.bgColor };
 }
 
 /** The critical and serious findings of axe on the page now. */
@@ -71,6 +73,8 @@ async function seriousFindings(page: Page): Promise<Finding[]> {
         impact: violation.impact ?? '',
         help: violation.help,
         target: node.target.join(' '),
+        html: node.html,
+        ...contrastColours(node),
       })),
     );
 }
@@ -107,9 +111,7 @@ for (const fixture of FIXTURES) {
           if (theme.realContrast) {
             const unknown: Finding[] = [];
             for (const finding of await seriousFindings(page)) {
-              const match = known.find(
-                (entry) => entry.rule === finding.rule && entry.target.test(finding.target),
-              );
+              const match = known.find((entry) => isKnown(entry, finding));
               if (match) seen.add(match);
               else unknown.push(finding);
             }
@@ -196,17 +198,27 @@ test.describe('content security policy (SPEC-CHAT-11)', () => {
     await expectClean(chat);
   });
 
-  // The control: the watch sees what the policy blocks. Without it, "no violation" proves nothing.
-  // Not eval: Playwright runs the code of `evaluate` with eval allowed, so a test cannot try it;
-  // the policy has no `unsafe-eval`, which the first test checks.
-  test('the policy blocks inline script and handlers, network and foreign images, and the test sees it', async ({
+  // The controls: the watch sees what the policy blocks, and a script with the page's nonce runs.
+  // Without them, "no violation" proves nothing. Eval is tried from a script with the nonce: the
+  // code of Playwright's `evaluate` runs with eval allowed, so only a page script can show it.
+  test('the policy blocks inline script, eval, network and foreign images, the nonce lets a script run, and the test sees both', async ({
     page,
   }) => {
     const chat = await openChat(page, DARK_MODERN);
-    await page.evaluate(async () => {
-      const script = document.createElement('script');
-      script.textContent = 'window.inlineRan = true';
-      document.body.append(script);
+    await page.evaluate(async (nonce) => {
+      const inline = document.createElement('script');
+      inline.textContent = 'window.inlineRan = true';
+      document.body.append(inline);
+      // With the nonce: runs, and tries eval, which the policy blocks. From a timer task: while the
+      // call of `evaluate` runs, DevTools lets eval through, also for the scripts it starts.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const nonced = document.createElement('script');
+      nonced.nonce = nonce;
+      nonced.textContent = [
+        'window.noncedRan = true;',
+        "try { eval('window.evalRan = true'); } catch { window.evalBlocked = true; }",
+      ].join('\n');
+      document.body.append(nonced);
       const probe = document.createElement('div');
       probe.setAttribute('onclick', 'window.handlerRan = true');
       document.body.append(probe);
@@ -220,11 +232,22 @@ test.describe('content security policy (SPEC-CHAT-11)', () => {
       image.src = 'https://example.invalid/pixel.png';
       document.body.append(image);
       await new Promise((resolve) => setTimeout(resolve, 200));
-    });
-    expect(await page.evaluate(() => 'inlineRan' in window || 'handlerRan' in window)).toBe(false);
-    const directives = (await chat.violations()).map((violation) => violation.directive);
-    expect(directives).toEqual(
+    }, chat.nonce);
+    expect(
+      await page.evaluate(() => ({
+        inline: 'inlineRan' in window,
+        handler: 'handlerRan' in window,
+        eval: 'evalRan' in window,
+        nonced: 'noncedRan' in window,
+        evalBlocked: 'evalBlocked' in window,
+      })),
+    ).toEqual({ inline: false, handler: false, eval: false, nonced: true, evalBlocked: true });
+    const violations = await chat.violations();
+    expect(violations.map((violation) => violation.directive)).toEqual(
       expect.arrayContaining(['script-src-elem', 'script-src-attr', 'connect-src', 'img-src']),
+    );
+    expect(violations).toContainEqual(
+      expect.objectContaining({ directive: 'script-src', blocked: 'eval' }),
     );
     // Nothing reached the network: the blocked requests never left the page.
     expect(chat.foreign).toEqual([]);

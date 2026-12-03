@@ -6,6 +6,7 @@ import type {
   InitMessage,
   PatchMessage,
   ViewMessage,
+  ViewPending,
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
@@ -51,6 +52,7 @@ const init = (extra: Partial<InitMessage> = {}): InitMessage => ({
   sessionID: 'ses_e2e',
   language: 'en',
   strings,
+  // The harness sends the kind of the theme under test (HostMessage `init`, see harness.ts).
   theme: 'dark',
   session: session(),
   connection: { state: 'connected', text: '', retry: false },
@@ -243,6 +245,29 @@ const bashRunning = tool({
   input: '{"command": "rm -rf build"}',
 });
 
+/** One unbroken word, 600 characters: a path or a URL that never wraps at a space. */
+const LONG_WORD = `/home/user/${'very-long-directory-name/'.repeat(24)}file.ts`;
+
+const waiting = (pending: ViewPending[]): ViewSession =>
+  session({
+    status: 'waiting-permission',
+    statusText: 'Waiting for permission',
+    icon: 'shield',
+    busy: true,
+    pending,
+  });
+
+/** The n-th permission request of a list: its own tool, target and patterns. */
+const card = (n: number): ViewPending => ({
+  id: `per_${String(n)}`,
+  kind: 'permission',
+  text: `shell: npm run task-${String(n)}`,
+  action: 'shell',
+  targets: [`npm run task-${String(n)}`],
+  canSave: true,
+  patterns: [`npm run task-${String(n)} *`],
+});
+
 /** A request of the step of a card: its action and resources. */
 const stepRequest = (id: string, text: string) => ({ id, text });
 
@@ -364,6 +389,43 @@ const pending: Fixture = {
               : { canSave: true as const, patterns: [`target-${String(index + 1)}*`] }),
           })),
         }),
+      }),
+    },
+    {
+      label: 'a request without targets',
+      message: patch({
+        session: waiting([
+          { ...card(1), targets: undefined, patterns: undefined, canSave: undefined },
+        ]),
+      }),
+    },
+    {
+      label: 'one request with a very long command, 60 targets and 40 patterns',
+      message: patch({
+        session: waiting([
+          {
+            ...card(1),
+            text: `shell: ${LONG_WORD}`,
+            targets: [
+              LONG_WORD,
+              ...Array.from({ length: 59 }, (_, index) => `npm run task-${String(index)}`),
+            ],
+            canSave: true,
+            patterns: Array.from({ length: 40 }, (_, index) => `npm run task-${String(index)} *`),
+          },
+        ]),
+      }),
+    },
+    {
+      label: 'three requests wait',
+      message: patch({
+        session: waiting(Array.from({ length: 3 }, (_, index) => card(index + 1))),
+      }),
+    },
+    {
+      label: '30 requests wait',
+      message: patch({
+        session: waiting(Array.from({ length: 30 }, (_, index) => card(index + 1))),
       }),
     },
     {
@@ -563,4 +625,89 @@ const connection: Fixture = {
   ],
 };
 
-export const FIXTURES: Fixture[] = [turn, pending, error, interrupted, connection];
+/** 1000 messages: user and assistant by turns, the virtualizer draws a window of them. */
+const manyMessages = (count: number): ViewMessage[] =>
+  Array.from({ length: count }, (_, index) =>
+    index % 2 === 0
+      ? user(
+          `msg_${String(index)}`,
+          `Question ${String(index / 2 + 1)}: what does step ${String(index)} do?`,
+        )
+      : {
+          id: `msg_${String(index)}`,
+          role: 'assistant' as const,
+          parts: [
+            {
+              kind: 'text' as const,
+              text: `Answer ${String((index - 1) / 2 + 1)}: it **reads** the file and \`runs\` the tests.`,
+              state: 'done' as const,
+            },
+          ],
+        },
+  );
+
+const history: Fixture = {
+  name: 'history',
+  steps: [
+    {
+      label: 'one message',
+      message: init({ messages: [user('msg_1', 'Hello')] }),
+    },
+    {
+      label: '1000 messages, older ones to load',
+      message: init({
+        history: { older: true, loadingOlder: false },
+        messages: manyMessages(1000),
+      }),
+    },
+    {
+      label: 'very long lines in a message, a tool target, an output and an error',
+      message: patch({
+        session: session({ status: 'error', statusText: 'Failed', icon: 'error' }),
+        messages: [
+          ...manyMessages(1000).slice(0, 996),
+          user('msg_long_user', LONG_WORD.repeat(40)),
+          {
+            id: 'msg_long',
+            role: 'assistant',
+            parts: [
+              { kind: 'text', text: LONG_WORD.repeat(40), state: 'done' },
+              tool({
+                id: 'call_long',
+                name: 'read',
+                status: 'completed',
+                icon: 'file',
+                target: LONG_WORD,
+                input: `{"path": "${LONG_WORD}"}`,
+                output: LONG_WORD.repeat(40),
+              }),
+              tool({
+                id: 'call_huge',
+                name: 'bash',
+                status: 'completed',
+                icon: 'terminal',
+                target: 'seq 1 5000',
+                input: '{"command": "seq 1 5000"}',
+                output: Array.from({ length: 5000 }, (_, index) => String(index + 1)).join('\n'),
+              }),
+            ],
+            error: {
+              cause: 'The provider failed',
+              message: LONG_WORD.repeat(40),
+              type: 'provider.unknown',
+            },
+          },
+        ],
+        order: [
+          ...manyMessages(1000)
+            .slice(0, 996)
+            .map((message) => message.id),
+          'msg_long_user',
+          'msg_long',
+        ],
+      }),
+    },
+  ],
+};
+
+export const FIXTURES: Fixture[] = [turn, pending, error, interrupted, connection, history];
