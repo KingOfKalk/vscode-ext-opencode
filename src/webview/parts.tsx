@@ -4,7 +4,8 @@
 // name, target, status, duration; expanded: input and output, the output cut after 200 lines);
 // a generic block with the JSON of a part of an unknown type. Blocks are disclosure buttons with
 // `aria-expanded`; they run `opencode.chat.toggleBlock` through the host (FR-UI-01), and the host
-// has the webview carry it out (`run`, app.tsx). The user's choice wins over the default.
+// has the webview carry it out (`run`, app.tsx). The user's choice wins over the default. An answer
+// is a timeline: each part, note and error block is a step with a dot for its state (StepDot).
 import { Component, type ComponentChildren } from 'preact';
 import {
   type ChatStrings,
@@ -14,7 +15,7 @@ import {
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
-import { type ElementId, elementProps } from './elements';
+import { type ElementId, type ElementState, elementProps } from './elements';
 import { Gap, Markdown, type MarkdownContext } from './markdown';
 import { format } from './state';
 
@@ -46,6 +47,42 @@ export function Codicon({ id, name }: { id: ElementId; name: string }) {
   if (modifier) classes.push(`codicon-modifier-${modifier}`);
   return <span {...elementProps(id)} class={classes.join(' ')} aria-hidden="true" />;
 }
+
+type DotState = ElementState<'chat.step-dot'> | undefined;
+
+/**
+ * The dot of a step on the timeline of an answer: its state as colour and shape. Hidden from
+ * screen readers where the step says its state in words (the tool status, "Thinking", the notes
+ * and the error block); `label` says it where nothing else does (an answer text being written).
+ * No state: a step without one, an answer text that ended.
+ */
+function StepDot({ state, label }: { state: DotState; label?: string }) {
+  return label === undefined ? (
+    <span {...elementProps('chat.step-dot', state)} class="oc-dot" aria-hidden="true" />
+  ) : (
+    <span {...elementProps('chat.step-dot', state)} class="oc-dot" role="img" aria-label={label} />
+  );
+}
+
+const TEXT_DOTS: Record<'streaming' | 'done' | 'incomplete', DotState> = {
+  streaming: 'running',
+  done: undefined,
+  incomplete: 'interrupted',
+};
+
+const REASONING_DOTS: Record<'streaming' | 'done' | 'incomplete', DotState> = {
+  streaming: 'thinking',
+  done: 'thinking',
+  incomplete: 'interrupted',
+};
+
+const TOOL_DOTS: Record<ViewTool['status'], DotState> = {
+  streaming: 'running',
+  running: 'running',
+  completed: 'done',
+  error: 'error',
+  interrupted: 'interrupted',
+};
 
 /** The key of a block, for `toggleBlock` and `showAll`: unique in the session. */
 export const blockKey = (messageID: string, kind: string, id: string | number): string =>
@@ -137,7 +174,12 @@ function ToolBlock({
     .filter((piece) => piece !== undefined)
     .join(', ');
   return (
-    <div {...elementProps('chat.tool-part', part.status)} class="oc-tool" data-block={block}>
+    <div
+      {...elementProps('chat.tool-part', part.status)}
+      class="oc-step oc-tool"
+      data-block={block}
+    >
+      <StepDot state={TOOL_DOTS[part.status]} />
       <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
         <Codicon id="chat.tool-icon" name={part.icon} />
         <span {...elementProps('chat.tool-name')} class="oc-tool-name">
@@ -222,7 +264,16 @@ function PartView({
   switch (part.kind) {
     case 'text':
       return (
-        <div {...elementProps('chat.text-part', part.state)} class="oc-markdown">
+        <div
+          {...elementProps('chat.text-part', part.state)}
+          class="oc-step oc-markdown"
+          // A text with nothing to show yet (empty, or white space only) is no step: no stray dot.
+          hidden={part.text.trim() === '' && !part.gap}
+        >
+          <StepDot
+            state={TEXT_DOTS[part.state]}
+            label={part.state === 'streaming' ? strings.writing : undefined}
+          />
           <Markdown
             source={part.text}
             context={context.markdown}
@@ -239,9 +290,10 @@ function PartView({
       return (
         <div
           {...elementProps('chat.reasoning-part', part.state)}
-          class="oc-reasoning"
+          class="oc-step oc-reasoning"
           data-block={block}
         >
+          <StepDot state={REASONING_DOTS[part.state]} />
           <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
             <Disclosure id="chat.reasoning-toggle" open={open} block={block} context={context}>
               {strings.thinking}
@@ -270,7 +322,8 @@ function PartView({
       const block = blockKey(message.id, 'unknown', index);
       const open = context.expanded.get(block) ?? false;
       return (
-        <div {...elementProps('chat.unknown-part')} class="oc-unknown" data-block={block}>
+        <div {...elementProps('chat.unknown-part')} class="oc-step oc-unknown" data-block={block}>
+          <StepDot state={undefined} />
           <Disclosure id="chat.unknown-toggle" open={open} block={block} context={context}>
             {format(strings.unknownPart, part.type)}
           </Disclosure>
@@ -319,7 +372,7 @@ export class MessageView extends Component<MessageProps> {
         aria-labelledby={heading}
         aria-busy={message.streaming && !message.incomplete ? 'true' : undefined}
       >
-        <h2 {...elementProps('chat.message-heading')} class="oc-role" id={heading}>
+        <h2 {...elementProps('chat.message-heading')} class="oc-visually-hidden" id={heading}>
           {message.role === 'user' ? strings.you : strings.assistant}
         </h2>
         {message.role === 'user' ? (
@@ -338,12 +391,14 @@ export class MessageView extends Component<MessageProps> {
           ))
         )}
         {message.incomplete && (
-          <p {...elementProps('chat.incomplete-note')} class="oc-note">
+          <p {...elementProps('chat.incomplete-note')} class="oc-step oc-note">
+            <StepDot state="interrupted" />
             {strings.incomplete}
           </p>
         )}
         {message.cancelled && (
-          <p {...elementProps('chat.cancelled-note')} class="oc-note">
+          <p {...elementProps('chat.cancelled-note')} class="oc-step oc-note">
+            <StepDot state="interrupted" />
             {strings.cancelled}
           </p>
         )}
@@ -366,10 +421,11 @@ function ErrorBlock({ message, context }: MessageProps) {
   return (
     <div
       {...elementProps('chat.error-block')}
-      class="oc-failure"
+      class="oc-step oc-failure"
       role="group"
       aria-labelledby={cause}
     >
+      <StepDot state="error" />
       <p {...elementProps('chat.error-cause')} class="oc-failure-text oc-failure-cause" id={cause}>
         <Codicon id="chat.error-icon" name="error" />
         {error.cause}

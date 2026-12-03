@@ -108,6 +108,15 @@ export interface ChatStrings {
   pendingQuestion: string;
   /** What the user can do about a pending request this version cannot answer. */
   pendingNote: string;
+  /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
+  keyHint: string;
+  /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
+  workingOn: string;
+  /** The screen reader labels of the model and the agent in the header. */
+  model: string;
+  agent: string;
+  /** The state in words of an answer text that is being written (its dot is colour only). */
+  writing: string;
 }
 
 /** The session as the header shows it (SPEC-CHAT-02). */
@@ -122,6 +131,13 @@ export interface ViewSession {
   statusText: string;
   /** The codicon of the status as in the Sessions view (SPEC-SES-01), with `~spin` while working. */
   icon: string;
+  /**
+   * The model the session uses (its ID), shown read-only in the header until the pickers of
+   * v0.4.0: the session's selection, else the model of its latest answer. Never set means unknown.
+   */
+  model?: string;
+  /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */
+  agent?: string;
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**

@@ -1,0 +1,68 @@
+/* Markdown of answers and reasoning (SPEC-CHAT-03). */
+
+.oc-markdown {
+  overflow-wrap: anywhere;
+
+  & :is(p, ul, ol, blockquote, .oc-table, .oc-code-block) {
+    margin: 0 0 var(--oc-space-2);
+  }
+
+  & :is(h3, h4, h5, h6) {
+    margin: var(--oc-space-2) 0 var(--oc-space-1);
+    font-size: inherit;
+    font-weight: var(--oc-font-weight-strong);
+  }
+
+  & :is(ul, ol) {
+    padding-left: var(--oc-space-5);
+  }
+
+  /* The first block starts level with the dot, the last ends the step: the timeline spaces them. */
+  & > .oc-dot + * {
+    margin-top: 0;
+  }
+
+  & > :last-child {
+    margin-bottom: 0;
+  }
+
+  & blockquote {
+    padding: var(--oc-space-half) var(--oc-space-2);
+    border-left: var(--oc-bar) solid var(--vscode-textBlockQuote-border);
+    background: var(--vscode-textBlockQuote-background);
+  }
+}
+
+.oc-task {
+  margin: 0 var(--oc-space-1) 0 0;
+  vertical-align: middle;
+}
+
+.oc-table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+
+  & :is(th, td) {
+    padding: var(--oc-space-half) var(--oc-space-2);
+    border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  }
+}
+
+.oc-align-left {
+  text-align: left;
+}
+
+.oc-align-center {
+  text-align: center;
+}
+
+.oc-align-right {
+  text-align: right;
+}
+
+.oc-rule {
+  border: 0;
+  border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}

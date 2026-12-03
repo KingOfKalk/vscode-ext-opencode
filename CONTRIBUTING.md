@@ -62,7 +62,7 @@ A `!` after the type marks a breaking change: major, or minor while the version 
 
 | Check | Runs |
 | --- | --- |
-| `Lint` | format check, ESLint, `tsc --noEmit` |
+| `Lint` | format check, ESLint and Stylelint, `tsc --noEmit` |
 | `Test` | Vitest unit tests (after `Lint`) |
 | `Contract` | `npm run test:contract`: the released OpenCode binaries of `opencode-versions.json` against a mock LLM (after `Lint`) |
 | `Build` | `npm run package`, `check:vsix`, uploads the `.vsix` as an artifact for 14 days (after `Test` and `Contract`) |

@@ -121,5 +121,10 @@
   "A message to this session is already on its way.": "A message to this session is already on its way.",
   "Not connected to OpenCode. Retry once it is connected again.": "Not connected to OpenCode. Retry once it is connected again.",
   "The session was not compacted, so the message was not sent again.": "The session was not compacted, so the message was not sent again.",
-  "The message could not be sent.": "The message could not be sent."
+  "The message could not be sent.": "The message could not be sent.",
+  "Enter to send · Shift+Enter for a new line": "Enter to send · Shift+Enter for a new line",
+  "Working: {0}": "Working: {0}",
+  "Model": "Model",
+  "Agent": "Agent",
+  "Being written": "Being written"
 }

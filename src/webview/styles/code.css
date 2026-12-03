@@ -1,0 +1,121 @@
+/*
+ * Code (SPEC-CHAT-03): code blocks with their language and Copy, inline code, and the code of tool
+ * calls, in the editor font.
+ */
+
+.oc-inline-code,
+.oc-code {
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono);
+}
+
+.oc-inline-code {
+  padding: 0 var(--oc-space-1);
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-textCodeBlock-background);
+}
+
+.oc-code-block {
+  overflow: hidden;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+  background: var(--vscode-textCodeBlock-background);
+}
+
+.oc-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--oc-space-half) var(--oc-space-2);
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-code {
+  margin: 0;
+  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-2);
+  overflow-x: auto;
+  background: var(--vscode-textCodeBlock-background);
+  white-space: pre;
+}
+
+/*
+ * highlight.js token classes (ADR-3), mapped to VS Code's colours: the debug token expression
+ * colours for literals, the symbol icon colours for names, the git decoration colours for diffs.
+ * They follow the theme, not its exact token colours (accepted in ADR-3).
+ */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-template-tag {
+  color: var(--vscode-symbolIcon-keywordForeground);
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--vscode-symbolIcon-classForeground);
+}
+
+.hljs-title {
+  color: var(--vscode-symbolIcon-functionForeground);
+}
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-params,
+.hljs-property {
+  color: var(--vscode-symbolIcon-variableForeground);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-name,
+.hljs-tag {
+  color: var(--vscode-debugTokenExpression-name);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-char {
+  color: var(--vscode-debugTokenExpression-string);
+}
+
+.hljs-number {
+  color: var(--vscode-debugTokenExpression-number);
+}
+
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: var(--vscode-textLink-foreground);
+}
+
+.hljs-meta {
+  color: var(--vscode-symbolIcon-moduleForeground);
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+.hljs-addition {
+  color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.hljs-deletion {
+  color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.hljs-section,
+.hljs-strong {
+  font-weight: bold;
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}

@@ -1,0 +1,124 @@
+/*
+ * The input area (SPEC-CHAT-05, SPEC-CHAT-07): the activity row while the session works, the
+ * pending area and the hints, then one box with the text area and a toolbar row below it: slots
+ * for later controls, the key hint, and Send or Stop on the right.
+ */
+
+.oc-input-area {
+  padding: var(--oc-space-3) var(--oc-space-5) var(--oc-space-4);
+}
+
+/* "Working: …" with a running dot, while the session or a subagent works. */
+.oc-activity {
+  display: flex;
+  gap: var(--oc-space-2);
+  align-items: center;
+  margin: 0 0 var(--oc-space-2);
+  color: var(--vscode-descriptionForeground);
+}
+
+/* The text is cut, never wider than the page: a path or URL has no place to break. */
+.oc-activity-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-activity-dot {
+  color: var(--vscode-progressBar-background);
+  animation: oc-pulse 1.2s ease-in-out infinite;
+}
+
+/* The pending area, the provider hint and why Send did nothing, above the input box. */
+.oc-pending,
+.oc-hint {
+  margin: 0 0 var(--oc-space-2);
+}
+
+.oc-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-space-2);
+  align-items: center;
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-pending {
+  padding: var(--oc-space-1) var(--oc-space-2);
+  border-left: var(--oc-bar) solid var(--vscode-editorWarning-foreground);
+  background: var(--vscode-textBlockQuote-background, transparent);
+}
+
+.oc-pending-line {
+  margin: 0 0 var(--oc-space-1);
+  overflow-wrap: anywhere;
+}
+
+/* The box: the focus of the text area outlines all of it. */
+.oc-input-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+  background: var(--vscode-input-background);
+
+  &:has(.oc-input:focus) {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+  }
+}
+
+.oc-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(1lh + 2 * var(--oc-space-2));
+  max-height: calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2));
+  padding: var(--oc-space-2) var(--oc-space-3);
+  overflow-y: auto;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  line-height: var(--oc-line-height);
+  resize: none;
+  /* One line, growing with the content up to the maximum, then it scrolls (Chromium 123+). */
+  field-sizing: content;
+
+  &::placeholder {
+    color: var(--vscode-input-placeholderForeground);
+  }
+
+  &:focus {
+    outline: none;
+  }
+}
+
+.oc-input-toolbar {
+  display: flex;
+  gap: var(--oc-space-2);
+  align-items: center;
+  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-2) var(--oc-space-3);
+}
+
+/* The slots of later controls: empty, so they take no space. */
+.oc-input-slot {
+  display: flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.oc-key-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -2,7 +2,8 @@
 // languages. Its result is never set as HTML: its output, which is escaped text and `<span
 // class="hljs-…">` only, is read into a tree of text and token spans here, and the app renders that
 // tree as elements. Anything else in the output, or a tree whose text is not exactly the code,
-// falls back to the plain code. The token classes are mapped to --vscode-* colours in styles.css.
+// falls back to the plain code. The token classes are mapped to --vscode-* colours in
+// styles/code.css.
 import hljs from 'highlight.js/lib/common';
 
 /** A highlighted token: its `hljs-*` classes and what it holds. */

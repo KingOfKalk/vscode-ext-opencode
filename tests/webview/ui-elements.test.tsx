@@ -2,7 +2,7 @@
 // docs/ui-elements.md: the catalog of UI element IDs, kept in sync with the webview (the IDs and
 // states it renders, `ELEMENT_STATES`) and with what VS Code renders from package.json.
 import { act } from '@testing-library/preact';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
@@ -23,7 +23,9 @@ import { layOut, scrollTo } from './layout';
 const ROOT = join(import.meta.dirname, '..', '..');
 const WEBVIEW = join(ROOT, 'src', 'webview');
 /** Every file under src/webview, as a path relative to it. */
-const FILES = readdirSync(WEBVIEW, { recursive: true, encoding: 'utf8' });
+const FILES = readdirSync(WEBVIEW, { recursive: true, encoding: 'utf8' }).filter((name) =>
+  statSync(join(WEBVIEW, name)).isFile(),
+);
 const catalogText = readFileSync(join(ROOT, 'docs', 'ui-elements.md'), 'utf8');
 
 /** The catalog rows: ID and the states listed for it. */
@@ -169,7 +171,7 @@ const expand = (block: string): HostMessage => ({
 });
 /** Host messages, and what the user does in between. */
 const FIXTURES: (HostMessage | (() => void))[] = [
-  init({ session: session({ folder: 'api' }) }),
+  init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
   expand('msg_c/tool/c3'),
   expand('msg_c/tool/c4'),
   expand('msg_c/unknown/4'),
@@ -353,6 +355,8 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     for (const file of FILES.filter((name) => name.endsWith('.css'))) {
       const selectors = readFileSync(join(WEBVIEW, file), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '')
+        // The file names of the index's @import rules are no classes.
+        .replace(/@import [^;]*;/g, '')
         .replace(/\{[^{}]*\}/g, '{}');
       for (const match of selectors.matchAll(/(?<!body)\.([a-zA-Z_][\w-]*)/g)) {
         names.add(match[1] ?? '');

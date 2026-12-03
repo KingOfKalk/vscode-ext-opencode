@@ -1,0 +1,80 @@
+/*
+ * The layout and the header (SPEC-CHAT-02): header and input box stay, only the history scrolls
+ * (AC-1). The header has the session title on the left, its status, and "model · agent" on the
+ * right, read-only until the pickers of v0.4.0.
+ */
+
+.oc-chat {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* No content, however long a word in it, makes the page wider than the editor. */
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+}
+
+.oc-header {
+  padding: var(--oc-space-2) var(--oc-space-5);
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+.oc-header-line {
+  display: flex;
+  gap: var(--oc-space-3);
+  align-items: center;
+  min-height: var(--oc-row-height);
+}
+
+.oc-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--oc-font-size);
+  font-weight: var(--oc-font-weight-strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-status,
+.oc-folder {
+  display: inline-flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-status {
+  flex: none;
+}
+
+/* At most 40 % of the line: on a narrow editor it is cut before the title is. */
+.oc-header-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The "·" between model and agent; a screen reader reads a comma: "Model x, Agent y". */
+.oc-meta-item + .oc-meta-item::before {
+  margin: 0 var(--oc-space-1);
+  content: '\00B7' / ', ';
+}
+
+.oc-connection {
+  display: flex;
+  gap: var(--oc-space-2);
+  align-items: center;
+  margin-top: var(--oc-space-1);
+  color: var(--vscode-editorWarning-foreground);
+
+  /* A state is styled by data-oc-state, never by a class (docs/ui-elements.md). */
+  &[data-oc-state='error'] {
+    color: var(--vscode-errorForeground);
+  }
+}

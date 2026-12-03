@@ -64,5 +64,10 @@ export function chatStrings(t: Translate): ChatStrings {
     pendingNote: t(
       'This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).',
     ),
+    keyHint: t('Enter to send · Shift+Enter for a new line'),
+    workingOn: t('Working: {0}', '{0}'),
+    model: t('Model'),
+    agent: t('Agent'),
+    writing: t('Being written'),
   };
 }

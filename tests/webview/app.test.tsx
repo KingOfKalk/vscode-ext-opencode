@@ -832,6 +832,188 @@ describe('chat editor webview', () => {
     });
   });
 
+  describe('the timeline look (issue #38)', () => {
+    const byId = (id: string) => [...root.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)];
+    const tool = (status: ViewTool['status']): ViewTool => ({
+      kind: 'tool',
+      id: `call_${status}`,
+      name: 'read',
+      status,
+      icon: 'file',
+      target: 'src/a.ts',
+      input: '{}',
+    });
+
+    it('shows "model · agent" in the header, read-only, labelled for screen readers, and leaves out what is unknown', async () => {
+      await run(init({ session: { ...init().session, model: 'model-x', agent: 'build' } }));
+      const meta = byId('chat.model-agent')[0];
+      // The "·" is the style sheet's (read as a comma): "Model model-x, Agent build".
+      expect(byId('chat.model')[0]?.textContent).toBe('Model model-x');
+      expect(byId('chat.agent')[0]?.textContent).toBe('Agent build');
+      expect(byId('chat.model-label')[0]?.textContent).toBe('Model ');
+      expect(byId('chat.agent-label')[0]?.textContent).toBe('Agent ');
+      expect(meta?.querySelector('button')).toBeNull();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, agent: 'plan' },
+      });
+      expect(byId('chat.model')).toEqual([]);
+      expect(byId('chat.model-agent')[0]?.textContent).toBe('Agent plan');
+      await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+      expect(byId('chat.model-agent')).toEqual([]);
+    });
+
+    it('puts a dot with the state of each step on the timeline, silent unless it says what nothing else does', async () => {
+      await run(
+        init({
+          messages: [
+            { id: 'msg_1', role: 'user', text: 'Go' },
+            {
+              id: 'msg_2',
+              role: 'assistant',
+              incomplete: true,
+              parts: [
+                { kind: 'reasoning', text: 'r', state: 'done' },
+                { kind: 'text', text: 'Done.', state: 'done' },
+                tool('streaming'),
+                tool('running'),
+                tool('completed'),
+                tool('error'),
+                tool('interrupted'),
+                { kind: 'text', text: 'Cut', state: 'incomplete' },
+                { kind: 'unknown', type: 'future', json: '{}' },
+              ],
+            },
+            {
+              id: 'msg_3',
+              role: 'assistant',
+              streaming: true,
+              parts: [{ kind: 'text', text: 'Writ', state: 'streaming' }],
+            },
+            { id: 'msg_4', role: 'assistant', cancelled: true, parts: [] },
+            {
+              id: 'msg_5',
+              role: 'assistant',
+              parts: [],
+              error: { cause: 'Failed', message: '', type: 'x' },
+            },
+          ],
+        }),
+      );
+      const dots = byId('chat.step-dot');
+      expect(dots.map((dot) => dot.getAttribute('data-oc-state'))).toEqual([
+        'thinking',
+        null,
+        'running',
+        'running',
+        'done',
+        'error',
+        'interrupted',
+        'interrupted',
+        null,
+        // The incomplete note of msg_2, the streaming text of msg_3, Cancelled, the error block.
+        'interrupted',
+        'running',
+        'interrupted',
+        'error',
+      ]);
+      // The step says its state in words (headings, notes, the tool's status), so the dots stay
+      // silent; only the text being written has no other word for it.
+      const writing = dots[10];
+      expect(writing?.getAttribute('role')).toBe('img');
+      expect(writing?.getAttribute('aria-label')).toBe('Being written');
+      for (const dot of dots) {
+        if (dot !== writing) expect(dot.getAttribute('aria-hidden')).toBe('true');
+        expect(dot.textContent).toBe('');
+      }
+      // The user's message has no timeline; the headings are still there for screen readers.
+      const user = byId('chat.user-message')[0] as HTMLElement;
+      expect(within(user).getByRole('heading', { name: 'You' })).toBeTruthy();
+      expect(user.querySelector('[data-oc-id="chat.step-dot"]')).toBeNull();
+    });
+
+    it('shows what the session does in the activity row while it works', async () => {
+      const working = { ...init().session, busy: true as const };
+      await run(init({ messages: [{ id: 'msg_1', role: 'user', text: 'Go' }] }));
+      expect(byId('chat.activity')).toEqual([]);
+      await host({ type: 'patch', protocol: PROTOCOL, session: working });
+      expect(byId('chat.activity-text')[0]?.textContent).toBe('OpenCode is answering');
+      expect(byId('chat.activity-dot')[0]?.getAttribute('aria-hidden')).toBe('true');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [{ id: 'msg_2', role: 'assistant', streaming: true, parts: [tool('running')] }],
+        order: ['msg_1', 'msg_2'],
+      });
+      expect(byId('chat.activity-text')[0]?.textContent).toBe('Working: read src/a.ts');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...working, status: 'waiting-permission', statusText: 'Waiting for permission' },
+      });
+      expect(byId('chat.activity-text')[0]?.textContent).toBe('Waiting for permission');
+      // Not a live region: the announcers speak.
+      expect(byId('chat.activity')[0]?.closest('[aria-live]')).toBeNull();
+      await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+      expect(byId('chat.activity')).toEqual([]);
+    });
+
+    it('holds the text area and a toolbar in one box: empty slots, the key hint, then Send or Stop', async () => {
+      await run();
+      const box = byId('chat.input-row')[0] as HTMLElement;
+      const textbox = within(box).getByRole('textbox', { name: 'Message to OpenCode' });
+      const toolbar = byId('chat.input-toolbar')[0] as HTMLElement;
+      expect(box.contains(toolbar)).toBe(true);
+      expect([...toolbar.children].map((child) => child.getAttribute('data-oc-id'))).toEqual([
+        'chat.input-controls',
+        'chat.key-hint',
+        'chat.input-status',
+        'chat.send',
+      ]);
+      expect(byId('chat.input-controls')[0]?.childNodes).toHaveLength(0);
+      expect(byId('chat.input-status')[0]?.childNodes).toHaveLength(0);
+      const hint = byId('chat.key-hint')[0] as HTMLElement;
+      expect(hint.textContent).toBe('Enter to send · Shift+Enter for a new line');
+      expect(textbox.getAttribute('aria-describedby')).toBe(hint.id);
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+      expect(within(toolbar).getByRole('button', { name: 'Stop' })).toBeTruthy();
+    });
+
+    it('hides an empty text step with its dot, but keeps it in the page; a text with a gap stays', async () => {
+      await run(
+        init({
+          messages: [
+            {
+              id: 'msg_1',
+              role: 'assistant',
+              streaming: true,
+              parts: [
+                { kind: 'text', text: '', state: 'streaming' },
+                { kind: 'text', text: ' \n\t', state: 'done' },
+                { kind: 'text', text: '', state: 'done', gap: true },
+                { kind: 'text', text: 'Hi', state: 'streaming' },
+              ],
+            },
+          ],
+        }),
+      );
+      const texts = byId('chat.text-part');
+      expect(texts).toHaveLength(4);
+      expect(texts.map((text) => text.hidden)).toEqual([true, true, false, false]);
+      expect(
+        texts.map((text) => text.querySelector('[data-oc-id="chat.step-dot"]') !== null),
+      ).toEqual([true, true, true, true]);
+    });
+
+    it('starts the text area at one line; the style sheet grows it (no layout in jsdom)', async () => {
+      await run();
+      const textbox = screen.getByRole('textbox', { name: 'Message to OpenCode' });
+      expect(textbox.getAttribute('rows')).toBe('1');
+      expect(textbox.getAttribute('style')).toBeNull();
+    });
+  });
+
   it('fills {0} in the texts', () => {
     expect(format('Tool: {0}', 'read')).toBe('Tool: read');
     expect(format('{1} {0}', 'a')).toBe('{1} a');
