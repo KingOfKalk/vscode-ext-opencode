@@ -72,7 +72,7 @@ From top to bottom:
 - Code blocks: syntax highlighting with token colors mapped to VSCode theme variables (ADR-3); each block has a "Copy" button (copies the raw code, no line numbers) and shows the language name.
 - User messages show their text, context chips (read-only) and mentioned agents.
 - Virtualized list: only messages near the viewport are in the DOM; older pages load when the top is reached (SPEC-API-10).
-- **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. When the user scrolls up beyond that, pinning stops and a "Jump to latest" button appears at the bottom right; clicking it, or sending a message, pins again.
+- **Follow newest (FR-CHAT-22):** while the history is scrolled to within 40 px of the bottom, new content keeps it pinned to the bottom. Following ends only on the user's intent: when the user scrolls up beyond that (wheel, keys, scroll bar or touch), pinning stops and a "Jump to latest" button appears at the bottom right, below the history, so that it covers no content; the history's own scrolling (following, scroll anchoring, a restored position) never ends it, also when the page changes size meanwhile. Clicking "Jump to latest", or sending a message, pins again.
 - **How v0.2.0 builds it** (`src/webview/markdown.tsx`, `highlight.ts`, `parts.tsx`, `history.tsx`, `virtual.ts`):
   - markdown-it (default preset, `html: false`, no linkify) with `@mdit/plugin-tasklist`; its token stream is turned into Preact elements, every text a text node, nothing set as HTML. Only http(s) URLs become links (images too, as a link to their URL: the CSP loads no remote image); other URLs stay text. Model headings start at level 3, below the message heading.
   - highlight.js with its "common" languages (`highlight.js/lib/common`); its output is read into text and token spans, and anything but escaped text and `<span class="hljs-…">` falls back to the plain code. Token colours map to the `--vscode-symbolIcon-*`, `--vscode-debugTokenExpression-*` and `--vscode-gitDecoration-*` colours (`src/webview/styles/code.css`). Code above 100,000 characters is not highlighted.
@@ -80,6 +80,7 @@ From top to bottom:
   - Each text part renders again only when its source changes, each message only when the patch replaced it: a delta re-renders the streaming part.
   - The virtualizer measures each rendered message (the distance to the next one) and counts the others with the average; two spacers stand in for them. Scroll anchoring keeps the first visible message in place when content above it changes, including an older page coming in. Without layout (a hidden webview) every message is rendered.
   - At 200 px from the top, the webview asks for the next older page (`loadOlder`, SPEC-API-10).
+  - Only the user ends following: the history notes the positions it scrolls to itself (following, Jump to latest, scroll anchoring, a restored position), and the scroll event of such a position keeps following, even when the page changed size before it came (a font loading, the input area or the header growing). A position it did not set and has had no scroll event for yet (the user scrolled, then output came) stays where it is until that event decides; the resize observations of the frame end the wait. Every layout renders the messages for the current position when the rendered ones were laid out for another viewport. "Jump to latest" has a row of its own below the history.
 
 **Acceptance criteria**
 
@@ -148,6 +149,7 @@ From top to bottom:
 
 - The webview saves `{draft, contextItems, scrollAnchor, expandedBlocks}` with `vscode.setState` on every change (`setState` is cheap and local, so a reload right after a keystroke keeps it), and reports it to the host (`stateSaved`) 300 ms after the last change and on `visibilitychange`.
 - The draft is restored after a hide/show, a reconnect and a window reload; it is cleared only on a successful send.
+- The scroll anchor is the first visible message and how far it is scrolled; it is saved only while the history does not follow the newest content (FR-CHAT-22). A chat editor that followed opens at the newest content again, following.
 - **How v0.2.0 builds it:** the host's `result {action: "send"}` names the text sent. On success the webview takes that text out of the draft: an unchanged draft is cleared, text typed after it stays, a changed draft stays whole; then it saves at once. Because the result names the text, this works also when the result comes after a hide or a reload: the host keeps a result for a hidden chat editor and posts it after the next `init`, and posts none to a closed one.
 
 **Acceptance criteria**

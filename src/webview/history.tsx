@@ -1,10 +1,11 @@
 // The history of a chat editor (SPEC-CHAT-03, SPEC-API-10, FR-CHAT-22, SPEC-PLAT-02, -03): a
 // `role="log"` region of one `article` per message, virtualized (virtual.ts): only the messages
 // near the viewport are in the DOM, two spacers stand in for the others. While the view is within
-// 40 px of the bottom it follows the newest content; scrolled up further it stays where it is,
-// also when content above it changes (scroll anchoring: the first visible message keeps its
-// place), and "Jump to latest" appears. At the top, the next older page is asked for. Page Up and
-// Page Down scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
+// 40 px of the bottom it follows the newest content; scrolled up further by the user (never by
+// its own scrolling) it stays where it is, also when content above it changes (scroll anchoring:
+// the first visible message keeps its place), and "Jump to latest" appears below it. At the top,
+// the next older page is asked for. Page Up and Page Down scroll it. Without layout (a hidden
+// webview, jsdom) every message is rendered.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
@@ -64,6 +65,18 @@ export function History({ state, api, changed, controls, context }: Props) {
   const after = useRef<HTMLDivElement>(null);
   /** Following the newest content (FR-CHAT-22). */
   const follow = useRef(true);
+  /**
+   * The position the history scrolled itself to last, until its scroll event: that event is no
+   * user's and does not end following, also when the page changed size in between.
+   */
+  const own = useRef<number | undefined>(undefined);
+  /**
+   * The position the history last set or saw: another one at a layout is a scroll whose event is
+   * still to come (the user's, as a rule), and `moving` until that event or the frame's resize
+   * observations: the view stays where that scroll put it, and the event decides on following.
+   */
+  const seen = useRef<number | undefined>(undefined);
+  const moving = useRef(false);
   const [pinned, setPinned] = useState(true);
   const [heights] = useState(() => new Heights());
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
@@ -101,6 +114,10 @@ export function History({ state, api, changed, controls, context }: Props) {
   const focusedIndex = focused.current === undefined ? -1 : keys.indexOf(focused.current);
   const drawn = plan(range, keys, heights, focusedIndex);
 
+  /** How far the view is from the bottom of the content. */
+  const fromBottom = (element: HTMLElement) =>
+    element.scrollHeight - element.scrollTop - element.clientHeight;
+
   /** Where the list begins in the scrolled content. */
   const listTop = () => before.current?.offsetTop ?? 0;
 
@@ -116,7 +133,12 @@ export function History({ state, api, changed, controls, context }: Props) {
     const element = ref.current;
     if (!element) return;
     const top = element.scrollTop;
-    const visible = articles().find((article) => article.offsetTop + article.offsetHeight > top);
+    const bottom = top + element.clientHeight;
+    const visible = articles().find(
+      (article) =>
+        article.offsetTop + article.offsetHeight > top &&
+        (element.clientHeight === 0 || article.offsetTop < bottom),
+    );
     if (visible) {
       first.current = {
         id: visible.dataset.messageId ?? '',
@@ -131,19 +153,29 @@ export function History({ state, api, changed, controls, context }: Props) {
       : undefined;
   };
 
-  /** Renders the messages around the scroll position, if they are not the ones rendered. */
+  /**
+   * Scrolls the history itself (not the user) to `top`, and notes where the browser put it, while
+   * a scroll event is to come: the position changed now, or an earlier own scroll's event is due.
+   */
+  const scrollOwn = (element: HTMLElement, top: number) => {
+    const from = element.scrollTop;
+    element.scrollTop = top;
+    if (own.current !== undefined || element.scrollTop !== from) own.current = element.scrollTop;
+    seen.current = element.scrollTop;
+  };
+
+  /**
+   * Renders the messages around the scroll position, if they are not the ones rendered or were
+   * rendered for a viewport that is not this one (no stale range, whatever moved the view).
+   */
   const reposition = () => {
     const element = ref.current;
     if (!element || element.clientHeight === 0) return;
     const next = { top: element.scrollTop - listTop(), height: element.clientHeight };
-    const candidate = visibleRange(
-      keys,
-      heights,
-      next.top,
-      next.height,
-      Math.max(OVERSCAN_PX, next.height),
-    );
-    if (!sameRange(candidate, rendered.current) || viewport.height === 0) setViewport(next);
+    const overscan = Math.max(OVERSCAN_PX, next.height);
+    const candidate = visibleRange(keys, heights, next.top, next.height, overscan);
+    const stale = viewport.height !== next.height || Math.abs(viewport.top - next.top) > overscan;
+    if (stale || !sameRange(candidate, rendered.current)) setViewport(next);
   };
 
   /** SPEC-API-10: at the top, the next older page, once per page. */
@@ -176,7 +208,7 @@ export function History({ state, api, changed, controls, context }: Props) {
     follow.current = true;
     setPinned(true);
     if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    scrollOwn(element, element.scrollHeight);
     reposition();
   };
 
@@ -184,7 +216,8 @@ export function History({ state, api, changed, controls, context }: Props) {
     jump,
     anchor: () => {
       const element = ref.current;
-      if (!element) return undefined;
+      // Following, there is no place to keep: the history opens at the newest content again.
+      if (!element || follow.current) return undefined;
       for (const article of articles()) {
         if (article.offsetTop + article.offsetHeight > element.scrollTop) {
           return {
@@ -203,6 +236,13 @@ export function History({ state, api, changed, controls, context }: Props) {
     if (!element) return;
     /** The anchor is not rendered yet: keep it for the next render. */
     let pending = false;
+    if (seen.current !== undefined && Math.abs(element.scrollTop - seen.current) >= 1) {
+      // Scrolled since the history last looked, and the event of that is still to come: the
+      // view stays where it is now (scroll anchoring from here), the event decides on following.
+      seen.current = element.scrollTop;
+      moving.current = true;
+      remember();
+    }
     const shown = articles();
     for (const article of shown) {
       // Up to what follows it: the next message or a spacer.
@@ -221,31 +261,41 @@ export function History({ state, api, changed, controls, context }: Props) {
       const offset = offsetOf(keys, heights, saved.messageID);
       if (target) {
         state.scrollAnchor.value = undefined;
-        element.scrollTop = target.offsetTop + saved.offset;
         follow.current = false;
+        scrollOwn(element, target.offsetTop + saved.offset);
         setPinned(false);
       } else if (offset !== undefined && element.clientHeight > 0) {
-        element.scrollTop = listTop() + offset + saved.offset;
         follow.current = false;
+        scrollOwn(element, listTop() + offset + saved.offset);
         setPinned(false);
       } else if (keys.length > 0) {
         state.scrollAnchor.value = undefined;
       }
-    } else if (follow.current) {
-      element.scrollTop = element.scrollHeight;
+    } else if (follow.current && !(moving.current && fromBottom(element) > FOLLOW_PX)) {
+      scrollOwn(element, element.scrollHeight);
     } else if (first.current) {
+      // Keeps the view; while a scroll's event is still to come, as that scroll's part: its event
+      // is not the history's own.
+      const scroll = (top: number) => {
+        if (!moving.current) {
+          scrollOwn(element, top);
+          return;
+        }
+        element.scrollTop = top;
+        seen.current = element.scrollTop;
+      };
       const anchor = first.current;
       const target = shown.find((article) => article.dataset.messageId === anchor.id);
       const offset = offsetOf(keys, heights, anchor.id);
       if (target && anchor.measured) {
         const delta = target.offsetTop - element.scrollTop - anchor.top;
-        if (delta !== 0) element.scrollTop += delta;
+        if (delta !== 0) scroll(element.scrollTop + delta);
       } else if (target) {
         // Rendered where the heights put it: the view is where the user scrolled to.
       } else if (offset !== undefined && element.clientHeight > 0) {
         // Older messages came in above: from the heights first, and the anchor stays, so that
         // the next render, which has the message, puts it exactly where it was.
-        element.scrollTop = listTop() + offset - anchor.top;
+        scroll(listTop() + offset - anchor.top);
         pending = true;
       }
     }
@@ -270,7 +320,12 @@ export function History({ state, api, changed, controls, context }: Props) {
     () =>
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(() => latest.current()),
+        : new ResizeObserver(() => {
+            // A frame's scroll events come before its resize observations: a scroll that has had
+            // no event by now gets none, and following goes on.
+            moving.current = false;
+            latest.current();
+          }),
     [],
   );
   /** The elements observed: the history and its rendered messages. */
@@ -306,8 +361,20 @@ export function History({ state, api, changed, controls, context }: Props) {
         onScroll={() => {
           const element = ref.current;
           if (!element) return;
-          follow.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_PX;
+          const top = element.scrollTop;
+          const ours = own.current !== undefined && Math.abs(top - own.current) < 1;
+          seen.current = top;
+          own.current = undefined;
+          moving.current = false;
+          if (ours && follow.current) {
+            // The history's own scrolling while it follows, read after the page may have changed
+            // size (a font, the input area): it still follows, back to the bottom.
+            if (fromBottom(element) > 0) scrollOwn(element, element.scrollHeight);
+          } else {
+            // The user's scrolling (wheel, keys, scroll bar), or the browser's, which keeps the
+            // view within the content: following ends further than 40 px from the bottom.
+            follow.current = fromBottom(element) <= FOLLOW_PX;
+          }
           setPinned(follow.current);
           remember();
           reposition();

@@ -2,12 +2,13 @@
  * The history (SPEC-CHAT-03, FR-CHAT-22): it positions its messages, so that their offsets are
  * measured against it; the browser's own scroll anchoring is off, the virtualizer anchors
  * (history.tsx). Messages have no top margin: the height of a message runs to the next one, the
- * same whether that one is rendered or a spacer.
+ * same whether that one is rendered or a spacer. "Jump to latest" has a row of its own below the
+ * history, so that it covers no message.
  */
 
 .oc-history-area {
-  position: relative;
   display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
 }
 
@@ -33,12 +34,11 @@
   padding: var(--oc-space-4) var(--oc-space-5);
 }
 
-/* Jump to latest, bottom right while scrolled up (FR-CHAT-22). */
+/* Jump to latest, bottom right below the history while scrolled up (FR-CHAT-22). */
 .oc-jump {
-  position: absolute;
-  right: var(--oc-space-6);
-  bottom: var(--oc-space-3);
   display: inline-flex;
   gap: var(--oc-space-1);
   align-items: center;
+  justify-self: end;
+  margin: var(--oc-space-1) var(--oc-space-6) var(--oc-space-2);
 }
