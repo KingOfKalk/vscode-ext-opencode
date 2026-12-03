@@ -1,0 +1,317 @@
+// What Send, Stop, Retry and "Compact and retry" do (SPEC-CHAT-05, -07, -16, SPEC-SUB-05), without
+// the VS Code API: the unit tests drive it with fakes, the contract tests with a real OpenCode.
+// The text of a message is never logged (SPEC-PLAT-04): log lines name the action and the error
+// type only.
+import type { ApiClient } from '../api/client';
+import { OpenCodeError } from '../api/errors';
+import type { Json } from '../api/json';
+import type { Translate } from '../instance/messages';
+import type { Message, ServerStatus, TurnOutcome } from '../store/model';
+import type { Descendant, StoreChange } from '../store/store';
+import { CancelCascade } from './cancel';
+import { ABORTED } from './errors';
+import { MAX_PROMPT_LENGTH } from './protocol';
+
+export type ActionOutcome = { ok: true } | { ok: false; error: string };
+
+/** What the actions need of the API client. */
+export type ActionClient = Pick<
+  ApiClient,
+  'prompt' | 'interrupt' | 'compact' | 'permissionRequests'
+>;
+
+/** What the actions need of the session store (`SessionStore` has all of it). */
+export interface ActionStore {
+  session(id: string): { outcome?: TurnOutcome; time: { idle?: number } } | undefined;
+  serverStatus(id: string): ServerStatus;
+  descendants(id: string): Descendant[];
+  treeBusy(id: string): boolean;
+  messages(sessionID: string): readonly Message[];
+  onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
+  compactionOf(sessionID: string): 'ended' | 'failed' | undefined;
+  permissions(): readonly { id: string; sessionID: string }[];
+  withdrawPermissions(candidates: readonly string[], rawListed: Json[]): void;
+}
+
+export interface ActionDeps {
+  store: ActionStore;
+  /** The client of the running instance, if it is connected (`Connection.status`). */
+  client(): ActionClient | undefined;
+  log: { debug(message: string): void; warn(message: string): void };
+  t: Translate;
+}
+
+const OK: ActionOutcome = { ok: true };
+
+/** OpenCode's error, or the network error, for the user and for the log (type only). */
+function describe(error: unknown): { type: string; message: string } {
+  if (error instanceof OpenCodeError) return { type: error.type, message: error.message };
+  return { type: 'Error', message: error instanceof Error ? error.message : String(error) };
+}
+
+/** How long "Compact and retry" waits for the compaction before it gives up (SPEC-CHAT-16). */
+export const COMPACTION_TIMEOUT_MS = 10 * 60_000;
+
+/** Records that end the turn a failed answer belongs to: Retry does not look past them. */
+const TURN_BOUNDARIES = new Set(['idle', 'synthetic']);
+
+export class ChatActionRunner {
+  private readonly cascade: CancelCascade;
+  /** Sessions a send, Retry or "Compact and retry" is on its way to: one at a time. */
+  private readonly sending = new Set<string>();
+  /** The Stop on its way per session: a second Stop joins it. */
+  private readonly cancels = new Map<string, Promise<ActionOutcome>>();
+  /** Ends the waits of "Compact and retry" on dispose. */
+  private readonly waits = new Set<() => void>();
+
+  constructor(private readonly deps: ActionDeps) {
+    this.cascade = new CancelCascade({
+      store: deps.store,
+      interrupt: async (sessionID) => {
+        const client = deps.client();
+        if (!client) throw new Error('not connected');
+        await client.interrupt(sessionID);
+      },
+      relistPermissions: async (tree) => {
+        const client = deps.client();
+        if (!client) return;
+        // Only what was known before the request: a request asked meanwhile stays.
+        const sessions = new Set(tree);
+        const known = deps.store
+          .permissions()
+          .filter((request) => sessions.has(request.sessionID))
+          .map((request) => request.id);
+        if (known.length === 0) return;
+        deps.store.withdrawPermissions(known, await client.permissionRequests());
+      },
+      log: deps.log,
+    });
+  }
+
+  dispose(): void {
+    this.cascade.dispose();
+    for (const end of [...this.waits]) end();
+  }
+
+  /**
+   * SPEC-CHAT-05: `POST /api/session/{sessionID}/prompt` with the text. Only when connected and the
+   * session and its subagents are idle (queueing comes with v0.4.0); otherwise the draft stays.
+   */
+  async send(sessionID: string, text: string): Promise<ActionOutcome> {
+    const { t } = this.deps;
+    if (text.trim() === '') return { ok: false, error: t('The message is empty.') };
+    if (text.length > MAX_PROMPT_LENGTH) {
+      return {
+        ok: false,
+        error: t('The message is too long: {0} characters at most.', MAX_PROMPT_LENGTH),
+      };
+    }
+    return this.exclusive(sessionID, async () => {
+      const ready = this.ready(sessionID, t('Not connected to OpenCode. Your message is kept.'));
+      if (!ready.ok) return ready.outcome;
+      return this.prompt(ready.client, sessionID, { text });
+    });
+  }
+
+  /** SPEC-CHAT-07, SPEC-SUB-05: the session and its working subagents stop. */
+  cancel(sessionID: string): Promise<ActionOutcome> {
+    // Escape twice, or two Stop buttons: one cascade.
+    const running = this.cancels.get(sessionID);
+    if (running) return running;
+    const cancel = this.runCancel(sessionID).finally(() => this.cancels.delete(sessionID));
+    this.cancels.set(sessionID, cancel);
+    return cancel;
+  }
+
+  /**
+   * SPEC-CHAT-16 "Retry": the user message of the failed answer is sent again as a new prompt.
+   * Without a message, the last failed answer of the session.
+   */
+  async retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
+    const text = this.retryText(sessionID, messageID);
+    if (typeof text !== 'string') return text;
+    return this.exclusive(sessionID, async () => {
+      const ready = this.ready(sessionID, this.notConnectedRetry());
+      if (!ready.ok) return ready.outcome;
+      return this.prompt(ready.client, sessionID, { text });
+    });
+  }
+
+  /**
+   * SPEC-CHAT-16 "Compact and retry" of a context overflow: a manual compaction, and once it has
+   * ended well, the message again. A failed or stopped compaction sends nothing and says so.
+   */
+  async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
+    const { t, store } = this.deps;
+    const text = this.retryText(sessionID, messageID);
+    if (typeof text !== 'string') return text;
+    return this.exclusive(sessionID, async () => {
+      const ready = this.ready(sessionID, this.notConnectedRetry());
+      if (!ready.ok) return ready.outcome;
+      const idleBefore = store.session(sessionID)?.time.idle;
+      // The compaction is wanted like a message: a cancel still watching lets it run.
+      this.cascade.endWatch(sessionID);
+      try {
+        await ready.client.compact(sessionID);
+      } catch (error) {
+        const { type, message } = describe(error);
+        this.deps.log.warn(`Compacting a session failed: ${type}`);
+        return {
+          ok: false,
+          error: t('The session was not compacted. OpenCode reported: {0}', message),
+        };
+      }
+      const compacted = await this.compaction(sessionID, idleBefore);
+      if (compacted === 'gone') return { ok: false, error: t('This session was deleted.') };
+      if (compacted === 'failed') {
+        this.deps.log.warn('Compacting a session failed: the compaction did not end well');
+        return {
+          ok: false,
+          error: t('The session was not compacted, so the message was not sent again.'),
+        };
+      }
+      const after = this.ready(sessionID, this.notConnectedRetry());
+      if (!after.ok) return after.outcome;
+      return this.prompt(after.client, sessionID, { text });
+    });
+  }
+
+  private async runCancel(sessionID: string): Promise<ActionOutcome> {
+    const { t } = this.deps;
+    if (!this.deps.client()) return { ok: false, error: t('Not connected to OpenCode.') };
+    // Escape in an idle session: nothing to stop, and no watch that would stop the next turn.
+    if (!this.deps.store.treeBusy(sessionID)) return OK;
+    try {
+      await this.cascade.cancel(sessionID);
+      return OK;
+    } catch (error) {
+      const { type, message } = describe(error);
+      this.deps.log.warn(`Stopping a session failed: ${type}`);
+      return {
+        ok: false,
+        error: t('The session was not stopped. OpenCode reported: {0}', message),
+      };
+    }
+  }
+
+  /** One message at a time per session: a second one while the first is on its way is refused. */
+  private async exclusive(
+    sessionID: string,
+    run: () => Promise<ActionOutcome>,
+  ): Promise<ActionOutcome> {
+    if (this.sending.has(sessionID)) {
+      return { ok: false, error: this.deps.t('A message to this session is already on its way.') };
+    }
+    this.sending.add(sessionID);
+    try {
+      return await run();
+    } finally {
+      this.sending.delete(sessionID);
+    }
+  }
+
+  private async prompt(
+    client: ActionClient,
+    sessionID: string,
+    body: { text: string },
+  ): Promise<ActionOutcome> {
+    const { t } = this.deps;
+    // A message the user sends is wanted: a cancel still watching the session lets it run.
+    this.cascade.endWatch(sessionID);
+    try {
+      await client.prompt(sessionID, body);
+      return OK;
+    } catch (error) {
+      const { type, message } = describe(error);
+      this.deps.log.warn(`Sending a message failed: ${type}`);
+      return { ok: false, error: t('The message was not sent. OpenCode reported: {0}', message) };
+    }
+  }
+
+  private notConnectedRetry(): string {
+    return this.deps.t('Not connected to OpenCode. Retry once it is connected again.');
+  }
+
+  /**
+   * Waits until the execution the compaction runs in has ended (a new idle time): `done` if it
+   * succeeded without a failed compaction. A lost connection, a deleted session, a dispose or
+   * {@link COMPACTION_TIMEOUT_MS} end the wait too.
+   */
+  private compaction(
+    sessionID: string,
+    idleBefore: number | undefined,
+  ): Promise<'done' | 'failed' | 'gone'> {
+    const { store } = this.deps;
+    return new Promise((resolve) => {
+      const check = () => {
+        const record = store.session(sessionID);
+        if (!record) return end('gone');
+        if (!this.deps.client()) return end('failed');
+        if (store.serverStatus(sessionID) !== 'idle' || record.time.idle === idleBefore) return;
+        end(
+          record.outcome === 'succeeded' && store.compactionOf(sessionID) !== 'failed'
+            ? 'done'
+            : 'failed',
+        );
+      };
+      const stop = () => end('failed');
+      const subscription = store.onDidChange(check);
+      const timer = setTimeout(stop, COMPACTION_TIMEOUT_MS);
+      this.waits.add(stop);
+      const end = (outcome: 'done' | 'failed' | 'gone') => {
+        subscription.dispose();
+        clearTimeout(timer);
+        this.waits.delete(stop);
+        resolve(outcome);
+      };
+      check();
+    });
+  }
+
+  private ready(
+    sessionID: string,
+    notConnected: string,
+  ): { ok: true; client: ActionClient } | { ok: false; outcome: ActionOutcome } {
+    const { t, store } = this.deps;
+    const client = this.deps.client();
+    if (!client) return { ok: false, outcome: { ok: false, error: notConnected } };
+    if (store.session(sessionID) === undefined) {
+      return { ok: false, outcome: { ok: false, error: t('This session was deleted.') } };
+    }
+    if (store.treeBusy(sessionID)) {
+      return {
+        ok: false,
+        outcome: {
+          ok: false,
+          error: t('OpenCode is still working on this session. Wait for it or stop it.'),
+        },
+      };
+    }
+    return { ok: true, client };
+  }
+
+  /**
+   * The text of the user message that a failed answer answered: the last one before it within its
+   * turn. An answer to a subagent's result or after the end of a turn has none.
+   */
+  private retryText(sessionID: string, messageID: string | undefined): string | ActionOutcome {
+    const { t } = this.deps;
+    const messages = this.deps.store.messages(sessionID);
+    let index = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message?.kind !== 'assistant') continue;
+      const failed = message.error !== undefined && message.error.type !== ABORTED;
+      if (messageID === undefined ? failed : message.id === messageID) {
+        index = i;
+        break;
+      }
+    }
+    for (let i = index - 1; index >= 0 && i >= 0; i--) {
+      const message = messages[i];
+      if (message?.kind === 'user') return message.text;
+      if (message?.kind === 'other' && TURN_BOUNDARIES.has(message.type)) break;
+    }
+    return { ok: false, error: t('There is no message to send again.') };
+  }
+}

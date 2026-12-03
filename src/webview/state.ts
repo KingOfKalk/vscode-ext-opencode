@@ -75,6 +75,19 @@ export class ChatState {
   focusHandled = 0;
   /** The input box had the focus when it went: what replaces it takes the focus. */
   focusLost = false;
+  /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
+  readonly sending = signal(false);
+  /**
+   * The text of that `send`. The host's `result` names it too, so that a chat editor that was hidden
+   * or reloaded since still takes it out of the draft.
+   */
+  sentText: string | undefined;
+  /** Why the last send, stop or retry failed, until the next one works. */
+  readonly actionError = signal<string | undefined>(undefined);
+  /** A Retry or "Compact and retry" is on its way; its `result` ends it. Its buttons wait. */
+  readonly retrying = signal(false);
+  /** The input box has the focus, as last told to the host (`inputFocus`). */
+  inputFocused = false;
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -166,8 +179,59 @@ export class ChatState {
         this.draft.value =
           this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
         return true;
+      case 'result':
+        batch(() => {
+          if (typed.action === 'send') {
+            // SPEC-CHAT-06: the draft loses the text sent, only after a send that worked.
+            const sent = typeof typed.text === 'string' ? typed.text : this.sentText;
+            if (typed.ok && sent !== undefined)
+              this.draft.value = withoutSent(this.draft.value, sent);
+            this.sending.value = false;
+            this.sentText = undefined;
+          }
+          if (typed.action === 'retry') this.retrying.value = false;
+          this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
+        });
+        return true;
       default:
         return false;
     }
   }
+
+  /**
+   * What `send` posts, if the draft can be sent now: not empty, not too long, connected, the
+   * session idle and no send on its way. Marks it as on its way.
+   */
+  takeSend(maxLength: number): { type: 'send'; sessionID: string; text: string } | undefined {
+    const sessionID = this.sessionID.peek();
+    const text = this.draft.peek();
+    if (
+      sessionID === undefined ||
+      this.sending.peek() ||
+      this.retrying.peek() ||
+      this.session.peek()?.presence !== 'known' ||
+      this.session.peek()?.busy === true ||
+      this.connection.peek()?.state !== 'connected' ||
+      text.trim() === '' ||
+      text.length > maxLength
+    ) {
+      return undefined;
+    }
+    batch(() => {
+      this.sending.value = true;
+      this.actionError.value = undefined;
+    });
+    this.sentText = text;
+    return { type: 'send', sessionID, text };
+  }
+}
+
+/**
+ * The draft after `sent` went out: empty if it is still that text, the rest if the user typed on
+ * after it, unchanged if the user changed what was sent.
+ */
+export function withoutSent(draft: string, sent: string): string {
+  if (draft === sent) return '';
+  if (draft.startsWith(sent)) return draft.slice(sent.length).trimStart();
+  return draft;
 }

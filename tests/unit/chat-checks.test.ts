@@ -3,12 +3,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkWebviewMessage,
+  type SenderContext,
   externalUrl,
   parseSavedState,
   parseWebviewMessage,
 } from '../../src/chat/checks';
 import {
   MAX_BLOCK_LENGTH,
+  MAX_PROMPT_LENGTH,
   MAX_TEXT_LENGTH,
   PROTOCOL,
   WEBVIEW_ACTIONS,
@@ -120,7 +122,7 @@ describe('untrusted sender (overview §3.4)', () => {
   it('rule 4, command allowlist: only the commands of the webview buttons run', () => {
     for (const command of [
       COMMANDS.sessionNew,
-      COMMANDS.login,
+      COMMANDS.sessionOpen,
       'workbench.action.terminal.new',
       'vscode.open',
       '_workbench.downloadResource',
@@ -190,6 +192,65 @@ describe('untrusted sender (overview §3.4)', () => {
         ).ok,
       ).toBe(true);
     }
+  });
+
+  it('send (SPEC-CHAT-05): a text that is not empty and at most MAX_PROMPT_LENGTH long, for its own session', () => {
+    const send = (text: unknown, sessionID = 'ses_a') => check({ type: 'send', sessionID, text });
+    expect(send('Fix the build')).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: 'Fix the build' },
+    });
+    expect(send('x'.repeat(MAX_PROMPT_LENGTH)).ok).toBe(true);
+    for (const text of ['', ' \n\t', 'x'.repeat(MAX_PROMPT_LENGTH + 1)]) {
+      expect(send(text)).toEqual({ ok: false, reason: 'shape' });
+    }
+    expect(send('hi', 'ses_b')).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        { type: 'send', sessionID: 'ses_a', text: 'hi' },
+        { ...sender, exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
+  it('retry (SPEC-CHAT-16): the message must be one of the session in the store', () => {
+    const withMessages = {
+      ...sender,
+      hasMessage: (id: string, message: string) => id === 'ses_a' && message === 'msg_1',
+    };
+    const retry = (extra: Record<string, unknown>, context: SenderContext = withMessages) =>
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.chatRetry, ...extra },
+        context,
+      );
+    expect(retry({ message: 'msg_1' })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.chatRetry,
+        message: 'msg_1',
+      },
+    });
+    expect(retry({})).toMatchObject({ ok: true });
+    expect(retry({ message: 'msg_2' })).toEqual({ ok: false, reason: 'unknown-message' });
+    expect(retry({ message: 'msg_1' }, sender)).toEqual({ ok: false, reason: 'unknown-message' });
+    expect(retry({ message: 5 })).toEqual({ ok: false, reason: 'shape' });
+    expect(retry({ message: 'x'.repeat(257) })).toEqual({ ok: false, reason: 'shape' });
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_a', command: COMMANDS.chatSend, message: 'msg_1' },
+        withMessages,
+      ),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+  });
+
+  it('inputFocus: a boolean only', () => {
+    expect(check({ type: 'inputFocus', focused: true, extra: 1 })).toEqual({
+      ok: true,
+      message: { type: 'inputFocus', focused: true },
+    });
+    expect(check({ type: 'inputFocus', focused: 'true' })).toEqual({ ok: false, reason: 'shape' });
   });
 
   it('loadOlder (SPEC-API-10): own session, known to the store', () => {

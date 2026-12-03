@@ -2,11 +2,11 @@
 // (overview §3.4, SPEC-CHAT): typed messages, versioned with `PROTOCOL`. Shared by both sides, so
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
-// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`.
+// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`, `result`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`.
+// `loadOlder`, `inputFocus`.
 // The host treats every webview message as untrusted (chat/checks.ts).
-import { COMMANDS } from '../ids';
+import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
 
 /** `ConnectionState` of api/connection.ts, which the webview cannot import (it uses Node). */
@@ -84,6 +84,30 @@ export interface ChatStrings {
   loading: string;
   /** "Folder: {0}". */
   folder: string;
+  /** The Send and Stop buttons of the input box (SPEC-CHAT-05, SPEC-CHAT-07). */
+  send: string;
+  stop: string;
+  /** Send is blocked while not connected; the draft is kept (SPEC-CHAT-05). */
+  sendBlocked: string;
+  /** "The message is too long: {0} characters at most." */
+  tooLong: string;
+  /** The hint of SPEC-CFG-09 and its two buttons; it never blocks Send. */
+  noProvider: string;
+  providerGuide: string;
+  providerLogin: string;
+  /** The end of an answer that was stopped (SPEC-CHAT-07). */
+  cancelled: string;
+  /** "Compact and retry" of a context overflow (SPEC-CHAT-16). */
+  compactAndRetry: string;
+  /** "OpenCode reported: {0}": the lead-in of OpenCode's error message (SPEC-CHAT-16). */
+  errorDetails: string;
+  /** "Retrying in {0} s (attempt {1})": OpenCode retries by itself (SPEC-CHAT-16). */
+  retrying: string;
+  /** "Permission needed: {0}" and "Question waiting: {0}": the pending notice (v0.2.0). */
+  pendingPermission: string;
+  pendingQuestion: string;
+  /** What the user can do about a pending request this version cannot answer. */
+  pendingNote: string;
 }
 
 /** The session as the header shows it (SPEC-CHAT-02). */
@@ -100,6 +124,49 @@ export interface ViewSession {
   icon: string;
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
+  /**
+   * The session or one of its subagent sessions works (server status `busy` or `retry`): Stop
+   * replaces Send (SPEC-CHAT-07). Never set means idle.
+   */
+  busy?: true;
+  /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
+  retry?: ViewRetry;
+  /**
+   * Permission requests and questions the session or one of its subagents waits for, oldest
+   * first. v0.2.0 names them and offers Stop; it cannot answer them yet.
+   */
+  pending?: ViewPending[];
+}
+
+/** A retry OpenCode scheduled (`session.retry.scheduled`). */
+export interface ViewRetry {
+  /** The number of the attempt that comes next. */
+  attempt: number;
+  /**
+   * How long until it starts (ms), as the host computed it when it sent the view (the server runs on
+   * the host's machine): the webview counts down from when it got it, whatever its own clock says.
+   */
+  remainingMs: number;
+}
+
+/** A permission request or a question that waits for the user. */
+export interface ViewPending {
+  id: string;
+  kind: 'permission' | 'question';
+  /** What it is about: the action and its resources, or the title of the question. */
+  text: string;
+}
+
+/** Why an answer failed (SPEC-CHAT-16). */
+export interface ViewError {
+  /** The cause in words, from the error type: "Authentication with the provider failed". */
+  cause: string;
+  /** OpenCode's message, as it sent it. */
+  message: string;
+  /** OpenCode's error type (`provider.auth`, ...). */
+  type: string;
+  /** A context overflow (OS-3): "Compact and retry" is offered too. */
+  overflow?: true;
 }
 
 /** The connection state, shown in the header when it is not `connected` (SPEC-CHAT-02, SPEC-API-04). */
@@ -109,6 +176,11 @@ export interface ViewConnection {
   text: string;
   /** Whether "Retry" is offered. */
   retry: boolean;
+  /**
+   * The provider check found no model provider set up (SPEC-CFG-09): a hint above the input box
+   * with "How to set one up" and "Log in". It never blocks Send.
+   */
+  noProvider?: true;
 }
 
 /** `interrupted`: the call never ended, the instance stopped first (SPEC-API-09). */
@@ -165,6 +237,10 @@ export interface ViewMessage {
   incomplete?: true;
   /** Files the step changed (`step.ended.files`), for the end-of-answer announcement. */
   files?: string[];
+  /** The step failed: the error block with Retry (SPEC-CHAT-16). */
+  error?: ViewError;
+  /** The step was stopped (an interrupt, SPEC-CHAT-07): "Cancelled". Never with `error`. */
+  cancelled?: true;
 }
 
 /** The paging of the history (SPEC-API-10). */
@@ -229,8 +305,11 @@ export interface AddDraftMessage {
   text: string;
 }
 
-/** What a command of the webview does in it (FR-UI-01). */
-export type WebviewRunAction = 'copyCode' | 'toggleBlock' | 'jumpToLatest' | 'showAll';
+/**
+ * What a command of the webview does in it (FR-UI-01). `send`: the webview posts its draft as a
+ * `send` message (SPEC-CHAT-05), unless sending is not possible now.
+ */
+export type WebviewRunAction = 'copyCode' | 'toggleBlock' | 'jumpToLatest' | 'showAll' | 'send';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, from a button, the Command Palette or a
@@ -243,8 +322,36 @@ export interface RunMessage {
   block?: string;
 }
 
+/** What a `result` reports on. */
+export type ResultAction = 'send' | 'cancel' | 'retry';
+
+/**
+ * How a send, a cancel or a retry ended (SPEC-CHAT-05, -07, -16). After a send that worked the
+ * webview clears the draft (SPEC-CHAT-06) and follows the history; a failure shows `error`, and
+ * the draft stays.
+ */
+export interface ResultMessage {
+  type: 'result';
+  protocol: number;
+  action: ResultAction;
+  ok: boolean;
+  /** Why it failed, in words, with OpenCode's message where it sent one. */
+  error?: string;
+  /**
+   * Of a send: the text that was sent, so that a chat editor that was hidden or reloaded meanwhile
+   * still clears it from its draft (SPEC-CHAT-06).
+   */
+  text?: string;
+}
+
 export type HostMessage =
-  InitMessage | PatchMessage | ThemeMessage | FocusInputMessage | AddDraftMessage | RunMessage;
+  | InitMessage
+  | PatchMessage
+  | ThemeMessage
+  | FocusInputMessage
+  | AddDraftMessage
+  | RunMessage
+  | ResultMessage;
 
 // Webview to host
 
@@ -253,7 +360,10 @@ export interface ReadyMessage {
   type: 'ready';
 }
 
-/** Send a message (the next sub-issue adds context items and agents). */
+/**
+ * Send a message (SPEC-CHAT-05): not empty, at most `MAX_PROMPT_LENGTH` long. Context items and
+ * agents come with a later sub-issue.
+ */
 export interface SendMessage {
   type: 'send';
   sessionID: string;
@@ -277,6 +387,17 @@ export interface CommandMessage {
   text?: string;
   /** The block to toggle or show in full. */
   block?: string;
+  /** The failed assistant message to retry; it must be one of the session in the store. */
+  message?: string;
+}
+
+/**
+ * The input box got or lost the focus: the host sets the context key of the keybindings of Send
+ * and Stop (SPEC-CHAT-05, SPEC-SES-06).
+ */
+export interface InputFocusMessage {
+  type: 'inputFocus';
+  focused: boolean;
 }
 
 /** The history was scrolled to the top: the host loads the next older page (SPEC-API-10). */
@@ -327,7 +448,8 @@ export type WebviewMessage =
   | CopyMessage
   | OpenLinkMessage
   | StateSavedMessage
-  | LoadOlderMessage;
+  | LoadOlderMessage
+  | InputFocusMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {
@@ -336,12 +458,20 @@ export interface WebviewAction {
   elements: readonly string[];
   /**
    * Whether the session must exist in the store. Instance and editor actions work without it:
-   * Retry is offered exactly when the session is not loaded, Close when it was deleted, and the
-   * actions on the rendered history touch no session.
+   * Retry is offered exactly when the session is not loaded, Close when it was deleted, the
+   * provider hint is about the instance, and the actions on the rendered history touch no session.
    */
   needsSession: boolean;
-  /** The argument of the command message: the code to copy, or the block it acts on. */
-  arg?: 'text' | 'block';
+  /**
+   * The argument of the command message: the code to copy, the block it acts on, or the failed
+   * message to retry.
+   */
+  arg?: 'text' | 'block' | 'message';
+  /**
+   * The arguments the host runs the command with instead of the session ID, for commands that are
+   * not about a chat editor (the user guide section, the login).
+   */
+  args?: readonly string[];
   /** What the webview does when the command runs (`run`), for the actions it carries out. */
   run?: WebviewRunAction;
 }
@@ -386,6 +516,47 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     run: 'jumpToLatest',
   },
+  /** Sends the draft (SPEC-CHAT-05): the host has the webview post it (`run`). */
+  send: {
+    command: COMMANDS.chatSend,
+    elements: ['chat.send'],
+    needsSession: true,
+    run: 'send',
+  },
+  /** Stops the session and its running subagents (SPEC-CHAT-07, SPEC-SUB-05). */
+  cancel: {
+    command: COMMANDS.chatCancel,
+    elements: ['chat.stop', 'chat.pending-stop'],
+    needsSession: true,
+  },
+  /** Sends the user message of a failed answer again (SPEC-CHAT-16). */
+  retryMessage: {
+    command: COMMANDS.chatRetry,
+    elements: ['chat.retry-message'],
+    needsSession: true,
+    arg: 'message',
+  },
+  /** Compacts the session, then sends the message of a failed answer again (SPEC-CHAT-16). */
+  compactAndRetry: {
+    command: COMMANDS.chatCompactAndRetry,
+    elements: ['chat.compact-and-retry'],
+    needsSession: true,
+    arg: 'message',
+  },
+  /** "How to set one up" of the provider hint: the user guide section (SPEC-CFG-09). */
+  providerGuide: {
+    command: COMMANDS.guideOpen,
+    elements: ['chat.provider-guide'],
+    needsSession: false,
+    args: [GUIDE_SECTIONS.providerLogin],
+  },
+  /** "Log in" of the provider hint: the login terminal (SPEC-CFG-09, OS-5). */
+  providerLogin: {
+    command: COMMANDS.login,
+    elements: ['chat.provider-login'],
+    needsSession: false,
+    args: [],
+  },
 } as const satisfies Record<string, WebviewAction>;
 
 /** Longer block keys are no keys of the webview. */
@@ -393,3 +564,10 @@ export const MAX_BLOCK_LENGTH = 1024;
 
 /** Texts longer than this (in UTF-16 units) are dropped: a draft, a message, a copy. */
 export const MAX_TEXT_LENGTH = 1_048_576;
+
+/**
+ * A message to send is at most this long (in UTF-16 units, 256 Ki): far more than anyone types,
+ * enough for a pasted log, and a bound on what untrusted webview input can make the host send.
+ * The webview says so and keeps a longer draft; the host drops a longer `send`.
+ */
+export const MAX_PROMPT_LENGTH = 262_144;

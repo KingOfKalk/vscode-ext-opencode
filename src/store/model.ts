@@ -103,6 +103,11 @@ export interface AssistantMessage {
   /** Files changed by the step (`step.ended.files`), relative paths. */
   files?: string[];
   error?: { type: string; message: string };
+  /**
+   * The step failed with a context overflow (OS-3, SPEC-CHAT-16): `provider.invalid-request` after
+   * a failed compaction in the same execution. Never set means it did not.
+   */
+  overflow?: true;
   /** The step ended (`session.step.ended` or `.failed`), or the durable record is completed. */
   complete: boolean;
   /** The instance ended before this message was saved (SPEC-API-09). */
@@ -357,4 +362,42 @@ export function parseForm(raw: Json): FormRequest | undefined {
   };
   if (isRecord(raw.metadata)) form.metadata = raw.metadata;
   return form;
+}
+
+/** The error type of OpenCode 2.4.x for a request the provider refused as invalid. */
+export const INVALID_REQUEST = 'provider.invalid-request';
+
+/**
+ * Marks the steps of a durable history that failed with a context overflow (OS-3, SPEC-CHAT-16):
+ * `provider.invalid-request` in an execution that has a failed compaction (a `compaction` record
+ * with an `error`). An execution ends at its `idle` record; a user message starts a new one. The
+ * failed step's record is older than the compaction record, although the events come the other
+ * way round, so the whole execution counts (2.4.1–2.4.3, contract test `chat` "OS-3: ...").
+ * Messages oldest first; changed in place.
+ */
+export function markOverflow(messages: readonly Message[]): void {
+  let execution: AssistantMessage[] = [];
+  let compactionFailed = false;
+  const end = () => {
+    if (compactionFailed) {
+      for (const step of execution) if (step.error?.type === INVALID_REQUEST) step.overflow = true;
+    }
+    execution = [];
+    compactionFailed = false;
+  };
+  for (const message of messages) {
+    if (message.kind === 'user') end();
+    else if (message.kind === 'assistant') execution.push(message);
+    else if (message.type === 'compaction' && isRecord(message.raw.error)) compactionFailed = true;
+    else if (message.type === 'idle') end();
+  }
+  end();
+}
+
+/** A retry OpenCode scheduled (`session.retry.scheduled`, SPEC-CHAT-16). */
+export interface RetryInfo {
+  /** The number of the attempt that comes next. */
+  attempt: number;
+  /** When it starts (epoch ms): `at` of the event, else now plus `retryAfterMs`. */
+  at: number;
 }

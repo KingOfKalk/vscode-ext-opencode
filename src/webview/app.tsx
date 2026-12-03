@@ -7,12 +7,14 @@
 // never name a state.
 import { useSignalEffect } from '@preact/signals';
 import { render } from 'preact';
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
+  MAX_PROMPT_LENGTH,
   PROTOCOL,
   type RunMessage,
   type ViewMessage,
+  type ViewRetry,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
@@ -40,7 +42,7 @@ function postCommand(
   api: WebviewApi,
   sessionID: string,
   action: WebviewAction,
-  args: { text?: string; block?: string } = {},
+  args: { text?: string; block?: string; message?: string } = {},
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
 }
@@ -94,6 +96,12 @@ function Header({ state, api }: Props) {
     </header>
   );
 }
+
+/** The buttons that send a failed message again (SPEC-CHAT-16). */
+const RETRY_ACTIONS: ReadonlySet<WebviewAction> = new Set([
+  WEBVIEW_ACTIONS.retryMessage,
+  WEBVIEW_ACTIONS.compactAndRetry,
+]);
 
 /** Statuses during which an answer is under way (SPEC-API-06). */
 const ANSWERING: readonly DisplayStatus[] = [
@@ -179,9 +187,153 @@ function Announcer({ state }: { state: ChatState }) {
   );
 }
 
-function Input({ state, changed }: Props) {
+/**
+ * Seconds until a retry starts, counted down once a second (SPEC-CHAT-16) from the time left the
+ * host sent: only the time since then is measured here.
+ */
+function RetryCountdown({ retry, strings }: { retry: ViewRetry; strings: ChatStrings }) {
+  const deadline = useMemo(() => Date.now() + retry.remainingMs, [retry]);
+  const left = () => Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  const [seconds, setSeconds] = useState(left);
+  useEffect(() => {
+    setSeconds(left());
+    const timer = setInterval(() => setSeconds(left()), 1000);
+    return () => clearInterval(timer);
+  }, [deadline]);
+  return (
+    <p {...elementProps('chat.retrying')} class="oc-pending-line">
+      {format(strings.retrying, String(seconds), String(retry.attempt))}
+    </p>
+  );
+}
+
+/**
+ * The pending area above the input box: OpenCode retrying by itself (SPEC-CHAT-16), and the
+ * permission requests and questions the session or a subagent waits for, named read-only with
+ * Stop (answering comes with v0.3.0).
+ */
+function PendingArea({ state, api }: Props) {
+  const session = state.session.value;
+  const strings = state.strings.value;
+  if (!session || !strings || (!session.retry && !session.pending)) return null;
+  const pending = session.pending ?? [];
+  return (
+    <div {...elementProps('chat.pending-area')} class="oc-pending">
+      {session.retry && <RetryCountdown retry={session.retry} strings={strings} />}
+      {pending.map((item) =>
+        item.kind === 'permission' ? (
+          <p key={item.id} {...elementProps('chat.pending-permission')} class="oc-pending-line">
+            {format(strings.pendingPermission, item.text)}
+          </p>
+        ) : (
+          <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
+            {format(strings.pendingQuestion, item.text)}
+          </p>
+        ),
+      )}
+      {pending.length > 0 && (
+        <div {...elementProps('chat.pending-actions')} class="oc-actions">
+          <p {...elementProps('chat.pending-note')} class="oc-note">
+            {strings.pendingNote}
+          </p>
+          <button
+            {...elementProps('chat.pending-stop')}
+            class="oc-button"
+            type="button"
+            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
+          >
+            {strings.stop}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The assertive live region (SPEC-PLAT-03): a new permission request or question interrupts, as
+ * the session cannot go on without the user.
+ */
+function PendingAnnouncer({ state }: { state: ChatState }) {
+  const [said, setSaid] = useState({ text: '', count: 0 });
+  const known = useRef<Set<string> | undefined>(undefined);
+  useSignalEffect(() => {
+    const session = state.session.value;
+    const strings = state.strings.value;
+    if (!session || !strings) return;
+    const pending = session.pending ?? [];
+    const before = known.current;
+    known.current = new Set(pending.map((item) => item.id));
+    // What was pending when the editor opened is not new.
+    if (before === undefined) return;
+    const fresh = pending.filter((item) => !before.has(item.id));
+    if (fresh.length === 0) return;
+    const text = fresh
+      .map((item) =>
+        format(
+          item.kind === 'permission' ? strings.pendingPermission : strings.pendingQuestion,
+          item.text,
+        ),
+      )
+      .join('. ');
+    setSaid((previous) => ({ text, count: previous.count + 1 }));
+  });
+  return (
+    <div
+      {...elementProps('chat.pending-announcer')}
+      class="oc-visually-hidden"
+      aria-live="assertive"
+      aria-atomic="true"
+    >
+      {said.text !== '' && (
+        <p key={said.count} {...elementProps('chat.pending-announcement')}>
+          {said.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The hint of SPEC-CFG-09 above the input box; it never blocks Send. */
+function ProviderHint({ state, api }: Props) {
+  const strings = state.strings.value;
+  const sessionID = state.sessionID.value;
+  if (!strings || sessionID === undefined || !state.connection.value?.noProvider) return null;
+  return (
+    <div {...elementProps('chat.provider-hint')} class="oc-hint" role="note">
+      <span {...elementProps('chat.provider-hint-text')}>{strings.noProvider}</span>
+      <button
+        {...elementProps('chat.provider-guide')}
+        class="oc-button"
+        type="button"
+        onClick={() => postCommand(api, sessionID, WEBVIEW_ACTIONS.providerGuide)}
+      >
+        {strings.providerGuide}
+      </button>
+      <button
+        {...elementProps('chat.provider-login')}
+        class="oc-button"
+        type="button"
+        onClick={() => postCommand(api, sessionID, WEBVIEW_ACTIONS.providerLogin)}
+      >
+        {strings.providerLogin}
+      </button>
+    </div>
+  );
+}
+
+/** Tells the host whether the input box has the focus: the context key of Enter and Escape. */
+function reportFocus(api: WebviewApi, state: ChatState, focused: boolean): void {
+  if (state.inputFocused === focused) return;
+  state.inputFocused = focused;
+  api.postMessage({ type: 'inputFocus', focused });
+}
+
+function Input(props: Props) {
+  const { state, changed, api } = props;
   const ref = useRef<HTMLTextAreaElement>(null);
   const strings = state.strings.value;
+  const session = state.session.value;
   useSignalEffect(() => {
     const request = state.focusRequest.value;
     if (request <= state.focusHandled || !ref.current) return;
@@ -192,25 +344,87 @@ function Input({ state, changed }: Props) {
   useLayoutEffect(() => {
     const input = ref.current;
     return () => {
-      if (input !== null && document.activeElement === input) state.focusLost = true;
+      if (input !== null && document.activeElement === input) {
+        state.focusLost = true;
+        reportFocus(api, state, false);
+      }
     };
-  }, [state]);
+  }, [state, api]);
   if (!strings) return null;
+  const connected = state.connection.value?.state === 'connected';
+  const tooLong = state.draft.value.length > MAX_PROMPT_LENGTH;
+  const error = state.actionError.value;
   return (
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
-      <textarea
-        {...elementProps('chat.input')}
-        ref={ref}
-        class="oc-input"
-        rows={3}
-        aria-label={strings.input}
-        placeholder={strings.placeholder}
-        value={state.draft.value}
-        onInput={(event) => {
-          state.draft.value = event.currentTarget.value;
-          changed();
-        }}
-      />
+      <PendingArea {...props} />
+      <ProviderHint {...props} />
+      {!connected && (
+        <p {...elementProps('chat.send-blocked')} class="oc-hint" role="status">
+          {strings.sendBlocked}
+        </p>
+      )}
+      {tooLong && (
+        <p {...elementProps('chat.too-long')} class="oc-hint oc-failure-text" role="status">
+          {format(strings.tooLong, MAX_PROMPT_LENGTH.toLocaleString(state.language.value))}
+        </p>
+      )}
+      {error !== undefined && (
+        <p {...elementProps('chat.action-error')} class="oc-hint oc-failure-text" role="alert">
+          {error}
+        </p>
+      )}
+      <div {...elementProps('chat.input-row')} class="oc-input-row">
+        <textarea
+          {...elementProps('chat.input')}
+          ref={ref}
+          class="oc-input"
+          rows={3}
+          aria-label={strings.input}
+          placeholder={strings.placeholder}
+          value={state.draft.value}
+          onInput={(event) => {
+            state.draft.value = event.currentTarget.value;
+            changed();
+          }}
+          onFocus={() => reportFocus(api, state, true)}
+          onBlur={() => reportFocus(api, state, false)}
+          onKeyDown={(event) => {
+            // An IME composes: its keys (Enter picks a candidate, Escape drops the composition)
+            // belong to it; none sends, stops or reaches VS Code.
+            if (event.isComposing || event.keyCode === 229) {
+              event.stopPropagation();
+              return;
+            }
+            if (event.key !== 'Enter') return;
+            // Shift+Enter (and the other modifiers) insert a newline as usual. Plain Enter inserts
+            // none: VS Code's keybinding of `opencode.chat.send` sends (SPEC-CHAT-05, SPEC-SES-06).
+            if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+            event.preventDefault();
+          }}
+        />
+        {session?.busy ? (
+          <button
+            {...elementProps('chat.stop')}
+            class="oc-button"
+            type="button"
+            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.cancel)}
+          >
+            {strings.stop}
+          </button>
+        ) : (
+          <button
+            {...elementProps('chat.send')}
+            class="oc-button"
+            type="button"
+            onClick={() => {
+              const sessionID = state.sessionID.peek();
+              if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
+            }}
+          >
+            {strings.send}
+          </button>
+        )}
+      </div>
     </footer>
   );
 }
@@ -255,6 +469,8 @@ export function App(props: Props) {
   const expanded = state.expanded.value;
   const showAll = state.showAll.value;
   const sessionID = state.sessionID.value;
+  const busy = session?.busy === true;
+  const retrying = state.retrying.value;
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
     () =>
@@ -277,10 +493,19 @@ export function App(props: Props) {
             markdown,
             expanded,
             showAll,
-            command: (action, args) => postCommand(api, sessionID, action, args),
+            busy,
+            retrying,
+            command: (action, args) => {
+              // One Retry at a time: the buttons wait for the result (SPEC-CHAT-16).
+              if (RETRY_ACTIONS.has(action)) {
+                if (state.retrying.peek()) return;
+                state.retrying.value = true;
+              }
+              postCommand(api, sessionID, action, args);
+            },
           }
         : undefined,
-    [strings, language, markdown, expanded, showAll, sessionID, api],
+    [strings, language, markdown, expanded, showAll, busy, retrying, sessionID, api, state],
   );
   // The language and the theme kind (for the diagrams of a later sub-issue) go on the page.
   useSignalEffect(() => {
@@ -313,6 +538,7 @@ export function App(props: Props) {
         </>
       )}
       <Announcer state={state} />
+      <PendingAnnouncer state={state} />
     </div>
   );
 }
@@ -370,6 +596,12 @@ function run(
     case 'jumpToLatest':
       controls.jump();
       return;
+    case 'send': {
+      // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
+      const send = state.takeSend(MAX_PROMPT_LENGTH);
+      if (send) api.postMessage(send);
+      return;
+    }
     case 'copyCode': {
       const active = document.activeElement;
       const focused = active instanceof Element ? active.closest('[data-code-block]') : null;
@@ -432,11 +664,30 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
     // handed over from another chat editor must survive a reload: keep both at once.
     if (known && (type === 'init' || type === 'addDraft')) save();
+    // After a send the history follows the answer, and the cleared draft is kept at once.
+    if (known && type === 'result') {
+      const result = event.data as { action?: unknown; ok?: unknown };
+      if (result.action === 'send' && result.ok === true) {
+        controls.current.jump();
+        save();
+      }
+    }
   };
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') save();
   };
+  // Focus that leaves the webview (another part of VS Code) leaves the input box too: Enter and
+  // Escape must not send or stop from the terminal.
+  const onWindowBlur = () => reportFocus(api, state, false);
+  const onWindowFocus = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.dataset.ocId === 'chat.input') {
+      reportFocus(api, state, true);
+    }
+  };
   window.addEventListener('message', onMessage);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibility);
   const stopLinks = interceptLinks(document, api);
   render(<App state={state} api={api} changed={changed} controls={controls} />, root);
@@ -444,6 +695,8 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   return () => {
     clearTimeout(timer);
     window.removeEventListener('message', onMessage);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('visibilitychange', onVisibility);
     stopLinks();
     render(null, root);

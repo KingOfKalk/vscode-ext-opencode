@@ -1296,3 +1296,163 @@ describe('message versions and history pages (SPEC-API-10)', () => {
     expect(store.olderCursor('ses_2')).toBeUndefined();
   });
 });
+
+describe('retries, context overflow and the session tree (SPEC-CHAT-16, SPEC-SUB-05)', () => {
+  const step = (message: string) =>
+    ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: message, started: 2_000 });
+
+  it('keeps the scheduled retry while the status is retry; the next step ends it', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }), step('msg_a'));
+    apply(
+      ev('session.retry.scheduled', {
+        sessionID: 'ses_1',
+        attempt: 2,
+        at: 5_000,
+        error: { type: 'provider.rate-limit', status: 429, retryAfterMs: 200 },
+      }),
+    );
+    expect(store.serverStatus('ses_1')).toBe('retry');
+    expect(store.retryOf('ses_1')).toEqual({ attempt: 2, at: 5_000 });
+    apply(step('msg_b'));
+    expect(store.serverStatus('ses_1')).toBe('busy');
+    expect(store.retryOf('ses_1')).toBeUndefined();
+  });
+
+  it('takes the wait from retryAfterMs when OpenCode names no time', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+    apply(
+      ev(
+        'session.retry.scheduled',
+        {
+          sessionID: 'ses_1',
+          error: { type: 'provider.rate-limit', retryAfterMs: 3_000 },
+        },
+        50_000,
+      ),
+    );
+    const retry = store.retryOf('ses_1');
+    expect(retry?.attempt).toBe(1);
+    // From the time of the event.
+    expect(retry?.at).toBe(53_000);
+    apply(ev('session.execution.failed', { sessionID: 'ses_1' }));
+    expect(store.retryOf('ses_1')).toBeUndefined();
+  });
+
+  it('OS-3: marks provider.invalid-request after a failed compaction in the same execution as an overflow', () => {
+    const invalid = { type: 'provider.invalid-request', message: 'prompt is too long' };
+    apply(
+      create('ses_1'),
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.compaction.started', { sessionID: 'ses_1', reason: 'auto' }),
+      ev('session.compaction.failed', { sessionID: 'ses_1', error: invalid }),
+      step('msg_a'),
+      ev('session.step.failed', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_a',
+        error: invalid,
+      }),
+      ev('session.execution.failed', { sessionID: 'ses_1', error: invalid }),
+      // The next execution starts afresh: the same error is no overflow there.
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      step('msg_b'),
+      ev('session.step.failed', {
+        sessionID: 'ses_1',
+        assistantMessageID: 'msg_b',
+        error: invalid,
+      }),
+    );
+    expect(assistant('msg_a').overflow).toBe(true);
+    expect(assistant('msg_b').overflow).toBeUndefined();
+  });
+
+  it('OS-3: marks the overflow in a fetched history from its compaction record', () => {
+    const invalid = { type: 'provider.invalid-request', message: 'prompt is too long' };
+    apply(create('ses_1'));
+    store.applyHistory(
+      'ses_1',
+      [
+        // As 2.4.x lists it, newest first: the compaction record is newer than the failed step.
+        { id: 'msg_8', type: 'idle', outcome: 'failed', error: invalid, time: { created: 8 } },
+        { id: 'msg_7', type: 'compaction', reason: 'auto', error: invalid, time: { created: 7 } },
+        { id: 'msg_6', type: 'assistant', time: { created: 6, completed: 6 }, error: invalid },
+        { id: 'msg_5', type: 'user', text: 'again', time: { created: 5 } },
+        // An invalid request without a failed compaction is no overflow.
+        { id: 'msg_4', type: 'idle', outcome: 'failed', error: invalid, time: { created: 4 } },
+        { id: 'msg_3', type: 'assistant', time: { created: 3, completed: 3 }, error: invalid },
+        { id: 'msg_2', type: 'compaction', reason: 'auto', time: { created: 2 } },
+        { id: 'msg_1', type: 'user', text: 'hi', time: { created: 1 } },
+      ],
+      [],
+    );
+    expect(assistant('msg_6').overflow).toBe(true);
+    expect(assistant('msg_3').overflow).toBeUndefined();
+  });
+
+  it('lists the descendants deepest first, the ancestry, and whether the tree works', () => {
+    apply(
+      create('ses_1'),
+      create('ses_2', { parentID: 'ses_1' }),
+      create('ses_3', { parentID: 'ses_2' }),
+      create('ses_4'),
+    );
+    expect(store.descendants('ses_1')).toEqual([
+      { id: 'ses_3', depth: 2 },
+      { id: 'ses_2', depth: 1 },
+    ]);
+    expect(store.ancestry('ses_3')).toEqual(['ses_3', 'ses_2', 'ses_1']);
+    expect(store.treeBusy('ses_1')).toBe(false);
+    apply(ev('session.execution.started', { sessionID: 'ses_3' }));
+    expect(store.treeBusy('ses_1')).toBe(true);
+    expect(store.treeBusy('ses_4')).toBe(false);
+  });
+
+  it('withdraws only the candidates a new list no longer has: it adds none and leaves the others (SPEC-CHAT-07)', () => {
+    apply(
+      create('ses_1'),
+      create('ses_2'),
+      ev('permission.asked', { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] }),
+      ev('permission.asked', { id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] }),
+      ev('permission.asked', { id: 'per_3', sessionID: 'ses_2', action: 'read', resources: [] }),
+    );
+    const changes: StoreChange[] = [];
+    store.onDidChange((change) => changes.push(change));
+    // The list was taken before per_4 was asked, and it still has per_5, answered meanwhile.
+    apply(
+      ev('permission.asked', { id: 'per_4', sessionID: 'ses_1', action: 'bash', resources: [] }),
+    );
+    changes.length = 0;
+    store.withdrawPermissions(
+      ['per_1', 'per_2'],
+      [
+        { id: 'per_2', sessionID: 'ses_1', action: 'edit', resources: [] },
+        { id: 'per_5', sessionID: 'ses_1', action: 'read', resources: [] },
+      ],
+    );
+    expect(store.permissions().map((request) => request.id)).toEqual(['per_2', 'per_3', 'per_4']);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.withdrawn.permissions).toEqual(['per_1']);
+    expect([...(changes[0]?.sessionIDs ?? [])]).toEqual(['ses_1']);
+    // Nothing gone: no change.
+    store.withdrawPermissions(['per_2'], [{ id: 'per_2' }]);
+    expect(changes).toHaveLength(1);
+  });
+
+  it('remembers how the compactions of the last execution ended until the next one starts (SPEC-CHAT-16)', () => {
+    apply(create('ses_1'), ev('session.execution.started', { sessionID: 'ses_1' }));
+    expect(store.compactionOf('ses_1')).toBeUndefined();
+    apply(
+      ev('session.compaction.ended', { sessionID: 'ses_1' }),
+      ev('session.execution.succeeded', { sessionID: 'ses_1' }),
+    );
+    expect(store.compactionOf('ses_1')).toBe('ended');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.compaction.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+      ev('session.compaction.ended', { sessionID: 'ses_1' }),
+      ev('session.execution.failed', { sessionID: 'ses_1' }),
+    );
+    expect(store.compactionOf('ses_1')).toBe('failed');
+    apply(ev('session.execution.started', { sessionID: 'ses_1' }));
+    expect(store.compactionOf('ses_1')).toBeUndefined();
+  });
+});

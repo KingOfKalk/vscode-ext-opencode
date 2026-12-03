@@ -52,6 +52,7 @@ interface Manifest {
     views: Record<string, { id: string; name: string }[]>;
     viewsWelcome: WelcomeEntry[];
     menus: Record<string, MenuEntry[]>;
+    keybindings?: { command: string; key: string; when?: string; mac?: string }[];
   };
 }
 
@@ -159,6 +160,11 @@ describe('commands', () => {
       ['opencode.chat.toggleBlock', 'Expand or Collapse Block', 'OpenCode'],
       ['opencode.chat.showAll', 'Show All Output', 'OpenCode'],
       ['opencode.chat.jumpToLatest', 'Jump to Latest', 'OpenCode'],
+      ['opencode.chat.send', 'Send Message', 'OpenCode'],
+      ['opencode.chat.cancel', 'Stop', 'OpenCode'],
+      ['opencode.chat.focusInput', 'Focus Input Box', 'OpenCode'],
+      ['opencode.chat.retry', 'Retry Message', 'OpenCode'],
+      ['opencode.chat.compactAndRetry', 'Compact Session and Retry Message', 'OpenCode'],
     ]);
   });
 
@@ -171,6 +177,19 @@ describe('commands', () => {
       { command: COMMANDS.chatToggleBlock, when: inChat },
       { command: COMMANDS.chatShowAll, when: inChat },
       { command: COMMANDS.chatJumpToLatest, when: inChat },
+      { command: COMMANDS.chatSend, when: inChat },
+      { command: COMMANDS.chatCancel, when: inChat },
+      { command: COMMANDS.chatFocusInput, when: inChat },
+      { command: COMMANDS.chatRetry, when: inChat },
+      { command: COMMANDS.chatCompactAndRetry, when: inChat },
+    ]);
+  });
+
+  it('binds Enter to Send and Escape to Stop in the input box of a chat editor, rebindable (SPEC-SES-06)', () => {
+    const when = `activeWebviewPanelId == '${VIEW_TYPES.chat}' && ${CONTEXT.chatInputFocused}`;
+    expect(pkg.contributes.keybindings).toEqual([
+      { command: COMMANDS.chatSend, key: 'enter', when },
+      { command: COMMANDS.chatCancel, key: 'escape', when },
     ]);
   });
 

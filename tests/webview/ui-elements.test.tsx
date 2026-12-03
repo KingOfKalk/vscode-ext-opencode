@@ -12,7 +12,7 @@ import type {
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
-import { PROTOCOL } from '../../src/chat/protocol';
+import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { CONTEXT } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
@@ -138,6 +138,14 @@ const MESSAGES: ViewMessage[] = [
       tool('c5', 'interrupted'),
     ],
   }),
+  // A failed step (SPEC-CHAT-16) with Retry and Compact and retry, and a stopped one.
+  assistant('msg_e', {
+    error: { cause: 'Context window exceeded', message: 'too long', type: 'x', overflow: true },
+  }),
+  assistant('msg_x', {
+    cancelled: true,
+    parts: [{ kind: 'text', text: 't', state: 'done' }],
+  }),
 ];
 const init = (extra: Partial<InitMessage>): InitMessage => ({
   type: 'init',
@@ -200,6 +208,26 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     protocol: PROTOCOL,
     connection: { state, text: state, retry: state !== 'connecting' },
   })),
+  // Working, retrying, waiting for a permission and an answer (announced), without a connection
+  // or a provider, with a draft too long and a send that failed.
+  init({
+    messages: [],
+    session: session({ busy: true, retry: { attempt: 2, remainingMs: 5000 } }),
+    connection: { state: 'disconnected', text: 'x', retry: false, noProvider: true },
+  }),
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      busy: true,
+      pending: [
+        { id: 'per_1', kind: 'permission', text: 'read .env' },
+        { id: 'frm_1', kind: 'question', text: 'Which one?' },
+      ],
+    }),
+  },
+  { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
+  { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
   init({ messages: [] }),
   init({ messages: [], session: session({ presence: 'loading' }) }),
   init({ session: session({ presence: 'deleted' }) }),

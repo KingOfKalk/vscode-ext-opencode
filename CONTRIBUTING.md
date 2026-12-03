@@ -81,6 +81,13 @@ Each job writes a summary. Run `npm run check` locally first; `npm run test:smok
 - Do not tag, bump versions or edit `CHANGELOG.md` by hand.
 - The workflows use a GitHub App (secrets `RELEASE_APP_CLIENT_ID`, `RELEASE_APP_PRIVATE_KEY`), so that release PRs and auto-merges start the other workflows.
 - The release workflow runs on pushes to `main` only, not on pull requests.
+- release-please also bumps the `.vsix` version in [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json) (`extra-files` in [`release-please-config.json`](release-please-config.json)). Its `OPENCODE_VERSION` is the newest tested version of [`opencode-versions.json`](opencode-versions.json); a unit test keeps both in step.
+
+### Release checklist
+
+Before merging the release PR, the owner checks by hand what CI cannot (SPEC-INST-15, SPEC-DIST-02):
+
+- DevContainer: in a DevContainer built from [`docs/examples/devcontainer.json`](docs/examples/devcontainer.json), install the `.vsix` under test (the `vsix-<sha>` artifact of the Build job) with **Extensions: Install from VSIX...**, then open the Sessions view, create a session, send a prompt, get the answer, and stop a turn.
 
 ## Dependencies
 

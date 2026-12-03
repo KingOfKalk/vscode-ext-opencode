@@ -48,5 +48,21 @@ export function chatStrings(t: Translate): ChatStrings {
     retry: t('Retry'),
     loading: t('Loading the session...'),
     folder: t('Folder: {0}', '{0}'),
+    send: t('Send'),
+    stop: t('Stop'),
+    sendBlocked: t('Not connected to OpenCode. Your message is kept.'),
+    tooLong: t('The message is too long: {0} characters at most.', '{0}'),
+    noProvider: t('No model provider is set up in OpenCode.'),
+    providerGuide: t('How to set one up'),
+    providerLogin: t('Log in'),
+    cancelled: t('Cancelled'),
+    compactAndRetry: t('Compact and retry'),
+    errorDetails: t('OpenCode reported: {0}', '{0}'),
+    retrying: t('Retrying in {0} s (attempt {1})', '{0}', '{1}'),
+    pendingPermission: t('Permission needed: {0}', '{0}'),
+    pendingQuestion: t('Question waiting: {0}', '{0}'),
+    pendingNote: t(
+      'This version cannot answer it yet: stop the session, or change the OpenCode rule that asks (user guide, Known pitfalls).',
+    ),
   };
 }

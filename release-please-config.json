@@ -18,6 +18,14 @@
     { "type": "chore", "section": "Chores" }
   ],
   "packages": {
-    ".": {}
+    ".": {
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "docs/examples/devcontainer.json",
+          "jsonpath": "$.containerEnv.VSCODE_EXT_OPENCODE_VERSION"
+        }
+      ]
+    }
   }
 }

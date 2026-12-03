@@ -335,6 +335,16 @@ export class ApiClient {
     await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/interrupt`);
   }
 
+  /**
+   * `POST /api/session/{sessionID}/compact`: a manual compaction, which steers (runs at the next
+   * step boundary, or now when idle). Never retried, like a prompt.
+   */
+  async compact(sessionID: string): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/compact`, {
+      body: {},
+    });
+  }
+
   /** `PATCH /api/session/{sessionID}`: rename, metadata, archive. */
   async updateSession(sessionID: string, body: UpdateSessionBody): Promise<void> {
     await this.request('PATCH', `/api/session/${encodeURIComponent(sessionID)}`, { body });

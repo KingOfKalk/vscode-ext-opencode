@@ -1,206 +1,25 @@
 // The API client, event stream, session store and connection (SPEC-API-01 to -09, SPEC-SES-03,
 // SPEC-INST-06) against the released OpenCode binaries and the mock LLM: the extension's own code
-// (the real instance manager and spawn, the real `fetch`) with nothing faked but the model and the
-// network cuts the tests make on purpose.
+// (the real instance manager and spawn, the real `fetch`, stack.ts) with nothing faked but the
+// model and the network cuts the tests make on purpose.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClient } from '../../src/api/client';
-import { Connection, type ConnectionState } from '../../src/api/connection';
-import { judgeCatalog, ProviderCheck } from '../../src/api/providers';
-import { InstanceManager } from '../../src/instance/manager';
-import { spawnInstance } from '../../src/instance/process';
-import { Logger } from '../../src/log/logger';
+import { judgeCatalog } from '../../src/api/providers';
 import { createSession } from '../../src/sessions/actions';
-import type { AssistantMessage } from '../../src/store/model';
-import { SessionStore } from '../../src/store/store';
 import { sessionRows } from '../../src/ui/sessionRows';
 import { welcomeState } from '../../src/ui/sessionsWelcome';
 import { format } from '../unit/l10n-format';
-import {
-  cleanUp,
-  cliEnvironment,
-  eventually,
-  KEY_VARIABLE,
-  MODEL,
-  PROVIDER,
-  prepare,
-  type Sandbox,
-  sleep,
-} from './harness';
-import { afterTool, both, fromUser, type MockLlm, notAfterTool, TITLE, USAGE } from './mock-llm';
+import { cleanUp, eventually, KEY_VARIABLE, MODEL, PROVIDER, type Sandbox, sleep } from './harness';
+import { afterTool, both, fromUser, notAfterTool, TITLE, USAGE } from './mock-llm';
+import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
 
-const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
-  for (const close of closers.splice(0).reverse()) await close();
+  await closeStacks();
   await cleanUp();
 });
-
-/** Polls `check` every 20 ms until it is true. Resolves the milliseconds it took. */
-async function until(what: string, check: () => boolean, ms = 20_000): Promise<number> {
-  const started = Date.now();
-  while (!check()) {
-    if (Date.now() - started > ms) throw new Error(`waited ${String(ms)} ms, but: ${what}`);
-    await sleep(20);
-  }
-  return Date.now() - started;
-}
-
-/** `fetch` with a switch: cut every open event stream, and refuse new connections while blocked. */
-class Network {
-  blocked = false;
-  private readonly cuts = new Set<AbortController>();
-
-  readonly fetch: typeof fetch = async (input, init) => {
-    if (this.blocked) throw new TypeError('network cut');
-    const cut = new AbortController();
-    this.cuts.add(cut);
-    const signal = init?.signal ? AbortSignal.any([init.signal, cut.signal]) : cut.signal;
-    return fetch(input, { ...init, signal });
-  };
-
-  /** The stream breaks and no new connection works until `restore`. */
-  sever(): void {
-    this.blocked = true;
-    for (const cut of this.cuts) cut.abort();
-    this.cuts.clear();
-  }
-
-  restore(): void {
-    this.blocked = false;
-  }
-}
-
-interface Setup {
-  manager: InstanceManager;
-  store: SessionStore;
-  connection: Connection;
-  /** The provider check of SPEC-CFG-09 on the same connection and store. */
-  providers: ProviderCheck;
-  network: Network;
-  mock: MockLlm;
-  sandbox: Sandbox;
-  /** Every line of the log at trace level. */
-  lines: string[];
-  /** A second client of the same instance: the TUI of SPEC-API-02 AC-2. */
-  second: () => ApiClient;
-  states: ConnectionState[];
-  /** Every change of the connection state, with the time it was published. */
-  transitions: { state: ConnectionState; at: number }[];
-}
-
-/**
- * The extension's own stack on one OpenCode: the instance manager with the real spawn code, the
- * connection, the store and the logger. Resolves when the connection is connected.
- */
-async function connect(
-  binary: string,
-  version: string,
-  // `mockKey: false` leaves the environment variable of the mock provider unset. `userConfig`
-  // replaces the user config (`opencode.json`) the sandbox has: it gets the URL of the mock LLM.
-  options: { mockKey?: boolean; userConfig?: (mockUrl: string) => Record<string, unknown> } = {},
-): Promise<Setup> {
-  const { mock, sandbox } = await prepare();
-  const env: Record<string, string | undefined> = cliEnvironment(sandbox);
-  if (options.mockKey === false) delete env[KEY_VARIABLE];
-  if (options.userConfig) {
-    mkdirSync(join(sandbox.config, 'opencode'), { recursive: true });
-    writeFileSync(
-      join(sandbox.config, 'opencode', 'opencode.json'),
-      JSON.stringify(options.userConfig(mock.url)),
-    );
-  }
-  const lines: string[] = [];
-  const logger = new Logger({
-    trace: (m) => lines.push(`trace ${m}`),
-    debug: (m) => lines.push(`debug ${m}`),
-    info: (m) => lines.push(`info ${m}`),
-    warn: (m) => lines.push(`warn ${m}`),
-    error: (m) => lines.push(`error ${m}`),
-  });
-  const db = join(sandbox.root, 'storage', 'opencode.db');
-  mkdirSync(join(db, '..'), { recursive: true });
-  const manager = new InstanceManager({
-    isTrusted: () => true,
-    check: () =>
-      Promise.resolve({ ok: true, path: binary, shell: false, version, verdict: 'supported' }),
-    spawn: (checked, signal) => {
-      const password = `pw-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-      logger.addSecret(password);
-      return spawnInstance({
-        binary: checked,
-        cwd: sandbox.work,
-        db,
-        env,
-        logLevel: 'INFO',
-        password,
-        signal,
-      });
-    },
-    log: logger,
-  });
-  const store = new SessionStore(logger);
-  const network = new Network();
-  const connection = new Connection({ source: manager, store, log: logger, fetch: network.fetch });
-  const states: ConnectionState[] = [];
-  const transitions: { state: ConnectionState; at: number }[] = [];
-  connection.onDidChangeState((status) => {
-    if (states.at(-1) === status.state) return;
-    states.push(status.state);
-    transitions.push({ state: status.state, at: Date.now() });
-  });
-  const providers = new ProviderCheck({
-    connection,
-    store,
-    directory: () => sandbox.work,
-    log: logger,
-  });
-  closers.push(async () => {
-    providers.dispose();
-    connection.dispose();
-    await manager.dispose();
-  });
-  await manager.start();
-  await until('the connection is connected', () => connection.state === 'connected');
-  return {
-    manager,
-    store,
-    connection,
-    providers,
-    network,
-    mock,
-    sandbox,
-    lines,
-    states,
-    transitions,
-    second: () => {
-      const instance = manager.instance;
-      if (!instance) throw new Error('no instance');
-      return new ApiClient({ origin: instance.url, authorization: instance.authorization });
-    },
-  };
-}
-
-/** A session through the connection's own client. */
-async function newSession(setup: Setup): Promise<string> {
-  const created = await setup.connection.client?.createSession({
-    location: { directory: setup.sandbox.work },
-  });
-  const id = created?.id;
-  if (typeof id !== 'string') throw new Error('no session created');
-  await until('the store knows the session', () => setup.store.session(id) !== undefined);
-  return id;
-}
-
-const idle = (setup: Setup, id: string) => () =>
-  setup.store.serverStatus(id) === 'idle' && setup.store.session(id)?.outcome !== undefined;
-
-const lastAssistant = (setup: Setup, id: string): AssistantMessage => {
-  const message = setup.store.messages(id).findLast((entry) => entry.kind === 'assistant');
-  if (message?.kind !== 'assistant') throw new Error('no answer');
-  return message;
-};
 
 describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary, version }) => {
   it('reduces a full turn to the expected store state, and logs no prompt text (SPEC-API-03, SPEC-PLAT-04 AC-1)', async () => {

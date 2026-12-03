@@ -7,6 +7,7 @@ import {
   type Message,
   type Part,
   type PermissionRequest,
+  type RetryInfo,
   type ServerStatus,
   type SessionRecord,
   type TextPart,
@@ -117,6 +118,12 @@ export class StoreState {
   readonly stale = new Set<string>();
   /** The cursor of the next older page of a session's history, while there is one (SPEC-API-10). */
   readonly older = new Map<string, string>();
+  /** The retry OpenCode scheduled for a session, until the next step or the end (SPEC-CHAT-16). */
+  readonly retries = new Map<string, RetryInfo>();
+  /** Sessions whose running execution had a compaction fail (OS-3: a context overflow follows). */
+  readonly compactionFailed = new Set<string>();
+  /** How the last compaction of a session's last execution ended ("Compact and retry" waits for it). */
+  readonly compactions = new Map<string, 'ended' | 'failed'>();
   /**
    * Whether the messages of a session are kept (it has an open chat editor). Events of other
    * sessions update their record and status only, so memory does not grow with every session
@@ -234,6 +241,9 @@ export class StoreState {
     this.flags.delete(sessionID);
     this.stale.delete(sessionID);
     this.older.delete(sessionID);
+    this.retries.delete(sessionID);
+    this.compactionFailed.delete(sessionID);
+    this.compactions.delete(sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID === sessionID) this.permissions.delete(id);
     }
@@ -274,6 +284,9 @@ export class StoreState {
         this.touch('status', sessionID);
       }
     }
+    this.retries.clear();
+    this.compactionFailed.clear();
+    this.compactions.clear();
   }
 
   /** A new message arrived: the "incomplete" note of the session's earlier answers ends (SPEC-API-09). */

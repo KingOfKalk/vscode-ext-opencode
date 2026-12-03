@@ -22,5 +22,10 @@
   "command.chat.copyCode.title": "Code kopieren",
   "command.chat.toggleBlock.title": "Block auf- oder zuklappen",
   "command.chat.showAll.title": "Gesamte Ausgabe anzeigen",
-  "command.chat.jumpToLatest.title": "Zum Neuesten springen"
+  "command.chat.jumpToLatest.title": "Zum Neuesten springen",
+  "command.chat.send.title": "Nachricht senden",
+  "command.chat.cancel.title": "Stoppen",
+  "command.chat.focusInput.title": "Eingabefeld fokussieren",
+  "command.chat.retry.title": "Nachricht erneut senden",
+  "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden"
 }
