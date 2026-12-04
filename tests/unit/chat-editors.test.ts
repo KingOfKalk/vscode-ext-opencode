@@ -1298,11 +1298,14 @@ describe('ChatEditors', () => {
     let outcome: { ok: true } | { ok: false; error: string; failed: number };
     let sets: [string, string][];
     let widenedListener: ((ids: readonly string[]) => void) | undefined;
+    /** The sessions OpenCode has unattended without this workspace's choice. */
+    let elsewhere: Set<string>;
 
     beforeEach(() => {
       editors.dispose();
       modes = new Map();
       intents = new Map();
+      elsewhere = new Set();
       pending = 0;
       outcome = { ok: true };
       sets = [];
@@ -1323,6 +1326,7 @@ describe('ChatEditors', () => {
             if (outcome.ok) modes.set(id, mode);
             return Promise.resolve(outcome);
           },
+          setElsewhere: (id) => elsewhere.has(id),
           onDidWidenElsewhere: (listener) => {
             widenedListener = listener;
             return { dispose: () => undefined };
@@ -1479,6 +1483,7 @@ describe('ChatEditors', () => {
     it('made unattended outside this window: one warning per session; "Allow unattended" asks when requests are pending, then sets it; "Set as configured" writes it; dismissing changes nothing', async () => {
       const message =
         '"Fix the build" was set to unattended outside this window. Its requests are not approved automatically.';
+      elsewhere.add('ses_a');
       // Dismissed: nothing.
       mock.answer = () => undefined;
       widenedListener?.(['ses_a']);
@@ -1526,6 +1531,41 @@ describe('ChatEditors', () => {
         kind: 'error',
         message: 'The approval mode was not saved, the session stays as configured: boom',
       });
+    });
+
+    it('made unattended outside this window: "Allow unattended" does nothing if, when clicked, the session is no longer set elsewhere; a subagent is named after its root', async () => {
+      mock.answer = (_, items) =>
+        items.includes('Allow unattended') ? 'Allow unattended' : undefined;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(sets).toEqual([]);
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_sub', parentID: 'ses_a', agent: 'explore' }),
+      );
+      mock.notifications.length = 0;
+      mock.answer = () => undefined;
+      widenedListener?.(['ses_sub']);
+      await settle();
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        '"Fix the build (explore)" was set to unattended outside this window. Its requests are not approved automatically.',
+      ]);
+    });
+
+    it('"As configured" from the Quick Pick or the picker for a session made unattended elsewhere writes it; otherwise it is no switch', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      void pick('asConfigured');
+      await settle();
+      expect(sets).toEqual([]);
+      elsewhere.add('ses_a');
+      void pick('asConfigured');
+      await settle();
+      mock.pick = (items) => items[0];
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
+      expect(sets).toEqual([
+        ['ses_a', 'asConfigured'],
+        ['ses_a', 'asConfigured'],
+      ]);
     });
 
     it('made unattended outside this window: 1 to 3 sessions get a warning each, 4 and 200 one without actions', async () => {

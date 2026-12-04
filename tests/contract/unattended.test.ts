@@ -38,11 +38,11 @@ const rule = (action: string, effect: 'allow' | 'ask' | 'deny') => ({
  */
 /** The workspace state of the opt-ins (SPEC-PERM-04), shared by the windows of one workspace. */
 function workspaceOf() {
-  let ids: readonly string[] = [];
+  let optIns: Readonly<Record<string, number>> = {};
   return {
-    load: () => ids,
-    save: (next: readonly string[]) => {
-      ids = next;
+    load: () => optIns,
+    save: (next: Readonly<Record<string, number>>) => {
+      optIns = { ...next };
     },
   };
 }
@@ -261,9 +261,10 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
     await window.actions.send(id, 'ELSEWHERE');
     await until('the request is pending', () => store.permissions().length === 1);
     const [request] = store.permissions();
-    // The responder had every chance to answer: it ran its scan, nothing is queued or sent.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(window.responder.busy).toBe(false);
+    // The responder scans in a microtask after the store change that brought the request, so it
+    // has run by now (`until` looks in later tasks); it queued nothing and sends nothing.
+    await Promise.resolve();
+    await until('the responder has nothing queued or on its way', () => !window.responder.busy);
     expect(store.permissions().map((each) => each.id)).toEqual([request?.id]);
     expect(
       setup.lines.filter((line) => line.startsWith('info Approved permission request')),

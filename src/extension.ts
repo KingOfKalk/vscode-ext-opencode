@@ -59,23 +59,41 @@ export function activate(context: vscode.ExtensionContext): void {
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
   // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
   // automatic `once` replies of unattended sessions; logs name the tool and the request ID only.
-  const idsIn = (key: string) => ({
-    load: (): string[] => {
-      const ids: unknown = context.workspaceState.get(key);
-      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
-    },
-    save: (ids: readonly string[]) => {
-      void context.workspaceState.update(key, ids.length > 0 ? [...ids] : undefined);
-    },
-  });
+  const { workspaceState } = context;
   const approval = new ApprovalModes({
     store: instance.store,
     writer: new MetadataWriter(connectedClient),
     log: instance.logger,
     // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
-    persist: idsIn(WORKSPACE_STATE.narrowedSessions),
-    // Unattended counts only for the sessions the user made so in this workspace.
-    optIns: idsIn(WORKSPACE_STATE.optedInSessions),
+    persist: {
+      load: () => {
+        const ids: unknown = workspaceState.get(WORKSPACE_STATE.narrowedSessions);
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+      },
+      save: (ids) =>
+        workspaceState.update(
+          WORKSPACE_STATE.narrowedSessions,
+          ids.length > 0 ? [...ids] : undefined,
+        ),
+    },
+    // Unattended counts only for the sessions the user made so in this workspace, with the time.
+    optIns: {
+      load: () => {
+        const optIns: unknown = workspaceState.get(WORKSPACE_STATE.optedInSessions);
+        if (!optIns || typeof optIns !== 'object' || Array.isArray(optIns)) return {};
+        return Object.fromEntries(
+          Object.entries(optIns).filter(
+            (entry): entry is [string, number] => typeof entry[1] === 'number',
+          ),
+        );
+      },
+      save: (optIns) => {
+        void workspaceState.update(
+          WORKSPACE_STATE.optedInSessions,
+          Object.keys(optIns).length > 0 ? { ...optIns } : undefined,
+        );
+      },
+    },
   });
   const unattended = new UnattendedResponder({
     store: instance.store,

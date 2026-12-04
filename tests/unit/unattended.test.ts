@@ -42,7 +42,7 @@ describe('UnattendedResponder', () => {
   let modes: ApprovalModes;
   let responder: UnattendedResponder;
   /** The opt-ins the modes saved last; undefined: those OpenCode has unattended at the start. */
-  let optIns: string[] | undefined;
+  let optIns: Record<string, number> | undefined;
   let sent: Sent[];
   let connected: boolean;
   let lines: string[];
@@ -125,9 +125,9 @@ describe('UnattendedResponder', () => {
           store
             .sessions()
             .filter((each) => approvalOf(each.metadata) === 'unattended')
-            .map((each) => each.id),
-        save: (ids) => {
-          optIns = [...ids];
+            .reduce<Record<string, number>>((all, each) => ({ ...all, [each.id]: 0 }), {}),
+        save: (next) => {
+          optIns = { ...next };
         },
       },
     });

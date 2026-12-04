@@ -98,6 +98,8 @@ export interface ApprovalControl {
   ): Promise<{ ok: true } | { ok: false; error: string; failed: number }>;
   /** Sessions made unattended outside this workspace: not honoured until the user allows it. */
   onDidWidenElsewhere?(listener: (sessionIDs: readonly string[]) => void): { dispose(): void };
+  /** OpenCode has the session unattended, not by a choice of this workspace: not honoured. */
+  setElsewhere?(sessionID: string): boolean;
 }
 
 /** More sessions widened elsewhere at once than this become one notification. */
@@ -647,7 +649,10 @@ export class ChatEditors implements vscode.Disposable {
     // Compared with what the last switch wants, not with the mode that counts: a switch back while
     // the write of a switch to unattended is on its way is a switch.
     const mode = given ?? (await this.pickApprovalMode(approval.intent(chat.sessionID)));
-    if (mode === undefined || mode === approval.intent(chat.sessionID)) return;
+    if (mode === undefined) return;
+    // "As configured" for a session made unattended elsewhere writes it to OpenCode.
+    const elsewhere = mode === 'asConfigured' && approval.setElsewhere?.(chat.sessionID) === true;
+    if (mode === approval.intent(chat.sessionID) && !elsewhere) return;
     if (mode === 'unattended' && !(await this.confirmUnattended(chat.sessionID))) return;
     const outcome = await approval.set(chat.sessionID, mode);
     this.refresh(chat);
@@ -732,6 +737,8 @@ export class ChatEditors implements vscode.Disposable {
       ).then(async (answer) => {
         if (answer !== allow && answer !== reset) return;
         if (store.session(sessionID) === undefined) return;
+        // Checked again when clicked: switched back meanwhile, or allowed in another way.
+        if (answer === allow && approval.setElsewhere?.(sessionID) === false) return;
         const mode: ViewApprovalMode = answer === allow ? 'unattended' : 'asConfigured';
         if (mode === 'unattended' && !(await this.confirmUnattended(sessionID))) return;
         const outcome = await approval.set(sessionID, mode);
