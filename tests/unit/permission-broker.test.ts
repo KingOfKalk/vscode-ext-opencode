@@ -163,6 +163,7 @@ describe('PermissionBroker', () => {
           : undefined,
       log: {
         debug: (message) => lines.push(`debug ${message}`),
+        info: (message) => lines.push(`info ${message}`),
         warn: (message) => lines.push(`warn ${message}`),
       },
       t: format,

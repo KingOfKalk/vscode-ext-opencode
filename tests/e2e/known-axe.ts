@@ -71,7 +71,28 @@ export interface IncompleteDecision extends Scope {
  * (`elmPartiallyObscured`) needs no entry: the test scrolls it into view and lets axe decide it
  * there (chat.spec.ts).
  */
-export const INCOMPLETE_DECISIONS: IncompleteDecision[] = [];
+export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
+  ['dark-modern', 'light-modern', 'hc-dark', 'hc-light'] as const
+).flatMap((theme) => [
+  {
+    theme,
+    fixture: 'approval',
+    reason: 'emptyValue',
+    id: 'chat.input',
+    decision:
+      'the empty input box under the open list of the approval mode picker: axe reads no text ' +
+      'where the list covers it (an empty input box without the list over it is no finding)',
+  },
+  {
+    theme,
+    fixture: 'approval',
+    reason: 'bgOverlap',
+    id: 'chat.activity-text',
+    decision:
+      'the activity row under the open list of the approval mode picker: covered, not shown; ' +
+      'the same row uncovered is checked in the step before',
+  },
+]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
 export const ocId = (html: string): string | undefined =>
@@ -108,12 +129,14 @@ export interface KnownFocusRing {
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
+ * approval mode picker of the input toolbar (#81) takes both decisions over: next to Send on the
+ * input background, and hovered on its toolbar hover background over it (#3e3f3f). The
  * other three themes reach 3:1 everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
     theme: 'dark-modern',
-    ids: ['chat.send', 'chat.stop'],
+    ids: ['chat.send', 'chat.stop', 'chat.approval-picker'],
     ring: '#0078d4',
     against: '#313131',
     reason: 'focusBorder next to input.background (the input box), 2.87:1 (owner decision)',
@@ -140,6 +163,15 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
     reason:
       'focusBorder on toolbar.hoverBackground over a code block (Copy hovered and focused), ' +
       "2.49:1, as on VS Code's toolbar buttons (owner decision)",
+  },
+  {
+    theme: 'dark-modern',
+    ids: ['chat.approval-picker'],
+    ring: '#0078d4',
+    against: '#3e3f3f',
+    reason:
+      'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker ' +
+      "hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, issue #81)",
   },
 ];
 
@@ -205,7 +237,21 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   ],
   // The step spacing (#109) shows the end of its history, a long text: its steps are scrolled away.
   steps: ['chat.status-icon'],
+  // The approval mode (SPEC-PERM-04): the picker's icons, the check mark of its list, the badge.
+  approval: [
+    'chat.approval-check-icon',
+    'chat.approval-chevron-icon',
+    'chat.approval-icon',
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+    'chat.unattended-icon',
+  ],
   buttons: [
+    'chat.approval-chevron-icon',
+    'chat.approval-icon',
     'chat.copy-icon',
     'chat.disclosure-icon',
     'chat.jump-icon',

@@ -36,8 +36,30 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * (a call whose permission request is pending, #94) belongs to this version too, and so do the
  * cards of several requests (`ViewPending.group`, `key`) and "Allow all" (`CommandMessage.requests`,
  * #98): no release had 3 without them.
+ * Still 3 with the approval mode (`ViewSession.approval`, `ChatStrings.approval`,
+ * `CommandMessage.mode`, the note `unattended`; #81), for the same reason: no release had 3
+ * without it. A webview whose host sends no `approval` shows no picker and no badge.
  */
 export const PROTOCOL = 3;
+
+/** The approval mode of a session (SPEC-PERM-04): `ApprovalMode` of permissions/modes.ts. */
+export type ViewApprovalMode = 'asConfigured' | 'unattended';
+
+/** The texts of the approval mode picker and the header's badge (SPEC-PERM-01, -04). */
+export interface ApprovalStrings {
+  /** "Approval: {0}": the picker's text, {0} the mode. */
+  current: string;
+  /** "Approval mode": the accessible name of the picker and of its list. */
+  label: string;
+  /** The name of each mode. */
+  modes: Record<ViewApprovalMode, string>;
+  /** What each mode does, under its name in the list. */
+  descriptions: Record<ViewApprovalMode, string>;
+  /** "Unattended": the badge in the header (SPEC-CHAT-02). */
+  badge: string;
+  /** What the badge means: its tooltip and its accessible description. */
+  badgeHint: string;
+}
 
 // What the webview shows
 
@@ -152,8 +174,13 @@ export interface ChatStrings {
   pendingCount: string;
   /** The parts of a permission card (SPEC-PERM-02). */
   permission: PermissionStrings;
-  /** The note a tool call keeps when its request went without an answer here (SPEC-PERM-08). */
+  /**
+   * The note a tool call keeps when its request went without an answer here (SPEC-PERM-08), or
+   * was approved automatically (unattended, SPEC-PERM-04).
+   */
   permissionNotes: Record<ViewPermissionNote, string>;
+  /** The approval mode picker and the "Unattended" badge (SPEC-PERM-01, -04). */
+  approval: ApprovalStrings;
   /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
   keyHint: string;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
@@ -212,8 +239,9 @@ export interface PermissionStrings {
   noteAnnouncement: string;
 }
 
-/** The notes of SPEC-PERM-08 (`PermissionNote` of the store). */
-export type ViewPermissionNote = 'answered-elsewhere' | 'withdrawn' | 'saved-approval';
+/** The notes of SPEC-PERM-08 and of unattended mode, SPEC-PERM-04 (`PermissionNote` of the store). */
+export type ViewPermissionNote =
+  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended';
 
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
@@ -258,6 +286,12 @@ export interface ViewSession {
    * first: a card per permission request (SPEC-PERM-02); questions are named read-only until #84.
    */
   pending?: ViewPending[];
+  /**
+   * The approval mode of the session (SPEC-PERM-01, -04): the picker in the input toolbar shows
+   * it, and `unattended` the badge in the header. Never set (a session not known yet, or a host
+   * without approval modes) means no picker and no badge.
+   */
+  approval?: ViewApprovalMode;
 }
 
 /** A retry OpenCode scheduled (`session.retry.scheduled`). */
@@ -548,12 +582,12 @@ export interface RunMessage {
 }
 
 /** What a `result` reports on. */
-export type ResultAction = 'send' | 'cancel' | 'retry' | 'reply';
+export type ResultAction = 'send' | 'cancel' | 'retry' | 'reply' | 'approval';
 
 /**
- * How a send, a cancel, a retry or a reply to a permission request ended (SPEC-CHAT-05, -07, -16,
- * SPEC-PERM-02). After a send that worked the webview clears the draft (SPEC-CHAT-06) and follows
- * the history; a failure shows `error`, and the draft stays.
+ * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
+ * ended (SPEC-CHAT-05, -07, -16, SPEC-PERM-02, -04). After a send that worked the webview clears
+ * the draft (SPEC-CHAT-06) and follows the history; a failure shows `error`, and the draft stays.
  */
 export interface ResultMessage {
   type: 'result';
@@ -632,6 +666,8 @@ export interface CommandMessage {
    * included, at most `MAX_STEP` (SPEC-PERM-08).
    */
   step?: string[];
+  /** The approval mode the user chose in the picker (SPEC-PERM-04). */
+  mode?: ViewApprovalMode;
 }
 
 /**
@@ -708,9 +744,10 @@ export interface WebviewAction {
   /**
    * The argument of the command message: the code to copy, the block it acts on, the failed
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
-   * of several; `denial`: one `request` with the feedback and the confirmed step).
+   * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
+   * mode chosen (`mode`).
    */
-  arg?: 'text' | 'block' | 'message' | 'request' | 'denial';
+  arg?: 'text' | 'block' | 'message' | 'request' | 'denial' | 'mode';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -833,6 +870,16 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'denial',
     run: 'deny',
+  },
+  /**
+   * An option of the approval mode picker (SPEC-PERM-01, -04): sets the mode of the session; the
+   * host asks first when unattended would approve pending requests.
+   */
+  setApprovalMode: {
+    command: COMMANDS.sessionSetApprovalMode,
+    elements: ['chat.approval-option'],
+    needsSession: true,
+    arg: 'mode',
   },
 } as const satisfies Record<string, WebviewAction>;
 

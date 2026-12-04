@@ -58,6 +58,12 @@ export class SignalDetector {
   private busy = new Set<string>();
 
   /**
+   * `refused`: whether OpenCode refused the automatic reply to a request of an unattended session
+   * (unattended.ts): its card waits for the user, so it needs their approval like any other.
+   */
+  constructor(private readonly options: { refused?: (requestID: string) => boolean } = {}) {}
+
+  /**
    * Looks at the store. Returns the signals that arose since the last look: a new permission
    * request, form or review hold, and a turn that failed. A `quiet` look only remembers the
    * state.
@@ -81,6 +87,17 @@ export class SignalDetector {
 
     const permissions = new Set<string>();
     for (const request of source.permissions()) {
+      // An unattended session approves its requests by itself (SPEC-PERM-04): no "needs your
+      // approval" for each of a burst. Its questions, failures and the end of its task still tell.
+      // Such a request is not seen yet: it tells once it waits for the user after all (OpenCode
+      // refused the automatic reply, or the session went back to "as configured").
+      if (
+        source.hasFlag(request.sessionID, 'unattended') &&
+        this.options.refused?.(request.id) !== true &&
+        !this.permissions.has(request.id)
+      ) {
+        continue;
+      }
       permissions.add(request.id);
       if (!this.permissions.has(request.id)) add('approval', request.sessionID);
     }

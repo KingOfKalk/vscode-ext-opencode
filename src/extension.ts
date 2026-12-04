@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
 import { ChatEditors } from './chat/editors';
-import { COMMANDS } from './ids';
+import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
+import { ApprovalModes, MetadataWriter } from './permissions/modes';
+import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { registerSessionCommands } from './sessions/commands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
@@ -53,6 +55,51 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     t: vscode.l10n.t,
   });
+  const connectedClient = () =>
+    instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
+  // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
+  // automatic `once` replies of unattended sessions; logs name the tool and the request ID only.
+  const { workspaceState } = context;
+  const approval = new ApprovalModes({
+    store: instance.store,
+    writer: new MetadataWriter(connectedClient),
+    log: instance.logger,
+    // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
+    persist: {
+      load: () => {
+        const ids: unknown = workspaceState.get(WORKSPACE_STATE.narrowedSessions);
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+      },
+      save: (ids) =>
+        workspaceState.update(
+          WORKSPACE_STATE.narrowedSessions,
+          ids.length > 0 ? [...ids] : undefined,
+        ),
+    },
+    // Unattended counts only for the sessions the user made so in this workspace, with the time.
+    optIns: {
+      load: () => {
+        const optIns: unknown = workspaceState.get(WORKSPACE_STATE.optedInSessions);
+        if (!optIns || typeof optIns !== 'object' || Array.isArray(optIns)) return {};
+        return Object.fromEntries(
+          Object.entries(optIns).filter(
+            (entry): entry is [string, number] => typeof entry[1] === 'number',
+          ),
+        );
+      },
+      save: (optIns) => {
+        void workspaceState.update(
+          WORKSPACE_STATE.optedInSessions,
+          Object.keys(optIns).length > 0 ? { ...optIns } : undefined,
+        );
+      },
+    },
+  });
+  const unattended = new UnattendedResponder({
+    store: instance.store,
+    modes: approval,
+    broker: permissions,
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -64,6 +111,7 @@ export function activate(context: vscode.ExtensionContext): void {
     actions,
     providers: host.providers,
     permissions,
+    approval,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();
@@ -77,6 +125,7 @@ export function activate(context: vscode.ExtensionContext): void {
     chats,
     openers: instance.openers,
     logger: instance.logger,
+    refused: unattended,
   });
   context.subscriptions.push(
     sessions,
@@ -93,6 +142,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => permissions.dispose() },
+    { dispose: () => unattended.dispose() },
+    { dispose: () => approval.dispose() },
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,

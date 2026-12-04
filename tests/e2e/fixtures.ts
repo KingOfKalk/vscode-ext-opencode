@@ -1262,6 +1262,70 @@ const stepSpacing: Fixture = {
     },
   ],
 };
+
+/** Opens the list of the approval mode picker with a click, and waits for it. */
+export async function openApprovalList(page: Page): Promise<void> {
+  await page.locator('[data-oc-id="chat.approval-picker"]').click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+}
+
+/** Closes the list of the approval mode picker with Escape, and waits for it to go. */
+async function closeApprovalList(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+}
+
+/** A turn with three calls approved automatically, as an unattended session shows it. */
+const unattendedTurn: ViewMessage[] = [
+  user('msg_1', 'Clean the build directory and test'),
+  {
+    id: 'msg_2',
+    role: 'assistant',
+    streaming: true,
+    parts: (['rm -rf build', 'npm ci', 'npm test'] as const).map((command, index) =>
+      tool({
+        ...bashWaiting,
+        id: `call_u${String(index + 1)}`,
+        status: index === 2 ? 'running' : 'completed',
+        target: command,
+        input: JSON.stringify({ command }),
+        permissionNote: 'unattended',
+      }),
+    ),
+  },
+];
+
+/** The approval mode (SPEC-PERM-01, -04): the picker, its list, and a session run unattended. */
+const approval: Fixture = {
+  name: 'approval',
+  steps: [
+    {
+      label: 'as configured',
+      message: init({
+        session: session({ approval: 'asConfigured' }),
+        messages: [
+          user('msg_1', 'Clean the build directory and test'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'On it.', state: 'done' }],
+          },
+        ],
+      }),
+    },
+    { label: 'the list of modes open', act: openApprovalList },
+    {
+      label: 'unattended, three calls approved automatically',
+      message: patch({
+        session: session({ ...WORKING, approval: 'unattended' }),
+        messages: unattendedTurn,
+      }),
+      act: closeApprovalList,
+    },
+    { label: 'unattended, the list of modes open', act: openApprovalList },
+  ],
+};
+
 export const STOPPING: HostMessage = patch({
   session: session({
     ...WORKING,
@@ -1281,4 +1345,5 @@ export const FIXTURES: Fixture[] = [
   quotes,
   colours,
   stepSpacing,
+  approval,
 ];

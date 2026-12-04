@@ -137,8 +137,8 @@ const MESSAGES: ViewMessage[] = [
         (subagent) => tool(`s_${subagent}`, 'completed', { name: 'subagent', subagent }),
       ),
       // Tool calls whose request went without this window's answer (SPEC-PERM-08).
-      ...(['answered-elsewhere', 'withdrawn', 'saved-approval'] as const).map((permissionNote) =>
-        tool(`p_${permissionNote}`, 'completed', { permissionNote }),
+      ...(['answered-elsewhere', 'withdrawn', 'saved-approval', 'unattended'] as const).map(
+        (permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote }),
       ),
     ],
   }),
@@ -316,6 +316,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, stopping: true }) },
   { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
   { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
+  // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode.
+  init({ messages: [], session: session({ approval: 'unattended' }) }),
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   init({ messages: [] }),
   init({ messages: [], session: session({ presence: 'loading' }) }),
   init({ session: session({ presence: 'deleted' }) }),

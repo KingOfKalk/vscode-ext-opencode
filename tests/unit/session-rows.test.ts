@@ -214,11 +214,16 @@ describe('a row (SPEC-SES-01 AC-2)', () => {
     expect(rows(store([{ id: 'E', title: ' x ', updated: NOW }]))[0]?.label).toBe(' x ');
   });
 
-  it('mentions an unattended session in the tooltip', () => {
+  it('marks an unattended session before the time, in its accessible label and in the tooltip (SPEC-PERM-04)', () => {
     const unattended = store([{ id: 'U', updated: NOW }]);
     unattended.setFlag('U', 'unattended', true);
     expect(rows(unattended)[0]?.tooltip).toContain('Runs unattended');
     expect(rows(unattended, inGerman, 'de')[0]?.tooltip).toContain('Läuft unbeaufsichtigt');
+    expect(rows(unattended)[0]).toMatchObject({
+      description: 'Unattended · now',
+      accessibleLabel: 'Untitled session, Idle, runs unattended, last activity now',
+    });
+    expect(rows(unattended, inGerman, 'de')[0]?.description).toMatch(/^Unbeaufsichtigt · /);
   });
 
   it('does not let a title or a path become Markdown', () => {

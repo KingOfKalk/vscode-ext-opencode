@@ -142,6 +142,20 @@ describe('session overview', () => {
       expect(summary().hidden).toBe(0);
     });
 
+    it('lists an unattended session, also while it is idle, with ", unattended" after its status (SPEC-PERM-04)', () => {
+      fill(store, [
+        { id: 'idle', title: 'Idle one', updated: NOW - 5_000 },
+        { id: 'away', title: 'Away one', updated: NOW - 4_000 },
+      ]);
+      store.setFlag('away', 'unattended', true);
+      expect(summary().lines).toEqual([
+        { title: 'Away one', statusText: 'Idle, unattended', subagents: 0 },
+      ]);
+      expect(statusSummary(store, ROOT, inGerman).lines[0]?.statusText).toBe(
+        'Inaktiv, unbeaufsichtigt',
+      );
+    });
+
     it('cuts the rows at ten and says how many are left', () => {
       const specs: SessionSpec[] = Array.from({ length: 13 }, (_, index) => ({
         id: `s${String(index)}`,

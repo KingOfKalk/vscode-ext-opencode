@@ -396,6 +396,73 @@ describe('untrusted sender (overview §3.4)', () => {
     }
   });
 
+  it('approval mode (SPEC-PERM-04): `asConfigured` or `unattended`, with the picker only, for its own known session', () => {
+    const mode = (value: unknown, command: string = COMMANDS.sessionSetApprovalMode) =>
+      check({ type: 'command', sessionID: 'ses_a', command, mode: value, extra: 1 });
+    for (const value of ['asConfigured', 'unattended'] as const) {
+      expect(mode(value)).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.sessionSetApprovalMode,
+          mode: value,
+        },
+      });
+    }
+    // Without a mode the host asks with a Quick Pick.
+    expect(
+      check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSetApprovalMode }),
+    ).toMatchObject({ ok: true });
+    // Any other value, of any type or size, is no mode.
+    for (const value of [
+      'Unattended',
+      'always',
+      '',
+      'x'.repeat(10_000),
+      true,
+      1,
+      null,
+      {},
+      ['unattended'],
+    ]) {
+      expect(mode(value), JSON.stringify(value)).toEqual({ ok: false, reason: 'shape' });
+    }
+    // Not with another command, not with another argument, not for another or an unknown session.
+    expect(mode('unattended', COMMANDS.pendingAllowOnce)).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetApprovalMode,
+        mode: 'unattended',
+        request: 'per_1',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_b',
+        command: COMMANDS.sessionSetApprovalMode,
+        mode: 'unattended',
+      }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        {
+          type: 'command',
+          sessionID: 'ses_z',
+          command: COMMANDS.sessionSetApprovalMode,
+          mode: 'unattended',
+        },
+        { sessionID: 'ses_z', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
   it('inputFocus: a boolean only', () => {
     expect(check({ type: 'inputFocus', focused: true, extra: 1 })).toEqual({
       ok: true,
