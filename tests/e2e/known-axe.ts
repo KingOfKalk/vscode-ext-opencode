@@ -139,7 +139,7 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
     against: '#3a3b3b',
     reason:
       'focusBorder on toolbar.hoverBackground over a code block (Copy hovered and focused), ' +
-      "2.49:1, as on VS Code's toolbar buttons (left for the owner)",
+      "2.49:1, as on VS Code's toolbar buttons (owner decision)",
   },
 ];
 
@@ -164,37 +164,9 @@ export interface KnownIcon extends Scope {
 export const KNOWN_ICONS: KnownIcon[] = [];
 
 /**
- * Buttons whose dashed hover line (high contrast, issue #108) lies under the focus ring when they
- * are hovered and focused at once: the ring is drawn on their edge (1px, offset -1px, base.css), in
- * the colour of the line (`contrastActiveBorder` is `focusBorder` in both high contrast themes), so
- * only the ring shows; the ring wins, as in VS Code's lists. Moving the ring off the edge is left
- * for the owner. A button not listed whose line is hidden fails, and so does an entry none of whose
- * buttons hides it any more (chat.spec.ts, button states).
- */
-export interface HoverUnderRing {
-  theme: string;
-  /** The `data-oc-id`s of the buttons. */
-  ids: string[];
-  reason: string;
-}
-
-const ON_THE_EDGE = [
-  'chat.copy-code',
-  'chat.reasoning-toggle',
-  'chat.tool-toggle',
-  'chat.unknown-toggle',
-];
-
-export const HOVER_UNDER_RING: HoverUnderRing[] = ['hc-dark', 'hc-light'].map((theme) => ({
-  theme,
-  ids: ON_THE_EDGE,
-  reason: 'Copy and the toggles: the focus ring on the edge covers the hover line (owner decision)',
-}));
-
-/**
  * The icons each fixture must show drawn and measured (not hidden, not only in an inactive
  * control) in every real theme, and those of the hovered buttons (`buttons`, the button states
- * test): together every `chat.*-icon` of docs/ui-elements.md (tests/unit/e2e-colors.test.ts). An
+ * test): together every `chat.*-icon` of docs/ui-elements.md (tests/webview/e2e-known.test.ts). An
  * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {

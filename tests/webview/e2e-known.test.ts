@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest';
 import { FIXTURES } from '../e2e/fixtures';
 import {
   EXPECTED_ICONS,
-  HOVER_UNDER_RING,
   INCOMPLETE_DECISIONS,
   KNOWN_FINDINGS,
   KNOWN_FOCUS_RINGS,
@@ -40,7 +39,7 @@ describe('known-axe.ts', () => {
       expect(REAL, JSON.stringify(entry)).toContain(entry.theme);
       expect(FIXTURE_NAMES, JSON.stringify(entry)).toContain(entry.fixture);
     }
-    for (const entry of [...KNOWN_FOCUS_RINGS, ...HOVER_UNDER_RING]) {
+    for (const entry of KNOWN_FOCUS_RINGS) {
       expect(REAL, entry.reason).toContain(entry.theme);
     }
   });
@@ -55,7 +54,7 @@ describe('known-axe.ts', () => {
     for (const entry of [...KNOWN_ICONS, ...INCOMPLETE_DECISIONS]) {
       expect(IDS, JSON.stringify(entry)).toContain(entry.id);
     }
-    for (const entry of [...KNOWN_FOCUS_RINGS, ...HOVER_UNDER_RING]) {
+    for (const entry of KNOWN_FOCUS_RINGS) {
       expect(entry.ids.length, entry.reason).toBeGreaterThan(0);
       for (const id of entry.ids) expect(IDS, entry.reason).toContain(id);
     }

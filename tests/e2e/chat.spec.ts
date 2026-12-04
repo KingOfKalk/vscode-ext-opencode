@@ -36,7 +36,6 @@ import {
   KNOWN_FINDINGS,
   KNOWN_FOCUS_RINGS,
   EXPECTED_ICONS,
-  HOVER_UNDER_RING,
   KNOWN_ICONS,
   type KnownFinding,
   type KnownIcon,
@@ -474,7 +473,8 @@ for (const fixture of FIXTURES) {
           if (theme === LOUD) await expectPaletteOnly(chat);
           if (theme.realContrast) {
             // Icons, which axe skips: every codicon against its background (WCAG 1.4.11). First, in
-            // the state as shown: axe's check in view below scrolls and unclips the page.
+            // the state as shown: axe's check in view below scrolls and unclips the page, after which
+            // the page's layout can block for minutes (#115).
             expect
               .soft(
                 icons.check(await page.locator('body').evaluate(iconLooks), step.label),
@@ -677,7 +677,8 @@ const around = async (button: Locator) => {
 /**
  * The focus ring of an element (SPEC-PLAT-02): its outline, and the contrast of the outline's
  * colour to the background it is drawn next to, at least 3:1 (WCAG 1.4.11). An outline offset
- * inwards is drawn on the element's own background, one offset outwards on its parent's.
+ * inwards is drawn on the element's own background, one offset outwards on its parent's. And the
+ * ancestors that clip their overflow and cut the ring (a code block around Copy), named in `cut`.
  */
 function focusRing(element: Element) {
   type Rgba = [number, number, number, number];
@@ -725,13 +726,35 @@ function focusRing(element: Element) {
   outline[3] *= opacity;
   const ring = over(outline, against);
   const [lighter = 0, darker = 0] = [luminance(ring), luminance(against)].sort((a, b) => b - a);
+  const width = parseFloat(own.outlineWidth);
+  // The ring's outer edge, and every ancestor that clips its overflow and cuts it there.
+  const box = element.getBoundingClientRect();
+  const out = offset + width;
+  const cut: string[] = [];
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    const style = getComputedStyle(at);
+    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+    const frame = at.getBoundingClientRect();
+    const left = frame.left + at.clientLeft;
+    const top = frame.top + at.clientTop;
+    const slack = 0.01;
+    if (
+      box.left - out < left - slack ||
+      box.top - out < top - slack ||
+      box.right + out > left + at.clientWidth + slack ||
+      box.bottom + out > top + at.clientHeight + slack
+    ) {
+      cut.push(`${at.tagName.toLowerCase()}.${[...at.classList].join('.')}`);
+    }
+  }
   return {
     style: own.outlineStyle,
-    width: parseFloat(own.outlineWidth),
+    width,
     offset,
     ring: hex(ring),
     against: hex(against),
     ratio: Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100,
+    cut,
   };
 }
 
@@ -778,13 +801,11 @@ test.describe('button states (issue #99)', () => {
         hovers: 0,
         hoveredAndFocused: 0,
         lineAndRing: 0,
-        lineUnderRing: 0,
       };
       const knownRings = KNOWN_FOCUS_RINGS.filter((entry) => entry.theme === theme.slug);
       const seenRings = new Set<string>();
-      const underRing = HOVER_UNDER_RING.filter((entry) => entry.theme === theme.slug);
-      /** The buttons of `underRing` seen with the hover line under the ring. */
-      const hiddenSeen = new Set<string>();
+      /** Focus rings outside their button that an ancestor cuts: reported, see below. */
+      const cutOutside = new Set<string>();
       const highContrast = theme.bodyClasses.includes('vscode-high-contrast');
       const icons = new Icons(theme.slug, () => fixture, true);
       /** The hover screenshots (high contrast): their files, and what each shows. */
@@ -899,11 +920,20 @@ test.describe('button states (issue #99)', () => {
                 );
                 if (known) seenRings.add(`${known.reason} ${info.id}`);
                 const readable = ring.ratio >= 3 || info.inert || known !== undefined;
-                expect.soft(drawn && readable ? [] : [ring], `focus ring, ${name}`).toEqual([]);
+                // A ring inside the button (Copy and the toggles in high contrast, issue #108) is
+                // cut only if the button is: that fails. One drawn outside the button and cut by a
+                // list that scrolls (the buttons of a permission card) is reported, not failed.
+                const inside = ring.offset + ring.width <= 0;
+                if (!inside && ring.cut.length > 0)
+                  cutOutside.add(`${info.id} by ${ring.cut.join(', ')}`);
+                expect
+                  .soft(
+                    drawn && readable && (!inside || ring.cut.length === 0) ? [] : [ring],
+                    `focus ring, ${name}`,
+                  )
+                  .toEqual([]);
                 // Hovered as well (issue #108): the focus ring stays as it is, the hover never
-                // takes its place. In high contrast the dashed hover line shows too, unless the ring
-                // lies on the edge (Copy, the toggles): then the ring wins and covers the line, a
-                // known deviation (HOVER_UNDER_RING), not a visible hover.
+                // takes its place. In high contrast the dashed hover line shows too.
                 await button.hover();
                 coverage.hoveredAndFocused++;
                 const both = await button.evaluate(focusRing);
@@ -929,28 +959,20 @@ test.describe('button states (issue #99)', () => {
                   .toEqual([]);
                 if (highContrast) {
                   const hoveredEdge = await edge(button);
-                  // A 1px ring offset -1px is drawn exactly over a 1px border.
-                  const covered =
-                    !info.inert &&
-                    both.width === 1 &&
-                    both.offset === -1 &&
-                    hoveredEdge.style !== 'none' &&
-                    hoveredEdge.width === '1px';
-                  if (covered) {
-                    coverage.lineUnderRing++;
-                    const listed = underRing.some((entry) => entry.ids.includes(info.id));
-                    if (listed) hiddenSeen.add(info.id);
-                    expect
-                      .soft(
-                        listed && both.style === 'solid' && both.ratio >= 3 ? [] : [both],
-                        `hovered and focused, the ring covers the hover line: known, solid, 3:1, ${name}`,
-                      )
-                      .toEqual([]);
-                  } else {
-                    if (!info.inert) coverage.lineAndRing++;
-                    const problems = hoverProblems(theme, info.inert, restEdge, hoveredEdge);
-                    expect.soft(problems, `hover when focused too, ${name}`).toEqual([]);
-                  }
+                  // Both show (owner decision): the ring solid and clear of the 1px border the
+                  // dashed line takes, inside it (offset -2px: Copy, the toggles) or outside it;
+                  // the line as when only hovered, at 3:1 to its gaps.
+                  const border = parseFloat(hoveredEdge.width) || 0;
+                  const overlaps = both.offset < 0 && both.offset + both.width > -border;
+                  expect
+                    .soft(
+                      both.style === 'solid' && !overlaps ? [] : [{ ...both, border }],
+                      `hovered and focused, a solid ring clear of the hover line, ${name}`,
+                    )
+                    .toEqual([]);
+                  if (!info.inert) coverage.lineAndRing++;
+                  const problems = hoverProblems(theme, info.inert, restEdge, hoveredEdge);
+                  expect.soft(problems, `hover when focused too, ${name}`).toEqual([]);
                   await snap(page, button, info, name, 'hovered and focused');
                 }
                 await page.mouse.move(0, 0);
@@ -977,11 +999,6 @@ test.describe('button states (issue #99)', () => {
           'known-axe.ts: KNOWN_ICONS (hovered) that no longer occur',
         ).toEqual([]);
       }
-      // A button listed with its hover line under the ring that no longer hides it: the entry goes.
-      expect(
-        underRing.flatMap((entry) => entry.ids).filter((id) => !hiddenSeen.has(id)),
-        'known-axe.ts: HOVER_UNDER_RING that no longer occur',
-      ).toEqual([]);
       // A known focus ring that is gone, for any of its buttons: the entry changes too.
       expect(
         knownRings
@@ -989,11 +1006,13 @@ test.describe('button states (issue #99)', () => {
           .filter((key) => !seenRings.has(key)),
         'known-axe.ts: KNOWN_FOCUS_RINGS that no longer occur',
       ).toEqual([]);
-      // The buttons checked, for a look: which states of which buttons, and how many.
+      // The buttons checked, for a look: which states of which buttons, and how many; and the
+      // focus rings outside their button that are cut.
       mkdirSync(BUTTON_STATES, { recursive: true });
       writeFileSync(
         join(BUTTON_STATES, `${theme.slug}.txt`),
-        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n${shots.join('\n')}\n`,
+        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n${shots.join('\n')}\n` +
+          [...cutOutside].map((each) => `focus ring cut: ${each}\n`).join(''),
       );
     });
   }
