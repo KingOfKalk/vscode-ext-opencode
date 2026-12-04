@@ -685,11 +685,17 @@ describe('ChatEditors', () => {
       expect(mock.panels).toHaveLength(2);
       expect(actions.continueInterrupted.mock.calls).toEqual([['ses_a'], ['ses_b']]);
       expect(results(panel())).toEqual([
-        { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
+        { type: 'result', protocol: PROTOCOL, action: 'continue', ok: true },
       ]);
       panel(1).receive({ type: 'ready' });
       expect(results(panel(1))).toEqual([
-        { type: 'result', protocol: PROTOCOL, action: 'retry', ok: false, error: 'Not connected' },
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'continue',
+          ok: false,
+          error: 'Not connected',
+        },
       ]);
     });
 

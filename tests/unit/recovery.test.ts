@@ -10,8 +10,9 @@ import {
   looksRunning,
   MAX_STORED_IDS,
   type Persisted,
+  type RecoveryDeps,
   readIds,
-  readStopped,
+  readTimes,
   RUNNING_SET_WRITE_MS,
   SessionRecovery,
   STOP_WAIT_MS,
@@ -45,6 +46,7 @@ let store: SessionStore;
 let source: { state: InstanceState; instance: RunningInstance | undefined };
 let running: Memory<string[]>;
 let stopped: Memory<Record<string, number>>;
+let marked: Memory<Record<string, number>>;
 let lines: string[];
 let recovery: SessionRecovery;
 let instances = 0;
@@ -55,8 +57,16 @@ const log = {
   debug: (message: string) => lines.push(`debug ${message}`),
 };
 
-function create(): SessionRecovery {
-  recovery = new SessionRecovery({ store, source, running, stopped, log });
+function create(extra: Partial<RecoveryDeps> = {}): SessionRecovery {
+  recovery = new SessionRecovery({
+    store,
+    source,
+    running,
+    stopped,
+    interrupted: marked,
+    log,
+    ...extra,
+  });
   return recovery;
 }
 
@@ -115,6 +125,7 @@ beforeEach(() => {
   source = { state: 'idle', instance: undefined };
   running = new Memory();
   stopped = new Memory();
+  marked = new Memory();
   lines = [];
 });
 
@@ -176,18 +187,40 @@ describe('the running set (SPEC-INST-07)', () => {
     expect(running.value).toEqual(['ses_1']);
   });
 
-  it('a turn that ends `interrupted` with the reason `shutdown` while the instance runs is a cancel: it leaves the set', async () => {
+  it('a turn that ends `interrupted` with the reason `shutdown` while the instance runs is a cancel: it leaves the set, and the fallback skips it', async () => {
+    vi.setSystemTime(30_000);
     create();
-    newInstance([record('ses_1')]);
+    newInstance([record('ses_1'), record('ses_2')]);
     start('ses_1');
+    start('ses_2');
     end('ses_1', 'shutdown');
+    end('ses_2');
     await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
     expect(recovery.runningIds).toEqual([]);
-    // The next instance marks nothing.
+    // OpenCode writes no `time.idle` for it: the stopped set has it; a `succeeded` turn is not.
+    expect(stopped.value).toEqual({ ses_1: 30_000 });
+    // The next instance marks nothing: the record still has the reject's turn open.
     instanceEnds();
-    newInstance([record('ses_1', { busy: 10, idle: 11 }, { outcome: 'interrupted' })]);
+    newInstance([
+      record('ses_1', { busy: 29_000 }),
+      record('ses_2', { busy: 29_000, idle: 30_000 }, { outcome: 'succeeded' }),
+    ]);
     expect(interrupted()).toEqual([]);
-    expect(store.displayStatus('ses_1')).toBe('cancelled');
+    expect(store.displayStatus('ses_1')).toBe('idle');
+    // Its next turn, cut off by a kill: marked again.
+    instanceEnds();
+    newInstance([record('ses_1', { busy: 40_000 }), record('ses_2')]);
+    expect(interrupted()).toEqual(['ses_1']);
+  });
+
+  it('a subagent’s cancelled turn is not stored (the fallback reads roots only)', async () => {
+    create();
+    newInstance([record('ses_1')]);
+    child('ses_c', 'ses_1');
+    start('ses_c');
+    end('ses_c', 'shutdown');
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(stopped.saves).toEqual([]);
   });
 
   it('dispose writes what waits', async () => {
@@ -224,10 +257,10 @@ describe('the stored values', () => {
     expect(readIds(huge)).toEqual(huge.slice(-MAX_STORED_IDS));
   });
 
-  it('readStopped: session IDs with a finite time', () => {
-    expect(readStopped(undefined)).toEqual(new Map());
-    expect(readStopped([1, 2])).toEqual(new Map());
-    expect(readStopped({ ses_1: 5, ses_2: 'x', ses_3: Number.NaN, '': 1 })).toEqual(
+  it('readTimes: session IDs with a finite time', () => {
+    expect(readTimes(undefined)).toEqual(new Map());
+    expect(readTimes([1, 2])).toEqual(new Map());
+    expect(readTimes({ ses_1: 5, ses_2: 'x', ses_3: Number.NaN, '': 1 })).toEqual(
       new Map([['ses_1', 5]]),
     );
   });
@@ -276,7 +309,7 @@ describe('detection after a new instance (SPEC-INST-07)', () => {
     instanceEnds();
     newInstance([record('ses_1'), record('ses_2'), record('ses_3')]);
     expect(interrupted()).toEqual(['ses_1', 'ses_2', 'ses_3']);
-    expect(lines).toContain('info Sessions interrupted when OpenCode ended: 2');
+    expect(lines).toContain('info Sessions interrupted when OpenCode ended: 3');
   });
 
   it('a window reload: the stored set of the window before', () => {
@@ -521,5 +554,200 @@ describe('prepareStop (SPEC-INST-08)', () => {
     start('ses_2');
     await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
     expect(recovery.runningIds).toEqual([]);
+  });
+});
+
+describe('a window without a folder (SPEC-INST-07, OS-5)', () => {
+  it('marks nothing, even with a stored set and `time.busy` after `time.idle`, and stores nothing', async () => {
+    running = new Memory(['ses_1']);
+    marked = new Memory({ ses_2: 20 });
+    stopped = new Memory({ ses_3: 5 });
+    create({ detect: false });
+    expect(recovery.detects).toBe(false);
+    expect(lines).toContain(
+      'info No workspace folder: interrupted sessions are not detected (the database is shared by all windows without a folder)',
+    );
+    newInstance([
+      record('ses_1', { busy: 20, idle: 10 }),
+      record('ses_2', { busy: 20 }),
+      record('ses_3', { busy: 20, idle: 10 }),
+    ]);
+    expect(interrupted()).toEqual([]);
+    start('ses_1');
+    instanceEnds();
+    newInstance([record('ses_1', { busy: 30, idle: 10 })]);
+    expect(interrupted()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    await recovery.dispose();
+    expect([running.saves, marked.saves, stopped.saves]).toEqual([[], [], []]);
+  });
+
+  it('Stop still interrupts the working sessions; the stopped set is not stored', async () => {
+    create({ detect: false });
+    newInstance([record('ses_1')]);
+    start('ses_1');
+    const stopping = recovery.prepareStop(() => Promise.resolve());
+    await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
+    expect(await stopping).toEqual({ working: 1, left: 1 });
+    expect(stopped.saves).toEqual([]);
+  });
+});
+
+describe('the marked set (SPEC-INST-07)', () => {
+  /** A window reload: a new store and recovery on the same workspace state. */
+  async function reload(): Promise<void> {
+    await recovery.dispose();
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    running = new Memory(running.value);
+    marked = new Memory(marked.value);
+    create();
+  }
+
+  it('0, 1 and n: "Interrupted" outlives a second and third reload while the cut-off turn is the last', async () => {
+    create();
+    newInstance([record('ses_0')]);
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.value).toBeUndefined();
+    running = new Memory(['ses_1', 'ses_2', 'ses_3']);
+    await reload();
+    // The turns end in the record (`time.idle` later): only the running set says they ran.
+    const sessions = () => [
+      record('ses_0'),
+      record('ses_1', { busy: 20, idle: 25 }),
+      record('ses_2', { busy: 30, idle: 35 }),
+      record('ses_3', { busy: 40, idle: 45 }),
+    ];
+    newInstance(sessions());
+    expect(interrupted()).toEqual(['ses_1', 'ses_2', 'ses_3']);
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.value).toEqual({ ses_1: 20, ses_2: 30, ses_3: 40 });
+    expect(running.value).toBeUndefined();
+    for (let round = 0; round < 2; round++) {
+      await reload();
+      newInstance(sessions());
+      expect(interrupted()).toEqual(['ses_1', 'ses_2', 'ses_3']);
+    }
+  });
+
+  it('a newer turn (another client, or while the window was closed) ends the mark', async () => {
+    running = new Memory(['ses_1', 'ses_2']);
+    create();
+    newInstance([record('ses_1', { busy: 20, idle: 25 }), record('ses_2', { busy: 20, idle: 25 })]);
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    await reload();
+    newInstance([record('ses_1', { busy: 50, idle: 55 }), record('ses_2', { busy: 20, idle: 25 })]);
+    expect(interrupted()).toEqual(['ses_2']);
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.value).toEqual({ ses_2: 20 });
+  });
+
+  it('a new message, or the session deleted, takes it out of the stored set', async () => {
+    running = new Memory(['ses_1', 'ses_2', 'ses_3']);
+    create();
+    newInstance([record('ses_1'), record('ses_2'), record('ses_3')]);
+    start('ses_1');
+    end('ses_1');
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_2' }));
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.value).toEqual({ ses_3: 0 });
+    store.clearInterrupted('ses_3');
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.value).toBeUndefined();
+    expect([...recovery.markedIds.keys()]).toEqual([]);
+  });
+
+  it('a huge stored set (5000) keeps the newest 1000; a corrupt one is ignored', async () => {
+    marked = new Memory(
+      Object.fromEntries(Array.from({ length: 5000 }, (_, index) => [`ses_${String(index)}`, 0])),
+    );
+    create();
+    newInstance([record('ses_4999'), record('ses_0')]);
+    expect(interrupted()).toEqual(['ses_4999']);
+    await recovery.dispose();
+    marked = new Memory(['not', 'a', 'map']);
+    create();
+    newInstance([record('ses_1')]);
+    expect(interrupted()).toEqual([]);
+    expect(lines).toContain(
+      'warn The stored interrupted sessions were not a map; they are ignored',
+    );
+    // Written again clean: the empty set removes the key.
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(marked.saves).toEqual([undefined]);
+  });
+});
+
+describe('Stop before the first snapshot (SPEC-INST-08)', () => {
+  it('a slow or failed first resync, then Restart: the stored set stays; the next instance detects it', async () => {
+    running = new Memory(['ses_1']);
+    create();
+    // The instance runs, its first resync has not come (or failed).
+    source.instance = instance(++instances);
+    source.state = 'running';
+    expect(await recovery.prepareStop(() => Promise.resolve())).toEqual({ working: 0, left: 0 });
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(running.saves).toEqual([]);
+    instanceEnds();
+    newInstance([record('ses_1'), record('ses_2')]);
+    expect(interrupted()).toEqual(['ses_1']);
+  });
+
+  it('a Stop of an instance after the one checked leaves the set too', async () => {
+    create();
+    newInstance([record('ses_1')]);
+    start('ses_1');
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(running.value).toEqual(['ses_1']);
+    instanceEnds();
+    source.instance = instance(++instances);
+    source.state = 'running';
+    await recovery.prepareStop(() => Promise.resolve());
+    expect(running.value).toEqual(['ses_1']);
+  });
+});
+
+describe('prepareStop: limits and a crash (SPEC-INST-08)', () => {
+  it('at most 8 interrupts on their way at once, for 30 and 200 working sessions', async () => {
+    for (const count of [30, 200]) {
+      store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      create();
+      const ids = Array.from({ length: count }, (_, index) => `ses_${String(index)}`);
+      newInstance(ids.map((id) => record(id)));
+      store.batch(() => ids.forEach(start));
+      let inFlight = 0;
+      let most = 0;
+      const slow = async (id: string) => {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        inFlight--;
+        end(id, 'user');
+      };
+      const stopping = recovery.prepareStop(slow);
+      await vi.advanceTimersByTimeAsync(STOP_WAIT_MS);
+      expect(await stopping).toEqual({ working: count, left: 0 });
+      expect(most).toBe(8);
+      await recovery.dispose();
+    }
+  });
+
+  it('the process crashes during the wait: the sessions that still worked go into the stopped set', async () => {
+    vi.setSystemTime(70_000);
+    create();
+    newInstance([record('ses_1'), record('ses_2'), record('ses_3')]);
+    start('ses_1');
+    start('ses_2');
+    let crash = () => {};
+    const ended = new Promise<void>((resolve) => (crash = resolve));
+    const stopping = recovery.prepareStop((id) => {
+      if (id === 'ses_2') queueMicrotask(() => end(id, 'user'));
+      return Promise.resolve();
+    }, ended);
+    await vi.advanceTimersByTimeAsync(100);
+    // The process ends by itself: the store sets every status idle, then `exited` resolves.
+    instanceEnds();
+    crash();
+    expect(await stopping).toEqual({ working: 2, left: 1 });
+    expect(stopped.value).toEqual({ ses_1: 70_100 });
   });
 });

@@ -227,5 +227,6 @@
   "This session is not interrupted.": "This session is not interrupted.",
   "Not connected to OpenCode. Continue once it is connected again.": "Not connected to OpenCode. Continue once it is connected again.",
   "1 session is working. Stop and cancel its work?": "1 session is working. Stop and cancel its work?",
-  "{0} sessions are working. Stop and cancel their work?": "{0} sessions are working. Stop and cancel their work?"
+  "{0} sessions are working. Stop and cancel their work?": "{0} sessions are working. Stop and cancel their work?",
+  "Continue the main session; its subagents go on from there.": "Continue the main session; its subagents go on from there."
 }

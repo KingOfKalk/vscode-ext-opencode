@@ -22,7 +22,9 @@ export type ActionClient = Pick<
 
 /** What the actions need of the session store (`SessionStore` has all of it). */
 export interface ActionStore {
-  session(id: string): { outcome?: TurnOutcome; time: { idle?: number } } | undefined;
+  session(
+    id: string,
+  ): { outcome?: TurnOutcome; parentID?: string; time: { idle?: number } } | undefined;
   serverStatus(id: string): ServerStatus;
   descendants(id: string): Descendant[];
   treeBusy(id: string): boolean;
@@ -32,7 +34,7 @@ export interface ActionStore {
   permissions(): readonly { id: string; sessionID: string }[];
   withdrawPermissions(candidates: readonly string[], rawListed: Json[]): void;
   hasFlag(sessionID: string, flag: 'interrupted'): boolean;
-  setFlag(sessionID: string, flag: 'interrupted', on: boolean): void;
+  clearInterrupted(sessionID: string): void;
 }
 
 /**
@@ -151,6 +153,10 @@ export class ChatActionRunner {
     const { t, store } = this.deps;
     if (!store.hasFlag(sessionID, 'interrupted')) {
       return { ok: false, error: t('This session is not interrupted.') };
+    }
+    // A subagent is continued by its parent: its own turn would run outside the parent's.
+    if (store.session(sessionID)?.parentID !== undefined) {
+      return { ok: false, error: t('Continue the main session; its subagents go on from there.') };
     }
     return this.exclusive(sessionID, async () => {
       const ready = this.ready(
@@ -281,7 +287,7 @@ export class ChatActionRunner {
       await client.prompt(sessionID, body);
       // Any new message clears "Interrupted" (SPEC-INST-07), at once: its events come later, and
       // a second Continue meanwhile must not send again.
-      this.deps.store.setFlag(sessionID, 'interrupted', false);
+      this.deps.store.clearInterrupted(sessionID);
       return OK;
     } catch (error) {
       const { type, message } = describe(error);

@@ -538,23 +538,30 @@ function Interrupted({ state, api }: Props) {
   const strings = state.strings.value;
   const session = state.session.value;
   if (!strings || session?.presence !== 'known' || session.status !== 'interrupted') return null;
-  const inert = state.connection.value?.state !== 'connected' || state.retrying.value;
+  // One message at a time: a Continue, a Retry or a send on its way makes it wait.
+  const inert =
+    state.connection.value?.state !== 'connected' ||
+    state.continuing.value ||
+    state.retrying.value ||
+    state.sending.value;
   return (
     <div {...elementProps('chat.interrupted-notice')} class="oc-hint" role="note">
       <span {...elementProps('chat.interrupted-text')}>{strings.interrupted}</span>
-      <button
-        {...elementProps('chat.continue')}
-        class="oc-button"
-        type="button"
-        aria-disabled={inert ? 'true' : undefined}
-        onClick={() => {
-          if (inert) return;
-          state.retrying.value = true;
-          postCommand(api, session.id, WEBVIEW_ACTIONS.continueInterrupted);
-        }}
-      >
-        {strings.continueInterrupted}
-      </button>
+      {session.continuable && (
+        <button
+          {...elementProps('chat.continue')}
+          class="oc-button"
+          type="button"
+          aria-disabled={inert ? 'true' : undefined}
+          onClick={() => {
+            if (inert) return;
+            state.continuing.value = true;
+            postCommand(api, session.id, WEBVIEW_ACTIONS.continueInterrupted);
+          }}
+        >
+          {strings.continueInterrupted}
+        </button>
+      )}
     </div>
   );
 }

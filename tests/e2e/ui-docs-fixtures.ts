@@ -624,6 +624,7 @@ export const NOTES: Step[] = [
     init({
       session: session({
         status: 'interrupted',
+        continuable: true,
         statusText: 'Interrupted',
         icon: 'debug-disconnect',
       }),
@@ -774,6 +775,7 @@ export const INTERRUPTED: Step[] = [
     init({
       session: session({
         status: 'interrupted',
+        continuable: true,
         statusText: 'Interrupted',
         icon: 'debug-disconnect',
       }),

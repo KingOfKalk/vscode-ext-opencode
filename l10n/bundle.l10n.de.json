@@ -227,5 +227,6 @@
   "This session is not interrupted.": "Diese Sitzung ist nicht unterbrochen.",
   "Not connected to OpenCode. Continue once it is connected again.": "Keine Verbindung zu OpenCode. Setzen Sie fort, sobald die Verbindung wieder besteht.",
   "1 session is working. Stop and cancel its work?": "1 Sitzung arbeitet. Beenden und ihre Arbeit abbrechen?",
-  "{0} sessions are working. Stop and cancel their work?": "{0} Sitzungen arbeiten. Beenden und ihre Arbeit abbrechen?"
+  "{0} sessions are working. Stop and cancel their work?": "{0} Sitzungen arbeiten. Beenden und ihre Arbeit abbrechen?",
+  "Continue the main session; its subagents go on from there.": "Setzen Sie die Hauptsitzung fort; ihre Subagenten machen von dort weiter."
 }

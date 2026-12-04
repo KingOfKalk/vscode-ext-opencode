@@ -311,6 +311,12 @@ export class SessionStore {
     this.flush();
   }
 
+  /** A new message: the session and its subagents are no longer interrupted (SPEC-INST-07). */
+  clearInterrupted(sessionID: string): void {
+    this.state.clearInterrupted(sessionID);
+    this.flush();
+  }
+
   /**
    * The permission broker notes how a request went that this window did not answer (SPEC-PERM-08):
    * the tool call that asked shows it in the history. Kept by a resync.

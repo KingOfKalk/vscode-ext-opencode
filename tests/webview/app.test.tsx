@@ -317,7 +317,12 @@ describe('chat editor webview', () => {
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
     // Interrupted when OpenCode stopped (SPEC-INST-07): Continue, and Send.
-    await host(init({ session: { ...init().session, status: 'interrupted' }, messages: [] }));
+    await host(
+      init({
+        session: { ...init().session, status: 'interrupted', continuable: true },
+        messages: [],
+      }),
+    );
     check();
     // The approval mode picker (SPEC-PERM-04): the option of the other mode runs the command with
     // the mode, its only argument.
@@ -421,7 +426,12 @@ describe('chat editor webview', () => {
   });
 
   it('shows "Interrupted when OpenCode stopped." with Continue, once per click, inert while not connected (SPEC-INST-07)', async () => {
-    await run(init({ session: { ...init().session, status: 'interrupted' }, messages: [] }));
+    await run(
+      init({
+        session: { ...init().session, status: 'interrupted', continuable: true },
+        messages: [],
+      }),
+    );
     const note = screen.getByRole('note');
     expect(note.getAttribute('data-oc-id')).toBe('chat.interrupted-notice');
     expect(note.textContent).toContain('Interrupted when OpenCode stopped.');
@@ -438,7 +448,10 @@ describe('chat editor webview', () => {
       },
     ]);
     expect(button.getAttribute('aria-disabled')).toBe('true');
+    // Continue has its own result: the result of another action leaves the button inert.
     await host({ type: 'result', protocol: PROTOCOL, action: 'retry', ok: true });
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await host({ type: 'result', protocol: PROTOCOL, action: 'continue', ok: true });
     expect(button.getAttribute('aria-disabled')).toBeNull();
     // Not connected: the button stays, inert.
     await host({
@@ -457,6 +470,14 @@ describe('chat editor webview', () => {
       session: { ...init().session, status: 'working' },
     });
     expect(screen.queryByRole('note')).toBeNull();
+    // A subagent: the notice without Continue; its main session continues it.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, status: 'interrupted' },
+    });
+    expect(screen.getByRole('note').textContent).toContain('Interrupted when OpenCode stopped.');
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
     // Other statuses and a deleted session show none.
     for (const status of ['cancelled', 'error', 'idle'] as const) {
       await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, status } });
@@ -465,7 +486,7 @@ describe('chat editor webview', () => {
     await host({
       type: 'patch',
       protocol: PROTOCOL,
-      session: { ...init().session, status: 'interrupted', presence: 'deleted' },
+      session: { ...init().session, status: 'interrupted', continuable: true, presence: 'deleted' },
     });
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
   });

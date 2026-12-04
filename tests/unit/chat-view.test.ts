@@ -155,6 +155,32 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     ).toBe('deleted');
   });
 
+  it('offers Continue for an interrupted main session only (SPEC-INST-07)', () => {
+    const store = storeWith('T');
+    store.applyEvent({
+      type: 'session.created',
+      id: 'evt_c',
+      created: 5,
+      data: { sessionID: 'ses_c', parentID: 'ses_a', projectID: 'p', location: {}, slug: 'c' },
+      raw: {},
+    });
+    const input = (sessionID: string) => ({
+      sessionID,
+      deleted: false,
+      folder: undefined,
+      t: format,
+    });
+    expect(viewSession(store, input('ses_a')).continuable).toBeUndefined();
+    store.markInterrupted(['ses_a', 'ses_c']);
+    expect(viewSession(store, input('ses_a'))).toMatchObject({
+      status: 'interrupted',
+      continuable: true,
+    });
+    const child = viewSession(store, input('ses_c'));
+    expect(child.status).toBe('interrupted');
+    expect(child.continuable).toBeUndefined();
+  });
+
   it('shows the connection state only when not connected, with Retry where the Status Bar has it', () => {
     expect(viewConnection({ state: 'connected' }, format)).toEqual({
       state: 'connected',

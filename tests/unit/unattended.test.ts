@@ -48,6 +48,8 @@ describe('UnattendedResponder', () => {
   let lines: string[];
   /** The fake OpenCode answers each reply at once and sends its `permission.replied`. */
   let auto: boolean;
+  /** A Stop or Restart is under way (SPEC-INST-08). */
+  let stopping: boolean;
   const metadata = new Map<string, Json>();
 
   const session = (id: string, extra: Record<string, unknown> = {}): Json => ({
@@ -131,7 +133,7 @@ describe('UnattendedResponder', () => {
         },
       },
     });
-    responder = new UnattendedResponder({ store, modes, broker });
+    responder = new UnattendedResponder({ store, modes, broker, paused: () => stopping });
   };
   const stopAll = () => {
     responder.dispose();
@@ -145,6 +147,7 @@ describe('UnattendedResponder', () => {
     connected = true;
     lines = [];
     auto = true;
+    stopping = false;
     metadata.clear();
     optIns = undefined;
   });
@@ -453,5 +456,21 @@ describe('UnattendedResponder', () => {
     ask('per_3');
     await flush();
     expect(replies()).toEqual(['per_3 once']);
+  });
+
+  it('SPEC-INST-08: a request that comes while a Stop or Restart is under way is not approved; the next resync goes on', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    startAll();
+    stopping = true;
+    ask('per_1');
+    ask('per_2');
+    await flush();
+    expect(sent).toEqual([]);
+    expect(store.permissions().map((each) => each.id)).toEqual(['per_1', 'per_2']);
+    // The process went on (the Stop failed): the resync approves what still waits.
+    stopping = false;
+    snapshot([session('ses_a', { metadata: UNATTENDED })], [request('per_2')]);
+    await flush();
+    expect(replies()).toEqual(['per_2 once']);
   });
 });

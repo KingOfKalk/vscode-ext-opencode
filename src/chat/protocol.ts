@@ -40,8 +40,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `CommandMessage.mode`, the note `unattended`; #81), for the same reason: no release had 3
  * without it. A webview whose host sends no `approval` shows no picker and no badge.
  * Still 3 with "Interrupted when OpenCode stopped" and Continue (`ChatStrings.interrupted`,
- * `continueInterrupted`; SPEC-INST-07): they show only for the status `interrupted`, which no
- * older host sets, and an older webview shows the status in the header as before.
+ * `continueInterrupted`, `ViewSession.continuable`, the result `continue`; SPEC-INST-07): they show
+ * only for the status `interrupted`, which no older host sets, and an older webview shows the
+ * status in the header as before.
  */
 export const PROTOCOL = 3;
 
@@ -281,6 +282,11 @@ export interface ViewSession {
    * only they work, Send stays and the activity row offers Stop (SPEC-CHAT-07). Never set means 0.
    */
   subagents?: number;
+  /**
+   * The session is interrupted (SPEC-INST-07) and a main session: the notice offers Continue. A
+   * subagent's notice has no Continue: its parent is continued. Never set means false.
+   */
+  continuable?: true;
   /**
    * A Stop is under way, until its watch and re-check are over: every Stop says "Stopping..." and
    * does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
@@ -589,7 +595,7 @@ export interface RunMessage {
 }
 
 /** What a `result` reports on. */
-export type ResultAction = 'send' | 'cancel' | 'retry' | 'reply' | 'approval';
+export type ResultAction = 'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode

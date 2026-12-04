@@ -77,6 +77,11 @@ export interface Setup {
   transitions: { state: ConnectionState; at: number }[];
   /** Interrupted sessions and the session side of Stop and Restart (SPEC-INST-07, -08). */
   recovery: SessionRecovery;
+  /**
+   * Replaces the recovery with one whose stored sets are empty, as after a crash that lost the
+   * last writes: only the fallback check of SPEC-INST-07 is left.
+   */
+  forgetStoredSets: () => void;
   /** Send, Stop, Retry and Continue, as the chat editors run them. */
   actions: ChatActionRunner;
 }
@@ -131,12 +136,12 @@ export async function connect(
   // As host.ts: the recovery comes after the manager and the connection, which call it.
   const late: { recovery?: SessionRecovery; connection?: Connection } = {};
   const manager = new InstanceManager({
-    beforeStop: async () => {
+    beforeStop: async (instance) => {
       await late.recovery?.prepareStop(async (sessionID) => {
         const client = late.connection?.client;
         if (!client) throw new Error('not connected');
         await client.interrupt(sessionID);
-      });
+      }, instance.exited);
     },
     isTrusted: () => true,
     check: () =>
@@ -165,15 +170,18 @@ export async function connect(
     fetch: network.fetch,
     afterSnapshot: (newInstance) => late.recovery?.afterSnapshot(newInstance),
   });
-  const sessionRecovery = new SessionRecovery({
-    store,
-    source: manager,
-    running: new Memory<string[]>(),
-    stopped: new Memory<Record<string, number>>(),
-    log: logger,
-  });
+  // A new recovery with empty stored sets: a window whose last writes were lost.
+  const newRecovery = () =>
+    new SessionRecovery({
+      store,
+      source: manager,
+      running: new Memory<string[]>(),
+      stopped: new Memory<Record<string, number>>(),
+      interrupted: new Memory<Record<string, number>>(),
+      log: logger,
+    });
   late.connection = connected;
-  late.recovery = sessionRecovery;
+  late.recovery = newRecovery();
   const actions = new ChatActionRunner({
     store,
     client: () => (connected.state === 'connected' ? connected.client : undefined),
@@ -197,8 +205,8 @@ export async function connect(
     providers.dispose();
     actions.dispose();
     connected.dispose();
+    await late.recovery?.dispose();
     await manager.dispose();
-    await sessionRecovery.dispose();
   });
   await manager.start();
   await until('the connection is connected', () => connected.state === 'connected');
@@ -213,7 +221,14 @@ export async function connect(
     lines,
     states,
     transitions,
-    recovery: sessionRecovery,
+    get recovery() {
+      if (!late.recovery) throw new Error('no recovery');
+      return late.recovery;
+    },
+    forgetStoredSets: () => {
+      void late.recovery?.dispose();
+      late.recovery = newRecovery();
+    },
     actions,
     second: () => {
       const instance = manager.instance;

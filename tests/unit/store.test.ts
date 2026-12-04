@@ -873,6 +873,23 @@ describe('the session status (SPEC-API-06)', () => {
     expect(store.displayStatus('ses_2')).toBe('working');
   });
 
+  it('SPEC-INST-07: a main session that goes on clears the flags of its subagents, at any depth; a subagent’s turn clears only its own', () => {
+    apply(
+      create('ses_1'),
+      create('ses_c', { parentID: 'ses_1' }),
+      create('ses_g', { parentID: 'ses_c' }),
+      create('ses_2'),
+      create('ses_d', { parentID: 'ses_2' }),
+    );
+    store.markInterrupted(['ses_1', 'ses_c', 'ses_g', 'ses_2', 'ses_d']);
+    apply(ev('session.execution.started', { sessionID: 'ses_d' }));
+    expect(['ses_2', 'ses_d'].map((id) => store.hasFlag(id, 'interrupted'))).toEqual([true, false]);
+    store.clearInterrupted('ses_1');
+    expect(
+      ['ses_1', 'ses_c', 'ses_g', 'ses_2'].map((id) => store.hasFlag(id, 'interrupted')),
+    ).toEqual([false, false, false, true]);
+  });
+
   it('SPEC-INST-07: a turn that ends `interrupted` with the reason `shutdown` (a reject without a message) is cancelled, never interrupted', () => {
     apply(create('ses_1'));
     apply(

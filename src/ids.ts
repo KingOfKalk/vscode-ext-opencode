@@ -165,6 +165,12 @@ export const WORKSPACE_STATE = {
    * their next turn. Session IDs and times only.
    */
   stoppedSessions: 'opencode.stoppedSessions',
+  /**
+   * The sessions marked interrupted (SPEC-INST-07) and not continued yet, each with the `time.busy`
+   * of its cut-off turn: marked again after a reload or restart while that turn is still the last.
+   * Session IDs and times only.
+   */
+  interruptedSessions: 'opencode.interruptedSessions',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

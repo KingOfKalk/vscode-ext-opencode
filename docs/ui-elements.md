@@ -346,9 +346,9 @@ The session worked when OpenCode stopped (SPEC-INST-07): the notice above the in
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.interrupted-notice` | Interrupted notice | input area, while the session's status is Interrupted | "Interrupted when OpenCode stopped." with Continue | – |
+| `chat.interrupted-notice` | Interrupted notice | input area, while the session's status is Interrupted | "Interrupted when OpenCode stopped.", with Continue for a main session; a subagent's notice has none (its main session continues it) | – |
 | `chat.interrupted-text` | Interrupted text | interrupted notice | the notice in words | – |
-| `chat.continue` | Continue | interrupted notice | sends "Continue where you left off.": runs `opencode.chat.continueInterrupted`; inert while not connected and while a Continue or Retry is on its way | – |
+| `chat.continue` | Continue | interrupted notice of a main session | sends "Continue where you left off.": runs `opencode.chat.continueInterrupted`; inert while not connected and while a Continue, a Retry or a message is on its way | – |
 
 ### Input box
 

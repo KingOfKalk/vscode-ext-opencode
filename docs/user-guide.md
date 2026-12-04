@@ -130,7 +130,7 @@ The OpenCode icon in the Activity Bar opens the **Sessions** view. Opening it st
 | Waiting for review | diff | Changes wait for your review. |
 | Done | check mark | The last turn finished and you have not looked at it yet. |
 | Cancelled | crossed circle | The last turn was cancelled. |
-| Interrupted | broken plug | The server ended while the turn was running. Not shown yet: it comes with version 0.3.0. |
+| Interrupted | broken plug | OpenCode ended while the turn was running; see [Interrupted sessions](#interrupted-sessions). |
 | Error | cross | The last turn failed. |
 
 When the view cannot list sessions it says why and offers the fix; see [Troubleshooting](#the-sessions-view-says-it-cannot-start-or-has-nothing-to-show).
@@ -171,6 +171,14 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Missing text:** after a reconnect, text whose beginning was missed starts with "…" until OpenCode sends it whole. If OpenCode stopped before it saved an answer, the answer says "Incomplete: OpenCode stopped before this was saved."
 - **Following the answer:** while you are at the bottom of the messages, the view follows new output. Scroll up and it stays where you are; **Jump to latest** (bottom right, or **OpenCode: Jump to Latest**) brings you back and follows again. Older messages load when you scroll to the top.
 - **Keyboard and screen readers:** Tab moves through the blocks and buttons; Page Up and Page Down scroll the messages. **OpenCode: Expand or Collapse Block** and **OpenCode: Show All Output** act on the block that has the focus; all these commands can get a keybinding. A screen reader hears "OpenCode is answering", the end of an answer with the number of changed files, and failures, never the text word by word; with VS Code's screen reader mode on, the finished answer is read once.
+
+### Interrupted sessions
+
+- **Interrupted:** when OpenCode ends while a session works (a crash, a window reload, VS Code closing), the turn is cut off. Once OpenCode runs again, the session shows **Interrupted**, and its chat editor says "Interrupted when OpenCode stopped." with **Continue**. The permission requests and questions of that turn are gone; unattended mode approves none of them.
+- **Continue:** sends "Continue where you left off." with the session's model, agent and approval mode, from the chat editor or the session's row in the Sessions view. You can type your own message instead; any new message ends Interrupted. Until then it stays, also after another reload.
+- **Subagents:** a subagent that was cut off shows Interrupted too, without **Continue**: continue its main session, which goes on from there and clears the subagent's Interrupted.
+- **Stop and Restart:** **OpenCode: Stop Server** and **OpenCode: Restart Server** stop the working sessions first (after asking you), so they show **Cancelled**, not Interrupted. While they run, unattended mode approves nothing.
+- **Without a folder:** in a window without a folder, interrupted sessions are not detected: all such windows share one session database, and a session working in another window would look interrupted here. Open a folder to have them detected.
 
 ## Status Bar and notifications
 

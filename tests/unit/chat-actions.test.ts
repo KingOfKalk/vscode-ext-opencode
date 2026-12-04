@@ -385,6 +385,25 @@ describe('ChatActionRunner', () => {
       expect(store.hasFlag('ses_a', 'interrupted')).toBe(false);
     });
 
+    it('only a main session continues; its subagents’ flags clear with it', async () => {
+      store.markInterrupted(['ses_a', 'ses_c']);
+      expect(await actions.continueInterrupted('ses_c')).toEqual({
+        ok: false,
+        error: 'Continue the main session; its subagents go on from there.',
+      });
+      expect(calls).toEqual([]);
+      expect(await actions.continueInterrupted('ses_a')).toEqual({ ok: true });
+      expect(store.hasFlag('ses_a', 'interrupted')).toBe(false);
+      expect(store.hasFlag('ses_c', 'interrupted')).toBe(false);
+    });
+
+    it('a message typed into an interrupted session clears the flag too, with its subagents’', async () => {
+      store.markInterrupted(['ses_a', 'ses_c']);
+      expect((await actions.send('ses_a', 'Go on')).ok).toBe(true);
+      expect(store.hasFlag('ses_a', 'interrupted')).toBe(false);
+      expect(store.hasFlag('ses_c', 'interrupted')).toBe(false);
+    });
+
     it('refuses a session that is not interrupted, or is gone', async () => {
       expect(await actions.continueInterrupted('ses_a')).toEqual({
         ok: false,

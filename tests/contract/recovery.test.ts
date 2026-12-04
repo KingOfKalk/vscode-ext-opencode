@@ -7,9 +7,37 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTINUE_PROMPT } from '../../src/chat/actions';
 import { cleanUp } from './harness';
-import { both, fromUser, notAfterTool, TITLE } from './mock-llm';
-import { closeStacks, connect, newSession, until } from './stack';
+import { afterTool, both, fromUser, notAfterTool, TITLE, type ToolCall } from './mock-llm';
+import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
 import { TARGETS } from './versions';
+
+const subagentCall = (prompt: string): ToolCall => ({
+  name: 'subagent',
+  args: { agent: 'general', description: 'Child task', prompt },
+});
+
+/** Kills the instance (SIGKILL) and waits until the manager's restart is connected. */
+async function kill(setup: Setup, before?: () => void): Promise<void> {
+  const { manager, connection } = setup;
+  const first = manager.instance;
+  if (!first?.pid) throw new Error('no instance');
+  process.kill(first.pid, 'SIGKILL');
+  await first.exited;
+  before?.();
+  await until(
+    'the new instance is connected',
+    () => manager.instance !== first && connection.state === 'connected',
+    30_000,
+  );
+}
+
+/** The first snapshot of the newest instance was checked: one more "Sessions interrupted" line. */
+const checked = (setup: Setup, count: number) =>
+  until(
+    'the first snapshot of the new instance was checked',
+    () =>
+      setup.lines.filter((line) => line.startsWith('info Sessions interrupted')).length >= count,
+  );
 
 afterEach(async () => {
   await closeStacks();
@@ -23,7 +51,16 @@ describe.each(TARGETS)(
       const setup = await connect(binary, version);
       const { store, mock, connection, manager, recovery, actions, lines } = setup;
       const [cut, calm] = [await newSession(setup), await newSession(setup)];
-      mock.script({ kind: 'hang', when: fromUser('WORK') });
+      mock.script(
+        { kind: 'hang', when: fromUser('WORK') },
+        { kind: 'text', when: fromUser('CALM'), text: 'Done.' },
+      );
+      // `calm` has a completed turn: its record has `time.idle` after `time.busy`.
+      await connection.client?.prompt(calm, { text: 'CALM' });
+      await until('the calm turn ended', idle(setup, calm));
+      const calmTime = store.session(calm)?.time;
+      expect(calmTime?.busy).toBeDefined();
+      expect(calmTime?.idle ?? 0).toBeGreaterThanOrEqual(calmTime?.busy ?? Infinity);
       await connection.client?.prompt(cut, { text: 'WORK' });
       await until('the model was asked', () => mock.turns().some(fromUser('WORK')));
       await until('the running set has the session', () => recovery.runningIds.includes(cut));
@@ -45,7 +82,7 @@ describe.each(TARGETS)(
         () => store.displayStatus(cut) === 'interrupted',
       );
       // AC-1: only the session that worked; the other one keeps its status.
-      expect(store.displayStatus(calm)).toBe('idle');
+      expect(store.displayStatus(calm)).toBe('done');
       expect(store.hasFlag(calm, 'interrupted')).toBe(false);
       expect(lines).toContain('info Sessions interrupted when OpenCode ended: 1');
       expect(await connection.client?.activeSessions()).toEqual({});
@@ -63,9 +100,9 @@ describe.each(TARGETS)(
       mock.release();
     });
 
-    it('SPEC-INST-07: a reject without a message ends the turn as a cancel, never as interrupted', async () => {
+    it('SPEC-INST-07: a reject without a message ends the turn as a cancel, never as interrupted, also after a restart', async () => {
       const setup = await connect(binary, version);
-      const { store, mock, connection, recovery, sandbox } = setup;
+      const { store, mock, connection, recovery, sandbox, manager } = setup;
       // Reading `.env` asks (2.4.x default).
       writeFileSync(join(sandbox.work, '.env'), 'TOKEN=contract\n');
       const id = await newSession(setup);
@@ -84,6 +121,65 @@ describe.each(TARGETS)(
       expect(store.session(id)?.outcome).toBe('interrupted');
       expect(store.displayStatus(id)).toBe('cancelled');
       await until('the running set is empty', () => recovery.runningIds.length === 0);
+      // OpenCode writes neither `time.idle` nor `outcome` for this turn: its record looks like a
+      // cut-off turn. The stopped set has it, so after a restart (the running set is empty, only
+      // the fallback could mark it) the session is not interrupted.
+      await until('the stopped set has the session', () => recovery.stoppedIds.has(id));
+      await manager.restart();
+      await until('connected to the new instance', () => connection.state === 'connected', 30_000);
+      await checked(setup, 2);
+      const record = store.session(id);
+      expect(record?.time.busy).toBeDefined();
+      expect(record?.time.idle).toBeUndefined();
+      expect(record?.outcome).toBeUndefined();
+      expect(store.hasFlag(id, 'interrupted')).toBe(false);
+      expect(store.displayStatus(id)).toBe('idle');
+    });
+
+    it('SPEC-INST-07: the running set lost (an empty stored set), the fallback still marks the root that worked', async () => {
+      const setup = await connect(binary, version);
+      const { store, mock, connection, lines } = setup;
+      const id = await newSession(setup);
+      mock.script({ kind: 'hang', when: fromUser('WORK') });
+      await connection.client?.prompt(id, { text: 'WORK' });
+      await until('the model was asked', () => mock.turns().some(fromUser('WORK')));
+      await until('the session works', () => store.serverStatus(id) !== 'idle');
+      await kill(setup, () => setup.forgetStoredSets());
+      expect(setup.recovery.runningIds).toEqual([]);
+      await until('the session shows Interrupted', () => store.displayStatus(id) === 'interrupted');
+      expect(lines).toContain('info Sessions interrupted when OpenCode ended: 1');
+    });
+
+    it('SPEC-INST-07: a subagent that worked is marked through the running set (the fallback reads roots only); its idle parent is not', async () => {
+      const setup = await connect(binary, version);
+      const { store, mock, connection, recovery } = setup;
+      const parent = await newSession(setup);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started.' },
+        { kind: 'hang', when: fromUser('CHILD') },
+      );
+      await connection.client?.prompt(parent, { text: 'PARENT' });
+      await until('the subagent asked the model', () => mock.turns().some(fromUser('CHILD')));
+      await until('the parent turn ended', idle(setup, parent));
+      const child = store.descendants(parent)[0]?.id;
+      if (!child) throw new Error('no subagent');
+      await until(
+        'the running set has the subagent only',
+        () => recovery.runningIds.includes(child) && !recovery.runningIds.includes(parent),
+      );
+      await kill(setup);
+      await until(
+        'the subagent shows Interrupted',
+        () => store.displayStatus(child) === 'interrupted',
+      );
+      expect(store.hasFlag(parent, 'interrupted')).toBe(false);
+      // Continue is the main session's; the subagent refuses it.
+      expect((await setup.actions.continueInterrupted(child)).ok).toBe(false);
     });
 
     it('SPEC-INST-08 AC-2: Restart with 2 working sessions cancels both before the process ends; none shows Interrupted', async () => {

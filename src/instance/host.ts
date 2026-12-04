@@ -70,12 +70,13 @@ export class InstanceHost implements vscode.Disposable {
       check: (signal) => this.check(signal),
       spawn: (binary, signal) => this.spawn(binary, signal),
       // SPEC-INST-08: the working sessions are cancelled, children first, before the process ends.
-      beforeStop: async () => {
+      // A process that ends by itself meanwhile ends the wait.
+      beforeStop: async (instance) => {
         await this.recovery.prepareStop(async (sessionID) => {
           const client = this.connection.client;
           if (!client) throw new Error('not connected');
           await client.interrupt(sessionID);
-        });
+        }, instance.exited);
       },
       log: this.logger,
     });
@@ -99,6 +100,13 @@ export class InstanceHost implements vscode.Disposable {
         load: () => workspaceState.get(WORKSPACE_STATE.stoppedSessions),
         save: (stopped) => workspaceState.update(WORKSPACE_STATE.stoppedSessions, stopped),
       },
+      interrupted: {
+        load: () => workspaceState.get(WORKSPACE_STATE.interruptedSessions),
+        save: (marked) => workspaceState.update(WORKSPACE_STATE.interruptedSessions, marked),
+      },
+      // An empty window shares its database (`no-workspace.db`) with every other empty window:
+      // another window's working session would look interrupted here (OS-5). Nothing is detected.
+      detect: context.storageUri !== undefined,
       log: this.logger,
     });
     this.providers = new ProviderCheck({
@@ -195,9 +203,10 @@ export class InstanceHost implements vscode.Disposable {
   }
 
   async dispose(): Promise<void> {
-    await this.manager.dispose();
-    // The running set as it was when the instance ended: the next window marks those sessions.
+    // First the running set as it is now: the kill wait of the manager can outlast the window, and
+    // the next window marks those sessions.
     await this.recovery.dispose();
+    await this.manager.dispose();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.server?.dispose();
   }

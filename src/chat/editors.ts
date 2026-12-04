@@ -617,7 +617,7 @@ export class ChatEditors implements vscode.Disposable {
     this.open(sessionID);
     const chat = this.panels.get(sessionID);
     const outcome = await this.act((a) => a.continueInterrupted(sessionID));
-    if (chat) this.postResult(chat, 'retry', outcome);
+    if (chat) this.postResult(chat, 'continue', outcome);
   }
 
   /**

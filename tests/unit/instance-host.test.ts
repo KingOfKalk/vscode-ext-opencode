@@ -335,3 +335,38 @@ describe('Stop Server and Restart Server (SPEC-INST-08)', () => {
     expect(current.manager.instance?.pid).not.toBe(next?.pid);
   });
 });
+
+describe('interrupted sessions in the host (SPEC-INST-07, -08)', () => {
+  it('a window without a folder (no workspace storage) detects nothing; with one it does', () => {
+    expect(createHost().recovery.detects).toBe(true);
+    const empty = { ...context(), storageUri: undefined } as unknown as vscode.ExtensionContext;
+    const other = new InstanceHost(empty);
+    try {
+      expect(other.recovery.detects).toBe(false);
+    } finally {
+      void other.dispose();
+    }
+  });
+
+  it('deactivate writes the running set before the instance ends', async () => {
+    const current = createHost();
+    const order: string[] = [];
+    const recovery = vi.spyOn(current.recovery, 'dispose');
+    const manager = vi.spyOn(current.manager, 'dispose');
+    recovery.mockImplementation(() => {
+      order.push('recovery');
+      return Promise.resolve();
+    });
+    manager.mockImplementation(() => {
+      order.push('manager');
+      return Promise.resolve();
+    });
+    await current.dispose();
+    host = undefined;
+    expect(order).toEqual(['recovery', 'manager']);
+    recovery.mockRestore();
+    manager.mockRestore();
+    await current.manager.dispose();
+    await current.recovery.dispose();
+  });
+});
