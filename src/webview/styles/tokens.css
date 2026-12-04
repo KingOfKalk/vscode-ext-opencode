@@ -23,6 +23,14 @@
   --oc-checkbox-size: 16px;
   --oc-checkbox-tick: 2px;
 
+  /*
+   * The space between the steps of an answer: one line between a text, Thinking, a note or the
+   * error block and its neighbour, and a small one between two tool calls in a row, like a list.
+   * A paragraph inside a step keeps --oc-space-2.
+   */
+  --oc-step-gap: 1lh;
+  --oc-tool-gap: var(--oc-space-2);
+
   /* One row, as tall as a row of VS Code's lists and trees. */
   --oc-row-height: 22px;
 

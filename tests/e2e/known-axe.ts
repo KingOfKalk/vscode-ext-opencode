@@ -203,6 +203,8 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-icon',
     'chat.tool-status-icon',
   ],
+  // The step spacing (#109) shows the end of its history, a long text: its steps are scrolled away.
+  steps: ['chat.status-icon'],
   buttons: [
     'chat.copy-icon',
     'chat.disclosure-icon',

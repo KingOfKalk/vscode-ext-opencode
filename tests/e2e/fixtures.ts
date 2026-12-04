@@ -1151,6 +1151,117 @@ const colours: Fixture = {
 };
 
 /** A Stop is under way (SPEC-CHAT-07): Stop and the Stop of a question say "Stopping..." */
+
+/**
+ * The space between the steps of an answer (issue #109): text after text, after tools and before
+ * them, Thinking between tools, 30 tool calls in a row and across the messages of one turn, a
+ * note and the error block after a tool call, an answer of one step, and a very long text.
+ */
+const STEP_CALLS = (prefix: string, count: number, extra: Partial<ViewTool> = {}): ViewTool[] =>
+  Array.from({ length: count }, (_, index) =>
+    tool({
+      id: `${prefix}${String(index)}`,
+      name: 'read',
+      status: 'completed',
+      icon: 'file',
+      target: `src/file-${String(index)}.ts`,
+      input: '{}',
+      duration: 20,
+      ...extra,
+    }),
+  );
+const stepText = (text: string): ViewPart => ({ kind: 'text', text, state: 'done' });
+const stepThinking = (text: string): ViewPart => ({
+  kind: 'reasoning',
+  text,
+  state: 'done',
+  duration: 1200,
+});
+
+/** The messages of the steps fixture, and how many there are (the test counts them). */
+export const STEPS_MESSAGES: ViewMessage[] = [
+  user('msg_u1', 'Show me every kind of step'),
+  // One turn of four messages: text, tools, Thinking between tools, tools across the messages.
+  {
+    id: 'msg_a1',
+    role: 'assistant',
+    parts: [
+      stepText('First I look at the build.'),
+      stepText('Then I read the files.'),
+      ...STEP_CALLS('a1_', 2),
+      tool({
+        id: 'a1_sub',
+        name: 'task',
+        status: 'completed',
+        icon: 'organization',
+        target: 'Find the other callers',
+        subagent: 'done',
+        duration: 8300,
+      }),
+      stepThinking('The bundle option is off.'),
+      ...STEP_CALLS('a1_t', 1),
+      stepText('The bundle option is off.\n\nSo I change it.'),
+      stepThinking('Is anything else wrong?'),
+      stepText('Nothing else.'),
+    ],
+  },
+  { id: 'msg_a2', role: 'assistant', parts: STEP_CALLS('a2_', 2) },
+  { id: 'msg_a3', role: 'assistant', parts: STEP_CALLS('a3_', 1) },
+  {
+    id: 'msg_a4',
+    role: 'assistant',
+    parts: [stepThinking('Now check it.'), ...STEP_CALLS('a4_', 1)],
+  },
+  { id: 'msg_a5', role: 'assistant', parts: [stepText('All checked.')] },
+  user('msg_u2', 'And now the whole repository'),
+  // 30 tool calls in a row, then one text.
+  {
+    id: 'msg_b1',
+    role: 'assistant',
+    parts: [...STEP_CALLS('b1_', 30), stepText('Read all 30 files.')],
+  },
+  user('msg_u3', 'Change it'),
+  // A tool call, then the error block; the interrupted note and Cancelled after a tool call.
+  {
+    id: 'msg_c1',
+    role: 'assistant',
+    parts: STEP_CALLS('c1_', 2),
+    error: {
+      cause: 'Authentication with the provider failed',
+      message: '401',
+      type: 'provider.auth',
+    },
+  },
+  user('msg_u4', 'Try again'),
+  { id: 'msg_d1', role: 'assistant', incomplete: true, parts: STEP_CALLS('d1_', 1) },
+  { id: 'msg_d2', role: 'assistant', cancelled: true, parts: STEP_CALLS('d2_', 2) },
+  user('msg_u5', 'Hi'),
+  // An answer of one step, and one very long text.
+  { id: 'msg_e1', role: 'assistant', parts: [stepText('Hi!')] },
+  user('msg_u6', 'Write a lot'),
+  {
+    id: 'msg_f1',
+    role: 'assistant',
+    parts: [
+      stepText(
+        Array.from(
+          { length: 40 },
+          (_, index) => `Paragraph ${String(index + 1)}: ${'long '.repeat(150)}`,
+        ).join('\n\n'),
+      ),
+    ],
+  },
+];
+
+const stepSpacing: Fixture = {
+  name: 'steps',
+  steps: [
+    {
+      label: 'every kind of step, in a row',
+      message: init({ messages: STEPS_MESSAGES }),
+    },
+  ],
+};
 export const STOPPING: HostMessage = patch({
   session: session({
     ...WORKING,
@@ -1169,4 +1280,5 @@ export const FIXTURES: Fixture[] = [
   history,
   quotes,
   colours,
+  stepSpacing,
 ];

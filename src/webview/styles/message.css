@@ -11,7 +11,8 @@
 }
 
 .oc-message-user {
-  padding: var(--oc-space-4) 0 var(--oc-space-3);
+  /* The space before a new turn: more than one line between the steps (--oc-step-gap). */
+  padding: var(--oc-space-6) 0 var(--oc-space-3);
 
   & > .oc-text {
     margin: 0;
@@ -24,15 +25,40 @@
 
 /*
  * One step of the agent: the steps of a turn follow each other on one line, also across messages,
- * so the space between them is inside the message (padding), not between them.
+ * so the space between them is inside the message, not between them. Between two steps it is one
+ * line (--oc-step-gap), between two tool calls in a row less (--oc-tool-gap): a margin above the
+ * second step, its dot moves with it. The last step of a message ends with a small padding; if
+ * another answer message follows, that is the space to its first step.
  */
 .oc-message-assistant {
   display: flex;
   flex-direction: column;
-  gap: var(--oc-space-2);
   margin-left: var(--oc-space-1);
   padding: 0 0 var(--oc-space-2) var(--oc-timeline-indent);
   border-left: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+
+  & > .oc-step + .oc-step {
+    margin-top: var(--oc-step-gap);
+  }
+
+  /* A step with nothing to show (an empty text is hidden) is no step: no space above the next. */
+  & > :not(.oc-step) + .oc-step[hidden] + .oc-step {
+    margin-top: 0;
+  }
+
+  & > .oc-tool + .oc-tool,
+  & > .oc-tool + .oc-step[hidden] + .oc-tool {
+    margin-top: var(--oc-tool-gap);
+  }
+
+  /* The next message of the turn goes on with its first step: one line, or the tool gap. */
+  &:has(+ .oc-message-assistant) {
+    padding-bottom: var(--oc-step-gap);
+  }
+
+  &:has(> .oc-tool:last-child):has(+ .oc-message-assistant > :not(.oc-step) + .oc-tool) {
+    padding-bottom: var(--oc-tool-gap);
+  }
 }
 
 /* Plain text as written: line breaks stay, long words wrap. */

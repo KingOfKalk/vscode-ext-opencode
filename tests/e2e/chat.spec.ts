@@ -25,8 +25,15 @@ import {
   parseComputed,
   strayColours,
 } from './colors';
-import { PROTOCOL } from '../../src/chat/protocol';
-import { FIXTURES, MANY_PENDING, pendingMessage, SQUEEZED, STOPPING } from './fixtures';
+import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
+import {
+  FIXTURES,
+  MANY_PENDING,
+  pendingMessage,
+  SQUEEZED,
+  STEPS_MESSAGES,
+  STOPPING,
+} from './fixtures';
 import {
   type Finding,
   INCOMPLETE_DECISIONS,
@@ -1121,6 +1128,177 @@ test.describe('check mark after Copy (issue #107)', () => {
     });
   }
 });
+
+/** One step of an answer as the page lays it out (issue #109). */
+interface StepBox {
+  kind: string;
+  message: string;
+  top: number;
+  bottom: number;
+  /** The line height of the step, which is what `1lh` is there. */
+  line: number;
+  /** The dot's centre, and the centre of the first line or row the step's content has. */
+  dotY: number;
+  firstY: number;
+  dotX: number;
+  /** Where the timeline of the message runs: the middle of its left border. */
+  lineX: number;
+}
+
+/** The steps of the answers on the page, in order, and what lies between them (issue #109). */
+function stepBoxes(): {
+  steps: StepBox[];
+  articles: number;
+  seams: { above: number; below: number }[];
+  userGaps: number[];
+} {
+  const assistant = [...document.querySelectorAll<HTMLElement>('.oc-message-assistant')];
+  const steps: StepBox[] = [];
+  for (const article of assistant) {
+    const box = article.getBoundingClientRect();
+    const border = Number.parseFloat(getComputedStyle(article).borderLeftWidth);
+    for (const step of article.querySelectorAll<HTMLElement>(':scope > .oc-step')) {
+      if (step.hidden) continue;
+      const rect = step.getBoundingClientRect();
+      const dot = step.querySelector<HTMLElement>(':scope > .oc-dot')?.getBoundingClientRect();
+      // A note is its text: no element but its dot.
+      const first = step.querySelector<HTMLElement>(':scope > :not(.oc-dot)') ?? step;
+      const line = Number.parseFloat(getComputedStyle(step).lineHeight);
+      // A row (a button, the plain row of Thinking) is centred on itself, a text on its first line.
+      const row = first?.querySelector<HTMLElement>('.oc-disclosure') ?? first;
+      const rowLike =
+        first !== null &&
+        (row !== first ||
+          first.classList.contains('oc-reasoning-row') ||
+          first.tagName === 'BUTTON');
+      const target = (rowLike ? row : first)?.getBoundingClientRect();
+      steps.push({
+        kind: step.dataset.ocId ?? '',
+        message: article.dataset.messageId ?? '',
+        top: rect.top,
+        bottom: rect.bottom,
+        line,
+        dotY: dot ? dot.top + dot.height / 2 : Number.NaN,
+        dotX: dot ? dot.left + dot.width / 2 : Number.NaN,
+        firstY: target
+          ? rowLike
+            ? target.top + target.height / 2
+            : target.top + line / 2
+          : Number.NaN,
+        lineX: box.left + border / 2,
+      });
+    }
+  }
+  // The timeline between two answer messages of a turn: no hole, no overlap.
+  const seams: { above: number; below: number }[] = [];
+  for (const article of assistant) {
+    const next = article.nextElementSibling;
+    if (next?.classList.contains('oc-message-assistant')) {
+      seams.push({
+        above: article.getBoundingClientRect().bottom,
+        below: next.getBoundingClientRect().top,
+      });
+    }
+  }
+  // From the last step of an answer to the box of the next user message.
+  const userGaps: number[] = [];
+  for (const article of assistant) {
+    const next = article.nextElementSibling;
+    const last = [...article.querySelectorAll<HTMLElement>(':scope > .oc-step')]
+      .filter((step) => !step.hidden)
+      .pop();
+    const box = next?.classList.contains('oc-message-user')
+      ? next.querySelector('.oc-text')
+      : undefined;
+    if (last && box)
+      userGaps.push(box.getBoundingClientRect().top - last.getBoundingClientRect().bottom);
+  }
+  return { steps, articles: assistant.length, seams, userGaps };
+}
+
+test.describe('space between the steps of an answer (issue #109)', () => {
+  const TOOL_KIND = 'chat.tool-part';
+  for (const theme of THEMES) {
+    test(`one line between steps, 8 px between tool calls, 24 px before a user message, the timeline unbroken in ${theme.name}`, async ({
+      page,
+    }) => {
+      // Tall, so that the virtualized history renders every message.
+      await page.setViewportSize({ width: 900, height: 9000 });
+      const chat = await openChat(page, theme);
+      await chat.send(
+        FIXTURES.find((fixture) => fixture.name === 'steps')?.steps[0]?.message as HostMessage,
+      );
+      await settle(page);
+      const { steps, articles, seams, userGaps } = await page.evaluate(stepBoxes);
+      const assistants = STEPS_MESSAGES.filter((message) => message.role === 'assistant');
+      expect(articles, 'every answer message is rendered').toBe(assistants.length);
+      expect(steps.length, 'every step is measured').toBe(
+        assistants.reduce(
+          (count, message) =>
+            count +
+            (message.parts?.length ?? 0) +
+            [message.incomplete, message.cancelled, message.error].filter(Boolean).length,
+          0,
+        ),
+      );
+      const gaps = steps.slice(1).map((step, index) => {
+        const before = steps[index] as StepBox;
+        // Another turn (a user message between): not a step gap.
+        const turn = userBetween(before.message, step.message);
+        return {
+          before: before.kind,
+          after: step.kind,
+          gap: step.top - before.bottom,
+          line: step.line,
+          turn,
+        };
+      });
+      let tools = 0;
+      let lines = 0;
+      for (const { before, after, gap, line, turn } of gaps) {
+        if (turn) continue;
+        if (before === TOOL_KIND && after === TOOL_KIND) {
+          tools += 1;
+          expect(gap, `${before} then ${after}`).toBeCloseTo(8, 0);
+        } else {
+          lines += 1;
+          expect(gap, `${before} then ${after}`).toBeCloseTo(line, 0);
+        }
+      }
+      // 30 tool calls in a row are 29 gaps; every other pair is one line.
+      expect(tools).toBeGreaterThanOrEqual(35);
+      expect(lines).toBeGreaterThanOrEqual(15);
+      // A new turn: the small tail of the answer and 24 px.
+      expect(userGaps.length).toBeGreaterThanOrEqual(5);
+      for (const gap of userGaps) expect(gap).toBeCloseTo(8 + 24, 0);
+      // The timeline: each message ends where the next starts, and every dot sits on the line and
+      // level with the first line of its step.
+      for (const { above, below } of seams) expect(below).toBeCloseTo(above, 1);
+      for (const step of steps) {
+        expect(step.dotX, `dot of ${step.kind} on the line`).toBeCloseTo(step.lineX, 0);
+        expect(step.dotY, `dot of ${step.kind} level with its first line`).toBeCloseTo(
+          step.firstY,
+          0,
+        );
+      }
+      // No gap above the first step of a turn's first message, nor the one of an answer of one step.
+      mkdirSync(SCREENSHOTS, { recursive: true });
+      await page.screenshot({
+        path: join(SCREENSHOTS, `step-spacing--${theme.slug}.png`),
+        animations: 'disabled',
+      });
+      await expectClean(chat);
+    });
+  }
+});
+
+/** Whether a user message lies between two assistant messages of the steps fixture. */
+function userBetween(from: string, to: string): boolean {
+  if (from === to) return false;
+  const ids = STEPS_MESSAGES.map((message) => message.id);
+  const between = STEPS_MESSAGES.slice(ids.indexOf(from), ids.indexOf(to));
+  return between.some((message) => message.role === 'user');
+}
 
 /**
  * The loud palette with the classes VS Code puts on `body` for light and high contrast themes, all
