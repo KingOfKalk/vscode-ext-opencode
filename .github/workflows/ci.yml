@@ -412,6 +412,8 @@ jobs:
   # The real chat page in Chromium (Playwright): its content security policy, the colour check in a
   # loud test palette, axe and screenshots in Dark Modern, Light Modern, Dark High Contrast and Light
   # High Contrast (SPEC-DIST-05, SPEC-CHAT-11, SPEC-CHAT-17).
+  # It also draws the labelled UI screenshots of docs/ui/ again and fails if their manifest differs from
+  # the committed one (issue #110; no pixels).
   # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
   e2e:
     name: E2E
@@ -458,6 +460,19 @@ jobs:
         env:
           E2E_NO_SANDBOX: '1'
         run: npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/logs/e2e.log"
+      # The labelled screenshots of docs/ui/ (issue #110): drawn again into ui-docs-output/, and the
+      # manifest (the IDs each image shows, the state it was taken in) must be the committed one; every
+      # webview ID of docs/ui-elements.md must be in an image and no image may be above 150 KB. Pixels
+      # are not compared: fonts differ between machines. Regenerate with `npm run docs:ui`.
+      - name: Draw the UI screenshots
+        id: uidocs
+        env:
+          E2E_NO_SANDBOX: '1'
+          UI_DOCS_OUT: ui-docs-output
+        run: npm run docs:ui 2>&1 | tee "$RUNNER_TEMP/logs/ui-docs.log"
+      - name: Check the UI screenshots
+        id: uicheck
+        run: node scripts/check-ui-docs.mjs --fresh ui-docs-output 2>&1 | tee "$RUNNER_TEMP/logs/ui-check.log"
       # Screenshots of every state in the five themes, for a look by eye: no visual diff.
       - name: Upload the screenshots
         id: upload
@@ -468,6 +483,16 @@ jobs:
           path: e2e-output/
           if-no-files-found: warn
           retention-days: 14
+      # The fresh labelled screenshots, for a look by eye next to the committed ones.
+      - name: Upload the UI screenshots
+        id: uiupload
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots
+          path: ui-docs-output/
+          if-no-files-found: warn
+          retention-days: 14
       - name: Job summary
         if: ${{ !cancelled() }}
         env:
@@ -475,7 +500,10 @@ jobs:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           BROWSER_OUTCOME: ${{ steps.browser.outcome }}
           E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          UIDOCS_OUTCOME: ${{ steps.uidocs.outcome }}
+          UICHECK_OUTCOME: ${{ steps.uicheck.outcome }}
           UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          UIUPLOAD_OUTCOME: ${{ steps.uiupload.outcome }}
           PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
         run: |
           node scripts/ci-summary.mjs steps --title "E2E" \
@@ -483,7 +511,10 @@ jobs:
             --step "Build=$BUILD_OUTCOME=$RUNNER_TEMP/logs/build.log" \
             --step "Install Chromium=$BROWSER_OUTCOME=$RUNNER_TEMP/logs/browser.log" \
             --step "E2E tests=$E2E_OUTCOME=$RUNNER_TEMP/logs/e2e.log" \
+            --step "Draw the UI screenshots=$UIDOCS_OUTCOME=$RUNNER_TEMP/logs/ui-docs.log" \
+            --step "Check the UI screenshots=$UICHECK_OUTCOME=$RUNNER_TEMP/logs/ui-check.log" \
             --step "Upload the screenshots=$UPLOAD_OUTCOME=" \
+            --step "Upload the UI screenshots=$UIUPLOAD_OUTCOME=" \
             >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$PLAYWRIGHT_VERSION" ]; then
             printf '\nPlaywright %s, Chromium\n' "$PLAYWRIGHT_VERSION" >> "$GITHUB_STEP_SUMMARY"
