@@ -78,7 +78,7 @@ Each job writes a summary. Run `npm run check` locally first; `npm run test:smok
 A second build of the same commit with commands for manual checks (SPEC-DIST-06, issue #87). It is never released: the release workflow does not build it, and `check:vsix` without `--dev` fails on any dev code in a release `.vsix`.
 
 - **Get it:** the artifact `vsix-dev-<sha7>` of the `Build` job (7 days), or locally `npm run package:dev` (after `npm ci`), which writes `dev-vscode-ext-opencode-<version>.vsix` next to the release file. `npm run build:dev` builds `dist/` only. `npm run package` and `npm run build` always build the release again.
-- **Install:** **Extensions: Install from VSIX...** (or `code --install-extension <file>`), then reload the window. It has the same extension ID as the release, so it replaces an installed release; install the release `.vsix` again to go back.
+- **Install:** **Extensions: Install from VSIX...** (or `code --install-extension <file>`), then reload the window. It keeps the release's extension ID (`publisher.name`), so installing it replaces the installed release (VS Code shows no second extension) and shares its state: settings, the stored state of the chat editors and the log. To go back, install the release `.vsix` again (**Extensions: Install from VSIX...**) and reload the window.
 - **Tell it apart:** the Extensions view calls it **OpenCode (dev build)**, **OpenCode: Show Version** says `(dev build <sha7>)` and the log says so at activation, and the Command Palette has the category **OpenCode Dev**. A release has none of that.
 - **Commands** (Command Palette, English only):
   - **OpenCode Dev: Show Element IDs** labels every `data-oc-id` of the active chat editor (run it again to hide the labels).

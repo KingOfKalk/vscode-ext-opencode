@@ -4,6 +4,7 @@
 // per message type, and every string in it passes `safeId`. The number of lines is bounded: a
 // burst is counted, not written.
 import type { ChatTap } from '../chat/editors';
+import { DEV_MESSAGE_TYPE } from './messages';
 import { count, oneOf, safeId } from './safe';
 
 /** In front of every line, and in the dev bundle only: scripts/check-vsix.mjs looks for it. */
@@ -25,7 +26,7 @@ const TO_WEBVIEW = [
   'addDraft',
   'run',
   'result',
-  'dev',
+  DEV_MESSAGE_TYPE,
 ] as const;
 /** Webview to host. */
 const FROM_WEBVIEW = [
@@ -100,7 +101,7 @@ function details(type: string, message: Record<string, unknown>): string[] {
         ...field('action', message.action),
         ...(typeof message.ok === 'boolean' ? [`ok=${String(message.ok)}`] : []),
       ];
-    case 'dev':
+    case DEV_MESSAGE_TYPE:
       return field('action', message.action);
     case 'send':
     case 'cancel':

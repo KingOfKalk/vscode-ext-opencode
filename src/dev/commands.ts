@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import type { Logger } from '../log/logger';
 import type { SessionStore } from '../store/store';
 import manifest from './manifest.json';
-import type { DevMessage } from './messages';
+import { DEV_MESSAGE_TYPE, type DevMessage } from './messages';
 import { ProtocolLog } from './protocolLog';
 import { dumpStore } from './storeDump';
 
@@ -45,10 +45,10 @@ export function registerDevCommands(deps: DevDeps): vscode.Disposable[] {
   };
   return [
     vscode.commands.registerCommand(command('showElementIds'), () =>
-      toActive({ type: 'dev', action: 'showElementIds' }),
+      toActive({ type: DEV_MESSAGE_TYPE, action: 'showElementIds' }),
     ),
     vscode.commands.registerCommand(command('toggleLoudPalette'), () =>
-      toActive({ type: 'dev', action: 'toggleLoudPalette' }),
+      toActive({ type: DEV_MESSAGE_TYPE, action: 'toggleLoudPalette' }),
     ),
     vscode.commands.registerCommand(command('logProtocol'), () => {
       const on = deps.protocolLog.toggle();

@@ -1359,6 +1359,32 @@ describe('ChatEditors', () => {
       ).toBe(false);
     });
 
+    it('keeps every real message when the tap throws, in both directions (0, 1, n)', async () => {
+      tap.toWebview.mockImplementation(() => {
+        throw new Error('describe failed');
+      });
+      tap.fromWebview.mockImplementation(() => {
+        throw new Error('logger failed');
+      });
+      await openers.open('ses_a');
+      // From the webview: the message still gets to the host, so the page still gets its init.
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())).toHaveLength(1);
+      expect(tap.fromWebview).toHaveBeenCalledTimes(1);
+      // To the webview: the message is still posted, however often the tap throws.
+      panel().setState({ active: true });
+      for (let index = 0; index < 50; index++) {
+        expect(editors.postToActive({ type: 'dev', index })).toBe(true);
+      }
+      const devs = panel().webview.posted.filter(
+        (message) => (message as { type: string }).type === 'dev',
+      );
+      expect(devs).toHaveLength(50);
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Later' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(panel().title).toContain('Later');
+    });
+
     it('works without a tap (every build but the dev build)', async () => {
       editors.dispose();
       editors = new ChatEditors({

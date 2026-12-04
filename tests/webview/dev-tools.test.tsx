@@ -10,6 +10,7 @@ import {
   createElementIds,
   ELEMENT_IDS_MARKER,
   MAX_LABELS,
+  REDRAW_MS,
 } from '../../src/webview/dev/elementIds';
 import { installDevTools } from '../../src/webview/dev';
 import { createLoudPalette, PALETTE_MARKER } from '../../src/webview/dev/loudPalette';
@@ -176,6 +177,121 @@ describe('Show Element IDs (SPEC-DIST-06)', () => {
   });
 });
 
+describe('Show Element IDs does not thrash the layout (SPEC-DIST-06)', () => {
+  it('reads every box first, then writes once, with one fragment', () => {
+    const events: string[] = [];
+    const written: unknown[] = [];
+    for (let index = 0; index < 20; index++) {
+      const el = element(`chat.row.${String(index)}`, {
+        left: 0,
+        top: index * 20,
+        width: 50,
+        height: 20,
+      });
+      const box = el.getBoundingClientRect.bind(el);
+      el.getBoundingClientRect = () => {
+        events.push('read');
+        return box();
+      };
+    }
+    const target = document.createElement('div');
+    document.body.append(target);
+    const replace = target.replaceChildren.bind(target);
+    target.replaceChildren = (...nodes) => {
+      events.push('write');
+      written.push(...nodes);
+      replace(...nodes);
+    };
+    target.append = () => {
+      events.push('append');
+    };
+    drawLabels(document, window, target);
+    expect(events).toEqual([...Array<string>(20).fill('read'), 'write']);
+    expect(written).toHaveLength(1);
+    expect(written[0]).toBeInstanceOf(DocumentFragment);
+    expect(target.children).toHaveLength(21);
+  });
+
+  describe('redraws', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(100_000);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const draws = () => {
+      const target = overlay();
+      if (!target) throw new Error('no overlay');
+      const spy = vi.spyOn(target, 'replaceChildren');
+      return () => spy.mock.calls.length;
+    };
+
+    it('about four a second at most, however often the page changes, and ends up current', async () => {
+      createElementIds(document, window).toggle();
+      const count = draws();
+      for (let index = 0; index < 100; index++) {
+        element(`chat.part.${String(index)}`, { left: 0, top: index, width: 10, height: 1 });
+        await vi.advanceTimersByTimeAsync(10);
+      }
+      // 100 changes in one second.
+      expect(count()).toBeGreaterThanOrEqual(3);
+      expect(count()).toBeLessThanOrEqual(5);
+      await vi.advanceTimersByTimeAsync(2 * REDRAW_MS);
+      expect(labels()).toHaveLength(100);
+    });
+
+    it('0, 1: one change draws once, no change draws nothing', async () => {
+      createElementIds(document, window).toggle();
+      const count = draws();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(count()).toBe(0);
+      element('chat.one', { left: 0, top: 0, width: 10, height: 10 });
+      await vi.advanceTimersByTimeAsync(2 * REDRAW_MS);
+      expect(count()).toBe(1);
+      expect(labels().map((label) => label.textContent)).toEqual(['chat.one']);
+    });
+
+    it('ignores what the overlay does to itself: no redraw without a change of the page', async () => {
+      element('chat.input', { left: 0, top: 0, width: 10, height: 10 });
+      createElementIds(document, window).toggle();
+      const count = draws();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(count()).toBe(0);
+      // A change inside the overlay (a label restyled) is no change of the page either.
+      labels()[0]?.setAttribute('class', 'x');
+      overlay()?.append(document.createElement('span'));
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(count()).toBe(0);
+    });
+
+    it('draws on a change of an attribute that moves things, not on any other attribute', async () => {
+      const el = element('chat.input', { left: 0, top: 0, width: 10, height: 10 });
+      createElementIds(document, window).toggle();
+      const count = draws();
+      el.setAttribute('title', 'a tooltip');
+      el.setAttribute('aria-label', 'a name');
+      await vi.advanceTimersByTimeAsync(2 * REDRAW_MS);
+      expect(count()).toBe(0);
+      el.setAttribute('class', 'wide');
+      await vi.advanceTimersByTimeAsync(2 * REDRAW_MS);
+      expect(count()).toBe(1);
+    });
+
+    it('stops its timers when hidden: no redraw after', async () => {
+      const ids = createElementIds(document, window);
+      ids.toggle();
+      element('late.one', { left: 0, top: 0, width: 10, height: 10 });
+      await Promise.resolve();
+      ids.toggle();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(overlay()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+});
+
 describe('Toggle Loud Palette (SPEC-DIST-06)', () => {
   const VARIABLES = [
     '--vscode-editor-background',
@@ -247,19 +363,20 @@ describe('installDevTools', () => {
   });
 
   it('shows the element IDs and sets the palette on the dev messages of the host', () => {
-    post({ type: 'dev', action: 'showElementIds' });
+    post({ type: 'oc-dev-message', action: 'showElementIds' });
     expect(overlay()).not.toBeNull();
-    post({ type: 'dev', action: 'showElementIds' });
+    post({ type: 'oc-dev-message', action: 'showElementIds' });
     expect(overlay()).toBeNull();
-    post({ type: 'dev', action: 'toggleLoudPalette' });
+    post({ type: 'oc-dev-message', action: 'toggleLoudPalette' });
     expect(document.documentElement.hasAttribute(PALETTE_MARKER)).toBe(true);
-    post({ type: 'dev', action: 'toggleLoudPalette' });
+    post({ type: 'oc-dev-message', action: 'toggleLoudPalette' });
     expect(document.documentElement.hasAttribute(PALETTE_MARKER)).toBe(false);
   });
 
   it.each([
-    { type: 'dev' },
-    { type: 'dev', action: 'other' },
+    { type: 'oc-dev-message' },
+    { type: 'oc-dev-message', action: 'other' },
+    { type: 'dev', action: 'showElementIds' },
     { type: 'init', protocol: 3 },
     { action: 'showElementIds' },
     'dev',
@@ -273,7 +390,7 @@ describe('installDevTools', () => {
 
   it('stops listening', () => {
     stop();
-    post({ type: 'dev', action: 'showElementIds' });
+    post({ type: 'oc-dev-message', action: 'showElementIds' });
     expect(overlay()).toBeNull();
   });
 });

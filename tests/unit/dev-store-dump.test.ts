@@ -1,6 +1,17 @@
 // SPEC-DIST-06, SPEC-PLAT-04: the dev command "Dump Store" writes IDs, statuses, counts and types,
-// never user content. A canary with a space and a slash stands in for every kind of content; none
-// may reach the dump, and a field the store gets later stays out until the dump names it.
+// never user content. A canary stands in for every kind of content; none may reach the dump, and a
+// field the store gets later stays out until the dump names it.
+//
+// A canary that `safeId` would reject (a space, a slash) proves little: it never gets through, whatever
+// the routing. So every kind of content is also tried as a canary that is shaped like an ID (a word,
+// an API key, 40 hex characters, base64url), which `safeId` lets through: only the dump leaving the
+// field out keeps it out. And a mutation test proves that: it writes a leak into the dump source
+// (`title: safeId(session.title)`, ...) and the canary check must catch each one.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { runInThisContext } from 'node:vm';
+import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import type { Json } from '../../src/api/json';
 import { dumpStore, LIMITS, type StoreDump } from '../../src/dev/storeDump';
@@ -9,85 +20,106 @@ import { SessionStore } from '../../src/store/store';
 
 const log = { debug: () => undefined, warn: () => undefined };
 
-/** Content that is no ID: it has a space and a slash, so not even `safeId` would let it through. */
-const canary = (kind: string) => `secret plan /canary-${kind}`;
+/** Every kind of content a store holds, each with a canary of its own. */
+const KINDS = [
+  'prompt',
+  'session title',
+  'directory',
+  'agent',
+  'model ID',
+  'session metadata',
+  'assistant text',
+  'reasoning',
+  'tool input',
+  'tool output',
+  'tool error message',
+  'tool metadata',
+  'unknown part',
+  'assistant error message',
+  'other message',
+  'queued prompt',
+  'permission target',
+  'permission save pattern',
+  'permission message',
+  'form title',
+  'form field',
+  'form answer',
+  'form metadata',
+  'file path',
+] as const;
 
-const CANARIES = {
-  prompt: canary('prompt'),
-  'session title': canary('session-title'),
-  directory: canary('directory'),
-  agent: canary('agent'),
-  'model ID': canary('model'),
-  'session metadata': canary('session-metadata'),
-  'assistant text': canary('assistant-text'),
-  reasoning: canary('reasoning'),
-  'tool input': canary('tool-input'),
-  'tool output': canary('tool-output'),
-  'tool error message': canary('tool-error'),
-  'tool metadata': canary('tool-metadata'),
-  'unknown part': canary('unknown-part'),
-  'assistant error message': canary('assistant-error'),
-  'other message': canary('other-message'),
-  'queued prompt': canary('queued-prompt'),
-  'permission target': canary('permission-target'),
-  'permission save pattern': canary('permission-save'),
-  'permission message': canary('permission-message'),
-  'form title': canary('form-title'),
-  'form field': canary('form-field'),
-  'form answer': canary('form-answer'),
-  'form metadata': canary('form-metadata'),
-  'file path': canary('file-path'),
-} as const;
+type Kind = (typeof KINDS)[number];
+type Canaries = Record<Kind, string>;
 
-function session(id: string, extra: Json = {}): Json {
+const words = (kind: string) =>
+  kind.split(' ').map((word) => word[0]?.toUpperCase() + word.slice(1));
+
+/** How a canary is written: the first has a space and a slash, the others pass `safeId`. */
+const STYLES: Record<string, (kind: string) => string> = {
+  'text with a space and a slash': (kind) => `secret plan /canary-${kind.replaceAll(' ', '-')}`,
+  'ID-shaped word': (kind) => `canary${words(kind).join('')}X1`,
+  'API-key-shaped': (kind) => `sk-canary_${kind.replaceAll(' ', '_')}_0123456789abcdef`,
+  '40 hex characters': (kind) => `c4a${createHash('sha1').update(kind).digest('hex').slice(0, 37)}`,
+  base64url: (kind) => Buffer.from(`canary ${kind}`).toString('base64url'),
+};
+
+const canaries = (style: string): Canaries =>
+  Object.fromEntries(KINDS.map((kind) => [kind, STYLES[style]?.(kind) ?? ''])) as Canaries;
+
+const PLAIN = canaries('text with a space and a slash');
+
+function session(id: string, c: Canaries, extra: Json = {}): Json {
   return {
     id,
-    title: CANARIES['session title'],
-    location: { directory: CANARIES.directory },
-    agent: CANARIES.agent,
-    model: { id: CANARIES['model ID'], providerID: 'mock' },
-    metadata: { note: CANARIES['session metadata'] },
+    title: c['session title'],
+    location: { directory: c.directory },
+    agent: c.agent,
+    model: { id: c['model ID'], providerID: 'mock' },
+    metadata: { note: c['session metadata'] },
     time: { created: 1, updated: 2 },
     ...extra,
   };
 }
 
-const user = (id: string, created: number, text: string = CANARIES.prompt): Json => ({
+const user = (id: string, created: number, c: Canaries): Json => ({
   id,
   type: 'user',
-  text,
+  text: c.prompt,
   time: { created },
 });
 
-function tool(id: string, name = 'bash'): Json {
+function tool(id: string, c: Canaries, name = 'bash'): Json {
   return {
     type: 'tool',
     id,
     name,
     state: {
       status: 'completed',
-      input: { command: CANARIES['tool input'] },
-      content: [{ type: 'text', text: CANARIES['tool output'] }],
-      error: { type: 'tool.failed', message: CANARIES['tool error message'] },
-      metadata: { note: CANARIES['tool metadata'] },
+      input: { command: c['tool input'] },
+      content: [{ type: 'text', text: c['tool output'] }],
+      error: { type: 'tool.failed', message: c['tool error message'] },
+      metadata: { note: c['tool metadata'] },
     },
   };
 }
 
 /** A store full of content: every field that can hold user content holds a canary. */
-function fullStore(): SessionStore {
+function fullStore(c: Canaries): SessionStore {
   const store = new SessionStore(log);
   store.applySnapshot({
-    sessions: [session('ses_1', { outcome: 'failed' }), session('ses_2', { parentID: 'ses_1' })],
+    sessions: [
+      session('ses_1', c, { outcome: 'failed' }),
+      session('ses_2', c, { parentID: 'ses_1' }),
+    ],
     active: { ses_2: { type: 'running' } },
     permissions: [
       {
         id: 'perm_1',
         sessionID: 'ses_1',
         action: 'bash',
-        resources: [CANARIES['permission target'], '/etc/passwd'],
-        save: [CANARIES['permission save pattern']],
-        message: CANARIES['permission message'],
+        resources: [c['permission target'], '/etc/passwd'],
+        save: [c['permission save pattern']],
+        message: c['permission message'],
         source: { messageID: 'msg_2', id: 'call_1' },
       },
     ],
@@ -95,9 +127,9 @@ function fullStore(): SessionStore {
       {
         id: 'form_1',
         sessionID: 'ses_1',
-        title: CANARIES['form title'],
-        fields: [{ label: CANARIES['form field'], answer: CANARIES['form answer'] }],
-        metadata: { note: CANARIES['form metadata'] },
+        title: c['form title'],
+        fields: [{ label: c['form field'], answer: c['form answer'] }],
+        metadata: { note: c['form metadata'] },
       },
     ],
     messages: new Map<string, Json[]>([
@@ -107,23 +139,23 @@ function fullStore(): SessionStore {
           {
             id: 'msg_3',
             type: 'other-kind',
-            raw: CANARIES['other message'],
+            raw: c['other message'],
             time: { created: 3 },
-            note: CANARIES['other message'],
+            note: c['other message'],
           },
           {
             id: 'msg_2',
             type: 'assistant',
             time: { created: 2, completed: 3 },
-            error: { type: 'provider.auth', message: CANARIES['assistant error message'] },
+            error: { type: 'provider.auth', message: c['assistant error message'] },
             content: [
-              { type: 'text', text: CANARIES['assistant text'] },
-              { type: 'reasoning', text: CANARIES.reasoning },
-              tool('call_1'),
-              { type: 'novel', payload: CANARIES['unknown part'] },
+              { type: 'text', text: c['assistant text'] },
+              { type: 'reasoning', text: c.reasoning },
+              tool('call_1', c),
+              { type: 'novel', payload: c['unknown part'] },
             ],
           },
-          user('msg_1', 1),
+          user('msg_1', 1, c),
         ],
       ],
     ]),
@@ -135,7 +167,7 @@ function fullStore(): SessionStore {
             id: 'inbox_1',
             type: 'user',
             delivery: 'queue',
-            payload: { text: CANARIES['queued prompt'] },
+            payload: { text: c['queued prompt'] },
           },
         ],
       ],
@@ -143,10 +175,14 @@ function fullStore(): SessionStore {
   });
   // The files of a step come with `session.step.ended` only; the live message gets them here.
   for (const message of store.messages('ses_1')) {
-    if (message.kind === 'assistant') message.files = [CANARIES['file path']];
+    if (message.kind === 'assistant') message.files = [c['file path']];
   }
   return store;
 }
+
+/** The kinds whose canary is in `text`. */
+const leaked = (text: string, c: Canaries): Kind[] =>
+  KINDS.filter((kind) => text.includes(c[kind]));
 
 /** Every key path of a JSON value, arrays as `[]`. */
 function paths(value: unknown, prefix = ''): string[] {
@@ -228,18 +264,19 @@ const ALLOWED_PATHS = [
   '.forms[].fieldCount',
 ];
 
-/** What a string of a dump looks like: an ID or a word, possibly cut with its length. */
-const SAFE_STRING = /^[A-Za-z0-9_.:?-]+(\.\.\.\(\d+ characters\))?$/;
+/** What a string of a dump looks like: an ID or a word, or `?(<n> characters)` for a long one. */
+const SAFE_STRING = /^(\?\(\d+ characters\)|[A-Za-z0-9_.:?-]+)$/;
 
 const dumpText = (store: SessionStore) => JSON.stringify(dumpStore(store), undefined, 2);
 
 describe('Dump Store (SPEC-DIST-06)', () => {
-  describe('redaction (SPEC-PLAT-04)', () => {
-    const text = dumpText(fullStore());
+  describe.each(Object.keys(STYLES))('redaction (SPEC-PLAT-04) with a canary: %s', (style) => {
+    const c = canaries(style);
+    const text = dumpText(fullStore(c));
 
     it('has a canary for every kind of content in the store, all in the store', () => {
       // The fixture works: the store keeps the content, so a leak would show.
-      const store = fullStore();
+      const store = fullStore(c);
       const held = JSON.stringify([
         store.sessions(),
         store.messages('ses_1'),
@@ -247,14 +284,24 @@ describe('Dump Store (SPEC-DIST-06)', () => {
         store.permissions(),
         store.forms(),
       ]);
-      for (const [kind, value] of Object.entries(CANARIES)) {
-        expect(held, kind).toContain(JSON.stringify(value).slice(1, -1));
+      for (const kind of KINDS) expect(held, kind).toContain(JSON.stringify(c[kind]).slice(1, -1));
+      // Whether it passes safeId is what the style is about.
+      for (const kind of KINDS) {
+        expect(safeId(c[kind]) === c[kind], kind).toBe(style !== 'text with a space and a slash');
       }
     });
 
-    it.each(Object.entries(CANARIES))('does not contain the %s', (_kind, value) => {
-      expect(text).not.toContain(value);
+    it.each(KINDS)('does not contain the %s', (kind) => {
+      expect(text).not.toContain(c[kind]);
     });
+
+    it('contains no canary at all', () => {
+      expect(leaked(text, c)).toEqual([]);
+    });
+  });
+
+  describe('redaction (SPEC-PLAT-04)', () => {
+    const text = dumpText(fullStore(PLAIN));
 
     it.each(['secret plan', 'canary', '/etc/passwd', '/'])('does not contain %j at all', (word) => {
       expect(text.toLowerCase()).not.toContain(word.toLowerCase());
@@ -297,7 +344,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
     });
 
     it('has only key paths of the allowlist, so a new field in the dump is a decision', () => {
-      const found = new Set(paths(dumpStore(fullStore())));
+      const found = new Set(paths(dumpStore(fullStore(PLAIN))));
       expect([...found].filter((path) => !ALLOWED_PATHS.includes(path))).toEqual([]);
       // The fixture reaches most of the allowlist: a path nobody can fill is a dead entry.
       const unreached = ALLOWED_PATHS.filter((path) => !found.has(path));
@@ -310,14 +357,14 @@ describe('Dump Store (SPEC-DIST-06)', () => {
     });
 
     it('writes only IDs and words: every string is made of ID characters', () => {
-      for (const value of strings(dumpStore(fullStore()))) expect(value).toMatch(SAFE_STRING);
+      for (const value of strings(dumpStore(fullStore(PLAIN)))) expect(value).toMatch(SAFE_STRING);
     });
 
     // The default for a field nobody thought of: out. The live objects of the store get a field
-    // that holds content, as a new version of the store might add one.
+    // that holds content, as a new version of the store might add one; the content passes safeId.
     it('leaves out a field the store gets later', () => {
-      const store = fullStore();
-      const leak = 'secret plan /canary-new-field';
+      const store = fullStore(PLAIN);
+      const leak = 'canaryNewFieldX1';
       const add = (target: unknown) => Object.assign(target as object, { added: leak, text: leak });
       for (const record of store.sessions()) add(record);
       for (const message of store.messages('ses_1')) {
@@ -327,18 +374,143 @@ describe('Dump Store (SPEC-DIST-06)', () => {
       for (const item of store.inbox('ses_1')) add(item);
       for (const request of store.permissions()) add(request);
       for (const form of store.forms()) add(form);
-      expect(dumpText(store)).not.toContain('canary');
-      expect(dumpText(store)).toBe(dumpText(fullStore()));
+      expect(dumpText(store)).not.toContain(leak);
+      expect(dumpText(store)).toBe(dumpText(fullStore(PLAIN)));
     });
 
-    it('is built field by field: the dump source copies no store object', async () => {
-      const { readFileSync } = await import('node:fs');
+    it('is built field by field: the dump source copies no store object', () => {
       const source = readFileSync(new URL('../../src/dev/storeDump.ts', import.meta.url), 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/\/\/.*$/gm, '');
       for (const copy of [/structuredClone/, /Object\.assign/, /\braw\b/, /\.text\b/, /\.\.\./]) {
         expect(source).not.toMatch(copy);
       }
+    });
+  });
+
+  // The negative check: the canary tests above must fail if the dump leaks a content field through
+  // safeId. The dump source is changed here, in memory, to do just that, and every such change must
+  // be seen. (A canary with a space would not see any of them: safeId drops it anyway.)
+  describe('the canary tests see a leak (mutation check)', () => {
+    const SOURCE = new URL('../../src/dev/storeDump.ts', import.meta.url);
+    const path = SOURCE.pathname;
+
+    /** The dump function of the source with one change, built and run in memory. */
+    async function mutant(anchor: string, change: string): Promise<typeof dumpStore> {
+      const original = readFileSync(SOURCE, 'utf8');
+      expect(original, anchor).toContain(anchor);
+      const result = await build({
+        stdin: {
+          contents: original.replace(anchor, change),
+          resolveDir: dirname(path),
+          loader: 'ts',
+          sourcefile: path,
+        },
+        bundle: true,
+        write: false,
+        format: 'cjs',
+        platform: 'node',
+        logLevel: 'silent',
+      });
+      const module = { exports: {} as { dumpStore: typeof dumpStore } };
+      (
+        runInThisContext(
+          `(function (module, exports) {${result.outputFiles[0]?.text ?? ''}\n})`,
+        ) as (m: object, e: object) => void
+      )(module, module.exports);
+      return module.exports.dumpStore;
+    }
+
+    const MUTANTS: [string, string, string, Kind][] = [
+      [
+        'session title',
+        'archived: session.archived,',
+        'archived: session.archived, title: safeId(session.title),',
+        'session title',
+      ],
+      [
+        'directory',
+        'archived: session.archived,',
+        'archived: session.archived, directory: safeId(session.directory),',
+        'directory',
+      ],
+      [
+        'agent',
+        'archived: session.archived,',
+        'archived: session.archived, agent: safeId(session.agent),',
+        'agent',
+      ],
+      [
+        'prompt',
+        "return { id: safeId(message.id), kind: 'user' };",
+        "return { id: safeId(message.id), kind: 'user', text: safeId(message.text) };",
+        'prompt',
+      ],
+      [
+        'tool error message',
+        'callID: safeId(part.id),',
+        'callID: safeId(part.id), error: safeId(part.error?.message),',
+        'tool error message',
+      ],
+      [
+        'assistant error message',
+        'if (message.error) dump.errorType = safeId(message.error.type);',
+        'if (message.error) dump.errorType = safeId(message.error.message);',
+        'assistant error message',
+      ],
+      [
+        'permission message',
+        'action: safeId(request.action),',
+        'action: safeId(request.action), message: safeId(request.message),',
+        'permission message',
+      ],
+      [
+        'permission target',
+        'action: safeId(request.action),',
+        'action: safeId(request.action), target: safeId(request.resources[0]),',
+        'permission target',
+      ],
+      [
+        'form title',
+        'fieldCount: count(form.fields.length),',
+        'fieldCount: count(form.fields.length), title: safeId(form.title),',
+        'form title',
+      ],
+      [
+        'queued prompt',
+        'delivery: oneOf(item.delivery, DELIVERIES),',
+        'delivery: oneOf(item.delivery, DELIVERIES), text: safeId(item.text),',
+        'queued prompt',
+      ],
+      [
+        'file path',
+        'partCount: count(message.parts.length),',
+        'partCount: count(message.parts.length), file: safeId(message.files?.[0]),',
+        'file path',
+      ],
+    ];
+
+    it('the unchanged source passes, with every ID-shaped canary', () => {
+      for (const style of Object.keys(STYLES)) {
+        const c = canaries(style);
+        expect(leaked(dumpText(fullStore(c)), c), style).toEqual([]);
+      }
+    });
+
+    it.each(MUTANTS)('catches a dump that writes the %s', async (_name, anchor, change, kind) => {
+      const leakyDump = await mutant(anchor, change);
+      for (const style of Object.keys(STYLES).filter(
+        (name) => name !== 'text with a space and a slash',
+      )) {
+        const c = canaries(style);
+        const out = JSON.stringify(leakyDump(fullStore(c)));
+        expect(leaked(out, c), style).toContain(kind);
+      }
+    });
+
+    it('would not see it with a canary that has a space: that is why the others exist', async () => {
+      const leakyDump = await mutant(MUTANTS[0]?.[1] ?? '', MUTANTS[0]?.[2] ?? '');
+      expect(leaked(JSON.stringify(leakyDump(fullStore(PLAIN))), PLAIN)).toEqual([]);
     });
   });
 
@@ -367,7 +539,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
 
     it('1: one session without messages', () => {
       const store = new SessionStore(log);
-      snapshot(store, [session('ses_1')]);
+      snapshot(store, [session('ses_1', PLAIN)]);
       const dump = dumpStore(store);
       expect(dump.sessions).toHaveLength(1);
       expect(dump.sessions[0]).toMatchObject({
@@ -383,7 +555,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
       const store = new SessionStore(log);
       snapshot(
         store,
-        Array.from({ length: 30 }, (_, index) => session(`ses_${String(index)}`)),
+        Array.from({ length: 30 }, (_, index) => session(`ses_${String(index)}`, PLAIN)),
       );
       const dump = dumpStore(store);
       expect(dump.sessions).toHaveLength(30);
@@ -394,7 +566,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
       const store = new SessionStore(log);
       snapshot(
         store,
-        Array.from({ length: 600 }, (_, index) => session(`ses_${String(index)}`)),
+        Array.from({ length: 600 }, (_, index) => session(`ses_${String(index)}`, PLAIN)),
       );
       const dump = dumpStore(store);
       expect(dump.sessions).toHaveLength(LIMITS.sessions);
@@ -405,9 +577,9 @@ describe('Dump Store (SPEC-DIST-06)', () => {
     it('very large: 1000 messages, the newest 200 listed, all counted', () => {
       const store = new SessionStore(log);
       const history = Array.from({ length: 1000 }, (_, index) =>
-        user(`msg_${String(index).padStart(4, '0')}`, index),
+        user(`msg_${String(index).padStart(4, '0')}`, index, PLAIN),
       ).reverse();
-      snapshot(store, [session('ses_1')], new Map([['ses_1', history]]));
+      snapshot(store, [session('ses_1', PLAIN)], new Map([['ses_1', history]]));
       const [entry] = dumpStore(store).sessions;
       expect(entry?.messageCount).toBe(1000);
       expect(entry?.messages).toHaveLength(LIMITS.messages);
@@ -418,10 +590,10 @@ describe('Dump Store (SPEC-DIST-06)', () => {
 
     it('very large: a message of 120 parts lists 50, all counted', () => {
       const store = new SessionStore(log);
-      const parts = Array.from({ length: 120 }, (_, index) => tool(`call_${String(index)}`));
+      const parts = Array.from({ length: 120 }, (_, index) => tool(`call_${String(index)}`, PLAIN));
       snapshot(
         store,
-        [session('ses_1')],
+        [session('ses_1', PLAIN)],
         new Map([
           ['ses_1', [{ id: 'msg_1', type: 'assistant', time: { created: 1 }, content: parts }]],
         ]),
@@ -432,14 +604,84 @@ describe('Dump Store (SPEC-DIST-06)', () => {
       expect(message?.partsOmitted).toBe(70);
     });
 
-    it('very long IDs are cut, with their length', () => {
+    // 100 sessions of 60 messages of 60 parts: 6000 messages and 360000 parts in the store.
+    it('very large: the whole dump has a budget of messages and parts, and counts the rest', () => {
       const store = new SessionStore(log);
-      const long = `ses_${'a'.repeat(100_000)}`;
-      snapshot(store, [session(long)]);
+      const sessions = Array.from({ length: 100 }, (_, index) => `ses_${String(index)}`);
+      const messages = new Map(
+        sessions.map((id) => [
+          id,
+          Array.from({ length: 60 }, (_, index) => ({
+            id: `${id}_msg_${String(index)}`,
+            type: 'assistant',
+            time: { created: index, completed: index },
+            content: Array.from({ length: 60 }, (_, part) => tool(`call_${String(part)}`, PLAIN)),
+          })).reverse(),
+        ]),
+      );
+      snapshot(
+        store,
+        sessions.map((id) => session(id, PLAIN)),
+        messages,
+      );
+      const text = dumpText(store);
+      const dump = JSON.parse(text) as StoreDump;
+      const listed = dump.sessions.flatMap((entry) => entry.messages);
+      expect(listed).toHaveLength(LIMITS.totalMessages);
+      const parts = listed.reduce((sum, message) => sum + (message.parts?.length ?? 0), 0);
+      expect(parts).toBeLessThanOrEqual(LIMITS.totalParts);
+      expect(parts).toBeGreaterThan(LIMITS.totalParts - LIMITS.parts);
+      // What is left out is counted: per session and per message.
+      for (const entry of dump.sessions) {
+        expect(entry.messageCount).toBe(60);
+        expect(entry.messages.length + (entry.messagesOmitted ?? 0)).toBe(60);
+      }
+      for (const message of listed) {
+        expect(message.partCount).toBe(60);
+        expect((message.parts?.length ?? 0) + (message.partsOmitted ?? 0)).toBe(60);
+      }
+      // The sessions after the budget is spent are still there, with their counts and no messages.
+      expect(dump.sessions).toHaveLength(100);
+      expect(dump.sessions.at(-1)?.messages).toEqual([]);
+      expect(dump.sessions.at(-1)?.messagesOmitted).toBe(60);
+      // The dump stays small, as text a few MB at most.
+      expect(text.length).toBeLessThan(4_000_000);
+    });
+
+    it('very large: a store at every limit at once still dumps in bounded size', () => {
+      const store = new SessionStore(log);
+      const sessions = Array.from({ length: 500 }, (_, index) => `ses_${String(index)}`);
+      const messages = new Map(
+        sessions.map((id) => [
+          id,
+          Array.from({ length: 30 }, (_, index) => ({
+            id: `${id}_msg_${String(index)}`,
+            type: 'assistant',
+            time: { created: index, completed: index },
+            content: Array.from({ length: 5 }, (_, part) => tool(`call_${String(part)}`, PLAIN)),
+          })).reverse(),
+        ]),
+      );
+      snapshot(
+        store,
+        sessions.map((id) => session(id, PLAIN)),
+        messages,
+      );
+      const text = dumpText(store);
+      expect(text.length).toBeLessThan(4_000_000);
+      const dump = JSON.parse(text) as StoreDump;
+      expect(dump.sessions.flatMap((entry) => entry.messages)).toHaveLength(LIMITS.totalMessages);
+    });
+
+    it('very long IDs and token-shaped strings are dropped, only their length is written', () => {
+      const store = new SessionStore(log);
+      const long = 'ses_' + 'a'.repeat(100_000);
+      snapshot(store, [session(long, PLAIN)]);
       const text = dumpText(store);
       expect(text.length).toBeLessThan(2000);
-      expect(text).toContain('(100004 characters)');
-      expect(safeId(long)).toBe(`${long.slice(0, MAX_ID_LENGTH)}...(100004 characters)`);
+      expect(text).toContain('"?(100004 characters)"');
+      expect(text).not.toContain('ses_aaaa');
+      expect(safeId(long)).toBe('?(100004 characters)');
     });
 
     it('deeply nested children: a chain of 5000 sessions is flat, no recursion', () => {
@@ -449,6 +691,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
         Array.from({ length: 5000 }, (_, index) =>
           session(
             `ses_${String(index)}`,
+            PLAIN,
             index === 0 ? {} : { parentID: `ses_${String(index - 1)}` },
           ),
         ),
@@ -460,7 +703,7 @@ describe('Dump Store (SPEC-DIST-06)', () => {
 
     it('an ID that is no ID (a path, a sentence) is written as ?', () => {
       const store = new SessionStore(log);
-      snapshot(store, [session('/home/me/secret plan')]);
+      snapshot(store, [session('/home/me/secret plan', PLAIN)]);
       expect(dumpStore(store).sessions[0]?.id).toBe('?');
     });
   });
@@ -470,6 +713,7 @@ describe('safeId', () => {
   it.each([
     ['ses_01JABC', 'ses_01JABC'],
     ['provider.invalid-request', 'provider.invalid-request'],
+    ['a'.repeat(MAX_ID_LENGTH), 'a'.repeat(MAX_ID_LENGTH)],
     ['', '?'],
     ['two words', '?'],
     ['a/b', '?'],
@@ -478,6 +722,17 @@ describe('safeId', () => {
     ['ä', '?'],
   ])('%j gives %j', (value, expected) => {
     expect(safeId(value)).toBe(expected);
+  });
+
+  // A long string of ID characters is more a token than an ID: no prefix of it is written.
+  it.each([
+    ['a'.repeat(MAX_ID_LENGTH + 1), `?(${String(MAX_ID_LENGTH + 1)} characters)`],
+    ['sk-' + 'A1b2C3d4'.repeat(10), '?(83 characters)'],
+    [createHash('sha256').update('x').digest('hex') + 'ff', '?(66 characters)'],
+    [Buffer.from('secret plan '.repeat(10)).toString('base64url'), '?(160 characters)'],
+  ])('drops %j over the limit, with its length only: %j', (value, expected) => {
+    expect(safeId(value)).toBe(expected);
+    expect(safeId(value)).not.toContain(value.slice(0, 8));
   });
 
   it.each([undefined, null, 7, {}, [], true])('%j gives ? (no string)', (value) => {

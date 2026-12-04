@@ -193,14 +193,23 @@ class ChatPanel {
   }
 
   post(message: HostMessage): void {
-    this.tap?.toWebview(this.sessionID, message);
+    this.tapped('toWebview', message);
     void this.panel.webview.postMessage(message);
   }
 
   /** A message that is none of the protocol's, for the dev tools (SPEC-DIST-06). */
   postRaw(message: object): void {
-    this.tap?.toWebview(this.sessionID, message);
+    this.tapped('toWebview', message);
     void this.panel.webview.postMessage(message);
+  }
+
+  /** Shows the tap a message; a tap that throws never costs a message (SPEC-DIST-06). */
+  tapped(direction: keyof ChatTap, message: unknown): void {
+    try {
+      this.tap?.[direction](this.sessionID, message);
+    } catch {
+      // The tap is a debugging aid; the message goes on.
+    }
   }
 }
 
@@ -770,7 +779,7 @@ export class ChatEditors implements vscode.Disposable {
 
   /** A message of the webview: checked first (checks.ts), dropped with a debug line if it fails. */
   private received(chat: ChatPanel, raw: unknown): void {
-    this.deps.tap?.fromWebview(chat.sessionID, raw);
+    chat.tapped('fromWebview', raw);
     const checked = checkWebviewMessage(raw, {
       sessionID: chat.sessionID,
       exists: (id) => this.deps.store.session(id) !== undefined,

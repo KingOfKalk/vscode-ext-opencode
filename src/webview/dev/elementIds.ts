@@ -1,13 +1,15 @@
 // "OpenCode Dev: Show Element IDs" (SPEC-DIST-06): a label with the `data-oc-id` on every element
 // that has one, in the dev build only. A fixed overlay that takes no pointer events; the labels
-// follow scrolling, resizing and changes of the page. Colours are theme variables, styles are set
-// from here, so nothing of it is in main.css.
+// follow scrolling, resizing and changes of the page, at most `REDRAW_MS` apart. Colours are theme
+// variables, styles are set from here, so nothing of it is in main.css.
 
 /** In the dev bundle only: scripts/check-vsix.mjs looks for it in a release. */
 export const ELEMENT_IDS_MARKER = 'oc-dev-element-ids';
 
 /** The most labels drawn at once; the badge counts the rest. */
 export const MAX_LABELS = 400;
+/** The least time between two redraws, in ms: about four a second, whatever the page does. */
+export const REDRAW_MS = 250;
 /** The height of a label, in px: labels at one spot are stacked by it. */
 const LABEL_HEIGHT = 12;
 
@@ -40,26 +42,30 @@ function style(el: HTMLElement, css: Record<string, string>): void {
 }
 
 /**
- * Draws the labels into `overlay`: 0 elements gives the badge only. Labels that would sit on the
- * same spot are moved down one label height each, so none hides another completely.
+ * Draws the labels into `overlay`: 0 elements gives the badge only. All boxes are read first and
+ * the labels are written in one go, so the page lays out once, not once per element. Labels that
+ * would sit on the same spot are moved down one label height each, so none hides another
+ * completely.
  */
 export function drawLabels(doc: Document, win: Window, overlay: HTMLElement): void {
-  overlay.replaceChildren();
-  const taken = new Set<string>();
   const elements = [...doc.querySelectorAll('[data-oc-id]')];
-  let drawn = 0;
-  let inView = 0;
-  for (const el of elements) {
+  // Read phase: nothing is written to the page until every box is known.
+  const boxes = elements.flatMap((el) => {
     const rect = visibleRect(el, win);
-    if (!rect) continue;
-    inView++;
-    if (drawn >= MAX_LABELS) continue;
+    return rect ? [{ id: el.getAttribute('data-oc-id') ?? '', rect, depth: depthOf(el) }] : [];
+  });
+  // Write phase: into a fragment, then into the page once.
+  const fragment = doc.createDocumentFragment();
+  const taken = new Set<string>();
+  let drawn = 0;
+  for (const { id, rect, depth } of boxes) {
+    if (drawn >= MAX_LABELS) break;
     const left = Math.round(rect.left);
-    let top = Math.round(rect.top) + depthOf(el) * LABEL_HEIGHT;
+    let top = Math.round(rect.top) + depth * LABEL_HEIGHT;
     while (taken.has(`${String(left)},${String(top)}`)) top += LABEL_HEIGHT;
     taken.add(`${String(left)},${String(top)}`);
     const label = doc.createElement('div');
-    label.textContent = el.getAttribute('data-oc-id') ?? '';
+    label.textContent = id;
     style(label, {
       position: 'absolute',
       left: `${String(left)}px`,
@@ -71,12 +77,12 @@ export function drawLabels(doc: Document, win: Window, overlay: HTMLElement): vo
       background: 'var(--vscode-badge-background)',
       outline: '1px solid var(--vscode-contrastBorder, transparent)',
     });
-    overlay.append(label);
+    fragment.append(label);
     drawn++;
   }
   const badge = doc.createElement('div');
-  badge.textContent = `${String(elements.length)} element IDs, ${String(inView)} in view${
-    inView > drawn ? `, ${String(drawn)} labelled` : ''
+  badge.textContent = `${String(elements.length)} element IDs, ${String(boxes.length)} in view${
+    boxes.length > drawn ? `, ${String(drawn)} labelled` : ''
   }`;
   style(badge, {
     position: 'absolute',
@@ -88,7 +94,8 @@ export function drawLabels(doc: Document, win: Window, overlay: HTMLElement): vo
     background: 'var(--vscode-statusBar-background)',
     outline: '1px solid var(--vscode-contrastBorder, transparent)',
   });
-  overlay.append(badge);
+  fragment.append(badge);
+  overlay.replaceChildren(fragment);
 }
 
 /** The overlay of one page: `toggle()` shows or hides it and returns whether it shows. */
@@ -109,19 +116,36 @@ export function createElementIds(
       overflow: 'hidden',
     });
     doc.body.append(overlay);
+    let lastDraw = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
     const redraw = () => {
       frame = undefined;
-      observer.disconnect();
+      lastDraw = Date.now();
       drawLabels(doc, win, overlay);
-      observe();
     };
+    /** A redraw at the next frame, but not sooner than `REDRAW_MS` after the last one. */
     const schedule = () => {
-      frame ??= win.requestAnimationFrame(redraw);
+      if (timer !== undefined || frame !== undefined) return;
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          frame = win.requestAnimationFrame(redraw);
+        },
+        Math.max(0, lastDraw + REDRAW_MS - Date.now()),
+      );
     };
-    const observer = new win.MutationObserver(schedule);
-    const observe = () =>
-      observer.observe(doc.body, { subtree: true, childList: true, attributes: true });
+    // What the overlay does to itself is no change of the page.
+    const observer = new win.MutationObserver((records) => {
+      if (records.every((record) => overlay.contains(record.target))) return;
+      schedule();
+    });
+    observer.observe(doc.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-oc-id', 'class', 'style', 'hidden'],
+    });
     win.addEventListener('scroll', schedule, true);
     win.addEventListener('resize', schedule);
     redraw();
@@ -129,6 +153,7 @@ export function createElementIds(
       observer.disconnect();
       win.removeEventListener('scroll', schedule, true);
       win.removeEventListener('resize', schedule);
+      clearTimeout(timer);
       if (frame !== undefined) win.cancelAnimationFrame(frame);
       overlay.remove();
     };

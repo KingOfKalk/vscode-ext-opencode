@@ -1,6 +1,11 @@
 // SPEC-DIST-06, SPEC-PLAT-04: the dev command "Log Protocol Messages" writes the type, the IDs and
 // the size of every message between the host and the chat editors, never text or payload content,
 // and never more than a bounded number of lines.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { runInThisContext } from 'node:vm';
+import { build } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   describe as describeMessage,
@@ -127,7 +132,7 @@ describe('describe (one line per message)', () => {
       's',
     );
     expect(line.length).toBeLessThan(300);
-    expect(line).toContain('(10000 characters)');
+    expect(line).toContain('session=?(10000 characters)');
   });
 
   it('counts bytes as UTF-8, a very large payload by its size only', () => {
@@ -143,6 +148,192 @@ describe('describe (one line per message)', () => {
     circular.self = circular;
     expect(describeMessage('from-webview', circular, 'ses_1')).toMatch(/bytes=\?$/);
     expect(sizeOf(undefined)).toBe('?');
+  });
+});
+
+// A secret with a space and a slash never passes `safeId`, whatever the routing. So the content of
+// every message is also tried as a secret that is shaped like an ID, which `safeId` lets through:
+// only the line leaving the field out keeps it out.
+const SECRET_STYLES: Record<string, (field: string) => string> = {
+  'text with a space and a slash': (field) => `secret plan /canary-${field}`,
+  'ID-shaped word': (field) => `canary${field[0]?.toUpperCase() ?? ''}${field.slice(1)}X1`,
+  'API-key-shaped': (field) => `sk-canary_${field}_0123456789abcdef`,
+  '40 hex characters': (field) =>
+    `c4a${createHash('sha1').update(field).digest('hex').slice(0, 37)}`,
+  base64url: (field) => Buffer.from(`canary ${field}`).toString('base64url'),
+};
+
+const CONTENT_FIELDS = [
+  'text',
+  'feedback',
+  'error',
+  'title',
+  'strings',
+  'metadata',
+  'path',
+  'label',
+] as const;
+
+/** One message of every type of the protocol, every content field holding a secret of its own. */
+function messagesWith(
+  style: string,
+): { direction: 'to-webview' | 'from-webview'; message: object }[] {
+  const secret = Object.fromEntries(
+    CONTENT_FIELDS.map((name) => [name, SECRET_STYLES[style]?.(name) ?? '']),
+  ) as Record<(typeof CONTENT_FIELDS)[number], string>;
+  const content = {
+    ...secret,
+    session: { title: secret.title },
+    state: { sessionID: 'ses_1', draft: secret.text },
+  };
+  const item = { id: 'msg_1', ...content };
+  return [
+    {
+      direction: 'to-webview',
+      message: { type: 'init', sessionID: 'ses_1', messages: [item], ...content },
+    },
+    {
+      direction: 'to-webview',
+      message: { type: 'patch', protocol: 3, messages: [item], order: ['msg_1'], ...content },
+    },
+    { direction: 'to-webview', message: { type: 'theme', theme: 'dark', ...content } },
+    { direction: 'to-webview', message: { type: 'focusInput', ...content } },
+    { direction: 'to-webview', message: { type: 'addDraft', ...content } },
+    {
+      direction: 'to-webview',
+      message: { type: 'run', action: 'send', block: 'blk_1', ...content },
+    },
+    { direction: 'to-webview', message: { type: 'result', action: 'send', ok: true, ...content } },
+    {
+      direction: 'to-webview',
+      message: { type: 'oc-dev-message', action: 'showElementIds', ...content },
+    },
+    { direction: 'from-webview', message: { type: 'ready', ...content } },
+    { direction: 'from-webview', message: { type: 'send', sessionID: 'ses_1', ...content } },
+    { direction: 'from-webview', message: { type: 'cancel', sessionID: 'ses_1', ...content } },
+    {
+      direction: 'from-webview',
+      message: {
+        type: 'command',
+        command: 'opencode.x',
+        sessionID: 'ses_1',
+        requests: [secret.text],
+        step: [secret.text],
+        ...content,
+      },
+    },
+    { direction: 'from-webview', message: { type: 'copy', ...content } },
+    { direction: 'from-webview', message: { type: 'stateSaved', ...content } },
+    { direction: 'from-webview', message: { type: 'openLink', ...content } },
+    { direction: 'from-webview', message: { type: 'loadOlder', sessionID: 'ses_1', ...content } },
+    { direction: 'from-webview', message: { type: 'inputFocus', focused: true, ...content } },
+    { direction: 'from-webview', message: { type: secret.text, ...content } },
+  ];
+}
+
+const secretsOf = (style: string): string[] =>
+  CONTENT_FIELDS.map((name) => SECRET_STYLES[style]?.(name) ?? '');
+
+describe('redaction (SPEC-PLAT-04) of every message type, with a secret of every style', () => {
+  describe.each(Object.keys(SECRET_STYLES))('%s', (style) => {
+    it.each(messagesWith(style).map((item) => [item.direction, item] as const))(
+      'a %s line leaves out the content',
+      (_direction, item) => {
+        const line = describeMessage(item.direction, item.message, 'ses_1');
+        for (const secret of secretsOf(style)) expect(line).not.toContain(secret);
+        expect(line).toMatch(/^\[oc-dev-protocol-log\] (to|from)-webview \S+ chat=ses_1/);
+      },
+    );
+  });
+});
+
+// The negative check: the line is changed here, in memory, to write a content field through
+// `safeId`, and the check above must see each such change (for the styles `safeId` lets through).
+describe('the redaction tests see a leak (mutation check)', () => {
+  const SOURCE = new URL('../../src/dev/protocolLog.ts', import.meta.url);
+
+  async function mutant(anchor: string, change: string): Promise<typeof describeMessage> {
+    const original = readFileSync(SOURCE, 'utf8');
+    expect(original, anchor).toContain(anchor);
+    const result = await build({
+      stdin: {
+        contents: original.replace(anchor, change),
+        resolveDir: dirname(SOURCE.pathname),
+        loader: 'ts',
+        sourcefile: SOURCE.pathname,
+      },
+      bundle: true,
+      write: false,
+      format: 'cjs',
+      platform: 'node',
+      logLevel: 'silent',
+    });
+    const module = { exports: {} as { describe: typeof describeMessage } };
+    (
+      runInThisContext(`(function (module, exports) {${result.outputFiles[0]?.text ?? ''}\n})`) as (
+        m: object,
+        e: object,
+      ) => void
+    )(module, module.exports);
+    return module.exports.describe;
+  }
+
+  const MUTANTS: [string, string, string, string][] = [
+    [
+      'a prompt of send',
+      "return field('session', message.sessionID);",
+      "return [...field('session', message.sessionID), ...field('text', message.text)];",
+      'text',
+    ],
+    [
+      'the feedback of a command',
+      "...field('request', message.request),",
+      "...field('request', message.request), ...field('feedback', message.feedback),",
+      'feedback',
+    ],
+    [
+      'the error of a result',
+      "...field('action', message.action),\n        ...(typeof message.ok",
+      "...field('action', message.action), ...field('error', message.error),\n        ...(typeof message.ok",
+      'error',
+    ],
+    [
+      'the theme as a title',
+      "return field('theme', message.theme);",
+      "return field('theme', message.title);",
+      'title',
+    ],
+    [
+      'the ids of a patch as texts',
+      'safeId(isRecord(item) ? item.id : undefined)',
+      'safeId(isRecord(item) ? item.text : undefined)',
+      'text',
+    ],
+  ];
+
+  it.each(MUTANTS)('catches a line that writes %s', async (_name, anchor, change, name) => {
+    const leaky = await mutant(anchor, change);
+    const seen: string[] = [];
+    for (const style of Object.keys(SECRET_STYLES).filter(
+      (s) => s !== 'text with a space and a slash',
+    )) {
+      for (const item of messagesWith(style)) {
+        const line = leaky(item.direction, item.message, 'ses_1');
+        if (secretsOf(style).some((secret) => line.includes(secret))) seen.push(style);
+      }
+    }
+    expect(new Set(seen), name).toEqual(
+      new Set(Object.keys(SECRET_STYLES).filter((s) => s !== 'text with a space and a slash')),
+    );
+  });
+
+  it('would not see it with a secret that has a space: that is why the others exist', async () => {
+    const leaky = await mutant(MUTANTS[0]?.[1] ?? '', MUTANTS[0]?.[2] ?? '');
+    const style = 'text with a space and a slash';
+    for (const item of messagesWith(style)) {
+      const line = leaky(item.direction, item.message, 'ses_1');
+      for (const secret of secretsOf(style)) expect(line).not.toContain(secret);
+    }
   });
 });
 
@@ -261,8 +452,8 @@ describe('the commands', () => {
     await mock.commands.get('opencode.dev.showElementIds')?.();
     await mock.commands.get('opencode.dev.toggleLoudPalette')?.();
     expect(posted).toEqual([
-      { type: 'dev', action: 'showElementIds' },
-      { type: 'dev', action: 'toggleLoudPalette' },
+      { type: 'oc-dev-message', action: 'showElementIds' },
+      { type: 'oc-dev-message', action: 'toggleLoudPalette' },
     ]);
     active = false;
     await mock.commands.get('opencode.dev.showElementIds')?.();

@@ -26,6 +26,11 @@ export function hsl(hue: number, lightness: number): string {
  * colour of an element names the variable it takes.
  */
 export function loudPalette(variables: readonly string[]): Record<string, string> {
+  // Two colours for one variable would make the palette lie about it. The text is also a marker of
+  // the dev build (src/dev/manifest.json): scripts/check-vsix.mjs looks for it in a release.
+  if (new Set(variables).size !== variables.length) {
+    throw new Error('oc-dev-palette: a colour variable is listed twice');
+  }
   const lightness = [50, 62, 38];
   return Object.fromEntries(
     variables.map((name, index) => [

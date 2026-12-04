@@ -2,7 +2,7 @@
 // accepts it, and wants it, in the dev one. The decision is tested on text; the script itself on
 // real archives (built here, stored without compression), where `unzip` is there.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DEV_COMMAND_PREFIX,
   DEV_COMMANDS,
+  DEV_DISPLAY_NAME,
   DEV_MARKERS,
   devProblems,
   isScanned,
@@ -25,6 +26,7 @@ const releaseManifest = JSON.stringify({
   contributes: { commands: [{ command: 'opencode.showVersion' }] },
 });
 const devManifest = JSON.stringify({
+  displayName: DEV_DISPLAY_NAME,
   contributes: {
     commands: [
       { command: 'opencode.showVersion' },
@@ -104,7 +106,8 @@ describe('devProblems of a release (no --dev)', () => {
     expect(devProblems(entries, false)).toHaveLength(1);
   });
 
-  it.each([...DEV_MARKERS.host, ...DEV_MARKERS.webview])(
+  // One test per needle: a needle nobody tests is a needle somebody can drop.
+  it.each([...new Set([...DEV_MARKERS.host, ...DEV_MARKERS.webview])])(
     'fails on the marker %s in any bundle, one string slipped in',
     (marker) => {
       for (const name of [HOST, WEBVIEW, CSS, 'extension/l10n/bundle.l10n.json']) {
@@ -116,6 +119,22 @@ describe('devProblems of a release (no --dev)', () => {
       }
     },
   );
+
+  it('fails on the dev display name in any scanned file, in the manifest or a translation', () => {
+    for (const name of [
+      MANIFEST,
+      HOST,
+      WEBVIEW,
+      'extension/package.nls.json',
+      'extension/l10n/bundle.l10n.de.json',
+    ]) {
+      const entries = release();
+      entries.set(name, `{"displayName": "${DEV_DISPLAY_NAME}"}`);
+      expect(devProblems(entries, false), name).toEqual([
+        `${name}: dev code in a release: ${DEV_DISPLAY_NAME}`,
+      ]);
+    }
+  });
 
   it('reports every finding, sorted by file', () => {
     const entries = release();
@@ -141,6 +160,7 @@ describe('devProblems of the dev build (--dev)', () => {
   it('fails on a release: no dev command, no marker', () => {
     const found = devProblems(release(), true);
     expect(found).toEqual([
+      `${MANIFEST}: displayName is not ${DEV_DISPLAY_NAME}`,
       ...DEV_COMMANDS.map((id) => `${MANIFEST}: dev command missing: ${id}`),
       ...DEV_MARKERS.host.map((marker) => `${HOST}: dev marker missing: ${marker}`),
       ...DEV_MARKERS.webview.map((marker) => `${WEBVIEW}: dev marker missing: ${marker}`),
@@ -152,6 +172,7 @@ describe('devProblems of the dev build (--dev)', () => {
     entries.set(
       MANIFEST,
       JSON.stringify({
+        displayName: DEV_DISPLAY_NAME,
         contributes: { commands: DEV_COMMANDS.slice(1).map((command) => ({ command })) },
       }),
     );
@@ -165,6 +186,7 @@ describe('devProblems of the dev build (--dev)', () => {
     entries.set(
       MANIFEST,
       JSON.stringify({
+        displayName: DEV_DISPLAY_NAME,
         contributes: {
           commands: [...DEV_COMMANDS, 'opencode.dev.extra'].map((command) => ({ command })),
         },
@@ -175,12 +197,26 @@ describe('devProblems of the dev build (--dev)', () => {
     ]);
   });
 
+  it.each([undefined, 'OpenCode', 'OpenCode (dev build) '])(
+    'fails on the display name %j: it is the one thing that tells the dev build apart in VS Code',
+    (displayName) => {
+      const entries = dev();
+      entries.set(MANIFEST, JSON.stringify({ ...JSON.parse(devManifest), displayName }));
+      expect(devProblems(entries, true)).toEqual([
+        `${MANIFEST}: displayName is not ${DEV_DISPLAY_NAME}`,
+      ]);
+    },
+  );
+
   it('fails on a marker missing from its bundle: the host marker in the webview does not count', () => {
     const entries = dev();
     entries.set(HOST, 'nothing');
     entries.set(WEBVIEW, JSON.stringify(DEV_MARKERS.host));
+    // Every host marker is missing from the host; a webview marker the host list shares with it is
+    // found in the webview text here.
+    const shared = DEV_MARKERS.webview.filter((marker) => DEV_MARKERS.host.includes(marker));
     expect(devProblems(entries, true)).toHaveLength(
-      DEV_MARKERS.host.length + DEV_MARKERS.webview.length,
+      DEV_MARKERS.host.length + DEV_MARKERS.webview.length - shared.length,
     );
   });
 
@@ -233,6 +269,12 @@ function zip(files: ReadonlyMap<string, string>): Buffer {
 }
 
 const hasUnzip = spawnSync('unzip', ['-v']).error === undefined;
+
+// Without `unzip` the archive tests cannot run: a local run skips them, CI fails (a guard that
+// never runs guards nothing).
+it.runIf(!hasUnzip && Boolean(process.env.CI))('has unzip in CI, the archive tests need it', () => {
+  expect(hasUnzip, 'unzip is missing in CI: check-vsix.mjs is not tested on archives').toBe(true);
+});
 
 describe.skipIf(!hasUnzip)('check-vsix.mjs on archives', () => {
   const SCRIPT = join(import.meta.dirname, '..', '..', 'scripts', 'check-vsix.mjs');
@@ -311,5 +353,21 @@ describe.skipIf(!hasUnzip)('check-vsix.mjs on archives', () => {
     const entries = release();
     entries.set(WEBVIEW, 'x'.repeat(5_000_000));
     expect(run(archive('large.vsix', entries)).status).toBe(0);
+  });
+});
+
+describe('the markers are in the source of the dev modules', () => {
+  const read = (path: string) => readFileSync(join(import.meta.dirname, '..', '..', path), 'utf8');
+
+  it.each([
+    ['src/dev/protocolLog.ts', 'oc-dev-protocol-log'],
+    ['src/dev/storeDump.ts', 'oc-dev-store-dump'],
+    ['src/dev/messages.ts', 'oc-dev-message'],
+    ['src/dev/palette.ts', 'oc-dev-palette'],
+    ['src/webview/dev/elementIds.ts', 'oc-dev-element-ids'],
+    ['src/webview/dev/loudPalette.ts', 'oc-dev-loud-palette'],
+  ])('%s carries %s', (path, marker) => {
+    expect(read(path)).toContain(marker);
+    expect([...DEV_MARKERS.host, ...DEV_MARKERS.webview]).toContain(marker);
   });
 });

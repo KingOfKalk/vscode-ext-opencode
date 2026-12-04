@@ -30,14 +30,27 @@ export type StoreReader = Pick<
   | 'retryOf'
 >;
 
-/** The limits keep the dump small; what they leave out is counted. */
+/**
+ * The limits keep the dump small; what they leave out is counted. `messages` and `parts` are per
+ * session and per message; `totalMessages` and `totalParts` are budgets for the whole dump, spent
+ * in the order of the sessions (the newest messages of a session first), so that 500 sessions of
+ * 200 messages of 50 parts cannot make millions of entries.
+ */
 export const LIMITS = {
   sessions: 500,
   messages: 200,
   parts: 50,
   inbox: 50,
   requests: 200,
+  totalMessages: 5000,
+  totalParts: 10_000,
 } as const;
+
+/** What is left of the budgets of the whole dump. */
+interface Budget {
+  messages: number;
+  parts: number;
+}
 
 const SERVER_STATUSES = ['idle', 'busy', 'retry'] as const;
 const DISPLAY_STATUSES = [
@@ -153,25 +166,25 @@ function partDump(part: Part): PartDump {
   }
 }
 
-function messageDump(message: Message): MessageDump {
+function messageDump(message: Message, budget: Budget): MessageDump {
   switch (message.kind) {
     case 'user':
       return { id: safeId(message.id), kind: 'user' };
     case 'other':
       return { id: safeId(message.id), kind: 'other', type: safeId(message.type) };
     case 'assistant': {
+      const listed = Math.min(LIMITS.parts, budget.parts, message.parts.length);
+      budget.parts -= listed;
       const dump: MessageDump = {
         id: safeId(message.id),
         kind: 'assistant',
         complete: message.complete,
         incomplete: message.incomplete,
         partCount: count(message.parts.length),
-        parts: message.parts.slice(0, LIMITS.parts).map(partDump),
+        parts: message.parts.slice(0, listed).map(partDump),
       };
       if (message.error) dump.errorType = safeId(message.error.type);
-      if (message.parts.length > LIMITS.parts) {
-        dump.partsOmitted = count(message.parts.length - LIMITS.parts);
-      }
+      if (message.parts.length > listed) dump.partsOmitted = count(message.parts.length - listed);
       return dump;
     }
   }
@@ -182,6 +195,7 @@ export function dumpStore(store: StoreReader): StoreDump {
   const all = store.sessions();
   const permissions = store.permissions();
   const forms = store.forms();
+  const budget: Budget = { messages: LIMITS.totalMessages, parts: LIMITS.totalParts };
   const dump: StoreDump = {
     source: DUMP_MARKER,
     schema: 1,
@@ -194,6 +208,11 @@ export function dumpStore(store: StoreReader): StoreDump {
       const messages = store.messages(session.id);
       const inbox = store.inbox(session.id);
       const retry = store.retryOf(session.id);
+      // The newest messages of the session, as many as the budget of the dump still allows.
+      const newest = messages.slice(
+        messages.length - Math.min(LIMITS.messages, budget.messages, messages.length),
+      );
+      budget.messages -= newest.length;
       const entry: SessionDump = {
         id: safeId(session.id),
         archived: session.archived,
@@ -211,13 +230,13 @@ export function dumpStore(store: StoreReader): StoreDump {
           delivery: oneOf(item.delivery, DELIVERIES),
         })),
         messageCount: count(messages.length),
-        messages: messages.slice(-LIMITS.messages).map(messageDump),
+        messages: newest.map((message) => messageDump(message, budget)),
       };
       if (session.parentID !== undefined) entry.parentID = safeId(session.parentID);
       if (session.outcome !== undefined) entry.outcome = oneOf(session.outcome, OUTCOMES);
       if (retry) entry.retryAttempt = count(retry.attempt);
-      if (messages.length > LIMITS.messages) {
-        entry.messagesOmitted = count(messages.length - LIMITS.messages);
+      if (messages.length > newest.length) {
+        entry.messagesOmitted = count(messages.length - newest.length);
       }
       return entry;
     }),

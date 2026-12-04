@@ -2,8 +2,9 @@
 // Usage: node scripts/check-vsix.mjs [--dev] [--commit <sha>] <file.vsix>
 // With --commit the packaged package.json must name that commit in `build.commit` (a CI build,
 // scripts/package.mjs); without, it must name none (a local or release build).
-// Dev code (SPEC-DIST-06): a release .vsix, without --dev, fails on any `opencode.dev.` command or
-// dev marker string in package.json, the l10n files or dist/ (the bundles and main.css); with --dev
+// Dev code (SPEC-DIST-06): a release .vsix, without --dev, fails on any `opencode.dev.` command, the
+// dev display name or dev marker string in package.json, the l10n files or dist/ (the bundles and
+// main.css); with --dev
 // (the dev build, `npm run package:dev`) the dev commands must be in package.json, and the markers in
 // the bundles of the host and the webview, so a dev .vsix that is no dev build fails too.
 // Exits 1 on any missing or unexpected file, a wrong build commit, dev code where there must be
@@ -16,12 +17,15 @@ import { fileURLToPath } from 'node:url';
 /**
  * @type {{
  *   commandPrefix: string,
+ *   displayName: string,
  *   commands: { command: string }[],
  *   markers: { host: string[], webview: string[] },
  * }}
  */
 const dev = JSON.parse(readFileSync(new URL('../src/dev/manifest.json', import.meta.url), 'utf8'));
 export const DEV_COMMAND_PREFIX = dev.commandPrefix;
+/** The display name of the dev build in package.json; a release never has it. */
+export const DEV_DISPLAY_NAME = dev.displayName;
 export const DEV_COMMANDS = dev.commands.map((item) => item.command);
 export const DEV_MARKERS = { host: dev.markers.host, webview: dev.markers.webview };
 const HOST_BUNDLE = 'extension/dist/extension.js';
@@ -159,7 +163,14 @@ export function devProblems(entries, dev) {
   /** @type {string[]} */
   const problems = [];
   if (!dev) {
-    const needles = [DEV_COMMAND_PREFIX, ...DEV_MARKERS.host, ...DEV_MARKERS.webview];
+    const needles = [
+      ...new Set([
+        DEV_COMMAND_PREFIX,
+        DEV_DISPLAY_NAME,
+        ...DEV_MARKERS.host,
+        ...DEV_MARKERS.webview,
+      ]),
+    ];
     for (const [name, text] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
       for (const needle of needles) {
         if (text.includes(needle)) problems.push(`${name}: dev code in a release: ${needle}`);
@@ -179,6 +190,13 @@ export function devProblems(entries, dev) {
       );
   } catch {
     problems.push('extension/package.json: not JSON');
+  }
+  try {
+    if (JSON.parse(manifestText ?? '').displayName !== DEV_DISPLAY_NAME) {
+      problems.push(`extension/package.json: displayName is not ${DEV_DISPLAY_NAME}`);
+    }
+  } catch {
+    // Reported above.
   }
   for (const id of DEV_COMMANDS) {
     if (!commands.includes(id)) problems.push(`extension/package.json: dev command missing: ${id}`);
