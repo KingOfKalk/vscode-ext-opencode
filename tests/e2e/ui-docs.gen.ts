@@ -295,5 +295,11 @@ test('the labelled screenshots of docs/ui', async ({ browser }) => {
     join(OUT, 'manifest.json'),
     `${JSON.stringify({ theme: DARK_MODERN.name, images: manifest }, null, 2)}\n`,
   );
-  expect(tooBig, `images above ${String(MAX_BYTES / 1024)} KB: crop or split them`).toEqual([]);
+  // Only the committed images must stay small: another machine (CI) may draw bigger ones with its
+  // own fonts, which says nothing about them (scripts/check-ui-docs.mjs checks the committed ones).
+  if (process.env.UI_DOCS_OUT === undefined) {
+    expect(tooBig, `images above ${String(MAX_BYTES / 1024)} KB: crop or split them`).toEqual([]);
+  } else if (tooBig.length > 0) {
+    console.warn(`above ${String(MAX_BYTES / 1024)} KB here: ${tooBig.join(', ')}`);
+  }
 });

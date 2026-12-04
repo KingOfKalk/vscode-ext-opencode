@@ -6,7 +6,8 @@
 // the IDs each image shows and the state it was taken in do not.
 // Checks, each naming what is wrong:
 // - the manifest of the images made now is the committed one (else: run `npm run docs:ui`)
-// - every image of the manifest is committed, no other image is, and none is above 150 KB
+// - every image of the manifest is committed, no other image is, and none of them is above 150 KB
+//   (the committed ones: the machine that draws the new images may have other fonts)
 // - every webview ID of docs/ui-elements.md (but `chat.code-token`) is in at least one image
 // - every ID of an image is in the catalog
 // - docs/ui-elements.md shows every image, and only images of the manifest
@@ -39,12 +40,13 @@ export function shownImages(markdown) {
 /**
  * The problems of the manifests against each other and the catalog.
  * `committed` and `fresh` are parsed manifest.json files (`fresh` may be undefined),
- * `sizes` maps a committed image name to its size in bytes and `freshSizes` a fresh one.
+ * `sizes` maps a committed image name to its size in bytes. The new images are not measured: the
+ * machine that draws them may have other fonts, so their size says nothing about the committed ones.
  * @param {{ committed: Manifest, fresh?: Manifest, catalog: string[], sizes: Record<string, number>,
- *   freshSizes?: Record<string, number>, shown: string[] }} input
+ *   shown: string[] }} input
  * @returns {string[]}
  */
-export function problems({ committed, fresh, catalog, sizes, freshSizes, shown }) {
+export function problems({ committed, fresh, catalog, sizes, shown }) {
   const found = [];
   const images = committed?.images ?? {};
   if (fresh !== undefined) {
@@ -60,16 +62,11 @@ export function problems({ committed, fresh, catalog, sizes, freshSizes, shown }
   for (const name of Object.keys(sizes)) {
     if (!(name in images)) found.push(`docs/ui/${name} is committed but not in the manifest`);
   }
-  for (const [where, list] of [
-    ['docs/ui/', sizes],
-    ['the new ', freshSizes ?? {}],
-  ]) {
-    for (const [name, size] of Object.entries(list)) {
-      if (size > MAX_BYTES) {
-        found.push(
-          `${where}${name} is ${Math.round(size / 1024)} KB, above ${MAX_BYTES / 1024} KB: crop or split it`,
-        );
-      }
+  for (const [name, size] of Object.entries(sizes)) {
+    if (size > MAX_BYTES) {
+      found.push(
+        `docs/ui/${name} is ${Math.round(size / 1024)} KB, above ${MAX_BYTES / 1024} KB: crop or split it`,
+      );
     }
   }
   const inImages = new Set(Object.values(fresh?.images ?? images).flatMap((image) => image.ids));
@@ -166,7 +163,6 @@ function main() {
     fresh: freshManifest === undefined ? undefined : readJson(freshManifest),
     catalog: catalogIds(markdown),
     sizes: imageSizes(join(docs, 'ui')),
-    freshSizes: fresh === undefined ? undefined : imageSizes(fresh),
     shown: shownImages(markdown),
   });
   for (const line of found) console.error(line);

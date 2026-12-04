@@ -45,7 +45,7 @@ describe('catalogIds and shownImages', () => {
 describe('problems', () => {
   it('accepts a manifest, images and catalog that agree (chat.code-token needs no image)', () => {
     expect(problems(base)).toEqual([]);
-    expect(problems({ ...base, fresh: base.committed, freshSizes: { 'a.png': 1200 } })).toEqual([]);
+    expect(problems({ ...base, fresh: base.committed })).toEqual([]);
   });
 
   it('names a webview ID that is in no image', () => {
@@ -66,7 +66,7 @@ describe('problems', () => {
       'a.png': { ids: ['chat.app'] },
       'b.png': { ids: ['chat.header'] },
     });
-    const found = problems({ ...base, fresh, freshSizes: {}, shown: ['a.png', 'b.png'] });
+    const found = problems({ ...base, fresh, shown: ['a.png', 'b.png'] });
     expect(found).toContain('a.png: no longer shows chat.header');
     expect(found).toContain('b.png is new');
     expect(found.some((line) => line.includes('out of date'))).toBe(true);
@@ -74,22 +74,19 @@ describe('problems', () => {
 
   it('fails when only the state of an image changed', () => {
     const fresh = manifest({ 'a.png': { state: 'another', ids: ['chat.app', 'chat.header'] } });
-    expect(problems({ ...base, fresh, freshSizes: {} })).toContain('a.png: the state changed');
+    expect(problems({ ...base, fresh })).toContain('a.png: the state changed');
   });
 
   it('ignores the order of the IDs', () => {
     const fresh = manifest({ 'a.png': { ids: ['chat.header', 'chat.app'] } });
-    expect(problems({ ...base, fresh, freshSizes: {} })).toEqual([]);
+    expect(problems({ ...base, fresh })).toEqual([]);
   });
 
-  it('fails on an image above 150 KB, committed or new, and accepts exactly 150 KB', () => {
+  it('fails on a committed image above 150 KB, and accepts exactly 150 KB', () => {
     expect(problems({ ...base, sizes: { 'a.png': MAX_BYTES } })).toEqual([]);
     expect(problems({ ...base, sizes: { 'a.png': MAX_BYTES + 1 } })).toEqual([
       'docs/ui/a.png is 150 KB, above 150 KB: crop or split it',
     ]);
-    expect(
-      problems({ ...base, fresh: base.committed, freshSizes: { 'a.png': 200 * 1024 } }),
-    ).toEqual(['the new a.png is 200 KB, above 150 KB: crop or split it']);
   });
 
   it('fails on a missing image, a stray image and a picture that is not shown', () => {
