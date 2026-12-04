@@ -1655,4 +1655,100 @@ describe('ChatEditors', () => {
     expect(posted(panel())).toHaveLength(before);
     expect(store.openSessions()).toEqual([]);
   });
+
+  // The hooks of the dev build (SPEC-DIST-06): inert without a tap, which only the dev build sets.
+  describe('tap and posting to the active chat editor (SPEC-DIST-06)', () => {
+    let tap: { toWebview: Mock; fromWebview: Mock };
+
+    beforeEach(() => {
+      editors.dispose();
+      tap = { toWebview: vi.fn(), fromWebview: vi.fn() };
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        tap,
+      });
+    });
+
+    it('shows the tap every message in both directions, the raw message of the webview too', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'x'.repeat(10) });
+      panel().receive('garbage');
+      expect(tap.fromWebview.mock.calls).toEqual([
+        ['ses_a', { type: 'ready' }],
+        ['ses_a', { type: 'send', sessionID: 'ses_a', text: 'x'.repeat(10) }],
+        ['ses_a', 'garbage'],
+      ]);
+      expect(tap.toWebview).toHaveBeenCalledWith(
+        'ses_a',
+        expect.objectContaining({ type: 'init', sessionID: 'ses_a' }),
+      );
+    });
+
+    it('posts a message to the active chat editor and tells the tap', async () => {
+      await openers.open('ses_a');
+      panel().setState({ active: true });
+      expect(editors.postToActive({ type: 'dev' })).toBe(false); // not ready: no page to ask
+      panel().receive({ type: 'ready' });
+      expect(editors.postToActive({ type: 'dev' })).toBe(true);
+      expect(panel().webview.posted.at(-1)).toEqual({ type: 'dev' });
+      expect(tap.toWebview).toHaveBeenLastCalledWith('ses_a', { type: 'dev' });
+    });
+
+    it('posts nowhere without an active chat editor', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().setState({ active: false });
+      expect(editors.postToActive({ type: 'dev' })).toBe(false);
+      expect(
+        panel().webview.posted.some((message) => (message as { type: string }).type === 'dev'),
+      ).toBe(false);
+    });
+
+    it('keeps every real message when the tap throws, in both directions (0, 1, n)', async () => {
+      tap.toWebview.mockImplementation(() => {
+        throw new Error('describe failed');
+      });
+      tap.fromWebview.mockImplementation(() => {
+        throw new Error('logger failed');
+      });
+      await openers.open('ses_a');
+      // From the webview: the message still gets to the host, so the page still gets its init.
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())).toHaveLength(1);
+      expect(tap.fromWebview).toHaveBeenCalledTimes(1);
+      // To the webview: the message is still posted, however often the tap throws.
+      panel().setState({ active: true });
+      for (let index = 0; index < 50; index++) {
+        expect(editors.postToActive({ type: 'dev', index })).toBe(true);
+      }
+      const devs = panel().webview.posted.filter(
+        (message) => (message as { type: string }).type === 'dev',
+      );
+      expect(devs).toHaveLength(50);
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Later' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(panel().title).toContain('Later');
+    });
+
+    it('works without a tap (every build but the dev build)', async () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+      });
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())).toHaveLength(1);
+    });
+  });
 });

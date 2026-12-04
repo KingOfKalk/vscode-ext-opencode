@@ -323,6 +323,7 @@
   },
   "scripts": {
     "build": "node esbuild.mjs",
+    "build:dev": "node esbuild.mjs --dev",
     "lint": "eslint . && stylelint \"src/**/*.css\"",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -335,6 +336,7 @@
     "docs:ui": "playwright test --config tests/e2e/ui-docs.config.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
     "package": "node scripts/package.mjs",
+    "package:dev": "node scripts/package.mjs --dev",
     "check:vsix": "node scripts/check-vsix.mjs",
     "api-types": "node scripts/api-types.mjs"
   },

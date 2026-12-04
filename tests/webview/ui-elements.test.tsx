@@ -427,7 +427,8 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
   });
 
   it('writes data-oc-id and data-oc-state in one place only, and styles no ID', () => {
-    for (const file of FILES.filter((name) => name !== 'elements.ts')) {
+    // The dev tools (SPEC-DIST-06) only read the IDs, to label them; dev-tools.test.tsx checks that.
+    for (const file of FILES.filter((name) => name !== 'elements.ts' && !name.startsWith('dev/'))) {
       const text = readFileSync(join(WEBVIEW, file), 'utf8');
       if (file.endsWith('.css')) {
         expect(text, file).not.toContain('data-oc-id');

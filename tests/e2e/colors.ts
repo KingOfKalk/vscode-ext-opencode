@@ -2,6 +2,7 @@
 // functions, no browser: tests/unit/e2e-colors.test.ts tests them. Test code only, never shipped.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { colourVariablesIn, hsl, loudPalette as paletteOf } from '../../src/dev/palette';
 
 const STYLES = join(__dirname, '..', '..', 'src', 'webview', 'styles');
 
@@ -10,44 +11,23 @@ const STYLES = join(__dirname, '..', '..', 'src', 'webview', 'styles');
  * variable but the fonts, which are no colours.
  */
 export function colourVariables(): string[] {
-  const names = new Set<string>();
-  for (const file of readdirSync(STYLES).filter((name) => name.endsWith('.css'))) {
-    const css = readFileSync(join(STYLES, file), 'utf8');
-    for (const match of css.matchAll(/--vscode-[A-Za-z0-9-]+/g)) names.add(match[0]);
-  }
-  return [...names].filter((name) => !/^--vscode-(editor-)?font-/.test(name)).sort();
+  return colourVariablesIn(
+    readdirSync(STYLES)
+      .filter((name) => name.endsWith('.css'))
+      .map((file) => readFileSync(join(STYLES, file), 'utf8')),
+  );
 }
 
-/** An HSL colour with full saturation as `#rrggbb`. */
-export function hsl(hue: number, lightness: number): string {
-  const l = lightness / 100;
-  const a = Math.min(l, 1 - l);
-  const channel = (n: number) => {
-    const k = (n + hue / 30) % 12;
-    const value = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-    return Math.round(value * 255)
-      .toString(16)
-      .padStart(2, '0');
-  };
-  return `#${channel(0)}${channel(8)}${channel(4)}`;
-}
+export { hsl };
 
 /**
- * The loud palette: every colour variable gets its own colour, fully saturated and far from the
- * ones next to it (the golden angle around the hue circle, three lightness steps). A colour that
- * does not come from a variable then stands out, in a screenshot and in the colour check, and the
- * colour of an element names the variable it takes.
+ * The loud palette (src/dev/palette.ts, which the dev build's "Toggle Loud Palette" shares): every
+ * colour variable of the style sheets gets its own colour.
  */
 export function loudPalette(
   variables: readonly string[] = colourVariables(),
 ): Record<string, string> {
-  const lightness = [50, 62, 38];
-  return Object.fromEntries(
-    variables.map((name, index) => [
-      name,
-      hsl((index * 137.508) % 360, lightness[index % lightness.length] ?? 50),
-    ]),
-  );
+  return paletteOf(variables);
 }
 
 export interface Rgba {
