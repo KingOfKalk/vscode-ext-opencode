@@ -91,9 +91,21 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         (event) => event.type === 'session.step.failed' && event.data.sessionID === session.id,
         { from },
       );
+      // The events below are listed once the turn has ended or, after a cut, has scheduled its
+      // retry, so that an event after the failure would show: before that, the stream may not have
+      // caught up yet (#41).
       if (how === 'Stop') {
         expect((await executionEnd(stream, session.id, { from })).type).toBe(
           'session.execution.interrupted',
+        );
+      } else {
+        await stream.waitFor(
+          'the turn ends or schedules its retry',
+          (event) =>
+            event.data?.sessionID === session.id &&
+            (event.type === 'session.retry.scheduled' ||
+              /^session\.execution\.(succeeded|failed|interrupted)$/.test(event.type)),
+          { from },
         );
       }
 

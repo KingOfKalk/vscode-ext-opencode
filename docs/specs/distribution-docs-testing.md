@@ -68,6 +68,10 @@ relates_to: [overview.md, adr/repository-and-tooling.md]
   - every route in the API baseline (SPEC overview section 4) with the fields the extension reads;
   - the event mapping table (SPEC-API-03);
   - the `[VERIFY]` items of all specs (OS-1 to OS-3, metadata inheritance, edit rule construction, child race, folder URLs, log level values). Settled items name the versions and the test (overview §2); still open: the child race of SPEC-PERM-06.
+  - **The event stream is not ordered with our own calls (#41, #106):** an event can reach the test after the API call that caused it returned, and after the model's request it belongs to. So a probe tells turns apart by the order of the events on the stream, never by when its own calls ran:
+    - a position taken with `stream.mark()` after an API call is only safe for checks that something did happen; a check that something did **not** happen (no `started`, no new turn, no further event of a call) counts from an event of the turn it belongs to (`turnStarted`, `executionEnd`, `stream.events.indexOf(event)`) or uses state that does not depend on the stream: the mock's requests, the session's `outcome`, `/api/session/active`, the inbox. Wait for the session to be idle with `POST /api/experimental/session/{id}/wait`; no sleeps;
+    - a list or count of events (`stream.events`, `eventsOf`, `typesOf`) is read after the last event it must hold (`waitFor`), and a "nothing after X" check after the turn's end;
+    - `CONTRACT_STREAM_DELAY_MS=300` (and `1000`) hands the events to the test late, in order, as a loaded machine does (`tests/contract/harness.ts`, test only): a check that depends on the stream being up to date fails every time instead of now and then. Run the suite with both after a change to a probe that reads the stream; every probe passes with both.
 - Specs and code comments cite OpenCode release tags (`v2.4.1`), never `main` or unreleased commits.
 - Raising the range is a pull request that adds the version to the file and passes the contract tests.
 - An optional live job (manual trigger) runs the token-sum and instruction checks against a real provider, like spike F4.
