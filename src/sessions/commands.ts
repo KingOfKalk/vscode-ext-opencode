@@ -9,7 +9,7 @@ import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
 import type { PickEntry } from '../ui/sessionOverview';
 import type { SessionRow } from '../ui/sessionRows';
-import { type CreateOutcome, createSession, type SessionOpeners } from './actions';
+import { type CreateOutcome, createSession, type OpenTarget, type SessionOpeners } from './actions';
 
 const t = vscode.l10n.t;
 
@@ -25,6 +25,8 @@ export interface SessionCommandDeps {
   rows(): readonly SessionRow[];
   /** The sessions of the Quick Pick in its order (SPEC-SES-04). */
   pickEntries(): readonly PickEntry[];
+  /** Selects the row of a session in the Sessions view (SPEC-SES-01), without focus. */
+  reveal(sessionID: string): void;
   openGuide(section: string): Promise<void>;
 }
 
@@ -85,7 +87,7 @@ async function newSession(deps: SessionCommandDeps, creating: { active: boolean 
  */
 async function openSession(deps: SessionCommandDeps, sessionID: unknown): Promise<void> {
   if (typeof sessionID === 'string') {
-    await deps.openers.open(sessionID);
+    await openAndReveal(deps, sessionID);
     return;
   }
   const rows = deps.rows();
@@ -103,7 +105,20 @@ async function openSession(deps: SessionCommandDeps, sessionID: unknown): Promis
     })),
     { placeHolder: t('Select a session to open') },
   );
-  if (picked) await deps.openers.open(picked.id);
+  if (picked) await openAndReveal(deps, picked.id);
+}
+
+/**
+ * Opens the chat editor, then selects the row in the Sessions view (SPEC-SES-01). The view follows
+ * the active chat editor, but opening the one that is active already changes nothing, so the
+ * selection a user made elsewhere would stay. Nothing opened (no chat editor): nothing to select.
+ */
+async function openAndReveal(
+  deps: SessionCommandDeps,
+  sessionID: string,
+  target?: OpenTarget,
+): Promise<void> {
+  if (await deps.openers.open(sessionID, target)) deps.reveal(sessionID);
 }
 
 /**
@@ -127,5 +142,5 @@ async function quickPick(deps: SessionCommandDeps): Promise<void> {
     })),
     { placeHolder: t('Select a session to open'), matchOnDescription: true },
   );
-  if (picked) await deps.openers.open(picked.id, picked.waiting ? 'pending' : undefined);
+  if (picked) await openAndReveal(deps, picked.id, picked.waiting ? 'pending' : undefined);
 }

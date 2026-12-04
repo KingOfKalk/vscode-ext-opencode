@@ -623,12 +623,252 @@ describe('SessionsView', () => {
       expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
     });
 
-    it('does nothing while the view is hidden, and does not catch up when it shows', () => {
-      treeView().setVisible(false);
-      chat.activate('B');
-      treeView().setVisible(true);
-      vi.advanceTimersByTime(300);
-      expect(shown()).toEqual([]);
+    describe('a hidden view (the Explorer reveals the active file when it shows)', () => {
+      beforeEach(() => treeView().setVisible(false));
+
+      it('selects nothing while hidden, and the remembered session when it shows', () => {
+        chat.activate('B');
+        expect(shown()).toEqual([]);
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['B']);
+        expect(treeView().revealed[0]?.options).toEqual({
+          select: true,
+          focus: false,
+          expand: false,
+        });
+        expect(treeView().selection.map((row) => row.id)).toEqual(['B']);
+      });
+
+      it('remembers only the last active session', () => {
+        chat.activate('B');
+        chat.activate('A');
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['A']);
+      });
+
+      it('selects it once, not again when the view is hidden and shown again', () => {
+        chat.activate('B');
+        treeView().setVisible(true);
+        treeView().setVisible(false);
+        treeView().selection = [{ id: 'A' }];
+        treeView().setVisible(true);
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['B']);
+      });
+
+      it('has nothing to select when no chat editor is active when it shows', () => {
+        chat.activate('B');
+        chat.activate(undefined);
+        treeView().setVisible(true);
+        expect(shown()).toEqual([]);
+      });
+
+      it('leaves the selection when the remembered session was deleted meanwhile, without an error', async () => {
+        treeView().selection = [{ id: 'A' }];
+        chat.activate('B');
+        fill(session('A', NOW - 2000));
+        vi.advanceTimersByTime(300);
+        treeView().setVisible(true);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(shown()).toEqual([]);
+        expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
+      });
+
+      it('selects a session that appears while the view is hidden, once it is shown', () => {
+        chat.activate('N');
+        fill(session('A', NOW - 2000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual([]);
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['N']);
+      });
+
+      it('selects a session that appears after the view was shown, in the refresh that draws it', () => {
+        chat.activate('N');
+        treeView().setVisible(true);
+        expect(shown()).toEqual([]);
+        fill(session('A', NOW - 2000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['N']);
+      });
+    });
+
+    describe('reveal(): a session chosen from a list, also when its chat editor is the active one', () => {
+      it('selects the row although the active session did not change', () => {
+        chat.activate('B');
+        // The user selects another row; the chat editor of B stays the active one.
+        treeView().selection = [{ id: 'A' }];
+        expect(shown()).toEqual(['B']);
+        view.reveal('B');
+        expect(shown()).toEqual(['B', 'B']);
+        expect(treeView().selection.map((row) => row.id)).toEqual(['B']);
+      });
+
+      it('selects without focus and runs no command, so a click on a row cannot loop', () => {
+        view.reveal('A');
+        expect(treeView().revealed[0]?.options).toEqual({
+          select: true,
+          focus: false,
+          expand: false,
+        });
+        expect(mock.executed.filter(([command]) => command === 'opencode.session.open')).toEqual(
+          [],
+        );
+      });
+
+      it('leaves the selection alone when the row is selected already (the click did it)', () => {
+        treeView().selection = [{ id: 'B' }];
+        view.reveal('B');
+        expect(shown()).toEqual([]);
+      });
+
+      it('waits for the view to show while it is hidden', () => {
+        treeView().setVisible(false);
+        view.reveal('B');
+        expect(shown()).toEqual([]);
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['B']);
+      });
+
+      it('does not follow the chat editor that was active before it', () => {
+        chat.activate('A');
+        view.reveal('B');
+        treeView().setVisible(false);
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['A', 'B']);
+      });
+
+      it('does nothing, without an error, for a session that does not exist or was deleted meanwhile', async () => {
+        treeView().selection = [{ id: 'A' }];
+        view.reveal('gone');
+        fill(session('A', NOW - 2000));
+        vi.advanceTimersByTime(300);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shown()).toEqual([]);
+        expect(treeView().selection.map((row) => row.id)).toEqual(['A']);
+      });
+
+      it('still selects when the tree refreshed between the choice and the reveal', () => {
+        view.reveal('N');
+        fill(session('A', NOW - 2000), session('B', NOW - 1000));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual([]);
+        fill(session('A', NOW - 2000), session('B', NOW - 1000), session('N', NOW));
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['N']);
+      });
+
+      it('leaves the selection as it is when the reveal fails', async () => {
+        treeView().revealFails = true;
+        view.reveal('B');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shown()).toEqual(['B']);
+        expect(treeView().selection).toEqual([]);
+      });
+    });
+
+    describe('a subagent session (only root rows exist)', () => {
+      const withChild = () => {
+        store.applySnapshot({
+          sessions: [
+            session('A', NOW - 2000),
+            session('B', NOW - 1000),
+            { ...session('C', NOW), parentID: 'A' },
+            { ...session('D', NOW), parentID: 'C' },
+          ],
+          active: {},
+          permissions: [],
+          forms: [],
+          messages: new Map(),
+          inbox: new Map(),
+        });
+        vi.advanceTimersByTime(300);
+      };
+
+      it('selects the row of its root when its chat editor becomes active', () => {
+        withChild();
+        chat.activate('C');
+        expect(shown()).toEqual(['A']);
+        chat.activate('D');
+        treeView().selection = [{ id: 'B' }];
+        chat.activate('D');
+        expect(shown()).toEqual(['A', 'A']);
+      });
+
+      it('selects the row of its root when it is chosen from a list', () => {
+        withChild();
+        view.reveal('D');
+        expect(shown()).toEqual(['A']);
+      });
+
+      it('selects the root once the view shows', () => {
+        withChild();
+        treeView().setVisible(false);
+        chat.activate('C');
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['A']);
+      });
+
+      it('selects the root when the subagent is known before its parent row is drawn', () => {
+        chat.activate('C');
+        store.applySnapshot({
+          sessions: [session('A', NOW - 2000), { ...session('C', NOW), parentID: 'A' }],
+          active: {},
+          permissions: [],
+          forms: [],
+          messages: new Map(),
+          inbox: new Map(),
+        });
+        vi.advanceTimersByTime(300);
+        expect(shown()).toEqual(['A']);
+      });
+    });
+
+    describe('0, 1, n, very large', () => {
+      const many = (count: number) =>
+        Array.from({ length: count }, (_, index) => session(`S${index}`, NOW - index * 1000));
+
+      it('no sessions: nothing to select, no error', async () => {
+        fill();
+        vi.advanceTimersByTime(300);
+        chat.activate('S0');
+        view.reveal('S0');
+        treeView().setVisible(false);
+        treeView().setVisible(true);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(shown()).toEqual([]);
+      });
+
+      it('one session: selected', () => {
+        fill(session('only', NOW));
+        vi.advanceTimersByTime(300);
+        view.reveal('only');
+        expect(shown()).toEqual(['only']);
+        expect(rows()).toHaveLength(1);
+      });
+
+      it('30 sessions, the chosen one out of view: the row is revealed with select and no focus', () => {
+        fill(...many(30));
+        vi.advanceTimersByTime(300);
+        view.reveal('S29');
+        expect(shown()).toEqual(['S29']);
+        expect(treeView().revealed[0]?.options).toEqual({
+          select: true,
+          focus: false,
+          expand: false,
+        });
+        expect(treeView().selection.map((row) => row.id)).toEqual(['S29']);
+      });
+
+      it('500 sessions: the chosen row is selected once', () => {
+        fill(...many(500));
+        vi.advanceTimersByTime(300);
+        expect(rows()).toHaveLength(500);
+        treeView().setVisible(false);
+        chat.activate('S499');
+        treeView().setVisible(true);
+        expect(shown()).toEqual(['S499']);
+      });
     });
 
     it('selects the session of a chat editor that is active when following starts', () => {
@@ -672,17 +912,10 @@ describe('SessionsView', () => {
         expect(shown()).toEqual(['A']);
       });
 
-      it('is forgotten when no chat editor is active any more, and when the view is hidden', () => {
+      it('is forgotten when no chat editor is active any more', () => {
         chat.activate('N');
         chat.activate(undefined);
         fill(session('A', NOW - 2000), session('N', NOW));
-        vi.advanceTimersByTime(300);
-        expect(shown()).toEqual([]);
-        chat.activate('M');
-        treeView().setVisible(false);
-        fill(session('A', NOW - 2000), session('M', NOW));
-        vi.advanceTimersByTime(300);
-        treeView().setVisible(true);
         vi.advanceTimersByTime(300);
         expect(shown()).toEqual([]);
       });
