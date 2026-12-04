@@ -352,6 +352,9 @@ function PendingArea({ state, api }: Props) {
   const focusLost = useCallback((requestID: string) => {
     lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
+  const showError = useCallback((text: string) => {
+    state.actionError.value = text;
+  }, []);
   useLayoutEffect(() => {
     const all = area.current ? cardsIn(area.current) : [];
     order.current = all.map((card) => card.getAttribute(REQUEST_ATTRIBUTE) ?? '');
@@ -387,6 +390,7 @@ function PendingArea({ state, api }: Props) {
                 connected={connected}
                 api={api}
                 focusLost={focusLost}
+                showError={showError}
               />
             ) : (
               <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
@@ -410,16 +414,26 @@ function PendingArea({ state, api }: Props) {
 
 /** More new cards at once than this, and the announcer says how many requests wait instead. */
 const ANNOUNCE_CARDS = 3;
+/** A card that grows is said again once no request has joined it for this long (#98). */
+export const ANNOUNCE_GROWN_MS = 1000;
+
+/** The key of a card or question: it stays while the requests of a card come and go. */
+const keyOf = (item: ViewPending) => item.key ?? item.id;
 
 /**
  * The assertive live region (SPEC-PLAT-03): a new permission request or question interrupts, as
- * the session cannot go on without the user. A card that gets a new request is said again with its
- * count ("Permission needed: 30 requests: read", #98); many new cards at once are said as the
+ * the session cannot go on without the user. A new card is said at once; a card that grows is said
+ * again with its count once it has stopped growing for a second ("Permission needed: 30 requests:
+ * read", #98), not on every request that joins it. More than three cards at once are said as the
  * number of requests that wait.
  */
 function PendingAnnouncer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
-  const known = useRef<Set<string> | undefined>(undefined);
+  const known = useRef<{ cards: Set<string>; requests: Set<string> } | undefined>(undefined);
+  /** The cards that grew since they were last said. */
+  const grown = useRef(new Set<string>());
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useSignalEffect(() => {
     const session = state.session.value;
     const strings = state.strings.value;
@@ -427,22 +441,43 @@ function PendingAnnouncer({ state }: { state: ChatState }) {
     const pending = session.pending ?? [];
     const before = known.current;
     const ids = (item: ViewPending) => (item.kind === 'permission' ? requestsOf(item) : [item.id]);
-    known.current = new Set(pending.flatMap(ids));
+    known.current = {
+      cards: new Set(pending.map(keyOf)),
+      requests: new Set(pending.flatMap(ids)),
+    };
     // What was pending when the editor opened is not new.
     if (before === undefined) return;
-    const fresh = pending.filter((item) => ids(item).some((id) => !before.has(id)));
-    if (fresh.length === 0) return;
-    const text =
-      fresh.length > ANNOUNCE_CARDS
-        ? format(strings.pendingCount, String(requestCount(pending)))
-        : fresh
-            .map((item) =>
-              item.kind === 'permission'
-                ? permissionName(item, strings)
-                : format(strings.pendingQuestion, item.text),
-            )
-            .join('. ');
-    setSaid((previous) => ({ text, count: previous.count + 1 }));
+    const say = (items: ViewPending[], all: ViewPending[]) => {
+      if (items.length === 0) return;
+      const text =
+        items.length > ANNOUNCE_CARDS
+          ? format(strings.pendingCount, String(requestCount(all)))
+          : items
+              .map((item) =>
+                item.kind === 'permission'
+                  ? permissionName(item, strings)
+                  : format(strings.pendingQuestion, item.text),
+              )
+              .join('. ');
+      setSaid((previous) => ({ text, count: previous.count + 1 }));
+    };
+    const fresh = pending.filter((item) => !before.cards.has(keyOf(item)));
+    const growing = pending.filter(
+      (item) => before.cards.has(keyOf(item)) && ids(item).some((id) => !before.requests.has(id)),
+    );
+    say(fresh, pending);
+    if (growing.length === 0) return;
+    for (const item of growing) grown.current.add(keyOf(item));
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const now = state.session.peek()?.pending ?? [];
+      const keys = grown.current;
+      grown.current = new Set();
+      say(
+        now.filter((item) => keys.has(keyOf(item))),
+        now,
+      );
+    }, ANNOUNCE_GROWN_MS);
   });
   return (
     <div
@@ -637,7 +672,7 @@ function Input(props: Props) {
           {...elementProps('chat.input')}
           ref={ref}
           class="oc-input"
-          // One line; the style sheet grows it with its content up to ten lines (field-sizing).
+          // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
           rows={1}
           aria-label={strings.input}
           aria-describedby={KEY_HINT}

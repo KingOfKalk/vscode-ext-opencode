@@ -1,7 +1,7 @@
 // The texts of the chat editor webview, localized by the host and sent in `init` (SPEC-PLAT-01,
 // SPEC-CHAT-17): the webview has no language logic of its own.
 import type { Translate } from '../instance/messages';
-import type { ChatStrings } from './protocol';
+import { type ChatStrings, MAX_STEP } from './protocol';
 
 /**
  * Texts with `{0}` keep it: the webview fills it in. `{0}` is passed as the argument, so `l10n.t`
@@ -88,6 +88,11 @@ export function chatStrings(t: Translate): ChatStrings {
       allowAll: t('Allow all ({0})', '{0}'),
       group: t('{0} requests: {1}', '{0}', '{1}'),
       requestCount: t('{0} requests', '{0}'),
+      more: t('and {0} more', '{0}'),
+      stepTooLarge: t(
+        'More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.',
+        String(MAX_STEP),
+      ),
       allowAndSave: t('Save for this project'),
       saveTooltip: t(
         'Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.',

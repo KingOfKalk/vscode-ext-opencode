@@ -138,6 +138,7 @@ export const ELEMENT_STATES = {
   'chat.permission-patterns-label': [],
   'chat.permission-patterns': [],
   'chat.permission-pattern': [],
+  'chat.permission-more': [],
   'chat.permission-actions': [],
   'chat.permission-allow-once': [],
   'chat.permission-allow-all': [],

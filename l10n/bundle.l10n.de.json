@@ -152,6 +152,7 @@
   "Allow all ({0})": "Alle erlauben ({0})",
   "{0} requests: {1}": "{0} Anfragen: {1}",
   "{0} requests": "{0} Anfragen",
+  "More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.": "Mehr als {0} Anfragen dieses Schritts warten: sie können nicht auf einmal abgelehnt werden. Beenden Sie die Antwort mit Stoppen.",
   "Save for this project": "Für dieses Projekt speichern",
   "Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.": "Immer erlauben: OpenCode speichert diese Muster für das ganze Projekt. Jede Sitzung des Projekts darf das dann ohne Nachfrage.",
   "Feedback for the agent (optional)": "Rückmeldung an den Agenten (optional)",

@@ -29,8 +29,12 @@ import type { StoreChange } from '../store/store';
 /** What the user can answer (SPEC-PERM-02); "Allow for this session" comes with #86. */
 export type Decision = 'once' | 'always' | 'reject';
 
-/** How many requests the broker remembers it answered or expects a cascade for. */
-const REMEMBERED = 1000;
+/**
+ * How many settled requests the broker remembers it answered or expected a cascade for. Those of a
+ * reply on its way, of a cascade on its way and of an "Allow all" or Save that runs are kept
+ * whatever their number (#98): an `always` of a card of `MAX_STEP` requests evicts none of them.
+ */
+export const REMEMBERED = 2 * MAX_STEP;
 
 export type ReplyOutcome = { ok: true } | { ok: false; error: string };
 
@@ -141,14 +145,21 @@ export interface ReplyOptions {
   step?: readonly string[];
 }
 
-/** A map that forgets its oldest entries. */
+/** A map that forgets its oldest entries, except those `keep` names (#98). */
 class Recent<V> extends Map<string, V> {
+  constructor(private readonly keep: (key: string) => boolean) {
+    super();
+  }
+
   override set(key: string, value: V): this {
     this.delete(key);
     super.set(key, value);
     if (this.size > REMEMBERED) {
-      const oldest = this.keys().next().value;
-      if (oldest !== undefined) this.delete(oldest);
+      for (const oldest of this.keys()) {
+        if (this.keep(oldest)) continue;
+        this.delete(oldest);
+        break;
+      }
     }
     return this;
   }
@@ -163,7 +174,7 @@ export class PermissionBroker {
    * settlement that matches gets no note, nor does a withdrawal (a resync after a dropped stream,
    * a Stop): this window answered it.
    */
-  private readonly expected = new Recent<PermissionSettlement>();
+  private readonly expected = new Recent<PermissionSettlement>((id) => this.replying(id));
   /**
    * Requests this window waits to see settled: replied (200) or in the cascade of a deny on its
    * way. Their cards wait ("Sending..."), and a second answer sends nothing.
@@ -231,6 +242,20 @@ export class PermissionBroker {
     decision: Decision,
     options: ReplyOptions = {},
   ): Promise<ReplyOutcome> {
+    return this.answer(rootID, requestID, decision, options, true);
+  }
+
+  /**
+   * {@link reply}; `wholeCard`: `always` is refused unless every pending request of the card of
+   * `requestID` offers Save (#98). `replyAll` checks that once for the card, before its replies.
+   */
+  private async answer(
+    rootID: string,
+    requestID: string,
+    decision: Decision,
+    options: ReplyOptions,
+    wholeCard: boolean,
+  ): Promise<ReplyOutcome> {
     const { t, store, log } = this.deps;
     const request = this.pendingIn(rootID, requestID);
     if (!request) {
@@ -239,7 +264,7 @@ export class PermissionBroker {
     }
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
-    if (decision === 'always' && !canSave(request)) {
+    if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     const step = stepOf(store.permissions(), request);
@@ -354,7 +379,8 @@ export class PermissionBroker {
         error: t('The requests of this card changed. Check them and answer again.'),
       };
     }
-    if (decision === 'always' && !pending.every(canSave)) {
+    // The card offers Save only if every request of it does: a subset of a card is no way round.
+    if (decision === 'always' && !this.cardCanSave(first)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     if (!this.deps.client()) {
@@ -374,17 +400,20 @@ export class PermissionBroker {
     // Each reply logs its request ID (`reply`).
     log.debug(`Replying ${decision} to ${String(queued.length)} permission requests of a card`);
     let error: string | undefined;
+    // The requests still pending at their turn: answered, failed, or left after a failure.
+    let attempted = 0;
     let unanswered = 0;
     try {
       for (const request of pending) {
         this.queued.delete(request.id);
+        // Settled meanwhile (another client, withdrawn, a deny of the step from here): skipped.
+        if (!store.permission(request.id) || this.replying(request.id)) continue;
+        attempted++;
         if (error !== undefined) {
           unanswered++;
           continue;
         }
-        // Settled meanwhile: nothing to answer.
-        if (!store.permission(request.id)) continue;
-        const outcome = await this.reply(rootID, request.id, decision);
+        const outcome = await this.answer(rootID, request.id, decision, {}, false);
         if (!outcome.ok) {
           error = outcome.error;
           unanswered++;
@@ -403,8 +432,20 @@ export class PermissionBroker {
     if (error === undefined) return { ok: true };
     return {
       ok: false,
-      error: t('{0} of {1} requests were not answered. {2}', unanswered, pending.length, error),
+      error: t('{0} of {1} requests were not answered. {2}', unanswered, attempted, error),
     };
+  }
+
+  /**
+   * Whether "Save for this project" may answer the card of `request` (#98): every pending request
+   * of its session, step and action offers it, as the card shows it (`viewPending`).
+   */
+  private cardCanSave(request: PermissionRequest): boolean {
+    if (!canSave(request)) return false;
+    if (groupKeyOf(request) === undefined) return true;
+    return this.deps.store
+      .permissions()
+      .every((other) => !sameGroup(request, other) || canSave(other));
   }
 
   /** A deny that did not go: the other requests of its step are no longer expected to settle. */

@@ -6,8 +6,9 @@
 // deny of a step with other pending requests asks in place first, as OpenCode denies them all.
 // A card of several requests (one session, step and tool, #98) lists all their targets and offers
 // "Allow all (n)" instead of Allow once; a deny of it needs no confirmation unless the step has
-// requests of another tool too. A list that scrolls is one tab stop (axe
-// `scrollable-region-focusable`), not one per item.
+// requests of another tool too, and names them per tool. A list that scrolls is one tab stop (axe
+// `scrollable-region-focusable`), not one per item; a long one ends in "and 4800 more". A deny of
+// a step of more than `MAX_STEP` requests cannot go at once: the card says so.
 // The buttons run the `opencode.pending.*` commands through the host (FR-UI-01), which checks
 // every answer (chat/checks.ts, permissions/broker.ts).
 import type { RefObject } from 'preact';
@@ -15,7 +16,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
   MAX_FEEDBACK_LENGTH,
+  MAX_STEP,
   type ViewPending,
+  type ViewStepRequest,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
@@ -42,6 +45,8 @@ interface CardProps {
   api: WebviewApi;
   /** The focus was in this card when it went: what comes next takes it. */
   focusLost: (requestID: string) => void;
+  /** Shows why an answer cannot go, where the host's errors show (`actionError`). */
+  showError: (text: string) => void;
 }
 
 /** The IDs of the requests of a card, the first one first (#98). */
@@ -76,10 +81,12 @@ interface ListProps {
   items: readonly string[];
   /** The `id` of the element that names the list. */
   labelledBy: string;
+  /** "and 4800 more", after the items, when the host cut the list (#98). */
+  more?: string;
 }
 
 /** A list of targets, patterns or requests: it scrolls after a few lines, one tab stop if it does. */
-function CardList({ id, itemId, items, labelledBy }: ListProps) {
+function CardList({ id, itemId, items, labelledBy, more }: ListProps) {
   const ref = useRef<HTMLUListElement>(null);
   const scrolls = useScrolls(ref);
   return (
@@ -95,11 +102,40 @@ function CardList({ id, itemId, items, labelledBy }: ListProps) {
           {text}
         </li>
       ))}
+      {more !== undefined && (
+        <li {...elementProps('chat.permission-more')} class="oc-card-label">
+          {more}
+        </li>
+      )}
     </ul>
   );
 }
 
-export function PermissionCard({ item, strings, sessionID, connected, api, focusLost }: CardProps) {
+/**
+ * The other requests of a step in the deny confirmation, per tool in the order of their first (#98):
+ * "30 requests: read", or the request's own text when it is the only one of its tool.
+ */
+function stepLines(others: readonly ViewStepRequest[], group: string): string[] {
+  const byAction = new Map<string, ViewStepRequest[]>();
+  for (const other of others) {
+    const same = byAction.get(other.action);
+    if (same) same.push(other);
+    else byAction.set(other.action, [other]);
+  }
+  return [...byAction].map(([action, same]) =>
+    same.length === 1 && same[0] ? same[0].text : format(group, String(same.length), action),
+  );
+}
+
+export function PermissionCard({
+  item,
+  strings,
+  sessionID,
+  connected,
+  api,
+  focusLost,
+  showError,
+}: CardProps) {
   const texts = strings.permission;
   const [feedback, setFeedback] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -160,6 +196,11 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
     post(action, several ? { requests } : { request: item.id });
   const denyNow = (confirmed: boolean) => {
     if (inert) return;
+    // The host takes at most `MAX_STEP` confirmed requests (checks.ts): say why nothing happens.
+    if (count > MAX_STEP) {
+      showError(texts.stepTooLarge);
+      return;
+    }
     if (outside.length > 0 && !confirmed) {
       setConfirming(true);
       return;
@@ -173,6 +214,8 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
     closeConfirmation();
   };
   const name = permissionName(item, strings);
+  const moreText = (more: number | undefined) =>
+    more === undefined || more <= 0 ? undefined : format(texts.more, String(more));
   const button = (disabled: boolean) => ({
     class: 'oc-button',
     type: 'button' as const,
@@ -223,6 +266,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
             itemId="chat.permission-target"
             items={item.targets ?? []}
             labelledBy={targetsID}
+            more={moreText(item.moreTargets)}
           />
         </>
       )}
@@ -240,6 +284,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
             itemId="chat.permission-pattern"
             items={item.patterns ?? []}
             labelledBy={patternsID}
+            more={moreText(item.morePatterns)}
           />
         </>
       )}
@@ -265,7 +310,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
             itemId="chat.permission-step-item"
             items={[
               several ? format(texts.group, String(requests.length), item.action ?? '') : item.text,
-              ...outside.map((other) => other.text),
+              ...stepLines(outside, texts.group),
             ]}
             labelledBy={confirmID}
           />

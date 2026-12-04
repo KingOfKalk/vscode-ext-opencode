@@ -128,7 +128,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.activity-dot` | Activity dot | activity row | the running dot, hidden from screen readers | – |
 | `chat.activity-text` | Activity text | activity row | what happens, in words | – |
 | `chat.activity-stop` | Stop (activity) | activity row, at its end, while only subagents work (Send stays) | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
-| `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown, the count and the requests the session or its subagents wait for; at most 16 lines high, less in a short window, so no card or button is ever under the input box (#98) | – |
+| `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown, the count and the requests the session or its subagents wait for; at most 16 lines high, less in a short window, so no card or button is ever under the input box; in a window too short for its parts the whole area scrolls, its cards keeping 3 lines (#98) | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-count` | Pending count | pending area, top, from four requests on (a card of several counts each) | "N requests are waiting"; stays in view while the cards scroll (SPEC-PERM-08) | – |
 | `chat.pending-cards` | Pending cards | pending area, below the count | the cards and questions; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
@@ -139,22 +139,23 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.permission-count` | Card count | card heading, on a card of several requests | "N requests" (#98) | – |
 | `chat.permission-subagent` | Card subagent | card heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03) | – |
 | `chat.permission-targets-label` | Targets label | permission card | "Asks for"; names the targets | – |
-| `chat.permission-targets` | Targets | permission card | what the requests of the card ask for: commands, files, URLs, in order; after 5 lines it scrolls, and is then one tab stop (#98) | – |
+| `chat.permission-targets` | Targets | permission card | what the requests of the card ask for: commands, files, URLs, in order, the first 200 (then "and N more"); after 5 lines it scrolls, and is then one tab stop (#98) | – |
 | `chat.permission-target` | Target | targets | one target, as OpenCode sent it; a long one wraps anywhere | – |
 | `chat.permission-patterns-label` | Patterns label | permission card, where saving is offered | "Saved for the project as"; names the patterns | – |
 | `chat.permission-patterns` | Patterns | permission card, where saving is offered | the exact patterns "Save for this project" saves (of all the requests of the card, each once); scrolls as the targets do | – |
 | `chat.permission-pattern` | Pattern | patterns | one pattern | – |
+| `chat.permission-more` | More | targets, patterns | "and N more": the last line of a list the host cut after 200 items (#98) | – |
 | `chat.permission-actions` | Card actions | permission card | the answers | – |
 | `chat.permission-allow-once` | Allow once | card actions, on a card of one request | allows this request only: runs `opencode.pending.allowOnce` | – |
 | `chat.permission-allow-all` | Allow all | card actions, on a card of several requests, in place of Allow once | "Allow all (N)": allows each request of the card once (never "always"); those settled meanwhile are skipped, a partial failure names how many were not answered: runs `opencode.pending.allowOnce` with the card's requests (#98) | – |
 | `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*`, on a card of several only if every request offers it | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave` | – |
 | `chat.permission-feedback` | Feedback | card actions | optional feedback for the agent, sent with Deny; Enter denies with it, Shift+Enter is a new line | – |
-| `chat.permission-deny` | Deny | card actions | "Deny and stop" without feedback (the turn ends), "Deny with feedback" with it (the agent goes on): runs `opencode.pending.deny`; denies every request of the card, and asks first when its step has pending requests of another tool too | – |
+| `chat.permission-deny` | Deny | card actions | "Deny and stop" without feedback (the turn ends), "Deny with feedback" with it (the agent goes on): runs `opencode.pending.deny`; denies every request of the card, and asks first when its step has pending requests of another tool too; a step of more than 1000 requests cannot be denied at once, and the action error says so (#98) | – |
 | `chat.permission-deny-hint` | Deny hint | card actions | what Deny does with and without feedback (on a subagent's card: the subagent's turn); describes Deny | – |
 | `chat.permission-confirm` | Deny confirmation | permission card, in place of the actions | a group named "Deny all N requests of this step?"; Escape or Cancel closes it, the focus back on Deny | – |
 | `chat.permission-confirm-text` | Confirmation text | deny confirmation | "Deny all N requests of this step?" | – |
 | `chat.permission-step` | Step | deny confirmation | the requests a deny settles: the card ("N requests: tool" for a card of several), then the other requests of the step; scrolls as the targets do | – |
-| `chat.permission-step-item` | Step request | step | the card, or one other request of the step | – |
+| `chat.permission-step-item` | Step request | step | the card, then the other requests of the step per tool: one request by its text, several as "N requests: tool" (#98) | – |
 | `chat.permission-confirm-actions` | Confirmation actions | deny confirmation | Deny all and Cancel | – |
 | `chat.permission-deny-all` | Deny all | confirmation actions | denies the request and so the others of its step: runs `opencode.pending.deny` with the confirmed count | – |
 | `chat.permission-confirm-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Deny; nothing goes to the host | – |
@@ -171,7 +172,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
 | `chat.action-error` | Action error | input area | why the last send, stop or retry failed, with OpenCode's message | – |
 | `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
-| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines, then it scrolls; described by the key hint | – |
+| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the slots of later controls, the key hint, and Send or Stop at the right | – |
 | `chat.input-controls` | Input controls | input toolbar, left | empty for now; later the approval mode (v0.3.0), model, agent, `+` context and `/` commands (v0.4.0) | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound) | – |
@@ -185,7 +186,7 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
 | `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails, or a Stop is under way ("Stopping...") | – |
 | `chat.pending-announcer` | Pending announcer | end of the page, visually hidden | the assertive live region: a new permission request or question (SPEC-PLAT-03) | – |
-| `chat.pending-announcement` | Pending announcement | pending announcer | the latest new request: the name of its card ("Permission needed: 30 requests: read" for a card of several), or "N requests are waiting" when more than three cards are new at once (#98) | – |
+| `chat.pending-announcement` | Pending announcement | pending announcer | the latest new card: its name, said at once; a card that grows is said again with its count ("Permission needed: 30 requests: read") once no request has joined it for a second; "N requests are waiting" when more than three cards are new at once (#98) | – |
 
 ## Chat editor tab
 

@@ -64,6 +64,27 @@ export const PENDING_TEXT_LENGTH = 200;
  * path the user allows, also a long one (it wraps and scrolls).
  */
 export const PENDING_TARGET_LENGTH = 4000;
+/**
+ * A card lists this many targets and patterns at most, then "and 4800 more" (#98): a card of 1000
+ * requests with many resources each stays small to post and to draw.
+ */
+export const PENDING_LIST_LENGTH = 200;
+
+/** The first `PENDING_LIST_LENGTH` of `items`, each cut, and how many more there are. */
+function listOf(items: Iterable<string>): { list: string[]; more: number } {
+  const list: string[] = [];
+  let more = 0;
+  for (const item of items) {
+    if (list.length < PENDING_LIST_LENGTH) list.push(cutTo(item, PENDING_TARGET_LENGTH));
+    else more++;
+  }
+  return { list, more };
+}
+
+/** The resources of `requests`, in order, without building one list of all. */
+function* resourcesOf(requests: readonly PermissionRequest[]): Generator<string> {
+  for (const request of requests) yield* request.resources;
+}
 
 const cutTo = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
@@ -120,15 +141,15 @@ export function viewPending(
   for (const group of groupsOf(requests)) {
     const [request] = group;
     if (!request) continue;
+    const targets = listOf(resourcesOf(group));
     const card: ViewPending = {
       id: request.id,
       kind: 'permission',
       text: requestText(group),
       action: request.action,
-      targets: group.flatMap((one) =>
-        one.resources.map((target) => cutTo(target, PENDING_TARGET_LENGTH)),
-      ),
+      targets: targets.list,
     };
+    if (targets.more > 0) card.moreTargets = targets.more;
     const groupKey = groupKeyOf(request);
     if (groupKey !== undefined) {
       const part = parts.get(groupKey) ?? 0;
@@ -138,9 +159,9 @@ export function viewPending(
     if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
     if (group.every(canSave)) {
       card.canSave = true;
-      card.patterns = [
-        ...new Set(group.flatMap((one) => one.save.map((p) => cutTo(p, PENDING_TARGET_LENGTH)))),
-      ];
+      const patterns = listOf(new Set(group.flatMap((one) => one.save)));
+      card.patterns = patterns.list;
+      if (patterns.more > 0) card.morePatterns = patterns.more;
     }
     if (request.sessionID !== sessionID) {
       // SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title.
@@ -150,7 +171,11 @@ export function viewPending(
     const mine = new Set(group.map((one) => one.id));
     const others = (steps.get(stepKey(request)) ?? []).filter((other) => !mine.has(other.id));
     if (others.length > 0) {
-      card.step = others.map((other) => ({ id: other.id, text: requestText([other]) }));
+      card.step = others.map((other) => ({
+        id: other.id,
+        action: other.action,
+        text: requestText([other]),
+      }));
     }
     if (group.some((one) => replying(one.id))) card.sending = true;
     pending.push(card);

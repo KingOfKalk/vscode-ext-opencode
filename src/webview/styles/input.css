@@ -92,7 +92,10 @@
   box-sizing: border-box;
   width: 100%;
   min-height: calc(1lh + 2 * var(--oc-space-2));
-  max-height: calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2));
+  max-height: min(
+    calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2)),
+    var(--oc-input-max-share)
+  );
   padding: var(--oc-space-2) var(--oc-space-3);
   overflow-y: auto;
   border: 0;

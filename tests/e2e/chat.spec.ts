@@ -10,7 +10,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { strayColours } from './colors';
 import { PROTOCOL } from '../../src/chat/protocol';
-import { FIXTURES, MANY_PENDING, pendingMessage } from './fixtures';
+import { FIXTURES, MANY_PENDING, pendingMessage, SQUEEZED } from './fixtures';
 import { type Finding, isKnown, KNOWN_FINDINGS, type KnownFinding } from './known-axe';
 import { openChat, type Chat } from './harness';
 import { DARK_MODERN, LOUD, PALETTE, THEMES } from './themes';
@@ -243,6 +243,109 @@ test.describe('pending area layout (#98)', () => {
       await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true });
       await settle(page);
       expect(await page.evaluate(pendingLayoutProblems, 0), 'deny confirmation').toEqual([]);
+      await expectClean(chat);
+    });
+  }
+});
+
+/**
+ * In a short window (#98): what of the pending area matters, brought into view (focused, or
+ * scrolled to), is inside the pending area, above the input box and not covered by anything: the
+ * count, the Stop of a question, and every button and feedback field of every card. Also the area
+ * itself: above the input box, not empty, and the input box inside the window.
+ */
+function squeezedProblems(): string[] {
+  const problems: string[] = [];
+  const area = document.querySelector<HTMLElement>('[data-oc-id="chat.pending-area"]');
+  const input = document.querySelector<HTMLElement>('[data-oc-id="chat.input-row"]');
+  if (!area || !input) return ['no pending area or input box'];
+  const box = input.getBoundingClientRect();
+  const bounds = area.getBoundingClientRect();
+  if (box.bottom > window.innerHeight + 0.5) problems.push('the input box leaves the window');
+  if (bounds.bottom > box.top + 0.5) problems.push('the pending area reaches under the input box');
+  if (bounds.height < 1) problems.push('the pending area has no height');
+  for (const [id, expected] of [
+    ['chat.pending-count', 1],
+    ['chat.pending-stop', 1],
+    ['chat.permission-allow-once', 1],
+    ['chat.permission-allow-all', 1],
+    ['chat.permission-save', 1],
+    ['chat.permission-feedback', 2],
+    ['chat.permission-deny', 2],
+  ] as const) {
+    const all = [...area.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)];
+    if (all.length !== expected) problems.push(`${String(all.length)} of ${id}`);
+    for (const [index, element] of all.entries()) {
+      const name = `${id} ${String(index + 1)}`;
+      if (element.matches('button, textarea')) element.focus();
+      else element.scrollIntoView({ block: 'nearest' });
+      if (element.matches('button, textarea') && document.activeElement !== element) {
+        problems.push(`${name} does not take the focus`);
+      }
+      const rect = element.getBoundingClientRect();
+      if (rect.bottom > box.top + 0.5) problems.push(`${name} is under the input box`);
+      if (rect.top < bounds.top - 0.5 || rect.bottom > bounds.bottom + 0.5) {
+        problems.push(`${name} is not in view`);
+      }
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !element.contains(hit)) problems.push(`${name} is covered or cut off`);
+    }
+  }
+  return problems;
+}
+
+/** The card `index` has the focus and its top is in view, inside the area, above the input box. */
+function focusedCardProblems(index: number): string[] {
+  const card = [...document.querySelectorAll<HTMLElement>('[data-oc-id="chat.permission-card"]')][
+    index
+  ];
+  const input = document.querySelector<HTMLElement>('[data-oc-id="chat.input-row"]');
+  if (!card || !input) return ['no card or input box'];
+  const problems: string[] = [];
+  if (document.activeElement !== card) problems.push('the card does not have the focus');
+  const rect = card.getBoundingClientRect();
+  const top = rect.top + 2;
+  if (top > input.getBoundingClientRect().top)
+    problems.push('the top of the card is under the input box');
+  const hit = document.elementFromPoint(rect.left + rect.width / 2, top);
+  if (!hit || !card.contains(hit)) problems.push('the top of the card is covered or cut off');
+  return problems;
+}
+
+test.describe('pending area in a short window (#98)', () => {
+  for (const viewport of [
+    { width: 800, height: 350 },
+    { width: 800, height: 600 },
+  ]) {
+    test(`a draft of 10 lines, a question and cards: nothing of the pending area is under the input box at ${String(viewport.width)}×${String(viewport.height)}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const chat = await openChat(page, DARK_MODERN);
+      await chat.send(pendingMessage(SQUEEZED, true));
+      const draft = Array.from(
+        { length: 10 },
+        (_, index) => `Line ${String(index + 1)} of a long draft`,
+      ).join('\n');
+      await page.locator('[data-oc-id="chat.input"]').fill(draft);
+      await settle(page);
+      expect(await page.evaluate(squeezedProblems)).toEqual([]);
+      // Focus Next from the input box: each card scrolls into view.
+      await page.locator('[data-oc-id="chat.input"]').focus();
+      const cards = await page.locator('[data-oc-id="chat.permission-card"]').count();
+      expect(cards).toBe(2);
+      for (let card = 0; card < cards; card++) {
+        await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+        await settle(page);
+        expect(await page.evaluate(focusedCardProblems, card), `card ${String(card + 1)}`).toEqual(
+          [],
+        );
+      }
+      mkdirSync(SCREENSHOTS, { recursive: true });
+      await page.screenshot({
+        path: join(SCREENSHOTS, `layout-${String(viewport.height)}-short-window.png`),
+        animations: 'disabled',
+      });
       await expectClean(chat);
     });
   }

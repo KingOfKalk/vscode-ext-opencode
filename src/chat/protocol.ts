@@ -180,6 +180,10 @@ export interface PermissionStrings {
   group: string;
   /** "{0} requests": the count in the heading of a card of several requests (#98). */
   requestCount: string;
+  /** "and {0} more": the last line of a list of targets or patterns that is cut (#98). */
+  more: string;
+  /** A deny of a step of more than {0} (`MAX_STEP`) requests: it cannot go at once (#98). */
+  stepTooLarge: string;
   /** "Save for this project": `always`. */
   allowAndSave: string;
   /** The tooltip of "Save for this project": OpenCode saves the patterns for the whole project. */
@@ -291,8 +295,13 @@ export interface ViewPending {
   group?: string[];
   /** A permission request: the tool or action that asks (`shell`, `read`, ...). */
   action?: string;
-  /** What the requests of the card ask for (`resources`: commands, paths, URLs), in order. */
+  /**
+   * What the requests of the card ask for (`resources`: commands, paths, URLs), in order: the
+   * first 200 (#98).
+   */
   targets?: string[];
+  /** How many targets there are after `targets` ("and 4800 more"); never set means none. */
+  moreTargets?: number;
   /**
    * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02): on a card of
    * several requests only if every one of them offers it.
@@ -300,9 +309,11 @@ export interface ViewPending {
   canSave?: true;
   /**
    * The exact patterns "Save for this project" saves (`save`), when it is offered; on a card of
-   * several requests those of all of them, each once.
+   * several requests those of all of them, each once; the first 200.
    */
   patterns?: string[];
+  /** How many patterns there are after `patterns`; never set means none. */
+  morePatterns?: number;
   /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
   subagent?: string;
   /**
@@ -318,6 +329,8 @@ export interface ViewPending {
 /** Another pending request of a card's step. */
 export interface ViewStepRequest {
   id: string;
+  /** Its tool or action: the deny confirmation counts the others per tool ("30 requests: read"). */
+  action: string;
   /** Its action and resources, cut to 200 characters. */
   text: string;
 }

@@ -511,8 +511,8 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       );
       const steps = (viewSession(store, input).pending ?? []).map(({ id, step }) => ({ id, step }));
       expect(steps).toEqual([
-        { id: 'per_1', step: [{ id: 'per_2', text: 'shell cat .env.local' }] },
-        { id: 'per_2', step: [{ id: 'per_1', text: 'read .env' }] },
+        { id: 'per_1', step: [{ id: 'per_2', action: 'shell', text: 'shell cat .env.local' }] },
+        { id: 'per_2', step: [{ id: 'per_1', action: 'read', text: 'read .env' }] },
         { id: 'per_3', step: undefined },
         { id: 'per_4', step: undefined },
       ]);
@@ -613,7 +613,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(pendingOf(store)[0]).not.toHaveProperty('patterns');
       });
 
-      it('very large: 1000 requests of one step are one card, 1001 two; 1000 of different steps 1000 cards; long targets are cut at 4000 and the name at 200', () => {
+      it('very large: 1000 requests of one step are one card, 1001 two; 1000 of different steps 1000 cards; long targets are cut at 4000, the list at 200 and the name at 200', () => {
         const store = storeWith('T');
         const long = 'p/'.repeat(3000);
         for (let index = 0; index < 1001; index++) {
@@ -624,11 +624,15 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         const [first, second, ...rest] = pendingOf(store);
         expect(rest).toEqual([]);
         expect(first?.group).toHaveLength(999);
-        expect(first?.targets).toHaveLength(1000);
+        expect(first?.targets).toHaveLength(200);
+        expect(first?.targets?.at(-1)).toBe('f199.ts');
+        expect(first?.moreTargets).toBe(800);
         expect(first?.targets?.[0]).toHaveLength(4000);
         expect(first?.text).toHaveLength(200);
         expect(second).toMatchObject({ id: 'per_1000', key: `${first?.key ?? ''}#1` });
         expect(second?.group).toBeUndefined();
+        expect(second?.targets).toEqual(['f1000.ts']);
+        expect(second).not.toHaveProperty('moreTargets');
         // Each part names the other as the rest of its step.
         expect(first?.step?.map((other) => other.id)).toEqual(['per_1000']);
         expect(second?.step).toHaveLength(1000);
@@ -644,6 +648,35 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         );
         // Linear: well under a frame of the 50 ms flush, also on a slow runner.
         expect(performance.now() - started).toBeLessThan(500);
+      });
+
+      it('very large: a card of 1000 shell requests of 50 resources and 50 patterns each posts the first 200 of each list and how many more', () => {
+        const store = storeWith('T');
+        for (let index = 0; index < 1000; index++) {
+          const n = String(index);
+          store.applyEvent(
+            asked(`per_${n}`, {
+              action: 'shell',
+              resources: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)}`),
+              save: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)} *`),
+              source: source('msg_s1', `call_${n}`),
+            }),
+          );
+        }
+        const started = performance.now();
+        const [card, ...rest] = pendingOf(store);
+        expect(performance.now() - started).toBeLessThan(500);
+        expect(rest).toEqual([]);
+        expect(card?.group).toHaveLength(999);
+        expect(card?.targets).toHaveLength(200);
+        expect(card?.targets?.slice(0, 2)).toEqual(['task-0-0', 'task-0-1']);
+        expect(card?.targets?.at(-1)).toBe('task-3-49');
+        expect(card?.moreTargets).toBe(50 * 1000 - 200);
+        expect(card?.canSave).toBe(true);
+        expect(card?.patterns).toHaveLength(200);
+        expect(card?.morePatterns).toBe(50 * 1000 - 200);
+        // Small to post: far less than the 50 000 targets and patterns would be.
+        expect(JSON.stringify(card).length).toBeLessThan(20_000);
       });
     });
 

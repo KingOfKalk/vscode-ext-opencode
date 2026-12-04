@@ -1189,6 +1189,49 @@ describe('ChatEditors', () => {
       expect(replies).toHaveLength(2);
     });
 
+    it('#98: a chat editor closed while Allow all runs: the rest is still answered, and its result goes nowhere without an error', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const all = mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1', 'per_2'],
+      });
+      await settle();
+      const before = posted(panel()).length;
+      panel().dispose();
+      answer?.();
+      await settle();
+      answer?.();
+      await expect(all).resolves.toBeUndefined();
+      expect(replies.map((reply) => reply.requestID)).toEqual(['per_1', 'per_2']);
+      expect(posted(panel()).length).toBe(before);
+    });
+
+    it('a caller that names requests in a form that is none answers nothing, not the focused card', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const before = posted(panel()).length;
+      for (const args of [
+        { request: 5 },
+        { request: null },
+        { request: ['per_1'] },
+        { requests: [5] },
+        { requests: 'per_1' },
+        { requests: null },
+        { request: 'per_1', requests: [{}] },
+      ]) {
+        await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', args);
+        await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', args);
+        await mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', args);
+      }
+      expect(posted(panel()).slice(before)).toEqual([]);
+      expect(replies).toEqual([]);
+      // Without arguments, or with none of them, the focused card answers (the Command Palette).
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {});
+      expect(posted(panel()).slice(before)).toEqual([
+        { type: 'run', protocol: PROTOCOL, action: 'allowOnce' },
+      ]);
+    });
+
     it('never answers a request outside the tree of the chat editor, whoever runs the command', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

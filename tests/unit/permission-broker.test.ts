@@ -12,6 +12,7 @@ import {
   groupKeyOf,
   groupsOf,
   PermissionBroker,
+  REMEMBERED,
   sameGroup,
   stepOf,
 } from '../../src/permissions/broker';
@@ -619,6 +620,119 @@ describe('PermissionBroker', () => {
         'saved-approval',
         'saved-approval',
       ]);
+    });
+
+    it('race: a deny of another card of the step while Allow all runs: the requests its cascade settles are skipped, none gets a note', async () => {
+      for (const id of ids(1, 3)) ask(id);
+      ask('per_r', { action: 'read', save: ['*'] });
+      const all = broker.replyAll('ses_a', ids(1, 3), 'once');
+      expect(routes()).toEqual([['ses_a', 'per_1', { decision: 'once' }]]);
+      // The read card of the same step: its deny names the whole step, the queued ones included.
+      const deny = broker.reply('ses_a', 'per_r', 'reject', { step: [...ids(1, 3), 'per_r'] });
+      expect(routes()).toEqual([
+        ['ses_a', 'per_1', { decision: 'once' }],
+        ['ses_a', 'per_r', { decision: 'reject' }],
+      ]);
+      sent[1]?.resolve();
+      expect(await deny).toEqual({ ok: true });
+      sent[0]?.resolve();
+      expect(await all).toEqual({ ok: true });
+      // per_2 and per_3 wait for the cascade of the deny: nothing more was sent.
+      expect(sent).toHaveLength(2);
+      expect(['per_2', 'per_3'].map((id) => broker.replying(id))).toEqual([true, true]);
+      replied('per_1', 'once');
+      for (const id of ['per_r', 'per_2', 'per_3']) replied(id, 'reject');
+      expect([...ids(1, 3), 'per_r'].map((id) => note(id))).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(store.permissions()).toEqual([]);
+    });
+
+    it('race: the connection goes at request k of n: n-k+1 of n are not answered, and they wait for the user again', async () => {
+      for (const id of ids(1, 5)) ask(id);
+      respond = (reply) => {
+        reply.resolve();
+        // The second reply is the last before the instance goes.
+        if (reply.requestID === 'per_2') connected = false;
+      };
+      expect(await broker.replyAll('ses_a', ids(1, 5), 'once')).toEqual({
+        ok: false,
+        error:
+          '3 of 5 requests were not answered. Not connected to OpenCode. Answer again once it is connected.',
+      });
+      expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 2));
+      expect(ids(3, 3).map((id) => broker.replying(id))).toEqual([false, false, false]);
+    });
+
+    it('after a failure, counts only the requests still pending: those settled meanwhile are neither answered nor not', async () => {
+      for (const id of ids(1, 4)) ask(id);
+      respond = (reply) => {
+        if (reply.requestID !== 'per_2') {
+          reply.resolve();
+          return;
+        }
+        // While per_2 is on its way, another client answers per_3; then per_2 fails.
+        replied('per_3', 'once');
+        reply.reject(new OpenCodeError(500, 'UnknownError', 'boom', {}));
+      };
+      expect(await broker.replyAll('ses_a', ids(1, 4), 'once')).toEqual({
+        ok: false,
+        error:
+          '2 of 3 requests were not answered. The answer was not sent. OpenCode reported: boom',
+      });
+      expect(note('per_3')).toBe('answered-elsewhere');
+    });
+
+    it('refuses Save of a card for a crafted subset: the host checks every pending request of the card, also for a single reply', async () => {
+      ask('per_1', { save: ['npm test *'] });
+      ask('per_2', { save: ['npm run lint *'] });
+      // The same session, step and tool, but `*`: the card offers no Save.
+      ask('per_3', { save: ['*'] });
+      const refused = { ok: false, error: 'This request cannot be saved for the project.' };
+      expect(await broker.replyAll('ses_a', ['per_1', 'per_2'], 'always')).toEqual(refused);
+      expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual(refused);
+      // Allow once of the subset stays possible.
+      respond = (reply) => reply.resolve();
+      expect(await broker.replyAll('ses_a', ['per_1'], 'once')).toEqual({ ok: true });
+      replied('per_1', 'once');
+      expect(sent.map((reply) => reply.body.decision)).toEqual(['once']);
+      // Once the request without Save went, the rest of the card may be saved.
+      replied('per_3', 'once');
+      expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual({ ok: true });
+      expect(sent.map((reply) => reply.body.decision)).toEqual(['once', 'always']);
+      // A request without a step is a card of its own.
+      ask('per_4', { save: ['echo *'], source: undefined });
+      ask('per_5', { save: ['*'], source: undefined });
+      expect(await broker.reply('ses_a', 'per_4', 'always')).toEqual({ ok: true });
+    });
+
+    it('two Saves of 1000 requests each evict no expectation of a reply still waiting for its event', async () => {
+      expect(REMEMBERED).toBeGreaterThanOrEqual(2000);
+      respond = (reply) => reply.resolve();
+      ask('per_x', { source: { type: 'tool', messageID: 'msg_9', id: 'call_per_x' } });
+      expect(await broker.reply('ses_a', 'per_x', 'once')).toEqual({ ok: true });
+      for (const [from, messageID] of [
+        [1, 'msg_1'],
+        [1001, 'msg_2'],
+      ] as const) {
+        for (const id of ids(from, 1000)) {
+          ask(id, {
+            save: ['secret-command *'],
+            source: { type: 'tool', messageID, id: `call_${id}` },
+          });
+        }
+        expect(await broker.replyAll('ses_a', ids(from, 1000), 'always')).toEqual({ ok: true });
+      }
+      expect(sent).toHaveLength(2001);
+      // The events come only now: none of them gets a note.
+      replied('per_x', 'once');
+      expect(store.permissionNote('msg_9', 'call_per_x')).toBeUndefined();
+      for (const id of ids(1, 2000)) replied(id, 'always');
+      expect(ids(1, 1000).some((id) => note(id) !== undefined)).toBe(false);
+      expect(store.permissions()).toEqual([]);
     });
 
     it('1000 requests of one card: each answered once, in order', async () => {

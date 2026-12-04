@@ -548,6 +548,15 @@ export class ChatEditors implements vscode.Disposable {
       args.requests.every((id): id is string => typeof id === 'string')
         ? args.requests
         : undefined;
+    // A caller that names requests in a form that is none answers nothing, not the focused card.
+    if (
+      isRecord(args) &&
+      ((args.request !== undefined && request === undefined) ||
+        (args.requests !== undefined && requests === undefined))
+    ) {
+      this.deps.logger.debug('Ignored an answer to permission requests that are not request IDs');
+      return;
+    }
     if (request === undefined && requests === undefined) {
       if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: ANSWER_RUNS[decision] });
       return;

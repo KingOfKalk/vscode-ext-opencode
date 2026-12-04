@@ -272,8 +272,8 @@ const card = (n: number): ViewPending => ({
   patterns: [`npm run task-${String(n)} *`],
 });
 
-/** A request of the step of a card: its action and resources. */
-const stepRequest = (id: string, text: string) => ({ id, text });
+/** A request of the step of a card: its action (the first word of `text`) and resources. */
+const stepRequest = (id: string, text: string) => ({ id, action: text.split(' ')[0] ?? '', text });
 
 const pending: Fixture = {
   name: 'pending',
@@ -487,7 +487,7 @@ const pending: Fixture = {
 
 /**
  * A card of `n` reads of one step (#98): `per_r1` first, the others in `group`; the targets as
- * `path(i)` gives them.
+ * `path(i)` gives them, the first 200 as the host posts them (`viewPending`).
  */
 export const readCard = (
   n: number,
@@ -501,7 +501,8 @@ export const readCard = (
     text: `read ${targets.join(', ')}`.slice(0, 200),
     key: 'card-read',
     action: 'read',
-    targets,
+    targets: targets.slice(0, 200),
+    ...(n > 200 ? { moreTargets: n - 200 } : {}),
     ...(n > 1
       ? { group: Array.from({ length: n - 1 }, (_, index) => `per_r${String(index + 2)}`) }
       : {}),
@@ -594,6 +595,16 @@ export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
   },
   { label: '1000 reads of one step', pending: [readCard(1000)] },
   { label: 'steps, tools and a subagent mixed', pending: MIXED },
+];
+
+/**
+ * A short window (#98): a question, a card that offers Save, and a card of 30 reads, below which a
+ * draft of 10 lines fills the input box (chat.spec.ts, at 800×350 and 800×600).
+ */
+export const SQUEEZED: ViewPending[] = [
+  { id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' },
+  { ...card(9), id: 'per_sh', text: 'shell npm run lint', targets: ['npm run lint'] },
+  readCard(30),
 ];
 
 /** The host message of a state of `MANY_PENDING`: the `init` first, then `patch`es. */

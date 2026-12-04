@@ -34,14 +34,25 @@
   --oc-dot-size: 8px;
   --oc-timeline-indent: var(--oc-space-4);
 
-  /* The input box grows with its content up to this many lines, then scrolls. */
+  /*
+   * The input box grows with its content up to this many lines, then scrolls; in a short window
+   * up to this share of its height, so the pending area keeps room above it (#98).
+   */
   --oc-input-max-lines: 10;
+  --oc-input-max-share: 30vh;
 
   /*
    * The pending area grows up to this many lines, then its cards scroll (SPEC-PERM-08); in a short
    * window less, it gives way to the input box (#98).
    */
   --oc-pending-max-lines: 16;
+
+  /*
+   * In a short window the pending area keeps this many lines, and its cards this many, so that a
+   * card's buttons fit (#98); the rest of the area scrolls.
+   */
+  --oc-pending-min-lines: 3;
+  --oc-pending-cards-min-lines: 2;
 
   /*
    * The targets, the patterns or the step of a permission card show up to this many lines, then

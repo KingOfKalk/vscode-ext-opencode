@@ -152,6 +152,7 @@
   "Allow all ({0})": "Allow all ({0})",
   "{0} requests: {1}": "{0} requests: {1}",
   "{0} requests": "{0} requests",
+  "More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.": "More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.",
   "Save for this project": "Save for this project",
   "Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.": "Allow always: OpenCode saves these patterns for the whole project. Every session of the project may then do this without asking.",
   "Feedback for the agent (optional)": "Feedback for the agent (optional)",
