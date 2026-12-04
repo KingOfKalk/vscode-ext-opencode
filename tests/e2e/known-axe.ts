@@ -106,7 +106,9 @@ export interface KnownFocusRing {
  * Dark Modern's focus border colour (#0078d4) is below 3:1 on its input background (#313131) and
  * on its error background (#5a1d1d): VS Code's own input box has the same ring on the same
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
- * owner's decision (issue #99). The other three themes reach 3:1 everywhere.
+ * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
+ * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
+ * other three themes reach 3:1 everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
@@ -130,4 +132,33 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'focusBorder next to inputValidation.errorBackground (an error block, the deny ' +
       'confirmation), 2.85:1 (owner decision)',
   },
+  {
+    theme: 'dark-modern',
+    ids: ['chat.copy-code'],
+    ring: '#0078d4',
+    against: '#3a3b3b',
+    reason:
+      'focusBorder on toolbar.hoverBackground over a code block (Copy hovered and focused), ' +
+      "2.49:1, as on VS Code's toolbar buttons (left for the owner)",
+  },
 ];
+
+/**
+ * An icon below 3:1 to its background (WCAG 1.4.11; chat.spec.ts measures every codicon, axe does
+ * not), known and left for a decision: where VS Code's own colour for the same icon is below 3:1
+ * too, another colour would part from it (issue #108). Scoped like the findings: theme, fixture,
+ * the icon and both colours as measured (`#rrggbb`), and `hovered` for an icon in a hovered button
+ * (the button states test), so another icon, colour or background is a new failure; an entry that
+ * no longer occurs fails too.
+ */
+export interface KnownIcon extends Scope {
+  /** The `data-oc-id` of the icon. */
+  id: string;
+  fg: string;
+  bg: string;
+  hovered?: true;
+  /** What it is, and the ratio. */
+  reason: string;
+}
+
+export const KNOWN_ICONS: KnownIcon[] = [];

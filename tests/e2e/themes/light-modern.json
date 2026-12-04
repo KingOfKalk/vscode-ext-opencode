@@ -49,5 +49,9 @@
     "--vscode-textLink-foreground": "#005FB8",
     "--vscode-toolbar-hoverBackground": "#b8b8b850"
   },
-  "unset": ["--vscode-contrastBorder", "--vscode-inputValidation-errorForeground"]
+  "unset": [
+    "--vscode-contrastActiveBorder",
+    "--vscode-contrastBorder",
+    "--vscode-inputValidation-errorForeground"
+  ]
 }

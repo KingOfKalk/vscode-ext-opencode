@@ -176,3 +176,62 @@ export function contrastRatio(colour: Rgba, background: Rgba): number {
   ].sort((a, b) => b - a);
   return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100;
 }
+
+/** An opaque colour as `#rrggbb`, as axe reports colours. */
+export function hexOf({ r, g, b }: Rgba): string {
+  return `#${[r, g, b].map((value) => Math.round(value).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * A codicon as the page draws it (chat.spec.ts reads it): an element whose `::before` is drawn in
+ * the icon font.
+ */
+export interface IconLook {
+  /** `data-oc-id` of the icon; empty when it has none. */
+  id: string;
+  /** The computed colour of its glyph. */
+  colour: string;
+  /** The computed background colours from the icon outwards, up to the page. */
+  layers: string[];
+  /** The opacity it is drawn with: its own times that of each ancestor. */
+  opacity: number;
+  /** Not drawn: no box, or `visibility: hidden`. */
+  hidden: boolean;
+  /** In a disabled or inert (`aria-disabled`) control. */
+  inert: boolean;
+}
+
+/** How an icon came out of the contrast check. */
+export interface IconContrast {
+  id: string;
+  /**
+   * `passes`, `below` 3:1; not measured: `hidden` (not drawn, or fully transparent), `exempt` (in
+   * an inactive control, which WCAG 1.4.11 exempts), `faded` (drawn with partial opacity outside an
+   * inactive control: the check cannot tell its colour, so it fails).
+   */
+  outcome: 'passes' | 'below' | 'hidden' | 'exempt' | 'faded';
+  /** The glyph laid over its background, and the background, `#rrggbb`. */
+  fg?: string;
+  bg?: string;
+  ratio?: number;
+}
+
+/**
+ * The non-text contrast of an icon (WCAG 1.4.11, issue #108): its glyph colour against the
+ * background it is drawn on, at least 3. axe checks text only, never the glyph of an icon font.
+ */
+export function iconContrast(icon: IconLook): IconContrast {
+  const { id } = icon;
+  if (icon.hidden || icon.opacity === 0) return { id, outcome: 'hidden' };
+  const colour = parseComputed(icon.colour);
+  if (!colour) throw new Error(`${id}: no colour: ${icon.colour}`);
+  const background = backgroundOf(icon.layers);
+  const measured = {
+    fg: hexOf(compositeOver(colour, background)),
+    bg: hexOf(background),
+    ratio: contrastRatio(colour, background),
+  };
+  if (icon.inert) return { id, outcome: 'exempt', ...measured };
+  if (icon.opacity < 1) return { id, outcome: 'faded', ...measured };
+  return { id, outcome: measured.ratio >= 3 ? 'passes' : 'below', ...measured };
+}

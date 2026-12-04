@@ -4,16 +4,27 @@
 // security policy violation, no error and no request outside the page's origin; the loud palette
 // finds every colour that is not a variable's (a hard-coded one, or an element nobody styled); axe
 // finds no critical or serious violation in the four real themes, and every contrast it cannot
-// decide is decided. The loud palette runs with the class of dark themes, and once more with those
-// of light and high contrast themes. The buttons are checked hovered and inert (colours and axe),
-// pressed where that looks other than hovered, and focused (colours, and the contrast of the focus
-// ring). The check mark after Copy is measured in every theme (issue #107). Screenshots of the real
-// themes are the artifacts of the CI job; there is no visual diff.
+// decide is decided; every icon, which axe skips, reaches 3:1 to its background (issue #108). The
+// loud palette runs with the class of dark themes, and once more with those of light and high
+// contrast themes. The buttons are checked hovered and inert (colours and axe, a visible hover: in
+// high contrast VS Code's dashed hover line), pressed where that looks other than hovered, focused
+// (colours, and the contrast of the focus ring), and hovered and focused (the ring stays). The
+// check mark after Copy is measured in every theme (issue #107). Screenshots of the real themes are
+// the artifacts of the CI job; there is no visual diff.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { backgroundOf, computedOf, contrastRatio, parseComputed, strayColours } from './colors';
+import {
+  backgroundOf,
+  computedOf,
+  contrastRatio,
+  type IconContrast,
+  iconContrast,
+  type IconLook,
+  parseComputed,
+  strayColours,
+} from './colors';
 import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
 import {
   expandTools,
@@ -31,7 +42,9 @@ import {
   isKnown,
   KNOWN_FINDINGS,
   KNOWN_FOCUS_RINGS,
+  KNOWN_ICONS,
   type KnownFinding,
+  type KnownIcon,
   ocId,
 } from './known-axe';
 import { openChat, type Chat } from './harness';
@@ -45,6 +58,8 @@ const INCOMPLETE = join(OUTPUT, 'axe-incomplete');
 const BUTTON_STATES = join(OUTPUT, 'button-states');
 /** The check mark of Copy: its colour and contrast, per theme. */
 const COPY_CHECK = join(OUTPUT, 'copy-check');
+/** The contrast of every icon: per fixture and theme, and of the hovered buttons per theme. */
+const ICON_CONTRAST = join(OUTPUT, 'icon-contrast');
 
 /** Two frames: the app renders after the message, and the history lays out after that. */
 const settle = (page: Page) =>
@@ -322,6 +337,110 @@ class Incomplete {
   }
 }
 
+/**
+ * Every codicon in `root` and below it (issue #108): an element whose `::before` is drawn in the
+ * icon font, found by its computed font, not by a class. Its glyph colour, the backgrounds behind
+ * it, the opacity it is drawn with, and whether it is in an inactive control. Runs in the page.
+ */
+function iconLooks(root: Element): IconLook[] {
+  const icons: IconLook[] = [];
+  for (const element of [root, ...root.querySelectorAll('*')]) {
+    // An icon is an empty element: the glyph is its `::before`. Cheap, and it keeps 1000 messages fast.
+    if (element.firstChild !== null) continue;
+    const glyph = getComputedStyle(element, '::before');
+    if (glyph.content === 'none' || glyph.content === 'normal') continue;
+    if (!/codicon/i.test(glyph.fontFamily)) continue;
+    const layers: string[] = [];
+    let opacity = 1;
+    for (let at: Element | null = element; at; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      layers.push(style.backgroundColor);
+      opacity *= Number(style.opacity);
+    }
+    const control = element.closest('button');
+    icons.push({
+      id: element.getAttribute('data-oc-id') ?? '',
+      colour: glyph.color,
+      layers,
+      opacity,
+      hidden:
+        element.getClientRects().length === 0 || getComputedStyle(element).visibility !== 'visible',
+      inert:
+        control !== null && (control.disabled || control.getAttribute('aria-disabled') === 'true'),
+    });
+  }
+  return icons;
+}
+
+/**
+ * The icon contrast of one test (issue #108): measures the icons, keeps each result once per step
+ * for `e2e-output/icon-contrast`, and returns those that fail: below 3:1, drawn faded, or without
+ * a `data-oc-id`, unless known (`KNOWN_ICONS` of the theme and fixture). `drawn` counts the icons
+ * measured, so a check that finds no icon at all can fail.
+ */
+class Icons {
+  private readonly kept = new Map<string, IconContrast & { where: string; count: number }>();
+  readonly seen = new Set<KnownIcon>();
+  drawn = 0;
+
+  constructor(
+    private readonly theme: string,
+    private readonly fixture: () => string,
+    private readonly hovered: boolean,
+  ) {}
+
+  /** The failing icons of `looks`, each look once (with how many icons show it). */
+  check(looks: IconLook[], where: string): (IconContrast & { where: string; count: number })[] {
+    const failing = new Map<string, IconContrast & { where: string; count: number }>();
+    for (const icon of looks.map(iconContrast)) {
+      if (icon.outcome !== 'hidden') this.drawn++;
+      const key = JSON.stringify([where, icon.id, icon.outcome, icon.fg, icon.bg]);
+      const entry = this.kept.get(key);
+      if (entry) entry.count++;
+      else this.kept.set(key, { where, ...icon, count: 1 });
+      const fine =
+        icon.outcome === 'passes' || icon.outcome === 'hidden' || icon.outcome === 'exempt';
+      if (fine && icon.id !== '') continue;
+      const known = KNOWN_ICONS.find(
+        (each) =>
+          each.theme === this.theme &&
+          each.fixture === this.fixture() &&
+          (each.hovered ?? false) === this.hovered &&
+          each.id === icon.id &&
+          each.fg === icon.fg &&
+          each.bg === icon.bg,
+      );
+      if (known && icon.outcome === 'below' && icon.id !== '') {
+        this.seen.add(known);
+        continue;
+      }
+      const failed = failing.get(key);
+      if (failed) failed.count++;
+      else failing.set(key, { where, ...icon, count: 1 });
+    }
+    return [...failing.values()];
+  }
+
+  /** The known icons of the theme (and fixture, if given) that no longer occur. */
+  stale(fixtures: string[]): string[] {
+    return KNOWN_ICONS.filter(
+      (each) =>
+        each.theme === this.theme &&
+        fixtures.includes(each.fixture) &&
+        (each.hovered ?? false) === this.hovered &&
+        !this.seen.has(each),
+    ).map((each) => each.reason);
+  }
+
+  write(name: string): void {
+    mkdirSync(ICON_CONTRAST, { recursive: true });
+    writeFileSync(
+      join(ICON_CONTRAST, `${name}.json`),
+      `${JSON.stringify({ drawn: this.drawn, icons: [...this.kept.values()] }, null, 2)}\n`,
+    );
+  }
+}
+
 for (const fixture of FIXTURES) {
   for (const theme of THEMES) {
     test(`${fixture.name} in ${theme.name}`, async ({ page }) => {
@@ -331,6 +450,7 @@ for (const fixture of FIXTURES) {
       const known = KNOWN_FINDINGS.filter(inScope);
       const seen = new Set<KnownFinding>();
       const incomplete = new Incomplete(theme.slug, () => fixture.name);
+      const icons = new Icons(theme.slug, () => fixture.name, false);
       mkdirSync(SCREENSHOTS, { recursive: true });
       for (const [index, step] of fixture.steps.entries()) {
         await test.step(step.label, async () => {
@@ -356,6 +476,14 @@ for (const fixture of FIXTURES) {
           await expectClean(chat);
           if (theme === LOUD) await expectPaletteOnly(chat);
           if (theme.realContrast) {
+            // Icons, which axe skips: every codicon against its background (WCAG 1.4.11). First, in
+            // the state as shown: axe's check in view below scrolls and unclips the page.
+            expect
+              .soft(
+                icons.check(await page.locator('body').evaluate(iconLooks), step.label),
+                'icons below 3:1 to their background, drawn faded or without an ID (known-axe.ts)',
+              )
+              .toEqual([]);
             const run = await runAxe(page);
             const { failing, undecided } = await incomplete.decide(
               page,
@@ -376,7 +504,16 @@ for (const fixture of FIXTURES) {
           }
         });
       }
-      if (theme.realContrast) incomplete.write(`${fixture.name}--${theme.slug}`);
+      if (theme.realContrast) {
+        incomplete.write(`${fixture.name}--${theme.slug}`);
+        icons.write(`${fixture.name}--${theme.slug}`);
+        // Every fixture shows icons (the session status at least): none found would check nothing.
+        expect(icons.drawn, 'icons measured').toBeGreaterThan(0);
+        expect(
+          icons.stale([fixture.name]),
+          'known-axe.ts: KNOWN_ICONS that no longer occur',
+        ).toEqual([]);
+      }
       // A known finding or a decision that is gone: its entry goes too.
       expect(
         known.filter((entry) => !seen.has(entry)).map((entry) => entry.reason),
@@ -524,6 +661,81 @@ const look = (button: Locator) =>
     ].join(' | ');
   });
 
+/** A computed colour as `r,g,b`, to compare it with a variable's value. */
+const rgbOf = (value: string) => {
+  const colour = parseComputed(value) ?? computedOf(value);
+  return `${String(colour.r)},${String(colour.g)},${String(colour.b)}`;
+};
+/** A button's edge: its border (style, width, colour of all four sides), underline and gaps. */
+const edge = (button: Locator) =>
+  button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    // What the gaps of a dashed border show: the button's own background too, unless it is clipped
+    // to the padding box; then what is behind it, outwards up to the page.
+    const gap: string[] = [];
+    const from = style.backgroundClip === 'border-box' ? element : element.parentElement;
+    for (let at = from; at; at = at.parentElement) gap.push(getComputedStyle(at).backgroundColor);
+    return {
+      style: style.borderStyle,
+      width: style.borderWidth,
+      colour: style.borderColor,
+      underline: style.textDecorationLine.includes('underline'),
+      gap,
+    };
+  });
+
+/**
+ * What is wrong with the hover of a button in a high contrast theme (issue #108), from its edge at
+ * rest and hovered: a button that does something shows VS Code's hover line, its 1px border dashed
+ * in `--vscode-contrastActiveBorder`, at 3:1 to what its gaps show, so the dashes stand out (a
+ * button without a border, one that looks like a link, is underlined); a disabled or inert one
+ * shows no hover, and keeps a solid border it is recognised by.
+ */
+function hoverProblems(
+  theme: Theme,
+  inert: boolean,
+  rest: Awaited<ReturnType<typeof edge>>,
+  hovered: Awaited<ReturnType<typeof edge>>,
+): string[] {
+  const line = theme.variables['--vscode-contrastActiveBorder'] ?? '';
+  const drawn = ({ style, width, colour, underline }: typeof rest) =>
+    JSON.stringify({ style, width, colour, underline });
+  const bordered = rest.style !== 'none' && rest.width === '1px';
+  if (inert) {
+    if (!bordered || rest.style !== 'solid' || parseComputed(rest.colour)?.a === 0) {
+      return [`no solid border to recognise it by: ${drawn(rest)}`];
+    }
+    return drawn(hovered) === drawn(rest)
+      ? []
+      : [`its edge changes on hover: ${drawn(rest)} -> ${drawn(hovered)}`];
+  }
+  if (!bordered) return hovered.underline ? [] : ['no border and no underline on hover'];
+  const dashes = parseComputed(hovered.colour);
+  const ratio = dashes ? contrastRatio(dashes, backgroundOf(hovered.gap)) : 0;
+  if (
+    hovered.style === 'dashed' &&
+    hovered.width === '1px' &&
+    rgbOf(hovered.colour) === rgbOf(line) &&
+    ratio >= 3
+  ) {
+    return [];
+  }
+  return [`no dashed ${line} line at 3:1 on hover: ${drawn(hovered)}, ${String(ratio)}:1`];
+}
+
+/** The region of a button and the space around it (its focus ring), for a screenshot. */
+const around = async (button: Locator) => {
+  const box = await button.boundingBox();
+  if (!box) throw new Error('the button has no box');
+  const margin = 8;
+  return {
+    x: Math.max(0, box.x - margin),
+    y: Math.max(0, box.y - margin),
+    width: box.width + 2 * margin,
+    height: box.height + 2 * margin,
+  };
+};
+
 /**
  * The focus ring of an element (SPEC-PLAT-02): its outline, and the contrast of the outline's
  * colour to the background it is drawn next to, at least 3:1 (WCAG 1.4.11). An outline offset
@@ -619,9 +831,46 @@ test.describe('button states (issue #99)', () => {
       const incomplete = new Incomplete(theme.slug, () => fixture);
       const checked: string[] = [];
       /** What was checked: the numbers go to the top of `e2e-output/button-states`. */
-      const coverage = { buttons: 0, withText: 0, axeNodes: 0, pressed: 0, focusRings: 0 };
+      const coverage = {
+        buttons: 0,
+        withText: 0,
+        axeNodes: 0,
+        pressed: 0,
+        focusRings: 0,
+        hovers: 0,
+        hoveredAndFocused: 0,
+      };
       const knownRings = KNOWN_FOCUS_RINGS.filter((entry) => entry.theme === theme.slug);
       const seenRings = new Set<string>();
+      const highContrast = theme.bodyClasses.includes('vscode-high-contrast');
+      const icons = new Icons(theme.slug, () => fixture, true);
+      /** The hover screenshots (high contrast): their files, and what each shows. */
+      const shots: string[] = [];
+      const taken = new Set<string>();
+      mkdirSync(SCREENSHOTS, { recursive: true });
+      /** A screenshot of the button and its ring: once per button, its state and `what`. */
+      const snap = async (
+        page: Page,
+        button: Locator,
+        info: Awaited<ReturnType<typeof describeButton>>,
+        name: string,
+        what: string,
+      ) => {
+        const kind = `${info.name.split(' "')[0] ?? ''}${info.inert ? ' inert' : ''} ${what}`;
+        if (taken.has(kind)) return;
+        taken.add(kind);
+        const slug = kind
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '');
+        const file = `hover-${slug}--${theme.slug}.png`;
+        await page.screenshot({
+          path: join(SCREENSHOTS, file),
+          clip: await around(button),
+          animations: 'disabled',
+        });
+        shots.push(`${file}: ${name}, ${what}`);
+      };
       for (const scene of SCENES) {
         await test.step(scene.label, async () => {
           fixture = scene.fixture;
@@ -639,7 +888,26 @@ test.describe('button states (issue #99)', () => {
             const name = `${scene.label}: ${info.name}`;
             coverage.buttons++;
             await button.scrollIntoViewIfNeeded();
+            const restLook = await look(button);
+            const restEdge = await edge(button);
             await button.hover();
+            // A visible hover (issue #108): a button that does something looks other than at rest
+            // in every theme; in high contrast it shows VS Code's dashed hover line.
+            if (theme.realContrast && !info.inert) {
+              coverage.hovers++;
+              expect.soft(await look(button), `hover changes nothing, ${name}`).not.toBe(restLook);
+            }
+            if (highContrast) {
+              const problems = hoverProblems(theme, info.inert, restEdge, await edge(button));
+              expect.soft(problems, `hover, ${name}`).toEqual([]);
+              await snap(page, button, info, name, 'hovered');
+            }
+            // The icons of the hovered button, on its hover background (WCAG 1.4.11).
+            if (theme.realContrast) {
+              expect
+                .soft(icons.check(await button.evaluate(iconLooks), name), `icons, ${name}`)
+                .toEqual([]);
+            }
             const evaluated = await checkButton(
               chat,
               theme,
@@ -689,6 +957,37 @@ test.describe('button states (issue #99)', () => {
                 if (known) seenRings.add(`${known.reason} ${info.id}`);
                 const readable = ring.ratio >= 3 || info.inert || known !== undefined;
                 expect.soft(drawn && readable ? [] : [ring], `focus ring, ${name}`).toEqual([]);
+                // Hovered as well (issue #108): the focus ring stays as it is, the hover never
+                // takes its place; in high contrast the dashed hover line shows too.
+                await button.hover();
+                coverage.hoveredAndFocused++;
+                const both = await button.evaluate(focusRing);
+                const same = (each: typeof ring) => [
+                  each.style,
+                  each.width,
+                  each.offset,
+                  each.ring,
+                ];
+                expect.soft(same(both), `focus ring when hovered too, ${name}`).toEqual(same(ring));
+                const hoveredKnown = knownRings.find(
+                  (entry) =>
+                    entry.ids.includes(info.id) &&
+                    entry.ring === both.ring &&
+                    entry.against === both.against,
+                );
+                if (hoveredKnown) seenRings.add(`${hoveredKnown.reason} ${info.id}`);
+                expect
+                  .soft(
+                    both.ratio >= 3 || info.inert || hoveredKnown !== undefined ? [] : [both],
+                    `focus ring on the hover background, ${name}`,
+                  )
+                  .toEqual([]);
+                if (highContrast) {
+                  const problems = hoverProblems(theme, info.inert, restEdge, await edge(button));
+                  expect.soft(problems, `hover when focused too, ${name}`).toEqual([]);
+                  await snap(page, button, info, name, 'hovered and focused');
+                }
+                await page.mouse.move(0, 0);
               }
               await button.blur();
             }
@@ -700,7 +999,15 @@ test.describe('button states (issue #99)', () => {
           await page.close();
         });
       }
-      if (theme.realContrast) incomplete.write(`buttons--${theme.slug}`);
+      if (theme.realContrast) {
+        incomplete.write(`buttons--${theme.slug}`);
+        icons.write(`buttons--${theme.slug}`);
+        expect(icons.drawn, 'icons of hovered buttons measured').toBeGreaterThan(0);
+        expect(
+          icons.stale(SCENES.map((scene) => scene.fixture)),
+          'known-axe.ts: KNOWN_ICONS (hovered) that no longer occur',
+        ).toEqual([]);
+      }
       // A known focus ring that is gone, for any of its buttons: the entry changes too.
       expect(
         knownRings
@@ -712,7 +1019,7 @@ test.describe('button states (issue #99)', () => {
       mkdirSync(BUTTON_STATES, { recursive: true });
       writeFileSync(
         join(BUTTON_STATES, `${theme.slug}.txt`),
-        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n`,
+        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n${shots.join('\n')}\n`,
       );
     });
   }
@@ -748,12 +1055,6 @@ const copyLook = (page: Page, index: number) =>
         onButton: layers(button),
       };
     });
-
-/** A computed colour as `r,g,b`, to compare it with a variable's value. */
-const rgbOf = (value: string) => {
-  const colour = parseComputed(value) ?? computedOf(value);
-  return `${String(colour.r)},${String(colour.g)},${String(colour.b)}`;
-};
 
 test.describe('check mark after Copy (issue #107)', () => {
   const FIRST = 'two code blocks, Copy clicked on the first';
@@ -844,6 +1145,18 @@ test('the loud palette with the classes of light and high contrast themes', asyn
     await settle(page);
     await expectPaletteOnly(chat, `colours that are no variable: ${step.label}`);
   }
+  // The hover line of high contrast (issue #108) on each kind of button: a variable's colour too.
+  const hovered = new Set<string>();
+  for (const button of await page.locator('button[data-oc-id]').all()) {
+    if (!(await button.isVisible())) continue;
+    const info = await describeButton(button);
+    if (info.inert || hovered.has(info.id)) continue;
+    hovered.add(info.id);
+    await button.scrollIntoViewIfNeeded();
+    await button.hover();
+    await expectPaletteOnly(chat, `colours that are no variable: ${info.name}, hovered`);
+  }
+  expect(hovered.size, 'buttons hovered').toBeGreaterThan(0);
   const stop = await context.newPage();
   const stopping = await openChat(stop, LOUD_OTHER_KINDS);
   const scene = SCENES.find((each) => each.message === STOPPING);

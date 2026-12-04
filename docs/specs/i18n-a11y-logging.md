@@ -40,7 +40,7 @@ What the live regions announce on each change of a session's status: [state-mach
 **Traces:** NFR-UX-01.1, FR-UI-01
 
 - Native parts (tree view, Quick Pick, Status Bar, Notifications, diff editors) are keyboard operable by VSCode.
-- In the chat editor every control is reachable with Tab in visual order, operable with Enter or Space, and has a visible focus outline (`--vscode-focusBorder`). Popups (mentions, slash commands, pickers) use arrow keys, Enter and Escape, and return focus to the input.
+- In the chat editor every control is reachable with Tab in visual order, operable with Enter or Space, and has a visible focus outline (`--vscode-focusBorder`), which a hover never replaces (issue #108). Popups (mentions, slash commands, pickers) use arrow keys, Enter and Escape, and return focus to the input.
 - Shortcuts inside the chat editor are commands with `when` clauses (SPEC-SES-06), so users can rebind them. The history is a focusable region, outlined on keyboard focus only (`:focus-visible`), so a click into it shows no frame; Page Up and Page Down scroll it; `opencode.pending.focusNext` jumps to the next pending card.
 
 **Acceptance criteria**
@@ -59,7 +59,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 **Acceptance criteria**
 
-- AC-1 An automated axe check of the chat editor (rendered fixture sessions and the states of their buttons, in Dark Modern, Light Modern, Dark High Contrast and Light High Contrast; SPEC-DIST-05, check `E2E`) reports no critical or serious violations (decision of 2026-12-03). Findings left for a decision would be listed in `tests/e2e/known-axe.ts` (none since issue #99); a new one fails the check, and so does contrast axe cannot decide: an element partly out of view is checked again in view, anything else needs a decision there. Focus rings of buttons reach 3:1 to the background next to them, but those listed there for a decision (Dark Modern's focus border next to the input box and the error background).
+- AC-1 An automated axe check of the chat editor (rendered fixture sessions and the states of their buttons, in Dark Modern, Light Modern, Dark High Contrast and Light High Contrast; SPEC-DIST-05, check `E2E`) reports no critical or serious violations (decision of 2026-12-03). Findings left for a decision would be listed in `tests/e2e/known-axe.ts` (none since issue #99); a new one fails the check, and so does contrast axe cannot decide: an element partly out of view is checked again in view, anything else needs a decision there. Focus rings of buttons reach 3:1 to the background next to them, hovered too, but those listed there for a decision (Dark Modern's focus border next to the input box and the error background, and on Copy hovered and focused). Icons, which axe does not check, reach 3:1 to their background (WCAG 1.4.11), measured by the same check (issue #108). In the high contrast themes every button that is not disabled or inert shows a visible hover (SPEC-CHAT-17).
 - AC-2 With a screen reader (NVDA on Windows, VoiceOver on macOS; release checklist), a new permission request is announced without moving focus.
 
 ## SPEC-PLAT-04 Extension log channel
