@@ -251,6 +251,15 @@ export async function startOpencode(options: StartOptions): Promise<Instance> {
   return instance;
 }
 
+/**
+ * A test-only switch: `CONTRACT_STREAM_DELAY_MS=300` hands every event to the test that many
+ * milliseconds after it arrived, in order. The stream then reaches the test late, as it can on a
+ * loaded machine (#41), so a check that counts from a stream position taken after an API call
+ * fails every time instead of now and then. Run the contract tests with 300 and 1000 after a
+ * change to them that touches the stream.
+ */
+const STREAM_DELAY_MS = Number(process.env.CONTRACT_STREAM_DELAY_MS) || 0;
+
 async function connectEvents(url: string, authorization: string): Promise<EventStream> {
   const controller = new AbortController();
   const response = await fetch(`${url}/api/event`, {
@@ -279,12 +288,19 @@ async function connectEvents(url: string, authorization: string): Promise<EventS
             .map((line) => line.slice(5).trimStart())
             .join('\n');
           if (!data) continue;
+          let event: OpenCodeEvent;
           try {
-            events.push(JSON.parse(data) as OpenCodeEvent);
+            event = JSON.parse(data) as OpenCodeEvent;
           } catch {
-            events.push({ type: '(unparsed)', data });
+            event = { type: '(unparsed)', data };
           }
-          for (const wake of waiters) wake();
+          const deliver = () => {
+            events.push(event);
+            for (const wake of waiters) wake();
+          };
+          // Timers of one delay fire in the order they were set, so the order stays.
+          if (STREAM_DELAY_MS > 0) setTimeout(deliver, STREAM_DELAY_MS);
+          else deliver();
         }
       }
     } catch {
