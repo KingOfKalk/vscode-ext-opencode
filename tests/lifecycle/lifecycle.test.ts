@@ -469,7 +469,8 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     /** A folder below `root` whose full path has exactly `length` characters. */
     function deepFolder(root: string, length: number): string {
       let path = root;
-      while (path.length + 25 < length) path = join(path, 'segment-of-24-characters');
+      // Room for the separator and at least one character of the last folder.
+      while (path.length + 27 <= length) path = join(path, 'segment-of-24-characters');
       path = join(path, 'x'.repeat(length - path.length - 1));
       expect(path).toHaveLength(length);
       return path;
