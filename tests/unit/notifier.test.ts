@@ -109,6 +109,33 @@ describe('Notifier', () => {
       asks(store, 'per_1', 'C');
       expect(texts()).toEqual(['warning: Fix the build (explore): needs your approval']);
     });
+
+    it('an unattended session: nothing for a request it approves by itself; one whose automatic reply OpenCode refused tells (SPEC-PERM-04)', () => {
+      notifier.dispose();
+      const refused = new Set<string>();
+      const listeners: ((sessionID: string) => void)[] = [];
+      notifier = new Notifier({
+        store,
+        rootFolder: () => ROOT,
+        chats: { isVisible: (id) => visible.has(id) },
+        openers: new SessionOpeners(),
+        logger: { debug: (message) => debug.push(message) },
+        refused: {
+          refused: (id) => refused.has(id),
+          onDidRefuse: (listener) => {
+            listeners.push(listener);
+            return { dispose: () => undefined };
+          },
+        },
+      });
+      store.setFlag('U', 'unattended', true);
+      asks(store, 'per_1', 'U');
+      asks(store, 'per_2', 'U');
+      expect(texts()).toEqual([]);
+      refused.add('per_2');
+      for (const listener of listeners) listener('U');
+      expect(texts()).toEqual(['warning: Unattended one: needs your approval']);
+    });
   });
 
   describe('what it tells', () => {

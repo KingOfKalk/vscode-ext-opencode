@@ -242,6 +242,15 @@ export class ApiClient {
     return all;
   }
 
+  /**
+   * `GET /api/session/{sessionID}`: the session record, as `GET /api/session` lists it; undefined
+   * if the body has none. A deleted or unknown session is 404.
+   */
+  async session(sessionID: string): Promise<Json | undefined> {
+    const data = dataOf(await this.request('GET', `/api/session/${encodeURIComponent(sessionID)}`));
+    return isRecord(data) ? data : undefined;
+  }
+
   /** `GET /api/session/active`: `{<sessionID>: {type: "running"}}`, the executions of this process. */
   async activeSessions(): Promise<Json> {
     const body = await this.request('GET', '/api/session/active');

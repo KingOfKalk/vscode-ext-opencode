@@ -47,6 +47,8 @@ Session title, status, model, agent, folder (multi-root workspaces) and the conn
 | `chat.status` | Session status | header line, after the title | the display status (SPEC-API-06) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `chat.status-icon` | Status icon | session status | the codicon of the status (SPEC-SES-01) | – |
 | `chat.status-text` | Status text | session status | the status in words | – |
+| `chat.unattended-badge` | Unattended badge | header line, after the status, while the session runs unattended | "Unattended" in the warning colour; its tooltip says that every permission request is approved once, automatically (SPEC-PERM-04, FR-PERM-07). Shown in [the approval mode picture](#approval-mode) | – |
+| `chat.unattended-icon` | Unattended icon | unattended badge | the closed eye (`eye-closed`), hidden from screen readers | – |
 | `chat.model-agent` | Model and agent | header line, right, when one of them is known | "model · agent" of the session, read-only until the pickers of v0.4.0: the session's selection, else what its latest answer used; shrinks before the title; the "·" is drawn by the style sheet, a screen reader reads "Model …, Agent …" | – |
 | `chat.model` | Model | model and agent | the model ID | – |
 | `chat.model-label` | Model label | model, for screen readers only | "Model" | – |
@@ -184,7 +186,7 @@ Closed calls in each state, calls open, subagent rows, and a long run of calls (
 | `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
 | `chat.tool-error-label` | Error label | tool details | "Error" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
-| `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03); a new note is said in the polite announcer | `answered-elsewhere`, `withdrawn`, `saved-approval` |
+| `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04); a new note is said in the polite announcer, but for an automatic approval | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended` |
 
 ### Unknown content and notes
 
@@ -334,11 +336,11 @@ Everything the input area can say at once: no provider, not connected, a failed 
 | `chat.provider-login` | Log in | provider hint | opens the login terminal: runs `opencode.auth.login` | – |
 | `chat.send-blocked` | Send blocked | input area, while not connected | Send waits for the connection; the draft is kept (SPEC-CHAT-05) | – |
 | `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
-| `chat.action-error` | Action error | input area | why the last send, stop or retry failed, with OpenCode's message | – |
+| `chat.action-error` | Action error | input area | why the last send, stop, retry or change of the approval mode failed, with OpenCode's message | – |
 
 ### Input box
 
-The draft, the key hint and Send.
+The draft, the approval mode picker, the key hint and Send.
 
 ![The input box with a draft](ui/input-bar.png)
 
@@ -347,12 +349,33 @@ The draft, the key hint and Send.
 | `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
 | `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the slots of later controls, the key hint, and Send or Stop at the right | – |
-| `chat.input-controls` | Input controls | input toolbar, left | empty for now; later the approval mode (v0.3.0), model, agent, `+` context and `/` commands (v0.4.0) | – |
+| `chat.input-controls` | Input controls | input toolbar, left | the approval mode picker of a known session; later model, agent, `+` context and `/` commands (v0.4.0) | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound) | – |
 | `chat.input-status` | Input status | input toolbar, before Send or Stop | empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
+
+### Approval mode
+
+The approval mode picker of the input toolbar with its list open, in a session that runs unattended: the badge in the header and the calls approved automatically (SPEC-PERM-01, SPEC-PERM-04).
+
+![A session run unattended, with the Unattended badge, two calls approved automatically and the list of approval modes open](ui/approval.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.approval` | Approval mode | input controls, of a known session | the picker and its list | – |
+| `chat.approval-picker` | Approval mode picker | approval mode | "Approval: As configured" or "Approval: Unattended", the description of the mode as its tooltip; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
+| `chat.approval-icon` | Approval icon | approval mode picker | the shield (`shield`) as configured, the closed eye (`eye-closed`) unattended; hidden from screen readers | – |
+| `chat.approval-text` | Approval text | approval mode picker | the mode in words | – |
+| `chat.approval-chevron-icon` | Approval chevron | approval mode picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
+| `chat.approval-list` | Approval mode list | above the approval mode picker, while open | a listbox of the two modes, named "Approval mode", with the focus while open: Up, Down, Home and End move, Enter and Space choose, Escape and Shift+Tab close it; Tab moves the focus on and the list closes as the focus leaves it, without choosing; a click outside closes it. Choosing a mode runs `opencode.session.setApprovalMode` with it (the host compares with the mode the last switch wants, so the mode the picker shows is a switch while a switch to unattended is still being written), which asks first when unattended would approve pending requests; the picker shows the mode only once the host sends it | – |
+| `chat.approval-option` | Approval mode option | approval mode list, one per mode | the mode, `aria-selected` for the current one. State: the keyboard or the mouse is on it | `active` |
+| `chat.approval-option-mark` | Option mark | approval mode option, first | the column of the check mark, so the texts line up | – |
+| `chat.approval-check-icon` | Check mark | option mark, of the current mode | the check mark (`check`), hidden from screen readers | – |
+| `chat.approval-option-text` | Option text | approval mode option | the name and the description of the mode | – |
+| `chat.approval-option-label` | Option name | option text | "As configured" or "Unattended" | – |
+| `chat.approval-option-description` | Option description | option text | what the mode does: "You answer every request OpenCode is configured to ask about." or "Every request OpenCode asks about is approved once, automatically. Deny rules stay." | – |
 
 ### Deleted session
 
@@ -395,7 +418,7 @@ Rendered by VS Code (SPEC-SES-01).
 | --- | --- | --- | --- | --- |
 | `view-container.opencode` | OpenCode | Activity Bar | opens the Sessions view | – |
 | `view.opencode.sessions` | Sessions | OpenCode view container | the sessions of the workspace folder | – |
-| `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
+| `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor; "Unattended ·" before the time of the last activity, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `sessions.message` | View message | above the rows | a failure reason, a missing provider, or "no folder is open" | – |
 | `sessions.badge` | Waiting badge | Activity Bar icon of the Sessions view | the number of sessions (subagents included) that wait for you; none removes it (SPEC-SES-05) | – |
 
@@ -420,7 +443,7 @@ Rendered by VS Code (SPEC-SES-03).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; while connected the counts of open, working and waiting sessions and running subagents, with a table of the sessions in the tooltip and the warning colour while a session waits; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode; a click opens the Quick Pick of sessions | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
+| `statusbar.item` | OpenCode status | Status Bar, left | the connection state; while connected the counts of open, working and waiting sessions and running subagents, with a table of the sessions in the tooltip (a session that runs unattended is listed, ", unattended" after its status) and the warning colour while a session waits; the tooltip has the version and Retry, or in restricted mode the trust action; no error colour in restricted mode; a click opens the Quick Pick of sessions | `connected`, `connecting`, `disconnected`, `error`, `restricted` |
 
 ## Commands
 
@@ -451,6 +474,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.pending.allowOnce` | OpenCode: Allow Once | Command Palette in a chat editor, Allow once and Allow all of a permission card | allows the request, on a card of several requests each of them once (#98); from the Command Palette the one(s) of the focused card, else it focuses the first card | – |
 | `command.opencode.pending.allowAndSave` | OpenCode: Allow and Save for This Project | Command Palette in a chat editor, Save for this project of a permission card | allows the request and saves its patterns in OpenCode for the project; only where the card offers it | – |
 | `command.opencode.pending.deny` | OpenCode: Deny Permission Request | Command Palette in a chat editor, Deny and Deny all of a permission card | denies the request; from the Command Palette the one of the focused card, as its Deny does | – |
+| `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
 
 ## Settings
 

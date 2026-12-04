@@ -21,6 +21,12 @@ export const COMMANDS = {
    * Status Bar item runs it. Choosing a waiting session opens its chat editor with what waits focused.
    */
   sessionQuickPick: 'opencode.session.quickPick',
+  /**
+   * SPEC-PERM-01, SPEC-PERM-04: sets the approval mode of a session (arguments: the session ID of
+   * a chat editor and `{mode}`, `asConfigured` or `unattended`); without them, a Quick Pick of the
+   * modes for the active chat editor. Unattended asks first while requests are pending.
+   */
+  sessionSetApprovalMode: 'opencode.session.setApprovalMode',
   /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
   guideOpen: 'opencode.guide.open',
   /**
@@ -124,6 +130,17 @@ export const SETTINGS = {
 export const STATE = {
   /** The versions above the tested range that were warned about once (SPEC-INST-01 AC-3). */
   warnedVersions: 'opencode.warnedVersions',
+} as const;
+
+/** Keys in `workspaceState`. */
+export const WORKSPACE_STATE = {
+  /**
+   * The sessions a switch back to "as configured" keeps so while OpenCode does not have it yet
+   * (SPEC-PERM-04, permissions/modes.ts).
+   */
+  narrowedSessions: 'opencode.approval.narrowed',
+  /** The sessions the user made unattended in this workspace (the local opt-in, SPEC-PERM-04). */
+  optedInSessions: 'opencode.approval.optedIn',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

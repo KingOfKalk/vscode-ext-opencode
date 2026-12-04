@@ -19,6 +19,7 @@ import { statusIcon, statusLabel } from '../ui/sessionRows';
 import { statusBarView } from '../ui/statusBarText';
 import type {
   PatchMessage,
+  ViewApprovalMode,
   ViewConnection,
   ViewHistory,
   ViewMessage,
@@ -204,6 +205,8 @@ export interface SessionInput {
   stopping?: boolean;
   /** A reply to a permission request is on its way (`PermissionBroker.replying`). */
   replying?: (requestID: string) => boolean;
+  /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
+  approval?: (sessionID: string) => ViewApprovalMode;
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -250,6 +253,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     }
     const pending = viewPending(source, sessionID, input.replying);
     if (pending.length > 0) view.pending = pending;
+    // SPEC-PERM-01, -04: the picker, and the badge while unattended.
+    if (input.approval) view.approval = input.approval(sessionID);
   }
   return view;
 }

@@ -106,7 +106,10 @@ body.vscode-high-contrast-light .oc-stop-button {
  * that leaves the active border unset gets the focus colour, its default in high contrast.
  */
 :is(body.vscode-high-contrast, body.vscode-high-contrast-light)
-  :is(.oc-button, .oc-icon-button, .oc-disclosure):not(:disabled, [aria-disabled='true']):hover {
+  :is(.oc-button, .oc-icon-button, .oc-disclosure, .oc-picker-button):not(
+    :disabled,
+    [aria-disabled='true']
+  ):hover {
   border: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
   background-clip: padding-box;
 }
@@ -118,6 +121,6 @@ body.vscode-high-contrast-light .oc-stop-button {
  * it lies on the button's own background. Dark Modern and Light Modern keep the ring on the edge.
  */
 :is(body.vscode-high-contrast, body.vscode-high-contrast-light)
-  :is(.oc-icon-button, .oc-disclosure):focus-visible {
+  :is(.oc-icon-button, .oc-disclosure, .oc-picker-button):focus-visible {
   outline-offset: calc(-2 * var(--oc-line));
 }

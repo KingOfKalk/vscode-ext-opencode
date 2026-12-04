@@ -22,6 +22,7 @@ import {
   type WebviewAction,
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
+import { ApprovalPicker, UnattendedBadge } from './approval';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
@@ -113,6 +114,8 @@ function Header({ state, api }: Props) {
           <Codicon id="chat.status-icon" name={session.icon} />
           <span {...elementProps('chat.status-text')}>{session.statusText}</span>
         </span>
+        {/* SPEC-PERM-04, FR-PERM-07: the session runs unattended, in the warning colour. */}
+        <UnattendedBadge session={session} strings={strings} />
         {(session.model !== undefined || session.agent !== undefined) && (
           // Read-only until the pickers of v0.4.0 make them buttons. Each value has a label for
           // screen readers; the "·" between them is the style sheet's, read as a comma.
@@ -262,7 +265,10 @@ function Announcer({ state }: { state: ChatState }) {
     const fresh: string[] = [];
     for (const message of messages) {
       for (const part of message.parts ?? []) {
+        // An automatic approval (unattended) is no news: the user chose it, and a burst would
+        // flood the region.
         if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
+        if (part.permissionNote === 'unattended') continue;
         const key = `${message.id}/${part.id}/${part.permissionNote}`;
         now.add(key);
         if (before === undefined || before.has(key)) continue;
@@ -699,9 +705,13 @@ function Input(props: Props) {
           }}
         />
         <div {...elementProps('chat.input-toolbar')} class="oc-input-toolbar">
-          {/* Empty until later versions fill them: approval mode, model, agent, context and
-              commands on the left; usage and running subagents before Send on the right. */}
-          <div {...elementProps('chat.input-controls')} class="oc-input-slot" />
+          {/* The approval mode on the left (SPEC-PERM-01); later versions add model, agent,
+              context and commands there, and usage and running subagents before Send. */}
+          <div {...elementProps('chat.input-controls')} class="oc-input-slot">
+            {session && session.presence === 'known' && (
+              <ApprovalPicker session={session} strings={strings} api={api} />
+            )}
+          </div>
           <span {...elementProps('chat.key-hint')} class="oc-key-hint" id={KEY_HINT}>
             {strings.keyHint}
           </span>

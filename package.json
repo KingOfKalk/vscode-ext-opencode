@@ -150,6 +150,11 @@
         "command": "opencode.pending.deny",
         "title": "%command.pending.deny.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.setApprovalMode",
+        "title": "%command.session.setApprovalMode.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -307,6 +312,10 @@
         },
         {
           "command": "opencode.pending.deny",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.setApprovalMode",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ]

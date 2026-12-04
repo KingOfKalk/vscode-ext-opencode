@@ -37,6 +37,7 @@ function editorOf(setup: Setup) {
     client: () => (connection.state === 'connected' ? connection.client : undefined),
     log: {
       debug: (message: string) => lines.push(`debug ${message}`),
+      info: (message: string) => lines.push(`info ${message}`),
       warn: (message: string) => lines.push(`warn ${message}`),
     },
     t: format,

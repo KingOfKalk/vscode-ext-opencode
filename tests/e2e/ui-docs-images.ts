@@ -193,6 +193,13 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'approval',
+    state: 'a session run unattended, the list of approval modes open',
+    steps: states.APPROVAL,
+    scope: 'chat.app',
+    height: 560,
+  },
+  {
     name: 'deleted',
     state: 'the session was deleted',
     steps: states.DELETED,

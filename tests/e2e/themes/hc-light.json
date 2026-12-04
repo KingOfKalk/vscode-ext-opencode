@@ -17,6 +17,9 @@
     "--vscode-debugTokenExpression-number": "#098658",
     "--vscode-debugTokenExpression-string": "#a31515",
     "--vscode-descriptionForeground": "rgba(41, 41, 41, 0.7)",
+    "--vscode-dropdown-background": "#FFFFFF",
+    "--vscode-dropdown-border": "#0F4A85",
+    "--vscode-dropdown-foreground": "#292929",
     "--vscode-editor-background": "#FFFFFF",
     "--vscode-editorInfo-foreground": "#0063d3",
     "--vscode-editorWarning-foreground": "#895503",
@@ -33,6 +36,7 @@
     "--vscode-input-placeholderForeground": "rgba(41, 41, 41, 0.7)",
     "--vscode-inputValidation-errorBackground": "#FFFFFF",
     "--vscode-inputValidation-errorForeground": "#292929",
+    "--vscode-list-activeSelectionBackground": "rgba(15, 74, 133, 0.1)",
     "--vscode-list-hoverBackground": "rgba(15, 74, 133, 0.1)",
     "--vscode-panel-border": "#0F4A85",
     "--vscode-progressBar-background": "#0F4A85",
@@ -50,6 +54,7 @@
   },
   "unset": [
     "--vscode-button-secondaryHoverBackground",
+    "--vscode-list-activeSelectionForeground",
     "--vscode-list-errorForeground",
     "--vscode-list-warningForeground",
     "--vscode-toolbar-hoverBackground"

@@ -674,4 +674,4 @@ These states exist in the specs or in the code's types, but v0.2.0 never reaches
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
 - **Answering questions** (v0.3.0, #84): the pending area names them read-only, with Stop.
-- **Allow for this session** (#86) and unattended mode (#81): the broker has the hook (`reply` with `once`), no button or setting yet.
+- **Allow for this session** (#86): the broker has the hook (`reply` with `once`), no button yet. Unattended mode is built (#81, SPEC-PERM-04).

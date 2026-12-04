@@ -9,7 +9,8 @@
 //    the argument its action takes (`arg`), of the right type and size; a message to retry must
 //    be one of the session's in the store; a permission request to answer must be pending in the
 //    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
-//    requests of a card ("Allow all", #98) at least one, the broker answers those that are.
+//    requests of a card ("Allow all", #98) at least one, the broker answers those that are; an
+//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker.
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
 // passed to OpenCode as it is and never logged.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
@@ -181,6 +182,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isIdList(raw.step)) return undefined;
         command.step = [...raw.step];
       }
+      if (raw.mode !== undefined) {
+        if (raw.mode !== 'asConfigured' && raw.mode !== 'unattended') return undefined;
+        command.mode = raw.mode;
+      }
       return command;
     }
     case 'loadOlder':
@@ -235,13 +240,16 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const requests = message.requests !== undefined;
         // Feedback and the confirmed step go with a deny of a named request only.
         const denial = message.feedback !== undefined || message.step !== undefined;
+        // The approval mode goes with the picker's option only.
+        const mode = message.mode !== undefined;
         if (
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
           (retried && action.arg !== 'message') ||
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
           (requests && (action.arg !== 'request' || request)) ||
-          (denial && (action.arg !== 'denial' || !request))
+          (denial && (action.arg !== 'denial' || !request)) ||
+          (mode && action.arg !== 'mode')
         ) {
           return { ok: false, reason: 'argument-not-allowed' };
         }

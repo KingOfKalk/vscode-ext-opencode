@@ -23,6 +23,7 @@ import { scopedSessions } from '../ui/sessionOverview';
 import {
   type Attention,
   latestPerRoot,
+  type Look,
   needsInput,
   type Signal,
   SignalDetector,
@@ -55,11 +56,19 @@ export interface NotifierDeps {
   logger: Pick<Logger, 'debug'>;
   /** Whether the window has the focus; `vscode.window.state.focused` by default. */
   windowFocused?(): boolean;
+  /**
+   * The automatic replies of unattended sessions (`UnattendedResponder`): a request whose reply
+   * OpenCode refused waits for the user and notifies (SPEC-PERM-04, -07).
+   */
+  refused?: {
+    refused(requestID: string): boolean;
+    onDidRefuse(listener: (sessionID: string) => void): { dispose(): void };
+  };
 }
 
 export class Notifier implements vscode.Disposable {
-  private readonly detector = new SignalDetector();
-  private readonly subscription: { dispose(): void };
+  private readonly detector: SignalDetector;
+  private readonly subscriptions: { dispose(): void }[];
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The first snapshot of the store only sets the baseline: what waited before is not news. */
   private snapshotSeen: boolean;
@@ -67,29 +76,37 @@ export class Notifier implements vscode.Disposable {
   private readonly pending = new Map<string, { root?: string; kind?: SignalKind; at: number }>();
 
   constructor(private readonly deps: NotifierDeps) {
+    const { refused } = deps;
+    this.detector = new SignalDetector(
+      refused ? { refused: (requestID) => refused.refused(requestID) } : {},
+    );
     this.snapshotSeen = deps.store.sessions().length > 0;
     this.detector.update(deps.store, Date.now(), { quiet: true });
-    this.subscription = deps.store.onDidChange((change) => {
-      const relevant = ['sessions', 'status', 'permissions', 'forms', 'flags', 'inbox'] as const;
-      if (!change.reset && !relevant.some((kind) => change.kinds.has(kind))) return;
-      const quiet = change.reset && !this.snapshotSeen;
-      if (change.reset) this.snapshotSeen = true;
-      this.expire();
-      this.deliver(
-        this.detector.update(deps.store, Date.now(), {
-          quiet,
-          reset: change.reset,
-          sessionIDs: change.sessionIDs,
-        }),
-      );
-      this.schedule();
-    });
+    this.subscriptions = [
+      deps.store.onDidChange((change) => {
+        const relevant = ['sessions', 'status', 'permissions', 'forms', 'flags', 'inbox'] as const;
+        if (!change.reset && !relevant.some((kind) => change.kinds.has(kind))) return;
+        const quiet = change.reset && !this.snapshotSeen;
+        if (change.reset) this.snapshotSeen = true;
+        this.look({ quiet, reset: change.reset, sessionIDs: change.sessionIDs });
+      }),
+      // A refused automatic reply changes nothing in the store: the detector looks again.
+      ...(refused
+        ? [refused.onDidRefuse((sessionID) => this.look({ sessionIDs: new Set([sessionID]) }))]
+        : []),
+    ];
   }
 
   dispose(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.subscription.dispose();
+    for (const subscription of this.subscriptions) subscription.dispose();
+  }
+
+  private look(look: Look): void {
+    this.expire();
+    this.deliver(this.detector.update(this.deps.store, Date.now(), look));
+    this.schedule();
   }
 
   /** The timer of the task-end hold (SPEC-SUB-04): runs once the quiet tree has held long enough. */

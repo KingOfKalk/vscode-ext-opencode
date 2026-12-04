@@ -11,8 +11,11 @@
 // `once` replies the broker checks one by one. Log lines name the decision and the request IDs,
 // never a target or the feedback text (SPEC-PLAT-04).
 //
-// Hooks for later sub-issues: "Allow for this session" (#86) replies `once` through `reply` and
-// stores a grant; unattended mode (#81) replies `once` through it too.
+// Unattended mode (#81, SPEC-PERM-04) replies `once` through `approveUnattended`, with the same
+// checks and the same handling of a request answered elsewhere meanwhile (a 404 is no error); it
+// never replies `always` and adds no rule. Its log line names the tool and the request ID only.
+// Hook for a later sub-issue: "Allow for this session" (#86) replies `once` through `reply` and
+// stores a grant.
 // No VS Code API here: the unit tests drive it with a real store and a fake client.
 import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
@@ -37,6 +40,16 @@ export type Decision = 'once' | 'always' | 'reject';
 export const REMEMBERED = 2 * MAX_STEP;
 
 export type ReplyOutcome = { ok: true } | { ok: false; error: string };
+
+/** A reply that OpenCode took (`sent`), or one that needed none or went nowhere. */
+type Answered = { ok: true; sent?: true } | { ok: false; error: string };
+
+/**
+ * How an automatic approval went (SPEC-PERM-04): `approved` (OpenCode took the `once`), `settled`
+ * (nothing to send: answered elsewhere meanwhile, withdrawn, or a reply of this window is on its
+ * way), `offline` (no connection: nothing sent), `failed` (OpenCode refused it; the card stays).
+ */
+export type AutoOutcome = 'approved' | 'settled' | 'offline' | 'failed';
 
 /**
  * Whether "Save for this project" (`always`) is offered: never for edit requests (a saved edit
@@ -131,7 +144,7 @@ export interface BrokerDeps {
   store: BrokerStore;
   /** The client of the running instance, if it is connected. */
   client(): Pick<ApiClient, 'replyPermission'> | undefined;
-  log: { debug(message: string): void; warn(message: string): void };
+  log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
   t: Translate;
 }
 
@@ -242,7 +255,34 @@ export class PermissionBroker {
     decision: Decision,
     options: ReplyOptions = {},
   ): Promise<ReplyOutcome> {
-    return this.answer(rootID, requestID, decision, options, true);
+    const outcome = await this.answer(rootID, requestID, decision, options, true);
+    return outcome.ok ? { ok: true } : outcome;
+  }
+
+  /**
+   * Unattended mode (SPEC-PERM-04): replies `once` to a pending request, on the route of the
+   * session that asked, as {@link reply} does: a request answered meanwhile (another client, the
+   * TUI, a card of this window) gets no second reply, and a 404 counts as answered elsewhere, not
+   * as an error. Never `always`, never a rule. Whether the session runs unattended is the
+   * caller's check (unattended.ts). A request it approved keeps the note "Approved automatically
+   * (unattended)"; the log line names the tool and the request ID, never the target.
+   */
+  async approveUnattended(requestID: string): Promise<AutoOutcome> {
+    const request = this.deps.store.permission(requestID);
+    if (!request || this.replying(requestID)) return 'settled';
+    if (!this.deps.client()) return 'offline';
+    const outcome = await this.answer(request.sessionID, request.id, 'once', {}, false);
+    if (!outcome.ok) return 'failed';
+    if (outcome.sent !== true) return 'settled';
+    this.deps.log.info(
+      `Approved permission request ${request.id} automatically (unattended): ${request.action}`,
+    );
+    // A note set meanwhile (a settlement of another client that came first) is kept.
+    const { source } = request;
+    if (!source || this.deps.store.permissionNote(source.messageID, source.toolID) === undefined) {
+      this.note(request, 'unattended');
+    }
+    return 'approved';
   }
 
   /**
@@ -255,7 +295,7 @@ export class PermissionBroker {
     decision: Decision,
     options: ReplyOptions,
     wholeCard: boolean,
-  ): Promise<ReplyOutcome> {
+  ): Promise<Answered> {
     const { t, store, log } = this.deps;
     const request = this.pendingIn(rootID, requestID);
     if (!request) {
@@ -307,7 +347,7 @@ export class PermissionBroker {
       // The card waits for the event (or the settlement that came meanwhile).
       if (store.permission(request.id)) this.waiting.add(request.id);
       this.judgeEarly(request.id);
-      return { ok: true };
+      return { ok: true, sent: true };
     } catch (error) {
       this.inFlight.delete(request.id);
       if (
