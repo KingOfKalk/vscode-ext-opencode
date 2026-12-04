@@ -2,7 +2,7 @@
 // (SPEC-INST-03, -04, -05, -13, FR-CFG-03): the same environment, flags and readiness check as in
 // VS Code, with HOME and the XDG directories isolated in a sandbox.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
@@ -20,6 +20,7 @@ import {
   type Sandbox,
 } from './harness';
 import { afterTool, both, fromUser, type MockLlm, notAfterTool } from './mock-llm';
+import { isAlive as alive, processesWith } from './processes';
 import { TARGETS } from './versions';
 
 const running = new Set<RunningInstance>();
@@ -90,31 +91,6 @@ const toolResult = (mock: MockLlm, marker: string) =>
   eventually(`the tool result of ${marker} reached the model`, () =>
     mock.turns().find(both(fromUser(marker), afterTool)),
   );
-
-/** Live processes (no zombies) whose command line contains `marker`. */
-function processesWith(marker: string): number[] {
-  const found: number[] = [];
-  for (const entry of readdirSync('/proc')) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ');
-      if (cmdline.includes(marker) && alive(Number(entry))) found.push(Number(entry));
-    } catch {
-      // Gone in between.
-    }
-  }
-  return found;
-}
-
-/** Whether a process exists and is not a zombie (an orphan in a container may stay one). */
-function alive(pid: number): boolean {
-  try {
-    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-  } catch {
-    return false;
-  }
-}
 
 describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
   it('passes the version check (SPEC-INST-01)', async () => {
@@ -205,8 +181,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       await api(instance, 'POST', `/api/session/${created.body.data.id as string}/prompt`, {
         text: 'SLEEP',
       });
-      const children = await eventually('the shell tool runs', () => {
-        const pids = processesWith(marker);
+      const children = await eventually('the shell tool runs', async () => {
+        const pids = (await processesWith(marker)).map((entry) => entry.pid);
         return pids.length > 0 ? pids : undefined;
       });
       expect(alive(started.pid)).toBe(true);
@@ -215,11 +191,12 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
       const killed = Date.now();
       await eventually(
         'OpenCode and its shell children are gone',
-        () => (!alive(started.pid) && processesWith(marker).length === 0 ? true : undefined),
+        async () =>
+          !alive(started.pid) && (await processesWith(marker)).length === 0 ? true : undefined,
         1000,
       );
       expect(Date.now() - killed).toBeLessThanOrEqual(1000);
-      expect(children.some(alive)).toBe(false);
+      expect(children.some((pid) => alive(pid))).toBe(false);
     } finally {
       parent.kill('SIGKILL');
       if (alive(started.pid)) process.kill(started.pid, 'SIGKILL');

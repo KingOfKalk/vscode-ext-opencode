@@ -159,6 +159,86 @@ jobs:
           versions="$(node -p "require('./opencode-versions.json').tested.map((t) => t.version).join(', ')")"
           printf '\nOpenCode %s\n' "$versions" >> "$GITHUB_STEP_SUMMARY"
 
+  # The lifecycle of the own instance on Windows and macOS (issue #85; SPEC-INST-01 `.cmd`, -03,
+  # -05, -08): the extension's spawn code and instance manager with the newest tested OpenCode and
+  # the mock LLM, without VS Code. Every pull request and push, without path filters: both are
+  # required checks, which must always report, so their names must not change.
+  lifecycle:
+    name: Lifecycle (${{ matrix.label }})
+    needs: lint
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows
+            runner: windows-2025
+          # arm64: the darwin-arm64 binary.
+          - label: macos
+            runner: macos-26
+    env:
+      OPENCODE_CACHE_DIR: ${{ github.workspace }}/.opencode-test
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        id: setup
+        uses: ./.github/actions/setup
+      - name: Resolve the OpenCode version
+        id: opencode
+        run: |
+          version="$(node -p "require('./opencode-versions.json').tested.at(-1).version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Only the tarball: scripts/opencode.mjs checks its integrity before every use.
+      - name: Cache OpenCode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .opencode-test/*.tgz
+          key: opencode-${{ steps.opencode.outputs.version }}-${{ hashFiles('opencode-versions.json') }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Download OpenCode
+        id: download
+        env:
+          VERSION: ${{ steps.opencode.outputs.version }}
+        run: node scripts/opencode.mjs "$VERSION"
+      - name: Lifecycle tests
+        id: lifecycle
+        env:
+          OPENCODE_VERSION: ${{ steps.opencode.outputs.version }}
+        run: >-
+          npm run test:lifecycle -- --reporter=default --reporter=json
+          --outputFile.json="$RUNNER_TEMP/lifecycle.json"
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          SETUP_OUTCOME: ${{ steps.setup.outcome }}
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          LIFECYCLE_OUTCOME: ${{ steps.lifecycle.outcome }}
+          LABEL: ${{ matrix.label }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          VERSION: ${{ steps.opencode.outputs.version }}
+        run: |
+          # The first step that did not succeed before the tests, or the tests themselves.
+          outcome="$LIFECYCLE_OUTCOME"
+          step="Lifecycle tests"
+          for pair in "Set up=$SETUP_OUTCOME" "Download OpenCode=$DOWNLOAD_OUTCOME"; do
+            if [ "${pair#*=}" != success ]; then
+              outcome="${pair#*=}"
+              step="${pair%%=*}"
+              break
+            fi
+          done
+          # Vitest names files with forward slashes, also on Windows.
+          root="$(node -p "process.cwd().split(require('node:path').sep).join('/')")"
+          node scripts/ci-summary.mjs test --title "Lifecycle ($LABEL)" \
+            --report "$RUNNER_TEMP/lifecycle.json" --root "$root" \
+            --outcome "$outcome" --step "$step" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nOpenCode %s on `%s`\n' "$VERSION" "$RUNNER_LABEL" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: Build
     needs: [test, contract]

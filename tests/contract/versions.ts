@@ -1,7 +1,7 @@
 // The OpenCode versions under test: every tested version of opencode-versions.json, or only the
 // one in $OPENCODE_VERSION. setup.ts downloads them before the tests start.
 import { join } from 'node:path';
-import { cacheDir, opencodePlatform, readVersions } from '../../scripts/opencode.mjs';
+import { binaryName, cacheDir, opencodePlatform, readVersions } from '../../scripts/opencode.mjs';
 
 export interface Target {
   version: string;
@@ -17,7 +17,7 @@ export function targets(): Target[] {
   const platform = opencodePlatform(process.platform, process.arch);
   return (only ? [only] : tested).map((version) => ({
     version,
-    binary: join(cacheDir(), `opencode-${version}-${platform}`, 'opencode'),
+    binary: join(cacheDir(), `opencode-${version}-${platform}`, binaryName(platform)),
   }));
 }
 

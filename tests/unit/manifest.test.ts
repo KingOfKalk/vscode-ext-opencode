@@ -349,4 +349,17 @@ describe('CI', () => {
     );
     expect(workflow).toContain(`label: ${minimumVersion(pkg.engines.vscode)}\n`);
   });
+
+  // Required checks: their names must not change, and they must report on every pull request.
+  it('runs Lifecycle (windows) and Lifecycle (macos) on pinned runners, without path filters (issue #85)', () => {
+    const workflow = readFileSync(
+      new URL('../../.github/workflows/ci.yml', import.meta.url),
+      'utf8',
+    );
+    expect(workflow).toContain('    name: Lifecycle (${{ matrix.label }})\n');
+    expect(workflow).toContain('          - label: windows\n            runner: windows-2025\n');
+    expect(workflow).toContain('          - label: macos\n            runner: macos-26\n');
+    expect(workflow).not.toMatch(/-latest\b/);
+    expect(workflow).not.toMatch(/^\s+paths(-ignore)?:/m);
+  });
 });
