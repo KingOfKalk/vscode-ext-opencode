@@ -8,11 +8,12 @@
 // loud palette runs with the class of dark themes, and once more with those of light and high
 // contrast themes. The buttons are checked hovered and inert (colours and axe, a visible hover: in
 // high contrast VS Code's dashed hover line), pressed where that looks other than hovered, focused
-// (colours, and the contrast of the focus ring), and hovered and focused (the ring stays). The
-// check mark after Copy is measured in every theme (issue #107). Screenshots of the real themes are
-// the artifacts of the CI job; there is no visual diff.
+// (colours, and the contrast of the focus ring, which no clipping ancestor may cut), and hovered and
+// focused (the ring stays). Every control of the pending list is focused at the edges of its list
+// with its ring whole (issue #117). The check mark after Copy is measured in every theme (issue
+// #107). Screenshots of the real themes are the artifacts of the CI job; there is no visual diff.
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { type ElementHandle, expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -25,9 +26,10 @@ import {
   parseComputed,
   strayColours,
 } from './colors';
-import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
+import { type HostMessage, PROTOCOL, type ViewPending } from '../../src/chat/protocol';
 import {
   FIXTURES,
+  FOCUS_RING_STATES,
   MANY_PENDING,
   pendingMessage,
   SQUEEZED,
@@ -738,20 +740,25 @@ function focusRing(element: Element) {
   const box = element.getBoundingClientRect();
   const out = offset + width;
   const cut: string[] = [];
+  /** The sides of the ring that are cut. */
+  const sides: string[] = [];
   for (let at = element.parentElement; at; at = at.parentElement) {
     const style = getComputedStyle(at);
     if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
     const frame = at.getBoundingClientRect();
     const left = frame.left + at.clientLeft;
     const top = frame.top + at.clientTop;
-    const slack = 0.01;
-    if (
-      box.left - out < left - slack ||
-      box.top - out < top - slack ||
-      box.right + out > left + at.clientWidth + slack ||
-      box.bottom + out > top + at.clientHeight + slack
-    ) {
+    // Pixels are whole: a hidden half pixel or less leaves the ring as it is drawn.
+    const slack = 0.5;
+    const cuts = [
+      box.left - out < left - slack && 'left',
+      box.top - out < top - slack && 'top',
+      box.right + out > left + at.clientWidth + slack && 'right',
+      box.bottom + out > top + at.clientHeight + slack && 'bottom',
+    ].filter((side): side is string => side !== false);
+    if (cuts.length > 0) {
       cut.push(`${at.tagName.toLowerCase()}.${[...at.classList].join('.')}`);
+      for (const side of cuts) if (!sides.includes(side)) sides.push(side);
     }
   }
   return {
@@ -762,6 +769,7 @@ function focusRing(element: Element) {
     against: hex(against),
     ratio: Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100,
     cut,
+    sides,
   };
 }
 
@@ -811,8 +819,6 @@ test.describe('button states (issue #99)', () => {
       };
       const knownRings = KNOWN_FOCUS_RINGS.filter((entry) => entry.theme === theme.slug);
       const seenRings = new Set<string>();
-      /** Focus rings outside their button that an ancestor cuts: reported, see below. */
-      const cutOutside = new Set<string>();
       const highContrast = theme.bodyClasses.includes('vscode-high-contrast');
       const icons = new Icons(theme.slug, () => fixture, true);
       /** The hover screenshots (high contrast): their files, and what each shows. */
@@ -927,15 +933,12 @@ test.describe('button states (issue #99)', () => {
                 );
                 if (known) seenRings.add(`${known.reason} ${info.id}`);
                 const readable = ring.ratio >= 3 || info.inert || known !== undefined;
-                // A ring inside the button (Copy and the toggles in high contrast, issue #108) is
-                // cut only if the button is: that fails. One drawn outside the button and cut by a
-                // list that scrolls (the buttons of a permission card) is reported, not failed.
-                const inside = ring.offset + ring.width <= 0;
-                if (!inside && ring.cut.length > 0)
-                  cutOutside.add(`${info.id} by ${ring.cut.join(', ')}`);
+                // Whole: no ancestor that clips its overflow cuts it, inside the button (Copy and
+                // the toggles in high contrast, issue #108) or outside (the buttons of a card in the
+                // list that scrolls, #117). No exception.
                 expect
                   .soft(
-                    drawn && readable && (!inside || ring.cut.length === 0) ? [] : [ring],
+                    drawn && readable && ring.cut.length === 0 ? [] : [ring],
                     `focus ring, ${name}`,
                   )
                   .toEqual([]);
@@ -1013,13 +1016,11 @@ test.describe('button states (issue #99)', () => {
           .filter((key) => !seenRings.has(key)),
         'known-axe.ts: KNOWN_FOCUS_RINGS that no longer occur',
       ).toEqual([]);
-      // The buttons checked, for a look: which states of which buttons, and how many; and the
-      // focus rings outside their button that are cut.
+      // The buttons checked, for a look: which states of which buttons, and how many.
       mkdirSync(BUTTON_STATES, { recursive: true });
       writeFileSync(
         join(BUTTON_STATES, `${theme.slug}.txt`),
-        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n${shots.join('\n')}\n` +
-          [...cutOutside].map((each) => `focus ring cut: ${each}\n`).join(''),
+        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n${shots.join('\n')}\n`,
       );
     });
   }
@@ -1540,6 +1541,220 @@ test.describe('pending area in a short window (#98)', () => {
         path: join(SCREENSHOTS, `layout-${String(viewport.height)}-short-window.png`),
         animations: 'disabled',
       });
+      await expectClean(chat);
+    });
+  }
+});
+
+/** Where a control sits in the nth scrolling list around it before it gets the focus (#117). */
+interface Place {
+  /** Which scrolling ancestor, the nearest first. */
+  scroller: number;
+  /** At the list's top or bottom edge. */
+  edge: 'top' | 'bottom';
+  /** Flush with the edge, or 1px beyond it (partly out of view, so the focus has to scroll). */
+  beyond: boolean;
+}
+
+/**
+ * Scrolls the scrolling ancestor `where.scroller` of `element` so that the element sits at an edge
+ * of it. Returns how many ancestors scroll, whether the element got there (a list cannot scroll
+ * past its ends), and whether it is too tall to show whole with room for a ring.
+ */
+function placeAt(element: HTMLElement, where: Place) {
+  const scrollers: HTMLElement[] = [];
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    const { overflowY } = getComputedStyle(at);
+    if ((overflowY === 'auto' || overflowY === 'scroll') && at.scrollHeight > at.clientHeight + 1) {
+      scrollers.push(at);
+    }
+  }
+  const scroller = scrollers[where.scroller];
+  if (!scroller) return { scrollers: scrollers.length, reached: false, tall: false };
+  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const bottom = top + scroller.clientHeight;
+  const box = element.getBoundingClientRect();
+  const beyond = where.beyond ? 1 : 0;
+  const delta = where.edge === 'top' ? box.top - top + beyond : box.bottom - bottom - beyond;
+  const before = scroller.scrollTop;
+  scroller.scrollTo({ top: before + delta, behavior: 'instant' });
+  const after = element.getBoundingClientRect();
+  const now = where.edge === 'top' ? after.top - top + beyond : after.bottom - bottom - beyond;
+  // 12 for the ring's room on both sides, in any theme (the tokens are no business of the test).
+  return {
+    scrollers: scrollers.length,
+    reached: Math.abs(now) < 0.5,
+    tall: box.height > scroller.clientHeight - 12,
+  };
+}
+
+/** What the focus ring check of the pending list found in one state, in one theme. */
+interface RingRun {
+  controls: number;
+  /** Focused at an edge of a list that scrolls, flush or beyond it. */
+  atTop: number;
+  atBottom: number;
+  problems: string[];
+}
+
+/** An element with the focus: whether it has it, shows a ring, and where the ring is cut. */
+type Measured = Awaited<ReturnType<typeof measure>>;
+
+const measure = async (handle: ElementHandle<HTMLElement>) => ({
+  ...(await handle.evaluate((element) => ({
+    focused: element === document.activeElement,
+    visible: element.matches(':focus-visible'),
+  }))),
+  ...(await handle.evaluate(focusRing)),
+});
+
+/** Whether a ring is whole, or what is wrong with it; `lost` is the side that cannot be asked for. */
+function ringProblem(ring: Measured, lost: string | undefined): string | undefined {
+  if (!ring.focused) return 'did not take the focus';
+  if (ring.visible && (ring.style === 'none' || ring.width === 0)) return 'no ring is drawn';
+  const sides = ring.sides.filter((side) => side !== lost);
+  return sides.length > 0
+    ? `ring cut on ${sides.join(', ')} by ${ring.cut.join(', ')} (offset ${String(ring.offset)})`
+    : undefined;
+}
+
+/** Focuses the element as a key press does, and measures its ring. */
+async function focusAndMeasure(page: Page, handle: ElementHandle<HTMLElement>) {
+  // As if tabbed into from elsewhere: a control that has the focus already is not scrolled to.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await handle.focus();
+  return measure(handle);
+}
+
+/**
+ * Every control of the pending area (buttons, fields, checkboxes, links, the lists that scroll,
+ * which take the focus too), each focused at the top and at the bottom edge of every list that
+ * scrolls around it, flush and 1px beyond the edge; and every card, focused as Focus Next does it
+ * (`focusCard`: from the input box, card by card). The focus ring must be drawn whole, cut by none
+ * of the ancestors that clip their overflow (WCAG 2.4.7, 2.4.11, issue #117). A control taller than
+ * its list cannot show both ends of its ring: it shows its start, the bottom is not asked for. No
+ * exception for any control.
+ */
+async function focusRingsOfPending(page: Page, chat: Chat): Promise<RingRun> {
+  const run: RingRun = { controls: 0, atTop: 0, atBottom: 0, problems: [] };
+  const area = '[data-oc-id="chat.pending-area"]';
+  const handles = (await page
+    .locator(
+      `${area} :is(button, input, textarea, select, a[href], [tabindex]):not([data-request])`,
+    )
+    .elementHandles()) as ElementHandle<HTMLElement>[];
+  const nameOf = (handle: ElementHandle<HTMLElement>) =>
+    handle.evaluate((element) => {
+      const text = (element.getAttribute('aria-label') ?? element.textContent ?? '').trim();
+      return `${element.getAttribute('data-oc-id') ?? element.tagName.toLowerCase()} "${text.slice(0, 30)}"`;
+    });
+  // A key press first: the focus the script moves then counts as the keyboard's (:focus-visible).
+  await page.keyboard.press('Shift');
+  for (const handle of handles) {
+    if (!(await handle.isVisible())) continue;
+    run.controls++;
+    const name = await nameOf(handle);
+    const places: (Place | undefined)[] = [];
+    const probe: Place = { scroller: 0, edge: 'top', beyond: false };
+    const first = await handle.evaluate(placeAt, probe);
+    if (first.scrollers === 0) places.push(undefined);
+    for (let scroller = 0; scroller < first.scrollers; scroller++) {
+      for (const edge of ['top', 'bottom'] as const) {
+        for (const beyond of [false, true]) places.push({ scroller, edge, beyond });
+      }
+    }
+    for (const where of places) {
+      const placed = where ? await handle.evaluate(placeAt, where) : undefined;
+      const ring = await focusAndMeasure(page, handle);
+      if (placed?.reached && where) {
+        if (where.edge === 'top') run.atTop++;
+        else run.atBottom++;
+      }
+      // A control taller than its list shows its start: the ring's bottom is out of reach.
+      const lost = placed?.tall ? 'bottom' : undefined;
+      const problem = ringProblem(ring, lost);
+      const at = where
+        ? `${where.edge}${where.beyond ? ' beyond' : ' flush'} of list ${String(where.scroller)}`
+        : 'at rest';
+      if (problem) run.problems.push(`${name} ${at}: ${problem}`);
+    }
+  }
+  // The cards, one after the other as Focus Next goes; a card taller than the list shows its top.
+  const cards = (await page
+    .locator(`${area} [data-request]`)
+    .elementHandles()) as ElementHandle<HTMLElement>[];
+  await page.locator('[data-oc-id="chat.input"]').focus();
+  for (const [index, card] of cards.entries()) {
+    await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
+    await settle(page);
+    run.controls++;
+    const tall = await card.evaluate((element) => {
+      const list = element.parentElement;
+      return list !== null && element.offsetHeight > list.clientHeight - 12;
+    });
+    const problem = ringProblem(await measure(card), tall ? 'bottom' : undefined);
+    if (problem) run.problems.push(`card ${String(index + 1)} focused by Focus Next: ${problem}`);
+  }
+  return run;
+}
+
+test.describe('focus rings in the pending list (issue #117)', () => {
+  const STATES: { label: string; pending: ViewPending[]; deny?: true }[] = [
+    ...MANY_PENDING,
+    ...FOCUS_RING_STATES,
+  ];
+  for (const theme of THEMES.filter((each) => each.realContrast)) {
+    for (const [index, state] of STATES.entries()) {
+      test(`${state.label}, ${theme.name}`, async ({ page }) => {
+        const chat = await openChat(page, theme);
+        await chat.send(pendingMessage(state.pending, true));
+        await settle(page);
+        if (state.deny) {
+          await page
+            .locator('[data-oc-id="chat.permission-card"]')
+            .first()
+            .getByRole('button', { name: /^Deny/ })
+            .click();
+          await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
+          await settle(page);
+        }
+        const run = await focusRingsOfPending(page, chat);
+        expect(run.problems, `${state.label} (${String(index)})`).toEqual([]);
+        // 0: nothing waits, no list, no control. Otherwise controls were found, and where the list
+        // scrolls a long way (30 cards, a card of 60 fields) every edge was reached.
+        const cards = await page.locator('[data-oc-id="chat.pending-cards"]').count();
+        if (state.pending.length === 0) {
+          expect(cards, 'no list when nothing waits').toBe(0);
+          expect(run.controls).toBe(0);
+        } else {
+          expect(run.controls, 'controls found').toBeGreaterThan(0);
+          if (state.pending.length >= 30 || state.label.includes('60 fields')) {
+            const scrolls = await page
+              .locator('[data-oc-id="chat.pending-cards"]')
+              .evaluate((list) => list.scrollHeight > list.clientHeight);
+            expect(scrolls, 'the list scrolls').toBe(true);
+            expect(run.atTop, 'controls reached at the top edge').toBeGreaterThan(0);
+            expect(run.atBottom, 'controls reached at the bottom edge').toBeGreaterThan(0);
+          }
+        }
+        await expectClean(chat);
+      });
+    }
+    // A short window: the area scrolls too, around the list that scrolls (nested lists).
+    test(`a short window, a draft of 10 lines: the area and the list scroll, ${theme.name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 800, height: 350 });
+      const chat = await openChat(page, theme);
+      await chat.send(pendingMessage(SQUEEZED, true));
+      const draft = Array.from({ length: 10 }, (_, line) => `Line ${String(line + 1)}`).join('\n');
+      await page.locator('[data-oc-id="chat.input"]').fill(draft);
+      await settle(page);
+      const run = await focusRingsOfPending(page, chat);
+      expect(run.problems).toEqual([]);
+      expect(run.controls, 'controls found').toBeGreaterThan(0);
+      expect(run.atTop, 'controls reached at the top edge').toBeGreaterThan(0);
+      expect(run.atBottom, 'controls reached at the bottom edge').toBeGreaterThan(0);
       await expectClean(chat);
     });
   }

@@ -31,6 +31,15 @@
   --oc-step-gap: 1lh;
   --oc-tool-gap: var(--oc-space-2);
 
+  /*
+   * The room a focus ring needs outside its control: the ring's 1px line and the --oc-space-half
+   * offset of the buttons (button.css), the widest ring outside a control. A list that scrolls
+   * keeps this much inside its edge, so its edge never cuts a ring (#117).
+   */
+  --oc-focus-room: calc(var(--oc-line) + var(--oc-space-half));
+  /* Where focus scrolls a control to: a scroll position is whole pixels and can fall 1px short. */
+  --oc-focus-scroll-room: calc(var(--oc-focus-room) + var(--oc-line));
+
   /* One row, as tall as a row of VS Code's lists and trees. */
   --oc-row-height: 22px;
 

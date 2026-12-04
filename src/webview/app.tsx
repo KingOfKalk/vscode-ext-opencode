@@ -39,6 +39,7 @@ import {
   permissionName,
   REQUEST_ATTRIBUTE,
   requestsOf,
+  revealFocus,
 } from './permission';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -394,7 +395,11 @@ function PendingArea({ state, api, changed }: Props) {
         </p>
       )}
       {pending.length > 0 && (
-        <div {...elementProps('chat.pending-cards')} class="oc-pending-cards">
+        <div
+          {...elementProps('chat.pending-cards')}
+          class="oc-pending-cards"
+          onFocusIn={revealFocus}
+        >
           {pending.map((item) =>
             item.kind === 'permission' ? (
               <PermissionCard

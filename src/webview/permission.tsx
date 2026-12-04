@@ -431,6 +431,23 @@ export function focusCard(card: HTMLElement): void {
   card.scrollIntoView({ block: area > 0 && card.offsetHeight > area ? 'start' : 'nearest' });
 }
 
+/**
+ * What gets the focus in the list of cards scrolls into view whole, with the room the list keeps for
+ * focus rings (`scroll-padding`, issue 117). Chromium scrolls a text field only as far as its text line,
+ * and leaves a control or list that is taller than the list and partly in view where it is, so a
+ * ring on its edge could stay outside the list. A control taller than the list shows its start. The
+ * cards are brought into view by `focusCard`.
+ */
+export function revealFocus(event: FocusEvent): void {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.hasAttribute(REQUEST)) return;
+  // jsdom has no layout and no `scrollIntoView`.
+  if (typeof target.scrollIntoView !== 'function') return;
+  const list = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+  const tall = list !== undefined && target.offsetHeight > list.clientHeight;
+  target.scrollIntoView({ block: tall ? 'start' : 'nearest', inline: 'nearest' });
+}
+
 /** The card that has the focus, if one has. */
 function focusedCard(): HTMLElement | undefined {
   const active = document.activeElement;
