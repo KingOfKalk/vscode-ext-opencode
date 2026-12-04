@@ -712,6 +712,7 @@ const interrupted: Fixture = {
       message: init({
         session: session({
           status: 'interrupted',
+          continuable: true,
           statusText: 'Interrupted',
           icon: 'debug-disconnect',
         }),

@@ -48,7 +48,9 @@ export function tabTitle(title: string): string {
 
 /** What the view needs of the session store (`SessionStore` has all of it). */
 export interface ViewSource {
-  session(id: string): { title?: string; agent?: string; model?: ModelRef } | undefined;
+  session(
+    id: string,
+  ): { title?: string; agent?: string; model?: ModelRef; parentID?: string } | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
   serverStatus(id: string): ServerStatus;
@@ -242,6 +244,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
       .filter((descendant) => source.serverStatus(descendant.id) !== 'idle').length;
     if (busy) view.busy = true;
     if (subagents > 0) view.subagents = subagents;
+    // SPEC-INST-07: Continue for a main session only; its subagents go on from its new turn.
+    if (status === 'interrupted' && record.parentID === undefined) view.continuable = true;
     // Passed on as it is, also while the tree is idle for a moment (a cancelled subagent's result
     // starts a parent turn during the watch): "Stopping..." is said once. No Stop shows while
     // nothing works.

@@ -7,7 +7,15 @@ import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import { Connection } from '../api/connection';
 import { ProviderCheck } from '../api/providers';
-import { BUILTIN_COMMANDS, COMMANDS, GUIDE_SECTIONS, SETTINGS, STATE, USER_GUIDE } from '../ids';
+import {
+  BUILTIN_COMMANDS,
+  COMMANDS,
+  GUIDE_SECTIONS,
+  SETTINGS,
+  STATE,
+  USER_GUIDE,
+  WORKSPACE_STATE,
+} from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
 import { SessionOpeners } from '../sessions/actions';
 import { SessionStore } from '../store/store';
@@ -25,6 +33,7 @@ import {
 } from './messages';
 import { TESTED_RANGE } from './opencodeVersion';
 import { newPassword, type RunningInstance, spawnInstance } from './process';
+import { SessionRecovery } from './recovery';
 import { firstWarning } from './warnings';
 import { databasePath, opencodeLogLevel, sessionRoot } from './workspace';
 
@@ -47,6 +56,8 @@ export class InstanceHost implements vscode.Disposable {
   readonly openers = new SessionOpeners();
   /** The Status Bar item (SPEC-SES-03): connection and session counts, from the start of the window. */
   readonly statusBar: StatusBar;
+  /** The running set and the interrupted sessions (SPEC-INST-07), and the sessions of a Stop (SPEC-INST-08). */
+  readonly recovery: SessionRecovery;
   private readonly channel: vscode.LogOutputChannel;
   private server: vscode.LogOutputChannel | undefined;
   private readonly disposables: vscode.Disposable[] = [];
@@ -58,10 +69,46 @@ export class InstanceHost implements vscode.Disposable {
       isTrusted: () => vscode.workspace.isTrusted,
       check: (signal) => this.check(signal),
       spawn: (binary, signal) => this.spawn(binary, signal),
+      // SPEC-INST-08: the working sessions are cancelled, children first, before the process ends.
+      // A process that ends by itself meanwhile ends the wait.
+      beforeStop: async (instance) => {
+        await this.recovery.prepareStop(async (sessionID) => {
+          const client = this.connection.client;
+          if (!client) throw new Error('not connected');
+          await client.interrupt(sessionID);
+        }, instance.exited);
+      },
       log: this.logger,
     });
     this.store = new SessionStore(this.logger);
-    this.connection = new Connection({ source: this.manager, store: this.store, log: this.logger });
+    this.connection = new Connection({
+      source: this.manager,
+      store: this.store,
+      log: this.logger,
+      // SPEC-INST-07: the first resync with a new instance marks the interrupted sessions.
+      afterSnapshot: (newInstance) => this.recovery.afterSnapshot(newInstance),
+    });
+    const { workspaceState } = context;
+    this.recovery = new SessionRecovery({
+      store: this.store,
+      source: this.manager,
+      running: {
+        load: () => workspaceState.get(WORKSPACE_STATE.runningSessions),
+        save: (ids) => workspaceState.update(WORKSPACE_STATE.runningSessions, ids),
+      },
+      stopped: {
+        load: () => workspaceState.get(WORKSPACE_STATE.stoppedSessions),
+        save: (stopped) => workspaceState.update(WORKSPACE_STATE.stoppedSessions, stopped),
+      },
+      interrupted: {
+        load: () => workspaceState.get(WORKSPACE_STATE.interruptedSessions),
+        save: (marked) => workspaceState.update(WORKSPACE_STATE.interruptedSessions, marked),
+      },
+      // An empty window shares its database (`no-workspace.db`) with every other empty window:
+      // another window's working session would look interrupted here (OS-5). Nothing is detected.
+      detect: context.storageUri !== undefined,
+      log: this.logger,
+    });
     this.providers = new ProviderCheck({
       connection: this.connection,
       store: this.store,
@@ -86,8 +133,34 @@ export class InstanceHost implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.showLog, () => this.channel.show()),
       vscode.commands.registerCommand(COMMANDS.showServerLog, () => this.serverChannel().show()),
       vscode.commands.registerCommand(COMMANDS.retry, () => this.retry()),
+      vscode.commands.registerCommand(COMMANDS.instanceStop, () => this.stopServer(false)),
+      vscode.commands.registerCommand(COMMANDS.instanceRestart, () => this.stopServer(true)),
       vscode.commands.registerCommand(COMMANDS.login, () => this.login()),
     );
+  }
+
+  /**
+   * "Stop Server" and "Restart Server" (SPEC-INST-08). While sessions work (server status `busy`
+   * or `retry`, subagents included), a modal names how many and asks first; none: no question. A
+   * Stop under way is joined without a second question.
+   */
+  async stopServer(restart: boolean): Promise<void> {
+    const working = this.manager.isStopping ? 0 : this.store.workingSessions().length;
+    if (working > 0) {
+      const confirm = restart ? t('Restart') : t('Stop');
+      const message =
+        working === 1
+          ? t('1 session is working. Stop and cancel its work?')
+          : t('{0} sessions are working. Stop and cancel their work?', working);
+      const picked = await vscode.window.showWarningMessage(message, { modal: true }, confirm);
+      if (picked !== confirm) return;
+    }
+    if (!restart) {
+      await this.manager.stop();
+      return;
+    }
+    await this.manager.restart();
+    if (this.manager.state === 'untrusted') void this.showUntrusted();
   }
 
   /**
@@ -130,6 +203,9 @@ export class InstanceHost implements vscode.Disposable {
   }
 
   async dispose(): Promise<void> {
+    // First the running set as it is now: the kill wait of the manager can outlast the window, and
+    // the next window marks those sessions.
+    await this.recovery.dispose();
     await this.manager.dispose();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.server?.dispose();

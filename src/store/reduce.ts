@@ -275,11 +275,16 @@ const REDUCERS: Record<string, Reducer> = {
     session.time.busy = context.now;
     const flags = context.state.flags.get(sessionID);
     if (flags?.delete('unseen')) context.state.touch('flags', sessionID);
+    // A new turn, from any client: the session is no longer interrupted (SPEC-INST-07).
+    context.state.clearInterrupted(sessionID);
     touchSession(context, session);
     context.state.touch('status', sessionID);
   }),
   'session.execution.succeeded': endExecution('succeeded'),
   'session.execution.failed': endExecution('failed'),
+  // Whatever its `reason`: a reject or dismiss without a message ends a turn as `interrupted` with
+  // the reason `shutdown` while the instance runs on (probes-permissions). That is a cancel, never
+  // an instance end: only instance/recovery.ts marks a session interrupted, after a new instance.
   'session.execution.interrupted': endExecution('interrupted'),
   // `attempt` is the next attempt, `at` when it starts (2.4.1–2.4.3, `probes-errors`
   // "SPEC-CHAT-16: a rate limit schedules a retry ..."); the chat editor counts down (SPEC-CHAT-16).
@@ -393,8 +398,10 @@ const REDUCERS: Record<string, Reducer> = {
   'session.inbox.enqueued': inboxEvent((context, sessionID, inboxID) => {
     const item = need(context, 'item', isRecord(context.data.item) ? context.data.item : undefined);
     context.state.inboxOf(sessionID).set(inboxID, parseInboxItem(sessionID, inboxID, item));
-    // A new message ends the "incomplete" note of the session's earlier answers (SPEC-API-09).
+    // A new message ends the "incomplete" note of the session's earlier answers (SPEC-API-09),
+    // and "Interrupted" (SPEC-INST-07): any new message clears it.
     context.state.clearIncomplete(sessionID);
+    context.state.clearInterrupted(sessionID);
   }),
   'session.inbox.delivered': inboxEvent((context, sessionID, inboxID) => {
     const items = context.state.inboxOf(sessionID);

@@ -10,6 +10,13 @@ export const COMMANDS = {
   showServerLog: 'opencode.logs.showServer',
   /** SPEC-INST-06: "Restart" and "Retry" after a failure. */
   retry: 'opencode.instance.retry',
+  /**
+   * SPEC-INST-08: stops the server; while sessions work, a modal asks first, and they are
+   * cancelled (children first) before the process ends.
+   */
+  instanceStop: 'opencode.instance.stop',
+  /** SPEC-INST-08: stops the server as `instanceStop` does, then starts it again. */
+  instanceRestart: 'opencode.instance.restart',
   /** OS-5: a terminal with `opencode auth login --server <url>` against the own instance. */
   login: 'opencode.auth.login',
   /** SPEC-SES-02, SPEC-SES-06: `POST /api/session`, then the chat editor opens. */
@@ -69,6 +76,12 @@ export const COMMANDS = {
   chatRetry: 'opencode.chat.retry',
   /** SPEC-CHAT-16: compacts the session, then sends the message again; arguments as `chatRetry`. */
   chatCompactAndRetry: 'opencode.chat.compactAndRetry',
+  /**
+   * SPEC-INST-07: sends "Continue where you left off." to a session marked interrupted (argument:
+   * the session ID, or a row of the Sessions view), else to the session of the active chat editor.
+   * Its chat editor opens, so the user sees the new turn.
+   */
+  chatContinueInterrupted: 'opencode.chat.continueInterrupted',
   /**
    * SPEC-PLAT-02, SPEC-SES-06: puts the focus on the next pending card of a chat editor (argument:
    * the session ID, which also reveals its chat editor), else of the active one. Default keybinding
@@ -141,6 +154,23 @@ export const WORKSPACE_STATE = {
   narrowedSessions: 'opencode.approval.narrowed',
   /** The sessions the user made unattended in this workspace (the local opt-in, SPEC-PERM-04). */
   optedInSessions: 'opencode.approval.optedIn',
+  /**
+   * The sessions with server status `busy` or `retry` (SPEC-INST-07): after an instance end, those
+   * not running again are marked interrupted. Session IDs only.
+   */
+  runningSessions: 'opencode.runningSessions',
+  /**
+   * The sessions a Stop or Restart cancelled whose turn had not ended when the process ended
+   * (SPEC-INST-08), with the time of the stop: the fallback check of SPEC-INST-07 skips them until
+   * their next turn. Session IDs and times only.
+   */
+  stoppedSessions: 'opencode.stoppedSessions',
+  /**
+   * The sessions marked interrupted (SPEC-INST-07) and not continued yet, each with the `time.busy`
+   * of its cut-off turn: marked again after a reload or restart while that turn is still the last.
+   * Session IDs and times only.
+   */
+  interruptedSessions: 'opencode.interruptedSessions',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

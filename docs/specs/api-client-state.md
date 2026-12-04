@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-03
+updated: 2026-12-04
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -125,7 +125,7 @@ After every (re)connect, in this order:
 
 **Traces:** FR-SES-04, FR-SES-08, FR-UI-08
 
-The store derives one display status per session (glossary "Session status"), highest first. The review and interrupted rows are client flags (`setFlag`) that the review manager and the instance manager set; v0.2.0 only reads them:
+The store derives one display status per session (glossary "Session status"), highest first. The review and interrupted rows are client flags (`setFlag`): the review manager sets the first (not built yet), the session recovery of SPEC-INST-07 the second. "interrupted" goes before "error" and "cancelled": after an instance end the record still has the outcome of the turn before (SPEC-INST-07), which says nothing about the turn that was cut off. A new turn or message clears it.
 
 | Display status | Condition |
 | --- | --- |
@@ -133,9 +133,9 @@ The store derives one display status per session (glossary "Session status"), hi
 | waiting for answer | at least one pending form for the session |
 | waiting for review | review manager has unresolved changes (SPEC-CHG-06) |
 | working | server status `busy` or `retry` |
+| interrupted | client flag from SPEC-INST-07 (set after an instance end, cleared by the next turn or message) |
 | error | last turn outcome `failed` |
 | cancelled | last turn outcome `interrupted` by the user or by a stop command |
-| interrupted | client flag from SPEC-INST-07 |
 | done | last turn outcome `succeeded` and the chat editor has not been the active editor since |
 | idle | otherwise |
 

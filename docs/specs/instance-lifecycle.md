@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-03
+updated: 2026-12-04
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -34,17 +34,17 @@ stateDiagram-v2
   Checking --> Starting: binary ok
   Starting --> Running: url line received, /api/info ok
   Starting --> Failed: timeout or exit
-  Running --> Restarting: unexpected exit (auto) or restart command
+  Running --> Restarting: unexpected exit (auto)
   Running --> Failed: third crash within 2 minutes
   Restarting --> Starting
-  Running --> Stopped: stop command
+  Running --> Stopped: stop or restart command
   Stopped --> Starting: any use or restart command
   Failed --> Checking: retry
 ```
 
 The instance state feeds the connection state in SPEC-API-04 (`connecting` while Checking, Starting or Restarting, and while Running until the event stream is up and resynced; `connected` while Running and the event stream is up; `error` while Failed or Untrusted (the Status Bar item shows Untrusted as restricted mode, without the error colour, SPEC-SES-03); `disconnected` while Idle or Stopped).
 
-v0.2.0 has no stop or restart command (SPEC-INST-08 comes with v0.3.0): Stopped is reached only when the extension host ends.
+Stopped is reached by the stop and restart commands (SPEC-INST-08) and when the extension host ends. Checking, Starting and Restarting go to Stopped too when the stop command comes: the check or start is aborted, or the restart does not happen.
 
 ## SPEC-INST-01 Binary resolution and version check
 
@@ -166,11 +166,14 @@ v0.2.0 has no stop or restart command (SPEC-INST-08 comes with v0.3.0): Stopped 
 
 OpenCode keeps an execution claim for a turn that ended by shutdown, and no API releases it (spike F1). With the own DB, no other server resumes these turns. The extension detects them itself:
 
-- **Running set:** the extension keeps the IDs of sessions with status `busy` or `retry` in `workspaceState` (`opencode.runningSessions`), updated on every status change.
+- **Running set:** the extension keeps the IDs of sessions with status `busy` or `retry` in `workspaceState` (`opencode.runningSessions`), updated on every status change of the running instance, written at most every 500 ms (a burst of status events is one write). The end of the instance itself sets every status idle in the store; that change does not reach the set, so it keeps what ran.
 - **Fallback check:** because `workspaceState` can lose its last write on a crash, the extension also treats a root session as running if its `time.busy` is set and later than its `time.idle` (or `time.idle` is missing). A turn sets `time.busy` when it starts and `time.idle` when it ends; a killed turn leaves its `time.busy` and the `time.idle` of the turn before, so `time.busy` > `time.idle` (or no `time.idle` for a first turn); the record's `outcome` is still that of the turn before and is no sign either (2.4.1–2.4.3, `probes-session` "SPEC-INST-07: after a SIGKILL during a later turn, the record keeps the busy time of that turn, later than the idle time and the outcome of the turn before", and the OS-2 tests below). The times are milliseconds: a turn that starts in the same millisecond as the last one ended would show `time.busy` = `time.idle`; the running set covers that case. The last assistant message is no reliable sign: after stdin EOF OpenCode marks it `aborted` with `time.completed`, after a kill there may be none (2.4.1–2.4.3, `probes-session` "continues cleanly with a new prompt after the instance ended by stdin EOF" and "... after the instance was killed").
-- **On Running** (first start, restart, reload): for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with its own icon `debug-disconnect`, SPEC-SES-01; glossary "Session status") and clears the ID from the set.
-- **Offer to continue:** the session's row in the Sessions view and its chat editor show "Interrupted when OpenCode stopped" with an action "Continue". "Continue" sends the message `Continue where you left off.` (localized label, English prompt text) with `POST /api/session/{sessionID}/prompt`. The user can instead type their own message; any new message clears `interrupted`.
-- Pending permissions and forms of interrupted sessions are not shown. They are gone after the restart (2.4.1–2.4.3, same tests); the extension still withdraws any that the resync returns for an interrupted session.
+- **On Running** (first start, restart, reload): in the first resync of a new instance, right after its snapshot and before the buffered events, for every session found by the running set or the fallback check that is not in `GET /api/session/active`, the extension sets the client-side status `interrupted` (shown as "Interrupted" with its own icon `debug-disconnect`, SPEC-SES-01; glossary "Session status"); the running set starts over from the statuses of the new instance. A reconnect to the same instance checks nothing. The flag goes before the outcome of the last turn (SPEC-API-06): the outcome is that of the turn before.
+- **Marked set:** the marked IDs stay in `workspaceState` (`opencode.interruptedSessions`, each with the `time.busy` of the cut-off turn) until the flag clears (Continue, a new message or turn, the session deleted). The first resync of a later instance marks them again while their `time.busy` is unchanged, so "Interrupted" outlives a second reload or restart; a newer turn (another client, or while the window was closed) ends it.
+- **Only with a workspace folder:** a window without a folder has no workspace storage; its database is shared by every such window (`no-workspace.db`, SPEC-INST-03), so another window's working session would look interrupted and "Continue" would run its turn twice (OS-5). There the extension detects nothing and stores nothing: no running set, no fallback check, no marked or stopped set. Open a folder to have interrupted sessions detected.
+- **Not an instance end:** a turn that ends with `session.execution.interrupted` while the instance runs is a cancel, also with the reason `shutdown` (a permission reject or a question dismiss without a message ends the execution so, 2.4.1–2.4.3, `probes-permissions`). Its status goes idle while the instance is live, so it leaves the running set and shows "cancelled". OpenCode writes neither `time.idle` nor `outcome` for such a turn, so its record looks like a cut-off turn (2.4.1–2.4.3, `contract/recovery` "a reject without a message ends the turn as a cancel, never as interrupted, also after a restart"): a root session whose turn ends other than `succeeded` while the instance runs goes into the stopped set (SPEC-INST-08), and the fallback check skips it until its next turn. After a restart it shows no status of that turn.
+- **Offer to continue:** the session's row in the Sessions view and its chat editor show "Interrupted when OpenCode stopped" with an action "Continue". "Continue" sends the message `Continue where you left off.` (localized label, English prompt text) with `POST /api/session/{sessionID}/prompt`. The user can instead type their own message; any new message clears `interrupted`. Continue is offered for main sessions only (the Sessions view lists only those): a subagent's chat editor shows the notice without the button, and the action refuses a subagent. The main session's new turn clears the flag of its subagents at any depth. The chat editor gets the outcome of Continue as its own result (`continue`), apart from Retry.
+- Pending permissions and forms of interrupted sessions are not shown. They are gone after the restart (2.4.1–2.4.3, same tests); the extension still withdraws any that the resync returns for an interrupted session, in the same step, so unattended mode (SPEC-PERM-04) never approves them. "Continue" leaves the session's approval mode as it is.
 
 **Acceptance criteria**
 
@@ -184,7 +187,9 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 
 - Commands `opencode.instance.stop` ("OpenCode: Stop Server") and `opencode.instance.restart` ("OpenCode: Restart Server").
 - IF any session of this instance is working (status `busy` or `retry`, including child sessions), THEN a modal warning lists how many sessions are working and asks "Stop and cancel their work?" with "Stop" / "Restart" and "Cancel".
-- On confirmation: the extension interrupts each working session (SPEC-SUB-05 order: children first), waits up to 3 s for `session.execution.interrupted`, then ends the process as in SPEC-INST-05. Sessions cancelled this way are shown as "cancelled", not "interrupted": the extension clears their IDs from the running set before ending the process, also when the 3 s wait times out.
+- On confirmation: the extension interrupts each working session (SPEC-SUB-05 order: children first, level by level; a session that starts working again during the wait is interrupted again), waits up to 3 s for `session.execution.interrupted`, then ends the process as in SPEC-INST-05. Sessions cancelled this way are shown as "cancelled", not "interrupted": the extension clears their IDs from the running set before ending the process, also when the 3 s wait times out. At most 8 interrupts of one level are on their way at once. A session whose turn has not ended after 3 s keeps `time.busy` > `time.idle` in OpenCode: the extension keeps its ID with the time of the stop in `workspaceState` (`opencode.stoppedSessions`), and the fallback check skips it until it starts a turn after that time. Such a session shows the outcome of its turn before. The sessions that still worked are taken as the store saw them while the instance lived, so a crash during the wait still records them. The time of the stop is the extension host's clock and is compared with OpenCode's `time.busy`: the server is spawned on the same machine, so both use the same clock.
+- A stop or restart before the first snapshot of this instance was checked (a slow or failed first resync) leaves the running set as it is: it is still that of the instance before, and the next instance detects those sessions. Unattended mode (SPEC-PERM-04) approves nothing while a stop or restart is under way; a request that comes then waits as a card.
+- An exit of the process during the stop ends the wait and counts as no crash: nothing restarts. A second stop joins the first. A stop during a restart wins: nothing starts. A restart while checking or starting aborts that and starts again. Without an instance (Idle, Failed, Untrusted) the stop command does nothing; the restart command then starts (from Failed it checks again, as Retry; while Untrusted nothing starts).
 - Restart = stop, then start (SPEC-INST-03); chat editors stay open and resync.
 - While Stopped, any use starts the instance again (as in SPEC-INST-02).
 

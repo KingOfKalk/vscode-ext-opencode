@@ -336,7 +336,19 @@ Everything the input area can say at once: no provider, not connected, a failed 
 | `chat.provider-login` | Log in | provider hint | opens the login terminal: runs `opencode.auth.login` | – |
 | `chat.send-blocked` | Send blocked | input area, while not connected | Send waits for the connection; the draft is kept (SPEC-CHAT-05) | – |
 | `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
-| `chat.action-error` | Action error | input area | why the last send, stop, retry or change of the approval mode failed, with OpenCode's message | – |
+| `chat.action-error` | Action error | input area | why the last send, stop, retry, continue or change of the approval mode failed, with OpenCode's message | – |
+
+### Interrupted session
+
+The session worked when OpenCode stopped (SPEC-INST-07): the notice above the input box offers Continue. Any new message clears it.
+
+![The input area of an interrupted session with the notice and Continue](ui/interrupted.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.interrupted-notice` | Interrupted notice | input area, while the session's status is Interrupted | "Interrupted when OpenCode stopped.", with Continue for a main session; a subagent's notice has none (its main session continues it) | – |
+| `chat.interrupted-text` | Interrupted text | interrupted notice | the notice in words | – |
+| `chat.continue` | Continue | interrupted notice of a main session | sends "Continue where you left off.": runs `opencode.chat.continueInterrupted`; inert while not connected and while a Continue, a Retry or a message is on its way | – |
 
 ### Input box
 
@@ -418,7 +430,7 @@ Rendered by VS Code (SPEC-SES-01).
 | --- | --- | --- | --- | --- |
 | `view-container.opencode` | OpenCode | Activity Bar | opens the Sessions view | – |
 | `view.opencode.sessions` | Sessions | OpenCode view container | the sessions of the workspace folder | – |
-| `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor; "Unattended ·" before the time of the last activity, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
+| `sessions.row` | Session row | Sessions view | one root session; a click opens its chat editor; an interrupted row has the inline action Continue (SPEC-INST-07); "Unattended ·" before the time of the last activity, "runs unattended" in its accessible name and tooltip while it runs unattended (SPEC-PERM-04) | `idle`, `working`, `waiting-permission`, `waiting-answer`, `waiting-review`, `done`, `cancelled`, `interrupted`, `error` |
 | `sessions.message` | View message | above the rows | a failure reason, a missing provider, or "no folder is open" | – |
 | `sessions.badge` | Waiting badge | Activity Bar icon of the Sessions view | the number of sessions (subagents included) that wait for you; none removes it (SPEC-SES-05) | – |
 
@@ -455,6 +467,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.logs.show` | OpenCode: Show Log | Command Palette, welcome content | opens the "OpenCode" log | – |
 | `command.opencode.logs.showServer` | OpenCode: Show Server Log | Command Palette | opens the "OpenCode Server" log | – |
 | `command.opencode.instance.retry` | OpenCode: Retry Starting the Server | Command Palette, Status Bar tooltip, welcome content, chat editor header | starts or reconnects the server | – |
+| `command.opencode.instance.stop` | OpenCode: Stop Server | Command Palette | stops the server; while sessions work, a modal names how many and asks first ("Stop and cancel their work?"); they end as cancelled (SPEC-INST-08) | – |
+| `command.opencode.instance.restart` | OpenCode: Restart Server | Command Palette | stops the server as Stop Server does, then starts it again; the chat editors stay open | – |
 | `command.opencode.auth.login` | OpenCode: Log In to a Model Provider | Command Palette, welcome content | opens the login terminal | – |
 | `command.opencode.session.new` | OpenCode: New Session | Command Palette, Sessions view title bar, welcome content | creates a session and opens its chat editor | – |
 | `command.opencode.session.open` | OpenCode: Open Session | Command Palette, Sessions view row | opens the chat editor of a session | – |
@@ -470,6 +484,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.focusInput` | OpenCode: Focus Input Box | Command Palette in a chat editor | puts the focus into the input box | – |
 | `command.opencode.chat.retry` | OpenCode: Retry Message | Command Palette in a chat editor, Retry of an error block | sends the message of a failed answer again; from the Command Palette the last failed one | – |
 | `command.opencode.chat.compactAndRetry` | OpenCode: Compact Session and Retry Message | Command Palette in a chat editor, Compact and retry of an error block | compacts the session, then sends the message again | – |
+| `command.opencode.chat.continueInterrupted` | OpenCode: Continue Interrupted Session | Command Palette in a chat editor, Continue of the interrupted notice, inline action of an interrupted row in the Sessions view | opens the chat editor of an interrupted session and sends "Continue where you left off." (SPEC-INST-07) | – |
 | `command.opencode.pending.focusNext` | OpenCode: Focus Next Pending Request | Command Palette in a chat editor, Ctrl+Alt+P (Cmd+Alt+P on macOS) | moves the focus to the next permission card, after the last to the first (SPEC-PLAT-02) | – |
 | `command.opencode.pending.allowOnce` | OpenCode: Allow Once | Command Palette in a chat editor, Allow once and Allow all of a permission card | allows the request, on a card of several requests each of them once (#98); from the Command Palette the one(s) of the focused card, else it focuses the first card | – |
 | `command.opencode.pending.allowAndSave` | OpenCode: Allow and Save for This Project | Command Palette in a chat editor, Save for this project of a permission card | allows the request and saves its patterns in OpenCode for the project; only where the card offers it | – |
@@ -500,4 +515,5 @@ Rendered by VS Code.
 | `notification.untrusted` | Untrusted workspace | information notification | a command needs a trusted workspace; Manage Workspace Trust | – |
 | `notification.session-create-failed` | Session not created | error notification | OpenCode's error type and message | – |
 | `notification.no-sessions` | No sessions | information notification | Open Session found no session | – |
+| `notification.stop-working` | Stop working sessions | modal warning of Stop Server and Restart Server | "N sessions are working. Stop and cancel their work?" with Stop or Restart, and Cancel (SPEC-INST-08) | – |
 | `notification.version` | Version | information notification | Show Version: the extension, its build, the OpenCode server and VS Code; Copy copies the line | – |

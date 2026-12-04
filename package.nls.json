@@ -33,5 +33,8 @@
   "command.pending.allowAndSave.title": "Allow and Save for This Project",
   "command.pending.deny.title": "Deny Permission Request",
   "command.session.quickPick.title": "Show Sessions",
-  "command.session.setApprovalMode.title": "Set Approval Mode"
+  "command.session.setApprovalMode.title": "Set Approval Mode",
+  "command.instance.stop.title": "Stop Server",
+  "command.instance.restart.title": "Restart Server",
+  "command.chat.continueInterrupted.title": "Continue Interrupted Session"
 }

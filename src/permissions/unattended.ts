@@ -12,6 +12,8 @@
 // - a request OpenCode refused to take is not tried again until the next resync: its card waits
 //   for the user, who gets the approval notification for it (`onDidRefuse`). Without a connection nothing is sent; the resync after the reconnect (a snapshot
 //   with the pending requests, also after a window reload) starts over.
+// - while a Stop or Restart of the server is under way nothing is approved (SPEC-INST-08): the
+//   sessions are being cancelled, and their requests end with the instance.
 // No VS Code API here: the unit tests drive it with a real store and fakes.
 import type { PermissionRequest } from '../store/model';
 import type { StoreChange } from '../store/state';
@@ -29,6 +31,11 @@ export interface UnattendedDeps {
     replying(requestID: string): boolean;
     onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
   };
+  /**
+   * A Stop or Restart of the server is under way (`InstanceManager.isStopping`, SPEC-INST-08): no
+   * automatic reply, the sessions are being cancelled. Their requests end with the instance.
+   */
+  paused?(): boolean;
   /** Runs a scan after the current change (default `queueMicrotask`): one per burst of changes. */
   defer?: (run: () => void) => void;
 }
@@ -103,7 +110,7 @@ export class UnattendedResponder {
 
   /** Queues the pending requests of unattended sessions that are not queued or answered yet. */
   private scan(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.deps.paused?.()) return;
     const { store, modes, broker } = this.deps;
     const pending = store.permissions();
     const ids = new Set<string>();
@@ -133,6 +140,8 @@ export class UnattendedResponder {
           // Gone, answered from a card meanwhile, or the session is no longer unattended.
           if (!request || this.deps.broker.replying(id)) continue;
           if (!this.deps.modes.isUnattended(request.sessionID)) continue;
+          // A Stop began meanwhile: nothing more goes out.
+          if (this.deps.paused?.()) continue;
           const outcome = await this.deps.broker.approveUnattended(id);
           if (outcome === 'failed') {
             this.failed.add(id);

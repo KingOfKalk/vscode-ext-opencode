@@ -151,6 +151,8 @@ describe('commands', () => {
       ['opencode.logs.show', 'Show Log', 'OpenCode'],
       ['opencode.logs.showServer', 'Show Server Log', 'OpenCode'],
       ['opencode.instance.retry', 'Retry Starting the Server', 'OpenCode'],
+      ['opencode.instance.stop', 'Stop Server', 'OpenCode'],
+      ['opencode.instance.restart', 'Restart Server', 'OpenCode'],
       ['opencode.auth.login', 'Log In to a Model Provider', 'OpenCode'],
       ['opencode.session.new', 'New Session', 'OpenCode'],
       ['opencode.session.open', 'Open Session', 'OpenCode'],
@@ -171,6 +173,7 @@ describe('commands', () => {
       ['opencode.pending.allowAndSave', 'Allow and Save for This Project', 'OpenCode'],
       ['opencode.pending.deny', 'Deny Permission Request', 'OpenCode'],
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
+      ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
     ]);
   });
 
@@ -193,7 +196,20 @@ describe('commands', () => {
       { command: COMMANDS.pendingAllowAndSave, when: inChat },
       { command: COMMANDS.pendingDeny, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
+      { command: COMMANDS.chatContinueInterrupted, when: inChat },
     ]);
+  });
+
+  it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07)', () => {
+    expect(pkg.contributes.menus['view/item/context']).toEqual([
+      {
+        command: COMMANDS.chatContinueInterrupted,
+        when: `view == ${VIEWS.sessions} && viewItem == session.interrupted`,
+        group: 'inline',
+      },
+    ]);
+    const continueCommand = commands.find((c) => c.command === COMMANDS.chatContinueInterrupted);
+    expect(continueCommand?.icon).toBe('$(debug-continue)');
   });
 
   it('binds Enter to Send and Escape to Stop in the input box of a chat editor, and Ctrl/Cmd+Alt+P to the next pending card in a chat editor, rebindable (SPEC-SES-06)', () => {

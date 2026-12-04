@@ -53,6 +53,13 @@ export interface ConnectionOptions {
   watchdogMs?: number;
   backoffMs?: readonly number[];
   disconnectAfterMs?: number;
+  /**
+   * Called in the batch of every resync, right after the snapshot and before the buffered events:
+   * `newInstance` for the first resync with an instance (a start, a restart, a reload), when the
+   * statuses are those of `GET /api/session/active` alone. SPEC-INST-07 marks interrupted sessions
+   * there (instance/recovery.ts).
+   */
+  afterSnapshot?(newInstance: boolean): void;
 }
 
 type Listener = (status: ConnectionStatus) => void;
@@ -74,6 +81,8 @@ export class Connection {
   /** Histories being fetched for chat editors, and the events of their sessions meanwhile. */
   private readonly loads = new Map<string, Promise<void>>();
   private readonly loading = new Map<string, ApiEvent[]>();
+  /** The instance of the last resync that was applied: the next one with another is a new instance. */
+  private synced: RunningInstance | undefined;
   private disposed = false;
 
   constructor(private readonly options: ConnectionOptions) {
@@ -360,10 +369,19 @@ export class Connection {
         if (!current()) return;
       }
       if (!current()) return;
+      const newInstance = this.synced !== this.attached;
       store.batch(() => {
         store.applySnapshot({ sessions, active, permissions, forms, messages, inbox, older });
+        try {
+          this.options.afterSnapshot?.(newInstance);
+        } catch (error) {
+          log.warn(
+            `Checking for interrupted sessions failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
         for (const event of this.buffer) store.applyEvent(event);
       });
+      this.synced = this.attached;
       this.buffer = [];
       this.syncing = false;
       clearTimeout(this.disconnectTimer);

@@ -89,6 +89,8 @@ export class ChatState {
   readonly actionError = signal<string | undefined>(undefined);
   /** A Retry or "Compact and retry" is on its way; its `result` ends it. Its buttons wait. */
   readonly retrying = signal(false);
+  /** A Continue of an interrupted session is on its way (SPEC-INST-07); its `result` ends it. */
+  readonly continuing = signal(false);
   /** The input box has the focus, as last told to the host (`inputFocus`). */
   inputFocused = false;
   /** The display language, for `lang`. */
@@ -193,6 +195,7 @@ export class ChatState {
             this.sentText = undefined;
           }
           if (typed.action === 'retry') this.retrying.value = false;
+          if (typed.action === 'continue') this.continuing.value = false;
           this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
         });
         return true;
@@ -212,6 +215,7 @@ export class ChatState {
       sessionID === undefined ||
       this.sending.peek() ||
       this.retrying.peek() ||
+      this.continuing.peek() ||
       this.session.peek()?.presence !== 'known' ||
       this.session.peek()?.busy === true ||
       this.connection.peek()?.state !== 'connected' ||

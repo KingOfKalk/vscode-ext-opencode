@@ -103,6 +103,8 @@ export function activate(context: vscode.ExtensionContext): void {
     store: instance.store,
     modes: approval,
     broker: permissions,
+    // SPEC-INST-08: nothing is approved while the server stops.
+    paused: () => instance.manager.isStopping,
   });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({

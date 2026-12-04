@@ -56,6 +56,8 @@ export function chatStrings(t: Translate): ChatStrings {
     answerStopped: t('The answer was stopped'),
     input: t('Message to OpenCode'),
     placeholder: t('Ask OpenCode'),
+    interrupted: t('Interrupted when OpenCode stopped.'),
+    continueInterrupted: t('Continue'),
     deleted: t('This session was deleted.'),
     close: t('Close'),
     retry: t('Retry'),

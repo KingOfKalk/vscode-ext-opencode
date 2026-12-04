@@ -400,6 +400,31 @@ export class StoreState {
   }
 
   /**
+   * A new message or turn: the session is no longer interrupted (SPEC-INST-07), nor are its
+   * subagents: the new turn of the parent takes over from the turn they were part of.
+   */
+  clearInterrupted(sessionID: string): void {
+    if (this.flags.get(sessionID)?.delete('interrupted')) this.touch('flags', sessionID);
+    for (const [id, flags] of this.flags) {
+      if (!flags.has('interrupted') || !this.descendsFrom(id, sessionID)) continue;
+      flags.delete('interrupted');
+      this.touch('flags', id);
+    }
+  }
+
+  /** Whether `id` is a subagent session of `ancestor`, at any depth. */
+  private descendsFrom(id: string, ancestor: string): boolean {
+    const seen = new Set<string>();
+    for (let parent = this.sessions.get(id)?.parentID; parent !== undefined;) {
+      if (parent === ancestor) return true;
+      if (seen.has(parent)) return false;
+      seen.add(parent);
+      parent = this.sessions.get(parent)?.parentID;
+    }
+    return false;
+  }
+
+  /**
    * A new message arrived: the "incomplete" note of the session's earlier answers ends
    * (SPEC-API-09). The answers stay `ended`: they do not stream again.
    */

@@ -518,6 +518,22 @@
         "chat.too-long"
       ]
     },
+    "interrupted.png": {
+      "state": "the session worked when OpenCode ended",
+      "ids": [
+        "chat.continue",
+        "chat.input",
+        "chat.input-area",
+        "chat.input-controls",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar",
+        "chat.interrupted-notice",
+        "chat.interrupted-text",
+        "chat.key-hint",
+        "chat.send"
+      ]
+    },
     "approval.png": {
       "state": "a session run unattended, the list of approval modes open",
       "ids": [

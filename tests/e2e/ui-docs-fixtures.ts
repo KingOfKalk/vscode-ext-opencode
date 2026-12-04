@@ -624,6 +624,7 @@ export const NOTES: Step[] = [
     init({
       session: session({
         status: 'interrupted',
+        continuable: true,
         statusText: 'Interrupted',
         icon: 'debug-disconnect',
       }),
@@ -765,6 +766,25 @@ export const APPROVAL: Step[] = [
       await expect(page.getByRole('listbox')).toBeVisible();
     },
   },
+];
+
+/** A session that worked when OpenCode ended (SPEC-INST-07): the notice with Continue. */
+export const INTERRUPTED: Step[] = [
+  send(
+    'the instance ended while the session worked',
+    init({
+      session: session({
+        status: 'interrupted',
+        continuable: true,
+        statusText: 'Interrupted',
+        icon: 'debug-disconnect',
+      }),
+      messages: [
+        user('msg_1', 'Refactor the store'),
+        assistant('msg_2', [text('I changed the store and', 'incomplete')], { incomplete: true }),
+      ],
+    }),
+  ),
 ];
 
 /** A deleted session. */

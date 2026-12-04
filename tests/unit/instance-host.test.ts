@@ -15,20 +15,27 @@ const FAKE = join(import.meta.dirname, 'fixtures', 'fake-opencode.mjs');
 let root: string;
 let host: InstanceHost | undefined;
 
-function context(): vscode.ExtensionContext {
+/** A Memento in memory. */
+function memento(): vscode.Memento {
   const state = new Map<string, unknown>();
+  return {
+    keys: () => [...state.keys()],
+    get: <T>(key: string, defaultValue?: T) =>
+      state.has(key) ? (state.get(key) as T) : defaultValue,
+    update: (key: string, value: unknown) => {
+      state.set(key, value);
+      return Promise.resolve();
+    },
+  };
+}
+
+function context(): vscode.ExtensionContext {
   return {
     storageUri: Uri.file(join(root, 'storage')),
     globalStorageUri: Uri.file(join(root, 'global')),
     extensionUri: Uri.file(root),
-    globalState: {
-      get: <T>(key: string, defaultValue: T) =>
-        state.has(key) ? (state.get(key) as T) : defaultValue,
-      update: (key: string, value: unknown) => {
-        state.set(key, value);
-        return Promise.resolve();
-      },
-    },
+    globalState: memento(),
+    workspaceState: memento(),
     subscriptions: [],
   } as unknown as vscode.ExtensionContext;
 }
@@ -237,5 +244,129 @@ describe('the login terminal (OS-5, SPEC-CFG-09)', () => {
     expect(mock.terminals).toEqual([]);
     mock.closeTerminal({ options: {}, shown: 0, show: () => undefined });
     expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('Stop Server and Restart Server (SPEC-INST-08)', () => {
+  /** `count` sessions, the first `working` of them working (server status `busy`). */
+  function sessions(current: InstanceHost, count: number, working: number): void {
+    const ids = Array.from({ length: count }, (_, index) => `ses_${String(index)}`);
+    current.store.applySnapshot({
+      sessions: ids.map((id) => ({ id, time: { created: 1, updated: 1 } })),
+      active: Object.fromEntries(ids.slice(0, working).map((id) => [id, { type: 'running' }])),
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  }
+  const run = (command: string) => {
+    const handler = mock.commands.get(command);
+    if (!handler) throw new Error(`${command} is not registered`);
+    return handler();
+  };
+
+  it('0 working: no question, the server stops or restarts at once', async () => {
+    const current = createHost();
+    sessions(current, 3, 0);
+    const stop = vi.spyOn(current.manager, 'stop').mockResolvedValue();
+    const restart = vi.spyOn(current.manager, 'restart').mockResolvedValue(undefined);
+    await run('opencode.instance.stop');
+    await run('opencode.instance.restart');
+    expect(mock.notifications).toEqual([]);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it('1, 2 and 200 working: a modal names the count; Cancel does nothing, the button goes on', async () => {
+    const current = createHost();
+    const stop = vi.spyOn(current.manager, 'stop').mockResolvedValue();
+    const restart = vi.spyOn(current.manager, 'restart').mockResolvedValue(undefined);
+    sessions(current, 1, 1);
+    await run('opencode.instance.stop');
+    expect(mock.notifications).toEqual([
+      {
+        kind: 'warning',
+        message: '1 session is working. Stop and cancel its work?',
+        items: [{ modal: true }, 'Stop'],
+      },
+    ]);
+    expect(stop).not.toHaveBeenCalled();
+    mock.answer = (_message, items) => items.at(-1);
+    sessions(current, 3, 2);
+    await run('opencode.instance.restart');
+    expect(mock.notifications.at(-1)).toEqual({
+      kind: 'warning',
+      message: '2 sessions are working. Stop and cancel their work?',
+      items: [{ modal: true }, 'Restart'],
+    });
+    expect(restart).toHaveBeenCalledTimes(1);
+    sessions(current, 200, 200);
+    await run('opencode.instance.stop');
+    expect(mock.notifications.at(-1)?.message).toBe(
+      '200 sessions are working. Stop and cancel their work?',
+    );
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second Stop while one is under way asks nothing and joins it', async () => {
+    const current = createHost();
+    sessions(current, 2, 2);
+    vi.spyOn(current.manager, 'isStopping', 'get').mockReturnValue(true);
+    const stop = vi.spyOn(current.manager, 'stop').mockResolvedValue();
+    await run('opencode.instance.stop');
+    expect(mock.notifications).toEqual([]);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('really ends the process, and a use starts a new one', async () => {
+    const current = createHost();
+    const instance = await current.ensureInstance();
+    if (!instance?.pid) throw new Error('no instance');
+    await run('opencode.instance.stop');
+    expect(alive(instance.pid)).toBe(false);
+    expect(current.manager.state).toBe('stopped');
+    expect(mock.text('OpenCode')).not.toContain('exited unexpectedly');
+    const next = await current.ensureInstance();
+    expect(next?.pid).not.toBe(instance.pid);
+    await run('opencode.instance.restart');
+    await until('the restarted instance runs', () => current.manager.state === 'running');
+    expect(alive(next?.pid ?? 0)).toBe(false);
+    expect(current.manager.instance?.pid).not.toBe(next?.pid);
+  });
+});
+
+describe('interrupted sessions in the host (SPEC-INST-07, -08)', () => {
+  it('a window without a folder (no workspace storage) detects nothing; with one it does', () => {
+    expect(createHost().recovery.detects).toBe(true);
+    const empty = { ...context(), storageUri: undefined } as unknown as vscode.ExtensionContext;
+    const other = new InstanceHost(empty);
+    try {
+      expect(other.recovery.detects).toBe(false);
+    } finally {
+      void other.dispose();
+    }
+  });
+
+  it('deactivate writes the running set before the instance ends', async () => {
+    const current = createHost();
+    const order: string[] = [];
+    const recovery = vi.spyOn(current.recovery, 'dispose');
+    const manager = vi.spyOn(current.manager, 'dispose');
+    recovery.mockImplementation(() => {
+      order.push('recovery');
+      return Promise.resolve();
+    });
+    manager.mockImplementation(() => {
+      order.push('manager');
+      return Promise.resolve();
+    });
+    await current.dispose();
+    host = undefined;
+    expect(order).toEqual(['recovery', 'manager']);
+    recovery.mockRestore();
+    manager.mockRestore();
+    await current.manager.dispose();
+    await current.recovery.dispose();
   });
 });

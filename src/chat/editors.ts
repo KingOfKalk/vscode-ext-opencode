@@ -56,6 +56,8 @@ export interface ChatActions {
   cancel(sessionID: string): Promise<ActionOutcome>;
   retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
   compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
+  /** "Continue" of an interrupted session (SPEC-INST-07). */
+  continueInterrupted(sessionID: string): Promise<ActionOutcome>;
   /** A Stop of the session is under way: its Stop buttons say "Stopping..." (SPEC-CHAT-07). */
   stopping?(sessionID: string): boolean;
   onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
@@ -296,6 +298,11 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.chatCompactAndRetry,
         (sessionID?: unknown, args?: unknown) => this.retry(sessionID, args, true),
+      ),
+      // A session ID (the chat editor's button), a row of the Sessions view (`{id}`), or nothing:
+      // the active chat editor.
+      vscode.commands.registerCommand(COMMANDS.chatContinueInterrupted, (target?: unknown) =>
+        this.continueInterrupted(target),
       ),
       vscode.commands.registerCommand(COMMANDS.pendingFocusNext, (sessionID?: unknown) =>
         this.focusNextCard(sessionID),
@@ -593,6 +600,24 @@ export class ChatEditors implements vscode.Disposable {
       compact ? a.compactAndRetry(chat.sessionID, message) : a.retry(chat.sessionID, message),
     );
     this.postResult(chat, 'retry', outcome);
+  }
+
+  /**
+   * SPEC-INST-07 "Continue": the session's chat editor opens (or comes to the front), so the new
+   * turn shows, and "Continue where you left off." goes out. An error shows below its input box.
+   */
+  private async continueInterrupted(target: unknown): Promise<void> {
+    const sessionID =
+      typeof target === 'string'
+        ? target
+        : isRecord(target) && typeof target.id === 'string'
+          ? target.id
+          : this.target(undefined)?.sessionID;
+    if (sessionID === undefined || !this.deps.store.session(sessionID)) return;
+    this.open(sessionID);
+    const chat = this.panels.get(sessionID);
+    const outcome = await this.act((a) => a.continueInterrupted(sessionID));
+    if (chat) this.postResult(chat, 'continue', outcome);
   }
 
   /**

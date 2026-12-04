@@ -221,5 +221,12 @@
   "Set as configured": "Set as configured",
   "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.",
   "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.",
-  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically."
+  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.",
+  "Interrupted when OpenCode stopped.": "Interrupted when OpenCode stopped.",
+  "Continue": "Continue",
+  "This session is not interrupted.": "This session is not interrupted.",
+  "Not connected to OpenCode. Continue once it is connected again.": "Not connected to OpenCode. Continue once it is connected again.",
+  "1 session is working. Stop and cancel its work?": "1 session is working. Stop and cancel its work?",
+  "{0} sessions are working. Stop and cancel their work?": "{0} sessions are working. Stop and cancel their work?",
+  "Continue the main session; its subagents go on from there.": "Continue the main session; its subagents go on from there."
 }

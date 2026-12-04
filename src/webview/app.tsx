@@ -529,6 +529,43 @@ function ProviderHint({ state, api }: Props) {
   );
 }
 
+/**
+ * SPEC-INST-07: the session was working when OpenCode ended. "Continue" sends "Continue where you
+ * left off." (the host); any new message clears the status. Inert while not connected and while a
+ * Continue or Retry is on its way.
+ */
+function Interrupted({ state, api }: Props) {
+  const strings = state.strings.value;
+  const session = state.session.value;
+  if (!strings || session?.presence !== 'known' || session.status !== 'interrupted') return null;
+  // One message at a time: a Continue, a Retry or a send on its way makes it wait.
+  const inert =
+    state.connection.value?.state !== 'connected' ||
+    state.continuing.value ||
+    state.retrying.value ||
+    state.sending.value;
+  return (
+    <div {...elementProps('chat.interrupted-notice')} class="oc-hint" role="note">
+      <span {...elementProps('chat.interrupted-text')}>{strings.interrupted}</span>
+      {session.continuable && (
+        <button
+          {...elementProps('chat.continue')}
+          class="oc-button"
+          type="button"
+          aria-disabled={inert ? 'true' : undefined}
+          onClick={() => {
+            if (inert) return;
+            state.continuing.value = true;
+            postCommand(api, session.id, WEBVIEW_ACTIONS.continueInterrupted);
+          }}
+        >
+          {strings.continueInterrupted}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** The tool call of the last turn that runs now, if any: what the activity row names. */
 function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
   for (const message of lastTurn(messages).reverse()) {
@@ -656,6 +693,7 @@ function Input(props: Props) {
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
       <Activity state={state} api={api} />
       <PendingArea {...props} />
+      <Interrupted {...props} />
       <ProviderHint {...props} />
       {!connected && (
         <p {...elementProps('chat.send-blocked')} class="oc-hint" role="status">

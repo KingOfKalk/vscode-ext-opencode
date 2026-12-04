@@ -163,6 +163,9 @@ export function sessionRows(source: RowSource, options: RowOptions): SessionRow[
     const words = statusLabel(status, t);
     const since = relativeTime(session.time.updated, now, language);
     const lines = [`**${escapeMarkdown(title)}**`, escapeMarkdown(t('Status: {0}', words))];
+    // SPEC-INST-07: why, next to the row's inline action Continue.
+    if (status === 'interrupted')
+      lines.push(escapeMarkdown(t('Interrupted when OpenCode stopped.')));
     lines.push(
       escapeMarkdown(t('Last activity: {0}', absoluteTime(session.time.updated, language))),
     );
