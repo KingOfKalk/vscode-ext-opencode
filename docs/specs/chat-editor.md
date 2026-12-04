@@ -125,12 +125,14 @@ From top to bottom:
   - Providers that deliver empty reasoning text: current Anthropic Claude models think by default but return their thinking blocks with empty text and a signature (OpenCode 2.4.3, Claude Sonnet, recorded 2026-12-03): `session.reasoning.started` and `.ended` carry `native.signature`, no `.delta` comes, and `.ended` has `text: ""`; the stored part is the same. With `thinking: {"type": "adaptive", "display": "summarized"}` in the model's options they stream a summary. Simple prompts may have no reasoning part at all. The OpenAI-compatible mock LLM of the contract tests cannot produce an empty reasoning part (an empty `reasoning_content` gives none), so a store unit test replays the recorded sequence.
   - Unknown parts show their type and their JSON, collapsed (SPEC-API-08). A part marked `gap` starts with "…" until it ends; an incomplete message ends with the note of SPEC-API-09.
   - The timeline look (issue #38): the user's message is a box; the parts of the assistant messages, their notes and error blocks are steps on a vertical line, each with a dot for its state (`chat.step-dot`: `thinking`, `done`, `running`, `error`, `interrupted`, none for a finished text), by colour and shape and hidden from screen readers; the step says its state in words. A tool call is a compact row; expanded, its input, output and error are one panel with the labels on the left.
+  - The space between the steps (issue #109; tokens `--oc-step-gap` and `--oc-tool-gap`, `message.css`): one line (`1lh`) between a text, Thinking, a note, the error block or an unknown part and the step before or after it; 8 px between two tool calls in a row, a `subagent` row included, like a list; also across the messages of one turn, where the space sits inside the message so the line stays unbroken. A paragraph inside a step keeps 8 px, and a step with nothing to show (an empty text) adds none. A new turn starts 24 px below the user message's top edge, which with the answer's own padding of 8 px is 32 px below the last step.
 
 **Acceptance criteria**
 
 - AC-1 Given the agent reads a file, then a collapsed block "read src/a.ts" appears; expanding it shows the tool input and the result.
 - AC-2 Given reasoning is streamed, then the "Thinking" block is expanded during the step and collapsed afterwards, labelled "Thought for N s" once the reasoning ended.
 - AC-3 Given a reasoning part without text (a provider that does not share it), then it shows a plain row without toggle: "Thinking..." while it streams, "Thought for N s" after.
+- AC-4 Given an answer with text, Thinking and tool calls, then one line separates a text or Thinking step from its neighbours and 8 px separates two tool calls in a row (issue #109).
 
 ## SPEC-CHAT-05 Sending and queueing
 
