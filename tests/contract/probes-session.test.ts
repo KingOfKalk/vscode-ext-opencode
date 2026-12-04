@@ -9,6 +9,7 @@ import {
   createSession,
   eventually,
   eventsOf,
+  type EventStream,
   executionEnd,
   type Instance,
   prepare,
@@ -26,6 +27,13 @@ afterEach(cleanUp);
 const asked = (mock: MockLlm, marker: string) =>
   eventually(`the model got ${marker}`, () =>
     mock.turns().some(fromUser(marker)) ? true : undefined,
+  );
+
+/** The `session.execution.started` of a session, also one the stream got before. */
+const turnStarted = (stream: EventStream, sessionID: string) =>
+  stream.waitFor(
+    `${sessionID} started`,
+    (event) => event.type === 'session.execution.started' && event.data.sessionID === sessionID,
   );
 
 const subagentCall = (prompt: string) => ({
@@ -264,29 +272,90 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     });
   });
 
-  it('SPEC-CHAT-07: queued messages stay in the inbox after an interrupt and do not start a turn', async () => {
+  // The event stream is not ordered with the API responses or the model's requests (#41): the
+  // started event of the BUSY turn can arrive after the model got BUSY and after the queued prompts
+  // were answered. So these probes count from that event, not from the stream position after a
+  // call, and wait for the session to be idle (`POST .../wait`, which also waits out a turn that
+  // starts when the stopped one settles) instead of watching the stream for a while.
+  /** A BUSY turn with `count` queued prompts `HELD-<n>-END`, interrupted. */
+  async function interruptWithQueued(count: number) {
     const { mock, sandbox } = await prepare();
     const instance = await startOpencode({ binary, sandbox });
     const stream = await instance.events();
-    const session = await createSession(instance, sandbox.work);
+    const id = (await createSession(instance, sandbox.work)).id as string;
     mock.script({ kind: 'hang', when: fromUser('BUSY') });
-    await prompt(instance, session.id, { text: 'BUSY' });
+    await prompt(instance, id, { text: 'BUSY' });
     await asked(mock, 'BUSY');
-    const queued = await prompt(instance, session.id, { text: 'QUEUED', delivery: 'queue' });
-    const from = stream.mark();
-    await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
-    expect((await executionEnd(stream, session.id, { from })).type).toBe(
-      'session.execution.interrupted',
-    );
-    await sleep(2000);
-    expect(typesOf(stream, session.id, from)).not.toContain('session.execution.started');
-    expect(mock.turns().some(fromUser('QUEUED'))).toBe(false);
-    const inbox = await instance.api('GET', `/api/session/${session.id as string}/inbox`);
-    expect(inbox.body.data).toEqual([
-      expect.objectContaining({ id: queued.id, delivery: 'queue' }),
-    ]);
-    expect((await instance.api('GET', '/api/session/active')).body).toEqual({ data: {} });
-  });
+    const started = await turnStarted(stream, id);
+    // "-END": no text is part of another (HELD-1, HELD-10).
+    const texts = Array.from({ length: count }, (_, index) => `HELD-${String(index)}-END`);
+    const held: string[] = [];
+    for (const text of texts)
+      held.push((await prompt(instance, id, { text, delivery: 'queue' })).id);
+    expect((await instance.api('POST', `/api/session/${id}/interrupt`)).body).toEqual({
+      interrupted: true,
+    });
+    const from = stream.events.indexOf(started) + 1;
+    return { mock, instance, stream, id, held, texts, from };
+  }
+
+  const waitIdle = async (instance: Instance, id: string) =>
+    expect((await instance.api('POST', `/api/experimental/session/${id}/wait`)).status).toBe(204);
+
+  /** The prompt of every model turn after BUSY, in order: one of `texts`, else "?". */
+  const turnsAfterBusy = (mock: MockLlm, texts: string[]) =>
+    mock
+      .turns()
+      .filter((turn) => !fromUser('BUSY')(turn))
+      .map((turn) => texts.find((text) => fromUser(text)(turn)) ?? '?');
+
+  it.each([0, 1, 3, 30])(
+    'SPEC-CHAT-07: %i queued messages stay in the inbox after an interrupt and do not start a turn',
+    async (count) => {
+      const { mock, instance, stream, id, held, texts, from } = await interruptWithQueued(count);
+      const end = await executionEnd(stream, id, { from });
+      expect(end.type).toBe('session.execution.interrupted');
+      await waitIdle(instance, id);
+
+      expect(turnsAfterBusy(mock, texts)).toEqual([]);
+      expect((await instance.api('GET', `/api/session/${id}`)).body.data.outcome).toBe(
+        'interrupted',
+      );
+      const inbox = (await instance.api('GET', `/api/session/${id}/inbox`)).body.data as any[];
+      expect(inbox.map((item) => [item.id, item.delivery])).toEqual(
+        held.map((item) => [item, 'queue']),
+      );
+      expect((await instance.api('GET', '/api/session/active')).body).toEqual({ data: {} });
+      expect(typesOf(stream, id, stream.events.indexOf(end))).not.toContain(
+        'session.execution.started',
+      );
+    },
+  );
+
+  // A queued prompt that reaches OpenCode before the stopped turn has settled is a new wake-up and
+  // starts an execution at settle; one that comes later wakes the idle session. Either way that
+  // execution delivers the held messages first, oldest first, one turn each, then the new one.
+  it.each([0, 1, 3, 30])(
+    'SPEC-CHAT-07: a queued prompt after an interrupt starts one execution that delivers the %i held messages first, in order, then itself',
+    async (count) => {
+      const { mock, instance, stream, id, texts, from } = await interruptWithQueued(count);
+      await prompt(instance, id, { text: 'LATE', delivery: 'queue' });
+      const end = await executionEnd(stream, id, { from });
+      expect(end.type).toBe('session.execution.interrupted');
+      await waitIdle(instance, id);
+
+      expect(turnsAfterBusy(mock, [...texts, 'LATE'])).toEqual([...texts, 'LATE']);
+      expect((await instance.api('GET', `/api/session/${id}`)).body.data.outcome).toBe('succeeded');
+      expect((await instance.api('GET', `/api/session/${id}/inbox`)).body.data).toEqual([]);
+      const after = await executionEnd(stream, id, { from: stream.events.indexOf(end) + 1 });
+      expect(after.type).toBe('session.execution.succeeded');
+      expect(
+        typesOf(stream, id, stream.events.indexOf(end)).filter(
+          (type) => type === 'session.execution.started',
+        ),
+      ).toHaveLength(1);
+    },
+  );
 
   it('SPEC-SUB-05: a subagent result reaches the parent through its inbox and starts a parent turn', async () => {
     const { mock, sandbox } = await prepare();
@@ -498,6 +567,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       [child]: { type: 'running' },
     });
 
+    // The child's started event can arrive late (#41); counted from here it would look new.
+    await turnStarted(stream, child);
     const from = stream.mark();
     const sent = await instance.api('POST', `/api/session/${parent.id as string}/prompt`, {
       text: 'SECOND',
