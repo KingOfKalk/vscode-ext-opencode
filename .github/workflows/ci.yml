@@ -409,9 +409,9 @@ jobs:
             printf '\nVS Code %s, OpenCode %s\n' "$VSCODE_VERSION" "$opencode" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # The real chat page in Chromium (Playwright): its content security policy, axe and screenshots in
-  # a loud test palette, Dark Modern, Light Modern, Dark High Contrast and Light High Contrast
-  # (SPEC-DIST-05, SPEC-CHAT-11, SPEC-CHAT-17).
+  # The real chat page in Chromium (Playwright): its content security policy, the colour check in a
+  # loud test palette, axe and screenshots in Dark Modern, Light Modern, Dark High Contrast and Light
+  # High Contrast (SPEC-DIST-05, SPEC-CHAT-11, SPEC-CHAT-17).
   # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
   e2e:
     name: E2E

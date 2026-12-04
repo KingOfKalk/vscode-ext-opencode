@@ -1,10 +1,11 @@
-// Serious axe findings that are known and left for a decision: colours the style sheets take from
-// VS Code variables that, in one of the real themes, do not reach 4.5:1 on the background they are
-// drawn on, where another colour would part from how VS Code colours the same thing (issue #99).
-// Nothing else is allowed: a new critical or serious finding fails the test, and so does an entry
-// of this list that no longer occurs (remove it with the fix). An entry names the exact node: the
-// element, the state it shows and the colour pair axe measured, so a contrast drop of another
-// status, state or theme colour is a new finding. Test code only.
+// Serious axe findings that are known and left for a decision, and the contrast axe could not
+// decide (`incomplete`) with what was decided about it (issue #99). Nothing else is allowed: a new
+// critical or serious finding fails the test, so does undecided contrast without a decision, and so
+// does an entry of either list that no longer occurs in its theme and fixture (remove it with the
+// fix). An entry names the exact node: the element, the theme, the fixture and the colour pair axe
+// measured, so a contrast drop of another element, state or theme colour is a new finding. The
+// axe lists are empty: every contrast of text in the fixtures is decided and passes; focus rings
+// below 3:1 left for a decision are at the end. Test code only.
 
 /** One node of an axe finding. */
 export interface Finding {
@@ -22,10 +23,13 @@ export interface Finding {
   reason?: string;
 }
 
-export interface KnownFinding {
-  /** `slug` of the theme (tests/e2e/themes.ts), the fixture (tests/e2e/fixtures.ts). */
+/** Where an entry applies: `slug` of the theme (tests/e2e/themes.ts), the fixture (fixtures.ts). */
+interface Scope {
   theme: string;
   fixture: string;
+}
+
+export interface KnownFinding extends Scope {
   rule: string;
   /** Matches the target selector axe reports. */
   target: RegExp;
@@ -48,86 +52,82 @@ export function isKnown(entry: KnownFinding, finding: Finding): boolean {
   );
 }
 
-/**
- * The line numbers of a code block take VS Code's own colour of line numbers. On the code block it
- * is below 4.5:1 in Dark Modern and Light Modern; in VS Code's editor it is too in Dark Modern
- * (3.59:1 on the editor background) and only just above in Light Modern (4.59:1). Another colour
- * would no longer look like VS Code's line numbers: that is the owner's decision (issue #99), and
- * until then they are listed here. The high contrast themes reach 21:1 and 13:1.
- */
-const LINE_NUMBERS = (fixture: string): KnownFinding[] => [
-  {
-    theme: 'dark-modern',
-    fixture,
-    rule: 'color-contrast',
-    target: /(^|> )\.oc-code-gutter(\[|$)/,
-    fg: '#6e7681',
-    bg: '#2b2b2b',
-    reason: 'line numbers: editorLineNumber.foreground on the code block, 3.08:1 (owner decision)',
-  },
-  {
-    theme: 'light-modern',
-    fixture,
-    rule: 'color-contrast',
-    target: /(^|> )\.oc-code-gutter(\[|$)/,
-    fg: '#6e7681',
-    bg: '#f8f8f8',
-    reason: 'line numbers: editorLineNumber.foreground on the code block, 4.32:1 (owner decision)',
-  },
-];
+export const KNOWN_FINDINGS: KnownFinding[] = [];
 
-export const KNOWN_FINDINGS: KnownFinding[] = [...LINE_NUMBERS('turn'), ...LINE_NUMBERS('colours')];
-
-/** A decision on contrast axe could not decide (`incomplete`): why, for which elements. */
-export interface IncompleteDecision {
+/** A decision on contrast axe could not decide (`incomplete`) in one theme and fixture. */
+export interface IncompleteDecision extends Scope {
   /** axe's message key. */
   reason: string;
-  /** The `data-oc-id`s of the elements it covers. */
-  ids: string[];
+  /** The `data-oc-id` of the element. */
+  id: string;
+  /** The colours axe measured, if it got that far. */
+  fg?: string;
+  bg?: string;
   decision: string;
 }
 
 /**
- * The contrast axe could not decide in the fixtures, each decided (issue #99). Anything else fails
- * the test: a new element, or a new reason (an overlap, a background image, a pseudo-element).
+ * Contrast axe could not decide, decided by hand. Part of an element out of view
+ * (`elmPartiallyObscured`) needs no entry: the test scrolls it into view and lets axe decide it
+ * there (chat.spec.ts).
  */
-export const INCOMPLETE_DECISIONS: IncompleteDecision[] = [
+export const INCOMPLETE_DECISIONS: IncompleteDecision[] = [];
+
+/** The `data-oc-id` of the element, from its opening tag only. */
+export const ocId = (html: string): string | undefined =>
+  /^<[^>]*\sdata-oc-id="([^"]+)"/.exec(html)?.[1];
+
+export function isDecided(entry: IncompleteDecision, node: Finding): boolean {
+  return (
+    entry.reason === node.reason &&
+    entry.id === ocId(node.html) &&
+    entry.fg === node.fg &&
+    entry.bg === node.bg
+  );
+}
+
+/**
+ * A focus ring of a button below 3:1 to the background next to it (chat.spec.ts, button states),
+ * known and left for a decision. Scoped like the findings: theme, buttons, the ring's colour and
+ * the background's, so a ring on another background is a new failure; an entry none of whose
+ * buttons shows it any more fails too.
+ */
+export interface KnownFocusRing {
+  theme: string;
+  /** The `data-oc-id`s of the buttons. */
+  ids: string[];
+  ring: string;
+  against: string;
+  /** What it is, and the ratio. */
+  reason: string;
+}
+
+/**
+ * Dark Modern's focus border colour (#0078d4) is below 3:1 on its input background (#313131) and
+ * on its error background (#5a1d1d): VS Code's own input box has the same ring on the same
+ * background when it has the focus. Another colour would part from VS Code's focus colour: the
+ * owner's decision (issue #99). The other three themes reach 3:1 everywhere.
+ */
+export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
-    reason: 'elmPartiallyObscured',
-    ids: [
-      'chat.md-paragraph',
-      'chat.md-strong',
-      'chat.permission-action',
-      'chat.permission-count',
-      'chat.permission-deny-hint',
-      'chat.permission-more',
-      'chat.permission-patterns-label',
-      'chat.permission-subagent',
-      'chat.permission-targets-label',
-      'chat.tool-name',
-      'chat.tool-status',
-      'chat.tool-target',
-    ],
-    decision:
-      'part of it is scrolled out of its scroll container (the history, the pending cards) or cut ' +
-      'by its row (a long tool target): axe cannot see all of its background. The same element in ' +
-      'the same colours is in full view in another state (turn, pending, colours), where axe decides ' +
-      'it. "and N more" (chat.permission-more) always ends a list that scrolls; it is a card label ' +
-      '(oc-card-label) as the labels of targets and patterns, which axe decides in full view',
+    theme: 'dark-modern',
+    ids: ['chat.send', 'chat.stop'],
+    ring: '#0078d4',
+    against: '#313131',
+    reason: 'focusBorder next to input.background (the input box), 2.87:1 (owner decision)',
   },
   {
-    reason: 'shortTextContent',
-    ids: ['chat.code-gutter'],
-    decision:
-      'the line number of a code block of one line: one character, which axe does not decide. Its ' +
-      'colours are those of the line numbers above (owner decision)',
+    theme: 'dark-modern',
+    ids: [
+      'chat.retry-message',
+      'chat.compact-and-retry',
+      'chat.permission-deny-all',
+      'chat.permission-confirm-cancel',
+    ],
+    ring: '#0078d4',
+    against: '#5a1d1d',
+    reason:
+      'focusBorder next to inputValidation.errorBackground (an error block, the deny ' +
+      'confirmation), 2.85:1 (owner decision)',
   },
 ];
-
-/** The decision on an undecided contrast node, if there is one. */
-export function decideIncomplete(node: Finding): string | undefined {
-  const id = /data-oc-id="([^"]+)"/.exec(node.html)?.[1];
-  return INCOMPLETE_DECISIONS.find(
-    (entry) => entry.reason === node.reason && id !== undefined && entry.ids.includes(id),
-  )?.decision;
-}

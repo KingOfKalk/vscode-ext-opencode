@@ -154,6 +154,14 @@
   color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
+/* The cause on the error background: VS Code's text colour for that background first. */
+.oc-failure .oc-failure-text {
+  color: var(
+    --vscode-inputValidation-errorForeground,
+    var(--vscode-list-errorForeground, var(--vscode-errorForeground))
+  );
+}
+
 .oc-actions {
   display: flex;
   flex-wrap: wrap;

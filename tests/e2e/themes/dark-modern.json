@@ -1,5 +1,5 @@
 {
-  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves them: `unset`. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
+  "$comment": "Variables of the chat editor from VS Code theme Dark Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry (gitDecoration.*: of the git extension, extensions/git/package.json), at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves them: `unset`. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
   "variables": {
     "--vscode-button-background": "#0078D4",
     "--vscode-button-border": "#ffffff1a",
@@ -18,13 +18,13 @@
     "--vscode-descriptionForeground": "#9D9D9D",
     "--vscode-editor-background": "#1F1F1F",
     "--vscode-editorInfo-foreground": "#59a4f9",
-    "--vscode-editorLineNumber-foreground": "#6E7681",
     "--vscode-editorWarning-foreground": "#CCA700",
     "--vscode-errorForeground": "#F85149",
     "--vscode-focusBorder": "#0078D4",
     "--vscode-foreground": "#CCCCCC",
     "--vscode-gitDecoration-addedResourceForeground": "#81b88b",
     "--vscode-gitDecoration-deletedResourceForeground": "#c74e39",
+    "--vscode-gitDecoration-untrackedResourceForeground": "#73C991",
     "--vscode-icon-foreground": "#CCCCCC",
     "--vscode-input-background": "#313131",
     "--vscode-input-border": "#3C3C3C",
@@ -49,5 +49,5 @@
     "--vscode-textLink-foreground": "#4daafc",
     "--vscode-toolbar-hoverBackground": "#5a5d5e50"
   },
-  "unset": ["--vscode-contrastBorder"]
+  "unset": ["--vscode-contrastBorder", "--vscode-inputValidation-errorForeground"]
 }

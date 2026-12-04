@@ -54,8 +54,8 @@ describe('real themes', () => {
 
   it('leave the contrast border unset only outside high contrast, as VS Code does', () => {
     // VS Code sets no contrast border in a theme that is not high contrast: the sheets fall back.
-    expect(darkModern.unset).toEqual(['--vscode-contrastBorder']);
-    expect(lightModern.unset).toEqual(['--vscode-contrastBorder']);
+    expect(darkModern.unset).toContain('--vscode-contrastBorder');
+    expect(lightModern.unset).toContain('--vscode-contrastBorder');
     expect(hcDark.variables['--vscode-contrastBorder']).toBeDefined();
     expect(hcLight.variables['--vscode-contrastBorder']).toBeDefined();
   });

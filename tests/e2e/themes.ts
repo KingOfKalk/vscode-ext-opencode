@@ -83,3 +83,15 @@ export const HC_LIGHT: Theme = {
 };
 
 export const THEMES: Theme[] = [LOUD, DARK_MODERN, LIGHT_MODERN, HC_DARK, HC_LIGHT];
+
+/**
+ * The loud palette with the classes of light and high contrast themes all at once: the rules for
+ * those kinds use variables only (chat.spec.ts). Not one of THEMES.
+ */
+export const LOUD_OTHER_KINDS: Theme = {
+  ...LOUD,
+  name: 'Loud, light and high contrast classes',
+  slug: 'loud-other-kinds',
+  kind: 'highContrastLight',
+  bodyClasses: ['vscode-light', 'vscode-high-contrast', 'vscode-high-contrast-light'],
+};
