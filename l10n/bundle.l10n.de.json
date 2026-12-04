@@ -214,5 +214,9 @@
   "{0}, {1}, runs unattended, last activity {2}": "{0}, {1}, läuft unbeaufsichtigt, letzte Aktivität {2}",
   "Every request OpenCode asks about is approved once, automatically. Deny rules stay.": "Jede Anfrage von OpenCode wird einmal automatisch genehmigt. Ablehnungsregeln bleiben bestehen.",
   "This session runs unattended: every permission request is approved once, automatically.": "Diese Sitzung läuft unbeaufsichtigt: Jede Berechtigungsanfrage wird einmal automatisch genehmigt.",
-  "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.": "Unbeaufsichtigt genehmigt jede Berechtigungsanfrage dieser Sitzung und ihrer Subagenten einmal automatisch: die offenen und auch neue, die eintreffen, während dieser Dialog geöffnet ist. Ablehnungsregeln von OpenCode bleiben bestehen."
+  "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.": "Unbeaufsichtigt genehmigt jede Berechtigungsanfrage dieser Sitzung und ihrer Subagenten einmal automatisch: die offenen und auch neue, die eintreffen, während dieser Dialog geöffnet ist. Ablehnungsregeln von OpenCode bleiben bestehen.",
+  "Allow unattended": "Unbeaufsichtigt erlauben",
+  "Set as configured": "Wie konfiguriert festlegen",
+  "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "„{0}“ wurde außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt.",
+  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} Sitzungen wurden außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzungen werden nicht automatisch genehmigt; setzen Sie eine Sitzung hier auf „Unbeaufsichtigt“, um es zu erlauben."
 }

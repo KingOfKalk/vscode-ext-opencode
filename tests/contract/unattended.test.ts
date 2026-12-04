@@ -36,7 +36,23 @@ const rule = (action: string, effect: 'allow' | 'ask' | 'deny') => ({
  * One window of the extension on the stack: its store and connection (the stack's, or those of a
  * reloaded window), the chat actions, the broker, the approval modes and the responder.
  */
-function windowOf(setup: Setup, store: SessionStore = setup.store, connection = setup.connection) {
+/** The workspace state of the opt-ins (SPEC-PERM-04), shared by the windows of one workspace. */
+function workspaceOf() {
+  let ids: readonly string[] = [];
+  return {
+    load: () => ids,
+    save: (next: readonly string[]) => {
+      ids = next;
+    },
+  };
+}
+
+function windowOf(
+  setup: Setup,
+  store: SessionStore = setup.store,
+  connection = setup.connection,
+  optIns = workspaceOf(),
+) {
   const { lines } = setup;
   const client = () => (connection.state === 'connected' ? connection.client : undefined);
   const log = {
@@ -46,7 +62,7 @@ function windowOf(setup: Setup, store: SessionStore = setup.store, connection = 
   };
   const actions = new ChatActionRunner({ store, client, log, t: format });
   const broker = new PermissionBroker({ store, client, log, t: format });
-  const modes = new ApprovalModes({ store, writer: new MetadataWriter(client), log });
+  const modes = new ApprovalModes({ store, writer: new MetadataWriter(client), log, optIns });
   const responder = new UnattendedResponder({ store, modes, broker });
   return {
     actions,
@@ -217,6 +233,49 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
     window.dispose();
   });
 
+  it('SPEC-PERM-04: another client setting unattended (a PATCH of the metadata) is not honoured: no automatic reply, the card waits for the user, who is told once', async () => {
+    const setup = await connect(binary, version, {
+      config: { permissions: [rule('shell', 'ask')] },
+    });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const window = windowOf(setup);
+    const told: (readonly string[])[] = [];
+    window.modes.onDidWidenElsewhere((ids) => told.push(ids));
+    const other = setup.second();
+    await other.updateSession(id, {
+      metadata: { [MODES_KEY]: { approval: 'unattended' } } as never,
+    });
+    await until('the window was told', () => told.length > 0);
+    expect(told).toEqual([[id]]);
+    expect(window.modes.isUnattended(id)).toBe(false);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('ELSEWHERE'), notAfterTool),
+        calls: [shell('echo elsewhere')],
+      },
+      { kind: 'text', when: both(fromUser('ELSEWHERE'), afterTool), text: 'Ran.' },
+    );
+    await window.actions.send(id, 'ELSEWHERE');
+    await until('the request is pending', () => store.permissions().length === 1);
+    const [request] = store.permissions();
+    // The responder had every chance to answer: it ran its scan, nothing is queued or sent.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(window.responder.busy).toBe(false);
+    expect(store.permissions().map((each) => each.id)).toEqual([request?.id]);
+    expect(
+      setup.lines.filter((line) => line.startsWith('info Approved permission request')),
+    ).toEqual([]);
+    // The user answers the card.
+    expect(await window.broker.reply(id, request?.id ?? '', 'once')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(toolsOf(store, id).map((tool) => tool.permissionNote)).toEqual([undefined]);
+    expect(told).toEqual([[id]]);
+    window.dispose();
+  });
+
   it('FR-CHG-17.3: the mode survives a window reload; a request after it is approved by the new window', async () => {
     const setup = await connect(binary, version, {
       config: { permissions: [rule('shell', 'ask')] },
@@ -224,7 +283,9 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
     const { store, mock, lines } = setup;
     const id = await newSession(setup);
     store.registerOpenSessions(() => [id]);
-    const first = windowOf(setup);
+    // The opt-in of the switch is kept in the workspace state: the reloaded window has it.
+    const workspace = workspaceOf();
+    const first = windowOf(setup, store, setup.connection, workspace);
     expect(await first.modes.set(id, 'unattended')).toEqual({ ok: true });
     await until('the mode is unattended', () => first.modes.isUnattended(id));
     first.dispose();
@@ -242,7 +303,7 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
       await until('the new window is connected', () => connection.state === 'connected');
       await until('the new window knows the session', () => reloaded.session(id) !== undefined);
       reloaded.registerOpenSessions(() => [id]);
-      const second = windowOf(setup, reloaded, connection);
+      const second = windowOf(setup, reloaded, connection, workspace);
       expect(second.modes.isUnattended(id)).toBe(true);
       await until('the flag is set', () => reloaded.hasFlag(id, 'unattended'));
       mock.script(

@@ -11,6 +11,7 @@ import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
 import type { OpenTarget, SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
+import { signalLabel } from '../notify/signals';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
 import type { Decision, ReplyOptions } from '../permissions/broker';
@@ -95,7 +96,12 @@ export interface ApprovalControl {
     sessionID: string,
     mode: ViewApprovalMode,
   ): Promise<{ ok: true } | { ok: false; error: string; failed: number }>;
+  /** Sessions made unattended outside this workspace: not honoured until the user allows it. */
+  onDidWidenElsewhere?(listener: (sessionIDs: readonly string[]) => void): { dispose(): void };
 }
+
+/** More sessions widened elsewhere at once than this become one notification. */
+export const MAX_WIDENED_NOTICES = 3;
 
 /** The `run` action of each answer, for the commands run without a request. */
 const ANSWER_RUNS: Record<Decision, WebviewRunAction> = {
@@ -280,6 +286,9 @@ export class ChatEditors implements vscode.Disposable {
         (sessionID?: unknown, args?: unknown) => this.setApprovalMode(sessionID, args),
       ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
+      ...(deps.approval?.onDidWidenElsewhere
+        ? [deps.approval.onDidWidenElsewhere((ids) => this.widenedElsewhere(ids))]
+        : []),
       ...(deps.actions?.onDidChangeStopping
         ? [
             deps.actions.onDidChangeStopping((sessionID) => {
@@ -639,46 +648,99 @@ export class ChatEditors implements vscode.Disposable {
     // the write of a switch to unattended is on its way is a switch.
     const mode = given ?? (await this.pickApprovalMode(approval.intent(chat.sessionID)));
     if (mode === undefined || mode === approval.intent(chat.sessionID)) return;
-    if (mode === 'unattended') {
-      const pending = approval.pendingAt(chat.sessionID);
-      if (pending > 0) {
-        const approve = t('Approve and run unattended');
-        const answer = await vscode.window.showWarningMessage(
-          pending === 1
-            ? t('Approve 1 pending request now?')
-            : t('Approve {0} pending requests now?', pending),
-          {
-            modal: true,
-            detail: t(
-              'Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.',
-            ),
-          },
-          approve,
-        );
-        if (answer !== approve) return;
-      }
-    }
+    if (mode === 'unattended' && !(await this.confirmUnattended(chat.sessionID))) return;
     const outcome = await approval.set(chat.sessionID, mode);
     this.refresh(chat);
     if (outcome.ok) {
       this.postResult(chat, 'approval', { ok: true });
       return;
     }
-    // Without a connection the error is the client's, in English: say it in the user's language.
-    const reason =
-      this.deps.connection.status.state === 'connected'
-        ? outcome.error
-        : t('Not connected to OpenCode.');
     this.postResult(chat, 'approval', {
       ok: false,
-      error:
-        mode === 'unattended'
-          ? t('The approval mode was not saved, the session stays as configured: {0}', reason)
-          : t(
-              'This window approves nothing of this session automatically, also after a reload. It is not saved in OpenCode yet and is written again when the window reconnects: {0}',
-              reason,
-            ),
+      error: this.approvalError(mode, outcome.error),
     });
+  }
+
+  /**
+   * Going unattended while requests are pending asks first ("Approve 2 pending requests now?");
+   * true: go on.
+   */
+  private async confirmUnattended(sessionID: string): Promise<boolean> {
+    const pending = this.deps.approval?.pendingAt(sessionID) ?? 0;
+    if (pending === 0) return true;
+    const approve = t('Approve and run unattended');
+    const answer = await vscode.window.showWarningMessage(
+      pending === 1
+        ? t('Approve 1 pending request now?')
+        : t('Approve {0} pending requests now?', pending),
+      {
+        modal: true,
+        detail: t(
+          'Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.',
+        ),
+      },
+      approve,
+    );
+    return answer === approve;
+  }
+
+  /** What a failed switch means for the session, in the words of the connection. */
+  private approvalError(mode: ViewApprovalMode, error: string): string {
+    // Without a connection the error is the client's, in English: say it in the user's language.
+    const reason =
+      this.deps.connection.status.state === 'connected' ? error : t('Not connected to OpenCode.');
+    return mode === 'unattended'
+      ? t('The approval mode was not saved, the session stays as configured: {0}', reason)
+      : t(
+          'This window approves nothing of this session automatically, also after a reload. It is not saved in OpenCode yet and is written again when the window reconnects: {0}',
+          reason,
+        );
+  }
+
+  /**
+   * SPEC-PERM-04: sessions made unattended outside this workspace (another window or client) are
+   * not honoured: one warning each, with "Allow unattended" (the confirmation when requests are
+   * pending, then the switch, which opts in) and "Set as configured" (written to OpenCode).
+   * Dismissing it changes nothing. More than a few at once become one warning without actions.
+   */
+  private widenedElsewhere(sessionIDs: readonly string[]): void {
+    const { approval, store } = this.deps;
+    if (!approval) return;
+    if (sessionIDs.length > MAX_WIDENED_NOTICES) {
+      void vscode.window.showWarningMessage(
+        t(
+          '{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.',
+          sessionIDs.length,
+        ),
+      );
+      return;
+    }
+    for (const sessionID of sessionIDs) {
+      const rootID = store.ancestry(sessionID).at(-1) ?? sessionID;
+      const label = signalLabel(store, { kind: 'approval', sessionID, rootID }, t);
+      const allow = t('Allow unattended');
+      const reset = t('Set as configured');
+      void Promise.resolve(
+        vscode.window.showWarningMessage(
+          t(
+            '"{0}" was set to unattended outside this window. Its requests are not approved automatically.',
+            label,
+          ),
+          allow,
+          reset,
+        ),
+      ).then(async (answer) => {
+        if (answer !== allow && answer !== reset) return;
+        if (store.session(sessionID) === undefined) return;
+        const mode: ViewApprovalMode = answer === allow ? 'unattended' : 'asConfigured';
+        if (mode === 'unattended' && !(await this.confirmUnattended(sessionID))) return;
+        const outcome = await approval.set(sessionID, mode);
+        this.refreshAll();
+        if (!outcome.ok) {
+          void vscode.window.showErrorMessage(this.approvalError(mode, outcome.error));
+        }
+      });
+    }
   }
 
   /** The Quick Pick of the approval modes, the current one marked. */

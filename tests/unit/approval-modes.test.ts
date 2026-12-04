@@ -211,6 +211,10 @@ describe('ApprovalModes', () => {
   let lines: string[];
   /** OpenCode sends `session.metadata.updated` after a write, if set. */
   let echo: boolean;
+  /** What the modes told of as made unattended elsewhere. */
+  let widened: string[][];
+  /** The opt-ins of a workspace: these sessions were made unattended in it. */
+  const optedIn = (...ids: string[]) => ({ load: () => ids, save: () => undefined });
 
   const session = (id: string, extra: Record<string, unknown> = {}): Json => ({
     id,
@@ -261,6 +265,7 @@ describe('ApprovalModes', () => {
         warn: (message) => lines.push(`warn ${message}`),
       },
     });
+    modes.onDidWidenElsewhere((ids) => widened.push([...ids]));
   };
   const flag = (id: string) => store.hasFlag(id, 'unattended');
 
@@ -269,6 +274,7 @@ describe('ApprovalModes', () => {
     opencode = new FakeOpenCode();
     lines = [];
     echo = true;
+    widened = [];
     opencode.onWrite = (sessionID, metadata) => {
       if (echo) metadataEvent(sessionID, metadata);
     };
@@ -289,7 +295,7 @@ describe('ApprovalModes', () => {
     // A reload: a new store and new modes read the mode from the snapshot.
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
-    start();
+    start({ optIns: optedIn('ses_a') });
     await flush();
     expect(modes.mode('ses_a')).toBe('unattended');
     expect(flag('ses_a')).toBe(true);
@@ -324,7 +330,7 @@ describe('ApprovalModes', () => {
 
   it('back to "as configured" holds at once, before the write, and stays so in this window when the write fails, also after a resync that tries it again', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
-    start();
+    start({ optIns: optedIn('ses_a') });
     await flush();
     expect(flag('ses_a')).toBe(true);
     opencode.metadata.set('ses_a', UNATTENDED);
@@ -358,16 +364,19 @@ describe('ApprovalModes', () => {
     expect(opencode.writes).toEqual([]);
   });
 
-  it('a switch back that OpenCode took: the metadata says so, and a later unattended from another window counts', async () => {
+  it('a switch back that OpenCode took: the metadata says so, the opt-in is gone, and a later unattended from another window does not count', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
     opencode.metadata.set('ses_a', UNATTENDED);
-    start();
+    start({ optIns: optedIn('ses_a') });
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(true);
     expect(await modes.set('ses_a', 'asConfigured')).toEqual({ ok: true });
     expect(store.session('ses_a')?.metadata).toEqual(AS_CONFIGURED);
     metadataEvent('ses_a', UNATTENDED);
     await flush();
-    expect(modes.isUnattended('ses_a')).toBe(true);
-    expect(flag('ses_a')).toBe(true);
+    expect(modes.isUnattended('ses_a')).toBe(false);
+    expect(flag('ses_a')).toBe(false);
+    expect(widened).toEqual([['ses_a']]);
   });
 
   it('a switch goes to the children: to unattended those that run or wait (any depth, parents first), back every unattended one', async () => {
@@ -458,7 +467,7 @@ describe('ApprovalModes', () => {
 
   it("a new child gets its parent's mode: copied by OpenCode (nothing to write), written when it differs", async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
-    start();
+    start({ optIns: optedIn('ses_a') });
     // OpenCode copied the parent's metadata (OS-1): nothing to do.
     created('ses_c1', 'ses_a', UNATTENDED);
     await flush();
@@ -485,7 +494,7 @@ describe('ApprovalModes', () => {
   it('a child created while its parent switches back gets "as configured" at once, though OpenCode copied unattended', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
     opencode.metadata.set('ses_a', UNATTENDED);
-    start();
+    start({ optIns: optedIn('ses_a') });
     opencode.hold = true;
     const back = modes.set('ses_a', 'asConfigured');
     created('ses_c', 'ses_a', UNATTENDED);
@@ -518,7 +527,7 @@ describe('ApprovalModes', () => {
 
   it('many children at once: each gets the mode, one write each', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
-    start();
+    start({ optIns: optedIn('ses_a') });
     for (let index = 0; index < 30; index++) created(`ses_c${String(index)}`, 'ses_a');
     await flush();
     await flush();
@@ -687,7 +696,7 @@ describe('ApprovalModes', () => {
   it('a fork never starts unattended: OpenCode copies the metadata, the window writes "as configured"; offline it keeps the fork as configured until it can', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
     opencode.metadata.set('ses_a', UNATTENDED);
-    start();
+    start({ optIns: optedIn('ses_a') });
     await flush();
     const fork = (id: string) => {
       // OpenCode 2.4 gives the fork the metadata of the session it forks; the event has none.
@@ -738,6 +747,205 @@ describe('ApprovalModes', () => {
     await flush();
     expect(opencode.calls).toContain('GET ses_new');
     expect(opencode.calls).not.toContain('PATCH ses_new');
+  });
+
+  describe('the local opt-in (owner decision on #81)', () => {
+    it('unattended counts only with metadata unattended, the opt-in, and no switch back: the decision table', async () => {
+      snapshot([
+        session('ses_none'),
+        session('ses_conf', { metadata: AS_CONFIGURED }),
+        session('ses_conf_in', { metadata: AS_CONFIGURED }),
+        session('ses_un', { metadata: UNATTENDED }),
+        session('ses_un_in', { metadata: UNATTENDED }),
+        session('ses_un_in_back', { metadata: UNATTENDED }),
+      ]);
+      opencode.hold = true;
+      start({ optIns: optedIn('ses_conf_in', 'ses_un_in', 'ses_un_in_back') });
+      void modes.set('ses_un_in_back', 'asConfigured');
+      await flush();
+      expect(
+        ['ses_none', 'ses_conf', 'ses_conf_in', 'ses_un', 'ses_un_in', 'ses_un_in_back'].map(
+          (id) => [id, modes.mode(id), flag(id)],
+        ),
+      ).toEqual([
+        ['ses_none', 'asConfigured', false],
+        ['ses_conf', 'asConfigured', false],
+        ['ses_conf_in', 'asConfigured', false],
+        ['ses_un', 'asConfigured', false],
+        ['ses_un_in', 'unattended', true],
+        ['ses_un_in_back', 'asConfigured', false],
+      ]);
+      // Only the one without the opt-in is told of; the picker's "current" for it is as configured.
+      expect(widened).toEqual([['ses_un']]);
+      expect(modes.intent('ses_un')).toBe('asConfigured');
+      for (const held of opencode.holds) held.open();
+    });
+
+    it('no opt-ins: OpenCode saying unattended (another window, another client) is not honoured, told of once until the metadata says as configured again', async () => {
+      snapshot([session('ses_a')]);
+      start();
+      await flush();
+      expect(widened).toEqual([]);
+      metadataEvent('ses_a', UNATTENDED);
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      expect(flag('ses_a')).toBe(false);
+      expect(widened).toEqual([['ses_a']]);
+      // Another change of its metadata, a resync: not told again.
+      metadataEvent('ses_a', { ...UNATTENDED, other: 1 });
+      snapshot([session('ses_a', { metadata: UNATTENDED })]);
+      await flush();
+      expect(widened).toEqual([['ses_a']]);
+      // As configured again, then unattended again from elsewhere: told again.
+      metadataEvent('ses_a', AS_CONFIGURED);
+      await flush();
+      metadataEvent('ses_a', UNATTENDED);
+      await flush();
+      expect(widened).toEqual([['ses_a'], ['ses_a']]);
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      // The log names the session, nothing else.
+      expect(lines.filter((line) => line.includes('outside this window'))).toEqual([
+        'info Approval mode unattended set outside this window for 1 session(s), not honoured: ses_a',
+        'info Approval mode unattended set outside this window for 1 session(s), not honoured: ses_a',
+      ]);
+    });
+
+    it('a tree made unattended elsewhere is told of once, by its root; 200 roots at once in one call; none of them is honoured', async () => {
+      const children = Array.from({ length: 30 }, (_, index) => `ses_c${String(index)}`);
+      snapshot([
+        session('ses_a', { metadata: UNATTENDED }),
+        ...children.map((id) => session(id, { parentID: 'ses_a', metadata: UNATTENDED })),
+      ]);
+      start();
+      await flush();
+      expect(widened).toEqual([['ses_a']]);
+      for (const id of ['ses_a', ...children]) expect(modes.isUnattended(id), id).toBe(false);
+      // A child created under it: covered by its parent, no opt-in, nothing written.
+      created('ses_new', 'ses_a', UNATTENDED);
+      await flush();
+      expect(widened).toEqual([['ses_a']]);
+      expect(modes.isUnattended('ses_new')).toBe(false);
+      expect(opencode.calls).toEqual([]);
+      modes.dispose();
+      widened = [];
+      const roots = Array.from({ length: 200 }, (_, index) => `ses_r${String(index)}`);
+      snapshot(roots.map((id) => session(id, { metadata: UNATTENDED })));
+      start();
+      await flush();
+      expect(widened).toEqual([roots]);
+    });
+
+    it('a switch here opts in the session and the children it goes to, a child created later too; a switch back opts out; the opt-ins are saved and a reload keeps them', async () => {
+      let saved: readonly string[] = [];
+      const optIns = {
+        load: () => saved,
+        save: (ids: readonly string[]) => {
+          saved = ids;
+        },
+      };
+      snapshot(
+        [
+          session('ses_a'),
+          session('ses_run', { parentID: 'ses_a' }),
+          session('ses_idle', { parentID: 'ses_a' }),
+        ],
+        { active: { ses_run: { type: 'running' } } },
+      );
+      start({ optIns });
+      expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: true });
+      await flush();
+      expect(saved).toEqual(['ses_a', 'ses_run']);
+      expect(modes.isUnattended('ses_run')).toBe(true);
+      // The idle child keeps its own mode (owner decision: fail-safe).
+      expect(modes.isUnattended('ses_idle')).toBe(false);
+      // A child created later, OpenCode copied the mode: opted in, nothing to write.
+      opencode.metadata.set('ses_late', UNATTENDED);
+      created('ses_late', 'ses_a', UNATTENDED);
+      await flush();
+      expect(modes.isUnattended('ses_late')).toBe(true);
+      expect(saved).toEqual(['ses_a', 'ses_late', 'ses_run']);
+      expect(widened).toEqual([]);
+      // A reload: the opt-ins come back, nothing is told of.
+      reloaded(['ses_a', 'ses_run', 'ses_idle', 'ses_late'], {
+        ses_run: 'ses_a',
+        ses_idle: 'ses_a',
+        ses_late: 'ses_a',
+      });
+      modes.dispose();
+      start({ optIns });
+      await flush();
+      expect(['ses_a', 'ses_run', 'ses_late'].map((id) => modes.isUnattended(id))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      expect(widened).toEqual([]);
+      // Back: the opt-ins go.
+      expect(await modes.set('ses_a', 'asConfigured')).toEqual({ ok: true });
+      expect(saved).toEqual([]);
+    });
+
+    it('opted in, then switched back elsewhere: as configured, the opt-in is dropped, a later unattended from elsewhere is told of, not honoured', async () => {
+      let saved: readonly string[] = ['ses_a'];
+      const optIns = {
+        load: () => saved,
+        save: (ids: readonly string[]) => {
+          saved = ids;
+        },
+      };
+      snapshot([session('ses_a', { metadata: UNATTENDED })]);
+      start({ optIns });
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(true);
+      metadataEvent('ses_a', AS_CONFIGURED);
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      expect(saved).toEqual([]);
+      metadataEvent('ses_a', UNATTENDED);
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      expect(widened).toEqual([['ses_a']]);
+    });
+
+    it('allowing a session made unattended elsewhere: the switch opts it in without a write; stale and deleted opt-ins are dropped', async () => {
+      let saved: readonly string[] = ['ses_gone', 'ses_b'];
+      const optIns = {
+        load: () => saved,
+        save: (ids: readonly string[]) => {
+          saved = ids;
+        },
+      };
+      start({ optIns });
+      snapshot([
+        session('ses_a', { metadata: UNATTENDED }),
+        session('ses_b', { metadata: UNATTENDED }),
+      ]);
+      opencode.metadata.set('ses_a', UNATTENDED);
+      await flush();
+      // The stale ID is gone after the snapshot; ses_b is honoured, ses_a is told of.
+      expect(saved).toEqual(['ses_b']);
+      expect(widened).toEqual([['ses_a']]);
+      expect(modes.intent('ses_a')).toBe('asConfigured');
+      expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: true });
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(true);
+      expect(opencode.writes).toEqual([]);
+      expect(saved).toEqual(['ses_a', 'ses_b']);
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_b' }));
+      await flush();
+      expect(saved).toEqual(['ses_a']);
+    });
+
+    it('a widening that fails takes the opt-in back: a later unattended from elsewhere is not honoured', async () => {
+      snapshot([session('ses_a')]);
+      start();
+      opencode.failWith = new NotConnectedError();
+      expect(await modes.set('ses_a', 'unattended')).toMatchObject({ ok: false });
+      metadataEvent('ses_a', UNATTENDED);
+      await flush();
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      expect(widened).toEqual([['ses_a']]);
+    });
   });
   it('logs the session IDs and the mode only', async () => {
     snapshot([session('ses_a', { title: 'secret title' })]);

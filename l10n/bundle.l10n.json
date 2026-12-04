@@ -214,5 +214,9 @@
   "{0}, {1}, runs unattended, last activity {2}": "{0}, {1}, runs unattended, last activity {2}",
   "Every request OpenCode asks about is approved once, automatically. Deny rules stay.": "Every request OpenCode asks about is approved once, automatically. Deny rules stay.",
   "This session runs unattended: every permission request is approved once, automatically.": "This session runs unattended: every permission request is approved once, automatically.",
-  "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.": "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay."
+  "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.": "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.",
+  "Allow unattended": "Allow unattended",
+  "Set as configured": "Set as configured",
+  "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.",
+  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it."
 }

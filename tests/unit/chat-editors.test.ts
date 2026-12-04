@@ -1297,6 +1297,7 @@ describe('ChatEditors', () => {
     let pending: number;
     let outcome: { ok: true } | { ok: false; error: string; failed: number };
     let sets: [string, string][];
+    let widenedListener: ((ids: readonly string[]) => void) | undefined;
 
     beforeEach(() => {
       editors.dispose();
@@ -1321,6 +1322,10 @@ describe('ChatEditors', () => {
             intents.delete(id);
             if (outcome.ok) modes.set(id, mode);
             return Promise.resolve(outcome);
+          },
+          onDidWidenElsewhere: (listener) => {
+            widenedListener = listener;
+            return { dispose: () => undefined };
           },
         },
       });
@@ -1471,6 +1476,84 @@ describe('ChatEditors', () => {
       ]);
     });
 
+    it('made unattended outside this window: one warning per session; "Allow unattended" asks when requests are pending, then sets it; "Set as configured" writes it; dismissing changes nothing', async () => {
+      const message =
+        '"Fix the build" was set to unattended outside this window. Its requests are not approved automatically.';
+      // Dismissed: nothing.
+      mock.answer = () => undefined;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(mock.notifications).toEqual([
+        { kind: 'warning', message, items: ['Allow unattended', 'Set as configured'] },
+      ]);
+      expect(sets).toEqual([]);
+      // Set as configured.
+      mock.answer = (_, items) =>
+        items.includes('Set as configured') ? 'Set as configured' : undefined;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(sets).toEqual([['ses_a', 'asConfigured']]);
+      // Allow unattended, nothing pending: no question.
+      mock.notifications.length = 0;
+      mock.answer = (_, items) =>
+        items.includes('Allow unattended') ? 'Allow unattended' : undefined;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(mock.notifications.map((each) => each.message)).toEqual([message]);
+      expect(sets.at(-1)).toEqual(['ses_a', 'unattended']);
+      // Allow unattended with 2 pending: the confirmation first; Cancel keeps it as it was.
+      pending = 2;
+      sets = [];
+      mock.notifications.length = 0;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        message,
+        'Approve 2 pending requests now?',
+      ]);
+      expect(sets).toEqual([]);
+      mock.answer = (_, items) =>
+        items.includes('Allow unattended') ? 'Allow unattended' : items.at(-1);
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(sets).toEqual([['ses_a', 'unattended']]);
+      // A failed write says so.
+      outcome = { ok: false, error: 'boom', failed: 1 };
+      mock.notifications.length = 0;
+      widenedListener?.(['ses_a']);
+      await settle();
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'error',
+        message: 'The approval mode was not saved, the session stays as configured: boom',
+      });
+    });
+
+    it('made unattended outside this window: 1 to 3 sessions get a warning each, 4 and 200 one without actions', async () => {
+      mock.answer = () => undefined;
+      for (const id of ['ses_b', 'ses_c', 'ses_d']) {
+        store.applyEvent(ev('session.created', { sessionID: id, title: `Task ${id}` }));
+      }
+      widenedListener?.(['ses_a', 'ses_b', 'ses_c']);
+      await settle();
+      expect(mock.notifications.map((each) => each.items)).toEqual([
+        ['Allow unattended', 'Set as configured'],
+        ['Allow unattended', 'Set as configured'],
+        ['Allow unattended', 'Set as configured'],
+      ]);
+      for (const count of [4, 200]) {
+        mock.notifications.length = 0;
+        widenedListener?.(Array.from({ length: count }, (_, index) => `ses_${String(index)}`));
+        await settle();
+        expect(mock.notifications).toEqual([
+          {
+            kind: 'warning',
+            message: `${String(count)} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.`,
+            items: [],
+          },
+        ]);
+      }
+      expect(sets).toEqual([]);
+    });
     it('without a chat editor the Command Palette says where to set it', async () => {
       await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
       expect(mock.notifications.map((each) => each.message)).toEqual([

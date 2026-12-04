@@ -139,6 +139,8 @@ export const WORKSPACE_STATE = {
    * (SPEC-PERM-04, permissions/modes.ts).
    */
   narrowedSessions: 'opencode.approval.narrowed',
+  /** The sessions the user made unattended in this workspace (the local opt-in, SPEC-PERM-04). */
+  optedInSessions: 'opencode.approval.optedIn',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

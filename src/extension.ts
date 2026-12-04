@@ -59,23 +59,23 @@ export function activate(context: vscode.ExtensionContext): void {
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
   // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
   // automatic `once` replies of unattended sessions; logs name the tool and the request ID only.
+  const idsIn = (key: string) => ({
+    load: (): string[] => {
+      const ids: unknown = context.workspaceState.get(key);
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+    },
+    save: (ids: readonly string[]) => {
+      void context.workspaceState.update(key, ids.length > 0 ? [...ids] : undefined);
+    },
+  });
   const approval = new ApprovalModes({
     store: instance.store,
     writer: new MetadataWriter(connectedClient),
     log: instance.logger,
     // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
-    persist: {
-      load: () => {
-        const ids: unknown = context.workspaceState.get(WORKSPACE_STATE.narrowedSessions);
-        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
-      },
-      save: (ids) => {
-        void context.workspaceState.update(
-          WORKSPACE_STATE.narrowedSessions,
-          ids.length > 0 ? [...ids] : undefined,
-        );
-      },
-    },
+    persist: idsIn(WORKSPACE_STATE.narrowedSessions),
+    // Unattended counts only for the sessions the user made so in this workspace.
+    optIns: idsIn(WORKSPACE_STATE.optedInSessions),
   });
   const unattended = new UnattendedResponder({
     store: instance.store,

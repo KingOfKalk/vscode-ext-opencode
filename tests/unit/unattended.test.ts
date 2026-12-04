@@ -8,7 +8,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { PermissionBroker } from '../../src/permissions/broker';
-import { ApprovalModes, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
+import { ApprovalModes, approvalOf, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
@@ -41,6 +41,8 @@ describe('UnattendedResponder', () => {
   let broker: PermissionBroker;
   let modes: ApprovalModes;
   let responder: UnattendedResponder;
+  /** The opt-ins the modes saved last; undefined: those OpenCode has unattended at the start. */
+  let optIns: string[] | undefined;
   let sent: Sent[];
   let connected: boolean;
   let lines: string[];
@@ -115,6 +117,19 @@ describe('UnattendedResponder', () => {
         },
       })),
       log,
+      // The sessions OpenCode has unattended were made so in this workspace (the local opt-in);
+      // what the modes save is what a reloaded window loads.
+      optIns: {
+        load: () =>
+          optIns ??
+          store
+            .sessions()
+            .filter((each) => approvalOf(each.metadata) === 'unattended')
+            .map((each) => each.id),
+        save: (ids) => {
+          optIns = [...ids];
+        },
+      },
     });
     responder = new UnattendedResponder({ store, modes, broker });
   };
@@ -131,6 +146,7 @@ describe('UnattendedResponder', () => {
     lines = [];
     auto = true;
     metadata.clear();
+    optIns = undefined;
   });
 
   afterEach(() => stopAll());
