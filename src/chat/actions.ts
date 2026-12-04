@@ -31,7 +31,15 @@ export interface ActionStore {
   compactionOf(sessionID: string): 'ended' | 'failed' | undefined;
   permissions(): readonly { id: string; sessionID: string }[];
   withdrawPermissions(candidates: readonly string[], rawListed: Json[]): void;
+  hasFlag(sessionID: string, flag: 'interrupted'): boolean;
+  setFlag(sessionID: string, flag: 'interrupted', on: boolean): void;
 }
+
+/**
+ * What "Continue" sends to an interrupted session (SPEC-INST-07): English, whatever the language
+ * of VS Code, as the prompt goes to the model; only the button's label is localized.
+ */
+export const CONTINUE_PROMPT = 'Continue where you left off.';
 
 export interface ActionDeps {
   store: ActionStore;
@@ -130,6 +138,28 @@ export class ChatActionRunner {
       const ready = this.ready(sessionID, t('Not connected to OpenCode. Your message is kept.'));
       if (!ready.ok) return ready.outcome;
       return this.prompt(ready.client, sessionID, { text });
+    });
+  }
+
+  /**
+   * SPEC-INST-07 "Continue": sends {@link CONTINUE_PROMPT} to a session marked interrupted,
+   * through the same path as any message: it runs under the session's approval mode as it is,
+   * which Continue never changes. A session that is no longer interrupted (Continue pressed
+   * twice, or a message sent meanwhile) gets nothing.
+   */
+  async continueInterrupted(sessionID: string): Promise<ActionOutcome> {
+    const { t, store } = this.deps;
+    if (!store.hasFlag(sessionID, 'interrupted')) {
+      return { ok: false, error: t('This session is not interrupted.') };
+    }
+    return this.exclusive(sessionID, async () => {
+      const ready = this.ready(
+        sessionID,
+        t('Not connected to OpenCode. Continue once it is connected again.'),
+      );
+      if (!ready.ok) return ready.outcome;
+      if (!store.hasFlag(sessionID, 'interrupted')) return OK;
+      return this.prompt(ready.client, sessionID, { text: CONTINUE_PROMPT });
     });
   }
 
@@ -249,6 +279,9 @@ export class ChatActionRunner {
     this.cascade.endWatch(sessionID);
     try {
       await client.prompt(sessionID, body);
+      // Any new message clears "Interrupted" (SPEC-INST-07), at once: its events come later, and
+      // a second Continue meanwhile must not send again.
+      this.deps.store.setFlag(sessionID, 'interrupted', false);
       return OK;
     } catch (error) {
       const { type, message } = describe(error);

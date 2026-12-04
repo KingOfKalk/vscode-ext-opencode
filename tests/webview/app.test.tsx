@@ -316,6 +316,9 @@ describe('chat editor webview', () => {
     // Only subagents work: Send, and Stop in the activity row.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
+    // Interrupted when OpenCode stopped (SPEC-INST-07): Continue, and Send.
+    await host(init({ session: { ...init().session, status: 'interrupted' }, messages: [] }));
+    check();
     // The approval mode picker (SPEC-PERM-04): the option of the other mode runs the command with
     // the mode, its only argument.
     await host(init({ session: { ...init().session, approval: 'asConfigured' }, messages: [] }));
@@ -415,6 +418,56 @@ describe('chat editor webview', () => {
     expect(screen.getByRole('alert').textContent).toContain('This session was deleted.');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('log')).toBeNull();
+  });
+
+  it('shows "Interrupted when OpenCode stopped." with Continue, once per click, inert while not connected (SPEC-INST-07)', async () => {
+    await run(init({ session: { ...init().session, status: 'interrupted' }, messages: [] }));
+    const note = screen.getByRole('note');
+    expect(note.getAttribute('data-oc-id')).toBe('chat.interrupted-notice');
+    expect(note.textContent).toContain('Interrupted when OpenCode stopped.');
+    const button = within(note).getByRole('button', { name: 'Continue' });
+    posted = [];
+    fireEvent.click(button);
+    fireEvent.click(button);
+    // A second click before the result sends nothing.
+    expect(posted).toEqual([
+      {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.continueInterrupted.command,
+        sessionID: 'ses_a',
+      },
+    ]);
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await host({ type: 'result', protocol: PROTOCOL, action: 'retry', ok: true });
+    expect(button.getAttribute('aria-disabled')).toBeNull();
+    // Not connected: the button stays, inert.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      connection: { state: 'connecting', text: 'OpenCode connecting', retry: false },
+    });
+    posted = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(posted).toEqual([]);
+    // Working again (any new message clears the flag): the notice goes.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      connection: { state: 'connected', text: '', retry: false },
+      session: { ...init().session, status: 'working' },
+    });
+    expect(screen.queryByRole('note')).toBeNull();
+    // Other statuses and a deleted session show none.
+    for (const status of ['cancelled', 'error', 'idle'] as const) {
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, status } });
+      expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    }
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, status: 'interrupted', presence: 'deleted' },
+    });
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
   });
 
   it('shows restricted mode in its own state, apart from a failure, and still blocks Send (SPEC-INST-10)', async () => {

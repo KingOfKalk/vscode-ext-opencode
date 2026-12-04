@@ -221,5 +221,11 @@
   "Set as configured": "Wie konfiguriert festlegen",
   "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "„{0}“ wurde außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt.",
   "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} Sitzungen wurden außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzungen werden nicht automatisch genehmigt; setzen Sie eine Sitzung hier auf „Unbeaufsichtigt“, um es zu erlauben.",
-  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "„{0}“ wurde auf „Unbeaufsichtigt“ gesetzt, nachdem der Wechsel einen Fehler gemeldet hatte, vermutlich durch diesen Wechsel. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt."
+  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "„{0}“ wurde auf „Unbeaufsichtigt“ gesetzt, nachdem der Wechsel einen Fehler gemeldet hatte, vermutlich durch diesen Wechsel. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt.",
+  "Interrupted when OpenCode stopped.": "Unterbrochen, als OpenCode beendet wurde.",
+  "Continue": "Fortsetzen",
+  "This session is not interrupted.": "Diese Sitzung ist nicht unterbrochen.",
+  "Not connected to OpenCode. Continue once it is connected again.": "Keine Verbindung zu OpenCode. Setzen Sie fort, sobald die Verbindung wieder besteht.",
+  "1 session is working. Stop and cancel its work?": "1 Sitzung arbeitet. Beenden und ihre Arbeit abbrechen?",
+  "{0} sessions are working. Stop and cancel their work?": "{0} Sitzungen arbeiten. Beenden und ihre Arbeit abbrechen?"
 }

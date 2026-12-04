@@ -126,7 +126,8 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     );
     item.tooltip = new vscode.MarkdownString(row.tooltip);
     item.accessibilityInformation = { label: row.accessibleLabel };
-    item.contextValue = 'session';
+    // An interrupted row offers Continue as an inline action (SPEC-INST-07, package.json menus).
+    item.contextValue = row.status === 'interrupted' ? 'session.interrupted' : 'session';
     item.command = { command: COMMANDS.sessionOpen, title: t('Open Session'), arguments: [row.id] };
     return item;
   }

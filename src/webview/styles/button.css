@@ -24,6 +24,12 @@
     cursor: default;
   }
 
+  /* Inert but focusable (Continue while not connected, SPEC-INST-07): looks disabled. */
+  &[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
+  }
+
   /*
    * The focus ring outside the button, as VS Code draws it on its buttons: the focus border colour
    * is the button's background in Dark Modern and Light Modern (issue #99).

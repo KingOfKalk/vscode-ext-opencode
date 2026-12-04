@@ -399,6 +399,11 @@ export class StoreState {
     this.compactions.clear();
   }
 
+  /** A new message or turn: the session is no longer interrupted (SPEC-INST-07). */
+  clearInterrupted(sessionID: string): void {
+    if (this.flags.get(sessionID)?.delete('interrupted')) this.touch('flags', sessionID);
+  }
+
   /**
    * A new message arrived: the "incomplete" note of the session's earlier answers ends
    * (SPEC-API-09). The answers stay `ended`: they do not stream again.

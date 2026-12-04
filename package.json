@@ -56,6 +56,16 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.instance.stop",
+        "title": "%command.instance.stop.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.instance.restart",
+        "title": "%command.instance.restart.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.auth.login",
         "title": "%command.auth.login.title%",
         "category": "OpenCode"
@@ -155,6 +165,12 @@
         "command": "opencode.session.setApprovalMode",
         "title": "%command.session.setApprovalMode.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.continueInterrupted",
+        "title": "%command.chat.continueInterrupted.title%",
+        "category": "OpenCode",
+        "icon": "$(debug-continue)"
       }
     ],
     "keybindings": [
@@ -317,6 +333,17 @@
         {
           "command": "opencode.session.setApprovalMode",
           "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.continueInterrupted",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "opencode.chat.continueInterrupted",
+          "when": "view == opencode.sessions && viewItem == session.interrupted",
+          "group": "inline"
         }
       ]
     }

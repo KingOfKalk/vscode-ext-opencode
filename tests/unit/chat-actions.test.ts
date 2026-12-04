@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { type ActionClient, ChatActionRunner, COMPACTION_TIMEOUT_MS } from '../../src/chat/actions';
+import {
+  type ActionClient,
+  ChatActionRunner,
+  COMPACTION_TIMEOUT_MS,
+  CONTINUE_PROMPT,
+} from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
 import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
@@ -368,6 +373,59 @@ describe('ChatActionRunner', () => {
         error: 'Not connected to OpenCode. Retry once it is connected again.',
       });
     }
+  });
+
+  describe('Continue of an interrupted session (SPEC-INST-07)', () => {
+    it('sends "Continue where you left off." as a plain prompt and clears the flag; nothing else', async () => {
+      store.setFlag('ses_a', 'interrupted', true);
+      expect(await actions.continueInterrupted('ses_a')).toEqual({ ok: true });
+      // The session's model, agent and approval mode stay as they are: the body is the text only.
+      expect(calls).toEqual([['prompt', 'ses_a', { text: CONTINUE_PROMPT }]]);
+      expect(CONTINUE_PROMPT).toBe('Continue where you left off.');
+      expect(store.hasFlag('ses_a', 'interrupted')).toBe(false);
+    });
+
+    it('refuses a session that is not interrupted, or is gone', async () => {
+      expect(await actions.continueInterrupted('ses_a')).toEqual({
+        ok: false,
+        error: 'This session is not interrupted.',
+      });
+      expect(await actions.continueInterrupted('ses_gone')).toEqual({
+        ok: false,
+        error: 'This session is not interrupted.',
+      });
+      expect(calls).toEqual([]);
+    });
+
+    it('a double Continue sends one prompt', async () => {
+      store.setFlag('ses_a', 'interrupted', true);
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const first = actions.continueInterrupted('ses_a');
+      expect(await actions.continueInterrupted('ses_a')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      release();
+      expect(await first).toEqual({ ok: true });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('while not connected says so and keeps the flag; a failed prompt keeps it too', async () => {
+      store.setFlag('ses_a', 'interrupted', true);
+      const connected = client;
+      client = undefined;
+      expect(await actions.continueInterrupted('ses_a')).toEqual({
+        ok: false,
+        error: 'Not connected to OpenCode. Continue once it is connected again.',
+      });
+      client = connected;
+      fail.prompt = new OpenCodeError(500, 'unknown', 'boom', undefined);
+      expect((await actions.continueInterrupted('ses_a')).ok).toBe(false);
+      expect(store.hasFlag('ses_a', 'interrupted')).toBe(true);
+    });
   });
 
   it('one message at a time: a double Retry, or Retry and Send together, send one prompt', async () => {

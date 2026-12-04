@@ -5,7 +5,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-12-03
-updated: 2026-12-03
+updated: 2026-12-04
 language: en
 baseline: "code of v0.2.0 (src/)"
 relates_to: [overview.md, instance-lifecycle.md, api-client-state.md, chat-editor.md, sessions-statusbar.md, subagents.md, client-instructions-config.md]
@@ -75,7 +75,7 @@ flowchart TD
 
 ## 2. Instance lifecycle
 
-`src/instance/manager.ts` (SPEC-INST-02, -06, -10). The server starts on first use: the Sessions view becoming visible, a restored chat editor, or a command that needs it. After a crash it restarts by itself, with growing waits; the third crash within 2 minutes ends in `failed`, and only the user's Retry starts it again.
+`src/instance/manager.ts` (SPEC-INST-02, -06, -08, -10). The server starts on first use: the Sessions view becoming visible, a restored chat editor, or a command that needs it. After a crash it restarts by itself, with growing waits; the third crash within 2 minutes ends in `failed`, and only the user's Retry starts it again. Stop Server and Restart Server end it on request.
 
 ```mermaid
 stateDiagram-v2
@@ -91,13 +91,21 @@ stateDiagram-v2
   running --> failed: third crash within 2 minutes
   restarting --> starting: after 1 s, 5 s or 15 s
   failed --> checking: Retry or Restart
+  running --> stopped: Stop Server, after its sessions were stopped
+  checking --> stopped: Stop Server, the check aborted
+  starting --> stopped: Stop Server, the start aborted
+  restarting --> stopped: Stop Server, no restart
+  stopped --> starting: next use, or Restart Server
   running --> stopped: extension host ends
   stopped --> [*]
 ```
 
 - `restarting` goes to `starting` with the binary checked before; `failed` goes back to `checking`, because the user may have fixed the binary. Retry also starts a new crash count.
 - A 401 from the API means the running process is not the one the extension started: it is ended, and its exit counts as a crash.
-- `stopped` is reached from any state when the extension host ends (window closed or reloaded). v0.2.0 has no Stop or Restart command yet (section 18).
+- `stopped` is reached from any state when the extension host ends (window closed or reloaded), and by Stop Server. After Stop Server the next use starts again with the binary checked before.
+- **Stop Server** (`stop()`): a check, a start or the wait of a restart under way is aborted (no failure, no Notification). A running instance first gets `beforeStop` (`src/instance/recovery.ts`, section 8): its working sessions are interrupted, deepest first, for at most 3 s; then the process ends as on deactivate (SPEC-INST-05). An exit meanwhile ends that wait and is no crash: nothing restarts. A second Stop joins the first; a Stop without an instance (`idle`, `failed`, `untrusted`) changes nothing. A use during the Stop waits for it, then starts.
+- **Restart Server** (`restart()`): the same stop, then a start with a new crash count; from `failed` it checks again, as Retry. While checking or starting, it aborts that and starts once more. A Stop that comes during a Restart wins: nothing starts. Two Restarts at once start one instance.
+- The commands (`src/instance/host.ts`) ask first in a modal while sessions work: "1 session is working. Stop and cancel its work?" or "N sessions are working. Stop and cancel their work?", with **Stop** or **Restart**; none working, or a Stop already under way: no question.
 
 | State | Status Bar | Sessions view (while empty) | Notification |
 | --- | --- | --- | --- |
@@ -106,7 +114,7 @@ stateDiagram-v2
 | `checking`, `starting`, `restarting` | `$(hubot) connecting` | "Connecting to OpenCode..." | a newer version than tested: warning, once per version (section 3) |
 | `running` | `$(hubot) connecting` until the first resync is done, then `$(hubot)` (section 5) | the sessions, or section 16 | – |
 | `failed` | `$(hubot) error`, error background; the tooltip names the reason and has Retry | section 16 | error with the reason and fix actions: binary problems "Open install guide", "Set path", "Retry"; start failures "Show log", "Retry"; crashes "OpenCode stopped unexpectedly." with "Restart", "Show log" |
-| `stopped` | – (the window is closing) | – | – |
+| `stopped` | after Stop Server `$(hubot) disconnected`, the tooltip with Retry; on deactivate – (the window is closing) | after Stop Server the sessions stay listed (when there are none, "disconnected" with Retry, section 16); the server stays stopped until the next use | – |
 
 ## 3. Version check
 
@@ -265,11 +273,14 @@ stateDiagram-v2
   done --> working: next turn
   error --> working: next turn
   cancelled --> working: next turn
+  working --> interrupted: the instance ended, seen on the next one
+  interrupted --> working: Continue, or any message
 ```
 
 - `working` covers the server statuses `busy` and `retry` (OpenCode retries by itself, section 13).
 - `done` is the `unseen` flag: set when a turn succeeds while its chat editor is not the active editor (also for a turn that ended during a disconnect), cleared when the chat editor becomes active or the next turn starts.
-- `waiting-review` and `interrupted` are client flags that no code sets in v0.2.0 (section 18).
+- `waiting-review` is a client flag that no code sets yet (section 18).
+- `interrupted` is the client flag of SPEC-INST-07 (`src/instance/recovery.ts`), below. It goes before `error` and `cancelled`: after a kill the record keeps the outcome of the turn before, which says nothing about the turn that was cut off. Any new turn or message clears it (`session.execution.started`, `session.inbox.enqueued`).
 - The chat editor's live region speaks on these moves: "OpenCode is answering" when a working or waiting status begins; when it ends, "The answer failed" (`error`), "The answer was stopped" (`cancelled`, `interrupted`), else "Answer finished" with the number of changed files. A Stop adds "Stopping..." once (section 11).
 
 | Priority | Status | Icon (Sessions view row, chat editor header and tab) | Text | Activity row above the input |
@@ -278,13 +289,40 @@ stateDiagram-v2
 | 2 | `waiting-answer` | `question`, warning colour | "Waiting for an answer" | "Waiting for an answer"; the pending area names the question, with Stop |
 | 3 | `waiting-review` | `diff`, warning colour | "Waiting for review" | (not set in v0.2.0) |
 | 4 | `working` | `sync~spin`, blue | "Working" | "Working: read src/a.ts" while a tool runs, else "OpenCode is answering" |
-| 5 | `error` | `error`, red | "Error" | – |
-| 6 | `cancelled` | `circle-slash` | "Cancelled" | – |
-| 7 | `interrupted` | `debug-disconnect`, orange | "Interrupted" | (not set in v0.2.0) |
+| 5 | `interrupted` | `debug-disconnect`, orange | "Interrupted" | above the input box "Interrupted when OpenCode stopped." with **Continue** |
+| 6 | `error` | `error`, red | "Error" | – |
+| 7 | `cancelled` | `circle-slash` | "Cancelled" | – |
 | 8 | `done` | `check`, green | "Done" | – |
 | 9 | `idle` | `circle-outline` | "Idle" | – |
 
 Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", with Stop (section 11). The Sessions view lists working and waiting sessions first.
+
+### Interrupted sessions
+
+`src/instance/recovery.ts` (SPEC-INST-07, -08; v0.3.0). The session recovery keeps the **running set**, the IDs of the sessions (subagents too) with the server status `busy` or `retry`, in the workspace state (`opencode.runningSessions`), and checks it when a new instance runs. It has no state value of its own; the diagram names the steps.
+
+```mermaid
+stateDiagram-v2
+  state "following" as following
+  state "kept" as kept
+  state "checking" as checking
+  state "stopping" as stopping
+  [*] --> checking: first snapshot of an instance
+  checking --> following: interrupted sessions marked, set cleared
+  following --> following: a status changes, written at most every 500 ms
+  following --> kept: the instance ends (crash, kill, deactivate)
+  kept --> checking: first snapshot of the next instance
+  following --> stopping: Stop or Restart Server
+  stopping --> kept: sessions cancelled or 3 s over, set cleared
+```
+
+- `following`: only the status changes of the instance whose first snapshot was checked count. A burst of changes is one write (leading and trailing, 500 ms); an empty set removes the key.
+- `kept`: an instance end sets every status idle in the store; the set does not follow that, so it keeps what ran, also across a window reload.
+- `checking` runs inside the resync's batch, right after the snapshot and before the buffered events, only for a new instance (not on a reconnect to the same one). Every session of the set, plus every root session whose record has a `time.busy` later than its `time.idle` (or no `time.idle`; the fallback for a write that was lost), that does not run now (`/api/session/active`) gets the `interrupted` flag, and its pending permission requests and questions are withdrawn: nothing answers them, also not unattended mode (SPEC-PERM-04). The record's `outcome` is that of the turn before and is not read. The log says "Sessions interrupted when OpenCode ended: N".
+- A cancel is no interrupt: an execution that ends `interrupted` while the instance runs, also with the reason `shutdown` (a reject or dismiss without a message), sets the status idle while the instance is live, so the session leaves the set and shows `cancelled`. Only `checking` sets the flag.
+- `stopping` (`prepareStop`, the manager's `beforeStop`): the working sessions are interrupted level by level, deepest first; for at most 3 s a session that starts working again (a cancelled subagent's result starts its parent) is interrupted again. Then the set is cleared, so these sessions show `cancelled`. A session that still works after 3 s goes into the **stopped set** (`opencode.stoppedSessions`, with the time of the stop): its record keeps a `time.busy` later than its `time.idle`, and the fallback skips it until its next turn. It shows the outcome of its turn before.
+- **Continue** (`opencode.chat.continueInterrupted`; in the chat editor, inline on the Sessions view row, `contextValue` `session.interrupted`) sends "Continue where you left off." as a plain prompt: the session's model, agent and approval mode stay. One message at a time, as Send; while not connected it says "Not connected to OpenCode. Continue once it is connected again."
+- A session deleted while interrupted loses the flag with its record; the set forgets it. Stored values that are no list (or no object, for the stopped set) are ignored with a warning and written again clean; more than 1000 IDs keep the newest 1000.
 
 ### A permission card
 
@@ -667,10 +705,8 @@ Screen readers get the label of the item: the state and the counts in words ("Op
 
 ## 18. Not built yet
 
-These states exist in the specs or in the code's types, but v0.2.0 never reaches them:
+These states exist in the specs or in the code's types, but the code never reaches them yet:
 
-- **Stop Server and Restart Server** (SPEC-INST-08, v0.3.0): v0.2.0 has no command for them; the instance reaches `stopped` only when the extension host ends.
-- **`interrupted`** display status (SPEC-INST-07, v0.3.0): the client flag is read but never set. After a server crash or a reload, a session that was working is not marked interrupted, and there is no "Continue".
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
 - **Answering questions** (v0.3.0, #84): the pending area names them read-only, with Stop.

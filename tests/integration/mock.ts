@@ -8,7 +8,7 @@ import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fromUser, type LoggedRequest, type Reply, startMockLlm } from '../contract/mock-llm';
-import { FILES, type MockLog, type MockTurn, PROMPTS } from './shared.mjs';
+import { FILES, HANGING, type MockLog, type MockTurn, PROMPTS } from './shared.mjs';
 
 const PROVIDER = 'mock';
 const MODEL = 'mock-model';
@@ -54,7 +54,7 @@ export interface IntegrationMock {
 /**
  * Starts the mock LLM. The answer to each prompt of `PROMPTS` waits until all of them have
  * arrived, then all stream at once, in small pieces (SPEC-CHAT-01 AC-2: two sessions stream at the
- * same time). Every other request gets the mock's default answer. OpenCode talks to a proxy in
+ * same time). `HANGING` gets no answer at all. Every other request gets the mock's default answer. OpenCode talks to a proxy in
  * front of it, which marks a turn `finished` once its answer went out to the end.
  * @param dir the run directory: the turn log goes there
  */
@@ -73,6 +73,8 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
       when: fromUser(PROMPTS[key]),
       after: all,
     })),
+    // SPEC-INST-07: never answered; VS Code quits while this turn works.
+    { kind: 'hang', when: fromUser(HANGING) },
   );
 
   const finished = new Set<LoggedRequest>();
@@ -117,6 +119,7 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
   const turn = (logged: LoggedRequest): MockTurn => ({
     title: logged.title,
     prompts: KEYS.filter((key) => fromUser(PROMPTS[key])(logged)),
+    hanging: fromUser(HANGING)(logged),
     aborted: logged.aborted,
     finished: finished.has(logged),
   });

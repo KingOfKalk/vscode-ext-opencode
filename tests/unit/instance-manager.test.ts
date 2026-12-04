@@ -405,3 +405,312 @@ describe('dispose (SPEC-INST-05)', () => {
     expect(manager.state).toBe('stopped');
   });
 });
+
+describe('Stop and Restart on request (SPEC-INST-08)', () => {
+  /** A manager whose `beforeStop` ends only when `release` is called, as recovery's 3 s wait. */
+  function withBeforeStop(): {
+    manager: InstanceManager;
+    calls: RunningInstance[];
+    release: () => void;
+  } {
+    const calls: RunningInstance[] = [];
+    let release: () => void = () => undefined;
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      beforeStop: (instance) => {
+        calls.push(instance);
+        return new Promise<void>((resolve) => (release = resolve));
+      },
+    });
+    manager.onDidChangeState(({ state }) => fakes.states.push(state));
+    return { manager, calls, release: () => release() };
+  }
+
+  it('Stop runs beforeStop, then ends the process; Stopped, no crash, no restart; the next use starts again', async () => {
+    const { manager, calls, release } = withBeforeStop();
+    const first = await manager.start();
+    const stopping = manager.stop();
+    await settle();
+    expect(calls).toEqual([first]);
+    expect(manager.isStopping).toBe(true);
+    // The process lives until beforeStop is over.
+    expect(fakes.last.stopped).toBe(false);
+    release();
+    await stopping;
+    expect(fakes.last.stopped).toBe(true);
+    expect(manager.state).toBe('stopped');
+    expect(manager.instance).toBeUndefined();
+    expect(manager.isStopping).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes.instances).toHaveLength(1);
+    expect(fakes.log.error).not.toHaveBeenCalled();
+    // Stopped starts without a new check.
+    const second = await manager.start();
+    expect(second).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+    expect(fakes.checks).toBe(1);
+  });
+
+  it('the 3 s time box of beforeStop is its own: the manager waits for it, however long', async () => {
+    let started = 0;
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      beforeStop: () => {
+        started = Date.now();
+        return new Promise<void>((resolve) => setTimeout(resolve, 3_000));
+      },
+    });
+    await manager.start();
+    const stopping = manager.stop();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(fakes.last.stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(Date.now() - started).toBe(3_000);
+    expect(fakes.last.stopped).toBe(true);
+  });
+
+  it('a crash during the stop ends the wait for beforeStop; the stop goes on, nothing restarts', async () => {
+    const { manager } = withBeforeStop();
+    await manager.start();
+    const stopping = manager.stop();
+    await settle();
+    fakes.last.crash({ code: null, signal: 'SIGKILL' });
+    await stopping;
+    expect(manager.state).toBe('stopped');
+    expect(fakes.log.warn).toHaveBeenCalledWith('OpenCode exited during the stop (SIGKILL)');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes.instances).toHaveLength(1);
+    expect(fakes.states).not.toContain('restarting');
+    expect(fakes.states).not.toContain('failed');
+  });
+
+  it('a failing beforeStop is logged, and the process still ends', async () => {
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      beforeStop: () => Promise.reject(new Error('no connection')),
+    });
+    await manager.start();
+    await manager.stop();
+    expect(fakes.last.stopped).toBe(true);
+    expect(manager.state).toBe('stopped');
+    expect(fakes.log.error).toHaveBeenCalledWith('Preparing the stop failed', expect.any(Error));
+  });
+
+  it('Stop pressed twice: one stop, both wait for it', async () => {
+    const { manager, calls, release } = withBeforeStop();
+    await manager.start();
+    const one = manager.stop();
+    const two = manager.stop();
+    await settle();
+    expect(calls).toHaveLength(1);
+    release();
+    await Promise.all([one, two]);
+    expect(manager.state).toBe('stopped');
+    // A third Stop with nothing running does nothing.
+    const states = fakes.states.length;
+    await manager.stop();
+    expect(fakes.states).toHaveLength(states);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('Stop with nothing to stop (Idle, Failed, Untrusted) changes no state', async () => {
+    const manager = fakes.manager();
+    await manager.stop();
+    expect(manager.state).toBe('idle');
+    fakes.outcome = { ok: false, failure: { kind: 'notFound', configured: '' } };
+    await manager.start();
+    expect(manager.state).toBe('failed');
+    await manager.stop();
+    expect(manager.state).toBe('failed');
+    fakes.trusted = false;
+    const untrusted = fakes.manager();
+    await untrusted.stop();
+    expect(untrusted.state).toBe('untrusted');
+  });
+
+  it('Stop while checking or starting aborts the launch: Stopped, no failure, no process left', async () => {
+    let abortedCheck = false;
+    const checking = new InstanceManager({
+      ...fakes.deps(),
+      check: (signal) =>
+        new Promise((resolve) =>
+          signal.addEventListener('abort', () => {
+            abortedCheck = true;
+            resolve({ ok: false, failure: { kind: 'versionTimeout', path: '/bin/opencode' } });
+          }),
+        ),
+    });
+    const first = checking.start();
+    await settle();
+    await checking.stop();
+    expect(abortedCheck).toBe(true);
+    expect(await first).toBeUndefined();
+    expect(checking.state).toBe('stopped');
+    expect(checking.failure).toBeUndefined();
+
+    let abortedSpawn = false;
+    const starting = new InstanceManager({
+      ...fakes.deps(),
+      spawn: (_binary, signal) =>
+        new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () => {
+            abortedSpawn = true;
+            reject(new StartError({ kind: 'startTimeout', stderrTail: [] }));
+          }),
+        ),
+    });
+    const second = starting.start();
+    await settle();
+    expect(starting.state).toBe('starting');
+    await starting.stop();
+    expect(abortedSpawn).toBe(true);
+    expect(await second).toBeUndefined();
+    expect(starting.state).toBe('stopped');
+    expect(starting.failure).toBeUndefined();
+  });
+
+  it('Stop during the back-off of a crash restart: the restart does not happen', async () => {
+    const manager = fakes.manager();
+    await manager.start();
+    fakes.last.crash();
+    await settle();
+    expect(manager.state).toBe('restarting');
+    await manager.stop();
+    expect(manager.state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes.instances).toHaveLength(1);
+  });
+
+  it('a use during a Stop waits for it, then starts', async () => {
+    const { manager, release } = withBeforeStop();
+    await manager.start();
+    const stopping = manager.stop();
+    const use = manager.start();
+    await settle();
+    expect(fakes.instances).toHaveLength(1);
+    release();
+    await stopping;
+    expect(await use).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+    expect(manager.state).toBe('running');
+  });
+
+  it('Restart: stops with beforeStop, starts a new instance, with a new crash count', async () => {
+    const { manager, calls, release } = withBeforeStop();
+    const first = await manager.start();
+    // Two crashes: one more would be Failed.
+    for (let index = 0; index < 2; index++) {
+      fakes.last.crash();
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    expect(fakes.instances).toHaveLength(3);
+    const restarting = manager.restart();
+    await settle();
+    expect(calls).toHaveLength(1);
+    release();
+    const next = await restarting;
+    expect(next).toBe(fakes.last);
+    expect(next).not.toBe(first);
+    expect(fakes.instances).toHaveLength(4);
+    expect(fakes.instances[2]?.stopped).toBe(true);
+    expect(manager.state).toBe('running');
+    // The crash count started again: a crash now restarts after 1 s.
+    fakes.last.crash();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(manager.state).toBe('running');
+    expect(fakes.instances).toHaveLength(5);
+  });
+
+  it('Stop during a Restart wins: nothing starts', async () => {
+    const { manager, release } = withBeforeStop();
+    await manager.start();
+    const restarting = manager.restart();
+    await settle();
+    const stopping = manager.stop();
+    release();
+    await stopping;
+    expect(await restarting).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fakes.instances).toHaveLength(1);
+    expect(manager.state).toBe('stopped');
+  });
+
+  it('Restart pressed twice: one stop, one new instance', async () => {
+    const { manager, calls, release } = withBeforeStop();
+    await manager.start();
+    const one = manager.restart();
+    const two = manager.restart();
+    await settle();
+    release();
+    const [a, b] = await Promise.all([one, two]);
+    expect(calls).toHaveLength(1);
+    expect(a).toBeUndefined();
+    expect(b).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+  });
+
+  it('Restart while starting aborts the start and starts again', async () => {
+    let spawns = 0;
+    const manager = new InstanceManager({
+      ...fakes.deps(),
+      spawn: (binary, signal) => {
+        spawns++;
+        if (spawns > 1) return fakes.deps().spawn(binary, signal);
+        return new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () =>
+            reject(new StartError({ kind: 'startTimeout', stderrTail: [] })),
+          ),
+        );
+      },
+    });
+    const first = manager.start();
+    await settle();
+    expect(manager.state).toBe('starting');
+    const next = await manager.restart();
+    expect(await first).toBeUndefined();
+    expect(next).toBe(fakes.last);
+    expect(spawns).toBe(2);
+    expect(manager.state).toBe('running');
+    expect(manager.failure).toBeUndefined();
+  });
+
+  it('Restart from Failed checks the binary again, as Retry', async () => {
+    fakes.outcome = { ok: false, failure: { kind: 'notFound', configured: '' } };
+    const manager = fakes.manager();
+    await manager.start();
+    expect(manager.state).toBe('failed');
+    fakes.outcome = { ok: true, ...BINARY };
+    expect(await manager.restart()).toBe(fakes.last);
+    expect(fakes.checks).toBe(2);
+    expect(manager.state).toBe('running');
+  });
+
+  it('Restart from Idle and Stopped just starts', async () => {
+    const manager = fakes.manager();
+    expect(await manager.restart()).toBe(fakes.last);
+    await manager.stop();
+    expect(await manager.restart()).toBe(fakes.last);
+    expect(fakes.instances).toHaveLength(2);
+  });
+
+  it('Restart while untrusted starts nothing', async () => {
+    fakes.trusted = false;
+    const manager = fakes.manager();
+    expect(await manager.restart()).toBeUndefined();
+    expect(fakes.checks).toBe(0);
+    expect(manager.state).toBe('untrusted');
+  });
+
+  it('dispose during a Stop ends the process and starts nothing', async () => {
+    const { manager } = withBeforeStop();
+    await manager.start();
+    const restarting = manager.restart();
+    await settle();
+    await manager.dispose();
+    expect(fakes.last.stopped).toBe(true);
+    expect(await restarting).toBeUndefined();
+    expect(fakes.instances).toHaveLength(1);
+    expect(manager.state).toBe('stopped');
+  });
+});

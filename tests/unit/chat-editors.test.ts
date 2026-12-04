@@ -509,6 +509,7 @@ describe('ChatEditors', () => {
       cancel: Mock<ChatActions['cancel']>;
       retry: Mock<ChatActions['retry']>;
       compactAndRetry: Mock<ChatActions['compactAndRetry']>;
+      continueInterrupted: Mock<ChatActions['continueInterrupted']>;
       stopping: (sessionID: string) => boolean;
       onDidChangeStopping: (listener: (sessionID: string) => void) => { dispose(): void };
     };
@@ -526,6 +527,9 @@ describe('ChatEditors', () => {
           Promise.resolve({ ok: false, error: 'There is no message to send again.' }),
         ),
         compactAndRetry: vi.fn<ChatActions['compactAndRetry']>(() => Promise.resolve({ ok: true })),
+        continueInterrupted: vi.fn<ChatActions['continueInterrupted']>(() =>
+          Promise.resolve({ ok: true }),
+        ),
         stopping: (sessionID) => stopping.has(sessionID),
         onDidChangeStopping: (listener) => {
           stoppingChanged = listener;
@@ -657,6 +661,35 @@ describe('ChatEditors', () => {
           error: 'There is no message to send again.',
         },
         { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
+      ]);
+    });
+
+    it('Continue (SPEC-INST-07): the button, a row of the Sessions view or the active editor; the chat editor opens, the result goes to it', async () => {
+      // The button of the chat editor: a command message without an argument.
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.chatContinueInterrupted,
+        sessionID: 'ses_a',
+      });
+      await settle();
+      expect(mock.executed).toEqual([[COMMANDS.chatContinueInterrupted, 'ses_a']]);
+      await mock.commands.get(COMMANDS.chatContinueInterrupted)?.('ses_a');
+      // A row of the Sessions view (the tree element) opens the session's chat editor first.
+      actions.continueInterrupted.mockResolvedValueOnce({ ok: false, error: 'Not connected' });
+      await mock.commands.get(COMMANDS.chatContinueInterrupted)?.({ id: 'ses_b', label: 'x' });
+      expect(mock.panels).toHaveLength(2);
+      // An unknown session, or no session ID: nothing.
+      await mock.commands.get(COMMANDS.chatContinueInterrupted)?.('ses_unknown');
+      expect(mock.panels).toHaveLength(2);
+      expect(actions.continueInterrupted.mock.calls).toEqual([['ses_a'], ['ses_b']]);
+      expect(results(panel())).toEqual([
+        { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
+      ]);
+      panel(1).receive({ type: 'ready' });
+      expect(results(panel(1))).toEqual([
+        { type: 'result', protocol: PROTOCOL, action: 'retry', ok: false, error: 'Not connected' },
       ]);
     });
 

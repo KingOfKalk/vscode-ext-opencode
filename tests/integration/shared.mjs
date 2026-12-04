@@ -67,8 +67,14 @@ export const PROMPTS = {
 };
 
 /**
+ * The prompt of a third chat editor in phase 1 (SPEC-INST-07, SPEC-INST-09): the mock never
+ * answers it, so VS Code quits while its turn works, and phase 2 finds the session interrupted.
+ */
+export const HANGING = 'Integration prompt C: work until VS Code closes.';
+
+/**
  * The turn log of the mock LLM, written as JSON by mock.ts. `finished`: the answer went out to
- * its end; `aborted`: the client closed the connection before.
- * @typedef {{ title: boolean, prompts: ('a' | 'b')[], aborted: boolean, finished: boolean }} MockTurn
+ * its end; `aborted`: the client closed the connection before; `hanging`: a turn of `HANGING`.
+ * @typedef {{ title: boolean, prompts: ('a' | 'b')[], hanging: boolean, aborted: boolean, finished: boolean }} MockTurn
  * @typedef {{ turns: MockTurn[], released: boolean }} MockLog
  */

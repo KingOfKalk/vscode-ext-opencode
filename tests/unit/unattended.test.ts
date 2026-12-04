@@ -418,4 +418,40 @@ describe('UnattendedResponder', () => {
     await flush();
     expect(replies()).toEqual(['per_0 once', 'per_1 once', 'per_2 once', 'per_3 once']);
   });
+
+  it('SPEC-INST-07: the requests of an unattended session interrupted by an instance end are withdrawn, never approved; the mode stays', async () => {
+    snapshot([
+      session('ses_a', { metadata: UNATTENDED }),
+      session('ses_b', { metadata: UNATTENDED }),
+    ]);
+    startAll();
+    auto = false;
+    connected = false;
+    ask('per_1');
+    ask('per_2', 'ses_b');
+    await flush();
+    expect(sent).toEqual([]);
+    // A new instance: its snapshot still lists the requests; the recovery marks both sessions
+    // interrupted in the same batch, before any scan of the responder.
+    connected = true;
+    store.batch(() => {
+      snapshot(
+        [session('ses_a', { metadata: UNATTENDED }), session('ses_b', { metadata: UNATTENDED })],
+        [request('per_1'), request('per_2', 'ses_b')],
+      );
+      store.markInterrupted(['ses_a', 'ses_b']);
+    });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(store.permissions()).toEqual([]);
+    // The mode is neither switched off nor written: still unattended after Continue.
+    expect(modes.isUnattended('ses_a')).toBe(true);
+    expect(metadata.size).toBe(0);
+    // Continue starts a new turn; its first request is approved as before.
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    auto = true;
+    ask('per_3');
+    await flush();
+    expect(replies()).toEqual(['per_3 once']);
+  });
 });

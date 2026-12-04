@@ -3,14 +3,18 @@
 // does, through commands, and observes only logs, `window.tabGroups`, commands and the turn log of
 // the mock (decision 7 of #14): the .vsix has no test API. The driver runs it; run.mjs bundles
 // both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
-// profile (the restore assertions follow with #83). Each phase ends by quitting VS Code.
+// profile: the chat editors come back, the session that worked is interrupted (SPEC-INST-07, -09).
+// Each phase ends by quitting VS Code.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEW_TYPES, VIEWS } from '../../src/ids';
 import type { CheckResult } from '../smoke/results.mjs';
-import { FILES, type MockLog, OPENCODE_VERSION, PROMPTS } from './shared.mjs';
+import { FILES, HANGING, type MockLog, OPENCODE_VERSION, PROMPTS } from './shared.mjs';
+
+/** The chat editors per group at the end of phase 1, for phase 2. */
+const LAYOUT = 'layout.json';
 
 /** The suite is in `driver/` of the directory that run.mjs made for this run. */
 const DIR = dirname(__dirname);
@@ -161,18 +165,23 @@ const SEND_WAIT_MS = 15_000;
  * never repeated, and the check fails if the mock got a prompt twice (`exactlyOnce`).
  */
 async function sendPrompt(key: keyof typeof PROMPTS): Promise<void> {
-  for (let attempt = 1; turnOf(key) === undefined; attempt++) {
+  await sendText(key, PROMPTS[key], () => turnOf(key) !== undefined);
+}
+
+/** `sendPrompt` for any text: `reached` says whether its turn is at the mock. */
+async function sendText(name: string, text: string, reached: () => boolean): Promise<void> {
+  for (let attempt = 1; !reached(); attempt++) {
     if (attempt > SEND_TRIES) {
-      throw new Error(`prompt ${key} did not reach the mock LLM in ${String(SEND_TRIES)} tries`);
+      throw new Error(`prompt ${name} did not reach the mock LLM in ${String(SEND_TRIES)} tries`);
     }
-    await vscode.env.clipboard.writeText(PROMPTS[key]);
+    await vscode.env.clipboard.writeText(text);
     await execute(COMMANDS.chatFocusInput);
     await sleep(500);
     await execute('editor.action.clipboardPasteAction');
     await sleep(500);
     await execute(COMMANDS.chatSend);
     const wait = Date.now() + SEND_WAIT_MS;
-    while (turnOf(key) === undefined && Date.now() < wait) await sleep(100);
+    while (!reached() && Date.now() < wait) await sleep(100);
   }
 }
 
@@ -250,6 +259,34 @@ async function openAgainFocuses(): Promise<void> {
   );
 }
 
+/** The chat editors per group, in the order of the groups: `[2, 1]` is 2, then 1. */
+const perGroup = () => {
+  const counts = new Map<vscode.ViewColumn, number>();
+  for (const { group } of chatTabs()) counts.set(group, (counts.get(group) ?? 0) + 1);
+  return [...counts.entries()].sort(([a], [b]) => a - b).map(([, count]) => count);
+};
+
+/**
+ * SPEC-INST-07, SPEC-INST-09: a third chat editor, in the active group, whose turn still works
+ * when VS Code quits (the mock never answers it). Three editors in two groups.
+ */
+async function thirdEditorWorks(): Promise<void> {
+  await execute(COMMANDS.sessionNew);
+  await until(
+    `three chat editors are open in two groups: ${describeTabs()}`,
+    () => chatTabs().length === 3 && perGroup().length === 2,
+  );
+  await sendText('C', HANGING, () => mockLog().turns.some((turn) => turn.hanging));
+  // OpenCode names the session while the turn works.
+  await until(`every tab shows its session title: ${describeTabs()}`, () =>
+    chatTabs().every(({ label }) => label === 'Mock title'),
+  );
+  // The turn started before the model was asked; the running set took it with that change.
+  await sleep(1000);
+  // The layout phase 2 must find again (SPEC-INST-09 AC-1).
+  writeFileSync(join(DIR, LAYOUT), JSON.stringify(perGroup()));
+}
+
 /** SPEC-CHAT-01 AC-3: no terminal for any of this. */
 function noTerminal(): Promise<void> {
   assert.deepEqual(
@@ -269,11 +306,26 @@ async function startsByItself(): Promise<void> {
   await instanceRuns();
 }
 
-/** Phase 2: VS Code kept both chat editors in their groups. What they show is #83's. */
+/** Phase 2 (SPEC-INST-09 AC-1): the three chat editors are back, in the groups of phase 1. */
 async function editorsComeBack(): Promise<void> {
+  const before = JSON.parse(readFileSync(join(DIR, LAYOUT), 'utf8')) as number[];
   await until(
-    `two chat editors are back in two groups: ${describeTabs()}`,
-    () => chatTabs().length === 2 && new Set(chatTabs().map(({ group }) => group)).size === 2,
+    `the chat editors are back as ${JSON.stringify(before)}: ${describeTabs()}`,
+    () => JSON.stringify(perGroup()) === JSON.stringify(before),
+  );
+  // Each shows a session: the title its tab had, not the title of a fresh editor.
+  await until(`every tab shows its session title: ${describeTabs()}`, () =>
+    chatTabs().every(({ label }) => label === 'Mock title'),
+  );
+}
+
+/**
+ * Phase 2 (SPEC-INST-07 AC-1): the session whose turn worked when VS Code quit is interrupted;
+ * the two that had ended are not. The suite sees no webview: the log says how many.
+ */
+function workingOneInterrupted(): Promise<void> {
+  return until('one session is marked interrupted', () =>
+    ownLog().includes('Sessions interrupted when OpenCode ended: 1'),
   );
 }
 
@@ -294,10 +346,21 @@ const CHECKS: Record<string, Check[]> = {
       openAgainFocuses,
     ],
     ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
+    [
+      'a third chat editor in a group works when VS Code quits (SPEC-INST-07, -09)',
+      thirdEditorWorks,
+    ],
   ],
   '2': [
     ['after a restart OpenCode starts again without a command (SPEC-INST-09)', startsByItself],
-    ['after a restart both chat editors are back in their groups', editorsComeBack],
+    [
+      'after a restart the 3 chat editors are back in their 2 groups (SPEC-INST-09 AC-1)',
+      editorsComeBack,
+    ],
+    [
+      'the session that worked when VS Code quit is interrupted (SPEC-INST-07 AC-1)',
+      workingOneInterrupted,
+    ],
   ],
 };
 

@@ -193,6 +193,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'interrupted',
+    state: 'the session worked when OpenCode ended',
+    steps: states.INTERRUPTED,
+    scope: 'chat.input-area',
+  },
+  {
     name: 'approval',
     state: 'a session run unattended, the list of approval modes open',
     steps: states.APPROVAL,

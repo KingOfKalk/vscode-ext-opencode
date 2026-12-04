@@ -36,10 +36,11 @@ export function displayStatus(input: StatusInput): DisplayStatus {
   // Set by the review manager while the session has unresolved changes (SPEC-CHG-06).
   if (input.flags.has('review')) return 'waiting-review';
   if (input.server === 'busy' || input.server === 'retry') return 'working';
+  // Set after an instance end (SPEC-INST-07, instance/recovery.ts). Before the outcome: a killed
+  // turn leaves the outcome of the turn before, which says nothing about this one.
+  if (input.flags.has('interrupted')) return 'interrupted';
   if (input.outcome === 'failed') return 'error';
   if (input.outcome === 'interrupted') return 'cancelled';
-  // Set by the instance manager after an instance end (SPEC-INST-07).
-  if (input.flags.has('interrupted')) return 'interrupted';
   if (input.outcome === 'succeeded' && input.flags.has('unseen')) return 'done';
   return 'idle';
 }

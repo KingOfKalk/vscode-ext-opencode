@@ -320,6 +320,45 @@ export class SessionStore {
     this.flush();
   }
 
+  /**
+   * SPEC-INST-07, after an instance end: marks `candidates` interrupted, those the store knows that
+   * do not run now. Their pending permission requests and forms are withdrawn (after a restart
+   * OpenCode has none; a resync may still list some): nobody answers them, unattended mode
+   * included. Returns the IDs it marked, each once.
+   */
+  markInterrupted(candidates: Iterable<string>): string[] {
+    const marked: string[] = [];
+    this.batch(() => {
+      const { state } = this;
+      for (const id of new Set(candidates)) {
+        if (!state.sessions.has(id) || this.serverStatus(id) !== 'idle') continue;
+        state.flags.set(id, (state.flags.get(id) ?? new Set<Flag>()).add('interrupted'));
+        state.touch('flags', id);
+        marked.push(id);
+      }
+      const sessions = new Set(marked);
+      const permissions = [...state.permissions.values()].filter((request) =>
+        sessions.has(request.sessionID),
+      );
+      const forms = [...state.forms.values()].filter((form) => sessions.has(form.sessionID));
+      if (permissions.length === 0 && forms.length === 0) return;
+      // Before they are deleted: their records go with the change (`settled`).
+      state.withdraw(
+        permissions.map((request) => request.id),
+        forms.map((form) => form.id),
+      );
+      for (const request of permissions) {
+        state.permissions.delete(request.id);
+        state.touch('permissions', request.sessionID);
+      }
+      for (const form of forms) {
+        state.forms.delete(form.id);
+        state.touch('forms', form.sessionID);
+      }
+    });
+    return marked;
+  }
+
   /** The chat editor of the session is the active editor: its finished turns are not "done". */
   setActiveSession(sessionID: string | undefined): void {
     this.state.activeSession = sessionID;

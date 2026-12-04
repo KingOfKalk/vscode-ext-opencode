@@ -207,6 +207,22 @@ describe('SessionsView', () => {
       expect(item.iconPath).toMatchObject({ id: 'sync~spin', color: { id: 'charts.blue' } });
     });
 
+    it('gives an interrupted session the context of its inline Continue (SPEC-INST-07)', () => {
+      fill(session('I', NOW), session('S', NOW - 1));
+      store.setFlag('I', 'interrupted', true);
+      vi.advanceTimersByTime(300);
+      const items = rows().map((row) => treeView().provider.getTreeItem(row as never));
+      expect(items.map((item) => [item.id, item.contextValue])).toEqual([
+        ['I', 'session.interrupted'],
+        ['S', 'session'],
+      ]);
+      // Continued: a new turn clears it, and the row goes back to the plain context.
+      store.applyEvent({ type: 'session.execution.started', data: { sessionID: 'I' }, raw: {} });
+      vi.advanceTimersByTime(300);
+      const row = rows().find((each) => each.id === 'I');
+      expect(treeView().provider.getTreeItem(row as never).contextValue).toBe('session');
+    });
+
     it('exposes the rows for the Quick Pick', () => {
       fill(session('S', NOW));
       vi.advanceTimersByTime(300);

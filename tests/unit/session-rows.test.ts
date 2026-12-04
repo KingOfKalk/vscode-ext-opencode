@@ -316,4 +316,19 @@ describe('status icons and words (SPEC-SES-01, SPEC-PLAT-03)', () => {
       ]),
     );
   });
+
+  it('SPEC-INST-07: an interrupted session says why in its tooltip, in English and German', () => {
+    const source = store([
+      { id: 'cut', updated: NOW },
+      { id: 'ok', updated: NOW - MINUTE },
+    ]);
+    source.setFlag('cut', 'interrupted', true);
+    const [cut, ok] = rows(source);
+    expect(cut?.status).toBe('interrupted');
+    // Escaped Markdown: the full stop comes with a backslash.
+    expect(cut?.tooltip).toContain('Interrupted when OpenCode stopped');
+    expect(ok?.tooltip).not.toContain('Interrupted when');
+    const [german] = rows(source, inGerman, 'de');
+    expect(german?.tooltip).toContain('Unterbrochen, als OpenCode beendet wurde');
+  });
 });

@@ -835,15 +835,104 @@ describe('the session status (SPEC-API-06)', () => {
       ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }),
     );
     expect(store.displayStatus('ses_1')).toBe('cancelled');
+    // SPEC-INST-07: the flag goes before the outcome, which is that of the turn before a kill.
     store.setFlag('ses_1', 'interrupted', true);
-    expect(store.displayStatus('ses_1')).toBe('cancelled');
+    expect(store.displayStatus('ses_1')).toBe('interrupted');
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+    );
+    // A new turn cleared it.
+    expect(store.displayStatus('ses_1')).toBe('error');
+    store.setFlag('ses_1', 'interrupted', true);
+    expect(store.displayStatus('ses_1')).toBe('interrupted');
+    store.setFlag('ses_1', 'interrupted', false);
+    expect(store.displayStatus('ses_1')).toBe('error');
     apply(
       ev('session.execution.started', { sessionID: 'ses_1' }),
       ev('session.execution.succeeded', { sessionID: 'ses_1' }),
     );
-    expect(store.displayStatus('ses_1')).toBe('interrupted');
-    store.setFlag('ses_1', 'interrupted', false);
     expect(store.displayStatus('ses_1')).toBe('done');
+  });
+
+  it('SPEC-INST-07: any new message or turn clears "interrupted"; working and waiting go first', () => {
+    apply(create('ses_1'), create('ses_2'));
+    store.setFlag('ses_1', 'interrupted', true);
+    store.setFlag('ses_2', 'interrupted', true);
+    apply(
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_1',
+        inboxID: 'msg_1',
+        item: { type: 'user', delivery: 'steer', payload: { text: 'go on' } },
+      }),
+    );
+    expect(store.hasFlag('ses_1', 'interrupted')).toBe(false);
+    expect(store.hasFlag('ses_2', 'interrupted')).toBe(true);
+    apply(ev('session.execution.started', { sessionID: 'ses_2' }));
+    expect(store.hasFlag('ses_2', 'interrupted')).toBe(false);
+    expect(store.displayStatus('ses_2')).toBe('working');
+  });
+
+  it('SPEC-INST-07: a turn that ends `interrupted` with the reason `shutdown` (a reject without a message) is cancelled, never interrupted', () => {
+    apply(create('ses_1'));
+    apply(
+      ev('session.execution.started', { sessionID: 'ses_1' }),
+      ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'shutdown' }),
+    );
+    expect(store.hasFlag('ses_1', 'interrupted')).toBe(false);
+    expect(store.displayStatus('ses_1')).toBe('cancelled');
+  });
+
+  describe('markInterrupted (SPEC-INST-07)', () => {
+    const snapshotOf = (ids: string[], active: string[], permissions: Json[] = []) =>
+      store.applySnapshot(
+        emptySnapshot({
+          sessions: ids.map((id) => sessionJson(id)),
+          active: Object.fromEntries(active.map((id) => [id, { type: 'running' }])),
+          permissions,
+        }),
+      );
+
+    it('marks known idle sessions once, skips running and unknown ones, and withdraws their requests', () => {
+      snapshotOf(
+        ['ses_1', 'ses_2', 'ses_3'],
+        ['ses_2'],
+        [
+          { id: 'per_1', sessionID: 'ses_1', action: 'read', resources: [] },
+          { id: 'per_3', sessionID: 'ses_3', action: 'read', resources: [] },
+        ],
+      );
+      const changes: StoreChange[] = [];
+      store.onDidChange((change) => changes.push(change));
+      expect(store.markInterrupted(['ses_1', 'ses_2', 'ses_x', 'ses_1'])).toEqual(['ses_1']);
+      expect(store.displayStatus('ses_1')).toBe('interrupted');
+      expect(store.displayStatus('ses_2')).toBe('working');
+      expect(store.permissions().map((request) => request.id)).toEqual(['per_3']);
+      // One change, with the withdrawal: the prompts go, nobody answers them.
+      expect(changes).toHaveLength(1);
+      expect(changes[0]?.withdrawn.permissions).toEqual(['per_1']);
+      expect(changes[0]?.settled.map(({ how }) => how)).toEqual(['withdrawn']);
+    });
+
+    it('0, 1 and 200 candidates', () => {
+      const ids = Array.from({ length: 200 }, (_, index) => `ses_${String(index)}`);
+      snapshotOf(ids, []);
+      expect(store.markInterrupted([])).toEqual([]);
+      expect(store.markInterrupted(['ses_0'])).toEqual(['ses_0']);
+      expect(store.markInterrupted(ids)).toHaveLength(200);
+      expect(ids.every((id) => store.displayStatus(id) === 'interrupted')).toBe(true);
+    });
+
+    it('the flag stays through a resync and goes with a deleted session', () => {
+      snapshotOf(['ses_1', 'ses_2'], []);
+      store.markInterrupted(['ses_1', 'ses_2']);
+      snapshotOf(['ses_1', 'ses_2'], []);
+      expect(store.hasFlag('ses_1', 'interrupted')).toBe(true);
+      apply(ev('session.deleted', { sessionID: 'ses_2' }));
+      expect(store.hasFlag('ses_2', 'interrupted')).toBe(false);
+      snapshotOf(['ses_1'], []);
+      expect(store.hasFlag('ses_1', 'interrupted')).toBe(true);
+    });
   });
 
   it('AC-2: a session that finished in a background tab is done until the user looks at it', () => {

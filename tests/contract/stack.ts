@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
 import { ProviderCheck } from '../../src/api/providers';
+import { ChatActionRunner } from '../../src/chat/actions';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
+import { type Persisted, SessionRecovery } from '../../src/instance/recovery';
 import { Logger } from '../../src/log/logger';
 import type { AssistantMessage } from '../../src/store/model';
 import { SessionStore } from '../../src/store/store';
 import { cliEnvironment, KEY_VARIABLE, prepare, type Sandbox, sleep } from './harness';
 import type { MockLlm } from './mock-llm';
+import { format } from '../unit/l10n-format';
 
 const closers: (() => Promise<void> | void)[] = [];
 
@@ -72,6 +75,21 @@ export interface Setup {
   states: ConnectionState[];
   /** Every change of the connection state, with the time it was published. */
   transitions: { state: ConnectionState; at: number }[];
+  /** Interrupted sessions and the session side of Stop and Restart (SPEC-INST-07, -08). */
+  recovery: SessionRecovery;
+  /** Send, Stop, Retry and Continue, as the chat editors run them. */
+  actions: ChatActionRunner;
+}
+
+/** A workspace state value in memory. */
+class Memory<T> implements Persisted<T> {
+  value: T | undefined;
+  load(): unknown {
+    return this.value;
+  }
+  save(value: T | undefined): void {
+    this.value = value;
+  }
 }
 
 /**
@@ -110,7 +128,16 @@ export async function connect(
   });
   const db = join(sandbox.root, 'storage', 'opencode.db');
   mkdirSync(join(db, '..'), { recursive: true });
+  // As host.ts: the recovery comes after the manager and the connection, which call it.
+  const late: { recovery?: SessionRecovery; connection?: Connection } = {};
   const manager = new InstanceManager({
+    beforeStop: async () => {
+      await late.recovery?.prepareStop(async (sessionID) => {
+        const client = late.connection?.client;
+        if (!client) throw new Error('not connected');
+        await client.interrupt(sessionID);
+      });
+    },
     isTrusted: () => true,
     check: () =>
       Promise.resolve({ ok: true, path: binary, shell: false, version, verdict: 'supported' }),
@@ -131,31 +158,54 @@ export async function connect(
   });
   const store = new SessionStore(logger);
   const network = new Network();
-  const connection = new Connection({ source: manager, store, log: logger, fetch: network.fetch });
+  const connected = new Connection({
+    source: manager,
+    store,
+    log: logger,
+    fetch: network.fetch,
+    afterSnapshot: (newInstance) => late.recovery?.afterSnapshot(newInstance),
+  });
+  const sessionRecovery = new SessionRecovery({
+    store,
+    source: manager,
+    running: new Memory<string[]>(),
+    stopped: new Memory<Record<string, number>>(),
+    log: logger,
+  });
+  late.connection = connected;
+  late.recovery = sessionRecovery;
+  const actions = new ChatActionRunner({
+    store,
+    client: () => (connected.state === 'connected' ? connected.client : undefined),
+    log: logger,
+    t: format,
+  });
   const states: ConnectionState[] = [];
   const transitions: { state: ConnectionState; at: number }[] = [];
-  connection.onDidChangeState((status) => {
+  connected.onDidChangeState((status) => {
     if (states.at(-1) === status.state) return;
     states.push(status.state);
     transitions.push({ state: status.state, at: Date.now() });
   });
   const providers = new ProviderCheck({
-    connection,
+    connection: connected,
     store,
     directory: () => sandbox.work,
     log: logger,
   });
   closers.push(async () => {
     providers.dispose();
-    connection.dispose();
+    actions.dispose();
+    connected.dispose();
     await manager.dispose();
+    await sessionRecovery.dispose();
   });
   await manager.start();
-  await until('the connection is connected', () => connection.state === 'connected');
+  await until('the connection is connected', () => connected.state === 'connected');
   return {
     manager,
     store,
-    connection,
+    connection: connected,
     providers,
     network,
     mock,
@@ -163,6 +213,8 @@ export async function connect(
     lines,
     states,
     transitions,
+    recovery: sessionRecovery,
+    actions,
     second: () => {
       const instance = manager.instance;
       if (!instance) throw new Error('no instance');

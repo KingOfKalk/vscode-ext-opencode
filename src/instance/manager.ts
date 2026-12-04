@@ -1,4 +1,4 @@
-// The state machine of the own instance (SPEC-INST-02, -06, -10; state model of
+// The state machine of the own instance (SPEC-INST-02, -06, -08, -10; state model of
 // instance-lifecycle.md). No VS Code API here: the binary check, the spawn and the trust state
 // come in as functions, so the unit tests drive it with fakes and fake timers.
 import type { CheckedBinary, CheckFailure, CheckOutcome } from './binary';
@@ -16,15 +16,29 @@ export const RESTART_DELAYS_MS = [1_000, 5_000, 15_000] as const;
 export const MAX_CRASHES = 3;
 export const CRASH_WINDOW_MS = 120_000;
 
+/** The states in which there is a process, or one is on its way: a Stop has something to end. */
+const ACTIVE: ReadonlySet<InstanceState> = new Set([
+  'checking',
+  'starting',
+  'running',
+  'restarting',
+]);
+
 export interface ManagerDeps {
   isTrusted(): boolean;
   /** Resolves the binary and checks its version (SPEC-INST-01); `signal` aborts on dispose. */
   check(signal: AbortSignal): Promise<CheckOutcome>;
   /**
    * Spawns and waits until the instance runs (SPEC-INST-03); throws a StartError. `signal` aborts
-   * on dispose: the process is ended before the promise settles.
+   * on dispose or a Stop: the process is ended before the promise settles.
    */
   spawn(binary: CheckedBinary, signal: AbortSignal): Promise<RunningInstance>;
+  /**
+   * SPEC-INST-08: runs before a requested stop ends the running process (cancel the working
+   * sessions, children first, at most 3 s, then clear the running set). It must end by itself; a
+   * crash of the process meanwhile ends the wait for it.
+   */
+  beforeStop?(instance: RunningInstance): Promise<void>;
   log: {
     info(message: string): void;
     warn(message: string): void;
@@ -46,6 +60,12 @@ export class InstanceManager {
   private running: RunningInstance | undefined;
   private binary: CheckedBinary | undefined;
   private pending: Promise<RunningInstance | undefined> | undefined;
+  /** Aborts the check, start or restart wait that `pending` runs (a Stop). */
+  private launchAbort: AbortController | undefined;
+  /** The Stop under way (SPEC-INST-08): a second Stop, and a Restart, join it. */
+  private stopping: Promise<void> | undefined;
+  /** Counts Stop and Restart requests: a Restart starts only if no request came after it. */
+  private requests = 0;
   private readonly listeners = new Set<Listener>();
   private crashes: number[] = [];
   private streak = 0;
@@ -78,6 +98,11 @@ export class InstanceManager {
     return this.binary;
   }
 
+  /** A Stop or the stop of a Restart is under way (SPEC-INST-08). */
+  get isStopping(): boolean {
+    return this.stopping !== undefined;
+  }
+
   onDidChangeState(listener: Listener): { dispose(): void } {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -86,6 +111,7 @@ export class InstanceManager {
   /**
    * First use (SPEC-INST-02): starts the instance unless it runs or starts already. Undefined if
    * the workspace is not trusted (SPEC-INST-10), after a failure (until `retry`) or once disposed.
+   * While a Stop is under way, it starts once the Stop is over.
    */
   start(): Promise<RunningInstance | undefined> {
     if (this.disposed) return Promise.resolve(undefined);
@@ -93,12 +119,15 @@ export class InstanceManager {
       this.setState('untrusted');
       return Promise.resolve(undefined);
     }
+    if (this.stopping) return this.stopping.then(() => this.start());
     if (this.running) return Promise.resolve(this.running);
     if (this.pending) return this.pending;
     if (this.current === 'failed') return Promise.resolve(undefined);
     // Stopped goes straight to Starting with the binary checked before.
     const binary = this.current === 'stopped' ? this.binary : undefined;
-    return this.track(binary ? this.launch(binary) : this.checkAndLaunch());
+    return this.track((signal) =>
+      binary ? this.launch(binary, signal) : this.checkAndLaunch(signal),
+    );
   }
 
   /** "Retry" and "Restart" after a failure: check again and start, with a new crash count. */
@@ -113,7 +142,32 @@ export class InstanceManager {
     this.streak = 0;
     this.lastFailure = undefined;
     // Failed goes to Checking (state model); the binary may have been fixed in the meantime.
-    return this.track(this.checkAndLaunch());
+    return this.track((signal) => this.checkAndLaunch(signal));
+  }
+
+  /**
+   * "Stop Server" (SPEC-INST-08): ends the instance on request. A check or start under way is
+   * aborted, a restart waiting for its back-off does not happen; a running instance first gets
+   * `beforeStop`, then ends as in SPEC-INST-05. The state becomes `stopped`, from which any use
+   * starts again. A second Stop joins the first; without an instance it does nothing.
+   */
+  stop(): Promise<void> {
+    this.requests++;
+    return this.endInstance();
+  }
+
+  /**
+   * "Restart Server" (SPEC-INST-08): stop, then start, with a new crash count. A Stop that comes
+   * while it runs wins: nothing starts. After a failure it checks the binary again, as Retry does.
+   */
+  async restart(): Promise<RunningInstance | undefined> {
+    if (this.disposed) return undefined;
+    const request = ++this.requests;
+    await this.endInstance();
+    if (this.disposed || request !== this.requests) return undefined;
+    this.crashes = [];
+    this.streak = 0;
+    return this.current === 'failed' ? this.retry() : this.start();
   }
 
   /**
@@ -153,18 +207,63 @@ export class InstanceManager {
     this.listeners.clear();
   }
 
-  private track(work: Promise<RunningInstance | undefined>): Promise<RunningInstance | undefined> {
-    const pending = work.finally(() => {
+  private endInstance(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.stopping) return this.stopping;
+    const stopping = this.runStop().finally(() => {
+      if (this.stopping === stopping) this.stopping = undefined;
+    });
+    this.stopping = stopping;
+    return stopping;
+  }
+
+  private async runStop(): Promise<void> {
+    const active = ACTIVE.has(this.current);
+    // A restart waiting for its back-off, a check or a start: none of them goes on. Their process,
+    // if one was spawned, ends before `pending` settles.
+    this.cancelRestart?.();
+    this.launchAbort?.abort();
+    await this.pending?.catch(() => undefined);
+    if (this.disposed) return;
+    const running = this.running;
+    if (running) {
+      this.deps.log.info('Stopping OpenCode on request');
+      if (this.deps.beforeStop) {
+        // A crash meanwhile ends the wait: there is nothing left to cancel.
+        await Promise.race([
+          this.deps.beforeStop(running).catch((error: unknown) => {
+            this.deps.log.error('Preparing the stop failed', error);
+          }),
+          running.exited,
+        ]);
+      }
+      if (this.disposed) return;
+      this.running = undefined;
+      await running.stop();
+      if (this.disposed) return;
+      this.deps.log.info('OpenCode stopped');
+    }
+    if (running || active) this.setState('stopped');
+  }
+
+  private track(
+    work: (signal: AbortSignal) => Promise<RunningInstance | undefined>,
+  ): Promise<RunningInstance | undefined> {
+    const launch = new AbortController();
+    this.launchAbort = launch;
+    const pending = work(AbortSignal.any([this.abort.signal, launch.signal])).finally(() => {
       if (this.pending === pending) this.pending = undefined;
+      if (this.launchAbort === launch) this.launchAbort = undefined;
     });
     this.pending = pending;
     return pending;
   }
 
-  private async checkAndLaunch(): Promise<RunningInstance | undefined> {
+  private async checkAndLaunch(signal: AbortSignal): Promise<RunningInstance | undefined> {
     this.setState('checking');
-    const outcome = await this.deps.check(this.abort.signal);
-    if (this.disposed) return undefined;
+    const outcome = await this.deps.check(signal);
+    // Disposed, or a Stop came: no failure, nothing starts.
+    if (this.disposed || signal.aborted) return undefined;
     if (!outcome.ok) {
       this.fail(outcome.failure);
       return undefined;
@@ -176,16 +275,19 @@ export class InstanceManager {
       verdict: outcome.verdict,
     };
     this.binary = binary;
-    return this.launch(binary);
+    return this.launch(binary, signal);
   }
 
-  private async launch(binary: CheckedBinary): Promise<RunningInstance | undefined> {
+  private async launch(
+    binary: CheckedBinary,
+    signal: AbortSignal,
+  ): Promise<RunningInstance | undefined> {
     this.setState('starting');
     let instance: RunningInstance;
     try {
-      instance = await this.deps.spawn(binary, this.abort.signal);
+      instance = await this.deps.spawn(binary, signal);
     } catch (error) {
-      if (this.disposed) return undefined;
+      if (this.disposed || signal.aborted) return undefined;
       if (error instanceof StartError) {
         this.fail(error.failure);
       } else {
@@ -197,7 +299,7 @@ export class InstanceManager {
       }
       return undefined;
     }
-    if (this.disposed) {
+    if (this.disposed || signal.aborted) {
       await instance.stop();
       return undefined;
     }
@@ -220,6 +322,13 @@ export class InstanceManager {
   private exited(instance: RunningInstance, exit: ExitInfo): void {
     if (this.disposed || this.running !== instance) return;
     this.running = undefined;
+    if (this.stopping) {
+      // It ended by itself while a Stop prepared its end: the Stop goes on, nothing restarts.
+      this.deps.log.warn(
+        `OpenCode exited during the stop (${exit.signal ?? `exit code ${String(exit.code)}`})`,
+      );
+      return;
+    }
     const tail = instance.stderrTail();
     // The server output itself stays in "OpenCode Server" (SPEC-PLAT-04, SPEC-INST-13).
     this.deps.log.error(
@@ -240,7 +349,7 @@ export class InstanceManager {
     this.deps.log.info(`Restarting OpenCode in ${String(delay / 1000)} s`);
     this.setState('restarting');
     const binary = this.binary;
-    void this.track(
+    void this.track((signal) =>
       new Promise<boolean>((resolveWait) => {
         this.cancelRestart = () => {
           clearTimeout(this.restartTimer);
@@ -249,7 +358,9 @@ export class InstanceManager {
         this.restartTimer = setTimeout(() => resolveWait(true), delay);
       }).then((go) => {
         this.cancelRestart = undefined;
-        return go && binary && !this.disposed ? this.launch(binary) : undefined;
+        return go && binary && !this.disposed && !signal.aborted
+          ? this.launch(binary, signal)
+          : undefined;
       }),
     );
   }

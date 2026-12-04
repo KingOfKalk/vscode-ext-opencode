@@ -767,6 +767,24 @@ export const APPROVAL: Step[] = [
   },
 ];
 
+/** A session that worked when OpenCode ended (SPEC-INST-07): the notice with Continue. */
+export const INTERRUPTED: Step[] = [
+  send(
+    'the instance ended while the session worked',
+    init({
+      session: session({
+        status: 'interrupted',
+        statusText: 'Interrupted',
+        icon: 'debug-disconnect',
+      }),
+      messages: [
+        user('msg_1', 'Refactor the store'),
+        assistant('msg_2', [text('I changed the store and', 'incomplete')], { incomplete: true }),
+      ],
+    }),
+  ),
+];
+
 /** A deleted session. */
 export const DELETED: Step[] = [
   send('the session was deleted', init({ session: session({ presence: 'deleted' }) })),

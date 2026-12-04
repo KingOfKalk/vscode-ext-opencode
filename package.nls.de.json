@@ -33,5 +33,8 @@
   "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
   "command.pending.deny.title": "Berechtigungsanfrage ablehnen",
   "command.session.quickPick.title": "Sitzungen anzeigen",
-  "command.session.setApprovalMode.title": "Freigabemodus festlegen"
+  "command.session.setApprovalMode.title": "Freigabemodus festlegen",
+  "command.instance.stop.title": "Server beenden",
+  "command.instance.restart.title": "Server neu starten",
+  "command.chat.continueInterrupted.title": "Unterbrochene Sitzung fortsetzen"
 }
