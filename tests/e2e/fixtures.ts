@@ -1083,6 +1083,21 @@ const answer = (parts: ViewPart[]): ViewMessage => ({
   parts,
 });
 
+/** Two code blocks, for the check mark after Copy (issue #107): one click, then another block. */
+const TWO_BLOCKS = 'Two commands:\n\n```sh\nnpm run build\n```\n\n```sh\nnpm test\n```\n';
+
+/**
+ * A click on Copy of the code block `index`: the pointer goes over the block (Copy shows on
+ * hover), the click shows the check mark and "Copied" for 2 s.
+ */
+async function clickCopy(page: Page, index: number): Promise<void> {
+  const block = page.locator('[data-oc-id="chat.code-block"]').nth(index);
+  await block.hover();
+  const copy = block.locator('[data-oc-id="chat.copy-code"]');
+  await copy.click();
+  await expect(copy).toHaveAttribute('data-oc-state', 'copied');
+}
+
 /**
  * Every colour of text the style sheets set, for axe (issue #99): every token of the highlighter in
  * code blocks, the error of a failed call, an action error and a draft that is too long.
@@ -1103,6 +1118,15 @@ const colours: Fixture = {
     {
       label: 'tokens of Python, YAML, Markdown, Ruby and C',
       message: patch({ messages: [answer([{ kind: 'text', text: MORE_TOKENS, state: 'done' }])] }),
+    },
+    {
+      label: 'two code blocks, Copy clicked on the first',
+      message: patch({ messages: [answer([{ kind: 'text', text: TWO_BLOCKS, state: 'done' }])] }),
+      act: (page) => clickCopy(page, 0),
+    },
+    {
+      label: 'two code blocks, Copy clicked on the second as well',
+      act: (page) => clickCopy(page, 1),
     },
     {
       label: 'the error of a failed call',

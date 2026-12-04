@@ -2,9 +2,11 @@
 // lets through. The browser part runs in CI (`E2E`); this is the part that needs no browser.
 import { describe, expect, it } from 'vitest';
 import {
+  backgroundOf,
   colourVariables,
   computedOf,
   coloursIn,
+  contrastRatio,
   isAllowedColour,
   loudPalette,
   parseComputed,
@@ -110,5 +112,43 @@ describe('colour check', () => {
     expect(strayColours([{ ...native, value: 'rgb(255, 0, 0)', native: true }], palette)).toEqual(
       [],
     );
+  });
+});
+
+describe('contrast of an icon (issue #107)', () => {
+  const rgb = (hex: string) => computedOf(hex);
+
+  it('is 21 for black on white, 1 for a colour on itself, the same either way round', () => {
+    expect(contrastRatio(rgb('#000000'), rgb('#ffffff'))).toBe(21);
+    expect(contrastRatio(rgb('#ffffff'), rgb('#000000'))).toBe(21);
+    expect(contrastRatio(rgb('#73c991'), rgb('#73c991'))).toBe(1);
+  });
+
+  it('measures the green check of passed tests against the code block of each theme', () => {
+    // Dark Modern, High Contrast Dark, and Light Modern with the colour of passed tests (too light).
+    expect(contrastRatio(rgb('#73c991'), rgb('#2B2B2B'))).toBe(7.07);
+    expect(contrastRatio(rgb('#73c991'), rgb('#000000'))).toBe(10.49);
+    expect(contrastRatio(rgb('#73c991'), rgb('#F8F8F8'))).toBeLessThan(3);
+    // Light Modern with the git colour of untracked files, High Contrast Light with passed tests.
+    expect(contrastRatio(rgb('#007100'), rgb('#F8F8F8'))).toBe(5.88);
+    expect(contrastRatio(rgb('#007100'), rgb('#F2F2F2'))).toBe(5.58);
+  });
+
+  it('lays a colour with transparency over the background first', () => {
+    expect(contrastRatio({ r: 0, g: 0, b: 0, a: 0 }, rgb('#ffffff'))).toBe(1);
+    expect(contrastRatio({ r: 0, g: 0, b: 0, a: 1 }, rgb('#ffffff'))).toBe(21);
+  });
+
+  it('puts the layers of a background over each other, up to the first opaque one, over white', () => {
+    const layers = ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0.5)', 'rgb(255, 0, 0)', 'rgb(0, 0, 255)'];
+    // Half black over red; the blue is behind the opaque red and never drawn.
+    expect(backgroundOf(layers)).toEqual({ r: 127.5, g: 0, b: 0, a: 1 });
+    // No layer at all: the page's white.
+    expect(backgroundOf([])).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(backgroundOf(['rgba(0, 0, 0, 0)'])).toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    // A hover layer of a button over a code block: (#5a5d5e at 31 %) over #2B2B2B.
+    const hovered = backgroundOf(['rgba(90, 93, 94, 0.31)', 'rgb(43, 43, 43)']);
+    expect(hovered.r).toBeGreaterThan(43);
+    expect(hovered.r).toBeLessThan(90);
   });
 });

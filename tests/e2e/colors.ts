@@ -129,3 +129,50 @@ export function strayColours(found: readonly Found[], palette: Record<string, st
   }
   return [...stray].sort();
 }
+
+/** A colour `top` with transparency drawn over the opaque colour `below`. */
+export function compositeOver(top: Rgba, below: Rgba): Rgba {
+  const mix = (above: number, under: number) => above * top.a + under * (1 - top.a);
+  return { r: mix(top.r, below.r), g: mix(top.g, below.g), b: mix(top.b, below.b), a: 1 };
+}
+
+/**
+ * The layers a background is made of, from the element outwards (`computed` colours), laid over
+ * white: what the browser draws when none of them is opaque. Layers up to the first opaque one.
+ */
+export function backgroundOf(layers: readonly string[]): Rgba {
+  const used: Rgba[] = [];
+  for (const layer of layers) {
+    const colour = parseComputed(layer);
+    if (!colour || colour.a === 0) continue;
+    used.push(colour);
+    if (colour.a >= 1) break;
+  }
+  return used.reduceRight<Rgba>((below, layer) => compositeOver(layer, below), {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 1,
+  });
+}
+
+/** The relative luminance of an opaque colour (WCAG 2.x). */
+export function luminance({ r, g, b }: Rgba): number {
+  const channel = (value: number) => {
+    const share = value / 255;
+    return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+/**
+ * The contrast ratio of a colour to the background it is drawn on (WCAG 1.4.11 for an icon: at
+ * least 3). A colour with transparency is laid over the background first. Rounded to 2 places.
+ */
+export function contrastRatio(colour: Rgba, background: Rgba): number {
+  const [lighter = 0, darker = 0] = [
+    luminance(compositeOver(colour, background)),
+    luminance(background),
+  ].sort((a, b) => b - a);
+  return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100;
+}
