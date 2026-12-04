@@ -236,13 +236,20 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   }
   // The lease: stdin stays open and is never written to. A closed pipe must not throw.
   child.stdin.on('error', () => undefined);
+  // On Windows a failed spawn (e.g. a working directory longer than MAX_PATH) also fails the
+  // reads of stdout and stderr (`read ENOTCONN`, issue #85): without these listeners that is an
+  // uncaught exception in the extension host. The failure itself comes as the `error` of `child`.
+  child.stdout.on('error', () => undefined);
+  child.stderr.on('error', () => undefined);
 
   const tail: string[] = [];
-  createInterface({ input: child.stderr }).on('line', (line) => {
-    tail.push(line);
-    if (tail.length > STDERR_TAIL_LINES) tail.shift();
-    options.onLine?.(line, 'stderr');
-  });
+  createInterface({ input: child.stderr })
+    .on('line', (line) => {
+      tail.push(line);
+      if (tail.length > STDERR_TAIL_LINES) tail.shift();
+      options.onLine?.(line, 'stderr');
+    })
+    .on('error', () => undefined);
 
   let exit: ExitInfo | undefined;
   const exited = new Promise<ExitInfo>((resolveExit) => {
@@ -266,7 +273,7 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
     throw new StartError(failure);
   };
 
-  const stdout = createInterface({ input: child.stdout });
+  const stdout = createInterface({ input: child.stdout }).on('error', () => undefined);
   const first = await new Promise<{ line: string } | { failure: StartFailure } | { error: string }>(
     (resolveFirst) => {
       const timer = setTimeout(() => {

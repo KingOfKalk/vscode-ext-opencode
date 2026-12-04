@@ -13,7 +13,12 @@ import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { checkBinary, type Command } from '../../src/instance/binary';
 import { InstanceManager } from '../../src/instance/manager';
-import { type RunningInstance, type SpawnOptions, spawnInstance } from '../../src/instance/process';
+import {
+  type RunningInstance,
+  type SpawnOptions,
+  spawnInstance,
+  StartError,
+} from '../../src/instance/process';
 import {
   cleanUp,
   cliEnvironment,
@@ -461,16 +466,16 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
   });
 
   describe('NFR-ENV-02: workspace paths', () => {
-    it.each([
-      ['with spaces and non-ASCII characters', 'Mein Projekt – Größe 日本語 ✓'],
-      // Past MAX_PATH (260) on Windows, as a deep monorepo can be.
-      [
-        'of more than 300 characters',
-        Array.from({ length: 12 }, () => 'segment-of-24-characters').join('/'),
-      ],
-    ])('starts, opens a session and stops in a path %s', async (_what, relative) => {
-      const { sandbox } = await prepare();
-      const work = join(sandbox.root, ...relative.split('/'));
+    /** A folder below `root` whose full path has exactly `length` characters. */
+    function deepFolder(root: string, length: number): string {
+      let path = root;
+      while (path.length + 25 < length) path = join(path, 'segment-of-24-characters');
+      path = join(path, 'x'.repeat(length - path.length - 1));
+      expect(path).toHaveLength(length);
+      return path;
+    }
+
+    async function startsAndStops(sandbox: Sandbox, work: string): Promise<void> {
       mkdirSync(work, { recursive: true });
       const instance = await start(spawnOptions(sandbox, work));
       const created = await api(instance, 'POST', '/api/session', {
@@ -478,6 +483,46 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       });
       expect(created.status).toBe(200);
       expect(await instance.stop()).toEqual({ code: 0, signal: null });
+    }
+
+    it('starts, opens a session and stops in a path with spaces and non-ASCII characters', async () => {
+      const { sandbox } = await prepare();
+      await startsAndStops(sandbox, join(sandbox.root, 'Mein Projekt – Größe 日本語 ✓'));
     });
+
+    // Just below MAX_PATH (260) of Windows.
+    it('starts, opens a session and stops in a path of 240 characters', async () => {
+      const { sandbox } = await prepare();
+      await startsAndStops(sandbox, deepFolder(sandbox.root, 240));
+    });
+
+    it.skipIf(WINDOWS)(
+      'starts, opens a session and stops in a path of 400 characters',
+      async () => {
+        const { sandbox } = await prepare();
+        await startsAndStops(sandbox, deepFolder(sandbox.root, 400));
+      },
+    );
+
+    // Windows starts no process in a folder past MAX_PATH (CreateProcess): the start fails as
+    // spawnFailed, without an uncaught error and without a process left (issue #85).
+    it.runIf(WINDOWS)(
+      'fails to start as spawnFailed in a path of 400 characters (Windows, MAX_PATH)',
+      async () => {
+        const { sandbox } = await prepare();
+        const work = deepFolder(sandbox.root, 400);
+        mkdirSync(work, { recursive: true });
+        const error = await start(spawnOptions(sandbox, work)).then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+        expect(error).toBeInstanceOf(StartError);
+        const failure = (error as StartError).failure;
+        console.log(
+          `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
+        );
+        expect(failure.kind).toBe('spawnFailed');
+      },
+    );
   });
 });

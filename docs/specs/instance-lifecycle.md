@@ -138,12 +138,12 @@ Stopped is reached by the stop and restart commands (SPEC-INST-08) and when the 
 - Normal end: `deactivate()` closes stdin; if the process has not exited after 2 s, it sends SIGTERM, and after another 2 s SIGKILL.
 - Process tree: on Linux and macOS the instance leads its own process group (`detached`; the stdin lease does not depend on it). Signals go to the whole group, and when the instance exits, the rest of its group gets SIGKILL, so a launcher script cannot leave OpenCode behind. On Windows the SIGTERM step is `taskkill /PID <pid> /T /F`, which also ends the `cmd.exe` of a `.cmd` and its child.
 - Abnormal end (extension host crash or kill): the OS closes the pipe, OpenCode sees stdin EOF and exits within about 100 ms, taking its PTY children with it (spike F1). No extra watchdog is needed on Linux and macOS.
-- Windows: stdin EOF on parent death is expected but not spike-tested [VERIFY in CI on Windows]. Fallback if it fails: the extension writes the child PID to `<storageUri>/opencode/instance.pid` and kills a stale PID on the next start after checking that its command line is `opencode serve --stdio`.
+- Windows: when the parent dies, OpenCode and its children end (settled in CI, issue #85: OpenCode 2.4.3 on `windows-2025`, check `Lifecycle (windows)`, [run 47417195482](https://github.com/KingOfKalk/vscode-ext-opencode/actions/runs/47417195482), 2026-12-04, `tests/lifecycle/lifecycle.test.ts`). Closing stdin alone, without a signal, ended OpenCode with exit code 0 after 170 ms. After SIGKILL of a stand-in extension host, OpenCode and every process below it were gone after 25 ms with no shell tool running, 42 ms with one, 53 ms with 3 and 66 ms with 30 child processes of one shell tool, and 248 ms through a `.cmd` shim (`cmd.exe`, OpenCode, the shell tool). The tests do not tell apart whether stdin EOF or the job object into which Node puts the processes it spawns ends them after a kill; either way nothing is left, so the `instance.pid` fallback is not built. Stop and Restart through the instance manager, with a running shell tool, left no process either. macOS (`macos-26`, arm64, same run): 37 ms for stdin EOF, 43 to 130 ms after SIGKILL of the parent.
 - Running work is cancelled by the process end; sessions stay stored in the DB (OpenCode persists durably).
 
 **Acceptance criteria**
 
-- AC-1 Given a running turn, when the extension host process is killed with SIGKILL, then the OpenCode process and its shell children are gone within 1 s (Linux, macOS).
+- AC-1 Given a running turn, when the extension host process is killed with SIGKILL, then the OpenCode process and its shell children are gone within 1 s (Linux, macOS; Windows within 5 s, the bound of `Lifecycle (windows)`).
 - AC-2 Given a window is closed normally, then no OpenCode process of that window remains after 5 s.
 - AC-3 Given the window reopens, then all sessions of the workspace are listed again.
 
@@ -283,6 +283,7 @@ OpenCode keeps an execution claim for a turn that ended by shutdown, and no API 
 
 - `"extensionKind": ["workspace"]`. The extension host, and with it the instance, runs where the workspace is: local, DevContainer, Remote-SSH, WSL, Codespaces.
 - Local: Linux, macOS, Windows (x64, arm64 where OpenCode ships builds). Remote side: Linux only (NFR-ENV-02).
+- Windows: a workspace folder whose path is longer than MAX_PATH (260 characters) cannot be the working directory of the spawn (SPEC-INST-12): Windows starts no process there, and the start fails as `spawnFailed`, without an uncaught error: the reads of stdout and stderr fail too (`read ENOTCONN`) and are ignored (lifecycle test "fails to start as spawnFailed in a path of 400 characters", issue #85). A path of 240 characters, spaces and non-ASCII characters work; on Linux and macOS 400 characters work.
 - No port forwarding: the instance is reached on loopback from the extension host on the same side; the webview uses `postMessage` only.
 - DevContainer auto-forwarding: VSCode may auto-forward a detected listening port to the host. The port is random and password-protected; the user guide and example devcontainer.json (NFR-DOC-03, SPEC-DIST) set `"otherPortsAttributes": {"onAutoForward": "ignore"}`. The setting applies to every port not listed in `portsAttributes`, so the guide tells users to list the ports of their own services there. [VERIFY] still open: that VSCode detects loopback-only ports in containers; if not, the note is informational.
 
