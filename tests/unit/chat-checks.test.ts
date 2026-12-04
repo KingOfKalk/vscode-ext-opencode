@@ -10,7 +10,10 @@ import {
 } from '../../src/chat/checks';
 import {
   MAX_BLOCK_LENGTH,
+  MAX_ANSWER_LENGTH,
   MAX_FEEDBACK_LENGTH,
+  MAX_FORM_FIELDS,
+  MAX_FORM_OPTIONS,
   MAX_PROMPT_LENGTH,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -393,6 +396,117 @@ describe('untrusted sender (overview §3.4)', () => {
         ok: false,
         reason: 'shape',
       });
+    }
+  });
+
+  it('form answers (SPEC-PERM-05, SPEC-SUB-03): a form pending in the tree; an answer with Submit, a reason with Dismiss only', () => {
+    const withForms = {
+      ...sender,
+      hasForm: (id: string, form: string) => id === 'ses_a' && form === 'frm_1',
+    };
+    const answer = (
+      command: string,
+      extra: Record<string, unknown>,
+      context: SenderContext = withForms,
+    ) => checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, context);
+    expect(
+      answer(COMMANDS.pendingSubmitForm, { form: 'frm_1', answer: { q0: 'B', n: 2, b: true } }),
+    ).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingSubmitForm,
+        form: 'frm_1',
+        answer: { q0: 'B', n: 2, b: true },
+      },
+    });
+    expect(answer(COMMANDS.pendingDismissForm, { form: 'frm_1', reason: 'Later' })).toMatchObject({
+      ok: true,
+    });
+    expect(answer(COMMANDS.pendingDismissForm, { form: 'frm_1' })).toMatchObject({ ok: true });
+    // From the Command Palette: no form, the webview answers its focused card.
+    expect(answer(COMMANDS.pendingSubmitForm, {})).toMatchObject({ ok: true });
+    expect(answer(COMMANDS.pendingDismissForm, {})).toMatchObject({ ok: true });
+    for (const extra of [
+      // Submit: form and answer together, never a reason.
+      [COMMANDS.pendingSubmitForm, { form: 'frm_1' }],
+      [COMMANDS.pendingSubmitForm, { answer: {} }],
+      [COMMANDS.pendingSubmitForm, { form: 'frm_1', answer: {}, reason: 'x' }],
+      // Dismiss: no answer; a reason only with a form.
+      [COMMANDS.pendingDismissForm, { form: 'frm_1', answer: {} }],
+      [COMMANDS.pendingDismissForm, { reason: 'x' }],
+      // Other actions take no form.
+      [COMMANDS.pendingDeny, { request: 'per_1', form: 'frm_1' }],
+      [COMMANDS.chatCancel, { form: 'frm_1' }],
+    ] as const) {
+      expect(answer(extra[0], extra[1]), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    // Not pending in the tree of this chat editor, or no way to tell.
+    expect(answer(COMMANDS.pendingSubmitForm, { form: 'frm_2', answer: {} })).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    expect(answer(COMMANDS.pendingDismissForm, { form: 'frm_1' }, sender)).toEqual({
+      ok: false,
+      reason: 'unknown-request',
+    });
+    // The shape of an answer and a reason.
+    for (const extra of [
+      { form: 'frm_1', answer: [] },
+      { form: 'frm_1', answer: 'B' },
+      { form: 'frm_1', answer: { q0: null } },
+      { form: 'frm_1', answer: { q0: { a: 1 } } },
+      { form: 'frm_1', answer: { q0: [1] } },
+      { form: 'frm_1', answer: { q0: Number.NaN } },
+      { form: 'frm_1', answer: { q0: Infinity } },
+      { form: 'frm_1', answer: { '': 'x' } },
+      { form: 'frm_1', answer: { q0: 'y'.repeat(MAX_ANSWER_LENGTH + 1) } },
+      { form: 'frm_1', answer: { a: 'y'.repeat(MAX_ANSWER_LENGTH), b: ['y'] } },
+      {
+        form: 'frm_1',
+        answer: Object.fromEntries(
+          Array.from({ length: MAX_FORM_FIELDS + 1 }, (_, i) => [`k${String(i)}`, 'x']),
+        ),
+      },
+      { form: 'frm_1', answer: { m: Array.from({ length: MAX_FORM_OPTIONS + 2 }, () => 'x') } },
+      { form: 1, answer: {} },
+    ]) {
+      expect(answer(COMMANDS.pendingSubmitForm, extra), JSON.stringify(extra).slice(0, 80)).toEqual(
+        { ok: false, reason: 'shape' },
+      );
+    }
+    expect(
+      answer(COMMANDS.pendingDismissForm, {
+        form: 'frm_1',
+        reason: 'r'.repeat(MAX_FEEDBACK_LENGTH + 1),
+      }),
+    ).toEqual({ ok: false, reason: 'shape' });
+    // 0, 1 and n fields, 1001 strings, 100 fields; a key `__proto__` sets no prototype.
+    expect(answer(COMMANDS.pendingSubmitForm, { form: 'frm_1', answer: {} })).toMatchObject({
+      ok: true,
+    });
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_FORM_FIELDS }, (_, i) => [`k${String(i)}`, 'x']),
+    );
+    expect(answer(COMMANDS.pendingSubmitForm, { form: 'frm_1', answer: many })).toMatchObject({
+      ok: true,
+    });
+    const options = Array.from({ length: MAX_FORM_OPTIONS + 1 }, () => 'x');
+    expect(
+      answer(COMMANDS.pendingSubmitForm, { form: 'frm_1', answer: { m: options } }),
+    ).toMatchObject({ ok: true });
+    const proto = answer(COMMANDS.pendingSubmitForm, {
+      form: 'frm_1',
+      answer: JSON.parse('{"__proto__": "x"}') as unknown,
+    });
+    expect(proto.ok).toBe(true);
+    if (proto.ok && proto.message.type === 'command') {
+      expect(Object.getPrototypeOf(proto.message.answer)).toBe(Object.prototype);
+      expect(Object.keys(proto.message.answer ?? {})).toEqual(['__proto__']);
     }
   });
 

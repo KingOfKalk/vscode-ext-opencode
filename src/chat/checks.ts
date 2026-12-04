@@ -10,17 +10,25 @@
 //    be one of the session's in the store; a permission request to answer must be pending in the
 //    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
 //    requests of a card ("Allow all", #98) at least one, the broker answers those that are; an
-//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker.
+//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; a
+//    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
+//    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
+//    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
+//    types against the form, permissions/forms.ts).
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
-// passed to OpenCode as it is and never logged.
+// passed to OpenCode as it is and never logged; so are a form's answer and a dismiss reason.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
 import {
   type CommandMessage,
+  type FormValue,
+  MAX_ANSWER_LENGTH,
   MAX_BLOCK_LENGTH,
   MAX_FEEDBACK_LENGTH,
+  MAX_FORM_FIELDS,
+  MAX_FORM_OPTIONS,
   MAX_PROMPT_LENGTH,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -71,6 +79,8 @@ export interface SenderContext {
    * and its subagents, SPEC-SUB-03).
    */
   hasRequest?(sessionID: string, requestID: string): boolean;
+  /** Whether the form is pending in the session tree of the chat editor (SPEC-PERM-05). */
+  hasForm?(sessionID: string, formID: string): boolean;
 }
 
 const isId = (value: unknown): value is string =>
@@ -91,6 +101,40 @@ const isSessionID = (value: unknown): value is string =>
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
+
+/**
+ * The answer of a form (SPEC-PERM-05): a record of at most `MAX_FORM_FIELDS` keys (1 to 256
+ * characters each), every value a string, a finite number, a boolean or a list of at most
+ * `MAX_FORM_OPTIONS` + 1 strings (the choices and an own answer), at most `MAX_ANSWER_LENGTH`
+ * characters in all. A copy without a prototype's keys, or undefined.
+ */
+export function parseAnswer(value: unknown): Record<string, FormValue> | undefined {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length > MAX_FORM_FIELDS) return undefined;
+  let length = 0;
+  const copy: [string, FormValue][] = [];
+  for (const [key, item] of entries) {
+    if (!isId(key)) return undefined;
+    if (typeof item === 'string') length += item.length;
+    else if (Array.isArray(item)) {
+      if (item.length > MAX_FORM_OPTIONS + 1) return undefined;
+      for (const one of item as unknown[]) {
+        if (typeof one !== 'string') return undefined;
+        length += one.length;
+      }
+    } else if (!(
+      typeof item === 'boolean' ||
+      (typeof item === 'number' && Number.isFinite(item))
+    )) {
+      return undefined;
+    }
+    if (length > MAX_ANSWER_LENGTH) return undefined;
+    copy.push([key, Array.isArray(item) ? [...(item as string[])] : item]);
+  }
+  // `fromEntries` defines own properties: a key `__proto__` sets no prototype.
+  return Object.fromEntries(copy);
+}
 
 function scrollAnchor(value: unknown): ScrollAnchor | undefined | false {
   if (value === undefined) return undefined;
@@ -186,6 +230,21 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (raw.mode !== 'asConfigured' && raw.mode !== 'unattended') return undefined;
         command.mode = raw.mode;
       }
+      if (raw.form !== undefined) {
+        if (!isId(raw.form)) return undefined;
+        command.form = raw.form;
+      }
+      if (raw.answer !== undefined) {
+        const answer = parseAnswer(raw.answer);
+        if (!answer) return undefined;
+        command.answer = answer;
+      }
+      if (raw.reason !== undefined) {
+        if (typeof raw.reason !== 'string' || raw.reason.length > MAX_FEEDBACK_LENGTH) {
+          return undefined;
+        }
+        command.reason = raw.reason;
+      }
       return command;
     }
     case 'loadOlder':
@@ -242,6 +301,10 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const denial = message.feedback !== undefined || message.step !== undefined;
         // The approval mode goes with the picker's option only.
         const mode = message.mode !== undefined;
+        // A form goes with Submit (and its answer, always) and Dismiss (and its reason, if any).
+        const form = message.form !== undefined;
+        const answer = message.answer !== undefined;
+        const reason = message.reason !== undefined;
         if (
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
@@ -249,7 +312,11 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
           (requests && (action.arg !== 'request' || request)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
-          (mode && action.arg !== 'mode')
+          (mode && action.arg !== 'mode') ||
+          (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||
+          (action.arg === 'answer' && (form !== answer || reason)) ||
+          (answer && action.arg !== 'answer') ||
+          (reason && (action.arg !== 'dismissal' || !form))
         ) {
           return { ok: false, reason: 'argument-not-allowed' };
         }
@@ -269,6 +336,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         message.type === 'command' &&
         message.request !== undefined &&
         !(sender.hasRequest?.(message.sessionID, message.request) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-request' };
+      }
+      if (
+        message.type === 'command' &&
+        message.form !== undefined &&
+        !(sender.hasForm?.(message.sessionID, message.form) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
       }

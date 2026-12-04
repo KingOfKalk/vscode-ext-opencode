@@ -29,9 +29,16 @@ import {
 } from './model';
 import { reduce } from './reduce';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
-import { type Flag, type MessageLog, noteKey, StoreState, type StoreChange } from './state';
+import {
+  type Asker,
+  type Flag,
+  type MessageLog,
+  noteKey,
+  StoreState,
+  type StoreChange,
+} from './state';
 
-export type { ChangeKind, Flag, StoreChange } from './state';
+export type { Asker, ChangeKind, Flag, StoreChange } from './state';
 export type { RetryInfo } from './model';
 
 /**
@@ -187,9 +194,22 @@ export class SessionStore {
     return this.state.permissions.get(id);
   }
 
+  /** A pending form. */
+  form(id: string): FormRequest | undefined {
+    return this.state.forms.get(id);
+  }
+
+  /** Whether a pending form was asked by this tool call (a `question` call, SPEC-PERM-05). */
+  formPending(messageID: string, toolID: string): boolean {
+    for (const form of this.state.forms.values()) {
+      if (form.source?.messageID === messageID && form.source.toolID === toolID) return true;
+    }
+    return false;
+  }
+
   /**
-   * The note of a tool call whose permission request went without an answer from this window
-   * (SPEC-PERM-08), if it has one.
+   * The note of a tool call whose permission request or form went without an answer from this
+   * window (SPEC-PERM-08), if it has one.
    */
   permissionNote(messageID: string, toolID: string): PermissionNote | undefined {
     return this.state.notes.get(noteKey(messageID, toolID));
@@ -318,12 +338,29 @@ export class SessionStore {
   }
 
   /**
-   * The permission broker notes how a request went that this window did not answer (SPEC-PERM-08):
-   * the tool call that asked shows it in the history. Kept by a resync.
+   * The permission and form brokers note how a request or form went that this window did not
+   * answer (SPEC-PERM-08): the tool call that asked shows it in the history. Kept by a resync.
    */
-  setPermissionNote(request: PermissionRequest, note: PermissionNote): void {
+  setPermissionNote(request: Asker, note: PermissionNote): void {
     this.state.setNote(request, note);
     this.flush();
+  }
+
+  /**
+   * A form OpenCode no longer has (a late answer: 409 or 404, SPEC-PERM-08) goes now, as its
+   * `form.replied` or `form.cancelled` may never come (it was missed). Reported as withdrawn.
+   */
+  withdrawForms(ids: readonly string[]): void {
+    this.batch(() => {
+      const { state } = this;
+      const gone = ids.filter((id) => state.forms.has(id));
+      if (gone.length === 0) return;
+      const sessionIDs = gone.map((id) => state.forms.get(id)?.sessionID);
+      state.withdraw([], gone);
+      for (const id of gone) state.forms.delete(id);
+      state.touch('forms');
+      for (const id of sessionIDs) if (id !== undefined) state.touch('forms', id);
+    });
   }
 
   /**

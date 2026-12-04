@@ -27,6 +27,8 @@ import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
+import { FormCard, formName } from './form';
+import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
   answerFocused,
@@ -61,9 +63,8 @@ function postCommand(
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
 }
-
-/** The Stop buttons: in the input toolbar, in the activity row, and in the pending area. */
-type StopId = 'chat.stop' | 'chat.activity-stop' | 'chat.pending-stop';
+/** The Stop buttons: in the input toolbar and in the activity row. */
+type StopId = 'chat.stop' | 'chat.activity-stop';
 
 /**
  * A Stop button (SPEC-CHAT-07): runs `opencode.chat.cancel`, which stops the session and its
@@ -272,14 +273,14 @@ function Announcer({ state }: { state: ChatState }) {
         const key = `${message.id}/${part.id}/${part.permissionNote}`;
         now.add(key);
         if (before === undefined || before.has(key)) continue;
+        const note = strings.permissionNotes[part.permissionNote];
+        // SPEC-PERM-05: the questions of the `question` tool, answered or withdrawn elsewhere.
+        if (part.questions !== undefined) {
+          fresh.push(format(strings.form.noteAnnouncement, note));
+          continue;
+        }
         const call = part.target === undefined ? part.name : `${part.name} ${part.target}`;
-        fresh.push(
-          format(
-            strings.permission.noteAnnouncement,
-            strings.permissionNotes[part.permissionNote],
-            call,
-          ),
-        );
+        fresh.push(format(strings.permission.noteAnnouncement, note, call));
       }
     }
     // What the history had when the editor opened is not new.
@@ -340,13 +341,13 @@ function requestCount(pending: readonly ViewPending[]): number {
 /**
  * The pending area above the input box: OpenCode retrying by itself (SPEC-CHAT-16), a card per
  * permission request of the session or a subagent (SPEC-PERM-02, SPEC-SUB-03) in arrival order,
- * the requests of one step and tool on one card (#98), and the questions, named read-only with
- * Stop until #84. With more than three requests it says how many. The cards scroll below the count
+ * the requests of one step and tool on one card (#98), and a card per form or set of questions
+ * (SPEC-PERM-05). With more than three requests it says how many. The cards scroll below the count
  * in an area of at most a few lines, which also gives way to the input box in a short window, so
  * no card or button is ever under the input box; a card that gets the focus is scrolled into view
  * (SPEC-PERM-08, #98).
  */
-function PendingArea({ state, api }: Props) {
+function PendingArea({ state, api, changed }: Props) {
   const session = state.session.value;
   const strings = state.strings.value;
   // A card that had the focus went (answered here or elsewhere): the card after it takes it, the
@@ -358,6 +359,14 @@ function PendingArea({ state, api }: Props) {
   const focusLost = useCallback((requestID: string) => {
     lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
+  /** What the user did on a card: kept with the draft, so a hidden tab keeps it. */
+  const onDraft = useCallback(
+    (id: string, draft: FormDraft) => {
+      state.setFormDraft(id, draft);
+      changed();
+    },
+    [state, changed],
+  );
   const showError = useCallback((text: string) => {
     state.actionError.value = text;
   }, []);
@@ -374,8 +383,8 @@ function PendingArea({ state, api }: Props) {
   if (!session || !strings || (!session.retry && !session.pending)) return null;
   const pending = session.pending ?? [];
   const count = requestCount(pending);
-  const questions = pending.some((item) => item.kind === 'question');
   const connected = state.connection.value?.state === 'connected';
+  const refusal = state.formError.value;
   return (
     <div {...elementProps('chat.pending-area')} ref={area} class="oc-pending">
       {session.retry && <RetryCountdown retry={session.retry} strings={strings} />}
@@ -399,19 +408,22 @@ function PendingArea({ state, api }: Props) {
                 showError={showError}
               />
             ) : (
-              <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
-                {format(strings.pendingQuestion, item.text)}
-              </p>
+              <FormCard
+                key={item.id}
+                item={item}
+                strings={strings}
+                sessionID={session.id}
+                connected={connected}
+                api={api}
+                language={state.language.value}
+                refusal={refusal?.form === item.id ? refusal : undefined}
+                draft={state.formDrafts.peek().get(item.id)}
+                onDraft={onDraft}
+                focusLost={focusLost}
+                showError={showError}
+              />
             ),
           )}
-        </div>
-      )}
-      {questions && (
-        <div {...elementProps('chat.pending-actions')} class="oc-actions">
-          <p {...elementProps('chat.pending-note')} class="oc-note">
-            {strings.pendingNote}
-          </p>
-          {stopButton('chat.pending-stop', session, strings, connected, api)}
         </div>
       )}
     </div>
@@ -462,7 +474,7 @@ function PendingAnnouncer({ state }: { state: ChatState }) {
               .map((item) =>
                 item.kind === 'permission'
                   ? permissionName(item, strings)
-                  : format(strings.pendingQuestion, item.text),
+                  : formName(item, strings),
               )
               .join('. ');
       setSaid((previous) => ({ text, count: previous.count + 1 }));
@@ -966,13 +978,18 @@ function run(
         else state.focusRequest.value++;
       } else focusNextCard(root);
       return;
+    // SPEC-PERM-02, -05: an answer of the focused card, as if its button was clicked.
     case 'allowOnce':
     case 'allowAndSave':
-    case 'deny': {
+    case 'deny':
+    case 'submitForm':
+    case 'dismissForm': {
       const done = answerFocused(root, message.action);
       const strings = state.strings.peek();
       if (done === 'not-offered' && strings) {
         state.actionError.value = strings.permission.saveNotOffered;
+      } else if (done === 'other-card' && strings) {
+        state.actionError.value = strings.form.notOffered;
       }
       return;
     }
@@ -1014,7 +1031,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
   const keep = () => {
-    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek());
+    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek(), true);
     if (saved) api.setState(saved);
     return saved;
   };
@@ -1039,7 +1056,10 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
       run(event.data, state, api, root, controls.current);
       return;
     }
+    const drafts = state.formDrafts.peek();
     const known = state.apply(event.data);
+    // A form went: its draft goes from the kept state at once.
+    if (known && state.formDrafts.peek() !== drafts) keep();
     const type = (event.data as { type?: unknown }).type;
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
     // handed over from another chat editor must survive a reload: keep both at once.

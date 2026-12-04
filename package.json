@@ -162,6 +162,16 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.pending.submitForm",
+        "title": "%command.pending.submitForm.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.pending.dismissForm",
+        "title": "%command.pending.dismissForm.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.session.setApprovalMode",
         "title": "%command.session.setApprovalMode.title%",
         "category": "OpenCode"
@@ -328,6 +338,14 @@
         },
         {
           "command": "opencode.pending.deny",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.submitForm",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.dismissForm",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

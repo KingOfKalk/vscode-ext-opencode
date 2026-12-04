@@ -14,6 +14,7 @@ import {
   type ViewMessage,
   type ViewPart,
   type ViewSubagentStatus,
+  type ViewQuestion,
   type ViewTool,
   WEBVIEW_ACTIONS,
   type WebviewAction,
@@ -168,6 +169,53 @@ function seconds(ms: number, context: PartsContext): string {
   return format(context.strings.seconds, number);
 }
 
+/**
+ * The questions of a `question` call at their place in the history (SPEC-PERM-05): each question,
+ * and once the call completed the answer given, or "Unanswered". Read-only: the card in the
+ * pending area answers them.
+ */
+function QuestionList({
+  questions,
+  more,
+  strings,
+}: {
+  questions: readonly ViewQuestion[];
+  more: number | undefined;
+  strings: ChatStrings;
+}) {
+  return (
+    <ul {...elementProps('chat.question-list')} class="oc-question-list">
+      {questions.map((question, index) => (
+        <li key={index} {...elementProps('chat.question')} class="oc-question">
+          {question.title !== undefined && (
+            <p {...elementProps('chat.question-title')} class="oc-question-title">
+              {question.title}
+            </p>
+          )}
+          <p {...elementProps('chat.question-text')}>{question.text}</p>
+          {question.answers !== undefined && (
+            <p {...elementProps('chat.question-answer')} class="oc-question-answer">
+              <span {...elementProps('chat.question-answer-label')} class="oc-detail-label">
+                {`${strings.form.answer}: `}
+              </span>
+              <span {...elementProps('chat.question-answer-text')}>
+                {question.answers.length > 0
+                  ? question.answers.join(', ')
+                  : strings.form.unanswered}
+              </span>
+            </p>
+          )}
+        </li>
+      ))}
+      {more !== undefined && more > 0 && (
+        <li {...elementProps('chat.question-more')} class="oc-card-label">
+          {format(strings.permission.more, String(more))}
+        </li>
+      )}
+    </ul>
+  );
+}
+
 function ToolBlock({
   part,
   messageID,
@@ -243,6 +291,9 @@ function ToolBlock({
         >
           {strings.permissionNotes[part.permissionNote]}
         </p>
+      )}
+      {part.questions !== undefined && (
+        <QuestionList questions={part.questions} more={part.moreQuestions} strings={strings} />
       )}
       {open && (
         <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>

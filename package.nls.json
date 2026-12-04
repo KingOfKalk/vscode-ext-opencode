@@ -32,6 +32,8 @@
   "command.pending.allowOnce.title": "Allow Once",
   "command.pending.allowAndSave.title": "Allow and Save for This Project",
   "command.pending.deny.title": "Deny Permission Request",
+  "command.pending.submitForm.title": "Submit Answers",
+  "command.pending.dismissForm.title": "Dismiss Question",
   "command.session.quickPick.title": "Show Sessions",
   "command.session.setApprovalMode.title": "Set Approval Mode",
   "command.instance.stop.title": "Stop Server",

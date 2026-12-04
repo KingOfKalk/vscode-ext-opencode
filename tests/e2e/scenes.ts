@@ -17,10 +17,11 @@ export interface Scene {
 
 /**
  * The buttons in every state they have (issue #99): permission cards (Allow, Allow all, Save, Deny,
- * the deny confirmation, inert while a reply is on its way), Send and the Stops (inert while a Stop
- * is under way), Retry and Compact and retry (disabled while a retry is on its way), the provider
- * buttons and Retry of the connection, Copy, the toggles of Thinking, tool calls and unknown parts,
- * Show all and Jump to latest, the approval mode picker.
+ * the deny confirmation, inert while a reply is on its way), form cards (Submit and Dismiss, inert
+ * while the answers are on their way), Send and the Stops (inert while a Stop is under way), Retry
+ * and Compact and retry (disabled while a retry is on its way), the provider buttons and Retry of
+ * the connection, Copy, the toggles of Thinking, tool calls and unknown parts, Show all and Jump to
+ * latest, the approval mode picker.
  */
 export const SCENES: Scene[] = [
   {
@@ -37,6 +38,8 @@ export const SCENES: Scene[] = [
     until: 'three requests of one step',
   },
   { label: 'a reply is on its way', fixture: 'pending', until: 'a reply is on its way' },
+  { label: 'a form card', fixture: 'forms', until: 'a form with every type of field' },
+  { label: 'answers are on their way', fixture: 'forms', until: 'the answers are on their way' },
   { label: 'subagents work', fixture: 'pending', until: 'subagents work' },
   {
     label: 'a Stop is under way',

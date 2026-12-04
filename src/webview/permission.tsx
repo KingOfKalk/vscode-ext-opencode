@@ -27,7 +27,7 @@ import { type ElementId, elementProps } from './elements';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
-export type CardAnswer = 'allowOnce' | 'allowAndSave' | 'deny';
+export type CardAnswer = 'allowOnce' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
 
 /**
  * The attribute that names a card's request, and the one that names what a button answers: the
@@ -452,16 +452,18 @@ export function focusNextCard(root: ParentNode): void {
 }
 
 /**
- * Allow once, Save for this project or Deny of the Command Palette (or a keybinding): the card
- * that has the focus answers as if its button was clicked; on a card of several requests Allow
- * once is its "Allow all" (#98). Without a focused card nothing is answered: the first card gets
- * the focus, so the user sees which request a second run answers. `not-offered`: the focused card
- * has no such button (Save for this project).
+ * Allow once, Save for this project, Deny, Submit or Dismiss of the Command Palette (or a
+ * keybinding): the card that has the focus answers as if its button was clicked; on a card of
+ * several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
+ * answered: the first card gets the focus, so the user sees which request a second run answers.
+ * `not-offered`: the focused card has no such button (Save for this project); `other-card`: the
+ * command answers the other kind of card (a permission answer on a form card, Submit on a
+ * permission card).
  */
 export function answerFocused(
   root: ParentNode,
   answer: CardAnswer,
-): 'answered' | 'focused' | 'not-offered' | 'none' {
+): 'answered' | 'focused' | 'not-offered' | 'other-card' | 'none' {
   const card = focusedCard();
   if (!card) {
     const first = cards(root)[0];
@@ -469,7 +471,12 @@ export function answerFocused(
     return first ? 'focused' : 'none';
   }
   const button = card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`);
-  if (!button) return 'not-offered';
-  button.click();
-  return 'answered';
+  if (button) {
+    button.click();
+    return 'answered';
+  }
+  // A permission card without Save for this project, or a card of the other kind (SPEC-PERM-05).
+  return answer === 'allowAndSave' && card.querySelector(`[${ANSWER}="deny"]`) !== null
+    ? 'not-offered'
+    : 'other-card';
 }

@@ -3,6 +3,7 @@
 import {
   type AssistantMessage,
   type FormRequest,
+  type FormSettlement,
   type InboxItem,
   type Message,
   type Part,
@@ -10,6 +11,7 @@ import {
   type PermissionRequest,
   type PermissionSettlement,
   type RetryInfo,
+  type SettledForm,
   type SettledPermission,
   type ServerStatus,
   type SessionRecord,
@@ -47,6 +49,17 @@ export interface StoreChange {
    * (SPEC-PERM-08).
    */
   settled: readonly SettledPermission[];
+  /**
+   * The forms that stopped being pending, and how: answered, dismissed or withdrawn. The form
+   * broker tells its own answers from the others' (SPEC-PERM-05, -08).
+   */
+  settledForms: readonly SettledForm[];
+}
+
+/** Who asked: a permission request or a form, with the tool call that asked, if known. */
+export interface Asker {
+  sessionID: string;
+  source?: { messageID: string; toolID: string };
 }
 
 /** How many permission notes are kept; the oldest go first. */
@@ -160,6 +173,7 @@ export class StoreState {
   private reset = false;
   private withdrawn = { permissions: [] as string[], forms: [] as string[] };
   private settled: SettledPermission[] = [];
+  private settledForms: SettledForm[] = [];
   /** The permission notes of tool calls, by message and call (`noteKey`), oldest first. */
   readonly notes = new Map<string, PermissionNote>();
   /**
@@ -206,7 +220,7 @@ export class StoreState {
    * The tool call that asked `request` says "Waiting for you" while the request is pending (#94):
    * its message is built again when the request comes or goes.
    */
-  touchRequestRow(request: PermissionRequest): void {
+  touchRequestRow(request: Asker): void {
     const { source } = request;
     const log = this.messages.get(request.sessionID);
     if (!source || !log?.get(source.messageID)) return;
@@ -224,6 +238,21 @@ export class StoreState {
       this.settled.push({ request, how: 'withdrawn' });
       this.touchRequestRow(request);
     }
+    for (const id of forms) {
+      const form = this.forms.get(id);
+      if (!form) continue;
+      this.settledForms.push({ form, how: 'withdrawn' });
+      this.touchRequestRow(form);
+    }
+  }
+
+  /** A pending form was answered or dismissed (`form.replied`, `.cancelled`): delete it and report how. */
+  settleForm(id: string, how: FormSettlement): void {
+    const form = this.forms.get(id);
+    if (!form) return;
+    this.forms.delete(id);
+    this.settledForms.push({ form, how });
+    this.touchRequestRow(form);
   }
 
   /** A pending request was replied to (`permission.replied`): delete it and report how. */
@@ -239,7 +268,7 @@ export class StoreState {
    * The note of the tool call that asked `request` (SPEC-PERM-08), client-only: a resync keeps it.
    * Its message is built again, so the history shows it.
    */
-  setNote(request: PermissionRequest, note: PermissionNote): void {
+  setNote(request: Asker, note: PermissionNote): void {
     // A subagent's request: the `subagent` row of its parent shows the latest note.
     if (this.sessions.get(request.sessionID)?.parentID !== undefined) {
       remember(this.childNotes, request.sessionID, note);
@@ -263,12 +292,14 @@ export class StoreState {
       reset: this.reset,
       withdrawn: this.withdrawn,
       settled: this.settled,
+      settledForms: this.settledForms,
     };
     this.kinds = new Set();
     this.touched = new Set();
     this.reset = false;
     this.withdrawn = { permissions: [], forms: [] };
     this.settled = [];
+    this.settledForms = [];
     return change;
   }
 

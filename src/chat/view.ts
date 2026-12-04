@@ -30,6 +30,7 @@ import type {
 import { PROTOCOL } from './protocol';
 import { canSave, groupKeyOf, groupsOf } from '../permissions/broker';
 import { ABORTED, viewError } from './errors';
+import { formText, isQuestion, viewFormFields } from './forms';
 import { displayJson, type SubagentSource, viewTool } from './tools';
 
 /** SPEC-CHAT-01: the tab title is cut at 40 characters. */
@@ -120,7 +121,9 @@ const stepKey = (request: PermissionRequest) =>
  * A card has the tool or action, the targets, the patterns "Save for this project" would save
  * (only where every request of it offers it), the subagent that asks, the other pending requests
  * of its step that are not on it (what a deny rejects too), and whether a reply is on its way.
- * Questions are named read-only until #84. Linear in the number of requests.
+ * Each form (the questions of a `question` call, SPEC-PERM-05) is a card of its own, after the
+ * permission cards: its fields, the subagent that asks, and whether its answer is on its way.
+ * Linear in the number of requests.
  */
 export function viewPending(
   source: ViewSource,
@@ -166,11 +169,7 @@ export function viewPending(
       card.patterns = patterns.list;
       if (patterns.more > 0) card.morePatterns = patterns.more;
     }
-    if (request.sessionID !== sessionID) {
-      // SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title.
-      const child = source.session(request.sessionID);
-      card.subagent = child?.agent || child?.title?.trim() || request.sessionID;
-    }
+    if (request.sessionID !== sessionID) card.subagent = subagentName(source, request.sessionID);
     const mine = new Set(group.map((one) => one.id));
     const others = (steps.get(stepKey(request)) ?? []).filter((other) => !mine.has(other.id));
     if (others.length > 0) {
@@ -184,14 +183,27 @@ export function viewPending(
     pending.push(card);
   }
   for (const form of source.forms()) {
-    if (tree.has(form.sessionID))
-      pending.push({
-        id: form.id,
-        kind: 'question',
-        text: cutTo(form.title, PENDING_TEXT_LENGTH),
-      });
+    if (!tree.has(form.sessionID)) continue;
+    const { fields, more } = viewFormFields(form);
+    const card: ViewPending = {
+      id: form.id,
+      kind: 'question',
+      text: cutTo(formText(form, fields), PENDING_TEXT_LENGTH),
+      fields,
+    };
+    if (more > 0) card.moreFields = more;
+    if (isQuestion(form)) card.questions = true;
+    if (form.sessionID !== sessionID) card.subagent = subagentName(source, form.sessionID);
+    if (replying(form.id)) card.sending = true;
+    pending.push(card);
   }
   return pending;
+}
+
+/** SPEC-SUB-03: "from subagent <name>": the agent of the child session, else its title, else its ID. */
+function subagentName(source: ViewSource, sessionID: string): string {
+  const child = source.session(sessionID);
+  return child?.agent || child?.title?.trim() || sessionID;
 }
 
 export interface SessionInput {
@@ -205,7 +217,10 @@ export interface SessionInput {
   now?: number;
   /** A Stop of the session is under way (`ChatActionRunner.stopping`). */
   stopping?: boolean;
-  /** A reply to a permission request is on its way (`PermissionBroker.replying`). */
+  /**
+   * A reply to a permission request, or the answer to a form, is on its way
+   * (`PermissionBroker.replying`, `FormBroker.replying`).
+   */
   replying?: (requestID: string) => boolean;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;

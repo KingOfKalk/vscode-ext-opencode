@@ -54,6 +54,32 @@ describe('describe (one line per message)', () => {
     expect(line).not.toContain('canary');
   });
 
+  it('names the form of an answer and how many fields it has, never an answer or a reason (SPEC-PERM-05)', () => {
+    const line = describeMessage(
+      'from-webview',
+      {
+        type: 'command',
+        command: 'opencode.pending.submitForm',
+        sessionID: 'ses_1',
+        form: 'frm_1',
+        answer: { q0: SECRET, q1: [SECRET], q2: 3 },
+        reason: SECRET,
+      },
+      'ses_1',
+    );
+    expect(line).toContain('command=opencode.pending.submitForm');
+    expect(line).toContain('form=frm_1');
+    expect(line).toContain('answers=3');
+    expect(line).not.toContain('canary');
+    const result = describeMessage(
+      'to-webview',
+      { type: 'result', action: 'form', ok: false, form: 'frm_1', field: SECRET, error: SECRET },
+      'ses_1',
+    );
+    expect(result).toContain('action=form ok=false form=frm_1');
+    expect(result).not.toContain('canary');
+  });
+
   it('names the message IDs of a patch, the first five, and the counts, never the content', () => {
     const messages = Array.from({ length: 8 }, (_, index) => ({
       id: `msg_${String(index)}`,
@@ -166,6 +192,7 @@ const SECRET_STYLES: Record<string, (field: string) => string> = {
 const CONTENT_FIELDS = [
   'text',
   'feedback',
+  'reason',
   'error',
   'title',
   'strings',
@@ -206,6 +233,17 @@ function messagesWith(
     { direction: 'to-webview', message: { type: 'result', action: 'send', ok: true, ...content } },
     {
       direction: 'to-webview',
+      message: {
+        type: 'result',
+        action: 'form',
+        ok: false,
+        form: 'frm_1',
+        field: secret.label,
+        ...content,
+      },
+    },
+    {
+      direction: 'to-webview',
       message: { type: 'oc-dev-message', action: 'showElementIds', ...content },
     },
     { direction: 'from-webview', message: { type: 'ready', ...content } },
@@ -219,6 +257,7 @@ function messagesWith(
         sessionID: 'ses_1',
         requests: [secret.text],
         step: [secret.text],
+        answer: { q0: secret.text, q1: [secret.label] },
         ...content,
       },
     },

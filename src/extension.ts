@@ -6,6 +6,7 @@ import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
+import { FormBroker } from './permissions/forms';
 import { ApprovalModes, MetadataWriter } from './permissions/modes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
@@ -50,6 +51,15 @@ export function activate(context: vscode.ExtensionContext): void {
   // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
   // feedback text.
   const permissions = new PermissionBroker({
+    store: instance.store,
+    client: () =>
+      instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
+    log: instance.logger,
+    t: vscode.l10n.t,
+  });
+  // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
+  // answer or a reason.
+  const forms = new FormBroker({
     store: instance.store,
     client: () =>
       instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
@@ -117,6 +127,7 @@ export function activate(context: vscode.ExtensionContext): void {
     actions,
     providers: host.providers,
     permissions,
+    forms,
     approval,
     tap: protocolLog,
   });
@@ -149,6 +160,7 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => permissions.dispose() },
+    { dispose: () => forms.dispose() },
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
     ...registerSessionCommands({

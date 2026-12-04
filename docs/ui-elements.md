@@ -158,7 +158,7 @@ The agent's reasoning: a button with text, a plain row without.
 
 ### Tool calls
 
-Closed calls in each state, calls open, subagent rows, and a long run of calls (30; the picture ends after the first rows, the label counts all of them).
+Closed calls in each state, calls open, subagent rows, a long run of calls (30; the picture ends after the first rows, the label counts all of them), and the questions of a `question` call with their answers.
 
 ![Tool calls closed, in the states streaming, running, waiting, done, failed and interrupted](ui/tools.png)
 
@@ -167,6 +167,8 @@ Closed calls in each state, calls open, subagent rows, and a long run of calls (
 ![Subagent rows in the states of their child](ui/subagents.png)
 
 ![The first rows of 30 tool calls in one answer](ui/tools-many.png)
+
+![Answered questions of a `question` call, one unanswered](ui/form-answered.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -186,7 +188,15 @@ Closed calls in each state, calls open, subagent rows, and a long run of calls (
 | `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
 | `chat.tool-error-label` | Error label | tool details | "Error" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
-| `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04); a new note is said in the polite announcer, but for an automatic approval | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended` |
+| `chat.permission-note` | Permission note | below a tool call whose permission request, or form (the questions of a `question` call, SPEC-PERM-05), went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04); a new note is said in the polite announcer, but for an automatic approval | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended` |
+| `chat.question-list` | Questions | below a `question` call | its questions at their place in the history, read-only: the form card in the pending area answers them (SPEC-PERM-05); the first 100 (then "and N more") | – |
+| `chat.question` | Question | questions | one question, and once the call completed its answer | – |
+| `chat.question-title` | Question header | question | the header of the question, if it has one | – |
+| `chat.question-text` | Question text | question | the question | – |
+| `chat.question-answer` | Answer | question, once the call completed | the label and the answer | – |
+| `chat.question-answer-label` | Answer label | answer | "Your answer:" | – |
+| `chat.question-answer-text` | Answer text | answer | the answer given, choices joined by commas, or "Unanswered" | – |
+| `chat.question-more` | More questions | questions | "and N more": the last line of a list the host cut | – |
 
 ### Unknown content and notes
 
@@ -264,7 +274,7 @@ The count and the cards of the requests that wait (30 here: the cards scroll).
 | `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown, the count and the requests the session or its subagents wait for; at most 16 lines high, less in a short window, so no card or button is ever under the input box; in a window too short for its parts the whole area scrolls, its cards keeping 3 lines (#98) | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-count` | Pending count | pending area, top, from four requests on (a card of several counts each) | "N requests are waiting"; stays in view while the cards scroll (SPEC-PERM-08) | – |
-| `chat.pending-cards` | Pending cards | pending area, below the count | the cards and questions; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
+| `chat.pending-cards` | Pending cards | pending area, below the count | the permission and form cards; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
 
 ### Permission cards
 
@@ -309,18 +319,49 @@ One card with every part, one card for several requests, the deny confirmation a
 | `chat.permission-confirm-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Deny; nothing goes to the host | – |
 | `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 
-### Pending question
+### Form cards
 
-A question waits, and OpenCode retries by itself.
+The questions of the `question` tool while OpenCode retries by itself, a form of a subagent with every type of field and an error at a field, and answers on their way (SPEC-PERM-05).
 
-![A pending question with the retry countdown and Stop](ui/pending-question.png)
+![Questions waiting, with the retry countdown](ui/form-questions.png)
+
+![A form card with every type of field and an error](ui/form-card.png)
+
+![Questions whose answers are on their way](ui/form-sending.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.pending-question` | Pending question | pending area | "Question waiting: …", read-only (answering comes with #84) | – |
-| `chat.pending-actions` | Pending actions | pending area, below the requests, while a question waits | what the user can do, and Stop | – |
-| `chat.pending-note` | Pending note | pending actions | this version cannot answer questions yet | – |
-| `chat.pending-stop` | Stop (pending) | pending actions | stops the session and its subagents: runs `opencode.chat.cancel`; "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
+| `chat.form-card` | Form card | pending cards, one per form (the questions of a `question` call, or a form an MCP server asks for) of the session or a subagent, in arrival order with the permission cards | a group named "Question waiting: …" (with ", from subagent X" for a subagent's form); `opencode.pending.focusNext` moves the focus to it; Submit and Dismiss inert while not connected. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. Escape never dismisses it. State: its answer is on its way, or waits until OpenCode says it is settled | `sending` |
+| `chat.form-heading` | Form heading | form card | the title and who asks | – |
+| `chat.form-icon` | Form icon | form heading | a speech bubble, in the colour of the permission card's shield | – |
+| `chat.form-title` | Form title | form heading | "Questions" for the `question` tool, else the form's title | – |
+| `chat.form-subagent` | Form subagent | form heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03) | – |
+| `chat.form-fields` | Fields | form card | the fields in order, the first 100 (then "and N more"); a field whose `when` does not hold is not shown, and shows as soon as it holds (AC-2) | – |
+| `chat.form-field` | Field | fields | one field: its label, description, control and error. State: the answer cannot go as it is (Submit checked it, or OpenCode refused it); it takes the focus, and its control is `aria-invalid` and described by the error | `invalid` |
+| `chat.form-label` | Field label | field, or the legend of a choice | the field's title (of a question, its header), else its key; names the control | – |
+| `chat.form-required` | Required | field label | "(required)"; the control is `aria-required` | – |
+| `chat.form-description` | Field description | field | what the field asks (of a question, the question itself); describes the control | – |
+| `chat.form-text` | Text | field of type `string` without choices | multi-line; Enter is a new line | – |
+| `chat.form-number` | Number | field of type `number` or `integer` | a single-line text, checked as typed on Submit (a number, a whole number, the minimum and maximum); Enter submits | – |
+| `chat.form-checkbox` | Checkbox | field of type `boolean` | checked or not; its label next to it | – |
+| `chat.form-choices` | Choices | field of type `string` with options, or `multiselect` | a fieldset named by its legend: a radio group for one answer (also a `multiselect` of at most one), checkboxes for several; the first 1000 options (then "and N more") | – |
+| `chat.form-option` | Option | choices, boolean field | a radio button or checkbox with its label | – |
+| `chat.form-option-input` | Option control | option | the radio button or checkbox; arrow keys move within a radio group | – |
+| `chat.form-option-text` | Option text | option | the label and the description of an option | – |
+| `chat.form-option-label` | Option label | option text | what the option says | – |
+| `chat.form-option-description` | Option description | option text | what the option means | – |
+| `chat.form-own-text` | Own answer | choices that take one (a question always does) | "Own answer": typed instead of a choice (one answer) or besides the choices (several); typing chooses it; Enter submits | – |
+| `chat.form-external` | External field | field of type `external` | answered outside the chat editor: its title, description and link | – |
+| `chat.form-external-note` | External note | external field | "Answered outside the chat editor." | – |
+| `chat.form-link` | External link | external field, if its URL is http(s) | opens the URL through VS Code, which asks first for a site the user has not trusted | – |
+| `chat.form-field-error` | Field error | field, while invalid | why the answer cannot go: "Answer this field.", "Enter a number.", "At least 3." and so on, or OpenCode's refusal of the field; never the answer itself | – |
+| `chat.form-more` | More | fields, choices | "and N more": the last line of a list the host cut | – |
+| `chat.form-actions` | Form actions | form card | Submit, the reason and Dismiss | – |
+| `chat.form-submit` | Submit | form actions | checks the answers, then sends them: runs `opencode.pending.submitForm`; with an error, the first invalid field takes the focus and nothing is sent; answers longer than 262,144 characters in all are not sent, and the action error says so | – |
+| `chat.form-reason` | Reason | form actions | an optional reason for the agent, sent with Dismiss; Enter is a new line | – |
+| `chat.form-dismiss` | Dismiss | form actions | "Dismiss and stop" without a reason (the turn ends), "Dismiss" with one (the agent gets it and goes on): runs `opencode.pending.dismissForm` | – |
+| `chat.form-dismiss-hint` | Dismiss hint | form actions | what Dismiss does with and without a reason (on a subagent's card: the subagent's turn); describes Dismiss | – |
+| `chat.form-sending` | Sending | form card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 
 ### Hints and errors above the input box
 
@@ -485,10 +526,12 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.retry` | OpenCode: Retry Message | Command Palette in a chat editor, Retry of an error block | sends the message of a failed answer again; from the Command Palette the last failed one | – |
 | `command.opencode.chat.compactAndRetry` | OpenCode: Compact Session and Retry Message | Command Palette in a chat editor, Compact and retry of an error block | compacts the session, then sends the message again | – |
 | `command.opencode.chat.continueInterrupted` | OpenCode: Continue Interrupted Session | Command Palette in a chat editor, Continue of the interrupted notice, inline action of an interrupted row in the Sessions view | opens the chat editor of an interrupted session and sends "Continue where you left off." (SPEC-INST-07) | – |
-| `command.opencode.pending.focusNext` | OpenCode: Focus Next Pending Request | Command Palette in a chat editor, Ctrl+Alt+P (Cmd+Alt+P on macOS) | moves the focus to the next permission card, after the last to the first (SPEC-PLAT-02) | – |
+| `command.opencode.pending.focusNext` | OpenCode: Focus Next Pending Request | Command Palette in a chat editor, Ctrl+Alt+P (Cmd+Alt+P on macOS) | moves the focus to the next permission or form card, after the last to the first (SPEC-PLAT-02) | – |
 | `command.opencode.pending.allowOnce` | OpenCode: Allow Once | Command Palette in a chat editor, Allow once and Allow all of a permission card | allows the request, on a card of several requests each of them once (#98); from the Command Palette the one(s) of the focused card, else it focuses the first card | – |
 | `command.opencode.pending.allowAndSave` | OpenCode: Allow and Save for This Project | Command Palette in a chat editor, Save for this project of a permission card | allows the request and saves its patterns in OpenCode for the project; only where the card offers it | – |
 | `command.opencode.pending.deny` | OpenCode: Deny Permission Request | Command Palette in a chat editor, Deny and Deny all of a permission card | denies the request; from the Command Palette the one of the focused card, as its Deny does | – |
+| `command.opencode.pending.submitForm` | OpenCode: Submit Answers | Command Palette in a chat editor, Submit of a form card | sends the answers of the form, as its Submit does (checked first); from the Command Palette those of the focused card, else it focuses the first card (SPEC-PERM-05) | – |
+| `command.opencode.pending.dismissForm` | OpenCode: Dismiss Question | Command Palette in a chat editor, Dismiss of a form card | dismisses the form with the reason typed, if any, as its Dismiss does; from the Command Palette the focused card's, else it focuses the first card (SPEC-PERM-05) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
 
 ## Settings

@@ -269,3 +269,46 @@ describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
     ).toEqual({ subagent: undefined, duration: undefined, status: 'interrupted' });
   });
 });
+
+describe('a `question` call (SPEC-PERM-05)', () => {
+  const part = (status: ToolPart['status'], extra: Partial<ToolPart> = {}): ToolPart => ({
+    kind: 'tool',
+    id: 'call_q',
+    name: 'question',
+    status,
+    state: status === 'running' ? 'streaming' : 'done',
+    input: { questions: [{ question: 'Pick?', header: 'Pick' }] },
+    time: { created: 1000, ran: 1100 },
+    ...extra,
+  });
+  const pending = (asked: boolean): SubagentSource => ({
+    session: () => undefined,
+    displayStatus: () => 'idle',
+    formPending: (messageID, toolID) => asked && messageID === 'msg_1' && toolID === 'call_q',
+  });
+
+  it('waits while its form is pending, with its questions; shows the answers once it completed', () => {
+    const waiting = viewTool(part('running'), format, pending(true), 'msg_1');
+    expect(waiting).toMatchObject({
+      status: 'waiting',
+      icon: 'comment-discussion',
+      questions: [{ title: 'Pick', text: 'Pick?' }],
+    });
+    expect(waiting.moreQuestions).toBeUndefined();
+    expect(viewTool(part('running'), format, pending(false), 'msg_1').status).toBe('running');
+    const done = viewTool(
+      part('completed', { metadata: { answers: [['B']] } }),
+      format,
+      pending(false),
+      'msg_1',
+    );
+    expect(done).toMatchObject({
+      status: 'completed',
+      questions: [{ title: 'Pick', text: 'Pick?', answers: ['B'] }],
+    });
+  });
+
+  it('another tool has no questions', () => {
+    expect(viewTool(part('completed', { name: 'read' }), format).questions).toBeUndefined();
+  });
+});

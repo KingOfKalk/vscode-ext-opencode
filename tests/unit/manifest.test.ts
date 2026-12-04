@@ -172,6 +172,8 @@ describe('commands', () => {
       ['opencode.pending.allowOnce', 'Allow Once', 'OpenCode'],
       ['opencode.pending.allowAndSave', 'Allow and Save for This Project', 'OpenCode'],
       ['opencode.pending.deny', 'Deny Permission Request', 'OpenCode'],
+      ['opencode.pending.submitForm', 'Submit Answers', 'OpenCode'],
+      ['opencode.pending.dismissForm', 'Dismiss Question', 'OpenCode'],
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
     ]);
@@ -195,6 +197,8 @@ describe('commands', () => {
       { command: COMMANDS.pendingAllowOnce, when: inChat },
       { command: COMMANDS.pendingAllowAndSave, when: inChat },
       { command: COMMANDS.pendingDeny, when: inChat },
+      { command: COMMANDS.pendingSubmitForm, when: inChat },
+      { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
       { command: COMMANDS.chatContinueInterrupted, when: inChat },
     ]);

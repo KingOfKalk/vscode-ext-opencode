@@ -15,10 +15,19 @@ import { signalLabel } from '../notify/signals';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
 import type { Decision, ReplyOptions } from '../permissions/broker';
+import type { FormOutcome } from '../permissions/forms';
 import type { ActionOutcome } from './actions';
-import { actionOf, checkWebviewMessage, externalUrl, savedDraft, savedSessionID } from './checks';
+import {
+  actionOf,
+  checkWebviewMessage,
+  externalUrl,
+  parseAnswer,
+  savedDraft,
+  savedSessionID,
+} from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import {
+  type FormValue,
   type HostMessage,
   PROTOCOL,
   type ResultAction,
@@ -87,6 +96,20 @@ export interface PermissionReplies {
   onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
 }
 
+/**
+ * Answers to forms (permissions/forms.ts, `FormBroker`, SPEC-PERM-05). Without it the host answers
+ * each with a failed `result`.
+ */
+export interface FormReplies {
+  /** The form if it is pending in the session tree of `rootID`, else undefined. */
+  pendingIn(rootID: string, formID: string): unknown;
+  submit(rootID: string, formID: string, answer: Record<string, FormValue>): Promise<FormOutcome>;
+  dismiss(rootID: string, formID: string, reason?: string): Promise<FormOutcome>;
+  /** An answer to the form is on its way: its card waits. */
+  replying(formID: string): boolean;
+  onDidChangeReplying(listener: (formID: string) => void): { dispose(): void };
+}
+
 /** The approval modes of the sessions (permissions/modes.ts, `ApprovalModes`). */
 export interface ApprovalControl {
   mode(sessionID: string): ViewApprovalMode;
@@ -129,6 +152,8 @@ export interface ChatEditorDeps {
   providers?: Pick<ProviderCheck, 'state' | 'onDidChange'>;
   /** The permission broker (SPEC-PERM-02, -08). */
   permissions?: PermissionReplies;
+  /** The form broker (SPEC-PERM-05). */
+  forms?: FormReplies;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
@@ -318,6 +343,14 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.pendingDeny, (sessionID?: unknown, args?: unknown) =>
         this.answer('reject', sessionID, args),
       ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingSubmitForm,
+        (sessionID?: unknown, args?: unknown) => this.answerForm('submit', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingDismissForm,
+        (sessionID?: unknown, args?: unknown) => this.answerForm('dismiss', sessionID, args),
+      ),
       // A session ID and `{mode}` are taken from any caller, as for the other session commands:
       // other extensions run in the same extension host and are inside its trust boundary (they
       // could call OpenCode themselves), and only a session with an open chat editor is set.
@@ -339,6 +372,7 @@ export class ChatEditors implements vscode.Disposable {
         : []),
       // A reply on its way, or no longer: the card waits, or not.
       ...(deps.permissions ? [deps.permissions.onDidChangeReplying(() => this.refreshAll())] : []),
+      ...(deps.forms ? [deps.forms.onDidChangeReplying(() => this.refreshAll())] : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
@@ -691,6 +725,57 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
+   * SPEC-PERM-05: Submit or Dismiss of a form of the chat editor of `sessionID`. The arguments come
+   * from the webview (checked, checks.ts) or from anyone who runs the command: the broker answers
+   * only a form pending in that chat editor's session tree, with an answer that fits it. Without a
+   * form (the Command Palette, a keybinding), the focused form card answers as if clicked. The
+   * answer and the reason are never logged; a caller's malformed answer is dropped with a line that
+   * names no value.
+   */
+  private async answerForm(
+    what: 'submit' | 'dismiss',
+    sessionID: unknown,
+    args: unknown,
+  ): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    const form = isRecord(args) && typeof args.form === 'string' ? args.form : undefined;
+    if (form === undefined) {
+      if (isRecord(args) && args.form !== undefined) {
+        this.deps.logger.debug('Ignored an answer to a form that is no form ID');
+        return;
+      }
+      const run: WebviewRunAction = what === 'submit' ? 'submitForm' : 'dismissForm';
+      if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: run });
+      return;
+    }
+    const { forms } = this.deps;
+    if (!forms) {
+      this.postResult(
+        chat,
+        'form',
+        { ok: false, error: t('Not connected to OpenCode.') },
+        undefined,
+        form,
+      );
+      return;
+    }
+    let outcome: FormOutcome;
+    if (what === 'submit') {
+      const answer = isRecord(args) ? parseAnswer(args.answer) : undefined;
+      if (!answer) {
+        this.deps.logger.debug('Ignored an answer to a form that is no answer');
+        return;
+      }
+      outcome = await forms.submit(chat.sessionID, form, answer);
+    } else {
+      const reason = isRecord(args) && typeof args.reason === 'string' ? args.reason : undefined;
+      outcome = await forms.dismiss(chat.sessionID, form, reason);
+    }
+    this.postResult(chat, 'form', outcome, undefined, form);
+  }
+
+  /**
    * SPEC-PERM-01, -04: sets the approval mode of the session of a chat editor, from the picker
    * (`{mode}`) or the Command Palette (a Quick Pick of the modes, for the active chat editor).
    * Going unattended while requests are pending asks first ("Approve 2 pending requests now?");
@@ -856,14 +941,20 @@ export class ChatEditors implements vscode.Disposable {
   private postResult(
     chat: ChatPanel,
     action: ResultAction,
-    outcome: ActionOutcome,
+    outcome: ActionOutcome | FormOutcome,
     text?: string,
+    form?: string,
   ): void {
     if (chat.disposed) return;
     const result: ResultMessage = outcome.ok
       ? { type: 'result', protocol: PROTOCOL, action, ok: true }
       : { type: 'result', protocol: PROTOCOL, action, ok: false, error: outcome.error };
     if (text !== undefined) result.text = text;
+    // SPEC-PERM-05: the card of the form shows OpenCode's error at the field it named.
+    if (form !== undefined) result.form = form;
+    if (!outcome.ok && 'field' in outcome && outcome.field !== undefined) {
+      result.field = outcome.field;
+    }
     if (chat.ready) chat.post(result);
     else chat.resultsPending.push(result);
   }
@@ -964,7 +1055,9 @@ export class ChatEditors implements vscode.Disposable {
         ),
         t,
         stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
-        replying: (id) => this.deps.permissions?.replying(id) ?? false,
+        replying: (id) =>
+          (this.deps.permissions?.replying(id) ?? false) ||
+          (this.deps.forms?.replying(id) ?? false),
         ...(this.deps.approval
           ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
           : {}),
@@ -1003,6 +1096,7 @@ export class ChatEditors implements vscode.Disposable {
       hasMessage: (id, messageID) =>
         this.deps.store.messages(id).some((message) => message.id === messageID),
       hasRequest: (id, requestID) => this.deps.permissions?.pendingIn(id, requestID) !== undefined,
+      hasForm: (id, formID) => this.deps.forms?.pendingIn(id, formID) !== undefined,
     });
     if (!checked.ok) {
       const type =
@@ -1058,7 +1152,15 @@ export class ChatEditors implements vscode.Disposable {
           });
         } else if (message.requests !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
-        else if (message.mode !== undefined)
+        else if (message.form !== undefined) {
+          // SPEC-PERM-05: the answer and the reason go on as they are; never logged.
+          const { form, answer, reason } = message;
+          await vscode.commands.executeCommand(command, sessionID, {
+            form,
+            ...(answer === undefined ? {} : { answer }),
+            ...(reason === undefined ? {} : { reason }),
+          });
+        } else if (message.mode !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else await vscode.commands.executeCommand(command, sessionID);
         return;

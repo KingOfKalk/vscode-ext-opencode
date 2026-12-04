@@ -102,6 +102,18 @@ export const COMMANDS = {
    * card that has the focus, with its feedback and its confirmation.
    */
   pendingDeny: 'opencode.pending.deny',
+  /**
+   * SPEC-PERM-05: replies the answers of a form (arguments: the session ID of the chat editor and
+   * `{form, answer}`); without them, the form card that has the focus in the active chat editor
+   * submits what it holds. The answers are never logged.
+   */
+  pendingSubmitForm: 'opencode.pending.submitForm',
+  /**
+   * SPEC-PERM-05: dismisses a form (arguments: the session ID and `{form, reason?}`): without a
+   * reason the turn stops, with one the agent gets it and goes on; without arguments, the focused
+   * form card's Dismiss, with its reason.
+   */
+  pendingDismissForm: 'opencode.pending.dismissForm',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

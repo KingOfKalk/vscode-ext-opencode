@@ -203,8 +203,26 @@ export interface FormRequest {
   sessionID: string;
   title: string;
   metadata?: Json;
+  /** The fields as OpenCode sent them; the chat editor reads them leniently (chat/forms.ts). */
   fields: unknown[];
+  /**
+   * The `question` call that asked (`metadata.tool`: its `messageID` and `id`, SPEC-PERM-05): its
+   * row in the history waits while the form is pending. Other forms (MCP elicitation) have none.
+   */
+  source?: { messageID: string; toolID: string };
   raw: Json;
+}
+
+/**
+ * How a form stopped being pending (SPEC-PERM-08): answered (`form.replied`), dismissed
+ * (`form.cancelled`, also by a Stop), or `withdrawn` when a resync found it gone without either.
+ */
+export type FormSettlement = 'replied' | 'cancelled' | 'withdrawn';
+
+/** A form that is no longer pending, and how it went. */
+export interface SettledForm {
+  form: FormRequest;
+  how: FormSettlement;
 }
 
 export const tokensOf = (value: unknown): Tokens | undefined => {
@@ -415,7 +433,13 @@ export function parseForm(raw: Json): FormRequest | undefined {
     fields: Array.isArray(raw.fields) ? (raw.fields as unknown[]) : [],
     raw,
   };
-  if (isRecord(raw.metadata)) form.metadata = raw.metadata;
+  if (isRecord(raw.metadata)) {
+    form.metadata = raw.metadata;
+    const tool = raw.metadata.tool;
+    if (isRecord(tool) && str(tool.messageID) !== undefined && str(tool.id) !== undefined) {
+      form.source = { messageID: str(tool.messageID) ?? '', toolID: str(tool.id) ?? '' };
+    }
+  }
   return form;
 }
 

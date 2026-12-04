@@ -100,6 +100,7 @@ function details(type: string, message: Record<string, unknown>): string[] {
       return [
         ...field('action', message.action),
         ...(typeof message.ok === 'boolean' ? [`ok=${String(message.ok)}`] : []),
+        ...field('form', message.form),
       ];
     case DEV_MESSAGE_TYPE:
       return field('action', message.action);
@@ -116,6 +117,11 @@ function details(type: string, message: Record<string, unknown>): string[] {
         ...field('request', message.request),
         ...total('requests', message.requests),
         ...total('step', message.step),
+        // SPEC-PERM-05: the form, and how many fields the answer has; never a value or a reason.
+        ...field('form', message.form),
+        ...(isRecord(message.answer)
+          ? [`answers=${String(count(Object.keys(message.answer).length))}`]
+          : []),
       ];
     case 'stateSaved':
       return field('session', isRecord(message.state) ? message.state.sessionID : undefined);

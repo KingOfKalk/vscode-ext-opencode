@@ -1,0 +1,171 @@
+/*
+ * The form cards of the pending area (SPEC-PERM-05): a field per row, its label, description,
+ * control and error; and the questions of a `question` call in the history, with their answers.
+ * Every text wraps anywhere, so a long word or URL never widens the card.
+ */
+
+.oc-form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-space-2);
+  margin: 0 0 var(--oc-space-1);
+}
+
+.oc-form-field {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.oc-form-choices {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.oc-form-label {
+  display: block;
+  margin: 0 0 var(--oc-space-half);
+  padding: 0;
+  font-weight: var(--oc-font-weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.oc-form-required {
+  color: var(--vscode-descriptionForeground);
+  font-weight: normal;
+}
+
+.oc-form-description {
+  margin: 0 0 var(--oc-space-half);
+  color: var(--vscode-descriptionForeground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.oc-form-option {
+  display: flex;
+  gap: var(--oc-space-1);
+  align-items: flex-start;
+  padding: var(--oc-space-half) 0;
+
+  & .oc-form-label {
+    margin: 0;
+  }
+}
+
+.oc-form-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * A checkbox or an option button, drawn here as the checkbox of a task list (markdown.css): a native
+ * one is drawn in the browser's colours, not the theme's. The tick and the dot are borders, so they
+ * keep their colour in forced colours. It sits in the middle of the first line of its label.
+ */
+.oc-form-check {
+  box-sizing: border-box;
+  display: inline-grid;
+  flex: none;
+  width: var(--oc-checkbox-size);
+  height: var(--oc-checkbox-size);
+  margin: calc((1lh - var(--oc-checkbox-size)) / 2) 0 0;
+  border: 1px solid var(--vscode-checkbox-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-checkbox-background);
+  color: var(--vscode-checkbox-foreground);
+  appearance: none;
+  place-content: center;
+
+  &[type='checkbox']:checked::before {
+    width: calc(var(--oc-checkbox-size) * 0.25);
+    height: calc(var(--oc-checkbox-size) * 0.5);
+    border: solid currentcolor;
+    border-width: 0 var(--oc-checkbox-tick) var(--oc-checkbox-tick) 0;
+    transform: translateY(-10%) rotate(45deg);
+    content: '';
+  }
+
+  &[type='radio'] {
+    border-radius: 50%;
+  }
+
+  &[type='radio']:checked::before {
+    border: calc(var(--oc-checkbox-size) * 0.25) solid currentcolor;
+    border-radius: 50%;
+    content: '';
+  }
+
+  &[aria-invalid='true'] {
+    border-color: var(--vscode-errorForeground);
+  }
+}
+
+.oc-form-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--oc-row-height);
+  padding: var(--oc-space-half) var(--oc-space-2);
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  line-height: inherit;
+
+  &::placeholder {
+    color: var(--vscode-input-placeholderForeground);
+  }
+
+  &:focus {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+  }
+}
+
+/* A long answer scrolls inside its field after a few lines; the user can make it taller. */
+.oc-form-textarea {
+  max-height: calc(var(--oc-card-list-max-lines) * 1lh);
+  resize: vertical;
+}
+
+.oc-form-field[data-oc-state~='invalid'] .oc-form-input {
+  border-color: var(--vscode-errorForeground);
+}
+
+/* The error of a field, in the colour of the other error texts (message.css). */
+.oc-form-problem {
+  margin: var(--oc-space-half) 0 0;
+  color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
+}
+
+.oc-form-link {
+  color: var(--vscode-textLink-foreground);
+  overflow-wrap: anywhere;
+
+  &:hover {
+    color: var(--vscode-textLink-activeForeground);
+  }
+}
+
+.oc-question-list {
+  margin: 0 0 var(--oc-space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.oc-question {
+  margin: 0 0 var(--oc-space-1);
+
+  & p {
+    margin: 0;
+  }
+}
+
+.oc-question-title {
+  font-weight: var(--oc-font-weight-strong);
+}

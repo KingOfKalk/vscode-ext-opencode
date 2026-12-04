@@ -211,7 +211,16 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   ],
   pending: [
     'chat.disclosure-icon',
+    'chat.form-icon',
     'chat.permission-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+  forms: [
+    'chat.disclosure-icon',
+    'chat.form-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',

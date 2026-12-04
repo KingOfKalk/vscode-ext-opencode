@@ -460,7 +460,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         targets: ['.env', 'a.ts'],
         subagent: 'ses_c',
       },
-      { id: 'frm_1', kind: 'question', text: `${'q'.repeat(199)}…` },
+      { id: 'frm_1', kind: 'question', text: `${'q'.repeat(199)}…`, fields: [] },
     ]);
   });
 
@@ -1176,5 +1176,78 @@ describe('subagent rows (SPEC-SUB-02, the status line of v0.2.0)', () => {
       }),
     );
     expect(row(store)).toMatchObject({ subagent: 'failed', duration: 3200 });
+  });
+});
+
+describe('form cards (SPEC-PERM-05, SPEC-SUB-03)', () => {
+  const input = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+  const created = (form: Record<string, unknown>) =>
+    ev('form.created', { form: { sessionID: 'ses_a', title: 'Questions', ...form } });
+
+  it("names the questions of the `question` tool by the first, with their fields; a subagent's by its name", () => {
+    const store = storeWith('T');
+    store.applyEvent(
+      ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', agent: 'explore' }),
+    );
+    store.applyEvent(
+      created({
+        id: 'frm_1',
+        fields: [
+          { key: 'q0', type: 'string', title: 'Pick', description: 'Which one?', custom: true },
+        ],
+        metadata: { kind: 'question', tool: { messageID: 'msg_2', id: 'call_1' } },
+      }),
+    );
+    store.applyEvent(
+      created({
+        id: 'frm_2',
+        sessionID: 'ses_c',
+        title: 'Deploy',
+        fields: Array.from({ length: 102 }, (_, index) => ({
+          key: `k${String(index)}`,
+          type: 'boolean',
+        })),
+      }),
+    );
+    const replying = (id: string) => id === 'frm_2';
+    expect(viewSession(store, { ...input, replying }).pending).toEqual([
+      {
+        id: 'frm_1',
+        kind: 'question',
+        text: 'Which one?',
+        questions: true,
+        fields: [
+          { type: 'string', key: 'q0', title: 'Pick', description: 'Which one?', custom: true },
+        ],
+      },
+      {
+        id: 'frm_2',
+        kind: 'question',
+        text: 'Deploy',
+        subagent: 'explore',
+        sending: true,
+        fields: Array.from({ length: 100 }, (_, index) => ({
+          type: 'boolean',
+          key: `k${String(index)}`,
+        })),
+        moreFields: 2,
+      },
+    ]);
+  });
+
+  it('the row of its `question` call waits while it is pending (#94)', () => {
+    const store = storeWith('T');
+    store.applyEvent(
+      created({
+        id: 'frm_1',
+        fields: [],
+        metadata: { kind: 'question', tool: { messageID: 'msg_2', id: 'call_1' } },
+      }),
+    );
+    expect(store.formPending('msg_2', 'call_1')).toBe(true);
+    expect(store.formPending('msg_2', 'call_2')).toBe(false);
+    store.applyEvent(ev('form.replied', { id: 'frm_1', sessionID: 'ses_a', answer: { q0: 'B' } }));
+    expect(store.formPending('msg_2', 'call_1')).toBe(false);
+    expect(viewSession(store, input).pending).toBeUndefined();
   });
 });

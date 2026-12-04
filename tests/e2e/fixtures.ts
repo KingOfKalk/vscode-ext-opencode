@@ -253,6 +253,27 @@ const LONG_WORD = `/home/user/${'very-long-directory-name/'.repeat(24)}file.ts`;
 /** 3000 characters: more lines than a target shows, in any font (it scrolls inside its card). */
 const HUGE_WORD = LONG_WORD.repeat(5);
 
+/** The questions of the `question` tool (SPEC-PERM-05): one, with two choices and an own answer. */
+export const QUESTION: ViewPending = {
+  id: 'que_1',
+  kind: 'question',
+  text: 'Which branch should the fix go to?',
+  questions: true,
+  fields: [
+    {
+      type: 'string',
+      key: 'q0',
+      title: 'Branch',
+      description: 'Which branch should the fix go to?',
+      options: [
+        { value: 'main', label: 'main', description: 'The next release' },
+        { value: 'release-1.2', label: 'release-1.2', description: 'A patch release' },
+      ],
+      custom: true,
+    },
+  ],
+};
+
 const waiting = (pending: ViewPending[]): ViewSession =>
   session({
     status: 'waiting-permission',
@@ -297,7 +318,7 @@ const pending: Fixture = {
               canSave: true,
               patterns: ['npm test *', 'npm run lint *'],
             },
-            { id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' },
+            QUESTION,
           ],
         }),
         messages: [
@@ -603,9 +624,9 @@ export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
  * draft of 10 lines fills the input box (chat.spec.ts, at 800×350 and 800×600).
  */
 export const SQUEEZED: ViewPending[] = [
-  { id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' },
   { ...card(9), id: 'per_sh', text: 'shell npm run lint', targets: ['npm run lint'] },
   readCard(30),
+  QUESTION,
 ];
 
 /** The host message of a state of `MANY_PENDING`: the `init` first, then `patch`es. */
@@ -1327,17 +1348,122 @@ const approval: Fixture = {
   ],
 };
 
+/**
+ * A form of a subagent with every type of field (SPEC-PERM-05), long texts and a long word, 30
+ * options; the questions of an earlier call answered in the history, one unanswered.
+ */
+export const FORM: ViewPending = {
+  id: 'frm_1',
+  kind: 'question',
+  text: 'Deploy settings',
+  subagent: 'deploy',
+  fields: [
+    {
+      type: 'string',
+      key: 'name',
+      title: 'Release name',
+      description: `Shown in the changelog. ${'A long description of the field. '.repeat(8)}`,
+      required: true,
+      placeholder: 'v1.2.3',
+    },
+    { type: 'integer', key: 'replicas', title: 'Replicas', minimum: 1, maximum: 9, default: 2 },
+    { type: 'number', key: 'ratio', title: 'Canary share' },
+    { type: 'boolean', key: 'canary', title: 'Canary first', description: 'Recommended' },
+    {
+      type: 'string',
+      key: 'channel',
+      title: 'Channel',
+      options: [
+        { value: 'stable', label: 'Stable', description: 'Everyone' },
+        { value: 'beta', label: 'Beta' },
+      ],
+      custom: true,
+    },
+    {
+      type: 'multiselect',
+      key: 'regions',
+      title: 'Regions',
+      options: Array.from({ length: 30 }, (_, index) => ({
+        value: `r${String(index)}`,
+        label: index === 0 ? LONG_WORD : `Region ${String(index)}`,
+      })),
+      moreOptions: 170,
+      minItems: 1,
+    },
+    {
+      type: 'external',
+      key: 'approve',
+      title: 'Approval',
+      description: 'Approve the release in the dashboard.',
+      url: 'https://example.com/approve',
+    },
+  ],
+  moreFields: 3,
+};
+
+const answeredQuestions = tool({
+  id: 'call_q',
+  name: 'question',
+  status: 'completed',
+  icon: 'comment-discussion',
+  questions: [
+    { title: 'Branch', text: 'Which branch should the fix go to?', answers: ['main'] },
+    { title: 'Tests', text: 'Run the slow tests too?', answers: [] },
+  ],
+});
+
+const forms: Fixture = {
+  name: 'forms',
+  steps: [
+    {
+      label: 'a form with every type of field',
+      message: init({
+        session: session({ ...WORKING, pending: [FORM, QUESTION] }),
+        messages: [
+          user('msg_1', 'Deploy it'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            streaming: true,
+            parts: [
+              answeredQuestions,
+              { kind: 'text', text: 'Asking the deploy agent.', state: 'done' },
+            ],
+          },
+        ],
+      }),
+    },
+    {
+      label: 'Submit without the required field: an error at the field',
+      act: async (page) => {
+        await page.locator('[data-request="frm_1"] [data-oc-id="chat.form-submit"]').click();
+        await expect(
+          page.locator('[data-request="frm_1"] [data-oc-id="chat.form-text"]'),
+        ).toBeFocused();
+        await expect(page.locator('[data-oc-id="chat.form-field-error"]').first()).toBeVisible();
+      },
+    },
+    {
+      label: 'the answers are on their way',
+      message: patch({
+        session: session({ ...WORKING, pending: [{ ...FORM, sending: true }, QUESTION] }),
+      }),
+    },
+  ],
+};
+
 export const STOPPING: HostMessage = patch({
   session: session({
     ...WORKING,
     stopping: true,
-    pending: [{ id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' }],
+    pending: [QUESTION],
   }),
 });
 
 export const FIXTURES: Fixture[] = [
   turn,
   pending,
+  forms,
   manyPending,
   error,
   interrupted,

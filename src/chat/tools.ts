@@ -1,8 +1,10 @@
 // What the block of a tool call shows (SPEC-CHAT-04): its icon, its target per the table of the
 // spec, its input and output as text, and its duration. Tools the table does not name, and tool
-// names OpenCode adds later, use the generic rule (SPEC-API-08 AC-2); `subagent` and `question`
-// use it too until their own blocks come (v0.6.0, v0.3.0). A `subagent` row already shows the
-// status and duration of its child session (SPEC-SUB-02, v0.2.0). No VS Code API here.
+// names OpenCode adds later, use the generic rule (SPEC-API-08 AC-2); `subagent` uses it too until
+// its own block comes (v0.6.0). A `subagent` row already shows the status and duration of its
+// child session (SPEC-SUB-02, v0.2.0). A `question` row is the form block of SPEC-PERM-05: it
+// waits while its form is pending, and shows the questions and then the answers below it.
+// No VS Code API here.
 import { isRecord, str } from '../api/json';
 import type { Translate } from '../instance/messages';
 import {
@@ -12,6 +14,7 @@ import {
   type TurnOutcome,
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
+import { viewQuestions } from './forms';
 import type { ViewSubagentStatus, ViewTool } from './protocol';
 
 /**
@@ -29,6 +32,8 @@ export interface SubagentSource {
   subagentNote?(childID: string): PermissionNote | undefined;
   /** Whether a permission request of this call is pending: the row says "Waiting for you" (#94). */
   permissionPending?(messageID: string, toolID: string): boolean;
+  /** Whether the form of this `question` call is pending: the row waits too (SPEC-PERM-05). */
+  formPending?(messageID: string, toolID: string): boolean;
 }
 
 /** The codicon per tool; any other tool has `tools`. */
@@ -46,6 +51,7 @@ const ICONS: Readonly<Record<string, string>> = {
   websearch: 'search',
   skill: 'lightbulb',
   todowrite: 'checklist',
+  question: 'comment-discussion',
 };
 
 /** The fields of the generic rule: the first of these in the input is the target. */
@@ -217,7 +223,8 @@ export function viewTool(
     !interrupted &&
     (part.status === 'streaming' || part.status === 'running') &&
     messageID !== undefined &&
-    children?.permissionPending?.(messageID, part.id) === true;
+    (children?.permissionPending?.(messageID, part.id) === true ||
+      children?.formPending?.(messageID, part.id) === true);
   const view: ViewTool = {
     kind: 'tool',
     id: part.id,
@@ -240,6 +247,12 @@ export function viewTool(
     view.duration = Math.max(0, part.time.completed - start);
   }
   if (part.gap) view.gap = true;
+  // SPEC-PERM-05: the form block of a `question` call.
+  const questions = viewQuestions(part);
+  if (questions) {
+    view.questions = questions.questions;
+    if (questions.more > 0) view.moreQuestions = questions.more;
+  }
   // SPEC-PERM-08: "Answered in another client", "Withdrawn", "Allowed by your saved approval".
   const note = messageID === undefined ? undefined : children?.permissionNote?.(messageID, part.id);
   if (note) view.permissionNote = note;

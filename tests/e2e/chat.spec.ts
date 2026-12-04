@@ -1439,8 +1439,8 @@ test.describe('pending area layout (#98)', () => {
 /**
  * In a short window (#98): what of the pending area matters, brought into view (focused, or
  * scrolled to), is inside the pending area, above the input box and not covered by anything: the
- * count, the Stop of a question, and every button and feedback field of every card. Also the area
- * itself: above the input box, not empty, and the input box inside the window.
+ * count, and every button, feedback and reason field of every card (a question's too). Also the
+ * area itself: above the input box, not empty, and the input box inside the window.
  */
 function squeezedProblems(): string[] {
   const problems: string[] = [];
@@ -1454,7 +1454,9 @@ function squeezedProblems(): string[] {
   if (bounds.height < 1) problems.push('the pending area has no height');
   for (const [id, expected] of [
     ['chat.pending-count', 1],
-    ['chat.pending-stop', 1],
+    ['chat.form-submit', 1],
+    ['chat.form-reason', 1],
+    ['chat.form-dismiss', 1],
     ['chat.permission-allow-once', 1],
     ['chat.permission-allow-all', 1],
     ['chat.permission-save', 1],
@@ -1484,9 +1486,11 @@ function squeezedProblems(): string[] {
 
 /** The card `index` has the focus and its top is in view, inside the area, above the input box. */
 function focusedCardProblems(index: number): string[] {
-  const card = [...document.querySelectorAll<HTMLElement>('[data-oc-id="chat.permission-card"]')][
-    index
-  ];
+  const card = [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-oc-id="chat.permission-card"], [data-oc-id="chat.form-card"]',
+    ),
+  ][index];
   const input = document.querySelector<HTMLElement>('[data-oc-id="chat.input-row"]');
   if (!card || !input) return ['no card or input box'];
   const problems: string[] = [];
@@ -1520,8 +1524,10 @@ test.describe('pending area in a short window (#98)', () => {
       expect(await page.evaluate(squeezedProblems)).toEqual([]);
       // Focus Next from the input box: each card scrolls into view.
       await page.locator('[data-oc-id="chat.input"]').focus();
-      const cards = await page.locator('[data-oc-id="chat.permission-card"]').count();
-      expect(cards).toBe(2);
+      const cards = await page
+        .locator('[data-oc-id="chat.permission-card"], [data-oc-id="chat.form-card"]')
+        .count();
+      expect(cards).toBe(3);
       for (let card = 0; card < cards; card++) {
         await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
         await settle(page);
