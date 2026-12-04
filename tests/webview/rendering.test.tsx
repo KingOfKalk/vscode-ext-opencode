@@ -461,6 +461,61 @@ describe('history rendering', () => {
       expect(status.textContent).toBe('');
     });
 
+    it('each code block shows its own copied state: none, one, two one after the other, 30 blocks (#107)', async () => {
+      vi.useFakeTimers();
+      const block = (code: string) => `\`\`\`ts\n${code}\n\`\`\``;
+      await show([
+        assistant('msg_1', [text(`${block('const a = 1;')}\n\n${block('const b = 2;')}`)]),
+      ]);
+      const [first, second] = screen.getAllByRole('button', { name: 'Copy code' });
+      if (!first || !second) throw new Error('two code blocks have two Copy buttons');
+      const state = () => [first, second].map((copy) => copy.getAttribute('data-oc-state'));
+      const icons = () =>
+        [first, second].map((copy) =>
+          copy.querySelector('.codicon')?.classList.contains('codicon-check'),
+        );
+      // 0: nothing clicked, nothing copied.
+      expect(state()).toEqual([null, null]);
+      expect(icons()).toEqual([false, false]);
+      // 1: one click: only its block shows the check.
+      await click(first);
+      expect(state()).toEqual(['copied', null]);
+      expect(icons()).toEqual([true, false]);
+      // Two blocks one after the other: each has its own 2 s, from its own click.
+      await act(() => {
+        vi.advanceTimersByTime(COPIED_MS - 500);
+      });
+      await click(second);
+      expect(state()).toEqual(['copied', 'copied']);
+      await act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(state()).toEqual([null, 'copied']);
+      await act(() => {
+        vi.advanceTimersByTime(COPIED_MS - 500);
+      });
+      expect(state()).toEqual([null, null]);
+      expect(icons()).toEqual([false, false]);
+      // Every block of a long answer has its own state: 30 blocks, the last one clicked.
+      await patch([
+        assistant('msg_1', [
+          text(
+            Array.from({ length: 30 }, (_, index) => block(`const n = ${String(index)};`)).join(
+              '\n\n',
+            ),
+          ),
+        ]),
+      ]);
+      const buttons = screen.getAllByRole('button', { name: 'Copy code' });
+      expect(buttons).toHaveLength(30);
+      await click(buttons[29] as HTMLElement);
+      expect(
+        buttons
+          .map((copy, index) => (copy.getAttribute('data-oc-state') ? index : -1))
+          .filter((index) => index >= 0),
+      ).toEqual([29]);
+    });
+
     it('clears the 2 s of Copy when its code block goes away', async () => {
       vi.useFakeTimers();
       await show([assistant('msg_1', [text('```ts\nconst a = 1;\n```')])]);

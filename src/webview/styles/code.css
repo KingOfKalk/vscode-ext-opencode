@@ -55,6 +55,24 @@
   opacity: 1;
 }
 
+/*
+ * The check mark after a click (issue #107) is green: VS Code's colour for passed tests. Light
+ * Modern sets it to #73c991, 1.9:1 on a code block, below the 3:1 an icon needs (WCAG 1.4.11), so
+ * light themes take the git colour of untracked files, a dark green, which they set for text
+ * (without the Git extension: the debug number colour). The high contrast themes set the colour
+ * themselves, readably. "Copied" stays in the colour of the header's text.
+ */
+.oc-copy-button[data-oc-state='copied'] {
+  color: var(--vscode-testing-iconPassed, var(--vscode-gitDecoration-untrackedResourceForeground));
+}
+
+body.vscode-light .oc-copy-button[data-oc-state='copied'] {
+  color: var(
+    --vscode-gitDecoration-untrackedResourceForeground,
+    var(--vscode-debugTokenExpression-number)
+  );
+}
+
 /* The line numbers (issue #69) beside the code; they do not scroll with it. */
 .oc-code-body {
   display: flex;

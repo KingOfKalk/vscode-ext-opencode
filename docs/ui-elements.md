@@ -131,8 +131,8 @@ A code block with line numbers. Copy shows while the pointer is over the block; 
 | `chat.code-header` | Code block header | top of a code block | language, "Copied" and Copy | – |
 | `chat.code-language` | Language | code block header | the language of the fence, else "Text" | – |
 | `chat.copy-status` | Copied | code block header, left of Copy | a polite live region (`role="status"`): "Copied" for 2 s after a click on Copy, else empty | – |
-| `chat.copy-code` | Copy | code block header | an icon button named "Copy code": runs `opencode.chat.copyCode` with exactly the code. Shown while the pointer is over the code block or the button has the focus; hidden by opacity only, so Tab reaches it. `copied`: for 2 s after a click, with a check mark | `copied` |
-| `chat.copy-icon` | Copy icon | Copy | the codicon `copy`, `check` while copied | – |
+| `chat.copy-code` | Copy | code block header | an icon button named "Copy code": runs `opencode.chat.copyCode` with exactly the code. Shown while the pointer is over the code block or the button has the focus; hidden by opacity only, so Tab reaches it. `copied`: for 2 s after a click, with a green check mark; each code block has its own | `copied` |
+| `chat.copy-icon` | Copy icon | Copy | the codicon `copy`, `check` while copied, green: `--vscode-testing-iconPassed` (light themes: `--vscode-gitDecoration-untrackedResourceForeground`, 3:1 on a code block) | – |
 | `chat.code-body` | Code body | code block | the line numbers and the code side by side | – |
 | `chat.code-gutter` | Line numbers | code body, left of the code | the numbers of the code's lines, right-aligned, `aria-hidden` and `user-select: none` so that no copy of the code holds them (issue #69); outside the scrolling code, so they stay in place | – |
 | `chat.code` | Code | code body | the code (`pre`; scrolls sideways) | – |

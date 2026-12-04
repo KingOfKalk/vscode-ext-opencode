@@ -7,12 +7,13 @@
 // decide is decided. The loud palette runs with the class of dark themes, and once more with those
 // of light and high contrast themes. The buttons are checked hovered and inert (colours and axe),
 // pressed where that looks other than hovered, and focused (colours, and the contrast of the focus
-// ring). Screenshots of the real themes are the artifacts of the CI job; there is no visual diff.
+// ring). The check mark after Copy is measured in every theme (issue #107). Screenshots of the real
+// themes are the artifacts of the CI job; there is no visual diff.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { strayColours } from './colors';
+import { backgroundOf, computedOf, contrastRatio, parseComputed, strayColours } from './colors';
 import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
 import {
   expandTools,
@@ -42,6 +43,8 @@ const SCREENSHOTS = process.env.E2E_SCREENSHOTS ?? join(OUTPUT, 'screenshots');
 const INCOMPLETE = join(OUTPUT, 'axe-incomplete');
 /** The buttons the button states test checked, per theme. */
 const BUTTON_STATES = join(OUTPUT, 'button-states');
+/** The check mark of Copy: its colour and contrast, per theme. */
+const COPY_CHECK = join(OUTPUT, 'copy-check');
 
 /** Two frames: the app renders after the message, and the history lays out after that. */
 const settle = (page: Page) =>
@@ -711,6 +714,116 @@ test.describe('button states (issue #99)', () => {
         join(BUTTON_STATES, `${theme.slug}.txt`),
         `${JSON.stringify(coverage)}\n${checked.join('\n')}\n`,
       );
+    });
+  }
+});
+
+/** The check mark of Copy of the code block `index`: its colours, and what it is drawn on. */
+const copyLook = (page: Page, index: number) =>
+  page
+    .locator('[data-oc-id="chat.code-block"]')
+    .nth(index)
+    .evaluate((block) => {
+      const button = block.querySelector('[data-oc-id="chat.copy-code"]');
+      const icon = block.querySelector('[data-oc-id="chat.copy-icon"]');
+      const status = block.querySelector('[data-oc-id="chat.copy-status"]');
+      const header = block.querySelector('[data-oc-id="chat.code-header"]');
+      if (!button || !icon || !status || !header) throw new Error('no Copy in the code block');
+      // The backgrounds from an element outwards, until one is opaque (laid over each other later).
+      const layers = (from: Element) => {
+        const found: string[] = [];
+        for (let at: Element | null = from; at; at = at.parentElement) {
+          found.push(getComputedStyle(at).backgroundColor);
+        }
+        return found;
+      };
+      return {
+        state: button.getAttribute('data-oc-state'),
+        iconColour: getComputedStyle(icon).color,
+        opacity: getComputedStyle(button).opacity,
+        status: (status.textContent ?? '').trim(),
+        statusColour: getComputedStyle(status).color,
+        headerColour: getComputedStyle(header).color,
+        onCodeBlock: layers(header),
+        onButton: layers(button),
+      };
+    });
+
+/** A computed colour as `r,g,b`, to compare it with a variable's value. */
+const rgbOf = (value: string) => {
+  const colour = parseComputed(value) ?? computedOf(value);
+  return `${String(colour.r)},${String(colour.g)},${String(colour.b)}`;
+};
+
+test.describe('check mark after Copy (issue #107)', () => {
+  const FIRST = 'two code blocks, Copy clicked on the first';
+  const SECOND = 'two code blocks, Copy clicked on the second as well';
+  for (const theme of THEMES) {
+    test(`the check is green and readable in ${theme.name}`, async ({ page }) => {
+      const chat = await openChat(page, theme);
+      // The variable of the check: that of passed tests; light themes set it too light for an icon
+      // (1.9:1), so they take the git colour of untracked files (code.css).
+      const light = theme.bodyClasses.includes('vscode-light');
+      const variable = light
+        ? '--vscode-gitDecoration-untrackedResourceForeground'
+        : '--vscode-testing-iconPassed';
+      const green = theme.variables[variable] ?? '';
+      const normal = theme.variables['--vscode-icon-foreground'] ?? '';
+      expect(green, `${theme.name} sets ${variable}`).not.toBe('');
+      const ratios: Record<string, unknown> = { variable, colour: green };
+      // 1: one click: the first block shows the check, the second still Copy.
+      await playScene(chat, { label: FIRST, fixture: 'colours', until: FIRST });
+      const first = await copyLook(page, 0);
+      const second = await copyLook(page, 1);
+      expect(first.state).toBe('copied');
+      expect(second.state).toBeNull();
+      expect(rgbOf(first.iconColour), 'the check takes the variable').toBe(rgbOf(green));
+      expect(rgbOf(second.iconColour), 'Copy keeps the icon colour').toBe(rgbOf(normal));
+      expect(first.opacity).toBe('1');
+      // "Copied" keeps the colour of the header's text, not the green.
+      expect(first.status).toBe('Copied');
+      expect(second.status).toBe('');
+      expect(rgbOf(first.statusColour)).toBe(rgbOf(first.headerColour));
+      expect(rgbOf(first.statusColour)).not.toBe(rgbOf(first.iconColour));
+      // n: another block as well: each shows its own state.
+      const step = FIXTURES.find((each) => each.name === 'colours')?.steps.find(
+        (each) => each.label === SECOND,
+      );
+      await step?.act?.(page);
+      const both = [await copyLook(page, 0), await copyLook(page, 1)];
+      expect(both.map((look) => look.state)).toEqual(['copied', 'copied']);
+      expect(both.map((look) => rgbOf(look.iconColour))).toEqual([rgbOf(green), rgbOf(green)]);
+      // Non-text contrast (WCAG 1.4.11): the check against the code block's background, and
+      // against the button's own, which the pointer on it tints. The loud palette is no theme.
+      if (theme !== LOUD) {
+        const check = parseComputed(first.iconColour);
+        if (!check) throw new Error(`no colour: ${first.iconColour}`);
+        const onCodeBlock = contrastRatio(check, backgroundOf(first.onCodeBlock));
+        const onButton = contrastRatio(check, backgroundOf(first.onButton));
+        ratios.onCodeBlock = onCodeBlock;
+        ratios.onButton = onButton;
+        expect.soft(onCodeBlock, 'the check on the code block').toBeGreaterThanOrEqual(3);
+        expect.soft(onButton, 'the check on the hovered button').toBeGreaterThanOrEqual(3);
+      }
+      // A screenshot of the state for a look by eye, then each timer ends on its own.
+      if (theme !== LOUD) {
+        mkdirSync(SCREENSHOTS, { recursive: true });
+        await page.screenshot({
+          path: join(SCREENSHOTS, `copy-check--${theme.slug}.png`),
+          animations: 'disabled',
+        });
+      }
+      for (const index of [0, 1]) {
+        await expect(
+          page
+            .locator('[data-oc-id="chat.code-block"]')
+            .nth(index)
+            .locator('[data-oc-id="chat.copy-code"]'),
+        ).not.toHaveAttribute('data-oc-state', 'copied', { timeout: 5000 });
+      }
+      await expectClean(chat);
+      mkdirSync(COPY_CHECK, { recursive: true });
+      writeFileSync(join(COPY_CHECK, `${theme.slug}.json`), `${JSON.stringify(ratios, null, 2)}\n`);
     });
   }
 });
