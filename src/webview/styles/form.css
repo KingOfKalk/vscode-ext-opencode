@@ -46,7 +46,7 @@
 .oc-form-option {
   display: flex;
   gap: var(--oc-space-1);
-  align-items: baseline;
+  align-items: flex-start;
   padding: var(--oc-space-half) 0;
 
   & .oc-form-label {
@@ -59,6 +59,49 @@
   flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/*
+ * A checkbox or an option button, drawn here as the checkbox of a task list (markdown.css): a native
+ * one is drawn in the browser's colours, not the theme's. The tick and the dot are borders, so they
+ * keep their colour in forced colours. It sits in the middle of the first line of its label.
+ */
+.oc-form-check {
+  box-sizing: border-box;
+  display: inline-grid;
+  flex: none;
+  width: var(--oc-checkbox-size);
+  height: var(--oc-checkbox-size);
+  margin: calc((1lh - var(--oc-checkbox-size)) / 2) 0 0;
+  border: 1px solid var(--vscode-checkbox-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-checkbox-background);
+  color: var(--vscode-checkbox-foreground);
+  appearance: none;
+  place-content: center;
+
+  &[type='checkbox']:checked::before {
+    width: calc(var(--oc-checkbox-size) * 0.25);
+    height: calc(var(--oc-checkbox-size) * 0.5);
+    border: solid currentcolor;
+    border-width: 0 var(--oc-checkbox-tick) var(--oc-checkbox-tick) 0;
+    transform: translateY(-10%) rotate(45deg);
+    content: '';
+  }
+
+  &[type='radio'] {
+    border-radius: 50%;
+  }
+
+  &[type='radio']:checked::before {
+    border: calc(var(--oc-checkbox-size) * 0.25) solid currentcolor;
+    border-radius: 50%;
+    content: '';
+  }
+
+  &[aria-invalid='true'] {
+    border-color: var(--vscode-errorForeground);
+  }
 }
 
 .oc-form-input {

@@ -624,9 +624,9 @@ export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
  * draft of 10 lines fills the input box (chat.spec.ts, at 800×350 and 800×600).
  */
 export const SQUEEZED: ViewPending[] = [
-  QUESTION,
   { ...card(9), id: 'per_sh', text: 'shell npm run lint', targets: ['npm run lint'] },
   readCard(30),
+  QUESTION,
 ];
 
 /** The host message of a state of `MANY_PENDING`: the `init` first, then `patch`es. */

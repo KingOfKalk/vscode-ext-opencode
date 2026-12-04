@@ -1486,9 +1486,11 @@ function squeezedProblems(): string[] {
 
 /** The card `index` has the focus and its top is in view, inside the area, above the input box. */
 function focusedCardProblems(index: number): string[] {
-  const card = [...document.querySelectorAll<HTMLElement>('[data-oc-id="chat.permission-card"]')][
-    index
-  ];
+  const card = [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-oc-id="chat.permission-card"], [data-oc-id="chat.form-card"]',
+    ),
+  ][index];
   const input = document.querySelector<HTMLElement>('[data-oc-id="chat.input-row"]');
   if (!card || !input) return ['no card or input box'];
   const problems: string[] = [];
@@ -1522,8 +1524,10 @@ test.describe('pending area in a short window (#98)', () => {
       expect(await page.evaluate(squeezedProblems)).toEqual([]);
       // Focus Next from the input box: each card scrolls into view.
       await page.locator('[data-oc-id="chat.input"]').focus();
-      const cards = await page.locator('[data-oc-id="chat.permission-card"]').count();
-      expect(cards).toBe(2);
+      const cards = await page
+        .locator('[data-oc-id="chat.permission-card"], [data-oc-id="chat.form-card"]')
+        .count();
+      expect(cards).toBe(3);
       for (let card = 0; card < cards; card++) {
         await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext' });
         await settle(page);

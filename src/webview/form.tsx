@@ -167,6 +167,7 @@ function Option({
     <label {...elementProps('chat.form-option')} class="oc-form-option">
       <input
         {...elementProps('chat.form-option-input')}
+        class="oc-form-check"
         type={type}
         name={name}
         checked={checked}
@@ -306,6 +307,7 @@ function Field(props: FieldProps) {
           <div {...elementProps('chat.form-option')} class="oc-form-option">
             <input
               {...elementProps('chat.form-checkbox')}
+              class="oc-form-check"
               {...common}
               type="checkbox"
               checked={state.checked}
