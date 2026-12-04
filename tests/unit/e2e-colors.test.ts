@@ -211,16 +211,29 @@ describe('contrast of every icon (issue #108)', () => {
     expect(iconContrast(icon('rgb(0, 0, 0)', [], { hidden: true })).outcome).toBe('hidden');
     // Copy before the pointer is over its code block: opacity 0.
     expect(iconContrast(icon('rgb(0, 0, 0)', [], { opacity: 0 })).outcome).toBe('hidden');
-    // Stop while a Stop is under way: half opacity, inert; measured all the same, for the report.
+    // Stop while a Stop is under way: half opacity, inert. Measured for the report at full opacity,
+    // and named so: `unfaded`, never `ratio`, which would overstate what is drawn.
     expect(
-      iconContrast(
-        icon('rgb(255, 255, 255)', ['rgb(255, 255, 255)'], { opacity: 0.5, inert: true }),
-      ),
-    ).toMatchObject({ outcome: 'exempt', ratio: 1 });
+      iconContrast(icon('rgb(0, 0, 0)', ['rgb(255, 255, 255)'], { opacity: 0.5, inert: true })),
+    ).toEqual({
+      id: 'chat.tool-icon',
+      outcome: 'exempt',
+      fg: '#000000',
+      bg: '#ffffff',
+      unfaded: 21,
+      opacity: 0.5,
+    });
+    // Inert at full opacity: what is drawn, as `ratio`.
+    expect(iconContrast(icon('rgb(0, 0, 0)', [], { inert: true }))).toMatchObject({
+      outcome: 'exempt',
+      ratio: 21,
+    });
   });
 
   it('fails an icon drawn faded outside an inactive control: its colour cannot be told', () => {
-    expect(iconContrast(icon('rgb(0, 0, 0)', [], { opacity: 0.5 })).outcome).toBe('faded');
+    const faded = iconContrast(icon('rgb(0, 0, 0)', [], { opacity: 0.5 }));
+    expect(faded).toMatchObject({ outcome: 'faded', unfaded: 21, opacity: 0.5 });
+    expect(faded.ratio).toBeUndefined();
   });
 
   it('fails loudly on a colour it cannot read', () => {

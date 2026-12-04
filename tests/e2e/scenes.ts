@@ -1,0 +1,70 @@
+// The scenes of the button states test (chat.spec.ts, issue #99): states of the page with buttons,
+// each the steps of a fixture up to a step, then a message or an action. Their own file, so that a
+// unit test can check the lists of known-axe.ts against them. Test code only.
+import { expect, type Page } from '@playwright/test';
+import type { HostMessage } from '../../src/chat/protocol';
+import { expandTools, STOPPING } from './fixtures';
+
+/** A state of the page with buttons: the steps of a fixture up to `until`, then `act`. */
+export interface Scene {
+  label: string;
+  fixture: string;
+  until: string;
+  /** Then the host sends this. */
+  message?: HostMessage;
+  act?: (page: Page) => Promise<void>;
+}
+
+/**
+ * The buttons in every state they have (issue #99): permission cards (Allow, Allow all, Save, Deny,
+ * the deny confirmation, inert while a reply is on its way), Send and the Stops (inert while a Stop
+ * is under way), Retry and Compact and retry (disabled while a retry is on its way), the provider
+ * buttons and Retry of the connection, Copy, the toggles of Thinking, tool calls and unknown parts,
+ * Show all and Jump to latest.
+ */
+export const SCENES: Scene[] = [
+  {
+    label: 'a finished turn, its calls expanded',
+    fixture: 'turn',
+    until: 'finished',
+    act: (page) => expandTools(page, ['bash', 'edit']),
+  },
+  { label: 'a permission card and a question', fixture: 'pending', until: 'a permission card' },
+  { label: 'the deny confirmation', fixture: 'pending', until: 'a deny that rejects' },
+  {
+    label: 'one card for three requests',
+    fixture: 'many-pending',
+    until: 'three requests of one step',
+  },
+  { label: 'a reply is on its way', fixture: 'pending', until: 'a reply is on its way' },
+  { label: 'subagents work', fixture: 'pending', until: 'subagents work' },
+  {
+    label: 'a Stop is under way',
+    fixture: 'pending',
+    until: 'a permission card',
+    message: STOPPING,
+  },
+  { label: 'failed answers', fixture: 'error', until: 'failed answers' },
+  {
+    label: 'a retry is on its way',
+    fixture: 'error',
+    until: 'failed answers',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.retry-message"]').first().click();
+      await expect(page.locator('[data-oc-id="chat.retry-message"]').first()).toBeDisabled();
+    },
+  },
+  { label: 'disconnected, no provider', fixture: 'connection', until: 'disconnected' },
+  {
+    label: 'scrolled up in 1000 messages',
+    fixture: 'history',
+    until: '1000 messages',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+        history.scrollTop = 0;
+        history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      });
+      await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+    },
+  },
+];

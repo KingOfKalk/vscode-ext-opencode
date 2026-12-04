@@ -214,6 +214,12 @@ export interface IconContrast {
   fg?: string;
   bg?: string;
   ratio?: number;
+  /**
+   * For an icon drawn with partial opacity (`exempt`, `faded`): the ratio at full opacity, not what
+   * is drawn, and the opacity it is drawn with. It has no `ratio`.
+   */
+  unfaded?: number;
+  opacity?: number;
 }
 
 /**
@@ -231,7 +237,12 @@ export function iconContrast(icon: IconLook): IconContrast {
     bg: hexOf(background),
     ratio: contrastRatio(colour, background),
   };
-  if (icon.inert) return { id, outcome: 'exempt', ...measured };
-  if (icon.opacity < 1) return { id, outcome: 'faded', ...measured };
+  if (icon.inert || icon.opacity < 1) {
+    const { fg, bg, ratio } = measured;
+    const outcome = icon.inert ? 'exempt' : 'faded';
+    return icon.opacity < 1
+      ? { id, outcome, fg, bg, unfaded: ratio, opacity: icon.opacity }
+      : { id, outcome, ...measured };
+  }
   return { id, outcome: measured.ratio >= 3 ? 'passes' : 'below', ...measured };
 }

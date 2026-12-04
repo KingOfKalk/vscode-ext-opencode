@@ -162,3 +162,81 @@ export interface KnownIcon extends Scope {
 }
 
 export const KNOWN_ICONS: KnownIcon[] = [];
+
+/**
+ * Buttons whose dashed hover line (high contrast, issue #108) lies under the focus ring when they
+ * are hovered and focused at once: the ring is drawn on their edge (1px, offset -1px, base.css), in
+ * the colour of the line (`contrastActiveBorder` is `focusBorder` in both high contrast themes), so
+ * only the ring shows; the ring wins, as in VS Code's lists. Moving the ring off the edge is left
+ * for the owner. A button not listed whose line is hidden fails, and so does an entry none of whose
+ * buttons hides it any more (chat.spec.ts, button states).
+ */
+export interface HoverUnderRing {
+  theme: string;
+  /** The `data-oc-id`s of the buttons. */
+  ids: string[];
+  reason: string;
+}
+
+const ON_THE_EDGE = [
+  'chat.copy-code',
+  'chat.reasoning-toggle',
+  'chat.tool-toggle',
+  'chat.unknown-toggle',
+];
+
+export const HOVER_UNDER_RING: HoverUnderRing[] = ['hc-dark', 'hc-light'].map((theme) => ({
+  theme,
+  ids: ON_THE_EDGE,
+  reason: 'Copy and the toggles: the focus ring on the edge covers the hover line (owner decision)',
+}));
+
+/**
+ * The icons each fixture must show drawn and measured (not hidden, not only in an inactive
+ * control) in every real theme, and those of the hovered buttons (`buttons`, the button states
+ * test): together every `chat.*-icon` of docs/ui-elements.md (tests/unit/e2e-colors.test.ts). An
+ * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
+ */
+export const EXPECTED_ICONS: Record<string, string[]> = {
+  turn: [
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+  pending: [
+    'chat.disclosure-icon',
+    'chat.permission-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+  'many-pending': ['chat.permission-icon', 'chat.status-icon', 'chat.stop-icon'],
+  error: ['chat.error-icon', 'chat.status-icon', 'chat.stop-icon'],
+  interrupted: [
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+  connection: ['chat.status-icon'],
+  history: ['chat.jump-icon', 'chat.status-icon'],
+  quotes: ['chat.status-icon'],
+  colours: [
+    'chat.copy-icon',
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+  buttons: [
+    'chat.copy-icon',
+    'chat.disclosure-icon',
+    'chat.jump-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
+};

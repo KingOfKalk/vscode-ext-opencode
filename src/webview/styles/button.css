@@ -98,15 +98,16 @@ body.vscode-high-contrast-light .oc-stop-button {
  * normal one, so every button that does something shows VS Code's hover line instead, 1px dashed in
  * --vscode-contrastActiveBorder on its edge, as VS Code's toolbars and lists draw it
  * (toolbar.hoverOutline, list.hoverOutline). It takes the button's own 1px border, not the outline,
- * which stays the focus ring: hovered and focused, a button keeps its solid focus ring (outside a
- * button in button colours, with the dashed line inside it; on the edge of the others, over it).
- * The gaps of the line show the page, not the button's fill: on Light High Contrast's dark blue
- * primary button a line of the focus blue would hardly show. Buttons that look like a link are
- * underlined on hover instead, as VS Code's links are. Disabled and inert buttons show no hover and
- * keep their border.
+ * which stays the focus ring: hovered and focused, a button keeps its solid focus ring. Outside a
+ * button in button colours, the dashed line shows inside it; on the edge of icon buttons and
+ * toggles the ring covers the line, as focus wins in VS Code's lists. The gaps of the line show the
+ * page, not the button's fill: on Light High Contrast's dark blue primary button a line of the
+ * focus blue would hardly show. Buttons that look like a link are underlined on hover instead, as
+ * VS Code's links are. Disabled and inert buttons show no hover and keep their border. A theme
+ * that leaves the active border unset gets the focus colour, its default in high contrast.
  */
 :is(body.vscode-high-contrast, body.vscode-high-contrast-light)
   :is(.oc-button, .oc-icon-button, .oc-disclosure):not(:disabled, [aria-disabled='true']):hover {
-  border: 1px dashed var(--vscode-contrastActiveBorder);
+  border: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
   background-clip: padding-box;
 }

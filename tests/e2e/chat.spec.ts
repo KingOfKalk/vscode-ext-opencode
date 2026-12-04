@@ -25,15 +25,8 @@ import {
   parseComputed,
   strayColours,
 } from './colors';
-import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
-import {
-  expandTools,
-  FIXTURES,
-  MANY_PENDING,
-  pendingMessage,
-  SQUEEZED,
-  STOPPING,
-} from './fixtures';
+import { PROTOCOL } from '../../src/chat/protocol';
+import { FIXTURES, MANY_PENDING, pendingMessage, SQUEEZED, STOPPING } from './fixtures';
 import {
   type Finding,
   INCOMPLETE_DECISIONS,
@@ -42,12 +35,15 @@ import {
   isKnown,
   KNOWN_FINDINGS,
   KNOWN_FOCUS_RINGS,
+  EXPECTED_ICONS,
+  HOVER_UNDER_RING,
   KNOWN_ICONS,
   type KnownFinding,
   type KnownIcon,
   ocId,
 } from './known-axe';
 import { openChat, type Chat } from './harness';
+import { type Scene, SCENES } from './scenes';
 import { DARK_MODERN, LOUD, LOUD_OTHER_KINDS, PALETTE, THEMES, type Theme } from './themes';
 
 const OUTPUT = join(__dirname, '..', '..', 'e2e-output');
@@ -375,13 +371,14 @@ function iconLooks(root: Element): IconLook[] {
 /**
  * The icon contrast of one test (issue #108): measures the icons, keeps each result once per step
  * for `e2e-output/icon-contrast`, and returns those that fail: below 3:1, drawn faded, or without
- * a `data-oc-id`, unless known (`KNOWN_ICONS` of the theme and fixture). `drawn` counts the icons
- * measured, so a check that finds no icon at all can fail.
+ * a `data-oc-id`, unless known (`KNOWN_ICONS` of the theme and fixture). `measured` holds the IDs
+ * of the icons measured in an active control (passed or below), for `EXPECTED_ICONS`: a check that
+ * stops finding an icon fails.
  */
 class Icons {
   private readonly kept = new Map<string, IconContrast & { where: string; count: number }>();
   readonly seen = new Set<KnownIcon>();
-  drawn = 0;
+  readonly measured = new Set<string>();
 
   constructor(
     private readonly theme: string,
@@ -393,7 +390,7 @@ class Icons {
   check(looks: IconLook[], where: string): (IconContrast & { where: string; count: number })[] {
     const failing = new Map<string, IconContrast & { where: string; count: number }>();
     for (const icon of looks.map(iconContrast)) {
-      if (icon.outcome !== 'hidden') this.drawn++;
+      if (icon.outcome === 'passes' || icon.outcome === 'below') this.measured.add(icon.id);
       const key = JSON.stringify([where, icon.id, icon.outcome, icon.fg, icon.bg]);
       const entry = this.kept.get(key);
       if (entry) entry.count++;
@@ -436,7 +433,7 @@ class Icons {
     mkdirSync(ICON_CONTRAST, { recursive: true });
     writeFileSync(
       join(ICON_CONTRAST, `${name}.json`),
-      `${JSON.stringify({ drawn: this.drawn, icons: [...this.kept.values()] }, null, 2)}\n`,
+      `${JSON.stringify({ measured: [...this.measured].sort(), icons: [...this.kept.values()] }, null, 2)}\n`,
     );
   }
 }
@@ -507,8 +504,13 @@ for (const fixture of FIXTURES) {
       if (theme.realContrast) {
         incomplete.write(`${fixture.name}--${theme.slug}`);
         icons.write(`${fixture.name}--${theme.slug}`);
-        // Every fixture shows icons (the session status at least): none found would check nothing.
-        expect(icons.drawn, 'icons measured').toBeGreaterThan(0);
+        // The icons of the fixture, each drawn and measured at least once (known-axe.ts).
+        expect(
+          (EXPECTED_ICONS[fixture.name] ?? ['(none expected)']).filter(
+            (id) => !icons.measured.has(id),
+          ),
+          'EXPECTED_ICONS not measured',
+        ).toEqual([]);
         expect(
           icons.stale([fixture.name]),
           'known-axe.ts: KNOWN_ICONS that no longer occur',
@@ -549,70 +551,6 @@ test.describe('interaction', () => {
     await expectClean(chat);
   });
 });
-
-/** A state of the page with buttons: the steps of a fixture up to `until`, then `act`. */
-interface Scene {
-  label: string;
-  fixture: string;
-  until: string;
-  /** Then the host sends this. */
-  message?: HostMessage;
-  act?: (page: Page) => Promise<void>;
-}
-
-/**
- * The buttons in every state they have (issue #99): permission cards (Allow, Allow all, Save, Deny,
- * the deny confirmation, inert while a reply is on its way), Send and the Stops (inert while a Stop
- * is under way), Retry and Compact and retry (disabled while a retry is on its way), the provider
- * buttons and Retry of the connection, Copy, the toggles of Thinking, tool calls and unknown parts,
- * Show all and Jump to latest.
- */
-const SCENES: Scene[] = [
-  {
-    label: 'a finished turn, its calls expanded',
-    fixture: 'turn',
-    until: 'finished',
-    act: (page) => expandTools(page, ['bash', 'edit']),
-  },
-  { label: 'a permission card and a question', fixture: 'pending', until: 'a permission card' },
-  { label: 'the deny confirmation', fixture: 'pending', until: 'a deny that rejects' },
-  {
-    label: 'one card for three requests',
-    fixture: 'many-pending',
-    until: 'three requests of one step',
-  },
-  { label: 'a reply is on its way', fixture: 'pending', until: 'a reply is on its way' },
-  { label: 'subagents work', fixture: 'pending', until: 'subagents work' },
-  {
-    label: 'a Stop is under way',
-    fixture: 'pending',
-    until: 'a permission card',
-    message: STOPPING,
-  },
-  { label: 'failed answers', fixture: 'error', until: 'failed answers' },
-  {
-    label: 'a retry is on its way',
-    fixture: 'error',
-    until: 'failed answers',
-    act: async (page) => {
-      await page.locator('[data-oc-id="chat.retry-message"]').first().click();
-      await expect(page.locator('[data-oc-id="chat.retry-message"]').first()).toBeDisabled();
-    },
-  },
-  { label: 'disconnected, no provider', fixture: 'connection', until: 'disconnected' },
-  {
-    label: 'scrolled up in 1000 messages',
-    fixture: 'history',
-    until: '1000 messages',
-    act: async (page) => {
-      await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
-        history.scrollTop = 0;
-        history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
-      });
-      await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
-    },
-  },
-];
 
 async function playScene(chat: Chat, scene: Scene): Promise<void> {
   const fixture = FIXTURES.find((each) => each.name === scene.fixture);
@@ -839,9 +777,14 @@ test.describe('button states (issue #99)', () => {
         focusRings: 0,
         hovers: 0,
         hoveredAndFocused: 0,
+        lineAndRing: 0,
+        lineUnderRing: 0,
       };
       const knownRings = KNOWN_FOCUS_RINGS.filter((entry) => entry.theme === theme.slug);
       const seenRings = new Set<string>();
+      const underRing = HOVER_UNDER_RING.filter((entry) => entry.theme === theme.slug);
+      /** The buttons of `underRing` seen with the hover line under the ring. */
+      const hiddenSeen = new Set<string>();
       const highContrast = theme.bodyClasses.includes('vscode-high-contrast');
       const icons = new Icons(theme.slug, () => fixture, true);
       /** The hover screenshots (high contrast): their files, and what each shows. */
@@ -958,7 +901,9 @@ test.describe('button states (issue #99)', () => {
                 const readable = ring.ratio >= 3 || info.inert || known !== undefined;
                 expect.soft(drawn && readable ? [] : [ring], `focus ring, ${name}`).toEqual([]);
                 // Hovered as well (issue #108): the focus ring stays as it is, the hover never
-                // takes its place; in high contrast the dashed hover line shows too.
+                // takes its place. In high contrast the dashed hover line shows too, unless the ring
+                // lies on the edge (Copy, the toggles): then the ring wins and covers the line, a
+                // known deviation (HOVER_UNDER_RING), not a visible hover.
                 await button.hover();
                 coverage.hoveredAndFocused++;
                 const both = await button.evaluate(focusRing);
@@ -983,8 +928,29 @@ test.describe('button states (issue #99)', () => {
                   )
                   .toEqual([]);
                 if (highContrast) {
-                  const problems = hoverProblems(theme, info.inert, restEdge, await edge(button));
-                  expect.soft(problems, `hover when focused too, ${name}`).toEqual([]);
+                  const hoveredEdge = await edge(button);
+                  // A 1px ring offset -1px is drawn exactly over a 1px border.
+                  const covered =
+                    !info.inert &&
+                    both.width === 1 &&
+                    both.offset === -1 &&
+                    hoveredEdge.style !== 'none' &&
+                    hoveredEdge.width === '1px';
+                  if (covered) {
+                    coverage.lineUnderRing++;
+                    const listed = underRing.some((entry) => entry.ids.includes(info.id));
+                    if (listed) hiddenSeen.add(info.id);
+                    expect
+                      .soft(
+                        listed && both.style === 'solid' && both.ratio >= 3 ? [] : [both],
+                        `hovered and focused, the ring covers the hover line: known, solid, 3:1, ${name}`,
+                      )
+                      .toEqual([]);
+                  } else {
+                    if (!info.inert) coverage.lineAndRing++;
+                    const problems = hoverProblems(theme, info.inert, restEdge, hoveredEdge);
+                    expect.soft(problems, `hover when focused too, ${name}`).toEqual([]);
+                  }
                   await snap(page, button, info, name, 'hovered and focused');
                 }
                 await page.mouse.move(0, 0);
@@ -1002,12 +968,20 @@ test.describe('button states (issue #99)', () => {
       if (theme.realContrast) {
         incomplete.write(`buttons--${theme.slug}`);
         icons.write(`buttons--${theme.slug}`);
-        expect(icons.drawn, 'icons of hovered buttons measured').toBeGreaterThan(0);
+        expect(
+          EXPECTED_ICONS.buttons?.filter((id) => !icons.measured.has(id)) ?? ['(none expected)'],
+          'EXPECTED_ICONS of hovered buttons not measured',
+        ).toEqual([]);
         expect(
           icons.stale(SCENES.map((scene) => scene.fixture)),
           'known-axe.ts: KNOWN_ICONS (hovered) that no longer occur',
         ).toEqual([]);
       }
+      // A button listed with its hover line under the ring that no longer hides it: the entry goes.
+      expect(
+        underRing.flatMap((entry) => entry.ids).filter((id) => !hiddenSeen.has(id)),
+        'known-axe.ts: HOVER_UNDER_RING that no longer occur',
+      ).toEqual([]);
       // A known focus ring that is gone, for any of its buttons: the entry changes too.
       expect(
         knownRings
