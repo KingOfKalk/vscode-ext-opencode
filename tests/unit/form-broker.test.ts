@@ -264,24 +264,38 @@ describe('FormBroker', () => {
     ]);
   });
 
-  it('SPEC-PLAT-04: no answer, reason or OpenCode message reaches a log line', async () => {
-    create('frm_1');
-    create('frm_2');
-    create('frm_3');
-    respond = (call) =>
-      call.formID === 'frm_3'
-        ? call.reject(error(500, 'Unknown', `boom ${SECRET_ANSWER}`))
-        : call.resolve();
+  it('SPEC-PLAT-04: no answer, reason or OpenCode message reaches a log line or an error shown', async () => {
+    for (const id of ['frm_1', 'frm_2', 'frm_3', 'frm_4', 'frm_5']) create(id);
+    respond = (call) => {
+      if (call.formID === 'frm_3') call.reject(error(500, 'Unknown', `boom ${SECRET_ANSWER}`));
+      else if (call.formID === 'frm_4') {
+        call.reject(error(502, `Bad ${SECRET_REASON}`, `boom ${SECRET_REASON}`));
+      } else if (call.formID === 'frm_5') call.reject(new Error(`fetch failed ${SECRET_ANSWER}`));
+      else call.resolve();
+    };
     await broker.submit('ses_a', 'frm_1', { q0: SECRET_ANSWER, m: [SECRET_ANSWER] });
     await broker.dismiss('ses_a', 'frm_2', SECRET_REASON);
-    await broker.submit('ses_a', 'frm_3', { q0: SECRET_ANSWER });
+    const outcomes = [
+      await broker.submit('ses_a', 'frm_3', { q0: SECRET_ANSWER }),
+      await broker.dismiss('ses_a', 'frm_4', SECRET_REASON),
+      await broker.submit('ses_a', 'frm_5', { q0: SECRET_ANSWER }),
+    ];
     replied('frm_1');
+    // A failure shows what failed, the status and OpenCode's error type: never OpenCode's text.
+    expect(outcomes).toEqual([
+      { ok: false, error: 'The answers were not sent (HTTP 500 Unknown).' },
+      { ok: false, error: 'The question was not dismissed (HTTP 502).' },
+      { ok: false, error: 'The answers were not sent (OpenCode did not answer).' },
+    ]);
     const log = lines.join('\n');
-    expect(log).not.toContain(SECRET_ANSWER);
-    expect(log).not.toContain(SECRET_REASON);
-    expect(log).not.toContain('boom');
+    for (const shown of [log, JSON.stringify(outcomes)]) {
+      expect(shown).not.toContain(SECRET_ANSWER);
+      expect(shown).not.toContain(SECRET_REASON);
+      expect(shown).not.toContain('boom');
+    }
     expect(lines).toContain('debug Answered form frm_1');
     expect(lines).toContain('warn Answering a form failed: Unknown');
+    expect(lines).toContain('warn Dismissing a form failed: Error');
   });
 
   it("SPEC-PERM-08: a form settled elsewhere notes its call; this window's own does not", () => {

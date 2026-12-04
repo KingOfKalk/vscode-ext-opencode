@@ -255,5 +255,8 @@
   "The answers do not fit this form. Check them and submit again.": "Die Antworten passen nicht zu diesem Formular. Prüfen Sie sie und senden Sie erneut.",
   "The reason is too long: {0} characters at most.": "Die Begründung ist zu lang: höchstens {0} Zeichen.",
   "OpenCode did not accept this answer: {0}": "OpenCode hat diese Antwort nicht angenommen: {0}",
-  "OpenCode did not accept this answer.": "OpenCode hat diese Antwort nicht angenommen."
+  "OpenCode did not accept this answer.": "OpenCode hat diese Antwort nicht angenommen.",
+  "The answers were not sent ({0}).": "Die Antworten wurden nicht gesendet ({0}).",
+  "The question was not dismissed ({0}).": "Die Frage wurde nicht verworfen ({0}).",
+  "OpenCode did not answer": "OpenCode hat nicht geantwortet"
 }

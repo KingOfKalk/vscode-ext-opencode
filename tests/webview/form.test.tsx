@@ -83,12 +83,16 @@ function init(pending: ViewPending[], extra: Partial<InitMessage> = {}): InitMes
 
 describe('form cards (SPEC-PERM-05)', () => {
   let posted: unknown[];
+  /** What `setState` kept: VS Code gives it back to a webview shown again. */
+  let kept: unknown;
   let stop: (() => void) | undefined;
   let root: HTMLElement;
   const api = {
     postMessage: (message: unknown) => posted.push(message),
-    getState: () => undefined,
-    setState: () => undefined,
+    getState: () => kept,
+    setState: (state: unknown) => {
+      kept = state;
+    },
   };
   const host = (message: HostMessage) =>
     act(() => {
@@ -110,6 +114,7 @@ describe('form cards (SPEC-PERM-05)', () => {
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
   beforeEach(() => {
+    kept = undefined;
     posted = [];
     root = document.createElement('div');
     document.body.append(root);
@@ -750,6 +755,196 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(root.querySelectorAll('[data-oc-id="chat.form-card"]')).toHaveLength(30);
       expect(root.querySelectorAll('[data-oc-id="chat.permission-card"]')).toHaveLength(30);
       expect(screen.getByText('60 requests are waiting')).toBeTruthy();
+    });
+  });
+
+  describe('review fixes', () => {
+    it('a hidden chat editor shows a typed own answer and reason again; a form that went takes them with it', async () => {
+      await show([QUESTION]);
+      fireEvent.input(screen.getByRole('textbox', { name: 'Own answer' }), {
+        target: { value: 'my branch' },
+      });
+      fireEvent.input(screen.getByRole('textbox', { name: 'Reason for the agent (optional)' }), {
+        target: { value: 'not now' },
+      });
+      // Hidden: VS Code drops the webview and keeps what `setState` got.
+      stop?.();
+      root.replaceChildren();
+      await show([QUESTION]);
+      expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Own answer' }).value).toBe(
+        'my branch',
+      );
+      expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Own answer' }).checked).toBe(
+        true,
+      );
+      expect(
+        screen.getByRole<HTMLTextAreaElement>('textbox', {
+          name: 'Reason for the agent (optional)',
+        }).value,
+      ).toBe('not now');
+      // The host never hears of it (SPEC-PLAT-04).
+      expect(JSON.stringify(posted)).not.toContain('my branch');
+      // The form went: its draft goes, also from what `setState` keeps.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, pending: [] },
+      });
+      expect(JSON.stringify(kept)).not.toContain('my branch');
+      expect(JSON.stringify(kept)).not.toContain('not now');
+      stop?.();
+      root.replaceChildren();
+      await show([QUESTION]);
+      expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Own answer' }).value).toBe('');
+    });
+
+    it('a draft stays while not connected, even if the list of what waits is empty then', async () => {
+      await show([QUESTION]);
+      fireEvent.input(screen.getByRole('textbox', { name: 'Own answer' }), {
+        target: { value: 'kept' },
+      });
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        connection: { state: 'disconnected', text: 'x', retry: true },
+        session: { ...init([]).session, pending: [] },
+      });
+      expect(JSON.stringify(kept)).toContain('kept');
+    });
+
+    it("OpenCode's refusal of a field the card does not show is the action error", async () => {
+      await show([
+        form([
+          { type: 'string', key: 'secret', title: 'Secret', hidden: true, default: 'x' },
+          { type: 'boolean', key: 'more', title: 'More' },
+          {
+            type: 'string',
+            key: 'extra',
+            title: 'Extra',
+            when: [{ key: 'more', op: 'eq', value: true }],
+          },
+        ]),
+      ]);
+      for (const field of ['secret', 'extra']) {
+        await host({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'form',
+          ok: false,
+          form: 'frm_1',
+          field,
+          error: `Refused ${field}`,
+        });
+        expect(root.querySelector('[data-oc-id="chat.action-error"]')?.textContent).toBe(
+          `Refused ${field}`,
+        );
+      }
+      expect(root.querySelector('[aria-invalid="true"]')).toBeNull();
+    });
+
+    it('numbers: "." always, "," in German; no hex, binary, octal or exponent', async () => {
+      const port: ViewFormField = { type: 'number', key: 'n', title: 'N' };
+      await show([form([port])]);
+      const box = () => screen.getByRole('textbox', { name: 'N' });
+      for (const text of ['0x10', '0b1', '0o7', '1e3', '1,5', '1.', 'Infinity']) {
+        fireEvent.input(box(), { target: { value: text } });
+        submit();
+        expect(commands(), text).toEqual([]);
+        expect(screen.getByText('Enter a number.')).toBeTruthy();
+      }
+      fireEvent.input(box(), { target: { value: ' -1.5 ' } });
+      submit();
+      expect(commands()).toEqual([expect.objectContaining({ answer: { n: -1.5 } })]);
+      stop?.();
+      root.replaceChildren();
+      kept = undefined;
+      await show([form([port])], { language: 'de', strings: strings(DE) });
+      fireEvent.input(box(), { target: { value: '1,5' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Senden' }));
+      fireEvent.input(box(), { target: { value: '2.5' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Senden' }));
+      expect(commands().map((command) => command.answer)).toEqual([{ n: 1.5 }, { n: 2.5 }]);
+    });
+
+    it('white space only is no answer; an own answer that is a chosen option goes once', async () => {
+      const options = ['x', 'y'].map((value) => ({ value, label: value.toUpperCase() }));
+      await show([
+        form([
+          { type: 'string', key: 'name', title: 'Name', required: true },
+          { type: 'multiselect', key: 'm', title: 'M', options, custom: true },
+        ]),
+      ]);
+      fireEvent.input(screen.getByRole('textbox', { name: 'Name (required)' }), {
+        target: { value: '   ' },
+      });
+      submit();
+      expect(commands()).toEqual([]);
+      expect(screen.getByText('Answer this field.')).toBeTruthy();
+      fireEvent.input(screen.getByRole('textbox', { name: 'Name (required)' }), {
+        target: { value: ' a ' },
+      });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'X' }));
+      fireEvent.input(screen.getByRole('textbox', { name: 'Own answer' }), {
+        target: { value: 'x' },
+      });
+      submit();
+      expect(commands()).toEqual([expect.objectContaining({ answer: { name: ' a ', m: ['x'] } })]);
+    });
+
+    it('at most 0 choices takes none', async () => {
+      const options = [{ value: 'x', label: 'X' }];
+      await show([form([{ type: 'multiselect', key: 'm', title: 'M', options, maxItems: 0 }])]);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'X' }));
+      submit();
+      expect(commands()).toEqual([]);
+      expect(screen.getByText('Choose at most 0.')).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox', { name: 'X' }));
+      submit();
+      expect(commands()).toEqual([expect.objectContaining({ answer: {} })]);
+    });
+
+    it('checkboxes of a multiselect and the own answer are described by the description and the error', async () => {
+      const options = [{ value: 'x', label: 'X' }];
+      await show([
+        form([
+          {
+            type: 'multiselect',
+            key: 'm',
+            title: 'M',
+            description: 'Pick some',
+            options,
+            custom: true,
+            minItems: 2,
+          },
+        ]),
+      ]);
+      fireEvent.click(screen.getByRole('checkbox', { name: 'X' }));
+      submit();
+      for (const control of [
+        screen.getByRole('checkbox', { name: 'X' }),
+        screen.getByRole('textbox', { name: 'Own answer' }),
+      ]) {
+        const described = (control.getAttribute('aria-describedby') ?? '').split(' ');
+        expect(described.map((id) => document.getElementById(id)?.textContent)).toEqual([
+          'Pick some',
+          'Choose at least 2.',
+        ]);
+      }
+    });
+
+    it('while the answer is on its way, text, number and reason fields are read-only', async () => {
+      await show([
+        form(
+          [
+            { type: 'string', key: 't', title: 'T' },
+            { type: 'number', key: 'n', title: 'N' },
+          ],
+          { sending: true },
+        ),
+      ]);
+      for (const name of ['T', 'N', 'Reason for the agent (optional)']) {
+        expect(screen.getByRole('textbox', { name }).hasAttribute('readonly'), name).toBe(true);
+      }
     });
   });
 });

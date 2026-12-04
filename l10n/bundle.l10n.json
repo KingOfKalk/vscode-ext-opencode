@@ -255,5 +255,8 @@
   "The answers do not fit this form. Check them and submit again.": "The answers do not fit this form. Check them and submit again.",
   "The reason is too long: {0} characters at most.": "The reason is too long: {0} characters at most.",
   "OpenCode did not accept this answer: {0}": "OpenCode did not accept this answer: {0}",
-  "OpenCode did not accept this answer.": "OpenCode did not accept this answer."
+  "OpenCode did not accept this answer.": "OpenCode did not accept this answer.",
+  "The answers were not sent ({0}).": "The answers were not sent ({0}).",
+  "The question was not dismissed ({0}).": "The question was not dismissed ({0}).",
+  "OpenCode did not answer": "OpenCode did not answer"
 }

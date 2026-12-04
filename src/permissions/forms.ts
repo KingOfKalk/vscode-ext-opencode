@@ -36,6 +36,8 @@ const REMEMBERED = 1000;
  * ("Expected string array for form field: q1", "Unknown form field: other").
  */
 const SAFE_INVALID = /^(?:Expected [A-Za-z ]+ for form field|Unknown form field): [\w.-]{1,256}$/;
+/** An error type OpenCode names (`_tag`): a name, nothing of the request. */
+const SAFE_TYPE = /^[A-Za-z][\w.]{0,63}$/;
 
 /** How an answer or a dismiss went; `field`: the field OpenCode named as invalid. */
 export type FormOutcome = { ok: true } | { ok: false; error: string; field?: string };
@@ -242,7 +244,9 @@ export class FormBroker {
         return { ok: true };
       }
       this.judgeEarly(form.id);
-      log.warn(`${how === 'replied' ? 'Answering' : 'Dismissing'} a form failed: ${type}`);
+      log.warn(
+        `${how === 'replied' ? 'Answering' : 'Dismissing'} a form failed: ${SAFE_TYPE.test(type) ? type : 'Error'}`,
+      );
       const reported = error instanceof Error ? error.message : String(error);
       if (error instanceof OpenCodeError && error.status === 400) {
         // OpenCode's message is shown only where it names a field and a type, never a value: a
@@ -258,7 +262,18 @@ export class FormBroker {
         if (field !== undefined) outcome.field = field;
         return outcome;
       }
-      return { ok: false, error: t('The answer was not sent. OpenCode reported: {0}', reported) };
+      // Never OpenCode's text: a failure may repeat the answer or the reason (SPEC-PLAT-04).
+      const detail =
+        error instanceof OpenCodeError
+          ? `HTTP ${String(error.status)}${SAFE_TYPE.test(type) ? ` ${type}` : ''}`
+          : t('OpenCode did not answer');
+      return {
+        ok: false,
+        error:
+          how === 'replied'
+            ? t('The answers were not sent ({0}).', detail)
+            : t('The question was not dismissed ({0}).', detail),
+      };
     } finally {
       this.changed(form.id);
     }

@@ -14,6 +14,7 @@ import {
   type ViewMessage,
   type ViewSession,
 } from '../chat/protocol';
+import { type FormDraft, restoredDraft } from './formModel';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -30,9 +31,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * stays: the rest is rebuilt from the store (overview §3.4). The draft is the user's text and
  * comes from no store.
  */
-export function restoredState(value: unknown): Partial<SavedState> {
+export function restoredState(value: unknown): Partial<KeptState> {
   if (!isRecord(value)) return {};
-  const restored: Partial<SavedState> = {};
+  const restored: Partial<KeptState> = {};
   if (typeof value.draft === 'string') restored.draft = value.draft;
   if (value.protocol !== PROTOCOL) return restored;
   const anchor = value.scrollAnchor;
@@ -44,8 +45,24 @@ export function restoredState(value: unknown): Partial<SavedState> {
     restored.scrollAnchor = { messageID: anchor.messageID, offset: anchor.offset };
   }
   if (Array.isArray(value.contextItems)) restored.contextItems = value.contextItems as unknown[];
+  if (isRecord(value.forms)) {
+    const forms: Record<string, FormDraft> = {};
+    for (const [id, raw] of Object.entries(value.forms)) {
+      const draft = restoredDraft(raw);
+      // The IDs are OpenCode's: letters, digits, `_` and `-`; nothing else is a form of it.
+      if (draft && /^[\w-]{1,256}$/.test(id)) forms[id] = draft;
+    }
+    restored.forms = forms;
+  }
   return restored;
 }
+
+/**
+ * What `setState` keeps: the state the host hears of (`stateSaved`), and what the user did on the
+ * form cards that wait, by form ID. The forms stay in the webview: answers never go to the host
+ * before Submit, nor into its log (SPEC-PLAT-04).
+ */
+export type KeptState = SavedState & { forms?: Record<string, FormDraft> };
 
 /** OpenCode refused the answer to a field of a form (`result` of `form` with `field`). */
 export interface FormError {
@@ -107,24 +124,56 @@ export class ChatState {
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
-  constructor(saved: Partial<SavedState> = {}) {
+  /**
+   * What the user did on the form cards that wait, by form ID (SPEC-PERM-05): kept by `setState`,
+   * so a hidden chat editor shows it again; a form that went takes its draft with it.
+   */
+  readonly formDrafts = signal<ReadonlyMap<string, FormDraft>>(new Map());
+
+  constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
     this.contextItems.value = saved.contextItems ?? [];
     this.scrollAnchor.value = saved.scrollAnchor;
+    this.formDrafts.value = new Map(Object.entries(saved.forms ?? {}));
   }
 
-  /** What `setState` keeps; undefined before `init` said which session this is. */
-  saved(anchor: ScrollAnchor | undefined): SavedState | undefined {
+  /**
+   * What `setState` keeps, with the form drafts when `forms`; undefined before `init` said which
+   * session this is. The host gets it without them.
+   */
+  saved(anchor: ScrollAnchor | undefined, forms = false): KeptState | undefined {
     const sessionID = this.sessionID.value;
     if (sessionID === undefined) return undefined;
-    const state: SavedState = {
+    const state: KeptState = {
       protocol: PROTOCOL,
       sessionID,
       draft: this.draft.value,
       contextItems: this.contextItems.value,
     };
     if (anchor) state.scrollAnchor = anchor;
+    if (forms && this.formDrafts.value.size > 0) {
+      state.forms = Object.fromEntries(this.formDrafts.value);
+    }
     return state;
+  }
+
+  /** Keeps what the user did on the card of form `id`. */
+  setFormDraft(id: string, draft: FormDraft): void {
+    this.formDrafts.value = new Map(this.formDrafts.value).set(id, draft);
+  }
+
+  /** Drops the drafts of forms that no longer wait (answered, dismissed or gone), once connected. */
+  private pruneFormDrafts(): void {
+    const drafts = this.formDrafts.peek();
+    // While not connected the list of what waits may be stale: nothing is dropped.
+    if (drafts.size === 0 || this.connection.peek()?.state !== 'connected') return;
+    const waiting = new Set(
+      (this.session.peek()?.pending ?? [])
+        .filter((item) => item.kind === 'question')
+        .map((item) => item.id),
+    );
+    if ([...drafts.keys()].every((id) => waiting.has(id))) return;
+    this.formDrafts.value = new Map([...drafts].filter(([id]) => waiting.has(id)));
   }
 
   /** Expands or collapses a block: the user's choice, which wins over the default. */
@@ -154,6 +203,7 @@ export class ChatState {
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();
             this.showAll.value = new Set();
+            this.formDrafts.value = new Map();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -163,6 +213,7 @@ export class ChatState {
           this.connection.value = typed.connection;
           this.history.value = typed.history ?? { older: false, loadingOlder: false };
           this.messages.value = typed.messages;
+          this.pruneFormDrafts();
         });
         return true;
       case 'patch':
@@ -182,6 +233,7 @@ export class ChatState {
               .map((id) => byId.get(id))
               .filter((item): item is ViewMessage => item !== undefined);
           }
+          if (typed.session || typed.connection) this.pruneFormDrafts();
         });
         return true;
       case 'theme':

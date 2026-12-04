@@ -11,9 +11,13 @@ import {
   buildAnswer,
   type FieldState,
   initialState,
+  draftStates,
   initialStates,
   OWN,
+  parseNumber,
   problem,
+  restoredDraft,
+  savedField,
   singleChoice,
   valueOf,
   visibleFields,
@@ -70,7 +74,8 @@ describe('defaults and values', () => {
 
   it('reads the value a field sends, or none', () => {
     expect(valueOf({ type: 'string', key: 'a' }, state())).toBeUndefined();
-    expect(valueOf({ type: 'string', key: 'a' }, state({ text: ' ' }))).toBe(' ');
+    expect(valueOf({ type: 'string', key: 'a' }, state({ text: ' ' }))).toBeUndefined();
+    expect(valueOf({ type: 'string', key: 'a' }, state({ text: ' a ' }))).toBe(' a ');
     const choice: ViewFormField = { type: 'string', key: 'a', options: options('x'), custom: true };
     expect(valueOf(choice, state({ choice: 'x', text: 'typed' }))).toBe('x');
     expect(valueOf(choice, state({ choice: OWN, text: 'typed' }))).toBe('typed');
@@ -253,5 +258,75 @@ describe('the answer', () => {
     expect(buildAnswer(fields, states, strings, 'en').tooLong).toBe(true);
     states.set('m', state());
     expect(buildAnswer(fields, states, strings, 'en').tooLong).toBe(false);
+  });
+});
+
+describe('numbers as the user writes them', () => {
+  it('"." always, the decimal separator of the display language, a sign; nothing else', () => {
+    for (const [text, language, number] of [
+      ['1.5', 'en', 1.5],
+      [' -2 ', 'en', -2],
+      ['+.5', 'en', 0.5],
+      ['1,5', 'de', 1.5],
+      ['1.5', 'de', 1.5],
+      ['007', 'en', 7],
+      ['1.5', 'xx-invalid-!!', 1.5],
+    ] as const) {
+      expect(parseNumber(text, language), `${text} ${language}`).toBe(number);
+    }
+    for (const [text, language] of [
+      ['1,5', 'en'],
+      ['0x10', 'en'],
+      ['0b1', 'en'],
+      ['0o7', 'en'],
+      ['1e3', 'en'],
+      ['Infinity', 'en'],
+      ['1.000,5', 'de'],
+      ['1 000', 'en'],
+      ['1.', 'en'],
+      ['', 'en'],
+      ['-', 'en'],
+      ['9'.repeat(400), 'en'],
+    ] as const) {
+      expect(parseNumber(text, language), `${text} ${language}`).toBeUndefined();
+    }
+  });
+
+  it('a number field reads the text in the display language', () => {
+    const field: ViewFormField = { type: 'number', key: 'n' };
+    expect(valueOf(field, state({ text: '1,5' }), 'de')).toBe(1.5);
+    expect(valueOf(field, state({ text: '1,5' }), 'en')).toBe('1,5');
+  });
+});
+
+describe('the draft of a card', () => {
+  it('keeps every state as JSON and gives it back; anything else is left out', () => {
+    const fields: ViewFormField[] = [
+      { type: 'string', key: 'a', options: [{ value: 'x', label: 'X' }], custom: true },
+      { type: 'boolean', key: '__proto__' },
+      { type: 'number', key: 'n', default: 3 },
+    ];
+    const own = state({ choice: OWN, text: 'mine' });
+    const draft = JSON.parse(
+      JSON.stringify({
+        fields: Object.fromEntries<unknown>([
+          ['a', savedField(own)],
+          ['__proto__', savedField(state({ checked: true }))],
+          ['junk', { text: 1 }],
+        ]),
+        reason: 'why',
+      }),
+    ) as unknown;
+    const restored = restoredDraft(draft);
+    expect(restored?.reason).toBe('why');
+    expect(Object.keys(restored?.fields ?? {})).toEqual(['a', '__proto__']);
+    const states = draftStates(fields, restored);
+    expect(states.get('a')).toEqual(own);
+    expect(states.get('__proto__')?.checked).toBe(true);
+    // Not in the draft: from its default.
+    expect(states.get('n')?.text).toBe('3');
+    for (const junk of [undefined, 'x', { fields: [], reason: '' }, { fields: {}, reason: 1 }]) {
+      expect(restoredDraft(junk)).toBeUndefined();
+    }
   });
 });

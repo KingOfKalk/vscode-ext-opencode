@@ -263,6 +263,28 @@ describe.each(TARGETS)('OpenCode $version: form cards', ({ binary, version }) =>
     // Two turns and a subagent: more than the default.
   }, 120_000);
 
+  it('SPEC-PERM-05, SPEC-SUB-05: Stop while questions wait: the card goes, the call says "Withdrawn", and the turn ends', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('HALT'), notAfterTool), calls: [ask] },
+      { kind: 'text', when: both(fromUser('HALT'), afterTool), text: 'Went on.' },
+    );
+    await actions.send(id, 'HALT');
+    const form = await asked(setup);
+    expect(await actions.cancel(id)).toEqual({ ok: true });
+    await until('the card is gone', () => pendingOf(setup, broker, id).length === 0);
+    await until('the turn ended', idle(setup, id));
+    expect(store.forms()).toEqual([]);
+    expect(store.form(form.id)).toBeUndefined();
+    expect(mock.turns().some(both(fromUser('HALT'), afterTool))).toBe(false);
+    await until('the call says so', () => toolsOf(setup, id)[0]?.permissionNote === 'withdrawn');
+    dispose();
+  });
+
   it('SPEC-PERM-05: answered in another client: the card goes, the call says so, and a late answer from here is no error', async () => {
     const setup = await connect(binary, version);
     const { store, mock } = setup;

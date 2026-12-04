@@ -25,8 +25,10 @@ import { elementProps } from './elements';
 import {
   buildAnswer,
   type FieldState,
+  draftStates,
   initialState,
-  initialStates,
+  type FormDraft,
+  savedField,
   OWN,
   singleChoice,
   visibleFields,
@@ -43,6 +45,10 @@ interface FormCardProps {
   language: string;
   /** OpenCode's refusal of a field of this card, if any. */
   refusal?: FormError;
+  /** What the user did on this card before the chat editor was hidden, if anything. */
+  draft?: FormDraft;
+  /** Called with what the user did, after each change. */
+  onDraft?: (formID: string, draft: FormDraft) => void;
   focusLost: (requestID: string) => void;
   showError: (text: string) => void;
 }
@@ -152,6 +158,7 @@ function Option({
   type,
   checked,
   invalid,
+  described,
   inert,
   onChange,
 }: {
@@ -160,6 +167,8 @@ function Option({
   type: 'radio' | 'checkbox';
   checked: boolean;
   invalid: boolean;
+  /** `aria-describedby` of the field (its description and error), for a checkbox. */
+  described?: string;
   inert: boolean;
   onChange: (checked: boolean) => void;
 }) {
@@ -172,6 +181,7 @@ function Option({
         name={name}
         checked={checked}
         aria-invalid={type === 'checkbox' && invalid ? 'true' : undefined}
+        aria-describedby={type === 'checkbox' ? described : undefined}
         aria-disabled={inert ? 'true' : undefined}
         onClick={(event) => {
           // Not connected or sending: the choice stays as it is, the focus stays on it.
@@ -199,6 +209,7 @@ function Choices({ field, state, prefix, error, strings, inert, change, submit }
   const options = field.options ?? [];
   const name = `${prefix}-choice`;
   const ownSingle = single && field.custom === true;
+  const described = describedBy(prefix, field, error);
   const more =
     field.moreOptions !== undefined && field.moreOptions > 0
       ? format(strings.permission.more, String(field.moreOptions))
@@ -210,7 +221,7 @@ function Choices({ field, state, prefix, error, strings, inert, change, submit }
       role={single ? 'radiogroup' : undefined}
       aria-invalid={single && invalid ? 'true' : undefined}
       aria-required={single && field.required === true ? 'true' : undefined}
-      aria-describedby={describedBy(prefix, field, error)}
+      aria-describedby={described}
     >
       <Label field={field} prefix={prefix} strings={strings} legend />
       <Description field={field} prefix={prefix} />
@@ -221,6 +232,7 @@ function Choices({ field, state, prefix, error, strings, inert, change, submit }
           name={name}
           type={single ? 'radio' : 'checkbox'}
           checked={single ? state.choice === option.value : state.chosen.includes(option.value)}
+          described={described}
           invalid={invalid}
           inert={inert}
           onChange={(checked) => {
@@ -258,6 +270,8 @@ function Choices({ field, state, prefix, error, strings, inert, change, submit }
           maxLength={MAX_ANSWER_LENGTH}
           value={state.text}
           aria-invalid={!single && invalid ? 'true' : undefined}
+          aria-describedby={described}
+          readOnly={inert}
           onInput={(event) => {
             const text = event.currentTarget.value;
             // Typing an own answer of a single choice chooses it.
@@ -337,6 +351,7 @@ function Field(props: FieldProps) {
             inputMode={field.type === 'integer' ? 'numeric' : 'decimal'}
             aria-required={required ? 'true' : undefined}
             value={state.text}
+            readOnly={props.inert}
             onInput={(event) => change({ ...state, text: event.currentTarget.value })}
             onKeyDown={enterSubmits(submit)}
           />
@@ -362,6 +377,7 @@ function Field(props: FieldProps) {
             aria-required={required ? 'true' : undefined}
             maxLength={MAX_ANSWER_LENGTH}
             value={state.text}
+            readOnly={props.inert}
             onInput={(event) => change({ ...state, text: event.currentTarget.value })}
           />
         </>
@@ -388,14 +404,25 @@ export function FormCard({
   api,
   language,
   refusal,
+  draft,
+  onDraft,
   focusLost,
   showError,
 }: FormCardProps) {
   const texts = strings.form;
   const fields = item.fields ?? [];
-  const [states, setStates] = useState(() => initialStates(fields));
+  const [states, setStates] = useState(() => draftStates(fields, draft));
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
-  const [reason, setReason] = useState('');
+  const [reason, setReason] = useState(() => draft?.reason ?? '');
+  // What the user changed is kept with the draft of the input box (not what the card starts with).
+  const touched = useRef(false);
+  useEffect(() => {
+    if (!touched.current || onDraft === undefined) return;
+    onDraft(item.id, {
+      fields: Object.fromEntries([...states].map(([key, state]) => [key, savedField(state)])),
+      reason,
+    });
+  }, [states, reason]);
   /** After a Submit with errors, or OpenCode's refusal: the first invalid field takes the focus. */
   const [focusInvalid, setFocusInvalid] = useState(0);
   const card = useRef<HTMLElement>(null);
@@ -405,7 +432,7 @@ export function FormCard({
   // The form IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const base = `oc-form-${item.id}`;
   const hintID = `${base}-hint`;
-  const shown = visibleFields(fields, states);
+  const shown = visibleFields(fields, states, language);
 
   // The focus was in the card when it went (answered here or elsewhere): what comes next takes it.
   useLayoutEffect(() => {
@@ -417,7 +444,10 @@ export function FormCard({
   // OpenCode refused a field: its error shows there, and it takes the focus.
   useEffect(() => {
     if (refusal === undefined || refusal.form !== item.id) return;
-    const field = fields.find((candidate) => candidate.key === refusal.field);
+    // Only a field the card shows: one that is hidden or hidden by a condition cannot show it.
+    const field = shown.has(refusal.field ?? '')
+      ? fields.find((candidate) => candidate.key === refusal.field)
+      : undefined;
     if (!field) {
       showError(refusal.text);
       return;
@@ -434,6 +464,7 @@ export function FormCard({
   }, [focusInvalid]);
 
   const change = (key: string) => (state: FieldState) => {
+    touched.current = true;
     setStates((before) => new Map(before).set(key, state));
     if (errors.has(key)) {
       setErrors((before) => {
@@ -546,7 +577,11 @@ export function FormCard({
           placeholder={texts.reason}
           maxLength={MAX_FEEDBACK_LENGTH}
           value={reason}
-          onInput={(event) => setReason(event.currentTarget.value)}
+          readOnly={sending}
+          onInput={(event) => {
+            touched.current = true;
+            setReason(event.currentTarget.value);
+          }}
         />
         <button
           {...elementProps('chat.form-dismiss')}

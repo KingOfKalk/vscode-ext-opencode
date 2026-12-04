@@ -61,6 +61,8 @@ export function initialState(field: ViewFormField): FieldState {
       const values = field.default ?? [];
       const known = new Set((field.options ?? []).map((option) => option.value));
       state.chosen = values.filter((value) => known.has(value));
+      // One own answer field: the first value that is no option fills it (with `custom`); others
+      // are left out, since the card could neither show them nor let the user take them back.
       const own = values.find((value) => !known.has(value));
       if (own !== undefined && field.custom) state.text = own;
       if (field.maxItems === 1) state.choice = state.chosen[0];
@@ -76,14 +78,48 @@ export function initialStates(fields: readonly ViewFormField[]): Map<string, Fie
   return new Map(fields.map((field) => [field.key, initialState(field)]));
 }
 
+/** The decimal separator of `language` ("," in German); "." for an unknown language. */
+function decimalSeparator(language: string): string {
+  try {
+    return (
+      new Intl.NumberFormat(language).formatToParts(1.5).find((part) => part.type === 'decimal')
+        ?.value ?? '.'
+    );
+  } catch {
+    return '.';
+  }
+}
+
+/**
+ * A number as the user writes it: digits with one decimal separator ("." always, and the one of
+ * the display language, "1,5" in German), a sign; nothing else (no "0x10", "1e3", "Infinity", no
+ * grouping). Undefined for any other text.
+ */
+export function parseNumber(text: string, language: string): number | undefined {
+  const separator = decimalSeparator(language);
+  const match = /^([+-]?)(\d*)(?:([.,])(\d+))?$/.exec(text.trim());
+  if (!match) return undefined;
+  const [, sign = '', whole = '', mark, fraction] = match;
+  if (mark !== undefined && mark !== '.' && mark !== separator) return undefined;
+  if (whole === '' && fraction === undefined) return undefined;
+  const number = Number(`${sign}${whole === '' ? '0' : whole}.${fraction ?? '0'}`);
+  return Number.isFinite(number) ? number : undefined;
+}
+
 /**
  * The answer of one field as the user left it; undefined for none (an empty text, nothing chosen).
  * A number that is not one is its text: `problem` names it before anything is sent.
  */
-export function valueOf(field: ViewFormField, state: FieldState): FormValue | undefined {
+export function valueOf(
+  field: ViewFormField,
+  state: FieldState,
+  language = 'en',
+): FormValue | undefined {
   switch (field.type) {
     case 'string': {
-      if ((field.options?.length ?? 0) === 0) return state.text === '' ? undefined : state.text;
+      // White space only is no answer; an answer goes as typed.
+      if ((field.options?.length ?? 0) === 0)
+        return state.text.trim() === '' ? undefined : state.text;
       if (state.choice === OWN || state.choice === undefined) {
         return state.text.trim() === '' ? undefined : state.text;
       }
@@ -93,8 +129,7 @@ export function valueOf(field: ViewFormField, state: FieldState): FormValue | un
     case 'integer': {
       const text = state.text.trim();
       if (text === '') return undefined;
-      const number = Number(text);
-      return Number.isFinite(number) ? number : text;
+      return parseNumber(text, language) ?? text;
     }
     case 'boolean':
       return state.checked;
@@ -109,7 +144,9 @@ export function valueOf(field: ViewFormField, state: FieldState): FormValue | un
               .filter((value) => state.chosen.includes(value));
       const own = state.text.trim() === '' ? [] : [state.text];
       // A single choice with an own answer takes one or the other.
-      const values = field.maxItems === 1 && state.choice === OWN ? own : [...chosen, ...own];
+      // An own answer that is a chosen option goes once.
+      const values =
+        field.maxItems === 1 && state.choice === OWN ? own : [...new Set([...chosen, ...own])];
       return values.length === 0 ? undefined : values;
     }
     case 'external':
@@ -135,8 +172,9 @@ function holds(condition: ViewFormWhen, actual: FormValue | undefined): boolean 
 export function visibleFields(
   fields: readonly ViewFormField[],
   states: ReadonlyMap<string, FieldState>,
+  language = 'en',
 ): Set<string> {
-  const on = activeFields(fields, states);
+  const on = activeFields(fields, states, language);
   return new Set(
     fields
       .filter((field) => on.has(field.key) && !(field.type !== 'external' && field.hidden === true))
@@ -148,6 +186,7 @@ export function visibleFields(
 export function activeFields(
   fields: readonly ViewFormField[],
   states: ReadonlyMap<string, FieldState>,
+  language = 'en',
 ): Set<string> {
   const byKey = new Map(fields.map((field) => [field.key, field]));
   const active = new Map<string, boolean>();
@@ -163,7 +202,10 @@ export function activeFields(
     const result = (when ?? []).every((condition) => {
       const other = byKey.get(condition.key);
       if (!other || !on(condition.key)) return false;
-      return holds(condition, valueOf(other, states.get(condition.key) ?? initialState(other)));
+      return holds(
+        condition,
+        valueOf(other, states.get(condition.key) ?? initialState(other), language),
+      );
     });
     visiting.delete(key);
     active.set(key, result);
@@ -217,7 +259,8 @@ export function problem(
       if (field.minItems !== undefined && count < field.minItems) {
         return format(strings.minItemsError, number(field.minItems));
       }
-      if (field.maxItems !== undefined && field.maxItems > 1 && count > field.maxItems) {
+      // At most one is a single choice (a radio group): no count to check. At most 0 takes none.
+      if (field.maxItems !== undefined && field.maxItems !== 1 && count > field.maxItems) {
         return format(strings.maxItemsError, number(field.maxItems));
       }
       return undefined;
@@ -245,7 +288,7 @@ export function buildAnswer(
   strings: FormStrings,
   language: string,
 ): Built {
-  const on = activeFields(fields, states);
+  const on = activeFields(fields, states, language);
   const answer: Record<string, FormValue> = {};
   const errors = new Map<string, string>();
   let length = 0;
@@ -253,7 +296,7 @@ export function buildAnswer(
     if (!isAnswerField(field) || !on.has(field.key)) continue;
     const state = states.get(field.key) ?? initialState(field);
     const hidden = field.hidden === true;
-    const value = valueOf(field, state);
+    const value = valueOf(field, state, language);
     if (!hidden) {
       const error = problem(field, value, strings, language);
       if (error !== undefined) {
@@ -273,4 +316,81 @@ export function buildAnswer(
     });
   }
   return { answer, errors, tooLong: length > MAX_ANSWER_LENGTH };
+}
+
+/** A field state as `setState` keeps it: JSON, so the own answer is a flag, not {@link OWN}. */
+export interface SavedField {
+  text: string;
+  choice?: string;
+  own?: true;
+  chosen: string[];
+  checked: boolean;
+}
+
+/**
+ * What the user did on a form card that has not gone yet: the fields and the reason. It is kept
+ * with the draft of the input box (`setState`), so a hidden chat editor shows it again; it never
+ * reaches the host (SPEC-PLAT-04).
+ */
+export interface FormDraft {
+  fields: Record<string, SavedField>;
+  reason: string;
+}
+
+export function savedField(state: FieldState): SavedField {
+  const saved: SavedField = { text: state.text, chosen: [...state.chosen], checked: state.checked };
+  if (state.choice === OWN) saved.own = true;
+  else if (state.choice !== undefined) saved.choice = state.choice;
+  return saved;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A field state kept by {@link savedField}; undefined for anything else. */
+export function restoredField(value: unknown): FieldState | undefined {
+  if (!isRecord(value)) return undefined;
+  const { text, choice, own, chosen, checked } = value;
+  if (typeof text !== 'string' || typeof checked !== 'boolean' || !Array.isArray(chosen)) {
+    return undefined;
+  }
+  if (!chosen.every((item): item is string => typeof item === 'string')) return undefined;
+  const state: FieldState = { text, chosen, checked };
+  if (own === true) state.choice = OWN;
+  else if (typeof choice === 'string') state.choice = choice;
+  return state;
+}
+
+/** A form draft kept by `setState`; undefined for anything else. */
+export function restoredDraft(value: unknown): FormDraft | undefined {
+  if (!isRecord(value) || typeof value.reason !== 'string' || !isRecord(value.fields)) {
+    return undefined;
+  }
+  const fields: Record<string, SavedField> = {};
+  for (const [key, raw] of Object.entries(value.fields)) {
+    const state = restoredField(raw);
+    if (state) {
+      Object.defineProperty(fields, key, {
+        value: savedField(state),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return { fields, reason: value.reason };
+}
+
+/** The states of the fields: those kept in `draft` where it has them, else from their defaults. */
+export function draftStates(
+  fields: readonly ViewFormField[],
+  draft: FormDraft | undefined,
+): Map<string, FieldState> {
+  return new Map(
+    fields.map((field) => {
+      const kept =
+        draft && Object.hasOwn(draft.fields, field.key) ? draft.fields[field.key] : undefined;
+      return [field.key, (kept && restoredField(kept)) ?? initialState(field)];
+    }),
+  );
 }

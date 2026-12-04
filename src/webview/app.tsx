@@ -28,6 +28,7 @@ import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
+import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
   answerFocused,
@@ -346,7 +347,7 @@ function requestCount(pending: readonly ViewPending[]): number {
  * no card or button is ever under the input box; a card that gets the focus is scrolled into view
  * (SPEC-PERM-08, #98).
  */
-function PendingArea({ state, api }: Props) {
+function PendingArea({ state, api, changed }: Props) {
   const session = state.session.value;
   const strings = state.strings.value;
   // A card that had the focus went (answered here or elsewhere): the card after it takes it, the
@@ -358,6 +359,14 @@ function PendingArea({ state, api }: Props) {
   const focusLost = useCallback((requestID: string) => {
     lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
+  /** What the user did on a card: kept with the draft, so a hidden tab keeps it. */
+  const onDraft = useCallback(
+    (id: string, draft: FormDraft) => {
+      state.setFormDraft(id, draft);
+      changed();
+    },
+    [state, changed],
+  );
   const showError = useCallback((text: string) => {
     state.actionError.value = text;
   }, []);
@@ -408,6 +417,8 @@ function PendingArea({ state, api }: Props) {
                 api={api}
                 language={state.language.value}
                 refusal={refusal?.form === item.id ? refusal : undefined}
+                draft={state.formDrafts.peek().get(item.id)}
+                onDraft={onDraft}
                 focusLost={focusLost}
                 showError={showError}
               />
@@ -1020,7 +1031,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
   const keep = () => {
-    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek());
+    const saved = state.saved(controls.current.anchor() ?? state.scrollAnchor.peek(), true);
     if (saved) api.setState(saved);
     return saved;
   };
@@ -1045,7 +1056,10 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
       run(event.data, state, api, root, controls.current);
       return;
     }
+    const drafts = state.formDrafts.peek();
     const known = state.apply(event.data);
+    // A form went: its draft goes from the kept state at once.
+    if (known && state.formDrafts.peek() !== drafts) keep();
     const type = (event.data as { type?: unknown }).type;
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
     // handed over from another chat editor must survive a reload: keep both at once.

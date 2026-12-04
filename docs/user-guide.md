@@ -98,14 +98,15 @@ Use `"effect": "allow"` instead to let the agent read `.env` files, or `"effect"
 
 The agent can ask you questions (OpenCode's `question` tool), and other sources can ask you to fill in a form. The turn then waits, and a card appears above the input box, after the permission cards; a screen reader announces it at once ("Question waiting: …"). The questions of a subagent are answered in the chat editor of the session that started it, and the card says "from subagent" with its name.
 
-- **Answering:** each question has its choices as option buttons, plus **Own answer** with a text field when the agent allows your own words; a question that allows several answers has checkboxes. Forms of other sources can also have text fields, numbers, checkboxes and links to answer outside the chat editor (for example to sign in in your browser); fields may show or hide as you fill in others. Defaults are filled in. A field marked "(required)" must be answered; a question you leave empty tells the agent "Unanswered".
+- **Answering:** each question has its choices as option buttons, plus **Own answer** with a text field when the agent allows your own words; a question that allows several answers has checkboxes. Forms of other sources can also have text fields, numbers, checkboxes and links to answer outside the chat editor (for example to sign in in your browser); fields may show or hide as you fill in others. Defaults are filled in. A field marked "(required)" must be answered; a question you leave empty tells the agent "Unanswered". Numbers take "." or the decimal separator of your display language (for example "1,5" in German).
 - **Submit** sends the answers and the agent goes on. A field that is not right (a required field left empty, text where a number belongs, too many choices) says what is wrong below it, and the cursor moves to it; nothing is sent until it is right. If OpenCode refuses an answer, it says so at the field too.
-- **Dismiss and stop:** without a reason, dismissing ends the turn, as **Stop** would.
+- **Dismiss and stop:** without a reason, dismissing ends the turn. On the card of a subagent's questions it ends only the subagent's turn, not the turn of the session that started it.
 - **Dismiss with a reason:** type a reason for the agent into the field below the questions first; the button then says **Dismiss**, and the agent gets your reason and goes on.
 - **Keyboard:** Tab moves through the fields, then to **Submit**, the reason and **Dismiss**. Enter in a single-line field (a number, your own answer) submits; in a larger text field and in the reason it adds a new line. Escape never dismisses a card. Ctrl+Alt+P (Cmd+Alt+P on macOS) moves the focus to the next card; **OpenCode: Submit Answers** and **OpenCode: Dismiss Question** act on the card that has the focus.
 - **In the answer:** the `question` row of the answer lists the questions and, once you answered, your answers ("Your answer: …", or "Unanswered").
 - **Answered elsewhere:** questions answered in another client (the TUI, another window) disappear, and their row says "Answered in another client". While the answers are on their way the card says "Sending..." and does nothing more.
-- **Private:** your answers and reasons are never written to the log.
+- **Hidden tabs:** what you typed or chose on a card, and the reason, stay when you switch to another tab and back, and after a reload of the window; they go with the card.
+- **Private:** the extension never writes your answers and reasons to its log. What OpenCode itself logs (the "OpenCode Server" output) is up to OpenCode.
 - **Many questions:** a card shows the first 100 fields of a form and the first 1000 choices of a field, then "and N more".
 
 ### Running unattended
@@ -235,6 +236,7 @@ The extension starts its own OpenCode server per window with its own session dat
 - **Workspace Trust:** OpenCode starts only in a trusted workspace. In Restricted Mode nothing runs, and the chat editor cannot send; see [Workspace Trust](#workspace-trust).
 - **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
 - **One message at a time:** while a session works on an answer, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer. Subagents that still work in the background do not block it.
+- **Questions of subagents:** with OpenCode 2.4.x only the primary agents (Build, Plan) can ask you questions by default. A subagent cannot, unless your configuration allows the `question` action, for example `{ "action": "question", "resource": "*", "effect": "allow" }` in `permissions`.
 - **Thinking without text:** current Claude models (Anthropic) think by default but do not share the thinking text, so the chat editor shows only "Thought for N s". To see a summary of the thinking, set the `thinking` option of the model in your `opencode.json` to `{"type": "adaptive", "display": "summarized"}`, with the model ID in place of `<model>`:
 
   ```json
