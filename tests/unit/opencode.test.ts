@@ -14,9 +14,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  binaryName,
   ensureOpencode,
   opencodePlatform,
   parseVersions,
+  PLATFORMS,
   readVersions,
   tarballUrl,
 } from '../../scripts/opencode.mjs';
@@ -28,10 +30,19 @@ const URL = `https://registry.npmjs.org/@opencode/cli-${PLATFORM}/-/cli-${PLATFO
 const TARGET = { platform: 'linux', arch: 'x64', retryDelayMs: 0 };
 const SRI = `sha512-${'A'.repeat(86)}==`;
 
+/** An integrity for every platform. */
+const all = (): Record<string, string> =>
+  Object.fromEntries(PLATFORMS.map((platform) => [platform, SRI]));
+
 const valid = () => ({
   minimum: '2.4.1',
   range: '>=2.4.1 <2.5.0',
-  tested: [{ version: '2.4.1', integrity: { 'linux-x64': SRI } }],
+  tested: [{ version: '2.4.1', integrity: all() }],
+});
+
+const withIntegrity = (integrity: Record<string, string>) => ({
+  ...valid(),
+  tested: [{ version: '2.4.1', integrity }],
 });
 
 describe('parseVersions', () => {
@@ -53,10 +64,21 @@ describe('parseVersions', () => {
       { ...valid(), tested: [{ version: '2.4.1', integrity: {} }] },
       'no integrity',
     ],
+    ['a sha1 integrity', withIntegrity({ ...all(), 'linux-x64': 'sha1-abc=' }), 'sha512'],
     [
-      'a sha1 integrity',
-      { ...valid(), tested: [{ version: '2.4.1', integrity: { 'linux-x64': 'sha1-abc=' } }] },
-      'sha512',
+      'a version without one platform',
+      withIntegrity({ 'linux-x64': SRI, 'linux-arm64': SRI, 'darwin-arm64': SRI }),
+      '2.4.1 has no integrity for windows-x64',
+    ],
+    [
+      'a version with only one platform',
+      withIntegrity({ 'linux-x64': SRI }),
+      'no integrity for linux-arm64, darwin-arm64, windows-x64',
+    ],
+    [
+      'an unknown platform',
+      withIntegrity({ ...all(), 'win32-x64': SRI }),
+      'win32-x64 is no OpenCode platform',
     ],
   ])('refuses %s', (_name, input, message) => {
     expect(() => parseVersions(input)).toThrow(message);
@@ -66,9 +88,14 @@ describe('parseVersions', () => {
 describe('opencode-versions.json', () => {
   const versions = readVersions();
 
-  it('pins every tested version for linux-x64 (CI) and linux-arm64', () => {
+  it('pins every tested version for Linux (x64 for CI, arm64), macOS arm64 and Windows x64', () => {
     for (const { integrity } of versions.tested) {
-      expect(Object.keys(integrity).sort()).toEqual(['linux-arm64', 'linux-x64']);
+      expect(Object.keys(integrity).sort()).toEqual([
+        'darwin-arm64',
+        'linux-arm64',
+        'linux-x64',
+        'windows-x64',
+      ]);
     }
   });
 
@@ -93,18 +120,31 @@ describe('opencode-versions.json', () => {
 
 describe('opencodePlatform', () => {
   it.each([
-    ['x64', 'linux-x64'],
-    ['arm64', 'linux-arm64'],
-  ])('knows %s', (arch, expected) => {
-    expect(opencodePlatform('linux', arch)).toBe(expected);
+    ['linux', 'x64', 'linux-x64'],
+    ['linux', 'arm64', 'linux-arm64'],
+    ['darwin', 'arm64', 'darwin-arm64'],
+    ['win32', 'x64', 'windows-x64'],
+  ])('knows %s-%s', (platform, arch, expected) => {
+    expect(opencodePlatform(platform, arch)).toBe(expected);
   });
 
   it.each([
     ['linux', 'arm'],
-    ['darwin', 'arm64'],
-    ['win32', 'x64'],
+    ['darwin', 'x64'],
+    ['win32', 'arm64'],
+    ['freebsd', 'x64'],
   ])('refuses %s-%s', (platform, arch) => {
     expect(() => opencodePlatform(platform, arch)).toThrow(`${platform}-${arch}`);
+  });
+});
+
+describe('binaryName', () => {
+  it.each([
+    ['linux-x64', 'opencode'],
+    ['darwin-arm64', 'opencode'],
+    ['windows-x64', 'opencode.exe'],
+  ])('%s: %s', (platform, expected) => {
+    expect(binaryName(platform)).toBe(expected);
   });
 });
 
@@ -123,13 +163,13 @@ describe('ensureOpencode', () => {
   let fetched: string[];
 
   /** A tarball like the npm package: package.json and the binary in package/bin/. */
-  function pack(files: Record<string, string>): Buffer {
+  function pack(files: Record<string, string>, mode = 0o755): Buffer {
     const source = join(dir, 'source');
     rmSync(source, { recursive: true, force: true });
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(join(source, path, '..'), { recursive: true });
       writeFileSync(join(source, path), content);
-      chmodSync(join(source, path), 0o755);
+      chmodSync(join(source, path), mode);
     }
     const tar = spawnSync('tar', ['-czf', join(dir, 'cli.tgz'), '-C', source, 'package']);
     expect(tar.status).toBe(0);
@@ -245,9 +285,41 @@ describe('ensureOpencode', () => {
 
   it('refuses a platform without a binary', async () => {
     await expect(
-      ensureOpencode(VERSION, cache, { platform: 'darwin', arch: 'arm64', integrity }),
-    ).rejects.toThrow('darwin-arm64');
+      ensureOpencode(VERSION, cache, { platform: 'darwin', arch: 'x64', integrity }),
+    ).rejects.toThrow('darwin-x64');
     expect(fetched).toEqual([]);
+  });
+
+  it('unpacks opencode.exe on Windows, which needs no execute bit', async () => {
+    const windows = 'windows-x64';
+    tarball = pack({ 'package/package.json': '{}', 'package/bin/opencode.exe': 'exe' }, 0o644);
+    const binary = await ensureOpencode(VERSION, cache, {
+      platform: 'win32',
+      arch: 'x64',
+      retryDelayMs: 0,
+      integrity: { [windows]: sri(tarball) },
+    });
+    expect(binary).toBe(join(cache, `opencode-${VERSION}-${windows}`, 'opencode.exe'));
+    expect(readFileSync(binary, 'utf8')).toBe('exe');
+    expect(fetched).toEqual([tarballUrl(VERSION, windows)]);
+  });
+
+  it('fails loudly if the Windows package has no package/bin/opencode.exe', async () => {
+    tarball = pack({ 'package/package.json': '{}', 'package/bin/opencode': 'binary' });
+    await expect(
+      ensureOpencode(VERSION, cache, {
+        platform: 'win32',
+        arch: 'x64',
+        retryDelayMs: 0,
+        integrity: { 'windows-x64': sri(tarball) },
+      }),
+    ).rejects.toThrow('expected the binary at package/bin/opencode.exe');
+  });
+
+  it('unpacks into a cache directory with spaces and non-ASCII characters', async () => {
+    const odd = join(dir, 'Cache mit Ümläut 日本');
+    const binary = await ensureOpencode(VERSION, odd, { ...TARGET, integrity });
+    expect(readFileSync(binary, 'utf8')).toBe('binary');
   });
 
   it('takes the integrity of opencode-versions.json by default', async () => {

@@ -3,7 +3,7 @@
 // directories, and the mock LLM as the only configured provider. Stopped by closing stdin.
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -31,7 +31,8 @@ const instances = new Set<Instance>();
 const mocks = new Set<MockLlm>();
 
 export function createSandbox(): Sandbox {
-  const root = mkdtempSync(join(tmpdir(), 'opencode-contract-'));
+  // The real path: macOS links /var to /private/var, the Windows runner's temp has 8.3 short names.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'opencode-contract-')));
   const home = join(root, 'home');
   const sandbox = {
     root,
@@ -44,6 +45,12 @@ export function createSandbox(): Sandbox {
   };
   for (const dir of [sandbox.work, sandbox.config, sandbox.data, sandbox.state, sandbox.cache]) {
     mkdirSync(dir, { recursive: true });
+  }
+  // TMPDIR (TEMP and TMP on Windows) of the environment below.
+  mkdirSync(join(root, 'tmp'));
+  if (process.platform === 'win32') {
+    mkdirSync(join(home, 'AppData', 'Roaming'), { recursive: true });
+    mkdirSync(join(home, 'AppData', 'Local'), { recursive: true });
   }
   sandboxes.add(sandbox);
   return sandbox;
@@ -153,9 +160,32 @@ function environment(sandbox: Sandbox, password: string, db: string | null) {
     // No network: the model catalog bundled with the binary is enough for the mock provider.
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     [KEY_VARIABLE]: 'mock-key',
+    ...(process.platform === 'win32' ? windowsEnvironment(sandbox) : {}),
   };
   if (db !== null) env.OPENCODE_DB = db;
   return env;
+}
+
+/**
+ * What a Windows process needs besides PATH (sockets fail without `SystemRoot`, a `.cmd` needs
+ * `ComSpec`), and the profile and temporary directories in the sandbox.
+ */
+function windowsEnvironment(sandbox: Sandbox): Record<string, string | undefined> {
+  const tmp = join(sandbox.root, 'tmp');
+  return {
+    SystemRoot: process.env.SystemRoot,
+    SystemDrive: process.env.SystemDrive,
+    windir: process.env.windir,
+    ComSpec: process.env.ComSpec,
+    PATHEXT: process.env.PATHEXT,
+    PROCESSOR_ARCHITECTURE: process.env.PROCESSOR_ARCHITECTURE,
+    NUMBER_OF_PROCESSORS: process.env.NUMBER_OF_PROCESSORS,
+    USERPROFILE: sandbox.home,
+    APPDATA: join(sandbox.home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(sandbox.home, 'AppData', 'Local'),
+    TEMP: tmp,
+    TMP: tmp,
+  };
 }
 
 export async function startOpencode(options: StartOptions): Promise<Instance> {

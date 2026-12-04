@@ -1,5 +1,6 @@
 // Downloads the released OpenCode binaries of opencode-versions.json from the npm registry for the
-// contract tests (SPEC-DIST-04). Each tarball is checked against the `dist.integrity` pinned in
+// contract tests (SPEC-DIST-04) and the lifecycle tests on Linux, macOS and Windows (SPEC-INST-05).
+// Each tarball is checked against the `dist.integrity` pinned in
 // opencode-versions.json before it is used; the binary is unpacked into a cache directory.
 // Usage: node scripts/opencode.mjs [<version>...]
 // Without versions it fetches every tested version. The cache is $OPENCODE_CACHE_DIR, default
@@ -14,7 +15,7 @@ import {
   realpathSync,
 } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, stat } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +40,12 @@ export function readVersions(file = join(ROOT, 'opencode-versions.json')) {
 
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const SRI = /^sha512-[A-Za-z0-9+/]{86}==$/;
+
+/**
+ * The npm platforms every tested version pins: Linux for Contract and Integration, macOS (arm64)
+ * and Windows (x64) for the lifecycle tests. The package is `@opencode/cli-<platform>`.
+ */
+export const PLATFORMS = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'windows-x64'];
 
 /**
  * @param {unknown} input the content of opencode-versions.json
@@ -69,7 +76,16 @@ export function parseVersions(input) {
     ) {
       throw new Error(`opencode-versions.json: ${version} has no integrity`);
     }
+    const missing = PLATFORMS.filter((platform) => !(platform in integrity));
+    if (missing.length > 0) {
+      throw new Error(
+        `opencode-versions.json: ${version} has no integrity for ${missing.join(', ')}`,
+      );
+    }
     for (const [platform, value] of Object.entries(integrity)) {
+      if (!PLATFORMS.includes(platform)) {
+        throw new Error(`opencode-versions.json: ${version} ${platform} is no OpenCode platform`);
+      }
       if (typeof value !== 'string' || !SRI.test(value)) {
         throw new Error(
           `opencode-versions.json: ${version} ${platform} integrity is no sha512 SRI`,
@@ -81,17 +97,26 @@ export function parseVersions(input) {
 }
 
 /**
- * The npm platform of OpenCode for this machine, e.g. `linux-x64`.
+ * The npm platform of OpenCode for this machine, e.g. `linux-x64`; Windows is `windows-x64`.
  * @param {string} platform `process.platform`
  * @param {string} arch `process.arch`
  */
 export function opencodePlatform(platform, arch) {
-  if (platform !== 'linux' || (arch !== 'x64' && arch !== 'arm64')) {
+  const name = `${platform === 'win32' ? 'windows' : platform}-${arch}`;
+  if (!PLATFORMS.includes(name)) {
     throw new Error(
-      `no OpenCode contract test binary for ${platform}-${arch}, only for linux-x64 and linux-arm64`,
+      `no OpenCode test binary for ${platform}-${arch}, only for ${PLATFORMS.join(', ')}`,
     );
   }
-  return `${platform}-${arch}`;
+  return name;
+}
+
+/**
+ * The file name of the binary, in the package (`package/bin/<name>`) and in the cache.
+ * @param {string} platform an npm platform of OpenCode, e.g. `windows-x64`
+ */
+export function binaryName(platform) {
+  return platform.startsWith('windows-') ? 'opencode.exe' : 'opencode';
 }
 
 /**
@@ -137,7 +162,8 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
   }
 
   const dir = join(cacheDir, `opencode-${version}-${platform}`);
-  const binary = join(dir, 'opencode');
+  const name = binaryName(platform);
+  const binary = join(dir, name);
   if (existsSync(binary)) return binary;
 
   await mkdir(cacheDir, { recursive: true });
@@ -157,24 +183,33 @@ export async function ensureOpencode(version, cacheDir, options = {}) {
   }
   console.log(`${basename(tarball)} has the pinned integrity`);
 
-  // The package has no `bin` field: the binary is `package/bin/opencode`. Renamed at the end, so a
-  // directory of this name always holds a complete binary.
+  // The package has no `bin` field: the binary is `package/bin/opencode`, `opencode.exe` on Windows.
+  // Renamed at the end, so a directory of this name always holds a complete binary. tar gets paths
+  // relative to the cache: GNU tar (Git Bash on Windows) would take the `C:` of a path for a host.
   const temporary = await mkdtemp(`${dir}-`);
   try {
     const tar = spawnSync(
       'tar',
-      ['-xzf', tarball, '-C', temporary, '--strip-components=2', 'package/bin/opencode'],
-      { stdio: ['ignore', 'inherit', 'inherit'] },
+      [
+        '-xzf',
+        basename(tarball),
+        '-C',
+        relative(cacheDir, temporary),
+        '--strip-components=2',
+        `package/bin/${name}`,
+      ],
+      { cwd: cacheDir, stdio: ['ignore', 'inherit', 'inherit'] },
     );
     if (tar.error || tar.status !== 0) {
       throw new Error(
         `tar failed on ${basename(tarball)} (${tar.error?.message ?? `exit ${String(tar.status)}`}); ` +
-          'expected the binary at package/bin/opencode',
+          `expected the binary at package/bin/${name}`,
       );
     }
-    const info = await stat(join(temporary, 'opencode'));
-    if (!info.isFile() || (info.mode & 0o111) === 0) {
-      throw new Error(`package/bin/opencode in ${basename(tarball)} is no executable file`);
+    const info = await stat(join(temporary, name));
+    // Windows has no execute bit; there the `.exe` makes the file a program.
+    if (!info.isFile() || (!name.endsWith('.exe') && (info.mode & 0o111) === 0)) {
+      throw new Error(`package/bin/${name} in ${basename(tarball)} is no executable file`);
     }
     await rename(temporary, dir);
   } catch (error) {
