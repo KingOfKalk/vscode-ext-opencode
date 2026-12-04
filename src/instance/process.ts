@@ -239,8 +239,16 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   // On Windows a failed spawn (e.g. a working directory longer than MAX_PATH) also fails the
   // reads of stdout and stderr (`read ENOTCONN`, issue #85): without these listeners that is an
   // uncaught exception in the extension host. The failure itself comes as the `error` of `child`.
-  child.stdout.on('error', () => undefined);
-  child.stderr.on('error', () => undefined);
+  // The first stream error goes to the server log once, so one during a run is not silent; the
+  // readline interfaces pass on the same error and share the listener.
+  let streamFailed = false;
+  const streamError = (stream: 'stdout' | 'stderr') => (error: Error) => {
+    if (streamFailed) return;
+    streamFailed = true;
+    options.onLine?.(`OpenCode ${stream} stream error: ${error.message}`, 'stderr');
+  };
+  child.stdout.on('error', streamError('stdout'));
+  child.stderr.on('error', streamError('stderr'));
 
   const tail: string[] = [];
   createInterface({ input: child.stderr })
@@ -249,7 +257,7 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
       if (tail.length > STDERR_TAIL_LINES) tail.shift();
       options.onLine?.(line, 'stderr');
     })
-    .on('error', () => undefined);
+    .on('error', streamError('stderr'));
 
   let exit: ExitInfo | undefined;
   const exited = new Promise<ExitInfo>((resolveExit) => {
@@ -273,7 +281,7 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
     throw new StartError(failure);
   };
 
-  const stdout = createInterface({ input: child.stdout }).on('error', () => undefined);
+  const stdout = createInterface({ input: child.stdout }).on('error', streamError('stdout'));
   const first = await new Promise<{ line: string } | { failure: StartFailure } | { error: string }>(
     (resolveFirst) => {
       const timer = setTimeout(() => {

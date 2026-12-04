@@ -42,7 +42,8 @@ function fromProc(): ProcessInfo[] {
 }
 
 async function fromPs(): Promise<ProcessInfo[]> {
-  const { stdout } = await run('ps', ['-A', '-o', 'pid=,ppid=,stat=,command='], {
+  // -ww: the whole command line, however wide; ps would cut it at the terminal width.
+  const { stdout } = await run('ps', ['-ww', '-A', '-o', 'pid=,ppid=,stat=,command='], {
     maxBuffer: 64 * 1024 * 1024,
   });
   const found: ProcessInfo[] = [];

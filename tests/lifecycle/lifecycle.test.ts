@@ -36,14 +36,21 @@ const WINDOWS = process.platform === 'win32';
 
 /**
  * SPEC-INST-05 AC-1: OpenCode and its children are gone this long after the parent died. 1 s on
- * Linux and macOS (the spec); Windows has no process groups and its process listing is slow.
+ * Linux and macOS (the spec); 2 s on Windows, a margin for timing noise on hosted Windows runners
+ * (observed at most 248 ms).
  */
-const GONE_MS = WINDOWS ? 5_000 : 1_000;
+const GONE_MS = WINDOWS ? 2_000 : 1_000;
 /** How long the tests wait for a process to go before they give up, to report the time. */
 const GIVE_UP_MS = 15_000;
 
-/** Every process a test started or saw, killed in `afterEach` if still alive. */
+/**
+ * Processes a test started or saw and has not yet seen gone, killed in `afterEach` if still
+ * alive. A PID leaves the set as soon as it is seen gone: Windows reuses PIDs quickly, and a
+ * reused one belongs to an unrelated process.
+ */
 const seen = new Set<number>();
+/** The command-line markers of every shell tool command: what is left of them is killed too. */
+const markers = new Set<string>();
 const parents = new Set<ChildProcess>();
 const instances = new Set<RunningInstance>();
 const managers = new Set<InstanceManager>();
@@ -76,7 +83,16 @@ afterEach(async () => {
   managers.clear();
   await Promise.all([...instances].map((instance) => instance.stop()));
   instances.clear();
-  for (const pid of seen) {
+  // A test that failed before it listed the tree leaves the processes of its shell tools.
+  const strays =
+    markers.size === 0
+      ? []
+      : (await listProcesses()).filter(
+          (entry) =>
+            entry.pid !== process.pid &&
+            [...markers].some((marker) => entry.command.includes(marker)),
+        );
+  for (const pid of [...seen, ...strays.map((entry) => entry.pid)]) {
     if (isAlive(pid)) {
       try {
         process.kill(pid, 'SIGKILL');
@@ -86,6 +102,7 @@ afterEach(async () => {
     }
   }
   seen.clear();
+  markers.clear();
   // Windows keeps files of a process open until it has gone: the sandbox goes after them.
   await cleanUp();
 });
@@ -107,8 +124,16 @@ function spawnOptions(sandbox: Sandbox, work = sandbox.work, command?: Command):
 async function start(options: SpawnOptions): Promise<RunningInstance> {
   const instance = await spawnInstance(options);
   instances.add(instance);
-  if (instance.pid !== undefined) seen.add(instance.pid);
+  watch(instance);
   return instance;
+}
+
+/** Adds the PID of an instance to `seen` until the instance has exited. */
+function watch(instance: RunningInstance): void {
+  const { pid } = instance;
+  if (pid === undefined) return;
+  seen.add(pid);
+  void instance.exited.then(() => seen.delete(pid));
 }
 
 async function api(
@@ -183,6 +208,7 @@ async function runShell(
 ): Promise<void> {
   const created = await api(instance, 'POST', '/api/session', { location: { directory } });
   expect(created.status).toBe(200);
+  markers.add(shell.marker);
   const tag = `RUN ${shell.marker}`;
   mock.script({
     kind: 'tools',
@@ -212,11 +238,21 @@ async function tree(root: number): Promise<number[]> {
   return pids;
 }
 
-/** Polls until none of `pids` is alive; the milliseconds that took, or undefined after `ms`. */
+/**
+ * Polls until none of `pids` is alive; the milliseconds that took, or undefined after `ms`. A PID
+ * seen gone leaves `seen` at once, so `afterEach` never kills a reused one.
+ */
 async function goneAfter(pids: number[], ms = GIVE_UP_MS): Promise<number | undefined> {
   const started = Date.now();
+  const left = new Set(pids);
   for (;;) {
-    if (!pids.some((pid) => isAlive(pid))) return Date.now() - started;
+    for (const pid of left) {
+      if (!isAlive(pid)) {
+        left.delete(pid);
+        seen.delete(pid);
+      }
+    }
+    if (left.size === 0) return Date.now() - started;
     if (Date.now() - started > ms) return undefined;
     await sleep(20);
   }
@@ -257,14 +293,17 @@ async function killParentAndExpectGone(
   marker: string | undefined,
   what: string,
 ): Promise<void> {
-  expect(pids.every((pid) => isAlive(pid))).toBe(true);
+  // A short-lived helper of OpenCode may have ended since the tree was listed: only what still
+  // runs right before the kill counts. OpenCode itself, the first PID, must be among them.
+  const running = pids.filter((pid) => isAlive(pid));
+  expect(running[0]).toBe(pids[0]);
   parent.kill('SIGKILL');
-  const took = await goneAfter(pids);
+  const took = await goneAfter(running);
   console.log(
-    `${process.platform}: ${what}: ${String(pids.length)} processes gone ` +
+    `${process.platform}: ${what}: ${String(running.length)} processes gone ` +
       `${took === undefined ? `not within ${String(GIVE_UP_MS)} ms` : `after ${String(took)} ms`}`,
   );
-  expect(pids.filter((pid) => isAlive(pid))).toEqual([]);
+  expect(running.filter((pid) => isAlive(pid))).toEqual([]);
   expect(took).toBeLessThanOrEqual(GONE_MS);
   if (marker !== undefined) expect(await processesWith(marker)).toEqual([]);
 }
@@ -364,7 +403,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
       const first = await manager.start();
       if (!first?.pid) throw new Error('no instance');
-      seen.add(first.pid);
+      watch(first);
       expect(manager.state).toBe('running');
       const shell = sleeper();
       await runShell(first, mock, sandbox.work, shell, 1);
@@ -376,7 +415,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
       const second = await manager.start();
       if (!second?.pid) throw new Error('no instance');
-      seen.add(second.pid);
+      watch(second);
       expect(second.pid).not.toBe(first.pid);
       expect((await api(second, 'GET', '/api/info')).status).toBe(200);
       const again = sleeper();
@@ -385,7 +424,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
 
       const third = await manager.restart();
       if (!third?.pid) throw new Error('no instance');
-      seen.add(third.pid);
+      watch(third);
       expect(manager.state).toBe('running');
       expect(third.pid).not.toBe(second.pid);
       expect(await goneAfter(secondTree)).toBeDefined();
@@ -409,7 +448,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
           const manager = managerFor({ ...sandbox, work });
           const instance = await manager.start();
           if (!instance?.pid) throw new Error('no instance');
-          seen.add(instance.pid);
+          watch(instance);
           return { manager, pids: await tree(instance.pid) };
         }),
       );
@@ -444,7 +483,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       const pids = await tree(instance.pid);
       const restarted = await manager.restart();
       if (!restarted?.pid) throw new Error('no instance');
-      seen.add(restarted.pid);
+      watch(restarted);
       expect(await goneAfter(pids)).toBeDefined();
       expect(await processesWith(shell.marker)).toEqual([]);
       const next = await tree(restarted.pid);
@@ -523,6 +562,8 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
           `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
         );
         expect(failure.kind).toBe('spawnFailed');
+        // The earlier tests ended their instances in afterEach: no OpenCode of this binary runs.
+        expect(await processesWith(binary)).toEqual([]);
       },
     );
   });
