@@ -72,11 +72,15 @@
   gap: var(--oc-space-2);
   align-items: center;
   margin-top: var(--oc-space-1);
-  color: var(--vscode-editorWarning-foreground);
+  /*
+   * VS Code's list warning and error colours: its warning and error text, readable on the editor
+   * background in light themes too (issue #99); high contrast themes leave them unset.
+   */
+  color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 
   /* A state is styled by data-oc-state, never by a class (docs/ui-elements.md). */
   &[data-oc-state='error'] {
-    color: var(--vscode-errorForeground);
+    color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
   }
 
   /* Restricted mode is the user's choice, not a failure: no error colour. */

@@ -1,5 +1,5 @@
 {
-  "$comment": "Variables of the chat editor from VS Code theme Light Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves it: --vscode-contrastBorder. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
+  "$comment": "Variables of the chat editor from VS Code theme Light Modern (extensions/theme-defaults/themes, with its includes), and for the colours the theme file leaves out, the defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749. Not set, as VS Code leaves them: `unset`. --vscode-checkbox-foreground is the registry default, dropdown.foreground, which the theme file sets.",
   "variables": {
     "--vscode-button-background": "#005FB8",
     "--vscode-button-border": "#0000001a",
@@ -17,6 +17,7 @@
     "--vscode-debugTokenExpression-string": "#a31515",
     "--vscode-descriptionForeground": "#3B3B3B",
     "--vscode-editor-background": "#FFFFFF",
+    "--vscode-editorInfo-foreground": "#0063d3",
     "--vscode-editorLineNumber-foreground": "#6E7681",
     "--vscode-editorWarning-foreground": "#BF8803",
     "--vscode-errorForeground": "#F85149",
@@ -30,6 +31,7 @@
     "--vscode-input-foreground": "#3B3B3B",
     "--vscode-input-placeholderForeground": "#767676",
     "--vscode-inputValidation-errorBackground": "#F2DEDE",
+    "--vscode-list-errorForeground": "#B01011",
     "--vscode-list-hoverBackground": "#F2F2F2",
     "--vscode-list-warningForeground": "#855F00",
     "--vscode-panel-border": "#E5E5E5",
@@ -46,5 +48,6 @@
     "--vscode-textLink-activeForeground": "#005FB8",
     "--vscode-textLink-foreground": "#005FB8",
     "--vscode-toolbar-hoverBackground": "#b8b8b850"
-  }
+  },
+  "unset": ["--vscode-contrastBorder"]
 }

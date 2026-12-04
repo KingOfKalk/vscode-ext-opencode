@@ -11,6 +11,8 @@ import {
   strayColours,
 } from '../e2e/colors';
 import darkModern from '../e2e/themes/dark-modern.json';
+import hcDark from '../e2e/themes/hc-dark.json';
+import hcLight from '../e2e/themes/hc-light.json';
 import lightModern from '../e2e/themes/light-modern.json';
 
 describe('loud palette (SPEC-CHAT-17)', () => {
@@ -39,11 +41,23 @@ describe('loud palette (SPEC-CHAT-17)', () => {
 });
 
 describe('real themes', () => {
-  it('set every colour variable the style sheets use, but --vscode-contrastBorder', () => {
+  const themes = { darkModern, lightModern, hcDark, hcLight };
+
+  it.each(Object.entries(themes))(
+    '%s sets every colour variable the style sheets use, or names it unset as VS Code leaves it',
+    (_, theme) => {
+      const variables = Object.keys(theme.variables);
+      expect([...variables, ...theme.unset].sort()).toEqual(colourVariables());
+      expect(variables.filter((name) => theme.unset.includes(name))).toEqual([]);
+    },
+  );
+
+  it('leave the contrast border unset only outside high contrast, as VS Code does', () => {
     // VS Code sets no contrast border in a theme that is not high contrast: the sheets fall back.
-    const expected = colourVariables().filter((name) => name !== '--vscode-contrastBorder');
-    expect(Object.keys(darkModern.variables).sort()).toEqual(expected);
-    expect(Object.keys(lightModern.variables).sort()).toEqual(expected);
+    expect(darkModern.unset).toEqual(['--vscode-contrastBorder']);
+    expect(lightModern.unset).toEqual(['--vscode-contrastBorder']);
+    expect(hcDark.variables['--vscode-contrastBorder']).toBeDefined();
+    expect(hcLight.variables['--vscode-contrastBorder']).toBeDefined();
   });
 });
 

@@ -144,8 +144,14 @@
   font-weight: var(--oc-font-weight-strong);
 }
 
+/*
+ * Error text: the cause of the error block, the error of a tool call and why an action failed. In
+ * VS Code's list error colour, its error text that is readable on the editor background and on the
+ * error background in light themes too (issue #99); a high contrast theme leaves it unset, and its
+ * errorForeground is readable.
+ */
 .oc-failure-text {
-  color: var(--vscode-errorForeground);
+  color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
 .oc-actions {

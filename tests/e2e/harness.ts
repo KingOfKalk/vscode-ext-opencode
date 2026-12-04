@@ -1,7 +1,7 @@
 // The harness page of the E2E tests: the real page of a chat editor (`chatPage()`, with its
 // content security policy and a nonce) and the real bundle in `dist/webview`, in Chromium. What
 // VS Code does around it is replaced by the least that works: `acquireVsCodeApi`, the theme's
-// variables on the root element and its class on `body`, and the host's messages.
+// variables on the root element and its classes on `body`, and the host's messages.
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -120,15 +120,15 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
   });
   await page.addInitScript(installApi);
   await page.goto(`${ORIGIN}/`);
-  // What VS Code sets: the theme's variables on the root element, its kind as a class on `body`.
+  // What VS Code sets: the theme's variables on the root element, its kind as classes on `body`.
   await page.evaluate(
-    ({ variables, bodyClass }) => {
+    ({ variables, bodyClasses }) => {
       for (const [name, value] of Object.entries(variables)) {
         document.documentElement.style.setProperty(name, value);
       }
-      document.body.classList.add(bodyClass);
+      document.body.classList.add(...bodyClasses);
     },
-    { variables: theme.variables, bodyClass: theme.bodyClass },
+    { variables: theme.variables, bodyClasses: theme.bodyClasses },
   );
   await page.waitForFunction(() =>
     (window as unknown as { __ocPosted: { type?: string }[] }).__ocPosted.some(
