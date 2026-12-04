@@ -205,7 +205,7 @@
   "As configured": "Wie konfiguriert",
   "Open the chat editor of a session to set its approval mode.": "Öffnen Sie den Chat-Editor einer Sitzung, um ihren Freigabemodus festzulegen.",
   "The approval mode was not saved, the session stays as configured: {0}": "Der Freigabemodus wurde nicht gespeichert, die Sitzung bleibt wie konfiguriert: {0}",
-  "This window approves nothing automatically until the approval mode is set again. It was not saved in OpenCode: {0}": "Dieses Fenster genehmigt nichts automatisch, bis der Freigabemodus erneut festgelegt wird. Er wurde nicht in OpenCode gespeichert: {0}",
+  "This window approves nothing of this session automatically, also after a reload. It is not saved in OpenCode yet and is written again when the window reconnects: {0}": "Dieses Fenster genehmigt für diese Sitzung nichts automatisch, auch nach einem Neuladen. Der Modus ist noch nicht in OpenCode gespeichert und wird erneut geschrieben, sobald das Fenster wieder verbunden ist: {0}",
   "Unattended": "Unbeaufsichtigt",
   "Unattended · {0}": "Unbeaufsichtigt · {0}",
   "You answer every request OpenCode is configured to ask about.": "Sie beantworten jede Anfrage, für die OpenCode zum Nachfragen konfiguriert ist.",
@@ -214,5 +214,5 @@
   "{0}, {1}, runs unattended, last activity {2}": "{0}, {1}, läuft unbeaufsichtigt, letzte Aktivität {2}",
   "Every request OpenCode asks about is approved once, automatically. Deny rules stay.": "Jede Anfrage von OpenCode wird einmal automatisch genehmigt. Ablehnungsregeln bleiben bestehen.",
   "This session runs unattended: every permission request is approved once, automatically.": "Diese Sitzung läuft unbeaufsichtigt: Jede Berechtigungsanfrage wird einmal automatisch genehmigt.",
-  "Unattended approves every permission request of this session and its subagents once, automatically, the pending ones too. Deny rules of OpenCode stay.": "Unbeaufsichtigt genehmigt jede Berechtigungsanfrage dieser Sitzung und ihrer Subagenten einmal automatisch, auch die offenen. Ablehnungsregeln von OpenCode bleiben bestehen."
+  "Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.": "Unbeaufsichtigt genehmigt jede Berechtigungsanfrage dieser Sitzung und ihrer Subagenten einmal automatisch: die offenen und auch neue, die eintreffen, während dieser Dialog geöffnet ist. Ablehnungsregeln von OpenCode bleiben bestehen."
 }

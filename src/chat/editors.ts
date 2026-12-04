@@ -87,6 +87,8 @@ export interface PermissionReplies {
 /** The approval modes of the sessions (permissions/modes.ts, `ApprovalModes`). */
 export interface ApprovalControl {
   mode(sessionID: string): ViewApprovalMode;
+  /** The mode the last switch wants, while its writes are on their way: a switch to it is none. */
+  intent(sessionID: string): ViewApprovalMode;
   /** The pending requests a switch to unattended approves. */
   pendingAt(sessionID: string): number;
   set(
@@ -270,6 +272,9 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.pendingDeny, (sessionID?: unknown, args?: unknown) =>
         this.answer('reject', sessionID, args),
       ),
+      // A session ID and `{mode}` are taken from any caller, as for the other session commands:
+      // other extensions run in the same extension host and are inside its trust boundary (they
+      // could call OpenCode themselves), and only a session with an open chat editor is set.
       vscode.commands.registerCommand(
         COMMANDS.sessionSetApprovalMode,
         (sessionID?: unknown, args?: unknown) => this.setApprovalMode(sessionID, args),
@@ -630,9 +635,10 @@ export class ChatEditors implements vscode.Disposable {
       this.deps.logger.debug('Ignored an approval mode that is none');
       return;
     }
-    const current = approval.mode(chat.sessionID);
-    const mode = given ?? (await this.pickApprovalMode(current));
-    if (mode === undefined || mode === current) return;
+    // Compared with what the last switch wants, not with the mode that counts: a switch back while
+    // the write of a switch to unattended is on its way is a switch.
+    const mode = given ?? (await this.pickApprovalMode(approval.intent(chat.sessionID)));
+    if (mode === undefined || mode === approval.intent(chat.sessionID)) return;
     if (mode === 'unattended') {
       const pending = approval.pendingAt(chat.sessionID);
       if (pending > 0) {
@@ -644,7 +650,7 @@ export class ChatEditors implements vscode.Disposable {
           {
             modal: true,
             detail: t(
-              'Unattended approves every permission request of this session and its subagents once, automatically, the pending ones too. Deny rules of OpenCode stay.',
+              'Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.',
             ),
           },
           approve,
@@ -669,7 +675,7 @@ export class ChatEditors implements vscode.Disposable {
         mode === 'unattended'
           ? t('The approval mode was not saved, the session stays as configured: {0}', reason)
           : t(
-              'This window approves nothing automatically until the approval mode is set again. It was not saved in OpenCode: {0}',
+              'This window approves nothing of this session automatically, also after a reload. It is not saved in OpenCode yet and is written again when the window reconnects: {0}',
               reason,
             ),
     });

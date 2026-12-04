@@ -11,19 +11,29 @@
 // changes its own key and keeps every other one (`vscodeExt.grants`, other clients' keys), writes
 // the whole object, and writes to one session one at a time.
 //
+//
 // Which mode counts (`ApprovalModes.mode`):
+// - Each switch first sets what this window wants for the session (`intent`), at once, for the
+//   session and every child it goes to. Every write checks the intent when its turn comes and
+//   writes nothing once a newer switch wants another mode: a switch back in the middle of a
+//   widening stops the writes of the widening that have not started.
 // - Going unattended takes effect once OpenCode has the mode (its `session.metadata.updated`, or
-//   the snapshot of a resync): the extension never approves on a mode it only meant to write.
+//   the snapshot of a resync): the extension never approves on a mode it only meant to write. A
+//   widening whose write fails is forgotten: what OpenCode says counts.
 // - Going back to "as configured" takes effect at once, before the write: from the switch on no
-//   request is approved automatically. The window keeps the session "as configured" until
-//   OpenCode says so too, also when the write fails (fail-safe: it then stays so in this window
-//   until the user switches again or the window reloads).
+//   request is approved automatically. The window keeps every session it wants "as configured" so
+//   until OpenCode says so too and no write of a widening is still on its way, also when the write
+//   fails (fail-safe). Such sessions are kept in the workspace state (`persist`), so a reload keeps
+//   them "as configured", and the write is tried again after every resync.
 // - Children (subagents, SPEC-CHG-11, FR-CHG-17.2): OpenCode copies the parent's metadata into a
-//   child when it creates it (OS-1). On `session.created` a child whose mode differs from its
-//   parent's (a write to the parent on its way, a child of a session switched meanwhile) gets its
-//   parent's. A switch of a parent goes to its children: to unattended those that run or wait,
-//   back to "as configured" every one that is unattended, so a subagent that resumes later never
-//   runs unattended against the parent's mode.
+//   child when it creates it (OS-1). On `session.created` a child whose mode differs from what is
+//   wanted for its parent (a write to the parent on its way, a child of a session switched
+//   meanwhile) gets that. A switch of a parent goes to its children: to unattended those that run
+//   or wait, back to "as configured" every one that is or is about to be unattended, so a subagent
+//   that resumes later never runs unattended against the parent's mode.
+// - A fork (probe: OpenCode 2.4 copies the metadata into it, its event does not carry it) and any
+//   other new session without a parent never starts unattended: its mode is written "as
+//   configured" if OpenCode has it unattended.
 //
 // The store flag `unattended` mirrors `mode` (the Status Bar, the Sessions view and the
 // notifications read it, SPEC-PERM-07). No VS Code API here: the unit tests drive it with a real
@@ -130,6 +140,11 @@ export interface ModesDeps {
    * the one they are in.
    */
   defer?: (run: () => void) => void;
+  /**
+   * Keeps the sessions this window holds "as configured" while OpenCode does not have it yet (a
+   * switch back that could not be written) across a reload: the workspace state in the extension.
+   */
+  persist?: { load(): readonly string[]; save(ids: readonly string[]): void };
 }
 
 /** How a switch went: the sessions it could not write, by the message of the first failure. */
@@ -137,24 +152,30 @@ export type SwitchOutcome = { ok: true } | { ok: false; error: string; failed: n
 
 export class ApprovalModes {
   /**
-   * Sessions this window keeps "as configured" although their metadata says "unattended": a switch
-   * back is on its way, or its write failed. Deleted once the metadata says "as configured" too, or
-   * when the user switches to unattended again.
+   * What this window wants for a session, set at once by a switch or an inheritance: kept while a
+   * write is on its way or OpenCode has another mode. "As configured" holds in this window whatever
+   * the metadata says (the narrowing); "unattended" only says what the session is about to get.
    */
-  private readonly narrowed = new Set<string>();
-  /** The mode a write of this window is about to give a session: what its new children get. */
-  private readonly writing = new Map<string, { mode: ApprovalMode; count: number }>();
+  private readonly wanted = new Map<string, ApprovalMode>();
+  /** The writes of this window per session that are queued or on their way. */
+  private readonly writes = new Map<string, number>();
   /** The sessions the modes have seen: a session that is not one of them is new. */
   private readonly known = new Set<string>();
+  /** The narrowed sessions as last saved (`persist`), to save only a change. */
+  private saved = '';
   private readonly flagsDue = new Set<string>();
   private flagsScheduled = false;
   private readonly subscription: { dispose(): void };
   private disposed = false;
 
   constructor(private readonly deps: ModesDeps) {
+    // Narrowings of the last window whose write had not reached OpenCode (SPEC-PERM-04).
+    for (const id of deps.persist?.load() ?? []) this.wanted.set(id, 'asConfigured');
+    this.saved = this.narrowedIDs().join('\n');
     for (const session of deps.store.sessions()) this.known.add(session.id);
     this.subscription = deps.store.onDidChange((change) => this.storeChanged(change));
     this.syncFlags(deps.store.sessions().map((session) => session.id));
+    this.retryNarrowing();
   }
 
   dispose(): void {
@@ -164,7 +185,7 @@ export class ApprovalModes {
 
   /** The approval mode that counts for a session now (see the top of this file). */
   mode(sessionID: string): ApprovalMode {
-    if (this.narrowed.has(sessionID)) return 'asConfigured';
+    if (this.wanted.get(sessionID) === 'asConfigured') return 'asConfigured';
     return approvalOf(this.deps.store.session(sessionID)?.metadata);
   }
 
@@ -173,17 +194,27 @@ export class ApprovalModes {
   }
 
   /**
+   * The mode this window wants for a session: that of the last switch while its writes are on
+   * their way, otherwise the one OpenCode has. A switch to it changes nothing.
+   */
+  intent(sessionID: string): ApprovalMode {
+    return this.wanted.get(sessionID) ?? approvalOf(this.deps.store.session(sessionID)?.metadata);
+  }
+
+  /**
    * The sessions a switch of `sessionID` to `mode` writes, the session first: of its descendants
-   * (any depth, parents before their children) those not in `mode`; to unattended only those that
-   * run or wait for a permission (FR-CHG-17.2, "running children").
+   * (any depth, parents before their children) to unattended those that run or wait for a
+   * permission and are not about to be unattended (FR-CHG-17.2, "running children"); back to "as
+   * configured" every one that OpenCode has unattended or that a write is about to make so.
    */
   targets(sessionID: string, mode: ApprovalMode): string[] {
     const below = this.deps.store
       .descendants(sessionID)
-      .filter(
-        (descendant) =>
-          this.mode(descendant.id) !== mode &&
-          (mode === 'asConfigured' || this.runs(descendant.id)),
+      .filter((descendant) =>
+        mode === 'asConfigured'
+          ? this.wanted.get(descendant.id) === 'unattended' ||
+            approvalOf(this.deps.store.session(descendant.id)?.metadata) === 'unattended'
+          : this.intent(descendant.id) !== 'unattended' && this.runs(descendant.id),
       )
       .sort((a, b) => a.depth - b.depth)
       .map((descendant) => descendant.id);
@@ -207,15 +238,14 @@ export class ApprovalModes {
   /**
    * Switches the session and its children (`targets`) to `mode`. Back to "as configured" holds at
    * once; unattended holds once OpenCode has it. The writes go one after the other; one that fails
-   * does not stop the others.
+   * does not stop the others; those a newer switch took over are left out.
    */
   async set(sessionID: string, mode: ApprovalMode): Promise<SwitchOutcome> {
     const targets = this.targets(sessionID, mode);
-    for (const id of targets) {
-      if (mode === 'asConfigured') this.narrow(id);
-      // The user wants it unattended again: what OpenCode says counts.
-      else if (this.narrowed.delete(id)) this.syncFlags([id]);
-    }
+    // At once, before any write: a newer switch sees what this one is about to do.
+    for (const id of targets) this.wanted.set(id, mode);
+    this.syncFlags(targets);
+    this.save();
     this.deps.log.info(
       `Approval mode of session ${sessionID} set to ${mode}` +
         (targets.length > 1 ? ` with ${String(targets.length - 1)} subagent sessions` : ''),
@@ -223,6 +253,8 @@ export class ApprovalModes {
     let first: string | undefined;
     let failed = 0;
     for (const id of targets) {
+      // A newer switch wants another mode for it: its own writes do it.
+      if (this.intent(id) !== mode) continue;
       try {
         await this.write(id, mode);
       } catch (error) {
@@ -241,23 +273,18 @@ export class ApprovalModes {
     );
   }
 
-  /** Keeps the session "as configured" in this window from now on, while it says "unattended". */
-  private narrow(sessionID: string): void {
-    if (approvalOf(this.deps.store.session(sessionID)?.metadata) !== 'unattended') return;
-    if (this.narrowed.has(sessionID)) return;
-    this.narrowed.add(sessionID);
-    this.syncFlags([sessionID]);
-  }
-
-  /** Writes the mode of one session; logs a failure, with the session ID only. */
+  /**
+   * Writes the mode of one session, unless a newer switch wants another one when its turn comes
+   * (or, without an intent, OpenCode has it already); logs a failure, with the session ID only.
+   */
   private async write(sessionID: string, mode: ApprovalMode): Promise<void> {
-    const writing = this.writing.get(sessionID);
-    if (writing && writing.mode === mode) writing.count++;
-    else this.writing.set(sessionID, { mode, count: 1 });
+    this.writes.set(sessionID, (this.writes.get(sessionID) ?? 0) + 1);
     try {
-      await this.deps.writer.update(sessionID, (metadata) =>
-        approvalOf(metadata) === mode ? undefined : withApproval(metadata, mode),
-      );
+      await this.deps.writer.update(sessionID, (metadata) => {
+        const wanted = this.wanted.get(sessionID);
+        if (wanted !== undefined && wanted !== mode) return undefined;
+        return approvalOf(metadata) === mode ? undefined : withApproval(metadata, mode);
+      });
       this.deps.log.debug(`Wrote the approval mode ${mode} of session ${sessionID}`);
     } catch (error) {
       const type =
@@ -267,10 +294,17 @@ export class ApprovalModes {
             ? error.name
             : 'Error';
       this.deps.log.warn(`Writing the approval mode of session ${sessionID} failed: ${type}`);
+      // A widening that did not happen: what OpenCode says counts. A narrowing stays (fail-safe).
+      if (mode === 'unattended' && this.wanted.get(sessionID) === 'unattended') {
+        this.wanted.delete(sessionID);
+        this.syncFlags([sessionID]);
+      }
       throw error;
     } finally {
-      const now = this.writing.get(sessionID);
-      if (now && now.mode === mode && --now.count <= 0) this.writing.delete(sessionID);
+      const left = (this.writes.get(sessionID) ?? 1) - 1;
+      if (left > 0) this.writes.set(sessionID, left);
+      else this.writes.delete(sessionID);
+      this.settle([sessionID]);
     }
   }
 
@@ -278,12 +312,13 @@ export class ApprovalModes {
     if (this.disposed) return;
     const { store } = this.deps;
     if (change.reset) {
-      // A snapshot: what is there is not new; a narrowed session that OpenCode has as configured
-      // now, or that is gone, is no longer narrowed.
+      // A snapshot: what is there is not new; what is wanted for a session that is gone is over.
       const ids = store.sessions().map((session) => session.id);
       for (const id of ids) this.known.add(id);
-      this.settleNarrowed(this.narrowed);
+      for (const id of [...this.wanted.keys()]) if (!store.session(id)) this.wanted.delete(id);
+      this.settle([...this.wanted.keys()]);
       this.syncFlags(ids);
+      this.retryNarrowing();
       return;
     }
     if (!change.kinds.has('sessions')) return;
@@ -292,7 +327,7 @@ export class ApprovalModes {
       const record = store.session(id);
       if (!record) {
         this.known.delete(id);
-        this.narrowed.delete(id);
+        this.wanted.delete(id);
         continue;
       }
       if (!this.known.has(id)) {
@@ -300,28 +335,90 @@ export class ApprovalModes {
         created.push(record);
       }
     }
-    this.settleNarrowed([...change.sessionIDs].filter((id) => this.narrowed.has(id)));
+    this.settle([...change.sessionIDs].filter((id) => this.wanted.has(id)));
     this.syncFlags(change.sessionIDs);
-    for (const child of created) this.inherit(child);
-  }
-
-  /** Narrowed sessions whose metadata says "as configured" now, or that are gone, are not. */
-  private settleNarrowed(ids: Iterable<string>): void {
-    for (const id of [...ids]) {
-      const record = this.deps.store.session(id);
-      if (!record || approvalOf(record.metadata) !== 'unattended') this.narrowed.delete(id);
+    for (const session of created) {
+      if (session.parentID === undefined) this.startAsConfigured(session.id);
+      else this.inherit(session);
     }
   }
 
-  /** A new child gets the mode of its parent, if it has another (FR-CHG-17.2). */
+  /**
+   * What is wanted for a session is reached: OpenCode has that mode and no write of this window is
+   * on its way (a widening that lands later would undo a narrowing settled before it).
+   */
+  private settle(ids: Iterable<string>): void {
+    for (const id of [...ids]) {
+      const wanted = this.wanted.get(id);
+      if (wanted === undefined || (this.writes.get(id) ?? 0) > 0) continue;
+      if (approvalOf(this.deps.store.session(id)?.metadata) !== wanted) continue;
+      this.wanted.delete(id);
+      this.syncFlags([id]);
+    }
+    this.save();
+  }
+
+  /**
+   * Writes "as configured" again for every narrowed session OpenCode still has unattended (a write
+   * that failed, or one of the last window): after a resync, and when the modes start.
+   */
+  private retryNarrowing(): void {
+    for (const [id, wanted] of this.wanted) {
+      if (wanted !== 'asConfigured' || (this.writes.get(id) ?? 0) > 0) continue;
+      if (approvalOf(this.deps.store.session(id)?.metadata) !== 'unattended') continue;
+      this.write(id, 'asConfigured').catch(() => undefined);
+    }
+  }
+
+  /**
+   * A new session without a parent (a fork, which OpenCode gives the metadata of the session it
+   * forks, or one another client made) never starts unattended (SPEC-PERM-04): the writer reads
+   * what OpenCode has and writes "as configured" only if it says unattended. If that fails, the
+   * window keeps the session narrowed and tries again after the next resync.
+   */
+  private startAsConfigured(sessionID: string): void {
+    if (approvalOf(this.deps.store.session(sessionID)?.metadata) === 'unattended') {
+      this.wanted.set(sessionID, 'asConfigured');
+      this.syncFlags([sessionID]);
+      this.save();
+    }
+    this.write(sessionID, 'asConfigured').catch(() => {
+      if (this.disposed || this.wanted.has(sessionID) || !this.deps.store.session(sessionID)) {
+        return;
+      }
+      this.wanted.set(sessionID, 'asConfigured');
+      this.syncFlags([sessionID]);
+      this.save();
+    });
+  }
+
+  /** A new child gets what is wanted for its parent, if it has another mode (FR-CHG-17.2). */
   private inherit(child: SessionRecord): void {
-    const { parentID } = child;
-    if (parentID === undefined) return;
-    const parent = this.writing.get(parentID)?.mode ?? this.mode(parentID);
-    if (this.mode(child.id) === parent) return;
-    if (parent === 'asConfigured') this.narrow(child.id);
+    const parent = this.intent(child.parentID ?? child.id);
+    if (approvalOf(child.metadata) === parent && !this.wanted.has(child.id)) return;
+    this.wanted.set(child.id, parent);
+    this.syncFlags([child.id]);
+    this.save();
     this.deps.log.debug(`Subagent session ${child.id} gets the approval mode ${parent}`);
     this.write(child.id, parent).catch(() => undefined);
+  }
+
+  /** The sessions this window keeps "as configured" whatever their metadata says. */
+  private narrowedIDs(): string[] {
+    return [...this.wanted]
+      .filter(([, mode]) => mode === 'asConfigured')
+      .map(([id]) => id)
+      .sort();
+  }
+
+  /** Saves the narrowed sessions (`persist`) if they changed. */
+  private save(): void {
+    if (!this.deps.persist) return;
+    const ids = this.narrowedIDs();
+    const key = ids.join('\n');
+    if (key === this.saved) return;
+    this.saved = key;
+    this.deps.persist.save(ids);
   }
 
   /** Sets the store flag `unattended` of these sessions to their mode, after the current change. */

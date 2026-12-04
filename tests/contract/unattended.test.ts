@@ -11,7 +11,7 @@ import type { ViewTool } from '../../src/chat/protocol';
 import { viewMessages } from '../../src/chat/view';
 import { Logger } from '../../src/log/logger';
 import { PermissionBroker } from '../../src/permissions/broker';
-import { ApprovalModes, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
+import { ApprovalModes, approvalOf, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import { SessionStore } from '../../src/store/store';
 import { format } from '../unit/l10n-format';
@@ -183,6 +183,37 @@ describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version 
       setup.lines.filter((line) => line.startsWith('info Approved permission request')),
     ).toHaveLength(1);
     expect(await savedRules(setup.second())).toEqual([]);
+    window.dispose();
+  });
+
+  // Probe (2.4.x): OpenCode copies the metadata into a fork, its `session.forked` event does not
+  // carry it. So a fork of an unattended session would run unattended after the next resync.
+  it('SPEC-PERM-04: a fork of an unattended session never starts unattended: OpenCode copies the mode, the extension writes it as configured', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    const window = windowOf(setup);
+    mock.script({ kind: 'text', when: fromUser('FORK ME'), text: 'Forked soon.' });
+    await window.actions.send(id, 'FORK ME');
+    await until('the turn ended', idle(setup, id));
+    expect(await window.modes.set(id, 'unattended')).toEqual({ ok: true });
+    await until('the mode is unattended', () => window.modes.isUnattended(id));
+    const other = setup.second();
+    const body = await other.request('POST', `/api/session/${encodeURIComponent(id)}/fork`, {
+      body: {},
+    });
+    const fork = isRecord(body) && isRecord(body.data) ? body.data : {};
+    const forkID = typeof fork.id === 'string' ? fork.id : '';
+    // What OpenCode does: the fork has the metadata of the session it was forked from.
+    expect(fork.metadata).toEqual({ [MODES_KEY]: { approval: 'unattended' } });
+    await until('the store knows the fork', () => store.session(forkID) !== undefined);
+    // The write's `session.metadata.updated` reaches the store.
+    await until('the fork has a mode', () => isRecord(store.session(forkID)?.metadata[MODES_KEY]));
+    expect(await metadataOf(other, forkID)).toEqual({ [MODES_KEY]: { approval: 'asConfigured' } });
+    expect(window.modes.isUnattended(forkID)).toBe(false);
+    // The session it was forked from keeps its mode.
+    expect(window.modes.isUnattended(id)).toBe(true);
+    expect(approvalOf(await metadataOf(other, id))).toBe('unattended');
     window.dispose();
   });
 

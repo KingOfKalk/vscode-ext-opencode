@@ -1293,6 +1293,7 @@ describe('ChatEditors', () => {
 
   describe('approval mode (SPEC-PERM-01, -04)', () => {
     let modes: Map<string, 'asConfigured' | 'unattended'>;
+    let intents: Map<string, 'asConfigured' | 'unattended'>;
     let pending: number;
     let outcome: { ok: true } | { ok: false; error: string; failed: number };
     let sets: [string, string][];
@@ -1300,6 +1301,7 @@ describe('ChatEditors', () => {
     beforeEach(() => {
       editors.dispose();
       modes = new Map();
+      intents = new Map();
       pending = 0;
       outcome = { ok: true };
       sets = [];
@@ -1312,9 +1314,11 @@ describe('ChatEditors', () => {
         start,
         approval: {
           mode: (id) => modes.get(id) ?? 'asConfigured',
+          intent: (id) => intents.get(id) ?? modes.get(id) ?? 'asConfigured',
           pendingAt: () => pending,
           set: (id, mode) => {
             sets.push([id, mode]);
+            intents.delete(id);
             if (outcome.ok) modes.set(id, mode);
             return Promise.resolve(outcome);
           },
@@ -1384,7 +1388,7 @@ describe('ChatEditors', () => {
           {
             modal: true,
             detail:
-              'Unattended approves every permission request of this session and its subagents once, automatically, the pending ones too. Deny rules of OpenCode stay.',
+              'Unattended approves every permission request of this session and its subagents once, automatically: the pending ones, and new ones that arrive while this dialog is open. Deny rules of OpenCode stay.',
           },
           'Approve and run unattended',
         ]);
@@ -1435,6 +1439,38 @@ describe('ChatEditors', () => {
       expect(sets).toEqual([['ses_a', 'unattended']]);
     });
 
+    it('a switch back while the switch to unattended is still being written: the Quick Pick marks the wanted mode and sets "as configured"', async () => {
+      // The write of unattended is on its way: OpenCode does not have it yet.
+      intents.set('ses_a', 'unattended');
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(approval()).toBe('asConfigured');
+      mock.pick = (items) => items[0];
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
+      expect(
+        (mock.quickPicks[0]?.items as { label: string; description?: string }[]).map((item) => [
+          item.label,
+          item.description,
+        ]),
+      ).toEqual([
+        ['As configured', undefined],
+        ['Unattended', 'current'],
+      ]);
+      expect(sets).toEqual([['ses_a', 'asConfigured']]);
+      // The picker of the webview too: "as configured", which it shows, is a switch.
+      intents.set('ses_a', 'unattended');
+      void pick('asConfigured');
+      await settle();
+      // Unattended again is none: its write is on its way.
+      intents.set('ses_a', 'unattended');
+      void pick('unattended');
+      await settle();
+      expect(sets).toEqual([
+        ['ses_a', 'asConfigured'],
+        ['ses_a', 'asConfigured'],
+      ]);
+    });
+
     it('without a chat editor the Command Palette says where to set it', async () => {
       await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
       expect(mock.notifications.map((each) => each.message)).toEqual([
@@ -1462,7 +1498,7 @@ describe('ChatEditors', () => {
         action: 'approval',
         ok: false,
         error:
-          'This window approves nothing automatically until the approval mode is set again. It was not saved in OpenCode: Not connected to OpenCode.',
+          'This window approves nothing of this session automatically, also after a reload. It is not saved in OpenCode yet and is written again when the window reconnects: Not connected to OpenCode.',
       });
     });
   });

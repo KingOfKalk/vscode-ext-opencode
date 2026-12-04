@@ -93,7 +93,8 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
   };
   const choose = (chosen: ViewApprovalMode) => {
     close();
-    if (chosen === mode) return;
+    // Also the mode it shows: the host compares with what the last switch wants (a switch back
+    // while unattended is still being written is a switch).
     api.postMessage({
       type: 'command',
       command: WEBVIEW_ACTIONS.setApprovalMode.command,
@@ -157,9 +158,17 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
                 choose(activeMode);
                 break;
               case 'Escape':
-              case 'Tab':
                 close();
                 break;
+              case 'Tab':
+                // Shift+Tab goes back to the button; Tab moves on as from any control, and the
+                // list closes as the focus leaves it (onBlur), without choosing (select-only
+                // combobox; no focus trap).
+                if (event.shiftKey) {
+                  close();
+                  break;
+                }
+                return;
               default:
                 return;
             }

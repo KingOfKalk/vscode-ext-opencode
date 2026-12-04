@@ -132,6 +132,15 @@ export const STATE = {
   warnedVersions: 'opencode.warnedVersions',
 } as const;
 
+/** Keys in `workspaceState`. */
+export const WORKSPACE_STATE = {
+  /**
+   * The sessions a switch back to "as configured" keeps so while OpenCode does not have it yet
+   * (SPEC-PERM-04, permissions/modes.ts).
+   */
+  narrowedSessions: 'opencode.approval.narrowed',
+} as const;
+
 /** The user guide in the .vsix (SPEC-DIST-03). */
 export const USER_GUIDE = 'docs/user-guide.md';
 

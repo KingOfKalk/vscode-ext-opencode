@@ -1796,7 +1796,7 @@ describe('chat editor webview', () => {
       expect(picker().textContent).toBe('Approval: As configured');
     });
 
-    it('Home, End, Space; Escape and Tab close without choosing; the current mode chosen again sends nothing', async () => {
+    it('Home, End, Space; Escape and Shift+Tab close without choosing; Tab moves on and the list closes as the focus leaves; the mode it shows chosen again goes to the host', async () => {
       await run(known('asConfigured'));
       picker().focus();
       keys('ArrowUp');
@@ -1811,17 +1811,35 @@ describe('chat editor webview', () => {
       posted = [];
       keys(' ');
       await act(() => undefined);
-      expect(posted).toEqual([]);
+      // The host decides: a switch to unattended may still be on its way (it compares with that).
+      expect(posted).toEqual([command('asConfigured')]);
       expect(screen.queryByRole('listbox')).toBeNull();
-      for (const close of ['Escape', 'Tab']) {
+      posted = [];
+      for (const close of ['Escape', 'Shift+Tab']) {
         fireEvent.click(picker());
         await act(() => undefined);
         keys('End');
-        keys(close);
+        fireEvent.keyDown(document.activeElement ?? document.body, {
+          key: close === 'Escape' ? 'Escape' : 'Tab',
+          shiftKey: close === 'Shift+Tab',
+        });
         await act(() => undefined);
         expect(screen.queryByRole('listbox'), close).toBeNull();
         expect(document.activeElement).toBe(picker());
       }
+      // Tab: no trap, the browser moves the focus on; the list closes when it leaves the picker.
+      fireEvent.click(picker());
+      await act(() => undefined);
+      keys('End');
+      const tab = fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Tab' });
+      expect(tab).toBe(true);
+      expect(screen.getByRole('listbox')).toBeTruthy();
+      const outside = document.createElement('button');
+      document.body.append(outside);
+      fireEvent.blur(screen.getByRole('listbox'), { relatedTarget: outside });
+      await act(() => undefined);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      outside.remove();
       expect(posted).toEqual([]);
     });
 

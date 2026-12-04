@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
 import { ChatEditors } from './chat/editors';
-import { COMMANDS } from './ids';
+import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
@@ -63,6 +63,19 @@ export function activate(context: vscode.ExtensionContext): void {
     store: instance.store,
     writer: new MetadataWriter(connectedClient),
     log: instance.logger,
+    // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
+    persist: {
+      load: () => {
+        const ids: unknown = context.workspaceState.get(WORKSPACE_STATE.narrowedSessions);
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
+      },
+      save: (ids) => {
+        void context.workspaceState.update(
+          WORKSPACE_STATE.narrowedSessions,
+          ids.length > 0 ? [...ids] : undefined,
+        );
+      },
+    },
   });
   const unattended = new UnattendedResponder({
     store: instance.store,
@@ -94,6 +107,7 @@ export function activate(context: vscode.ExtensionContext): void {
     chats,
     openers: instance.openers,
     logger: instance.logger,
+    refused: unattended,
   });
   context.subscriptions.push(
     sessions,

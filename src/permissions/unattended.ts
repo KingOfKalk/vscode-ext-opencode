@@ -10,7 +10,7 @@
 // - a request answered elsewhere meanwhile (another client, the TUI, a card of this window) gets no
 //   second reply and causes no error (the broker);
 // - a request OpenCode refused to take is not tried again until the next resync: its card waits
-//   for the user. Without a connection nothing is sent; the resync after the reconnect (a snapshot
+//   for the user, who gets the approval notification for it (`onDidRefuse`). Without a connection nothing is sent; the resync after the reconnect (a snapshot
 //   with the pending requests, also after a window reload) starts over.
 // No VS Code API here: the unit tests drive it with a real store and fakes.
 import type { PermissionRequest } from '../store/model';
@@ -39,6 +39,7 @@ export class UnattendedResponder {
   private readonly queued = new Set<string>();
   /** Requests OpenCode refused: not tried again until the next resync. */
   private readonly failed = new Set<string>();
+  private readonly refuseListeners = new Set<(sessionID: string) => void>();
   private running = false;
   private scanScheduled = false;
   private disposed = false;
@@ -69,6 +70,21 @@ export class UnattendedResponder {
     this.queue.length = 0;
     this.queued.clear();
     for (const subscription of this.subscriptions) subscription.dispose();
+    this.refuseListeners.clear();
+  }
+
+  /**
+   * Whether OpenCode refused the automatic reply to a request: its card waits for the user, who
+   * gets the approval notification as for any other request (SPEC-PERM-07, the notifier).
+   */
+  refused(requestID: string): boolean {
+    return this.failed.has(requestID);
+  }
+
+  /** Called with the session of a request whose automatic reply OpenCode refused. */
+  onDidRefuse(listener: (sessionID: string) => void): { dispose(): void } {
+    this.refuseListeners.add(listener);
+    return { dispose: () => this.refuseListeners.delete(listener) };
   }
 
   /** Whether automatic replies are queued or on their way (for the tests). */
@@ -118,7 +134,10 @@ export class UnattendedResponder {
           if (!request || this.deps.broker.replying(id)) continue;
           if (!this.deps.modes.isUnattended(request.sessionID)) continue;
           const outcome = await this.deps.broker.approveUnattended(id);
-          if (outcome === 'failed') this.failed.add(id);
+          if (outcome === 'failed') {
+            this.failed.add(id);
+            for (const listener of [...this.refuseListeners]) listener(request.sessionID);
+          }
           if (outcome === 'offline') {
             // The resync after the reconnect queues them again.
             for (const left of this.queue) this.queued.delete(left);

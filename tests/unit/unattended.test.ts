@@ -340,9 +340,11 @@ describe('UnattendedResponder', () => {
     expect(note('per_2')).toBeUndefined();
   });
 
-  it('a reply OpenCode refuses leaves the card, is not tried again until a resync, then once more', async () => {
+  it('a reply OpenCode refuses leaves the card, tells the notifier, is not tried again until a resync, then once more', async () => {
     snapshot([session('ses_a', { metadata: UNATTENDED })]);
     startAll();
+    const told: string[] = [];
+    responder.onDidRefuse((sessionID) => told.push(sessionID));
     auto = false;
     ask('per_1');
     await flush();
@@ -353,12 +355,16 @@ describe('UnattendedResponder', () => {
     expect(replies()).toEqual(['per_1 once', 'per_2 once']);
     expect(store.permission('per_1')?.id).toBe('per_1');
     expect(lines).toContain('warn Replying to a permission request failed: UnknownError');
+    expect(responder.refused('per_1')).toBe(true);
+    expect(responder.refused('per_2')).toBe(false);
+    expect(told).toEqual(['ses_a']);
     sent[1]?.resolve();
     replied('per_2', 'once');
     // The resync after a reconnect: per_1 is still pending.
     snapshot([session('ses_a', { metadata: UNATTENDED })], [request('per_1')]);
     await flush();
     expect(replies()).toEqual(['per_1 once', 'per_2 once', 'per_1 once']);
+    expect(responder.refused('per_1')).toBe(false);
   });
 
   it('without a connection nothing is sent; the resync after the reconnect approves what still waits', async () => {
