@@ -263,6 +263,25 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     }
   });
 
+  it('draws the check of a copied code block green, in a colour a light theme sets dark enough (#107)', () => {
+    // jsdom computes no custom property, so the rules are checked here; the contrast, in the E2E tests.
+    const code = readFileSync(join(DIR, 'styles', 'code.css'), 'utf8').replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
+    const colour = (selector: string) =>
+      new RegExp(`\\n${selector} \\{\\s*color: ([^;]*);`).exec(code)?.[1]?.replace(/\s+/g, ' ');
+    expect(colour("\\.oc-copy-button\\[data-oc-state='copied'\\]")).toBe(
+      'var(--vscode-testing-iconPassed, var(--vscode-gitDecoration-untrackedResourceForeground))',
+    );
+    // Light Modern sets passed tests to #73c991, 1.9:1 on a code block: light themes take another.
+    expect(colour("body\\.vscode-light \\.oc-copy-button\\[data-oc-state='copied'\\]")).toBe(
+      'var( --vscode-gitDecoration-untrackedResourceForeground, var(--vscode-debugTokenExpression-number) )',
+    );
+    // "Copied" keeps its colour: no rule colours the status.
+    expect(code).not.toMatch(/\.oc-copy-status[^{]*\{[^}]*color/);
+  });
+
   it('defines no VS Code variable: the theme sets them', () => {
     for (const [property] of declarations(css)) expect(property).not.toMatch(/^--vscode-/);
   });
