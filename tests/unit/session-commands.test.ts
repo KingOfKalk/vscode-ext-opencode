@@ -30,6 +30,9 @@ describe('session commands', () => {
   let openGuide: Mock<(section: string) => Promise<void>>;
   let opened: string[];
   let targets: (string | undefined)[];
+  let revealed: string[];
+  /** open and reveal in the order they happened. */
+  let order: string[];
   let entries: PickEntry[];
   let logger: { info: Mock<(message: string) => void>; warn: Mock<(message: string) => void> };
   let rows: SessionRow[];
@@ -55,10 +58,13 @@ describe('session commands', () => {
     rows = [row('a', 'Alpha', 'Working'), row('b', 'Beta', 'Idle')];
     opened = [];
     targets = [];
+    revealed = [];
+    order = [];
     entries = [];
     const openers = new SessionOpeners();
     openers.register((id, target) => {
       opened.push(id);
+      order.push(`open ${id}`);
       targets.push(target);
     });
     registerSessionCommands({
@@ -73,6 +79,10 @@ describe('session commands', () => {
       ensureInstance,
       rows: () => rows,
       pickEntries: () => entries,
+      reveal: (id) => {
+        revealed.push(id);
+        order.push(`reveal ${id}`);
+      },
       openGuide,
     });
   });
@@ -149,6 +159,10 @@ describe('session commands', () => {
         ensureInstance,
         rows: () => rows,
         pickEntries: () => entries,
+        reveal: (id) => {
+          revealed.push(id);
+          order.push(`reveal ${id}`);
+        },
         openGuide,
       });
       await run('opencode.session.new');
@@ -237,6 +251,41 @@ describe('session commands', () => {
       ]);
     });
 
+    describe('selects the row in the Sessions view (SPEC-SES-01), also when its chat editor was active', () => {
+      it('after the chat editor opened: a row click, the command with an ID, the Quick Pick', async () => {
+        await run('opencode.session.open', 'b');
+        expect(order).toEqual(['open b', 'reveal b']);
+        order.length = 0;
+        mock.pick = (items) => items[0];
+        await run('opencode.session.open');
+        expect(order).toEqual(['open a', 'reveal a']);
+      });
+
+      it('selects nothing when the Quick Pick is dismissed or there is no session', async () => {
+        await run('opencode.session.open');
+        rows = [];
+        await run('opencode.session.open');
+        expect(revealed).toEqual([]);
+      });
+
+      it('selects nothing when no chat editor can open the session', async () => {
+        mock.commands.clear();
+        registerSessionCommands({
+          connection: { client } as unknown as Connection,
+          openers: new SessionOpeners(),
+          logger: logger as unknown as Logger,
+          rootFolder: () => '/work/api',
+          ensureInstance,
+          rows: () => rows,
+          pickEntries: () => entries,
+          reveal: (id) => revealed.push(id),
+          openGuide,
+        });
+        await run('opencode.session.open', 'a');
+        expect(revealed).toEqual([]);
+      });
+    });
+
     it('ignores an argument that is not a session ID, like a TreeItem passed by a menu', async () => {
       mock.pick = (items) => items[0];
       await run('opencode.session.open', { label: 'x' });
@@ -300,6 +349,21 @@ describe('session commands', () => {
       entries = [entry('w', true)];
       await run('opencode.session.quickPick');
       expect(opened).toEqual([]);
+      expect(revealed).toEqual([]);
+    });
+
+    it('selects the row of the chosen session after its chat editor opened (SPEC-SES-01), waiting or not', async () => {
+      entries = [entry('w', true), entry('i', false)];
+      mock.pick = (items) => items[1];
+      await run('opencode.session.quickPick');
+      mock.pick = (items) => items[0];
+      await run('opencode.session.quickPick');
+      expect(order).toEqual(['open i', 'reveal i', 'open w', 'reveal w']);
+    });
+
+    it('selects nothing when there is no session', async () => {
+      await run('opencode.session.quickPick');
+      expect(revealed).toEqual([]);
     });
 
     it('says so when there is no session to pick', async () => {

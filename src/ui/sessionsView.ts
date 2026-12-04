@@ -53,7 +53,11 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   private current: SessionRow[] = [];
   private welcome: WelcomeState | undefined;
   private clock: ReturnType<typeof setInterval> | undefined;
-  /** The session of the active chat editor that is not in the tree yet; selected once it is. */
+  /**
+   * The session to select: the last active one or the one just chosen from a list. It waits while
+   * the view is hidden or its row is not in the tree yet, and is dropped once it is selected, so
+   * later refreshes never take back a selection the user made.
+   */
   private pending: string | undefined;
   /** The number on the badge now (SPEC-SES-05), so an unchanged one is not set again. */
   private badge = 0;
@@ -82,7 +86,11 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
       }),
       this.view.onDidChangeVisibility(({ visible }) => {
         this.setClock(visible);
-        if (visible) this.startIfVisible();
+        if (visible) {
+          this.startIfVisible();
+          // Like the Explorer shows the active file when it appears (SPEC-SES-01).
+          this.selectPending();
+        }
         refresh();
       }),
     );
@@ -111,9 +119,22 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
    * selection stays. Dispose the result to stop following.
    */
   follow(chat: ActiveChat): { dispose(): void } {
-    const subscription = chat.onDidChangeActiveSession((sessionID) => this.select(sessionID));
-    this.select(chat.activeSessionID);
+    const subscription = chat.onDidChangeActiveSession((sessionID) => this.want(sessionID));
+    this.want(chat.activeSessionID);
     return subscription;
+  }
+
+  /**
+   * Selects the row of a session without focus and without scrolling more than needed (SPEC-SES-01).
+   * A session chosen from the Status Bar list or by `opencode.session.open` calls this after its
+   * chat editor opened: the active chat editor may not have changed, so `follow` would not fire,
+   * and a selection made elsewhere in the list would stay. A reveal with `select` does not run the
+   * item's command, so no chat editor opens or activates again. A subagent selects the row of its
+   * root session. Hidden view: the last session waits for it to show. A session that is not in the
+   * tree yet waits for the next refresh.
+   */
+  reveal(sessionID: string): void {
+    this.want(sessionID);
   }
 
   getTreeItem(row: SessionRow): vscode.TreeItem {
@@ -137,21 +158,21 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
   }
 
-  /**
-   * Selects the row of a session without focus and without scrolling more than needed. A reveal
-   * with `select` does not run the item's command, so no chat editor opens or activates again.
-   * Hidden view: nothing happens. A session that is not in the tree yet waits in `pending` for the
-   * next refresh; only the last active session waits.
-   */
-  private select(sessionID: string | undefined): void {
+  /** What to select next; `undefined` (no chat editor active) leaves the selection and drops what waited. */
+  private want(sessionID: string | undefined): void {
+    this.pending = sessionID;
+    this.selectPending();
+  }
+
+  /** Selects `pending` if the view is visible and its row exists; else it keeps waiting. */
+  private selectPending(): void {
+    if (this.pending === undefined || !this.view.visible) return;
+    // Only root rows exist: a subagent selects its root (the last of its ancestry).
+    const rootID = this.deps.store.ancestry(this.pending).at(-1) ?? this.pending;
+    const row = this.current.find((candidate) => candidate.id === rootID);
+    if (!row) return;
     this.pending = undefined;
-    if (sessionID === undefined || !this.view.visible) return;
-    const row = this.current.find((candidate) => candidate.id === sessionID);
-    if (!row) {
-      this.pending = sessionID;
-      return;
-    }
-    if (this.view.selection.some((selected) => selected.id === sessionID)) return;
+    if (this.view.selection.some((selected) => selected.id === rootID)) return;
     // A failed reveal (the tree changed meanwhile) leaves the selection as it is.
     void Promise.resolve(
       this.view.reveal(row, { select: true, focus: false, expand: false }),
@@ -219,6 +240,6 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     this.view.description = viewDescription(folders);
     this.updateBadge();
     this.changed.fire();
-    if (this.pending !== undefined) this.select(this.pending);
+    this.selectPending();
   }
 }
