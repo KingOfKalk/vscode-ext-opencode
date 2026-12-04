@@ -1327,6 +1327,7 @@ describe('ChatEditors', () => {
             return Promise.resolve(outcome);
           },
           setElsewhere: (id) => elsewhere.has(id),
+          widenedAfterError: (id) => id === 'ses_failed',
           onDidWidenElsewhere: (listener) => {
             widenedListener = listener;
             return { dispose: () => undefined };
@@ -1565,6 +1566,21 @@ describe('ChatEditors', () => {
       expect(sets).toEqual([
         ['ses_a', 'asConfigured'],
         ['ses_a', 'asConfigured'],
+      ]);
+    });
+
+    it('made unattended after a switch reported an error: the warning says it probably came from that switch', async () => {
+      mock.answer = () => undefined;
+      store.applyEvent(ev('session.created', { sessionID: 'ses_failed', title: 'Deploy' }));
+      widenedListener?.(['ses_failed']);
+      await settle();
+      expect(mock.notifications).toEqual([
+        {
+          kind: 'warning',
+          message:
+            '"Deploy" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.',
+          items: ['Allow unattended', 'Set as configured'],
+        },
       ]);
     });
 

@@ -36,9 +36,10 @@
 //   the snapshot of a resync): the extension never approves on a mode it only meant to write. A
 //   widening whose write fails is undone, unless a newer switch came meanwhile (the generation):
 //   its opt-in goes, and every descendant it or its switch was making unattended is narrowed as
-//   by a switch back. If OpenCode turns out to have it after all (a `PATCH` that timed out but
-//   went through, within a minute, no switch since), it was this window's: the session is opted
-//   in, nobody is told of a change elsewhere.
+//   by a switch back. If OpenCode's metadata says unattended while the write is still on its way
+//   (a `PATCH` whose answer is lost), the widening holds. Once the failure was reported (the user
+//   was told the session stays as configured), metadata that says unattended later is not
+//   honoured: it is told of as set elsewhere, "after the switch reported an error".
 // - Going back to "as configured" takes effect at once, before the write: from the switch on no
 //   request is approved automatically. The window keeps every session it wants "as configured" so
 //   until OpenCode says so too and no write of a widening is still on its way, also when the write
@@ -186,8 +187,6 @@ export type SwitchOutcome = { ok: true } | { ok: false; error: string; failed: n
 
 /** At most one warning of a change elsewhere per session in this time (ms). */
 export const TELL_INTERVAL_MS = 60_000;
-/** How long a failed widening that OpenCode turns out to have counts as this window's (ms). */
-export const LATE_WIDENING_MS = 60_000;
 
 export class ApprovalModes {
   /**
@@ -204,7 +203,10 @@ export class ApprovalModes {
   private readonly writes = new Map<string, number>();
   /** Children created while their parent's widening is on its way, by child: the parent. */
   private readonly awaiting = new Map<string, string>();
-  /** Widenings whose write failed: if OpenCode has them after all, they were this window's. */
+  /**
+   * Widenings whose write failed and was reported: if OpenCode has them after all (a `PATCH` that
+   * went through), that is not honoured either, but the warning says where it probably came from.
+   */
   private readonly failedWidenings = new Map<string, { generation: number; at: number }>();
   /** The sessions the modes have seen: a session that is not one of them is new. */
   private known = new Set<string>();
@@ -483,7 +485,6 @@ export class ApprovalModes {
       for (const id of [...this.failedWidenings.keys()]) {
         if (!store.session(id)) this.failedWidenings.delete(id);
       }
-      for (const id of ids) this.lateWidening(id);
       this.settle([...this.wanted.keys()]);
       this.dropOptIns(ids);
       // Children created while this window was away (a reload, a disconnect), parents first.
@@ -512,7 +513,6 @@ export class ApprovalModes {
         this.known.add(id);
         created.push(record);
       }
-      this.lateWidening(id);
     }
     this.settle([...change.sessionIDs].filter((id) => this.wanted.has(id)));
     this.dropOptIns(change.sessionIDs);
@@ -524,19 +524,13 @@ export class ApprovalModes {
   }
 
   /**
-   * A widening of this window whose write failed, but OpenCode has it (a `PATCH` that timed out
-   * and went through): it was this window's, if no switch came since and it is recent. Opted in;
-   * nobody is told of a change elsewhere.
+   * Whether a session set unattended elsewhere probably got it from a switch of this window whose
+   * write failed and was reported (no switch since): the warning says so. Not honoured either: the
+   * user was told the session stays as configured.
    */
-  private lateWidening(sessionID: string): void {
+  widenedAfterError(sessionID: string): boolean {
     const failed = this.failedWidenings.get(sessionID);
-    if (!failed || this.says(sessionID) !== 'unattended') return;
-    this.failedWidenings.delete(sessionID);
-    if ((this.generations.get(sessionID) ?? 0) !== failed.generation) return;
-    if (this.wanted.has(sessionID) || this.now() - failed.at > LATE_WIDENING_MS) return;
-    this.optedIn.set(sessionID, failed.at);
-    this.deps.log.debug(`The widening of session ${sessionID} reached OpenCode after all`);
-    void this.save();
+    return failed !== undefined && (this.generations.get(sessionID) ?? 0) === failed.generation;
   }
 
   /**
@@ -707,6 +701,7 @@ export class ApprovalModes {
       `Approval mode unattended set outside this window for ${String(news.length)} session(s), not honoured: ${news.join(', ')}`,
     );
     for (const listener of [...this.widenedListeners]) listener(news);
+    for (const id of news) this.failedWidenings.delete(id);
   }
 
   /** Looks at a session again after the rate limit of its warnings. */

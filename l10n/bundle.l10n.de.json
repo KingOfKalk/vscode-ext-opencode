@@ -218,5 +218,6 @@
   "Allow unattended": "Unbeaufsichtigt erlauben",
   "Set as configured": "Wie konfiguriert festlegen",
   "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "„{0}“ wurde außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt.",
-  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} Sitzungen wurden außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzungen werden nicht automatisch genehmigt; setzen Sie eine Sitzung hier auf „Unbeaufsichtigt“, um es zu erlauben."
+  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} Sitzungen wurden außerhalb dieses Fensters auf „Unbeaufsichtigt“ gesetzt. Die Anfragen dieser Sitzungen werden nicht automatisch genehmigt; setzen Sie eine Sitzung hier auf „Unbeaufsichtigt“, um es zu erlauben.",
+  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "„{0}“ wurde auf „Unbeaufsichtigt“ gesetzt, nachdem der Wechsel einen Fehler gemeldet hatte, vermutlich durch diesen Wechsel. Die Anfragen dieser Sitzung werden nicht automatisch genehmigt."
 }

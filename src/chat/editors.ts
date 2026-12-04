@@ -100,6 +100,8 @@ export interface ApprovalControl {
   onDidWidenElsewhere?(listener: (sessionIDs: readonly string[]) => void): { dispose(): void };
   /** OpenCode has the session unattended, not by a choice of this workspace: not honoured. */
   setElsewhere?(sessionID: string): boolean;
+  /** It probably came from a switch of this window whose failure was reported. */
+  widenedAfterError?(sessionID: string): boolean;
 }
 
 /** More sessions widened elsewhere at once than this become one notification. */
@@ -727,10 +729,15 @@ export class ChatEditors implements vscode.Disposable {
       const reset = t('Set as configured');
       void Promise.resolve(
         vscode.window.showWarningMessage(
-          t(
-            '"{0}" was set to unattended outside this window. Its requests are not approved automatically.',
-            label,
-          ),
+          approval.widenedAfterError?.(sessionID) === true
+            ? t(
+                '"{0}" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.',
+                label,
+              )
+            : t(
+                '"{0}" was set to unattended outside this window. Its requests are not approved automatically.',
+                label,
+              ),
           allow,
           reset,
         ),

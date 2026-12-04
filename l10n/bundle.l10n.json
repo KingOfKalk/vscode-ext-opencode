@@ -218,5 +218,6 @@
   "Allow unattended": "Allow unattended",
   "Set as configured": "Set as configured",
   "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.": "\"{0}\" was set to unattended outside this window. Its requests are not approved automatically.",
-  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it."
+  "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.": "{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.",
+  "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically.": "\"{0}\" was set to unattended after the switch reported an error, probably by that switch. Its requests are not approved automatically."
 }

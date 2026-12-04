@@ -3,7 +3,7 @@
 // kept, one write per session at a time), which mode counts (unattended only once OpenCode has it,
 // back to "as configured" at once and for good in this window), and the children (inherited on
 // `session.created`, a switch of the parent goes to them). A real session store, a fake client.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UpdateSessionBody } from '../../src/api/client';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
@@ -15,7 +15,6 @@ import {
   type ModesDeps,
   MetadataWriter,
   MODES_KEY,
-  LATE_WIDENING_MS,
   NotConnectedError,
   TELL_INTERVAL_MS,
   withApproval,
@@ -955,35 +954,69 @@ describe('ApprovalModes', () => {
       start();
       opencode.failWith = new NotConnectedError();
       expect(await modes.set('ses_a', 'unattended')).toMatchObject({ ok: false });
-      clock += LATE_WIDENING_MS + 1;
       metadataEvent('ses_a', UNATTENDED);
       await flush();
       expect(modes.isUnattended('ses_a')).toBe(false);
       expect(widened).toEqual([['ses_a']]);
     });
 
-    it('a widening whose PATCH failed but went through (OpenCode has it within a minute, no switch since) was ours: opted in, nobody told', async () => {
+    it('metadata that says unattended after a widening failed and was reported is not honoured: warned once, as probably from that switch; after a switch since, as from elsewhere', async () => {
       snapshot([session('ses_a'), session('ses_b')]);
       start();
+      const afterError: string[][] = [];
+      modes.onDidWidenElsewhere((ids) =>
+        afterError.push(ids.filter((id) => modes.widenedAfterError(id))),
+      );
       opencode.failWith = new OpenCodeError(504, 'Timeout', 'timed out', {});
       expect(await modes.set('ses_a', 'unattended')).toMatchObject({ ok: false });
       expect(await modes.set('ses_b', 'unattended')).toMatchObject({ ok: false });
-      clock += 5_000;
+      opencode.failWith = undefined;
+      // The PATCH went through after all; its metadata comes after the failure was reported.
       metadataEvent('ses_a', UNATTENDED);
       await flush();
-      expect(modes.isUnattended('ses_a')).toBe(true);
-      expect(widened).toEqual([]);
-      // A switch since: the late metadata is not ours.
-      opencode.failWith = undefined;
-      opencode.hold = true;
-      void modes.set('ses_b', 'asConfigured');
+      expect(modes.isUnattended('ses_a')).toBe(false);
+      expect(flag('ses_a')).toBe(false);
+      expect(widened).toEqual([['ses_a']]);
+      expect(afterError).toEqual([['ses_a']]);
+      // Told once: another change of its metadata tells nothing.
+      metadataEvent('ses_a', { ...UNATTENDED, other: 1 });
       await flush();
-      opencode.holds.splice(0).forEach((held) => held.open());
-      opencode.hold = false;
-      await flush();
+      expect(widened).toEqual([['ses_a']]);
+      // A switch since: the late metadata is told of as from elsewhere.
+      await modes.set('ses_b', 'asConfigured');
       metadataEvent('ses_b', UNATTENDED);
       await flush();
       expect(modes.isUnattended('ses_b')).toBe(false);
+      expect(widened).toEqual([['ses_a'], ['ses_b']]);
+      expect(afterError).toEqual([['ses_a'], []]);
+    });
+
+    it('the rate limit: a session toggled elsewhere within a minute is looked at again when the minute is over, by a timer', async () => {
+      vi.useFakeTimers();
+      try {
+        snapshot([session('ses_a')]);
+        start();
+        const tick = () => vi.advanceTimersByTimeAsync(0);
+        metadataEvent('ses_a', UNATTENDED);
+        await tick();
+        expect(widened).toEqual([['ses_a']]);
+        clock += 10_000;
+        metadataEvent('ses_a', AS_CONFIGURED);
+        await tick();
+        metadataEvent('ses_a', UNATTENDED);
+        await tick();
+        expect(widened).toEqual([['ses_a']]);
+        // Nothing else happens; the timer looks again once the minute since the warning is over.
+        clock += TELL_INTERVAL_MS - 10_000 - 1;
+        await vi.advanceTimersByTimeAsync(TELL_INTERVAL_MS - 10_000 - 1);
+        expect(widened).toEqual([['ses_a']]);
+        clock += 1;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(widened).toEqual([['ses_a'], ['ses_a']]);
+        expect(modes.isUnattended('ses_a')).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
