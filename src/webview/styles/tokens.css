@@ -68,6 +68,12 @@
    */
   --oc-card-list-max-lines: 5;
 
+  /* The narrowest list of the approval mode picker (SPEC-PERM-01), its check mark column. */
+  --oc-picker-min-width: 20em;
+  /* At most the window less a margin either side: one line per text where it fits. */
+  --oc-picker-max-width: calc(100vw - 2 * var(--oc-space-6));
+  --oc-picker-check-size: 16px;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 

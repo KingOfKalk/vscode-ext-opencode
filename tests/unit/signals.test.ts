@@ -69,6 +69,17 @@ describe('SignalDetector', () => {
     expect(look()).toEqual([{ kind: 'approval', sessionID: 'C', rootID: 'R' }]);
   });
 
+  it('no "needs your approval" for a request of an unattended session, its questions still tell (SPEC-PERM-04)', () => {
+    store.setFlag('C', 'unattended', true);
+    for (let index = 0; index < 30; index++) asks(store, `per_${String(index)}`, 'C');
+    expect(look()).toEqual([]);
+    question(store, 'form_1', 'C');
+    expect(look()).toEqual([{ kind: 'question', sessionID: 'C', rootID: 'R' }]);
+    // The root is not unattended: its request tells.
+    asks(store, 'per_r', 'R');
+    expect(look()).toEqual([{ kind: 'approval', sessionID: 'R', rootID: 'R' }]);
+  });
+
   it('signals a new question', () => {
     question(store, 'form_1', 'R');
     expect(look()).toEqual([{ kind: 'question', sessionID: 'R', rootID: 'R' }]);

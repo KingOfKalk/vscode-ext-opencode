@@ -676,11 +676,14 @@ export const ACTIVITY: Step[] = [
   ),
 ];
 
-/** The input box with a draft: the toolbar, the key hint, Send. */
+/** The input box with a draft: the toolbar with the approval mode picker, the key hint, Send. */
 export const INPUT_BAR: Step[] = [
   send(
     'an idle session',
-    init({ messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])] }),
+    init({
+      session: session({ approval: 'asConfigured' }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+    }),
   ),
   {
     label: 'a draft',
@@ -716,6 +719,50 @@ export const INPUT_AREA: Step[] = [
     act: async (page) => {
       await page.locator('[data-oc-id="chat.input"]').fill('x'.repeat(MAX_PROMPT_LENGTH + 1));
       await expect(page.locator('[data-oc-id="chat.too-long"]')).toBeVisible();
+    },
+  },
+];
+
+/**
+ * A session run unattended (SPEC-PERM-04): the badge in the header, calls approved automatically,
+ * and the list of the approval mode picker open, the keyboard on the other mode.
+ */
+export const APPROVAL: Step[] = [
+  send(
+    'a session run unattended, two calls approved automatically',
+    init({
+      session: session({ ...WORKING, approval: 'unattended' }),
+      messages: [
+        user('msg_1', 'Clean the build directory and test'),
+        assistant(
+          'msg_2',
+          [
+            tool({
+              ...bashWaiting,
+              id: 'call_a',
+              status: 'completed',
+              permissionNote: 'unattended',
+            }),
+            tool({
+              ...bashWaiting,
+              id: 'call_b',
+              status: 'running',
+              target: 'npm test',
+              input: '{"command": "npm test"}',
+              permissionNote: 'unattended',
+            }),
+          ],
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+  {
+    label: 'the list of modes open',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.approval-picker"]').click();
+      await page.keyboard.press('ArrowUp');
+      await expect(page.getByRole('listbox')).toBeVisible();
     },
   },
 ];

@@ -32,5 +32,6 @@
   "command.pending.allowOnce.title": "Einmal erlauben",
   "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
   "command.pending.deny.title": "Berechtigungsanfrage ablehnen",
-  "command.session.quickPick.title": "Sitzungen anzeigen"
+  "command.session.quickPick.title": "Sitzungen anzeigen",
+  "command.session.setApprovalMode.title": "Freigabemodus festlegen"
 }

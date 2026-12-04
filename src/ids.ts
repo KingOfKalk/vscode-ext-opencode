@@ -21,6 +21,12 @@ export const COMMANDS = {
    * Status Bar item runs it. Choosing a waiting session opens its chat editor with what waits focused.
    */
   sessionQuickPick: 'opencode.session.quickPick',
+  /**
+   * SPEC-PERM-01, SPEC-PERM-04: sets the approval mode of a session (arguments: the session ID of
+   * a chat editor and `{mode}`, `asConfigured` or `unattended`); without them, a Quick Pick of the
+   * modes for the active chat editor. Unattended asks first while requests are pending.
+   */
+  sessionSetApprovalMode: 'opencode.session.setApprovalMode',
   /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
   guideOpen: 'opencode.guide.open',
   /**

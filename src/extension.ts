@@ -5,6 +5,8 @@ import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
+import { ApprovalModes, MetadataWriter } from './permissions/modes';
+import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { registerSessionCommands } from './sessions/commands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
@@ -53,6 +55,20 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     t: vscode.l10n.t,
   });
+  const connectedClient = () =>
+    instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
+  // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
+  // automatic `once` replies of unattended sessions; logs name the tool and the request ID only.
+  const approval = new ApprovalModes({
+    store: instance.store,
+    writer: new MetadataWriter(connectedClient),
+    log: instance.logger,
+  });
+  const unattended = new UnattendedResponder({
+    store: instance.store,
+    modes: approval,
+    broker: permissions,
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -64,6 +80,7 @@ export function activate(context: vscode.ExtensionContext): void {
     actions,
     providers: host.providers,
     permissions,
+    approval,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();
@@ -93,6 +110,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => permissions.dispose() },
+    { dispose: () => unattended.dispose() },
+    { dispose: () => approval.dispose() },
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,

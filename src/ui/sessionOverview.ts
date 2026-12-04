@@ -4,6 +4,7 @@
 // alike. No VS Code API here, so the unit tests check every count, order and text.
 import type { Translate } from '../instance/messages';
 import type { ServerStatus, SessionRecord } from '../store/model';
+import type { Flag } from '../store/state';
 import { type DisplayStatus, WAITING_STATUSES } from '../store/status';
 import { relativeTime, sameFolder, statusIcon, statusLabel } from './sessionRows';
 import type { StatusSummary, SummaryLine } from './statusBarText';
@@ -15,6 +16,8 @@ export interface OverviewSource {
   serverStatus(id: string): ServerStatus;
   /** The sessions with an open chat editor. */
   openSessions(): string[];
+  /** The client-only flags: `unattended` marks a row of the tooltip (SPEC-PERM-04). */
+  hasFlag?(id: string, flag: Flag): boolean;
 }
 
 /** The most rows the tooltip lists; the rest is "and n more". */
@@ -126,14 +129,18 @@ export function statusSummary(source: OverviewSource, root: string, t: Translate
     const waits = isWaiting(status);
     if (waits) waiting++;
     if (session.parentID === undefined && running(session.id)) working++;
-    // One row per session with an open chat editor or that is not idle: working or waiting.
-    if (!open.has(session.id) && !waits && status !== 'working') continue;
+    // An unattended session is listed as such, also while it is idle (SPEC-PERM-04, FR-PERM-07).
+    const unattended = source.hasFlag?.(session.id, 'unattended') ?? false;
+    // One row per session with an open chat editor, that is not idle (working or waiting), or that
+    // runs unattended.
+    if (!open.has(session.id) && !waits && status !== 'working' && !unattended) continue;
+    const words = statusLabel(status, t);
     rows.push({
       order: waits ? 0 : status === 'working' ? 1 : 2,
       updated: session.time.updated,
       line: {
         title: title(session),
-        statusText: statusLabel(status, t),
+        statusText: unattended ? t('{0}, unattended', words) : words,
         subagents: below.get(session.id) ?? 0,
       },
     });

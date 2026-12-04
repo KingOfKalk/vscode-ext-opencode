@@ -82,7 +82,11 @@ export class SignalDetector {
     const permissions = new Set<string>();
     for (const request of source.permissions()) {
       permissions.add(request.id);
-      if (!this.permissions.has(request.id)) add('approval', request.sessionID);
+      // An unattended session approves its requests by itself (SPEC-PERM-04): no "needs your
+      // approval" for each of a burst. Its questions, failures and the end of its task still tell.
+      if (!this.permissions.has(request.id) && !source.hasFlag(request.sessionID, 'unattended')) {
+        add('approval', request.sessionID);
+      }
     }
     this.permissions = permissions;
 

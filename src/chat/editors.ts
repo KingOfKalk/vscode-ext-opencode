@@ -24,6 +24,7 @@ import {
   type ResultMessage,
   type RunMessage,
   type ThemeKind,
+  type ViewApprovalMode,
   type WebviewMessage,
   type WebviewRunAction,
 } from './protocol';
@@ -83,6 +84,17 @@ export interface PermissionReplies {
   onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
 }
 
+/** The approval modes of the sessions (permissions/modes.ts, `ApprovalModes`). */
+export interface ApprovalControl {
+  mode(sessionID: string): ViewApprovalMode;
+  /** The pending requests a switch to unattended approves. */
+  pendingAt(sessionID: string): number;
+  set(
+    sessionID: string,
+    mode: ViewApprovalMode,
+  ): Promise<{ ok: true } | { ok: false; error: string; failed: number }>;
+}
+
 /** The `run` action of each answer, for the commands run without a request. */
 const ANSWER_RUNS: Record<Decision, WebviewRunAction> = {
   once: 'allowOnce',
@@ -103,6 +115,8 @@ export interface ChatEditorDeps {
   providers?: Pick<ProviderCheck, 'state' | 'onDidChange'>;
   /** The permission broker (SPEC-PERM-02, -08). */
   permissions?: PermissionReplies;
+  /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
+  approval?: ApprovalControl;
 }
 
 const TYPES = new Set([
@@ -255,6 +269,10 @@ export class ChatEditors implements vscode.Disposable {
       ),
       vscode.commands.registerCommand(COMMANDS.pendingDeny, (sessionID?: unknown, args?: unknown) =>
         this.answer('reject', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.sessionSetApprovalMode,
+        (sessionID?: unknown, args?: unknown) => this.setApprovalMode(sessionID, args),
       ),
       deps.store.onDidChange((change) => this.storeChanged(change)),
       ...(deps.actions?.onDidChangeStopping
@@ -589,6 +607,95 @@ export class ChatEditors implements vscode.Disposable {
     this.postResult(chat, 'reply', outcome);
   }
 
+  /**
+   * SPEC-PERM-01, -04: sets the approval mode of the session of a chat editor, from the picker
+   * (`{mode}`) or the Command Palette (a Quick Pick of the modes, for the active chat editor).
+   * Going unattended while requests are pending asks first ("Approve 2 pending requests now?");
+   * Cancel keeps the mode. The mode goes to the session and its children (`ApprovalModes.set`).
+   */
+  private async setApprovalMode(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    const { approval, store } = this.deps;
+    if (!chat || !approval || store.session(chat.sessionID) === undefined) {
+      if (sessionID === undefined) {
+        void vscode.window.showInformationMessage(
+          t('Open the chat editor of a session to set its approval mode.'),
+        );
+      }
+      return;
+    }
+    const given = isRecord(args) ? args.mode : undefined;
+    // A caller that names something that is no mode sets nothing.
+    if (given !== undefined && given !== 'asConfigured' && given !== 'unattended') {
+      this.deps.logger.debug('Ignored an approval mode that is none');
+      return;
+    }
+    const current = approval.mode(chat.sessionID);
+    const mode = given ?? (await this.pickApprovalMode(current));
+    if (mode === undefined || mode === current) return;
+    if (mode === 'unattended') {
+      const pending = approval.pendingAt(chat.sessionID);
+      if (pending > 0) {
+        const approve = t('Approve and run unattended');
+        const answer = await vscode.window.showWarningMessage(
+          pending === 1
+            ? t('Approve 1 pending request now?')
+            : t('Approve {0} pending requests now?', pending),
+          {
+            modal: true,
+            detail: t(
+              'Unattended approves every permission request of this session and its subagents once, automatically, the pending ones too. Deny rules of OpenCode stay.',
+            ),
+          },
+          approve,
+        );
+        if (answer !== approve) return;
+      }
+    }
+    const outcome = await approval.set(chat.sessionID, mode);
+    this.refresh(chat);
+    if (outcome.ok) {
+      this.postResult(chat, 'approval', { ok: true });
+      return;
+    }
+    // Without a connection the error is the client's, in English: say it in the user's language.
+    const reason =
+      this.deps.connection.status.state === 'connected'
+        ? outcome.error
+        : t('Not connected to OpenCode.');
+    this.postResult(chat, 'approval', {
+      ok: false,
+      error:
+        mode === 'unattended'
+          ? t('The approval mode was not saved, the session stays as configured: {0}', reason)
+          : t(
+              'This window approves nothing automatically until the approval mode is set again. It was not saved in OpenCode: {0}',
+              reason,
+            ),
+    });
+  }
+
+  /** The Quick Pick of the approval modes, the current one marked. */
+  private async pickApprovalMode(current: ViewApprovalMode): Promise<ViewApprovalMode | undefined> {
+    const items: (vscode.QuickPickItem & { mode: ViewApprovalMode })[] = [
+      {
+        mode: 'asConfigured',
+        label: t('As configured'),
+        detail: t('You answer every request OpenCode is configured to ask about.'),
+      },
+      {
+        mode: 'unattended',
+        label: t('Unattended'),
+        detail: t(
+          'Every request OpenCode asks about is approved once, automatically. Deny rules stay.',
+        ),
+      },
+    ];
+    for (const item of items) if (item.mode === current) item.description = t('current');
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: t('Approval mode') });
+    return picked?.mode;
+  }
+
   private async act(run: (actions: ChatActions) => Promise<ActionOutcome>): Promise<ActionOutcome> {
     const { actions } = this.deps;
     if (!actions) return { ok: false, error: t('Not connected to OpenCode.') };
@@ -711,6 +818,9 @@ export class ChatEditors implements vscode.Disposable {
         t,
         stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
         replying: (id) => this.deps.permissions?.replying(id) ?? false,
+        ...(this.deps.approval
+          ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
+          : {}),
       }),
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
@@ -800,6 +910,8 @@ export class ChatEditors implements vscode.Disposable {
           });
         } else if (message.requests !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
+        else if (message.mode !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }

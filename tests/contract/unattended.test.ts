@@ -1,0 +1,238 @@
+// Unattended mode (SPEC-PERM-04, SPEC-CHG-11, FR-CHG-17.3) against the released OpenCode binaries
+// and the mock LLM: the approval modes, the responder and the broker on the extension's own stack
+// (stack.ts), with nothing faked but the model. The turns are told apart by the order of their
+// events and requests (the mock LLM's log), never by timing.
+import { afterEach, describe, expect, it } from 'vitest';
+import { ApiClient } from '../../src/api/client';
+import { Connection } from '../../src/api/connection';
+import { isRecord, type Json } from '../../src/api/json';
+import { ChatActionRunner } from '../../src/chat/actions';
+import type { ViewTool } from '../../src/chat/protocol';
+import { viewMessages } from '../../src/chat/view';
+import { Logger } from '../../src/log/logger';
+import { PermissionBroker } from '../../src/permissions/broker';
+import { ApprovalModes, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
+import { UnattendedResponder } from '../../src/permissions/unattended';
+import { SessionStore } from '../../src/store/store';
+import { format } from '../unit/l10n-format';
+import { cleanUp } from './harness';
+import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
+import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
+import { TARGETS } from './versions';
+
+afterEach(async () => {
+  await closeStacks();
+  await cleanUp();
+});
+
+const shell = (command: string): ToolCall => ({ name: 'shell', args: { command } });
+const rule = (action: string, effect: 'allow' | 'ask' | 'deny') => ({
+  action,
+  resource: '*',
+  effect,
+});
+
+/**
+ * One window of the extension on the stack: its store and connection (the stack's, or those of a
+ * reloaded window), the chat actions, the broker, the approval modes and the responder.
+ */
+function windowOf(setup: Setup, store: SessionStore = setup.store, connection = setup.connection) {
+  const { lines } = setup;
+  const client = () => (connection.state === 'connected' ? connection.client : undefined);
+  const log = {
+    debug: (message: string) => lines.push(`debug ${message}`),
+    info: (message: string) => lines.push(`info ${message}`),
+    warn: (message: string) => lines.push(`warn ${message}`),
+  };
+  const actions = new ChatActionRunner({ store, client, log, t: format });
+  const broker = new PermissionBroker({ store, client, log, t: format });
+  const modes = new ApprovalModes({ store, writer: new MetadataWriter(client), log });
+  const responder = new UnattendedResponder({ store, modes, broker });
+  return {
+    actions,
+    broker,
+    modes,
+    responder,
+    dispose: () => {
+      responder.dispose();
+      modes.dispose();
+      broker.dispose();
+      actions.dispose();
+    },
+  };
+}
+
+/** The tool calls of a session's history, as the chat editor shows them. */
+const toolsOf = (store: SessionStore, sessionID: string): ViewTool[] =>
+  viewMessages(store.messages(sessionID), format, store)
+    .flatMap((message) => message.parts ?? [])
+    .filter((part): part is ViewTool => part.kind === 'tool');
+
+/** The rules OpenCode saved for the project ("always"). */
+async function savedRules(client: ApiClient): Promise<unknown[]> {
+  const body = await client.request('GET', '/api/permission/saved');
+  const data = isRecord(body) ? body.data : undefined;
+  return Array.isArray(data) ? data : [];
+}
+
+/** The metadata of a session as OpenCode has it. */
+async function metadataOf(client: ApiClient, sessionID: string): Promise<Json> {
+  const record = await client.session(sessionID);
+  return isRecord(record?.metadata) ? record.metadata : {};
+}
+
+describe.each(TARGETS)('OpenCode $version: unattended mode', ({ binary, version }) => {
+  it('SPEC-PERM-04 AC-1: three shell commands with `shell: ask`, pending at the switch, are each approved `once`; no rule is saved, other metadata stays', async () => {
+    const setup = await connect(binary, version, {
+      config: { permissions: [rule('shell', 'ask')] },
+    });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const other = setup.second();
+    // Another client's key, and the grants of a later version: the switch keeps them.
+    await other.updateSession(id, {
+      metadata: { 'other.client': { kept: true }, 'vscodeExt.grants': [] } as never,
+    });
+    await until('the store has the metadata', () =>
+      isRecord(store.session(id)?.metadata['other.client']),
+    );
+    const window = windowOf(setup);
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('UNATTENDED'), notAfterTool),
+        calls: [shell('echo one'), shell('echo two'), shell('ls -la')],
+      },
+      { kind: 'text', when: both(fromUser('UNATTENDED'), afterTool), text: 'All three ran.' },
+    );
+    await window.actions.send(id, 'UNATTENDED');
+    await until('three requests are pending', () => store.permissions().length === 3);
+    // As configured: nothing is answered while they wait.
+    expect(window.modes.mode(id)).toBe('asConfigured');
+    expect(window.modes.pendingAt(id)).toBe(3);
+    expect(await window.modes.set(id, 'unattended')).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    expect(store.session(id)?.outcome).toBe('succeeded');
+    // The answer came after the tool results: the calls ran.
+    expect(mock.turns().some(both(fromUser('UNATTENDED'), afterTool))).toBe(true);
+    expect(toolsOf(store, id).map((tool) => [tool.status, tool.permissionNote])).toEqual([
+      ['completed', 'unattended'],
+      ['completed', 'unattended'],
+      ['completed', 'unattended'],
+    ]);
+    const approved = setup.lines.filter((line) =>
+      line.startsWith('info Approved permission request'),
+    );
+    expect(approved).toHaveLength(3);
+    // The log names the tool and the request, never the command.
+    for (const line of approved) expect(line).toMatch(/automatically \(unattended\): shell$/);
+    expect(setup.lines.filter((line) => /echo one|echo two|ls -la/.test(line))).toEqual([]);
+    expect(setup.lines.filter((line) => /Replied always/.test(line))).toEqual([]);
+    expect(await savedRules(other)).toEqual([]);
+    expect(await metadataOf(other, id)).toEqual({
+      'other.client': { kept: true },
+      'vscodeExt.grants': [],
+      [MODES_KEY]: { approval: 'unattended' },
+    });
+    window.dispose();
+  });
+
+  // OpenCode 2.4.x has no `webfetch` tool (it offers edit, glob, grep, question, read, shell,
+  // skill, subagent, websearch, write, ...): the deny rule of AC-2 is pinned with a `shell` rule,
+  // the same mechanism. A call a deny rule covers never asks, so unattended never sees it.
+  it('SPEC-PERM-04 AC-2: a deny rule stays a deny while unattended: no request reaches the extension, the asking call next to it is approved', async () => {
+    const setup = await connect(binary, version, {
+      config: {
+        permissions: [
+          rule('shell', 'ask'),
+          { action: 'shell', resource: 'rm *', effect: 'deny' },
+          rule('webfetch', 'deny'),
+        ],
+      },
+    });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const window = windowOf(setup);
+    expect(await window.modes.set(id, 'unattended')).toEqual({ ok: true });
+    await until('the mode is unattended', () => window.modes.isUnattended(id));
+    const asked = new Set<string>();
+    const subscription = store.onDidChange(() => {
+      for (const request of store.permissions()) asked.add(request.resources.join(' '));
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('DENIED'), notAfterTool),
+        calls: [shell('rm -rf build'), shell('echo kept')],
+      },
+      { kind: 'text', when: both(fromUser('DENIED'), afterTool), text: 'One was denied.' },
+    );
+    await window.actions.send(id, 'DENIED');
+    await until('the turn ended', idle(setup, id));
+    subscription.dispose();
+    expect([...asked]).toEqual(['echo kept']);
+    expect(
+      toolsOf(store, id).map((tool) => [tool.target, tool.status, tool.permissionNote]),
+    ).toEqual([
+      ['rm -rf build', 'error', undefined],
+      ['echo kept', 'completed', 'unattended'],
+    ]);
+    expect(
+      setup.lines.filter((line) => line.startsWith('info Approved permission request')),
+    ).toHaveLength(1);
+    expect(await savedRules(setup.second())).toEqual([]);
+    window.dispose();
+  });
+
+  it('FR-CHG-17.3: the mode survives a window reload; a request after it is approved by the new window', async () => {
+    const setup = await connect(binary, version, {
+      config: { permissions: [rule('shell', 'ask')] },
+    });
+    const { store, mock, lines } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const first = windowOf(setup);
+    expect(await first.modes.set(id, 'unattended')).toEqual({ ok: true });
+    await until('the mode is unattended', () => first.modes.isUnattended(id));
+    first.dispose();
+    // The reload: a new store and connection on the same OpenCode, from its snapshot.
+    const logger = new Logger({
+      trace: () => undefined,
+      debug: (m) => lines.push(`debug ${m}`),
+      info: (m) => lines.push(`info ${m}`),
+      warn: (m) => lines.push(`warn ${m}`),
+      error: (m) => lines.push(`error ${m}`),
+    });
+    const reloaded = new SessionStore(logger);
+    const connection = new Connection({ source: setup.manager, store: reloaded, log: logger });
+    try {
+      await until('the new window is connected', () => connection.state === 'connected');
+      await until('the new window knows the session', () => reloaded.session(id) !== undefined);
+      reloaded.registerOpenSessions(() => [id]);
+      const second = windowOf(setup, reloaded, connection);
+      expect(second.modes.isUnattended(id)).toBe(true);
+      await until('the flag is set', () => reloaded.hasFlag(id, 'unattended'));
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('AFTER'), notAfterTool),
+          calls: [shell('echo after')],
+        },
+        { kind: 'text', when: both(fromUser('AFTER'), afterTool), text: 'Ran.' },
+      );
+      await second.actions.send(id, 'AFTER');
+      await until(
+        'the turn ended',
+        () => reloaded.serverStatus(id) === 'idle' && reloaded.session(id)?.outcome !== undefined,
+      );
+      expect(reloaded.session(id)?.outcome).toBe('succeeded');
+      expect(mock.turns().some(both(fromUser('AFTER'), afterTool))).toBe(true);
+      expect(toolsOf(reloaded, id).map((tool) => tool.permissionNote)).toEqual(['unattended']);
+      second.dispose();
+    } finally {
+      connection.dispose();
+    }
+  });
+});

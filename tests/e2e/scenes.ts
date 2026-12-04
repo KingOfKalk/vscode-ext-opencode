@@ -20,7 +20,7 @@ export interface Scene {
  * the deny confirmation, inert while a reply is on its way), Send and the Stops (inert while a Stop
  * is under way), Retry and Compact and retry (disabled while a retry is on its way), the provider
  * buttons and Retry of the connection, Copy, the toggles of Thinking, tool calls and unknown parts,
- * Show all and Jump to latest.
+ * Show all and Jump to latest, the approval mode picker.
  */
 export const SCENES: Scene[] = [
   {
@@ -55,6 +55,11 @@ export const SCENES: Scene[] = [
     },
   },
   { label: 'disconnected, no provider', fixture: 'connection', until: 'disconnected' },
+  {
+    label: 'a session run unattended',
+    fixture: 'approval',
+    until: 'unattended, three calls approved automatically',
+  },
   {
     label: 'scrolled up in 1000 messages',
     fixture: 'history',

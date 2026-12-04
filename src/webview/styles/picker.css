@@ -1,0 +1,99 @@
+/*
+ * The approval mode picker in the toolbar of the input box (SPEC-PERM-01): a toolbar button with
+ * the mode, and above it, while open, the list of the modes in VS Code's drop-down colours. The
+ * option the keyboard is on has the list's selection colours; the current mode has a check mark.
+ */
+
+.oc-picker {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+/* A toolbar button, as the controls of VS Code's chat input: no fill until hovered. */
+.oc-picker-button {
+  display: inline-flex;
+  gap: var(--oc-space-1);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--oc-row-height);
+  padding: 0 var(--oc-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--oc-radius-small);
+  background: none;
+  color: var(--vscode-foreground);
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size-small);
+  line-height: var(--oc-line-height);
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover,
+  &[data-oc-state='expanded'] {
+    background: var(--vscode-toolbar-hoverBackground);
+  }
+}
+
+.oc-picker-list {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 10;
+  /* As wide as its texts, one line each where the window allows (as VS Code's Quick Pick). */
+  width: max-content;
+  min-width: var(--oc-picker-min-width);
+  max-width: var(--oc-picker-max-width);
+  margin: 0 0 var(--oc-space-1);
+  padding: var(--oc-space-1) 0;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  list-style: none;
+}
+
+.oc-picker-option {
+  display: flex;
+  gap: var(--oc-space-1);
+  align-items: flex-start;
+  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-1) var(--oc-space-1);
+  border: 1px solid transparent;
+  cursor: pointer;
+
+  /* The option the keyboard or the mouse is on. */
+  &[data-oc-state='active'] {
+    background: var(--vscode-list-activeSelectionBackground);
+    color: var(--vscode-list-activeSelectionForeground);
+  }
+}
+
+/* High contrast: the option the keyboard is on is outlined, as VS Code's lists do. */
+:is(body.vscode-high-contrast, body.vscode-high-contrast-light)
+  .oc-picker-option[data-oc-state='active'] {
+  border: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
+/* The column of the check mark, there on every option so the texts line up. */
+.oc-picker-check {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: var(--oc-picker-check-size);
+}
+
+.oc-picker-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.oc-picker-description {
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  overflow-wrap: anywhere;
+
+  /* On the selection colours the description takes their text colour, readable on them. */
+  [data-oc-state='active'] > * > & {
+    color: inherit;
+  }
+}

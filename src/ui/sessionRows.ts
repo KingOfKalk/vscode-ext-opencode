@@ -175,18 +175,21 @@ export function sessionRows(source: RowSource, options: RowOptions): SessionRow[
     if (session.directory !== undefined) {
       lines.push(escapeMarkdown(t('Folder: {0}', session.directory)));
     }
-    if (source.hasFlag(session.id, 'unattended')) {
-      lines.push(escapeMarkdown(t('Runs unattended')));
-    }
+    // SPEC-PERM-04, FR-PERM-07: an unattended session is marked in the tooltip, before the time
+    // (a tree description shows no codicon) and in the accessible label.
+    const unattended = source.hasFlag(session.id, 'unattended');
+    if (unattended) lines.push(escapeMarkdown(t('Runs unattended')));
     return {
       id: session.id,
       label: title,
-      description: since,
+      description: unattended ? t('Unattended · {0}', since) : since,
       status,
       statusText: words,
       ...statusIcon(status),
       tooltip: lines.join('\n\n'),
-      accessibleLabel: t('{0}, {1}, last activity {2}', title, words, since),
+      accessibleLabel: unattended
+        ? t('{0}, {1}, runs unattended, last activity {2}', title, words, since)
+        : t('{0}, {1}, last activity {2}', title, words, since),
     };
   });
 }

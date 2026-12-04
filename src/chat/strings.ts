@@ -117,6 +117,25 @@ export function chatStrings(t: Translate): ChatStrings {
       'answered-elsewhere': t('Answered in another client'),
       withdrawn: t('Withdrawn'),
       'saved-approval': t('Allowed by your saved approval'),
+      unattended: t('Approved automatically (unattended)'),
+    },
+    approval: {
+      current: t('Approval: {0}', '{0}'),
+      label: t('Approval mode'),
+      modes: {
+        asConfigured: t('As configured'),
+        unattended: t('Unattended'),
+      },
+      descriptions: {
+        asConfigured: t('You answer every request OpenCode is configured to ask about.'),
+        unattended: t(
+          'Every request OpenCode asks about is approved once, automatically. Deny rules stay.',
+        ),
+      },
+      badge: t('Unattended'),
+      badgeHint: t(
+        'This session runs unattended: every permission request is approved once, automatically.',
+      ),
     },
     keyHint: t('Enter to send · Shift+Enter for a new line'),
     workingOn: t('Working: {0}', '{0}'),

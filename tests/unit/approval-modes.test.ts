@@ -1,0 +1,547 @@
+// SPEC-PERM-04, SPEC-CHG-11, FR-CHG-17: the approval mode of a session. Where it lives
+// (`metadata["vscodeExt.modes"].approval`), how it is written (read-modify-write, every other key
+// kept, one write per session at a time), which mode counts (unattended only once OpenCode has it,
+// back to "as configured" at once and for good in this window), and the children (inherited on
+// `session.created`, a switch of the parent goes to them). A real session store, a fake client.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { UpdateSessionBody } from '../../src/api/client';
+import { OpenCodeError } from '../../src/api/errors';
+import type { ApiEvent } from '../../src/api/events';
+import type { Json } from '../../src/api/json';
+import {
+  ApprovalModes,
+  approvalOf,
+  type MetadataClient,
+  MetadataWriter,
+  MODES_KEY,
+  NotConnectedError,
+  withApproval,
+} from '../../src/permissions/modes';
+import { SessionStore } from '../../src/store/store';
+
+let counter = 0;
+const ev = (type: string, data: Json): ApiEvent => {
+  counter++;
+  return { type, id: `evt_${String(counter)}`, created: 1000 + counter, data, raw: {} };
+};
+
+const UNATTENDED = { [MODES_KEY]: { approval: 'unattended' } };
+const AS_CONFIGURED = { [MODES_KEY]: { approval: 'asConfigured' } };
+
+/** Lets queued microtasks and promise chains run. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A promise and the function that ends it. */
+function gate(): { promise: Promise<void>; open: () => void } {
+  let open: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+describe('approvalOf and withApproval', () => {
+  it('reads "unattended" only from exactly that value: no metadata, an empty one or another value is "as configured"', () => {
+    for (const metadata of [
+      undefined,
+      null,
+      {},
+      [],
+      'unattended',
+      { [MODES_KEY]: 'unattended' },
+      { [MODES_KEY]: {} },
+      { [MODES_KEY]: { approval: 'Unattended' } },
+      { [MODES_KEY]: { approval: true } },
+      { [MODES_KEY]: { review: 'unattended' } },
+      { approval: 'unattended' },
+      AS_CONFIGURED,
+    ]) {
+      expect(approvalOf(metadata), JSON.stringify(metadata)).toBe('asConfigured');
+    }
+    expect(approvalOf(UNATTENDED)).toBe('unattended');
+    expect(approvalOf({ ...UNATTENDED, other: 1 })).toBe('unattended');
+  });
+
+  it('sets the mode and keeps every other key: grants, the review mode, other clients, many of them', () => {
+    expect(withApproval(undefined, 'unattended')).toEqual(UNATTENDED);
+    expect(withApproval({}, 'asConfigured')).toEqual(AS_CONFIGURED);
+    expect(withApproval({ [MODES_KEY]: 'broken' }, 'unattended')).toEqual(UNATTENDED);
+    const full: Record<string, unknown> = {
+      'vscodeExt.grants': [{ action: 'read', patterns: ['src/*'] }],
+      [MODES_KEY]: { review: 'perChange', approval: 'unattended' },
+      'other.client': { nested: { deep: [1, 2, 3] } },
+    };
+    for (let index = 0; index < 1000; index++) full[`key${String(index)}`] = index;
+    const changed = withApproval(full, 'asConfigured') as Record<string, unknown>;
+    expect(changed).toEqual({
+      ...full,
+      [MODES_KEY]: { review: 'perChange', approval: 'asConfigured' },
+    });
+    // The object it got stays as it was.
+    expect(full[MODES_KEY]).toEqual({ review: 'perChange', approval: 'unattended' });
+  });
+});
+
+/** A fake OpenCode: the metadata of each session, the reads and writes, gates to hold them. */
+class FakeOpenCode implements MetadataClient {
+  readonly metadata = new Map<string, Json | undefined>();
+  readonly calls: string[] = [];
+  readonly writes: { sessionID: string; metadata: Json }[] = [];
+  /** Holds the next writes until opened. */
+  readonly holds: ReturnType<typeof gate>[] = [];
+  hold = false;
+  /** The error of the next writes. */
+  failWith: Error | undefined;
+  /** Called after a write: OpenCode's `session.metadata.updated`. */
+  onWrite?: (sessionID: string, metadata: Json) => void;
+
+  session(sessionID: string): Promise<Json | undefined> {
+    this.calls.push(`GET ${sessionID}`);
+    if (!this.metadata.has(sessionID)) return Promise.resolve({ id: sessionID });
+    const metadata = this.metadata.get(sessionID);
+    return Promise.resolve(
+      metadata === undefined
+        ? { id: sessionID }
+        : { id: sessionID, metadata: structuredClone(metadata) },
+    );
+  }
+
+  async updateSession(sessionID: string, body: UpdateSessionBody): Promise<void> {
+    this.calls.push(`PATCH ${sessionID}`);
+    if (this.hold) {
+      const held = gate();
+      this.holds.push(held);
+      await held.promise;
+    }
+    if (this.failWith !== undefined) throw this.failWith;
+    const metadata = body.metadata as Json;
+    this.metadata.set(sessionID, metadata);
+    this.writes.push({ sessionID, metadata });
+    this.onWrite?.(sessionID, metadata);
+  }
+}
+
+describe('MetadataWriter', () => {
+  let opencode: FakeOpenCode;
+  let connected: boolean;
+  let writer: MetadataWriter;
+
+  beforeEach(() => {
+    opencode = new FakeOpenCode();
+    connected = true;
+    writer = new MetadataWriter(() => (connected ? opencode : undefined));
+  });
+
+  it('reads the record right before the write and writes the whole object, every other key kept', async () => {
+    opencode.metadata.set('ses_a', {
+      'vscodeExt.grants': [{ action: 'read' }],
+      'other.client': true,
+      [MODES_KEY]: { review: 'perChange' },
+    });
+    await writer.update('ses_a', (metadata) => withApproval(metadata, 'unattended'));
+    expect(opencode.calls).toEqual(['GET ses_a', 'PATCH ses_a']);
+    expect(opencode.writes).toEqual([
+      {
+        sessionID: 'ses_a',
+        metadata: {
+          'vscodeExt.grants': [{ action: 'read' }],
+          'other.client': true,
+          [MODES_KEY]: { review: 'perChange', approval: 'unattended' },
+        },
+      },
+    ]);
+  });
+
+  it('starts from `{}` for a session without metadata (a new one), and writes nothing when the change says so', async () => {
+    const seen: Json[] = [];
+    await writer.update('ses_new', (metadata) => {
+      seen.push(metadata);
+      return withApproval(metadata, 'unattended');
+    });
+    opencode.metadata.set('ses_null', undefined);
+    await writer.update('ses_null', (metadata) => {
+      seen.push(metadata);
+      return undefined;
+    });
+    expect(seen).toEqual([{}, {}]);
+    expect(opencode.calls).toEqual(['GET ses_new', 'PATCH ses_new', 'GET ses_null']);
+  });
+
+  it('writes to one session one at a time: the next read waits for the write before it; other sessions do not wait', async () => {
+    opencode.hold = true;
+    const first = writer.update('ses_a', (metadata) => withApproval(metadata, 'unattended'));
+    const second = writer.update('ses_a', (metadata) => ({ ...metadata, 'other.client': 1 }));
+    const other = writer.update('ses_b', (metadata) => withApproval(metadata, 'unattended'));
+    await flush();
+    expect(opencode.calls).toEqual(['GET ses_a', 'GET ses_b', 'PATCH ses_a', 'PATCH ses_b']);
+    opencode.holds[0]?.open();
+    await first;
+    await flush();
+    // The second read sees the first write: both changes are in the object.
+    expect(opencode.calls.slice(4)).toEqual(['GET ses_a', 'PATCH ses_a']);
+    opencode.hold = false;
+    for (const held of opencode.holds.slice(1)) held.open();
+    await Promise.all([second, other]);
+    expect(opencode.metadata.get('ses_a')).toEqual({ ...UNATTENDED, 'other.client': 1 });
+  });
+
+  it('a write that fails does not stop the next one; without a connection it fails at once', async () => {
+    opencode.failWith = new OpenCodeError(500, 'UnknownError', 'boom', {});
+    await expect(
+      writer.update('ses_a', (metadata) => withApproval(metadata, 'unattended')),
+    ).rejects.toThrow('boom');
+    opencode.failWith = undefined;
+    await writer.update('ses_a', (metadata) => withApproval(metadata, 'unattended'));
+    expect(opencode.metadata.get('ses_a')).toEqual(UNATTENDED);
+    connected = false;
+    await expect(
+      writer.update('ses_a', (metadata) => withApproval(metadata, 'asConfigured')),
+    ).rejects.toBeInstanceOf(NotConnectedError);
+    connected = true;
+    await writer.update('ses_a', (metadata) => withApproval(metadata, 'asConfigured'));
+    expect(opencode.metadata.get('ses_a')).toEqual(AS_CONFIGURED);
+  });
+});
+
+describe('ApprovalModes', () => {
+  let store: SessionStore;
+  let opencode: FakeOpenCode;
+  let modes: ApprovalModes;
+  let lines: string[];
+  /** OpenCode sends `session.metadata.updated` after a write, if set. */
+  let echo: boolean;
+
+  const session = (id: string, extra: Record<string, unknown> = {}): Json => ({
+    id,
+    time: { created: 1, updated: 1 },
+    ...extra,
+  });
+  const snapshot = (
+    sessions: Json[],
+    extra: { active?: Json; permissions?: Json[]; forms?: Json[] } = {},
+  ) =>
+    store.applySnapshot({
+      sessions,
+      active: extra.active ?? {},
+      permissions: extra.permissions ?? [],
+      forms: extra.forms ?? [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  const ask = (id: string, sessionID: string) =>
+    store.applyEvent(
+      ev('permission.asked', {
+        id,
+        sessionID,
+        action: 'shell',
+        resources: [`secret-command ${id}`],
+        save: ['secret-command *'],
+      }),
+    );
+  const metadataEvent = (sessionID: string, metadata: Json) =>
+    store.applyEvent(ev('session.metadata.updated', { sessionID, metadata }));
+  const created = (sessionID: string, parentID: string, metadata?: Json) =>
+    store.applyEvent(
+      ev('session.created', {
+        sessionID,
+        parentID,
+        location: { directory: '/work' },
+        ...(metadata === undefined ? {} : { metadata }),
+      }),
+    );
+  const start = () => {
+    modes = new ApprovalModes({
+      store,
+      writer: new MetadataWriter(() => opencode),
+      log: {
+        debug: (message) => lines.push(`debug ${message}`),
+        info: (message) => lines.push(`info ${message}`),
+        warn: (message) => lines.push(`warn ${message}`),
+      },
+    });
+  };
+  const flag = (id: string) => store.hasFlag(id, 'unattended');
+
+  beforeEach(() => {
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    opencode = new FakeOpenCode();
+    lines = [];
+    echo = true;
+    opencode.onWrite = (sessionID, metadata) => {
+      if (echo) metadataEvent(sessionID, metadata);
+    };
+  });
+
+  afterEach(() => modes.dispose());
+
+  it('a new session, and one without the key, runs as configured; one whose metadata says so runs unattended, after a reload too (FR-CHG-17.3)', async () => {
+    for (const metadata of [undefined, {}, { other: 1 }, AS_CONFIGURED]) {
+      store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+      snapshot([session('ses_a', metadata === undefined ? {} : { metadata })]);
+      start();
+      await flush();
+      expect(modes.mode('ses_a'), JSON.stringify(metadata)).toBe('asConfigured');
+      expect(flag('ses_a')).toBe(false);
+      modes.dispose();
+    }
+    // A reload: a new store and new modes read the mode from the snapshot.
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    start();
+    await flush();
+    expect(modes.mode('ses_a')).toBe('unattended');
+    expect(flag('ses_a')).toBe(true);
+    expect(opencode.calls).toEqual([]);
+  });
+
+  it('unattended holds only once OpenCode has it: not while the write is on its way, not when it fails', async () => {
+    snapshot([session('ses_a')]);
+    start();
+    opencode.hold = true;
+    const switched = modes.set('ses_a', 'unattended');
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(false);
+    expect(flag('ses_a')).toBe(false);
+    opencode.holds[0]?.open();
+    expect(await switched).toEqual({ ok: true });
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(true);
+    expect(flag('ses_a')).toBe(true);
+    expect(opencode.writes).toEqual([{ sessionID: 'ses_a', metadata: UNATTENDED }]);
+    expect(lines).toContain('info Approval mode of session ses_a set to unattended');
+
+    // A write that fails: the session stays as configured, the outcome says why.
+    snapshot([session('ses_b')]);
+    opencode.hold = false;
+    opencode.failWith = new OpenCodeError(500, 'UnknownError', 'boom', {});
+    expect(await modes.set('ses_b', 'unattended')).toEqual({ ok: false, error: 'boom', failed: 1 });
+    await flush();
+    expect(modes.isUnattended('ses_b')).toBe(false);
+    expect(lines).toContain('warn Writing the approval mode of session ses_b failed: UnknownError');
+  });
+
+  it('back to "as configured" holds at once, before the write, and stays so in this window when the write fails', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    start();
+    await flush();
+    expect(flag('ses_a')).toBe(true);
+    opencode.metadata.set('ses_a', UNATTENDED);
+    opencode.hold = true;
+    const switched = modes.set('ses_a', 'asConfigured');
+    // At once: no request is approved automatically from here on.
+    expect(modes.isUnattended('ses_a')).toBe(false);
+    await flush();
+    expect(flag('ses_a')).toBe(false);
+    opencode.failWith = new NotConnectedError();
+    opencode.holds[0]?.open();
+    expect(await switched).toMatchObject({ ok: false, failed: 1 });
+    // The metadata still says unattended; this window keeps it as configured.
+    expect(store.session('ses_a')?.metadata).toEqual(UNATTENDED);
+    expect(modes.isUnattended('ses_a')).toBe(false);
+    // Another event or a resync that still says unattended changes nothing.
+    metadataEvent('ses_a', { ...UNATTENDED, other: 1 });
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(false);
+    expect(flag('ses_a')).toBe(false);
+    // The user switches to unattended again: what OpenCode says counts again.
+    opencode.hold = false;
+    opencode.failWith = undefined;
+    expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: true });
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(true);
+    // Unattended was what OpenCode had: nothing was written.
+    expect(opencode.writes).toEqual([]);
+  });
+
+  it('a switch back that OpenCode took: the metadata says so, and a later unattended from another window counts', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    opencode.metadata.set('ses_a', UNATTENDED);
+    start();
+    expect(await modes.set('ses_a', 'asConfigured')).toEqual({ ok: true });
+    expect(store.session('ses_a')?.metadata).toEqual(AS_CONFIGURED);
+    metadataEvent('ses_a', UNATTENDED);
+    await flush();
+    expect(modes.isUnattended('ses_a')).toBe(true);
+    expect(flag('ses_a')).toBe(true);
+  });
+
+  it('a switch goes to the children: to unattended those that run or wait (any depth, parents first), back every unattended one', async () => {
+    snapshot(
+      [
+        session('ses_a'),
+        session('ses_idle', { parentID: 'ses_a' }),
+        session('ses_run', { parentID: 'ses_a' }),
+        session('ses_wait', { parentID: 'ses_a' }),
+        session('ses_deep', { parentID: 'ses_run' }),
+        session('ses_other'),
+      ],
+      { active: { ses_run: { type: 'running' }, ses_deep: { type: 'running' } } },
+    );
+    ask('per_1', 'ses_wait');
+    start();
+    expect(modes.targets('ses_a', 'unattended')).toEqual([
+      'ses_a',
+      'ses_run',
+      'ses_wait',
+      'ses_deep',
+    ]);
+    expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: true });
+    expect(lines).toContain(
+      'info Approval mode of session ses_a set to unattended with 3 subagent sessions',
+    );
+    expect(opencode.writes.map((write) => write.sessionID)).toEqual([
+      'ses_a',
+      'ses_run',
+      'ses_wait',
+      'ses_deep',
+    ]);
+    await flush();
+    expect(['ses_a', 'ses_idle', 'ses_run', 'ses_wait', 'ses_deep', 'ses_other'].map(flag)).toEqual(
+      [true, false, true, true, true, false],
+    );
+    // Back: every unattended one, also one that is idle now.
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_idle' }));
+    metadataEvent('ses_idle', UNATTENDED);
+    expect(modes.targets('ses_a', 'asConfigured')).toEqual([
+      'ses_a',
+      'ses_idle',
+      'ses_run',
+      'ses_wait',
+      'ses_deep',
+    ]);
+    const back = modes.set('ses_a', 'asConfigured');
+    for (const id of ['ses_a', 'ses_idle', 'ses_run', 'ses_wait', 'ses_deep']) {
+      expect(modes.isUnattended(id), id).toBe(false);
+    }
+    expect(await back).toEqual({ ok: true });
+  });
+
+  it('one child that fails does not stop the others; the outcome counts the failures', async () => {
+    snapshot(
+      [
+        session('ses_a'),
+        session('ses_c1', { parentID: 'ses_a' }),
+        session('ses_c2', { parentID: 'ses_a' }),
+      ],
+      { active: { ses_c1: { type: 'running' }, ses_c2: { type: 'running' } } },
+    );
+    start();
+    const update = opencode.updateSession.bind(opencode);
+    opencode.updateSession = (sessionID, body) =>
+      sessionID === 'ses_c1'
+        ? Promise.reject(new OpenCodeError(404, 'SessionNotFoundError', 'gone', {}))
+        : update(sessionID, body);
+    expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: false, error: 'gone', failed: 1 });
+    expect(opencode.writes.map((write) => write.sessionID)).toEqual(['ses_a', 'ses_c2']);
+  });
+
+  it('counts the pending requests a switch to unattended would approve: 0, 1, 30, 200, of the session and its children', () => {
+    snapshot([session('ses_a'), session('ses_c', { parentID: 'ses_a' }), session('ses_b')]);
+    start();
+    expect(modes.pendingAt('ses_a')).toBe(0);
+    ask('per_0', 'ses_a');
+    expect(modes.pendingAt('ses_a')).toBe(1);
+    for (let index = 1; index < 30; index++)
+      ask(`per_${String(index)}`, index % 2 ? 'ses_c' : 'ses_a');
+    // Another session's requests are not counted.
+    ask('per_b', 'ses_b');
+    expect(modes.pendingAt('ses_a')).toBe(30);
+    for (let index = 30; index < 200; index++) ask(`per_${String(index)}`, 'ses_c');
+    expect(modes.pendingAt('ses_a')).toBe(200);
+    expect(modes.pendingAt('ses_b')).toBe(1);
+  });
+
+  it("a new child gets its parent's mode: copied by OpenCode (nothing to write), written when it differs", async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    start();
+    // OpenCode copied the parent's metadata (OS-1): nothing to do.
+    created('ses_c1', 'ses_a', UNATTENDED);
+    await flush();
+    expect(opencode.calls).toEqual([]);
+    expect(flag('ses_c1')).toBe(true);
+    // A child without it (created before the parent's write landed): it gets unattended.
+    created('ses_c2', 'ses_a');
+    await flush();
+    expect(opencode.writes).toEqual([{ sessionID: 'ses_c2', metadata: UNATTENDED }]);
+    expect(modes.isUnattended('ses_c2')).toBe(true);
+    // A grandchild, of a child that is unattended.
+    created('ses_g', 'ses_c2');
+    await flush();
+    expect(modes.isUnattended('ses_g')).toBe(true);
+    // A root session inherits nothing.
+    store.applyEvent(
+      ev('session.created', { sessionID: 'ses_root', location: { directory: '/w' } }),
+    );
+    await flush();
+    expect(modes.isUnattended('ses_root')).toBe(false);
+    expect(opencode.writes.map((write) => write.sessionID)).toEqual(['ses_c2', 'ses_g']);
+  });
+
+  it('a child created while its parent switches back gets "as configured" at once, though OpenCode copied unattended', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    opencode.metadata.set('ses_a', UNATTENDED);
+    start();
+    opencode.hold = true;
+    const back = modes.set('ses_a', 'asConfigured');
+    created('ses_c', 'ses_a', UNATTENDED);
+    opencode.metadata.set('ses_c', UNATTENDED);
+    expect(modes.isUnattended('ses_c')).toBe(false);
+    for (const held of opencode.holds) held.open();
+    opencode.hold = false;
+    await back;
+    await flush();
+    await flush();
+    expect(modes.isUnattended('ses_c')).toBe(false);
+    expect(opencode.metadata.get('ses_c')).toEqual(AS_CONFIGURED);
+  });
+
+  it('a child created while its parent goes unattended gets the mode on its way', async () => {
+    snapshot([session('ses_a')]);
+    start();
+    opencode.hold = true;
+    const switched = modes.set('ses_a', 'unattended');
+    await flush();
+    created('ses_c', 'ses_a');
+    await flush();
+    opencode.hold = false;
+    for (const held of opencode.holds) held.open();
+    await switched;
+    await flush();
+    expect(opencode.writes.map((write) => write.sessionID).sort()).toEqual(['ses_a', 'ses_c']);
+    expect(modes.isUnattended('ses_c')).toBe(true);
+  });
+
+  it('many children at once: each gets the mode, one write each', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    start();
+    for (let index = 0; index < 30; index++) created(`ses_c${String(index)}`, 'ses_a');
+    await flush();
+    await flush();
+    expect(opencode.writes).toHaveLength(30);
+    for (let index = 0; index < 30; index++) {
+      expect(modes.isUnattended(`ses_c${String(index)}`)).toBe(true);
+    }
+  });
+
+  it('a session that is gone gets no flag, and its narrowing is forgotten', async () => {
+    snapshot([session('ses_a', { metadata: UNATTENDED })]);
+    start();
+    await flush();
+    echo = false;
+    const back = modes.set('ses_a', 'asConfigured');
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+    await back;
+    await flush();
+    expect(flag('ses_a')).toBe(false);
+    expect(modes.mode('ses_a')).toBe('asConfigured');
+  });
+
+  it('logs the session IDs and the mode only', async () => {
+    snapshot([session('ses_a', { title: 'secret title' })]);
+    start();
+    ask('per_1', 'ses_a');
+    await modes.set('ses_a', 'unattended');
+    for (const line of lines) expect(line).not.toMatch(/secret/);
+  });
+});

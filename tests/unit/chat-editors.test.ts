@@ -1042,7 +1042,7 @@ describe('ChatEditors', () => {
             });
           },
         }),
-        log: { debug: () => undefined, warn: () => undefined },
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
         t: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)])),
       });
       editors.dispose();
@@ -1288,6 +1288,182 @@ describe('ChatEditors', () => {
       ]);
       expect(panel().active).toBe(true);
       expect(replies).toEqual([]);
+    });
+  });
+
+  describe('approval mode (SPEC-PERM-01, -04)', () => {
+    let modes: Map<string, 'asConfigured' | 'unattended'>;
+    let pending: number;
+    let outcome: { ok: true } | { ok: false; error: string; failed: number };
+    let sets: [string, string][];
+
+    beforeEach(() => {
+      editors.dispose();
+      modes = new Map();
+      pending = 0;
+      outcome = { ok: true };
+      sets = [];
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        approval: {
+          mode: (id) => modes.get(id) ?? 'asConfigured',
+          pendingAt: () => pending,
+          set: (id, mode) => {
+            sets.push([id, mode]);
+            if (outcome.ok) modes.set(id, mode);
+            return Promise.resolve(outcome);
+          },
+        },
+      });
+    });
+
+    /** The picker's option, as the webview sends it: the host runs the command with the mode. */
+    const fromPicker = (mode: string) =>
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetApprovalMode,
+        mode,
+      });
+    /** The command as the host runs it for the picker (the stand-in runs no command). */
+    const pick = (mode: string) =>
+      mock.commands.get(COMMANDS.sessionSetApprovalMode)?.('ses_a', { mode });
+    const approval = () => {
+      const session = [...posted(panel())]
+        .reverse()
+        .find(
+          (message) => (message.type === 'init' || message.type === 'patch') && message.session,
+        );
+      return session && 'session' in session ? session.session?.approval : undefined;
+    };
+
+    it('sends the mode of a known session with the view; a picked mode is set at once without pending requests', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.approval).toBe('asConfigured');
+      fromPicker('unattended');
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.sessionSetApprovalMode, 'ses_a', { mode: 'unattended' }],
+      ]);
+      void pick('unattended');
+      await settle();
+      expect(sets).toEqual([['ses_a', 'unattended']]);
+      expect(mock.notifications).toEqual([]);
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'approval',
+        ok: true,
+      });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(approval()).toBe('unattended');
+    });
+
+    it('asks first when unattended would approve pending requests: 1 and 30; Cancel keeps the mode', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      for (const [count, question] of [
+        [1, 'Approve 1 pending request now?'],
+        [30, 'Approve 30 pending requests now?'],
+      ] as const) {
+        pending = count;
+        mock.notifications.length = 0;
+        mock.answer = () => undefined;
+        pick('unattended');
+        await settle();
+        expect(mock.notifications.map((each) => [each.kind, each.message])).toEqual([
+          ['warning', question],
+        ]);
+        expect(mock.notifications[0]?.items).toEqual([
+          {
+            modal: true,
+            detail:
+              'Unattended approves every permission request of this session and its subagents once, automatically, the pending ones too. Deny rules of OpenCode stay.',
+          },
+          'Approve and run unattended',
+        ]);
+        expect(sets).toEqual([]);
+      }
+      mock.answer = (_, items) => items.at(-1);
+      await pick('unattended');
+      await settle();
+      expect(sets).toEqual([['ses_a', 'unattended']]);
+    });
+
+    it('back to "as configured" never asks; the same mode again does nothing; a value that is no mode is dropped', async () => {
+      modes.set('ses_a', 'unattended');
+      pending = 3;
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await pick('unattended');
+      fromPicker('always');
+      await settle();
+      expect(mock.executed).toEqual([]);
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.('ses_a', { mode: 'never' });
+      expect(sets).toEqual([]);
+      await pick('asConfigured');
+      await settle();
+      expect(sets).toEqual([['ses_a', 'asConfigured']]);
+      expect(mock.notifications).toEqual([]);
+    });
+
+    it('from the Command Palette: a Quick Pick of the modes for the active chat editor, the current one marked; Escape sets nothing', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      mock.pick = () => undefined;
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
+      expect(mock.quickPicks).toHaveLength(1);
+      expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Approval mode' });
+      expect(
+        (mock.quickPicks[0]?.items as { label: string; description?: string }[]).map((item) => [
+          item.label,
+          item.description,
+        ]),
+      ).toEqual([
+        ['As configured', 'current'],
+        ['Unattended', undefined],
+      ]);
+      expect(sets).toEqual([]);
+      mock.pick = (items) => items[1];
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
+      expect(sets).toEqual([['ses_a', 'unattended']]);
+    });
+
+    it('without a chat editor the Command Palette says where to set it', async () => {
+      await mock.commands.get(COMMANDS.sessionSetApprovalMode)?.();
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        'Open the chat editor of a session to set its approval mode.',
+      ]);
+      expect(sets).toEqual([]);
+    });
+
+    it('a write that failed: the error says what holds, in the words of the connection', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      outcome = { ok: false, error: 'boom', failed: 1 };
+      await pick('unattended');
+      await settle();
+      expect(results(panel()).at(-1)).toMatchObject({
+        action: 'approval',
+        ok: false,
+        error: 'The approval mode was not saved, the session stays as configured: boom',
+      });
+      modes.set('ses_a', 'unattended');
+      connection.set({ state: 'disconnected' } as never);
+      await pick('asConfigured');
+      await settle();
+      expect(results(panel()).at(-1)).toMatchObject({
+        action: 'approval',
+        ok: false,
+        error:
+          'This window approves nothing automatically until the approval mode is set again. It was not saved in OpenCode: Not connected to OpenCode.',
+      });
     });
   });
 

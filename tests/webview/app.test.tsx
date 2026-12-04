@@ -214,6 +214,8 @@ describe('chat editor webview', () => {
         // The button's element ID names its action.
         const element = button.getAttribute('data-oc-id') ?? '';
         if (element === 'chat.permission-confirm-cancel') continue;
+        // The approval mode picker only opens its list; its options run the command, below.
+        if (element === 'chat.approval-picker') continue;
         const action = actions.find((candidate) =>
           (candidate.elements as readonly string[]).includes(element),
         );
@@ -314,6 +316,22 @@ describe('chat editor webview', () => {
     // Only subagents work: Send, and Stop in the activity row.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
+    // The approval mode picker (SPEC-PERM-04): the option of the other mode runs the command with
+    // the mode, its only argument.
+    await host(init({ session: { ...init().session, approval: 'asConfigured' }, messages: [] }));
+    check();
+    fireEvent.click(screen.getByRole('button', { name: /Approval: As configured/ }));
+    posted = [];
+    fireEvent.click(screen.getByRole('option', { name: /Unattended/ }));
+    expect(posted).toEqual([
+      {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.setApprovalMode.command,
+        sessionID: 'ses_a',
+        mode: 'unattended',
+      },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.setApprovalMode.command);
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
@@ -1717,6 +1735,158 @@ describe('chat editor webview', () => {
         ],
       });
       expect(polite()).toBe('Permission request for subagent src/a.ts: Withdrawn');
+    });
+  });
+
+  describe('approval mode (SPEC-PERM-01, -04)', () => {
+    const known = (approval?: 'asConfigured' | 'unattended') =>
+      init({ session: { ...init().session, ...(approval ? { approval } : {}) }, messages: [] });
+    const picker = () => screen.getByRole('button', { name: /^Approval: / });
+    const command = (mode: string) => ({
+      type: 'command',
+      command: WEBVIEW_ACTIONS.setApprovalMode.command,
+      sessionID: 'ses_a',
+      mode,
+    });
+    const keys = (...names: string[]) => {
+      for (const key of names) fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    };
+
+    it('no picker without a mode from the host; with one a button that says the mode and opens a listbox', async () => {
+      await run(known());
+      expect(screen.queryByRole('button', { name: /^Approval: / })).toBeNull();
+      await host(known('asConfigured'));
+      expect(picker().textContent).toBe('Approval: As configured');
+      expect(picker().getAttribute('aria-haspopup')).toBe('listbox');
+      expect(picker().getAttribute('aria-expanded')).toBe('false');
+      expect(picker().title).toBe('You answer every request OpenCode is configured to ask about.');
+      expect(screen.queryByRole('listbox')).toBeNull();
+      // Not unattended: no badge in the header.
+      expect(root.querySelector('[data-oc-id="chat.unattended-badge"]')).toBeNull();
+    });
+
+    it('the keyboard: Down opens the list on the current mode, Down and Enter choose the other; the focus goes back to the button', async () => {
+      await run(known('asConfigured'));
+      picker().focus();
+      keys('ArrowDown');
+      await act(() => undefined);
+      const list = screen.getByRole('listbox', { name: 'Approval mode' });
+      expect(document.activeElement).toBe(list);
+      expect(picker().getAttribute('aria-expanded')).toBe('true');
+      expect(picker().getAttribute('aria-controls')).toBe(list.id);
+      const options = within(list).getAllByRole('option');
+      expect(options.map((option) => option.getAttribute('aria-selected'))).toEqual([
+        'true',
+        'false',
+      ]);
+      expect(list.getAttribute('aria-activedescendant')).toBe(options[0]?.id);
+      expect(options[1]?.textContent).toContain(
+        'Every request OpenCode asks about is approved once, automatically. Deny rules stay.',
+      );
+      keys('ArrowDown', 'ArrowDown');
+      await act(() => undefined);
+      expect(list.getAttribute('aria-activedescendant')).toBe(options[1]?.id);
+      posted = [];
+      keys('Enter');
+      await act(() => undefined);
+      expect(posted).toEqual([command('unattended')]);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(document.activeElement).toBe(picker());
+      // The picker shows the mode the host sends, not the one chosen.
+      expect(picker().textContent).toBe('Approval: As configured');
+    });
+
+    it('Home, End, Space; Escape and Tab close without choosing; the current mode chosen again sends nothing', async () => {
+      await run(known('asConfigured'));
+      picker().focus();
+      keys('ArrowUp');
+      await act(() => undefined);
+      const list = screen.getByRole('listbox');
+      keys('End');
+      await act(() => undefined);
+      expect(list.getAttribute('aria-activedescendant')).toBe('oc-approval-option-unattended');
+      keys('Home');
+      await act(() => undefined);
+      expect(list.getAttribute('aria-activedescendant')).toBe('oc-approval-option-asConfigured');
+      posted = [];
+      keys(' ');
+      await act(() => undefined);
+      expect(posted).toEqual([]);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      for (const close of ['Escape', 'Tab']) {
+        fireEvent.click(picker());
+        await act(() => undefined);
+        keys('End');
+        keys(close);
+        await act(() => undefined);
+        expect(screen.queryByRole('listbox'), close).toBeNull();
+        expect(document.activeElement).toBe(picker());
+      }
+      expect(posted).toEqual([]);
+    });
+
+    it('the mouse: a click opens, a click on an option chooses, a click outside closes', async () => {
+      await run(known('unattended'));
+      fireEvent.click(picker());
+      await act(() => undefined);
+      fireEvent.mouseDown(document.body);
+      await act(() => undefined);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      fireEvent.click(picker());
+      await act(() => undefined);
+      posted = [];
+      fireEvent.click(screen.getByRole('option', { name: /^As configured/ }));
+      await act(() => undefined);
+      expect(posted).toEqual([command('asConfigured')]);
+    });
+
+    it('unattended: the badge in the header, in words and with its hint, and the picker says so', async () => {
+      await run(known('unattended'));
+      const badge = root.querySelector<HTMLElement>('[data-oc-id="chat.unattended-badge"]');
+      expect(badge?.textContent).toBe('Unattended');
+      expect(badge?.title).toBe(
+        'This session runs unattended: every permission request is approved once, automatically.',
+      );
+      expect(picker().textContent).toBe('Approval: Unattended');
+      // Back as configured: the badge goes.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, approval: 'asConfigured' },
+      });
+      expect(root.querySelector('[data-oc-id="chat.unattended-badge"]')).toBeNull();
+    });
+
+    it('in German', async () => {
+      const de = read('l10n/bundle.l10n.de.json');
+      await run(init({ ...known('unattended'), strings: strings(de), language: 'de' }));
+      expect(screen.getByRole('button', { name: /^Freigabe: / }).textContent).toBe(
+        'Freigabe: Unbeaufsichtigt',
+      );
+    });
+
+    it('an automatic approval keeps its note, but is not announced: a burst would flood the region', async () => {
+      const tool = MESSAGES[1]?.parts?.[2] as ViewTool;
+      await run(known('unattended'));
+      const polite = () => root.querySelector('[data-oc-id="chat.announcer"]')?.textContent;
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: Array.from({ length: 30 }, (_, index) => ({
+              ...tool,
+              id: `call_${String(index)}`,
+              permissionNote: 'unattended' as const,
+            })),
+          },
+        ],
+        order: ['msg_2'],
+      });
+      expect(screen.getAllByText('Approved automatically (unattended)')).toHaveLength(30);
+      expect(polite()).toBe('');
     });
   });
 
