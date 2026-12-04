@@ -1,0 +1,216 @@
+// The images of docs/ui/ (issue #110): which state of the chat editor, which part of the page, how
+// wide. Every ID of the webview in docs/ui-elements.md except `chat.code-token` is in at least one
+// image; scripts/check-ui-docs.mjs fails in CI if one is in none.
+import type { Step } from './fixtures';
+import * as states from './ui-docs-fixtures';
+
+export interface Shot {
+  /** The file name without `.png`, and the key in manifest.json. */
+  name: string;
+  /** What the manifest says about the state of the image. */
+  state: string;
+  /** The steps that bring the page into that state, played in order. */
+  steps: Step[];
+  /** The `data-oc-id` of the element the picture shows (it is clipped to it). */
+  scope: string;
+  /** The window: 800 × 1000 by default. */
+  width?: number;
+  height?: number;
+  /** The picture ends this many pixels below the top of its element: a list too long to show. */
+  crop?: number;
+  /** Label only these IDs (the overview names the parts of the page, not their contents). */
+  only?: string[];
+  /** CSS added to the page before the picture, where the real one would be too tall. */
+  css?: string;
+}
+
+export const IMAGES: Shot[] = [
+  {
+    name: 'overview',
+    state: 'a permission request and a question wait for the user',
+    steps: states.OVERVIEW,
+    scope: 'chat.app',
+    height: 560,
+    only: [
+      'chat.app',
+      'chat.header',
+      'chat.history-area',
+      'chat.history',
+      'chat.user-message',
+      'chat.assistant-message',
+      'chat.input-area',
+      'chat.activity',
+      'chat.pending-area',
+      'chat.pending-cards',
+      'chat.permission-card',
+      'chat.pending-question',
+      'chat.input-row',
+      'chat.input',
+      'chat.input-toolbar',
+      'chat.stop',
+    ],
+  },
+  {
+    name: 'header',
+    state: 'a session of a multi-root workspace, working, not connected',
+    steps: states.HEADER,
+    scope: 'chat.header',
+  },
+  {
+    name: 'loading',
+    state: 'the session is not known yet',
+    steps: states.LOADING,
+    scope: 'chat.app',
+    height: 360,
+  },
+  {
+    name: 'empty-history',
+    state: 'a session without messages',
+    steps: states.EMPTY,
+    scope: 'chat.app',
+    height: 360,
+  },
+  {
+    name: 'messages',
+    state: 'a turn that streams, older messages loading',
+    steps: states.MESSAGES,
+    scope: 'chat.history-area',
+    height: 520,
+  },
+  {
+    name: 'answer-text',
+    state: 'a finished answer with every Markdown element',
+    steps: states.ANSWER_TEXT,
+    scope: 'chat.text-part',
+    width: 560,
+  },
+  {
+    name: 'answer-code',
+    state: 'a code block, Copy clicked',
+    steps: states.ANSWER_CODE,
+    scope: 'chat.code-block',
+    width: 560,
+  },
+  {
+    name: 'reasoning',
+    state: 'reasoning with text, open, and one without text',
+    steps: states.REASONING,
+    scope: 'chat.assistant-message',
+  },
+  {
+    name: 'tools',
+    state: 'tool calls closed: streaming, running, waiting, done, failed, interrupted',
+    steps: states.TOOLS,
+    scope: 'chat.assistant-message',
+  },
+  {
+    name: 'tools-open',
+    state: 'three tool calls open, the output cut to 7 lines in the picture',
+    steps: states.TOOLS_OPEN,
+    scope: 'chat.assistant-message',
+    css: states.SHORT_OUTPUT,
+  },
+  {
+    name: 'subagents',
+    state: 'subagent rows: working, waiting, done, failed, cancelled, interrupted',
+    steps: states.SUBAGENTS,
+    scope: 'chat.assistant-message',
+  },
+  {
+    name: 'tools-many',
+    state: '30 tool calls in one answer',
+    steps: states.TOOLS_MANY,
+    scope: 'chat.assistant-message',
+    height: 1600,
+    crop: 330,
+  },
+  {
+    name: 'permission-card',
+    state: 'a permission card with every part, asked by a subagent',
+    steps: states.PERMISSION_CARD,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'permission-group',
+    state: 'one card for three requests',
+    steps: states.PERMISSION_GROUP,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'permission-confirm',
+    state: 'Deny asks first: another request of the step goes too',
+    steps: states.PERMISSION_CONFIRM,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'permission-sending',
+    state: 'a reply is on its way',
+    steps: states.PERMISSION_SENDING,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'permission-many',
+    state: '30 requests wait: the count, the cards scroll',
+    steps: states.PERMISSION_MANY,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'pending-question',
+    state: 'a question waits while OpenCode retries',
+    steps: states.PENDING_QUESTION,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'errors',
+    state: 'three failed answers',
+    steps: states.ERRORS,
+    scope: 'chat.history-area',
+    height: 700,
+  },
+  {
+    name: 'notes',
+    state: 'an interrupted answer, a stopped one, an unknown part open',
+    steps: states.NOTES,
+    scope: 'chat.history-area',
+    height: 640,
+  },
+  {
+    name: 'activity',
+    state: 'only subagents work',
+    steps: states.ACTIVITY,
+    scope: 'chat.input-area',
+  },
+  {
+    name: 'input-bar',
+    state: 'an idle session with a draft',
+    steps: states.INPUT_BAR,
+    scope: 'chat.input-area',
+  },
+  {
+    name: 'input-area',
+    state: 'not connected, no provider, a failed send, a draft that is too long',
+    steps: states.INPUT_AREA,
+    scope: 'chat.input-area',
+  },
+  {
+    name: 'deleted',
+    state: 'the session was deleted',
+    steps: states.DELETED,
+    scope: 'chat.app',
+    height: 360,
+  },
+  {
+    name: 'history-scrolled',
+    state: '300 messages, scrolled up, one rendered message has the focus',
+    steps: states.HISTORY_SCROLLED,
+    scope: 'chat.history-area',
+  },
+  {
+    name: 'screen-reader',
+    state: 'what only screen readers get, made visible',
+    steps: states.SCREEN_READER,
+    scope: 'chat.app',
+    css: states.REVEAL,
+    height: 780,
+  },
+];

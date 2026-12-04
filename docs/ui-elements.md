@@ -21,9 +21,26 @@ Every part of the extension's UI has a stable ID, so tests, bug reports and the 
 
 The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom.
 
+The pictures in this chapter are made by `npm run docs:ui` from the E2E fixtures (Dark Modern), never by hand; they live in [`docs/ui/`](ui/), and the manifest there lists the IDs each image shows. A box is drawn round every element with a `data-oc-id`, labelled with its ID without `chat.`, plus `[state]` for its `data-oc-state`; boxes of one depth share a colour. Equal elements of one parent get one label with `×N` and a box each. An element without a box in the picture (visually hidden, empty, or off screen like the spacers of a long history) is listed under it. CI fails if an ID below is in no picture.
+
+### Page
+
+The parts of the page: header, history, pending area and input box. Open permission requests and a question are shown.
+
+![The chat editor with its header, history, pending area and input box, each part boxed and labelled](ui/overview.png)
+
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.app` | Chat editor | the whole page | header, history and input box in a grid | – |
+
+### Header
+
+Session title, status, model, agent, folder (multi-root workspaces) and the connection line.
+
+![The header with a folder, a working status, model and agent, and a connection line with Retry](ui/header.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.header` | Header | top, fixed | session, status, model and agent, folder and connection | – |
 | `chat.header-line` | Header line | header, first line | title on the left; status, model and agent on the right | – |
 | `chat.title` | Session title | header line | the session title (level 1 heading) | – |
@@ -39,7 +56,27 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error`, `restricted` |
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
 | `chat.retry` | Retry | connection state | runs `opencode.instance.retry` | – |
+
+### Loading
+
+Until the session is known.
+
+![The loading notice in place of the history](ui/loading.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.loading` | Loading notice | instead of the history | the session is not known yet | – |
+
+### History
+
+The messages. An empty session shows a notice; the history scrolls.
+
+![An empty history](ui/empty-history.png)
+
+![A turn that streams, with the timeline dots of its steps and the notice for older messages](ui/messages.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.history-area` | History area | middle | the history, and Jump to latest below it | – |
 | `chat.history` | History | middle, scrolls | the messages (`role="log"`) | – |
 | `chat.history-older` | Older messages notice | top of the history | "Loading older messages..." while an older page loads (SPEC-API-10) | – |
@@ -50,6 +87,15 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading) | – |
 | `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
+
+### Answer text
+
+The Markdown elements of an answer. One label stands for equal elements of one parent (`×N`).
+
+![An answer with every Markdown element, boxed and labelled](ui/answer-text.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.text-part` | Text part | assistant message | answer text | `streaming`, `done`, `incomplete` |
 | `chat.part-gap` | Gap marker | first line of a text or reasoning, start of a tool input | "…": its beginning was missed (SPEC-API-09); goes when the part ends | – |
 | `chat.md-paragraph` | Paragraph | text or reasoning | a Markdown paragraph | – |
@@ -72,6 +118,15 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.md-link` | Link | text | an http(s) link, or the http(s) URL of an image; a click opens it through the host (SPEC-CHAT-11). Other URLs are plain text | – |
 | `chat.md-inline-code` | Inline code | text | code in a line | – |
 | `chat.md-line-break` | Line break | text | a hard line break | – |
+
+### Code block
+
+A code block with line numbers. Copy shows while the pointer is over the block; here it was just clicked (`copied`). The code tokens (`chat.code-token`, one per highlighted word) get no box.
+
+![A code block with Copy clicked](ui/answer-code.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.code-block` | Code block | text or reasoning | a fenced or indented code block (SPEC-CHAT-03) | – |
 | `chat.code-header` | Code block header | top of a code block | language, "Copied" and Copy | – |
 | `chat.code-language` | Language | code block header | the language of the fence, else "Text" | – |
@@ -83,12 +138,36 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.code` | Code | code body | the code (`pre`; scrolls sideways) | – |
 | `chat.code-text` | Code text | code | the code (`code`) | – |
 | `chat.code-token` | Code token | code text | a highlighted token, with its `hljs-*` classes | – |
+
+### Thinking
+
+The agent's reasoning: a button with text, a plain row without.
+
+![Reasoning with text, open, and a Thinking row without text](ui/reasoning.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.reasoning-part` | Reasoning part | assistant message | the agent's reasoning | `streaming`, `done`, `incomplete` |
 | `chat.reasoning-label` | Reasoning label | reasoning part with text | the heading (level 3) that holds the Thinking button | – |
 | `chat.reasoning-row` | Reasoning row | reasoning part without text | a plain row instead of the button, nothing to open: "Thinking..." while it streams, then "Thought for N s" (or "Thought" without its times) | – |
 | `chat.reasoning-toggle` | Thinking button | reasoning label | expands or collapses the reasoning: runs `opencode.chat.toggleBlock`; expanded while the step runs, collapsed after it. "Thinking" while it streams, then "Thought for N s" (or "Thought") | `expanded` |
 | `chat.disclosure-icon` | Disclosure chevron | Thinking, tool and unknown part buttons | points right when collapsed, down when expanded | – |
 | `chat.reasoning-text` | Reasoning text | reasoning part | the reasoning text | – |
+
+### Tool calls
+
+Closed calls in each state, calls open, subagent rows, and a long run of calls (30; the picture ends after the first rows, the label counts all of them).
+
+![Tool calls closed, in the states streaming, running, waiting, done, failed and interrupted](ui/tools.png)
+
+![Three tool calls open; the output is cut to 7 lines in this picture only](ui/tools-open.png)
+
+![Subagent rows in the states of their child](ui/subagents.png)
+
+![The first rows of 30 tool calls in one answer](ui/tools-many.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.tool-part` | Tool call | assistant message | one block per tool call (SPEC-CHAT-04); unknown tools too (SPEC-API-08). The state is the call's own, also in a `subagent` row (its call ends at once); `waiting` while a permission request of the call is pending (#94) | `streaming`, `running`, `waiting`, `completed`, `error`, `interrupted` |
 | `chat.tool-toggle` | Tool button | tool call | icon, name, target, status and duration; expands or collapses the call: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.tool-icon` | Tool icon | tool button | the codicon of the tool | – |
@@ -106,11 +185,29 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.tool-error-label` | Error label | tool details | "Error" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
 | `chat.permission-note` | Permission note | below a tool call whose permission request went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03); a new note is said in the polite announcer | `answered-elsewhere`, `withdrawn`, `saved-approval` |
+
+### Unknown content and notes
+
+What ends or interrupts a step.
+
+![An interrupted answer, a stopped one and an unknown part open](ui/notes.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.unknown-part` | Unknown part | assistant message | a part of a type the editor does not know (SPEC-API-08) | – |
 | `chat.unknown-toggle` | Unknown part button | unknown part | "Unknown content: type"; expands or collapses its data: runs `opencode.chat.toggleBlock` | `expanded` |
 | `chat.unknown-json` | Unknown part data | expanded unknown part | the part as JSON (SPEC-API-08) | – |
 | `chat.incomplete-note` | Incomplete note | end of a message | "Incomplete: OpenCode stopped before this was saved." (SPEC-API-09) | – |
 | `chat.cancelled-note` | Cancelled note | end of a stopped step | "Cancelled": the user stopped it (SPEC-CHAT-07) | – |
+
+### Errors
+
+Why an answer failed, and what to do about it.
+
+![Three failed answers with their error blocks and actions](ui/errors.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.error-block` | Error block | end of a failed step | why the step failed (SPEC-CHAT-16), a group named by its cause | – |
 | `chat.error-cause` | Error cause | error block | the cause in words, from OpenCode's error type | – |
 | `chat.error-icon` | Error icon | error cause | the error codicon | – |
@@ -119,19 +216,68 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.error-actions` | Error actions | error block, while the session does not work | Retry, and Compact and retry for a context overflow | – |
 | `chat.retry-message` | Retry | error actions | sends the user message of the failed answer again: runs `opencode.chat.retry` | – |
 | `chat.compact-and-retry` | Compact and retry | error actions, context overflow only, while neither the session nor a subagent works | compacts the session, then sends the message again: runs `opencode.chat.compactAndRetry` | – |
+
+### Scrolled history
+
+A long history is drawn in a window; the spacers stand in for the rest. Jump to latest shows while scrolled up.
+
+![A history scrolled up with a message that has the focus, the spacers and Jump to latest](ui/history-scrolled.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.history-spacer-between` | Spacer between | history, between the message with the focus and the rendered ones | stands in for the messages between them, so that the focused message stays rendered (SPEC-PLAT-02) | – |
 | `chat.history-spacer-after` | Spacer below | history, after the rendered messages | stands in for the messages below that are not rendered (virtualizer) | – |
 | `chat.jump-to-latest` | Jump to latest | bottom right, below the history (covers no content), while scrolled up | follows the newest content again: runs `opencode.chat.jumpToLatest` (FR-CHAT-22) | – |
 | `chat.jump-icon` | Jump icon | Jump to latest | the arrow | – |
+
+### Input area
+
+Below the history; the next areas are its parts, top to bottom.
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.input-area` | Input area | bottom, fixed | holds the activity row, the pending area, the hints and the input box | – |
+
+### Activity row
+
+While the session or a subagent works.
+
+![The input area while two subagents work, with the activity row and its Stop](ui/activity.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work, else "OpenCode is answering"; no live region (the announcers speak) | – |
 | `chat.activity-dot` | Activity dot | activity row | the running dot, hidden from screen readers | – |
 | `chat.activity-text` | Activity text | activity row | what happens, in words | – |
 | `chat.activity-stop` | Stop (activity) | activity row, at its end, while only subagents work (Send stays) | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
+
+### Pending area
+
+The count and the cards of the requests that wait (30 here: the cards scroll).
+
+![The pending area with 30 permission requests](ui/permission-many.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown, the count and the requests the session or its subagents wait for; at most 16 lines high, less in a short window, so no card or button is ever under the input box; in a window too short for its parts the whole area scrolls, its cards keeping 3 lines (#98) | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-count` | Pending count | pending area, top, from four requests on (a card of several counts each) | "N requests are waiting"; stays in view while the cards scroll (SPEC-PERM-08) | – |
 | `chat.pending-cards` | Pending cards | pending area, below the count | the cards and questions; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
+
+### Permission cards
+
+One card with every part, one card for several requests, the deny confirmation and a reply on its way.
+
+![A permission card with every part](ui/permission-card.png)
+
+![One card for three requests, with Allow all](ui/permission-group.png)
+
+![The deny confirmation](ui/permission-confirm.png)
+
+![A card whose reply is on its way](ui/permission-sending.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (with ", from subagent X" for a subagent's request), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `confirming` |
 | `chat.permission-heading` | Card heading | permission card | the tool, the count of a card of several, and who asks | – |
 | `chat.permission-icon` | Card icon | card heading | a shield, in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
@@ -160,10 +306,28 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.permission-deny-all` | Deny all | confirmation actions | denies the request and so the others of its step: runs `opencode.pending.deny` with the confirmed count | – |
 | `chat.permission-confirm-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Deny; nothing goes to the host | – |
 | `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
+
+### Pending question
+
+A question waits, and OpenCode retries by itself.
+
+![A pending question with the retry countdown and Stop](ui/pending-question.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.pending-question` | Pending question | pending area | "Question waiting: …", read-only (answering comes with #84) | – |
 | `chat.pending-actions` | Pending actions | pending area, below the requests, while a question waits | what the user can do, and Stop | – |
 | `chat.pending-note` | Pending note | pending actions | this version cannot answer questions yet | – |
 | `chat.pending-stop` | Stop (pending) | pending actions | stops the session and its subagents: runs `opencode.chat.cancel`; "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
+
+### Hints and errors above the input box
+
+Everything the input area can say at once: no provider, not connected, a failed send and a draft that is too long.
+
+![The input area with a provider hint, a connection notice, a send error and a draft that is too long](ui/input-area.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.provider-hint` | Provider hint | input area, when no model provider is set up | "No model provider is set up in OpenCode." (SPEC-CFG-09); never blocks Send | – |
 | `chat.provider-hint-text` | Provider hint text | provider hint | the hint in words | – |
 | `chat.provider-guide` | How to set one up | provider hint | opens the user guide at provider login: runs `opencode.guide.open` | – |
@@ -171,6 +335,15 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.send-blocked` | Send blocked | input area, while not connected | Send waits for the connection; the draft is kept (SPEC-CHAT-05) | – |
 | `chat.too-long` | Too long | input area, while the draft is too long | the draft is longer than a message may be; Send does nothing | – |
 | `chat.action-error` | Action error | input area | why the last send, stop or retry failed, with OpenCode's message | – |
+
+### Input box
+
+The draft, the key hint and Send.
+
+![The input box with a draft](ui/input-bar.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
 | `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the slots of later controls, the key hint, and Send or Stop at the right | – |
@@ -180,9 +353,27 @@ The page of a chat editor (SPEC-CHAT-02). Elements are listed from top to bottom
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
+
+### Deleted session
+
+Instead of history and input.
+
+![The notice of a deleted session](ui/deleted.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.deleted-notice` | Deleted notice | instead of history and input | "This session was deleted." | – |
 | `chat.deleted-text` | Deleted text | deleted notice | the notice in words | – |
 | `chat.close` | Close | deleted notice | runs `opencode.chat.close` | – |
+
+### Hidden from the eye
+
+Visually hidden, read by screen readers. Made visible in this picture only.
+
+![The elements only screen readers get, made visible](ui/screen-reader.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
 | `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
 | `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails, or a Stop is under way ("Stopping...") | – |
 | `chat.pending-announcer` | Pending announcer | end of the page, visually hidden | the assertive live region: a new permission request or question (SPEC-PLAT-03) | – |
