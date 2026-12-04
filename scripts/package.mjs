@@ -1,11 +1,15 @@
 // Build, then vsce. Any failing step stops the script with a non-zero exit code.
 // Usage: npm run package [-- --commit <sha>]; the release job runs `node scripts/package.mjs`.
+// `npm run package:dev [-- --commit <sha>]` packages the dev build (SPEC-DIST-06): esbuild.mjs
+// --dev, and the packaged package.json also has the dev commands of src/dev/manifest.json and the
+// display name "OpenCode (dev build)"; the file is dev-vscode-ext-opencode-<version>.vsix, next to
+// the release one, never instead of it. The release job never passes --dev.
 // Both steps run with the Node of this script and by their path, not by a name on PATH: `npm run`
 // puts node_modules/.bin first there, and any installed package can have a command called `node`.
 //
 // `--commit <sha>`: the commit under test, which only ci.yml passes. The packaged package.json then
 // has `build.commit`, which "OpenCode: Show Version" names. A local or release build has none.
-// vsce packages package.json as it is on disk, so the file has the field while vsce runs only; the
+// vsce packages package.json as it is on disk, so the file has the changes while vsce runs only; the
 // original is written back afterwards, also after a failure or an interrupt, which is then raised
 // again.
 import { spawn } from 'node:child_process';
@@ -13,23 +17,32 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const USAGE = 'usage: node scripts/package.mjs [--commit <40-character commit SHA>]';
+const USAGE = 'usage: node scripts/package.mjs [--dev] [--commit <40-character commit SHA>]';
 
 /** A failure with a message of its own: printed without a stack. */
 class Failure extends Error {}
 
 /**
- * The commit of `--commit <sha>`, or undefined without arguments.
+ * The arguments: `--dev` and `--commit <sha>`, each at most once, in any order.
  * @param {readonly string[]} args
- * @returns {string | undefined}
+ * @returns {{ dev: boolean, commit: string | undefined }}
  */
-function commitArgument(args) {
-  if (args.length === 0) return undefined;
-  const [flag, commit] = args;
-  if (args.length !== 2 || flag !== '--commit' || !/^[0-9a-f]{40}$/.test(commit ?? '')) {
-    throw new Failure(USAGE);
+function parseArguments(args) {
+  let dev = false;
+  /** @type {string | undefined} */
+  let commit;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--dev' && !dev) {
+      dev = true;
+    } else if (arg === '--commit' && commit === undefined) {
+      commit = args[++index];
+      if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Failure(USAGE);
+    } else {
+      throw new Failure(USAGE);
+    }
   }
-  return commit;
+  return { dev, commit };
 }
 
 /**
@@ -80,13 +93,44 @@ function run(name, file, args = []) {
 const SIGNALS = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']);
 
 /**
- * Runs `work` while package.json has `build.commit`, then writes the original bytes back. An
+ * The package.json of a build: with the dev commands and name (`dev`) and `build.commit`.
+ * @param {Record<string, any>} manifest the source package.json
+ * @param {{ dev: boolean, commit: string | undefined }} options
+ * @returns {Record<string, any>}
+ */
+function packagedManifest(manifest, { dev, commit }) {
+  let packaged = { ...manifest };
+  if (dev) {
+    const dev = JSON.parse(readFileSync(join(ROOT, 'src/dev/manifest.json'), 'utf8'));
+    packaged = {
+      ...packaged,
+      displayName: dev.displayName,
+      contributes: {
+        ...manifest.contributes,
+        commands: [
+          ...manifest.contributes.commands,
+          ...dev.commands.map((/** @type {{ command: string, title: string }} */ item) => ({
+            command: item.command,
+            title: item.title,
+            category: dev.category,
+          })),
+        ],
+      },
+    };
+  }
+  if (commit !== undefined) packaged = { ...packaged, build: { commit } };
+  return packaged;
+}
+
+/**
+ * Runs `work` while package.json is the one of the build (`packagedManifest`), then writes the
+ * original bytes back. An
  * interrupt meanwhile is passed on to the running step, and raised again once the file is back,
  * so the script ends by that signal and not with success.
- * @param {string} commit
+ * @param {{ dev: boolean, commit: string | undefined }} options
  * @param {() => Promise<void>} work
  */
-async function withBuildCommit(commit, work) {
+async function withPackagedManifest(options, work) {
   const file = join(ROOT, 'package.json');
   const original = readFileSync(file);
   const manifest = JSON.parse(original.toString('utf8'));
@@ -101,7 +145,7 @@ async function withBuildCommit(commit, work) {
   /** @type {{ error: unknown } | undefined} */
   let failure;
   try {
-    writeFileSync(file, `${JSON.stringify({ ...manifest, build: { commit } }, undefined, 2)}\n`);
+    writeFileSync(file, `${JSON.stringify(packagedManifest(manifest, options), undefined, 2)}\n`);
     await work();
   } catch (error) {
     failure = { error };
@@ -118,13 +162,18 @@ async function withBuildCommit(commit, work) {
 }
 
 async function main() {
-  const commit = commitArgument(process.argv.slice(2));
+  const options = parseArguments(process.argv.slice(2));
   const vsce = vscePath();
-  await run('esbuild.mjs', join(ROOT, 'esbuild.mjs'));
+  await run('esbuild.mjs', join(ROOT, 'esbuild.mjs'), options.dev ? ['--dev'] : []);
   // --no-dependencies: everything is bundled. stdin is closed so vsce can never wait for an answer.
-  const packageVsix = () => run('vsce', vsce, ['package', '--no-dependencies']);
-  if (commit === undefined) await packageVsix();
-  else await withBuildCommit(commit, packageVsix);
+  const vsceArgs = ['package', '--no-dependencies'];
+  if (options.dev) {
+    const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+    vsceArgs.push('--out', `dev-vscode-ext-opencode-${String(version)}.vsix`);
+  }
+  const packageVsix = () => run('vsce', vsce, vsceArgs);
+  if (!options.dev && options.commit === undefined) await packageVsix();
+  else await withPackagedManifest(options, packageVsix);
 }
 
 try {

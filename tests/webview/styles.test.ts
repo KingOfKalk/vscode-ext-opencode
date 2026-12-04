@@ -167,7 +167,9 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     // colour), in history.tsx.
     const spacer =
       /style=\{\{ height: `\$\{String\((drawn\.before|drawn\.after|item\.gap)\)\}px` \}\}/g;
-    for (const file of FILES.filter((name) => /\.tsx?$/.test(name))) {
+    // The dev tools (SPEC-DIST-06) style their overlay from the script, in the dev build only;
+    // dev-tools.test.tsx checks that they add no style sheet.
+    for (const file of FILES.filter((name) => /\.tsx?$/.test(name) && !name.startsWith('dev/'))) {
       const code = readFileSync(join(DIR, file), 'utf8');
       expect(code, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
       if (file === 'history.tsx') expect(code.match(spacer)).toHaveLength(3);

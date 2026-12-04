@@ -6,5 +6,8 @@ export default defineConfig({
   resolve: {
     alias: { vscode: fileURLToPath(new URL('./tests/unit/vscode-mock.ts', import.meta.url)) },
   },
+  // The release build: the code behind `if (__DEV__)` is not what the tests of the app and the
+  // extension host run. The dev modules are tested by importing them (SPEC-DIST-06).
+  define: { __DEV__: 'false', __COLOUR_VARIABLES__: '[]' },
   test: { include: ['tests/unit/**/*.test.ts', 'tests/webview/**/*.test.{ts,tsx}'] },
 });

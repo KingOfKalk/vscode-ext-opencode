@@ -153,10 +153,122 @@ appendFileSync(process.env.CALLS, readFileSync('package.json', 'utf8').trimEnd()
     ])('starts nothing on wrong arguments: %j', (...args) => {
       const { status, stderr, calls } = run(args);
       expect(status).toBe(1);
-      expect(stderr).toBe('usage: node scripts/package.mjs [--commit <40-character commit SHA>]\n');
+      expect(stderr).toBe(
+        'usage: node scripts/package.mjs [--dev] [--commit <40-character commit SHA>]\n',
+      );
       expect(calls).toEqual([]);
       expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(SOURCE_MANIFEST);
     });
+  });
+
+  // The dev build (SPEC-DIST-06): esbuild.mjs --dev, the dev commands and name in the packaged
+  // package.json only, a file name of its own.
+  describe('--dev', () => {
+    const SOURCE = JSON.stringify(
+      {
+        name: 'x',
+        displayName: 'OpenCode',
+        version: '0.1.0',
+        contributes: { commands: [{ command: 'opencode.showVersion', title: '%t%' }] },
+      },
+      undefined,
+      2,
+    );
+    const DEV = {
+      displayName: 'OpenCode (dev build)',
+      category: 'OpenCode Dev',
+      commands: [
+        { command: 'opencode.dev.one', title: 'One' },
+        { command: 'opencode.dev.two', title: 'Two' },
+      ],
+    };
+    /** vsce, writing down the package.json it packages. */
+    const VSCE = `const { appendFileSync, readFileSync } = process.getBuiltinModule('node:fs');
+const call = { args: process.argv.slice(2), manifest: JSON.parse(readFileSync('package.json', 'utf8')) };
+appendFileSync(process.env.CALLS, JSON.stringify(call) + '\\n');
+`;
+
+    beforeEach(() => {
+      write('package.json', `${SOURCE}\n`);
+      write('src/dev/manifest.json', JSON.stringify(DEV));
+      write('node_modules/@vscode/vsce/bin/vsce.js', VSCE);
+    });
+
+    it('builds with --dev and packages the dev commands, the name and the file of the dev build', () => {
+      const { status, stderr, calls } = run(['--dev']);
+      expect(stderr).toBe('');
+      expect(status).toBe(0);
+      expect(calls[0]).toEqual({
+        node: process.execPath,
+        file: join(root, 'esbuild.mjs'),
+        args: ['--dev'],
+        cwd: root,
+      });
+      const source = JSON.parse(SOURCE) as { contributes: { commands: unknown[] } };
+      expect(calls[1]).toEqual({
+        args: ['package', '--no-dependencies', '--out', 'dev-vscode-ext-opencode-0.1.0.vsix'],
+        manifest: {
+          ...source,
+          displayName: 'OpenCode (dev build)',
+          contributes: {
+            commands: [
+              ...source.contributes.commands,
+              { command: 'opencode.dev.one', title: 'One', category: 'OpenCode Dev' },
+              { command: 'opencode.dev.two', title: 'Two', category: 'OpenCode Dev' },
+            ],
+          },
+        },
+      });
+    });
+
+    it('writes the original package.json back, byte for byte', () => {
+      run(['--dev']);
+      expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(`${SOURCE}\n`);
+    });
+
+    it('writes it back when vsce fails', () => {
+      write('node_modules/@vscode/vsce/bin/vsce.js', `${VSCE}process.exit(2);`);
+      const { status, stderr } = run(['--dev']);
+      expect(status).toBe(1);
+      expect(stderr).toBe('vsce failed (exit 2)\n');
+      expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(`${SOURCE}\n`);
+    });
+
+    it('also names the commit with --commit, in either order', () => {
+      for (const args of [
+        ['--dev', '--commit', SHA],
+        ['--commit', SHA, '--dev'],
+      ]) {
+        const { status, calls } = run(args);
+        expect(status).toBe(0);
+        expect(calls[0]).toMatchObject({ args: ['--dev'] });
+        expect(calls[1]).toMatchObject({
+          manifest: { build: { commit: SHA }, displayName: 'OpenCode (dev build)' },
+        });
+      }
+    });
+
+    it('does not touch a build without --dev: no dev command, no dev name, the usual file', () => {
+      const { status, calls } = run();
+      expect(status).toBe(0);
+      expect(calls[0]).toMatchObject({ args: [] });
+      expect(calls[1]).toEqual({
+        args: ['package', '--no-dependencies'],
+        manifest: JSON.parse(SOURCE) as unknown,
+      });
+      const { calls: withCommit } = run(['--commit', SHA]);
+      expect(JSON.stringify(withCommit[1])).not.toContain('opencode.dev.');
+      expect(JSON.stringify(withCommit[1])).not.toContain('dev build');
+    });
+
+    it.each([['--dev', '--dev'], ['--dev', 'extra'], ['--Dev'], ['--dev', '--commit']])(
+      'starts nothing on wrong arguments: %j',
+      (...args) => {
+        const { status, calls } = run(args);
+        expect(status).toBe(1);
+        expect(calls).toEqual([]);
+      },
+    );
   });
 
   it('stops after a failed build', () => {
@@ -232,6 +344,14 @@ describe('release workflow', () => {
     expect(job('package')).not.toContain('--commit');
   });
 
+  // Dev code never reaches a release (SPEC-DIST-06): the release workflow never builds the dev
+  // build, and check-vsix, called without --dev, fails on dev code.
+  it('never builds or checks the dev build', () => {
+    const code = withoutComments(workflow);
+    expect(code).not.toMatch(/--dev|package:dev|build:dev|dev-vscode-ext-opencode|vsix-dev/);
+    expect(job('package')).toMatch(/node scripts\/check-vsix\.mjs "vscode-ext-opencode-/);
+  });
+
   it('runs the smoke tests in the minimum and the latest stable VS Code', () => {
     const code = job('package');
     expect(code).toContain('node scripts/vscode-version.mjs min');
@@ -278,9 +398,54 @@ describe('CI workflow: the Build job', () => {
   it('packages and checks the .vsix with the commit that names the artifact', () => {
     expect(build).toContain('npm run package -- --commit "$COMMIT"');
     expect(build).toContain('npm run check:vsix -- --commit "$COMMIT"');
-    expect(build.match(/COMMIT: \$\{\{ steps\.artifact\.outputs\.commit \}\}/g)).toHaveLength(2);
+    // Two steps each for the release .vsix and the dev one.
+    expect(build.match(/COMMIT: \$\{\{ steps\.artifact\.outputs\.commit \}\}/g)).toHaveLength(4);
     expect(build).toContain('echo "commit=$full" >> "$GITHUB_OUTPUT"');
     expect(build).toContain('echo "name=vsix-${full:0:7}" >> "$GITHUB_OUTPUT"');
     expect(build.indexOf('id: artifact')).toBeLessThan(build.indexOf('id: package'));
+  });
+
+  // The dev build (SPEC-DIST-06): the same commit, uploaded for 7 days next to the release build,
+  // checked with --dev; the release .vsix is still checked without it.
+  describe('the dev build', () => {
+    it('is packaged, checked with --dev and uploaded as vsix-dev-<sha7> for 7 days', () => {
+      expect(build).toContain('npm run package:dev -- --commit "$COMMIT"');
+      expect(build).toContain('npm run check:vsix -- --dev --commit "$COMMIT"');
+      expect(build).toContain('echo "dev-name=vsix-dev-${full:0:7}" >> "$GITHUB_OUTPUT"');
+      const upload = /name: Upload the dev \.vsix\n(.+?)\n {6}- name:/s.exec(build)?.[1] ?? '';
+      expect(upload).toContain('name: ${{ steps.artifact.outputs.dev-name }}');
+      expect(upload).toContain('path: dev-vscode-ext-opencode-*.vsix');
+      expect(upload).toContain('if-no-files-found: error');
+      expect(upload).toContain('retention-days: 7');
+    });
+
+    it('comes after the release .vsix is packaged, checked and uploaded: it rewrites dist/', () => {
+      const order = [
+        'id: package\n',
+        'id: check\n',
+        'id: upload\n',
+        'id: package-dev',
+        'id: check-dev',
+        'id: upload-dev',
+      ];
+      const at = order.map((id) => build.indexOf(id));
+      expect(at.every((index) => index > 0)).toBe(true);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+    });
+
+    it('checks the release .vsix without --dev, and no step takes both files', () => {
+      const release = /name: Check the \.vsix\n(.+?)\n {6}- name:/s.exec(build)?.[1] ?? '';
+      expect(release).toContain('npm run check:vsix -- --commit "$COMMIT" "${files[0]}"');
+      expect(release).not.toContain('--dev');
+      expect(release).toContain('files=(vscode-ext-opencode-*.vsix)');
+      // The dev file's name does not match the release glob, so every release step finds one file.
+      expect('dev-vscode-ext-opencode-0.2.0.vsix').not.toMatch(/^vscode-ext-opencode-.*\.vsix$/);
+    });
+
+    it('is no input of the other jobs', () => {
+      const others = workflow.replace(build, '');
+      expect(others).not.toMatch(/dev-name|vsix-dev|dev-vscode-ext-opencode|package:dev/);
+      expect(workflow).toMatch(/needs\.build\.outputs\.artifact/);
+    });
   });
 });

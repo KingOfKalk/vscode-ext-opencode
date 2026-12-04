@@ -6,6 +6,6 @@
     "jsx": "react-jsx",
     "jsxImportSource": "preact"
   },
-  "include": [".", "../chat/protocol.ts"],
+  "include": [".", "../chat/protocol.ts", "../dev/globals.d.ts"],
   "exclude": []
 }

@@ -2,48 +2,22 @@ import { build } from 'esbuild';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { bundledPackages } from './scripts/bundled-packages.mjs';
+import { hostOptions, webviewOptions } from './scripts/build-options.mjs';
 
 const ROOT = import.meta.dirname;
 
-// The extension host.
-await build({
-  entryPoints: ['src/extension.ts'],
-  outfile: 'dist/extension.js',
-  bundle: true,
-  platform: 'node',
-  format: 'cjs',
-  // VS Code 1.95.0, the minimum in `engines.vscode`, runs extensions on Node 20.
-  target: 'node20',
-  external: ['vscode'],
-  // Not packaged: .vscodeignore lets only the files of scripts/check-vsix.mjs into the .vsix.
-  sourcemap: false,
-  minify: false,
-  logLevel: 'info',
-});
+// `--dev`: the dev build (SPEC-DIST-06), with the dev commands; npm run build:dev. Without it, the
+// release build: no dev code, which scripts/check-vsix.mjs checks.
+const args = process.argv.slice(2);
+if (args.some((arg) => arg !== '--dev')) throw new Error('usage: node esbuild.mjs [--dev]');
+const dev = args.includes('--dev');
 
-// The chat editor webview (ADR-3): an ES module for the browser, its style sheet and the codicon
-// font, all in dist/webview, the only local resource root of a chat editor (SPEC-CHAT-11).
+// The extension host.
+await build(hostOptions(dev));
+
+// The chat editor webview (ADR-3).
 rmSync(join(ROOT, 'dist/webview'), { recursive: true, force: true });
-const webview = await build({
-  entryPoints: ['src/webview/main.tsx'],
-  outdir: 'dist/webview',
-  bundle: true,
-  platform: 'browser',
-  format: 'esm',
-  // Webviews run in VS Code's Electron, or in the browser of VS Code for the Web and Codespaces.
-  target: 'es2022',
-  jsx: 'automatic',
-  jsxImportSource: 'preact',
-  loader: { '.ttf': 'file' },
-  // Fixed names: scripts/check-vsix.mjs lists them.
-  assetNames: '[name]',
-  // The licenses go to THIRD-PARTY-NOTICES.txt, below.
-  legalComments: 'none',
-  metafile: true,
-  sourcemap: false,
-  minify: true,
-  logLevel: 'info',
-});
+const webview = await build(webviewOptions(dev));
 
 // The licenses of the packages in the webview bundle, from esbuild's list of its inputs; a nested
 // package (`markdown-it/node_modules/entities`) is its own.

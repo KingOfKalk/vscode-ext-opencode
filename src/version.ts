@@ -22,9 +22,18 @@ export function shortCommit(commit: string): string {
   return commit.slice(0, 7);
 }
 
-/** `0.1.0 (build c593eff)`, or `0.1.0` without a build commit; for the log, which is English. */
-export function extensionVersionLabel(version: string, commit: string | undefined): string {
-  return commit === undefined ? version : `${version} (build ${shortCommit(commit)})`;
+/**
+ * `0.1.0 (build c593eff)`, or `0.1.0` without a build commit; for the log, which is English. The
+ * dev build (SPEC-DIST-06) says `dev build`: `0.1.0 (dev build c593eff)`, `0.1.0 (dev build)`.
+ */
+export function extensionVersionLabel(
+  version: string,
+  commit: string | undefined,
+  dev = false,
+): string {
+  const kind = dev ? 'dev build' : 'build';
+  if (commit === undefined) return dev ? `${version} (dev build)` : version;
+  return `${version} (${kind} ${shortCommit(commit)})`;
 }
 
 /** What the instance manager knows of the server version. */
@@ -60,6 +69,8 @@ export interface VersionFacts {
   extension: string;
   /** The full SHA of a CI build (`buildCommit`). */
   commit: string | undefined;
+  /** The dev build (SPEC-DIST-06): the message says so. */
+  dev?: boolean;
   server: ServerVersion | undefined;
   /** `vscode.version`. */
   vscode: string;
@@ -72,8 +83,12 @@ export interface VersionFacts {
 export function versionMessage(facts: VersionFacts, t: Translate): string {
   const extension =
     facts.commit === undefined
-      ? t('OpenCode extension {0}', facts.extension)
-      : t('OpenCode extension {0} (build {1})', facts.extension, shortCommit(facts.commit));
+      ? facts.dev === true
+        ? t('OpenCode extension {0} (dev build)', facts.extension)
+        : t('OpenCode extension {0}', facts.extension)
+      : facts.dev === true
+        ? t('OpenCode extension {0} (dev build {1})', facts.extension, shortCommit(facts.commit))
+        : t('OpenCode extension {0} (build {1})', facts.extension, shortCommit(facts.commit));
   const server =
     facts.server === undefined
       ? t('OpenCode server not started')
