@@ -159,10 +159,10 @@ jobs:
           versions="$(node -p "require('./opencode-versions.json').tested.map((t) => t.version).join(', ')")"
           printf '\nOpenCode %s\n' "$versions" >> "$GITHUB_STEP_SUMMARY"
 
-  # The lifecycle of the own instance on Windows and macOS (issue #85; SPEC-INST-01 `.cmd`, -03,
-  # -05, -08): the extension's spawn code and instance manager with the newest tested OpenCode and
-  # the mock LLM, without VS Code. Every pull request and push, without path filters: both are
-  # required checks, which must always report, so their names must not change.
+  # The lifecycle of the own instance on Windows, Linux and macOS (issues #85, #127; SPEC-INST-01
+  # `.cmd`, -03, -05, -08): the extension's spawn code and instance manager with the newest tested
+  # OpenCode and the mock LLM, without VS Code. Every pull request and push, without path filters:
+  # all three are required checks, which must always report, so their names must not change.
   lifecycle:
     name: Lifecycle (${{ matrix.label }})
     needs: lint
@@ -176,6 +176,9 @@ jobs:
         include:
           - label: windows
             runner: windows-2025
+          # x64: the linux-x64 binary.
+          - label: linux
+            runner: ubuntu-26.04
           # arm64: the darwin-arm64 binary.
           - label: macos
             runner: macos-26
