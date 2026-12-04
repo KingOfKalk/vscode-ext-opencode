@@ -40,13 +40,19 @@ The welcome content of the Sessions view and the states of the Status Bar item a
   - The welcome content is chosen by the context key `opencode.sessions.welcome`: `untrusted`, `notFound`, `tooOld`, `unusable` (the binary exists but its version could not be read, or its path is unsafe: same fix actions), `disconnected`, `connecting`, `noProvider`, `empty` (none with rows). `viewsWelcome` shows only while the tree is empty, so a failure reason, a missing provider above existing rows and "no folder is open" (SPEC-INST-12 AC-1) are also set as `TreeView.message`.
   - Row click runs `opencode.session.open` with the session ID, which calls the `SessionOpeners` seam (`host.openers`); the chat editor registers its opener there (SPEC-CHAT-01). Without one nothing opens.
   - **The view follows the active chat editor,** like the Explorer follows the active file: when a chat editor becomes active, `ChatEditors.onDidChangeActiveSession` reports its session and the view runs `TreeView.reveal(row, {select: true, focus: false, expand: false})`. Focus stays in the editor and the view scrolls only if the row is out of sight. `reveal` needs `getParent`; every row is a root session, so it returns `undefined` (child sessions: SPEC-SUB-02). Selecting this way runs no row command, so no chat editor opens or activates again; a row that is selected already is left alone.
-  - No chat editor active (another kind of editor): the selection stays. A hidden view does nothing and does not catch up when it shows. A session that is not in the tree yet (just created) is selected once it appears in a refresh, and only then: later refreshes never take back a selection the user made.
+  - No chat editor active (another kind of editor): the selection stays. **A hidden view** selects nothing but remembers the last active session; when the view becomes visible (`onDidChangeVisibility`) that session is selected, like the Explorer shows the active file when it appears. A session that is not in the tree yet (just created) is selected once it appears in a refresh, and only then: later refreshes never take back a selection the user made. A session that is gone from the tree (deleted meanwhile) is not selected, without an error, and the selection stays.
+  - **Choosing a session from a list** (the Status Bar Quick Pick, `opencode.session.open` with or without an ID, a row click) opens its chat editor and then calls `SessionsView.reveal(sessionID)`, which selects the row the same way, also when that chat editor was the active one already (no change of the active session fires then, so a selection made elsewhere in the list would stay). Nothing opened (no chat editor registered): nothing is selected. The reveal never takes focus and never runs the row's command, so a click on a row cannot loop.
+  - **A subagent session** (active chat editor or chosen from a list) selects the row of its root session: only root rows exist, `getParent` returns `undefined` (child sessions: SPEC-SUB-02).
+  - Cases: no sessions or one session; 30 or 500 sessions with the chosen one out of sight (`reveal` scrolls only as needed); a refresh between the choice and the reveal keeps the pending selection.
 
 **Acceptance criteria**
 
 - AC-1 Given sessions A (idle, 1 h ago), B (working), C (idle, 5 min ago), then the order is B, C, A.
 - AC-2 Each row shows title and time of last activity; the status icon has an accessible label.
 - AC-3 Given chat editors for A and B and the Sessions view visible, when the user switches from the tab of A to the tab of B, then the row of B is selected and the focus stays in the editor.
+- AC-4 Given the chat editor of B is the active one and the user selected the row of A, when the user chooses B from the Status Bar Quick Pick, then the row of B is selected and the focus does not move into the Sessions view.
+- AC-5 Given the Sessions view is hidden and the user chooses B from the Status Bar Quick Pick, when the view is shown, then the row of B is selected.
+- AC-6 Given the active chat editor belongs to a subagent session, then the row of its root session is selected.
 
 ## SPEC-SES-02 Session actions
 

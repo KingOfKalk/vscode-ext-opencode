@@ -156,6 +156,7 @@ export function activate(context: vscode.ExtensionContext): void {
       rootFolder: () => host?.rootFolder() ?? '',
       ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
       rows: () => sessions.rows,
+      reveal: (sessionID) => sessions.reveal(sessionID),
       pickEntries: () => {
         waitsThrottle.flush();
         return pickEntries(instance.store, {
