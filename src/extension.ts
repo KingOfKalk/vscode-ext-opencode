@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
 import { ChatEditors } from './chat/editors';
+import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
@@ -25,7 +26,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const commit = buildCommit(context.extension.packageJSON);
   host = new InstanceHost(context);
   host.logger.info(
-    `OpenCode extension ${extensionVersionLabel(version, commit)} activated; the server starts on first use`,
+    `OpenCode extension ${extensionVersionLabel(version, commit, __DEV__)} activated; the server starts on first use`,
   );
   const sessions = new SessionsView({
     store: host.store,
@@ -53,6 +54,9 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     t: vscode.l10n.t,
   });
+  // The dev build only (SPEC-DIST-06): the protocol log sees every chat editor message. The release
+  // bundle drops it with the dev commands below.
+  const protocolLog = __DEV__ ? createProtocolLog(host.logger) : undefined;
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -64,6 +68,7 @@ export function activate(context: vscode.ExtensionContext): void {
     actions,
     providers: host.providers,
     permissions,
+    tap: protocolLog,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();
@@ -117,6 +122,7 @@ export function activate(context: vscode.ExtensionContext): void {
         {
           extension: version,
           commit,
+          dev: __DEV__,
           server: serverVersion(instance.manager),
           vscode: vscode.version,
         },
@@ -126,6 +132,12 @@ export function activate(context: vscode.ExtensionContext): void {
       void showVersion(message, instance.logger);
     }),
   );
+  // The dev commands (SPEC-DIST-06): in the dev build only, never in a release.
+  if (__DEV__ && protocolLog) {
+    context.subscriptions.push(
+      ...registerDevCommands({ store: instance.store, chats, protocolLog }),
+    );
+  }
 }
 
 /** The Show Version message; Copy puts its text on the clipboard, for a bug report. */

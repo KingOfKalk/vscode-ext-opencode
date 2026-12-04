@@ -3,5 +3,11 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": [".", "../../src/webview", "../../src/chat/protocol.ts", "../../src/chat/strings.ts"]
+  "include": [
+    ".",
+    "../../src/webview",
+    "../../src/chat/protocol.ts",
+    "../../src/chat/strings.ts",
+    "../../src/dev/globals.d.ts"
+  ]
 }

@@ -1304,4 +1304,74 @@ describe('ChatEditors', () => {
     expect(posted(panel())).toHaveLength(before);
     expect(store.openSessions()).toEqual([]);
   });
+
+  // The hooks of the dev build (SPEC-DIST-06): inert without a tap, which only the dev build sets.
+  describe('tap and posting to the active chat editor (SPEC-DIST-06)', () => {
+    let tap: { toWebview: Mock; fromWebview: Mock };
+
+    beforeEach(() => {
+      editors.dispose();
+      tap = { toWebview: vi.fn(), fromWebview: vi.fn() };
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        tap,
+      });
+    });
+
+    it('shows the tap every message in both directions, the raw message of the webview too', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'x'.repeat(10) });
+      panel().receive('garbage');
+      expect(tap.fromWebview.mock.calls).toEqual([
+        ['ses_a', { type: 'ready' }],
+        ['ses_a', { type: 'send', sessionID: 'ses_a', text: 'x'.repeat(10) }],
+        ['ses_a', 'garbage'],
+      ]);
+      expect(tap.toWebview).toHaveBeenCalledWith(
+        'ses_a',
+        expect.objectContaining({ type: 'init', sessionID: 'ses_a' }),
+      );
+    });
+
+    it('posts a message to the active chat editor and tells the tap', async () => {
+      await openers.open('ses_a');
+      panel().setState({ active: true });
+      expect(editors.postToActive({ type: 'dev' })).toBe(false); // not ready: no page to ask
+      panel().receive({ type: 'ready' });
+      expect(editors.postToActive({ type: 'dev' })).toBe(true);
+      expect(panel().webview.posted.at(-1)).toEqual({ type: 'dev' });
+      expect(tap.toWebview).toHaveBeenLastCalledWith('ses_a', { type: 'dev' });
+    });
+
+    it('posts nowhere without an active chat editor', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().setState({ active: false });
+      expect(editors.postToActive({ type: 'dev' })).toBe(false);
+      expect(
+        panel().webview.posted.some((message) => (message as { type: string }).type === 'dev'),
+      ).toBe(false);
+    });
+
+    it('works without a tap (every build but the dev build)', async () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+      });
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())).toHaveLength(1);
+    });
+  });
 });

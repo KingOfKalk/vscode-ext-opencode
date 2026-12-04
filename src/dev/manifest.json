@@ -1,0 +1,15 @@
+{
+  "commandPrefix": "opencode.dev.",
+  "category": "OpenCode Dev",
+  "displayName": "OpenCode (dev build)",
+  "commands": [
+    { "command": "opencode.dev.showElementIds", "title": "Show Element IDs" },
+    { "command": "opencode.dev.toggleLoudPalette", "title": "Toggle Loud Palette" },
+    { "command": "opencode.dev.logProtocol", "title": "Log Protocol Messages (Toggle)" },
+    { "command": "opencode.dev.dumpStore", "title": "Dump Store (IDs, Statuses, Counts)" }
+  ],
+  "markers": {
+    "host": ["oc-dev-protocol-log", "oc-dev-store-dump"],
+    "webview": ["oc-dev-element-ids", "oc-dev-loud-palette"]
+  }
+}

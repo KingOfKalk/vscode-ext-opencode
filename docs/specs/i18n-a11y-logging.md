@@ -71,6 +71,7 @@ What the live regions announce on each change of a session's status: [state-mach
 - **Not logged by default:** prompt text, model output, file contents, tool inputs and outputs, form answers, the instance password, credentials. Routes are logged with IDs but without query values that contain user text.
 - A redaction helper removes the password and any value of keys named like `key`, `token`, `secret`, `password`, `authorization` before writing a line.
 - Commands `opencode.logs.show` and `opencode.logs.showServer` (SPEC-INST-13).
+- The dev build (SPEC-DIST-06) writes IDs, statuses, counts, types and sizes only, through an allowlist: its protocol log and its store dump never contain a prompt, an answer, a tool's input or output, a target, a title, a path or an error message.
 - Extension points: NFR-REL-05 (Should; `opencode.debugLog.enabled` logs full traffic with a visible warning in the Status Bar) is not planned (owner decision 2026-12-02, roadmap #12); NFR-REL-06 (Should) "Collect bug report" bundles logs and versions with redaction.
 
 **Acceptance criteria**

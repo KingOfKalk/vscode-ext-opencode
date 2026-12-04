@@ -151,8 +151,30 @@ describe('parseArgs', () => {
   const SHA = 'c593eff0123456789abcdef0123456789abcdef0';
 
   it('takes a file, with or without --commit', () => {
-    expect(parseArgs(['a.vsix'])).toEqual({ vsixPath: 'a.vsix', commit: undefined });
-    expect(parseArgs(['--commit', SHA, 'a.vsix'])).toEqual({ vsixPath: 'a.vsix', commit: SHA });
+    expect(parseArgs(['a.vsix'])).toEqual({ vsixPath: 'a.vsix', commit: undefined, dev: false });
+    expect(parseArgs(['--commit', SHA, 'a.vsix'])).toEqual({
+      vsixPath: 'a.vsix',
+      commit: SHA,
+      dev: false,
+    });
+  });
+
+  it('takes --dev (SPEC-DIST-06), with or without --commit, in either order', () => {
+    expect(parseArgs(['--dev', 'a.vsix'])).toEqual({
+      vsixPath: 'a.vsix',
+      commit: undefined,
+      dev: true,
+    });
+    expect(parseArgs(['--dev', '--commit', SHA, 'a.vsix'])).toEqual({
+      vsixPath: 'a.vsix',
+      commit: SHA,
+      dev: true,
+    });
+    expect(parseArgs(['--commit', SHA, '--dev', 'a.vsix'])).toEqual({
+      vsixPath: 'a.vsix',
+      commit: SHA,
+      dev: true,
+    });
   });
 
   it.each([
@@ -164,6 +186,12 @@ describe('parseArgs', () => {
     ['a.vsix', 'b.vsix'],
     ['--commit', SHA, '-a.vsix'],
     ['-a.vsix'],
+    ['--dev'],
+    ['--dev', '--dev', 'a.vsix'],
+    ['--dev', 'a.vsix', 'b.vsix'],
+    ['a.vsix', '--dev'],
+    ['--commit', SHA, '--commit', SHA, 'a.vsix'],
+    ['--develop', 'a.vsix'],
   ])('rejects %j', (...args) => {
     expect(parseArgs(args)).toBeUndefined();
   });

@@ -25,6 +25,8 @@
   "OpenCode Login": "OpenCode-Anmeldung",
   "OpenCode extension {0}": "OpenCode-Erweiterung {0}",
   "OpenCode extension {0} (build {1})": "OpenCode-Erweiterung {0} (Build {1})",
+  "OpenCode extension {0} (dev build)": "OpenCode-Erweiterung {0} (Dev-Build)",
+  "OpenCode extension {0} (dev build {1})": "OpenCode-Erweiterung {0} (Dev-Build {1})",
   "OpenCode server {0}": "OpenCode-Server {0}",
   "OpenCode server {0} (not running)": "OpenCode-Server {0} (läuft nicht)",
   "OpenCode server not started": "OpenCode-Server nicht gestartet",

@@ -1,12 +1,31 @@
 // Compares the file list of a .vsix against the exact expected contents, and its build commit.
-// Usage: node scripts/check-vsix.mjs [--commit <sha>] <file.vsix>
+// Usage: node scripts/check-vsix.mjs [--dev] [--commit <sha>] <file.vsix>
 // With --commit the packaged package.json must name that commit in `build.commit` (a CI build,
 // scripts/package.mjs); without, it must name none (a local or release build).
-// Exits 1 on any missing or unexpected file, a wrong build commit, or any failure to read the
-// archive.
+// Dev code (SPEC-DIST-06): a release .vsix, without --dev, fails on any `opencode.dev.` command or
+// dev marker string in package.json, the l10n files or dist/ (the bundles and main.css); with --dev
+// (the dev build, `npm run package:dev`) the dev commands must be in package.json, and the markers in
+// the bundles of the host and the webview, so a dev .vsix that is no dev build fails too.
+// Exits 1 on any missing or unexpected file, a wrong build commit, dev code where there must be
+// none (or none where there must be some), or any failure to read the archive.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+/** The dev commands and the marker strings of the dev build: src/dev/manifest.json. */
+/**
+ * @type {{
+ *   commandPrefix: string,
+ *   commands: { command: string }[],
+ *   markers: { host: string[], webview: string[] },
+ * }}
+ */
+const dev = JSON.parse(readFileSync(new URL('../src/dev/manifest.json', import.meta.url), 'utf8'));
+export const DEV_COMMAND_PREFIX = dev.commandPrefix;
+export const DEV_COMMANDS = dev.commands.map((item) => item.command);
+export const DEV_MARKERS = { host: dev.markers.host, webview: dev.markers.webview };
+const HOST_BUNDLE = 'extension/dist/extension.js';
+const WEBVIEW_BUNDLE = 'extension/dist/webview/main.js';
 
 /** The tab icons of the chat editor that esbuild.mjs writes: per icon a light and a dark one. */
 const icons = JSON.parse(
@@ -82,26 +101,103 @@ export function buildCommitProblem(manifest, expected) {
 }
 
 /**
- * The arguments `[--commit <sha>] <file.vsix>`; undefined if they are not that.
+ * The arguments `[--dev] [--commit <sha>] <file.vsix>` (the two options in any order, each once);
+ * undefined if they are not that.
  * @param {readonly string[]} args
- * @returns {{ vsixPath: string, commit: string | undefined } | undefined}
+ * @returns {{ vsixPath: string, commit: string | undefined, dev: boolean } | undefined}
  */
 export function parseArgs(args) {
-  const [first, second, third] = args;
-  if (args.length === 1 && first !== undefined && !first.startsWith('-')) {
-    return { vsixPath: first, commit: undefined };
+  let dev = false;
+  /** @type {string | undefined} */
+  let commit;
+  let index = 0;
+  for (; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--dev' && !dev) {
+      dev = true;
+    } else if (arg === '--commit' && commit === undefined) {
+      const value = args[++index];
+      if (value === undefined || !/^[0-9a-f]{40}$/.test(value)) return undefined;
+      commit = value;
+    } else {
+      break;
+    }
   }
-  if (
-    args.length === 3 &&
-    first === '--commit' &&
-    second !== undefined &&
-    /^[0-9a-f]{40}$/.test(second) &&
-    third !== undefined &&
-    !third.startsWith('-')
-  ) {
-    return { vsixPath: third, commit: second };
+  const vsixPath = args[index];
+  if (args.length !== index + 1 || vsixPath === undefined || vsixPath.startsWith('-')) {
+    return undefined;
   }
-  return undefined;
+  return { vsixPath, commit, dev };
+}
+
+/**
+ * Whether the text of an entry of the archive is where dev code would show: the manifest, the
+ * l10n files and everything below dist/ but the font. The prose of the user guide, the readme and
+ * the changelog may name a command.
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function isScanned(name) {
+  if (name.endsWith('/') || name.endsWith('.ttf')) return false;
+  return (
+    name.startsWith('extension/dist/') ||
+    name.startsWith('extension/l10n/') ||
+    /^extension\/package(\.nls(\.[a-z]+)?)?\.json$/.test(name)
+  );
+}
+
+/**
+ * What is wrong with dev code in a .vsix; empty if nothing is.
+ * Release (`dev` false): not one dev command prefix or marker in any scanned entry. Dev: the
+ * commands of package.json are exactly those of src/dev/manifest.json, and the markers of the host
+ * are in its bundle, those of the webview in its bundle.
+ * @param {ReadonlyMap<string, string>} entries the text of every scanned entry, by name
+ * @param {boolean} dev
+ * @returns {string[]}
+ */
+export function devProblems(entries, dev) {
+  /** @type {string[]} */
+  const problems = [];
+  if (!dev) {
+    const needles = [DEV_COMMAND_PREFIX, ...DEV_MARKERS.host, ...DEV_MARKERS.webview];
+    for (const [name, text] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
+      for (const needle of needles) {
+        if (text.includes(needle)) problems.push(`${name}: dev code in a release: ${needle}`);
+      }
+    }
+    return problems;
+  }
+  const manifestText = entries.get('extension/package.json');
+  /** @type {string[]} */
+  let commands = [];
+  try {
+    const parsed = JSON.parse(manifestText ?? '');
+    commands = (parsed?.contributes?.commands ?? [])
+      .map((/** @type {{ command?: unknown }} */ item) => item.command)
+      .filter(
+        (/** @type {unknown} */ id) => typeof id === 'string' && id.startsWith(DEV_COMMAND_PREFIX),
+      );
+  } catch {
+    problems.push('extension/package.json: not JSON');
+  }
+  for (const id of DEV_COMMANDS) {
+    if (!commands.includes(id)) problems.push(`extension/package.json: dev command missing: ${id}`);
+  }
+  for (const id of commands) {
+    if (!DEV_COMMANDS.includes(id))
+      problems.push(`extension/package.json: unknown dev command: ${id}`);
+  }
+  for (const [bundle, markers] of [
+    [HOST_BUNDLE, DEV_MARKERS.host],
+    [WEBVIEW_BUNDLE, DEV_MARKERS.webview],
+  ]) {
+    const text = entries.get(String(bundle));
+    for (const marker of markers) {
+      if (!text?.includes(marker))
+        problems.push(`${String(bundle)}: dev marker missing: ${marker}`);
+    }
+  }
+  return problems;
 }
 
 /**
@@ -109,7 +205,8 @@ export function parseArgs(args) {
  * @returns {string} the standard output
  */
 function unzip(args) {
-  const result = spawnSync('unzip', args, { encoding: 'utf8' });
+  // The bundles are some MB: more than the default 1 MiB of output.
+  const result = spawnSync('unzip', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (result.error) {
     throw new Error(`cannot run unzip: ${result.error.message}`);
   }
@@ -133,16 +230,13 @@ function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
     console.error(
-      'usage: node scripts/check-vsix.mjs [--commit <40-character commit SHA>] <file.vsix>',
+      'usage: node scripts/check-vsix.mjs [--dev] [--commit <40-character commit SHA>] <file.vsix>',
     );
     return 1;
   }
-  const { vsixPath, commit } = parsed;
-  const { missing, unexpected } = compareListing(
-    listArchive(vsixPath),
-    REQUIRED_FILES,
-    OPTIONAL_FILES,
-  );
+  const { vsixPath, commit, dev } = parsed;
+  const listing = listArchive(vsixPath);
+  const { missing, unexpected } = compareListing(listing, REQUIRED_FILES, OPTIONAL_FILES);
   for (const name of missing) console.error(`missing: ${name}`);
   for (const name of unexpected) console.error(`unexpected: ${name}`);
   if (missing.length > 0 || unexpected.length > 0) {
@@ -160,6 +254,15 @@ function main() {
   }
   console.log(
     `${vsixPath}: ${commit === undefined ? 'no build commit' : `build commit ${commit}`}`,
+  );
+  const entries = new Map(
+    listing.filter(isScanned).map((name) => [name, unzip(['-p', vsixPath, name])]),
+  );
+  const found = devProblems(entries, dev);
+  for (const problem of found) console.error(`${vsixPath}: ${problem}`);
+  if (found.length > 0) return 1;
+  console.log(
+    `${vsixPath}: ${dev ? 'a dev build: dev commands and markers present' : 'no dev code'}`,
   );
   return 0;
 }

@@ -51,6 +51,12 @@ describe('extensionVersionLabel (the activation log line)', () => {
 
   it('is the plain version without a build commit', () => {
     expect(extensionVersionLabel('0.1.0', undefined)).toBe('0.1.0');
+    expect(extensionVersionLabel('0.1.0', undefined, false)).toBe('0.1.0');
+  });
+
+  it('says dev build in the dev build (SPEC-DIST-06), with or without the commit', () => {
+    expect(extensionVersionLabel('0.1.0', SHA, true)).toBe('0.1.0 (dev build c593eff)');
+    expect(extensionVersionLabel('0.1.0', undefined, true)).toBe('0.1.0 (dev build)');
   });
 });
 
@@ -112,6 +118,20 @@ describe('versionMessage', () => {
     );
   });
 
+  it('says dev build in the dev build (SPEC-DIST-06), with or without the build commit', () => {
+    expect(versionMessage({ ...facts, dev: true }, format)).toBe(
+      'OpenCode extension 0.1.0 (dev build c593eff) · OpenCode server 2.4.3 · VS Code 1.95.0',
+    );
+    expect(versionMessage({ ...facts, dev: true, commit: undefined }, format)).toBe(
+      'OpenCode extension 0.1.0 (dev build) · OpenCode server 2.4.3 · VS Code 1.95.0',
+    );
+  });
+
+  it('does not say dev build for a build that is none: dev false or not given', () => {
+    expect(versionMessage({ ...facts, dev: false }, format)).not.toContain('dev build');
+    expect(versionMessage(facts, format)).not.toContain('dev build');
+  });
+
   it('says the server is not started when no version is known', () => {
     expect(versionMessage({ ...facts, server: undefined }, format)).toBe(
       'OpenCode extension 0.1.0 (build c593eff) · OpenCode server not started · VS Code 1.95.0',
@@ -133,6 +153,7 @@ describe('versionMessage', () => {
   it('passes every text through the translation', () => {
     const german = new Map([
       ['OpenCode extension {0} (build {1})', 'OpenCode-Erweiterung {0} (Build {1})'],
+      ['OpenCode extension {0} (dev build {1})', 'OpenCode-Erweiterung {0} (Dev-Build {1})'],
       ['OpenCode server not started', 'OpenCode-Server nicht gestartet'],
     ]);
     expect(
@@ -141,6 +162,13 @@ describe('versionMessage', () => {
       ),
     ).toBe(
       'OpenCode-Erweiterung 0.1.0 (Build c593eff) · OpenCode-Server nicht gestartet · VS Code 1.95.0',
+    );
+    expect(
+      versionMessage({ ...facts, server: undefined, dev: true }, (message, ...args) =>
+        format(german.get(message) ?? message, ...args),
+      ),
+    ).toBe(
+      'OpenCode-Erweiterung 0.1.0 (Dev-Build c593eff) · OpenCode-Server nicht gestartet · VS Code 1.95.0',
     );
   });
 });

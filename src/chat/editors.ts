@@ -103,6 +103,18 @@ export interface ChatEditorDeps {
   providers?: Pick<ProviderCheck, 'state' | 'onDidChange'>;
   /** The permission broker (SPEC-PERM-02, -08). */
   permissions?: PermissionReplies;
+  /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
+  tap?: ChatTap;
+}
+
+/**
+ * Looks at the messages between the host and the chat editors (SPEC-DIST-06: the protocol log of
+ * the dev build). It may not change a message or keep it. `sessionID` is the session of the chat
+ * editor.
+ */
+export interface ChatTap {
+  toWebview(sessionID: string, message: unknown): void;
+  fromWebview(sessionID: string, message: unknown): void;
 }
 
 const TYPES = new Set([
@@ -163,6 +175,7 @@ class ChatPanel {
     readonly sessionID: string,
     readonly panel: vscode.WebviewPanel,
     flush: (chat: ChatPanel) => void,
+    private readonly tap?: ChatTap,
   ) {
     this.throttle = new Throttle(() => flush(this), PATCH_INTERVAL_MS);
   }
@@ -180,6 +193,13 @@ class ChatPanel {
   }
 
   post(message: HostMessage): void {
+    this.tap?.toWebview(this.sessionID, message);
+    void this.panel.webview.postMessage(message);
+  }
+
+  /** A message that is none of the protocol's, for the dev tools (SPEC-DIST-06). */
+  postRaw(message: object): void {
+    this.tap?.toWebview(this.sessionID, message);
     void this.panel.webview.postMessage(message);
   }
 }
@@ -379,7 +399,7 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   private attach(sessionID: string, panel: vscode.WebviewPanel): ChatPanel {
-    const chat = new ChatPanel(sessionID, panel, (target) => this.flush(target));
+    const chat = new ChatPanel(sessionID, panel, (target) => this.flush(target), this.deps.tap);
     this.panels.set(sessionID, chat);
     this.openEmitter.fire();
     const { webview } = panel;
@@ -464,6 +484,17 @@ export class ChatEditors implements vscode.Disposable {
     return typeof sessionID === 'string'
       ? this.panels.get(sessionID)
       : [...this.panels.values()].find((candidate) => candidate.panel.active);
+  }
+
+  /**
+   * Posts a message that is none of the protocol's to the active chat editor, for the dev tools
+   * (SPEC-DIST-06); false if no chat editor is active or its page is not ready.
+   */
+  postToActive(message: object): boolean {
+    const chat = this.target(undefined);
+    if (!chat?.ready) return false;
+    chat.postRaw(message);
+    return true;
   }
 
   private close(sessionID: unknown): void {
@@ -739,6 +770,7 @@ export class ChatEditors implements vscode.Disposable {
 
   /** A message of the webview: checked first (checks.ts), dropped with a debug line if it fails. */
   private received(chat: ChatPanel, raw: unknown): void {
+    this.deps.tap?.fromWebview(chat.sessionID, raw);
     const checked = checkWebviewMessage(raw, {
       sessionID: chat.sessionID,
       exists: (id) => this.deps.store.session(id) !== undefined,

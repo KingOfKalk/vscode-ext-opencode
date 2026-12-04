@@ -194,6 +194,9 @@ export const mock = {
     await serializer.deserializeWebviewPanel(panel, state);
     return panel;
   },
+  /** The untitled documents `workspace.openTextDocument` made, and those `showTextDocument` showed. */
+  documents: [] as { language?: string; content?: string }[],
+  shownDocuments: [] as { language?: string; content?: string }[],
   /** `env.openExternal` calls, as strings. */
   external: [] as string[],
   clipboard: '',
@@ -231,6 +234,8 @@ export const mock = {
     mock.foldersChanged.dispose();
     mock.commands.clear();
     mock.executed.length = 0;
+    mock.documents.length = 0;
+    mock.shownDocuments.length = 0;
   },
   /** All text of a channel. */
   text(name: string): string {
@@ -313,6 +318,10 @@ export const window = {
     mock.quickPicks.push({ items, options });
     return Promise.resolve(mock.pick?.(items));
   },
+  showTextDocument: (document: { language?: string; content?: string }) => {
+    mock.shownDocuments.push(document);
+    return Promise.resolve(document);
+  },
   showErrorMessage: notify('error'),
   showWarningMessage: notify('warning'),
   showInformationMessage: notify('info'),
@@ -359,6 +368,10 @@ export const workspace = {
     get: <T>(key: string, defaultValue: T): T =>
       mock.settings.has(key) ? (mock.settings.get(key) as T) : defaultValue,
   }),
+  openTextDocument: (options: { language?: string; content?: string }) => {
+    mock.documents.push(options);
+    return Promise.resolve(options);
+  },
   onDidGrantWorkspaceTrust: () => disposable,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
 };
