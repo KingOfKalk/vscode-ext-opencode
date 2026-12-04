@@ -46,13 +46,18 @@
   }
 }
 
+/*
+ * The shield in VS Code's list warning colour, as the ring of an interrupted step: Light Modern's
+ * editor warning colour is 2.9:1 on the pending area, below the 3:1 an icon needs (WCAG 1.4.11,
+ * issue #108); high contrast themes leave the list colour unset and fall back to it.
+ */
 .oc-card-heading {
   display: flex;
   flex-wrap: wrap;
   gap: var(--oc-space-1);
   align-items: center;
   margin: 0 0 var(--oc-space-1);
-  color: var(--vscode-editorWarning-foreground);
+  color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 }
 
 .oc-card-action {

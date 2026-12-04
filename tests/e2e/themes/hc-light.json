@@ -1,5 +1,5 @@
 {
-  "$comment": "Variables of the chat editor in VS Code theme Light High Contrast (extensions/theme-defaults/themes/hc_light.json, whose colours set none of them): the hcLight defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749; a colour with transparency as VS Code writes it (rgba). --vscode-checkbox-* are the dropdown.* defaults, gitDecoration.* the highContrastLight defaults of the git extension (extensions/git/package.json). Not set, as VS Code leaves them (their hcLight default is null): `unset`.",
+  "$comment": "Variables of the chat editor in VS Code theme Light High Contrast (extensions/theme-defaults/themes/hc_light.json, whose colours set none of them): the hcLight defaults of the colour registry, at microsoft/vscode commit 580c6898801f2febf379fb219e4b398defe13749; a colour with transparency as VS Code writes it (rgba). --vscode-checkbox-* are the dropdown.* defaults, gitDecoration.* the highContrastLight defaults of the git extension (extensions/git/package.json). --vscode-contrastActiveBorder is focusBorder, its registry default (as toolbar.hoverOutline and list.hoverOutline, VS Code's dashed hover outline). Not set, as VS Code leaves them (their hcLight default is null): `unset`.",
   "variables": {
     "--vscode-button-background": "#0F4A85",
     "--vscode-button-border": "#0F4A85",
@@ -10,6 +10,7 @@
     "--vscode-checkbox-background": "#FFFFFF",
     "--vscode-checkbox-border": "#0F4A85",
     "--vscode-checkbox-foreground": "#292929",
+    "--vscode-contrastActiveBorder": "#006BBD",
     "--vscode-contrastBorder": "#0F4A85",
     "--vscode-debugIcon-stopForeground": "#A1260D",
     "--vscode-debugTokenExpression-name": "#292929",

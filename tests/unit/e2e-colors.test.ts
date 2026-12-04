@@ -7,6 +7,9 @@ import {
   computedOf,
   coloursIn,
   contrastRatio,
+  hexOf,
+  iconContrast,
+  type IconLook,
   isAllowedColour,
   loudPalette,
   parseComputed,
@@ -60,6 +63,17 @@ describe('real themes', () => {
     expect(lightModern.unset).toContain('--vscode-contrastBorder');
     expect(hcDark.variables['--vscode-contrastBorder']).toBeDefined();
     expect(hcLight.variables['--vscode-contrastBorder']).toBeDefined();
+  });
+
+  it('set the colour of the hover line only in high contrast, where it is the focus colour', () => {
+    // contrastActiveBorder: null outside high contrast, focusBorder in it (issue #108).
+    expect(darkModern.unset).toContain('--vscode-contrastActiveBorder');
+    expect(lightModern.unset).toContain('--vscode-contrastActiveBorder');
+    for (const theme of [hcDark, hcLight]) {
+      expect(theme.variables['--vscode-contrastActiveBorder']).toBe(
+        theme.variables['--vscode-focusBorder'],
+      );
+    }
   });
 });
 
@@ -150,5 +164,79 @@ describe('contrast of an icon (issue #107)', () => {
     const hovered = backgroundOf(['rgba(90, 93, 94, 0.31)', 'rgb(43, 43, 43)']);
     expect(hovered.r).toBeGreaterThan(43);
     expect(hovered.r).toBeLessThan(90);
+  });
+});
+
+describe('contrast of every icon (issue #108)', () => {
+  /** An icon drawn in `colour` on `layers`, fully opaque, in an active control. */
+  const icon = (colour: string, layers: string[], more: Partial<IconLook> = {}): IconLook => ({
+    id: 'chat.tool-icon',
+    colour,
+    layers,
+    opacity: 1,
+    hidden: false,
+    inert: false,
+    ...more,
+  });
+
+  it('writes a colour as axe does, #rrggbb in lower case', () => {
+    expect(hexOf({ r: 191, g: 136, b: 3, a: 1 })).toBe('#bf8803');
+    expect(hexOf({ r: 127.5, g: 0, b: 255, a: 1 })).toBe('#8000ff');
+  });
+
+  it('passes an icon at 3:1 or more, and fails one below', () => {
+    // Light Modern: the shield in the editor warning colour on the pending area, then in the list
+    // warning colour (permission.css).
+    expect(iconContrast(icon('rgb(191, 136, 3)', ['rgb(248, 248, 248)']))).toEqual({
+      id: 'chat.tool-icon',
+      outcome: 'below',
+      fg: '#bf8803',
+      bg: '#f8f8f8',
+      ratio: 2.93,
+    });
+    expect(iconContrast(icon('rgb(133, 95, 0)', ['rgb(248, 248, 248)'])).outcome).toBe('passes');
+  });
+
+  it('lays the glyph and the backgrounds over each other as the browser draws them', () => {
+    // High Contrast Dark: the description colour (white at 70 %) on transparent layers over black.
+    const result = iconContrast(
+      icon('rgba(255, 255, 255, 0.7)', ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', 'rgb(0, 0, 0)']),
+    );
+    expect(result).toMatchObject({ outcome: 'passes', fg: '#b3b3b3', bg: '#000000' });
+    // No opaque layer: the page's white below.
+    expect(iconContrast(icon('rgb(0, 0, 0)', []))).toMatchObject({ bg: '#ffffff', ratio: 21 });
+  });
+
+  it('does not measure an icon that is not drawn, and exempts one in an inactive control', () => {
+    expect(iconContrast(icon('rgb(0, 0, 0)', [], { hidden: true })).outcome).toBe('hidden');
+    // Copy before the pointer is over its code block: opacity 0.
+    expect(iconContrast(icon('rgb(0, 0, 0)', [], { opacity: 0 })).outcome).toBe('hidden');
+    // Stop while a Stop is under way: half opacity, inert. Measured for the report at full opacity,
+    // and named so: `unfaded`, never `ratio`, which would overstate what is drawn.
+    expect(
+      iconContrast(icon('rgb(0, 0, 0)', ['rgb(255, 255, 255)'], { opacity: 0.5, inert: true })),
+    ).toEqual({
+      id: 'chat.tool-icon',
+      outcome: 'exempt',
+      fg: '#000000',
+      bg: '#ffffff',
+      unfaded: 21,
+      opacity: 0.5,
+    });
+    // Inert at full opacity: what is drawn, as `ratio`.
+    expect(iconContrast(icon('rgb(0, 0, 0)', [], { inert: true }))).toMatchObject({
+      outcome: 'exempt',
+      ratio: 21,
+    });
+  });
+
+  it('fails an icon drawn faded outside an inactive control: its colour cannot be told', () => {
+    const faded = iconContrast(icon('rgb(0, 0, 0)', [], { opacity: 0.5 }));
+    expect(faded).toMatchObject({ outcome: 'faded', unfaded: 21, opacity: 0.5 });
+    expect(faded.ratio).toBeUndefined();
+  });
+
+  it('fails loudly on a colour it cannot read', () => {
+    expect(() => iconContrast(icon('currentcolor', []))).toThrow('chat.tool-icon');
   });
 });

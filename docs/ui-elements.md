@@ -280,7 +280,7 @@ One card with every part, one card for several requests, the deny confirmation a
 | --- | --- | --- | --- | --- |
 | `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (with ", from subagent X" for a subagent's request), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `confirming` |
 | `chat.permission-heading` | Card heading | permission card | the tool, the count of a card of several, and who asks | – |
-| `chat.permission-icon` | Card icon | card heading | a shield | – |
+| `chat.permission-icon` | Card icon | card heading | a shield, in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
 | `chat.permission-action` | Card tool | card heading | the tool that asks (shell, edit, read, ...) | – |
 | `chat.permission-count` | Card count | card heading, on a card of several requests | "N requests" (#98) | – |
 | `chat.permission-subagent` | Card subagent | card heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03) | – |
