@@ -116,6 +116,15 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     // Read, modify, write keeps both keys.
     await patch({ metadata: { ...(await metadata()), ...modes, ...grants } });
     expect(await metadata()).toEqual({ a: { y: 2 }, ...modes, ...grants });
+    // The stream is not ordered with the API responses (#41): wait for the last of the five events
+    // before listing them all.
+    await stream.waitFor(
+      'the last metadata update',
+      (event) =>
+        event.type === 'session.metadata.updated' &&
+        event.data.metadata.a?.y === 2 &&
+        'vscodeExt.modes' in event.data.metadata,
+    );
     const events = stream.events
       .filter((event) => event.type === 'session.metadata.updated')
       .map((event) => event.data.metadata);
