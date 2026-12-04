@@ -43,6 +43,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `continueInterrupted`, `ViewSession.continuable`, the result `continue`; SPEC-INST-07): they show
  * only for the status `interrupted`, which no older host sets, and an older webview shows the
  * status in the header as before.
+ * Still 3 with the form cards (`ViewPending.fields`, `CommandMessage.form`, `answer`, `reason`, the
+ * result `form`, `ChatStrings.form`, `ViewTool.questions`; SPEC-PERM-05, #84): no release had 3
+ * without them.
  */
 export const PROTOCOL = 3;
 
@@ -172,16 +175,16 @@ export interface ChatStrings {
   retrying: string;
   /**
    * "Permission needed: {0}" (a permission card's name and announcement) and "Question waiting:
-   * {0}" (the read-only question notice until #84).
+   * {0}" (a form card's, SPEC-PERM-05).
    */
   pendingPermission: string;
   pendingQuestion: string;
-  /** What the user can do about a pending question this version cannot answer. */
-  pendingNote: string;
   /** "{0} requests are waiting": the pending area with more than three requests (SPEC-PERM-08). */
   pendingCount: string;
   /** The parts of a permission card (SPEC-PERM-02). */
   permission: PermissionStrings;
+  /** The parts of a form card and of a question in the history (SPEC-PERM-05). */
+  form: FormStrings;
   /**
    * The note a tool call keeps when its request went without an answer here (SPEC-PERM-08), or
    * was approved automatically (unattended, SPEC-PERM-04).
@@ -247,6 +250,55 @@ export interface PermissionStrings {
   noteAnnouncement: string;
 }
 
+/** The texts of a form card (SPEC-PERM-05). `{0}` is filled in by the webview. */
+export interface FormStrings {
+  /** "Questions": the heading of the form of the `question` tool, whatever OpenCode titles it. */
+  questions: string;
+  /** "Submit": sends the answers. */
+  submit: string;
+  /** Dismiss with a reason: the agent gets it and goes on. */
+  dismiss: string;
+  /** Dismiss without a reason: the turn stops (decision 19). */
+  dismissAndStop: string;
+  /** The label of the reason field of Dismiss. */
+  reason: string;
+  /** What the two Dismiss buttons do, below the reason field. */
+  dismissHint: string;
+  /** The same on the card of a subagent's form: it stops the subagent's turn. */
+  dismissHintSubagent: string;
+  /** "Own answer": the choice and the text field of a field that takes one (`custom`). */
+  ownAnswer: string;
+  /** "(required)" after the title of a required field. */
+  required: string;
+  /** Why an answer cannot go, shown at its field: a required field without an answer. */
+  requiredError: string;
+  /** Not a number. */
+  numberError: string;
+  /** Not a whole number. */
+  integerError: string;
+  /** "At least {0}." and "At most {0}.": outside the field's range. */
+  minimumError: string;
+  maximumError: string;
+  /** "At least {0} characters." and "At most {0} characters.". */
+  minLengthError: string;
+  maxLengthError: string;
+  /** "Choose at least {0}." and "Choose at most {0}.". */
+  minItemsError: string;
+  maxItemsError: string;
+  /** "The answers are too long: {0} characters at most." */
+  tooLong: string;
+  /** A field of type `external`: it is answered outside the chat editor. */
+  external: string;
+  /** "Unanswered": a question of the history the user left empty. */
+  unanswered: string;
+  /** "Your answer": the label of the answer to a question in the history. */
+  answer: string;
+  /** "Question: {0}": a note said in the polite live region, {0} the note. */
+  noteAnnouncement: string;
+  /** Submit or Dismiss from the Command Palette on a permission card, or Allow or Deny on a form. */
+  notOffered: string;
+}
+
 /** The notes of SPEC-PERM-08 and of unattended mode, SPEC-PERM-04 (`PermissionNote` of the store). */
 export type ViewPermissionNote =
   'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended';
@@ -295,8 +347,8 @@ export interface ViewSession {
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
   retry?: ViewRetry;
   /**
-   * Permission requests and questions the session or one of its subagents waits for, oldest
-   * first: a card per permission request (SPEC-PERM-02); questions are named read-only until #84.
+   * Permission requests and forms the session or one of its subagents waits for, oldest first: a
+   * card per permission request (SPEC-PERM-02) and per form or set of questions (SPEC-PERM-05).
    */
   pending?: ViewPending[];
   /**
@@ -318,15 +370,15 @@ export interface ViewRetry {
   remainingMs: number;
 }
 
-/** A permission request or a question that waits for the user. */
+/** A permission request, or a form (the questions of the `question` tool), that waits for the user. */
 export interface ViewPending {
-  /** The request, or the first request of a card of several (#98). */
+  /** The request, or the first request of a card of several (#98), or the form. */
   id: string;
   kind: 'permission' | 'question';
   /**
    * What it is about, cut to 200 characters: the action and its resources (of all the requests of
-   * the card), or the title of the question. The name of a card of one request and its
-   * announcement.
+   * the card); of a form its title, of the questions of the `question` tool the first question.
+   * The name of a card of one request and its announcement.
    */
   text: string;
   /**
@@ -369,8 +421,105 @@ export interface ViewPending {
    * means the card has the whole step.
    */
   step?: ViewStepRequest[];
-  /** A reply to a request of the card is on its way, or waits for its turn: the card waits. */
+  /** A reply to a request of the card, or the answer to the form, is on its way: the card waits. */
   sending?: true;
+  /**
+   * A form: the questions of the `question` tool (`metadata.kind` `question`), headed "Questions"
+   * whatever OpenCode titles them. Never set means another form (MCP elicitation).
+   */
+  questions?: true;
+  /** A form: its fields in order, the first `MAX_FORM_FIELDS` (SPEC-PERM-05). */
+  fields?: ViewFormField[];
+  /** How many fields there are after `fields`; never set means none. */
+  moreFields?: number;
+}
+
+/** A choice of a form field (SPEC-PERM-05): `value` is what the answer sends, `label` what shows. */
+export interface ViewFormOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+/** A condition of a field (`when`): the answer of the field `key` is (`eq`) or is not (`neq`) `value`. */
+export interface ViewFormWhen {
+  key: string;
+  op: 'eq' | 'neq';
+  value: string | number | boolean;
+}
+
+/** What every field but `external` has. */
+interface ViewFormFieldBase {
+  /** The key of its answer (`q0`, `q1`, ... for questions). */
+  key: string;
+  /** Its label: of a question, the question's header. */
+  title?: string;
+  /** What it asks: of a question, the question itself. */
+  description?: string;
+  required?: true;
+  /** Never shown; its default goes with the answer. */
+  hidden?: true;
+  /** It shows, and is answered, only while all of these hold; never set means always. */
+  when?: ViewFormWhen[];
+}
+
+/** The choices of a field: the first `MAX_FORM_OPTIONS`, and how many more there are. */
+interface ViewFormChoices {
+  options?: ViewFormOption[];
+  moreOptions?: number;
+  /** An own answer besides the choices (a question always takes one). */
+  custom?: true;
+}
+
+/**
+ * A field of a form (SPEC-PERM-05, the `Form` schema of 2.4.x): `string` (a text, multi-line; with
+ * `options` a single choice, plus an own answer if `custom`), `number` and `integer` (checked as
+ * typed), `boolean` (a checkbox), `multiselect` (checkboxes; a single choice if `maxItems` is 1),
+ * `external` (answered outside: its description and an http(s) link).
+ */
+export type ViewFormField =
+  | (ViewFormFieldBase &
+      ViewFormChoices & {
+        type: 'string';
+        placeholder?: string;
+        minLength?: number;
+        maxLength?: number;
+        default?: string;
+      })
+  | (ViewFormFieldBase & {
+      type: 'number' | 'integer';
+      minimum?: number;
+      maximum?: number;
+      default?: number;
+    })
+  | (ViewFormFieldBase & { type: 'boolean'; default?: boolean })
+  | (ViewFormFieldBase &
+      ViewFormChoices & {
+        type: 'multiselect';
+        minItems?: number;
+        maxItems?: number;
+        default?: string[];
+      })
+  | {
+      type: 'external';
+      key: string;
+      title?: string;
+      description?: string;
+      /** The link, if it is http(s). */
+      url?: string;
+    };
+
+/** The answer to one field, as OpenCode takes it. */
+export type FormValue = string | number | boolean | string[];
+
+/** A question of the `question` tool as its block in the history shows it (SPEC-PERM-05). */
+export interface ViewQuestion {
+  /** Its header. */
+  title?: string;
+  /** The question. */
+  text: string;
+  /** The answer, once the call completed (`metadata.answers`): empty when left unanswered. */
+  answers?: string[];
 }
 
 /** Another pending request of a card's step. */
@@ -454,10 +603,17 @@ export interface ViewTool {
    */
   subagent?: ViewSubagentStatus;
   /**
-   * Its permission request went without an answer from this window (SPEC-PERM-08). On a
+   * Its permission request or form went without an answer from this window (SPEC-PERM-08). On a
    * `subagent` row: the latest such note of its child session (SPEC-SUB-03).
    */
   permissionNote?: ViewPermissionNote;
+  /**
+   * A `question` call: its questions, the first `MAX_FORM_FIELDS`, with the answers once it
+   * completed (SPEC-PERM-05). The block shows them below its row.
+   */
+  questions?: ViewQuestion[];
+  /** How many questions there are after `questions`; never set means none. */
+  moreQuestions?: number;
 }
 
 /**
@@ -562,9 +718,9 @@ export interface AddDraftMessage {
 /**
  * What a command of the webview does in it (FR-UI-01). `send`: the webview posts its draft as a
  * `send` message (SPEC-CHAT-05), unless sending is not possible now. `focusNext`: the focus goes
- * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowAndSave`, `deny`: the card that has
- * the focus answers as if its button was clicked; without a focused card, the first card gets
- * the focus and nothing is answered.
+ * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowAndSave`, `deny`, `submitForm`,
+ * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
+ * focused card, the first card gets the focus and nothing is answered.
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -575,7 +731,9 @@ export type WebviewRunAction =
   | 'focusNext'
   | 'allowOnce'
   | 'allowAndSave'
-  | 'deny';
+  | 'deny'
+  | 'submitForm'
+  | 'dismissForm';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -595,7 +753,7 @@ export interface RunMessage {
 }
 
 /** What a `result` reports on. */
-export type ResultAction = 'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval';
+export type ResultAction = 'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -614,6 +772,10 @@ export interface ResultMessage {
    * still clears it from its draft (SPEC-CHAT-06).
    */
   text?: string;
+  /** Of a form answer (`form`): the form (SPEC-PERM-05). */
+  form?: string;
+  /** Of a form answer OpenCode refused: the field it named; the card shows `error` there. */
+  field?: string;
 }
 
 export type HostMessage =
@@ -681,6 +843,15 @@ export interface CommandMessage {
   step?: string[];
   /** The approval mode the user chose in the picker (SPEC-PERM-04). */
   mode?: ViewApprovalMode;
+  /** The form to answer or dismiss (SPEC-PERM-05); it must be pending in the session tree. */
+  form?: string;
+  /**
+   * Submit: the answer per field key, at most `MAX_FORM_FIELDS` keys and `MAX_ANSWER_LENGTH`
+   * characters in all. User content: never logged (SPEC-PLAT-04).
+   */
+  answer?: Record<string, FormValue>;
+  /** Dismiss: the reason for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
+  reason?: string;
 }
 
 /**
@@ -758,9 +929,10 @@ export interface WebviewAction {
    * The argument of the command message: the code to copy, the block it acts on, the failed
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
-   * mode chosen (`mode`).
+   * mode chosen (`mode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
+   * and an optional `reason`).
    */
-  arg?: 'text' | 'block' | 'message' | 'request' | 'denial' | 'mode';
+  arg?: 'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -820,7 +992,7 @@ export const WEBVIEW_ACTIONS = {
   /** Stops the session and its running subagents (SPEC-CHAT-07, SPEC-SUB-05). */
   cancel: {
     command: COMMANDS.chatCancel,
-    elements: ['chat.stop', 'chat.activity-stop', 'chat.pending-stop'],
+    elements: ['chat.stop', 'chat.activity-stop'],
     needsSession: true,
   },
   /** Sends the user message of a failed answer again (SPEC-CHAT-16). */
@@ -890,6 +1062,25 @@ export const WEBVIEW_ACTIONS = {
     arg: 'denial',
     run: 'deny',
   },
+  /** Submit of a form card: replies its answers (SPEC-PERM-05). */
+  submitForm: {
+    command: COMMANDS.pendingSubmitForm,
+    elements: ['chat.form-submit'],
+    needsSession: true,
+    arg: 'answer',
+    run: 'submitForm',
+  },
+  /**
+   * Dismiss of a form card: "Dismiss and stop" without a reason (the turn ends), "Dismiss" with one
+   * (the agent gets it and goes on; SPEC-PERM-05, decision 19).
+   */
+  dismissForm: {
+    command: COMMANDS.pendingDismissForm,
+    elements: ['chat.form-dismiss'],
+    needsSession: true,
+    arg: 'dismissal',
+    run: 'dismissForm',
+  },
   /**
    * An option of the approval mode picker (SPEC-PERM-01, -04): sets the mode of the session; the
    * host asks first when unattended would approve pending requests.
@@ -924,3 +1115,18 @@ export const MAX_FEEDBACK_LENGTH = 10_000;
  * turn.
  */
 export const MAX_STEP = 1000;
+
+/**
+ * A form card shows at most this many fields, and a question's block in the history this many
+ * questions: more is no form a person fills in. An answer names no more keys.
+ */
+export const MAX_FORM_FIELDS = 100;
+
+/** A field shows at most this many choices, then "and N more". */
+export const MAX_FORM_OPTIONS = 1000;
+
+/**
+ * The texts of an answer are at most this long in all (in UTF-16 units, as a message to send): a
+ * bound on what untrusted webview input can make the host send. The card says so.
+ */
+export const MAX_ANSWER_LENGTH = MAX_PROMPT_LENGTH;

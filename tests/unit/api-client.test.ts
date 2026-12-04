@@ -151,6 +151,36 @@ describe('requests (SPEC-API-01)', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('answers a form on the route of its session, and dismisses it with or without a reason (SPEC-PERM-05)', async () => {
+    const { api, calls } = client([
+      json(204, undefined),
+      json(204, undefined),
+      json(204, undefined),
+      json(409, { _tag: 'FormAlreadySettledError', message: 'Form already settled' }),
+    ]);
+    await api.replyForm('ses_c', 'frm/1', { q0: 'B', n: 2, m: ['x'] });
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://127.0.0.1:4000/api/session/ses_c/form/frm%2F1/reply',
+      body: JSON.stringify({ answer: { q0: 'B', n: 2, m: ['x'] } }),
+    });
+    await api.cancelForm('ses_c', 'frm_1', 'Not now & later');
+    expect(calls[1]).toMatchObject({
+      method: 'DELETE',
+      url: 'http://127.0.0.1:4000/api/session/ses_c/form/frm_1?message=Not+now+%26+later',
+    });
+    await api.cancelForm('ses_c', 'frm_2', '');
+    expect(calls[2]).toMatchObject({
+      method: 'DELETE',
+      url: 'http://127.0.0.1:4000/api/session/ses_c/form/frm_2',
+    });
+    await expect(api.cancelForm('ses_c', 'frm_3')).rejects.toMatchObject({
+      status: 409,
+      type: 'FormAlreadySettledError',
+    });
+    expect(calls).toHaveLength(4);
+  });
+
   it('reads an empty answer (204) as undefined', async () => {
     const { api } = client([json(204, undefined)]);
     expect(
@@ -315,5 +345,22 @@ describe('logging (SPEC-PLAT-04)', () => {
     expect(text).not.toContain('secret plan');
     expect(text).not.toContain(AUTH);
     expect(text).not.toContain('sk-abc');
+  });
+
+  it('never logs an answer or the reason of a dismiss (SPEC-PERM-05)', async () => {
+    const lines: string[] = [];
+    const logger = new Logger({
+      trace: (m) => lines.push(`trace ${m}`),
+      debug: (m) => lines.push(`debug ${m}`),
+      info: (m) => lines.push(`info ${m}`),
+      warn: (m) => lines.push(`warn ${m}`),
+      error: (m) => lines.push(`error ${m}`),
+    });
+    const { api } = client([json(204, undefined), json(204, undefined)], { log: logger });
+    await api.replyForm('ses_1', 'frm_1', { q0: 'the secret answer' });
+    await api.cancelForm('ses_1', 'frm_2', 'the secret reason');
+    expect(lines[0]).toMatch(/^debug POST \/api\/session\/ses_1\/form\/frm_1\/reply 204 \d+ ms$/);
+    expect(lines[1]).toMatch(/^debug DELETE \/api\/session\/ses_1\/form\/frm_2 204 \d+ ms$/);
+    expect(lines.join('\n')).not.toMatch(/secret/);
   });
 });

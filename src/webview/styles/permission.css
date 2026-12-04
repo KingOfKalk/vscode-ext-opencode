@@ -7,10 +7,10 @@
 /*
  * With many requests the cards scroll below the count, so the input box stays in view (#98): the
  * area is at most a few lines high, and less in a short window, where it gives way to the input box
- * (`.oc-input-area` is a column whose other rows keep their height). The count and the Stop of a
- * question stay outside the scrolling part. In a window too short for even that (a long draft, a
- * question and cards), the cards keep a few lines and the whole area scrolls: nothing of it ever
- * spills under the input box, and a card or button that gets the focus scrolls into view.
+ * (`.oc-input-area` is a column whose other rows keep their height). The count stays outside the
+ * scrolling part. In a window too short for even that (a long draft and cards), the cards keep a
+ * few lines and the whole area scrolls: nothing of it ever spills under the input box, and a card
+ * or button that gets the focus scrolls into view.
  */
 .oc-pending {
   display: flex;

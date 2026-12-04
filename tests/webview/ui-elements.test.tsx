@@ -9,6 +9,7 @@ import type {
   HostMessage,
   InitMessage,
   ViewMessage,
+  ViewPending,
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
@@ -111,6 +112,37 @@ const MARKDOWN = [
   '```',
 ].join('\n');
 const LONG = Array.from({ length: 201 }, () => 'line').join('\n');
+/** A form of a subagent with every type of field (SPEC-PERM-05), cut after its fields. */
+const FORM: ViewPending = {
+  id: 'frm_2',
+  kind: 'question',
+  text: 'Set up',
+  subagent: 'explore',
+  moreFields: 2,
+  fields: [
+    { type: 'string', key: 'name', title: 'Name', description: 'Yours', required: true },
+    { type: 'number', key: 'count', title: 'Count' },
+    { type: 'boolean', key: 'sure', title: 'Sure' },
+    {
+      type: 'string',
+      key: 'pick',
+      title: 'Pick',
+      options: [{ value: 'a', label: 'A', description: 'The first' }],
+      moreOptions: 3,
+      custom: true,
+    },
+    { type: 'multiselect', key: 'many', title: 'Many', options: [{ value: 'x', label: 'X' }] },
+    { type: 'external', key: 'web', title: 'Sign in', url: 'https://opencode.ai/' },
+  ],
+};
+/** The questions of the `question` tool: one field each. */
+const QUESTIONS: ViewPending = {
+  id: 'frm_1',
+  kind: 'question',
+  text: 'Which one?',
+  questions: true,
+  fields: [{ type: 'string', key: 'q0', description: 'Which one?', options: [], custom: true }],
+};
 const MESSAGES: ViewMessage[] = [
   { id: 'msg_u', role: 'user', text: 'Hi' },
   assistant('msg_s', {
@@ -140,6 +172,16 @@ const MESSAGES: ViewMessage[] = [
       ...(['answered-elsewhere', 'withdrawn', 'saved-approval', 'unattended'] as const).map(
         (permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote }),
       ),
+      // The questions of a `question` call with their answers (SPEC-PERM-05).
+      tool('q1', 'completed', {
+        name: 'question',
+        icon: 'comment-discussion',
+        questions: [
+          { title: 'Pick', text: 'Which one?', answers: ['A'] },
+          { text: 'And?', answers: [] },
+        ],
+        moreQuestions: 1,
+      }),
     ],
   }),
   assistant('msg_i', {
@@ -249,10 +291,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     protocol: PROTOCOL,
     session: session({
       busy: true,
-      pending: [
-        { id: 'per_1', kind: 'permission', text: 'read .env' },
-        { id: 'frm_1', kind: 'question', text: 'Which one?' },
-      ],
+      pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }, QUESTIONS],
     }),
   },
   // Connected, four requests (the count): a card with everything, a deny of its step asked in
@@ -293,17 +332,26 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           targets: ['a.ts', 'b.ts'],
           moreTargets: 3,
         },
-        { id: 'frm_1', kind: 'question', text: 'Which one?' },
+        QUESTIONS,
+        FORM,
       ],
     }),
   },
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.permission-deny"]')?.click(),
+  // Submit without the required name: the field shows its error (invalid).
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="frm_2"] [data-oc-id="chat.form-submit"]')
+      ?.click(),
   {
     type: 'patch',
     protocol: PROTOCOL,
     session: session({
       busy: true,
-      pending: [{ id: 'per_1', kind: 'permission', text: 'npm test', sending: true }],
+      pending: [
+        { id: 'per_1', kind: 'permission', text: 'npm test', sending: true },
+        { ...FORM, sending: true },
+      ],
     }),
   },
   // Only subagents work: Stop in the activity row. Then a Stop under way, in all three places.
@@ -314,7 +362,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     session: session({
       subagents: 1,
       stopping: true,
-      pending: [{ id: 'frm_1', kind: 'question', text: 'Which one?' }],
+      pending: [QUESTIONS],
     }),
   },
   { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, stopping: true }) },

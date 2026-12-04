@@ -16,7 +16,7 @@ import type {
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
-import { expandTools, readCard, type Step } from './fixtures';
+import { expandTools, QUESTION, readCard, type Step } from './fixtures';
 
 const strings = chatStrings((key, ...args) =>
   key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
@@ -178,12 +178,6 @@ const card = (n: number, extra: Partial<ViewPending> = {}): ViewPending => ({
   ...extra,
 });
 
-const question: ViewPending = {
-  id: 'que_1',
-  kind: 'question',
-  text: 'Which branch should the fix go to?',
-};
-
 // One list of steps per image.
 
 /** The whole page, with something waiting for the user. */
@@ -197,7 +191,7 @@ export const OVERVIEW: Step[] = [
           targets: ['npm test'],
           patterns: ['npm test *'],
         }),
-        question,
+        QUESTION,
       ]),
       messages: [
         user('msg_1', 'Clean the build directory and test'),
@@ -561,15 +555,15 @@ export const PERMISSION_MANY: Step[] = [
   ),
 ];
 
-/** A question, OpenCode's retry countdown and Stop. */
-export const PENDING_QUESTION: Step[] = [
+/** The questions of the `question` tool while OpenCode retries by itself (SPEC-PERM-05). */
+export const FORM_QUESTIONS: Step[] = [
   send(
-    'a question waits, OpenCode retries',
+    'questions wait, OpenCode retries',
     init({
       session: session({
         ...WORKING,
         retry: { attempt: 2, remainingMs: 30_000 },
-        pending: [question],
+        pending: [QUESTION],
       }),
       messages: [
         user('msg_1', 'Fix it'),
@@ -578,6 +572,116 @@ export const PENDING_QUESTION: Step[] = [
     }),
   ),
 ];
+
+/**
+ * A form of a subagent with every type of field (SPEC-PERM-05), Submitted without its required
+ * field: the error at the field.
+ */
+export const FORM_CARD: Step[] = [
+  send(
+    'a form with every type of field',
+    init({
+      session: session({
+        ...WORKING,
+        pending: [
+          {
+            id: 'frm_1',
+            kind: 'question',
+            text: 'Deploy settings',
+            subagent: 'deploy',
+            moreFields: 2,
+            fields: [
+              {
+                type: 'string',
+                key: 'name',
+                title: 'Release name',
+                description: 'Shown in the changelog.',
+                required: true,
+              },
+              { type: 'integer', key: 'replicas', title: 'Replicas', minimum: 1, default: 2 },
+              { type: 'boolean', key: 'canary', title: 'Canary first', default: true },
+              {
+                type: 'multiselect',
+                key: 'regions',
+                title: 'Regions',
+                options: [
+                  { value: 'eu', label: 'Europe' },
+                  { value: 'us', label: 'United States', description: 'Two zones' },
+                ],
+                default: ['eu'],
+              },
+              {
+                type: 'external',
+                key: 'approve',
+                title: 'Approval',
+                description: 'Approve the release in the dashboard.',
+                url: 'https://example.com/approve',
+              },
+            ],
+          },
+        ],
+      }),
+      messages: [
+        user('msg_1', 'Deploy it'),
+        assistant('msg_2', [text('Asking the deploy agent.')], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Submit was clicked without the release name',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.form-submit"]').click();
+      await expect(page.locator('[data-oc-id="chat.form-field-error"]')).toBeVisible();
+    },
+  },
+];
+
+/** The answers to the questions are on their way. */
+export const FORM_SENDING: Step[] = [
+  send(
+    'the answers are on their way',
+    init({
+      session: session({ ...WORKING, pending: [{ ...QUESTION, sending: true }] }),
+      messages: [user('msg_1', 'Fix it'), assistant('msg_2', [], { streaming: true })],
+    }),
+  ),
+];
+
+/** Answered questions at their place in the history, one left unanswered (SPEC-PERM-05). */
+export const FORM_ANSWERED: Step[] = [
+  send(
+    'questions answered',
+    init({
+      session: session(),
+      messages: [
+        user('msg_1', 'Fix it'),
+        assistant('msg_2', [
+          tool({
+            id: 'call_q',
+            name: 'question',
+            status: 'completed',
+            icon: 'comment-discussion',
+            duration: 9400,
+            questions: [
+              {
+                title: 'Branch',
+                text: 'Which branch should the fix go to?',
+                answers: ['main'],
+              },
+              { title: 'Tests', text: 'Run the slow tests too?', answers: [] },
+            ],
+            moreQuestions: 1,
+          }),
+          text('The fix goes to main.'),
+        ]),
+      ],
+    }),
+  ),
+];
+
+/** The pending area as high as the form, for its picture: it would scroll after 16 lines. */
+export const TALL_PENDING =
+  '[data-oc-id="chat.pending-area"], [data-oc-id="chat.pending-cards"] { max-height: none; }';
 
 /** Failed answers: authentication, a context overflow, an answer the provider cut off. */
 export const ERRORS: Step[] = [

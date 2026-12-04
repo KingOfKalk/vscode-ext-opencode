@@ -47,6 +47,15 @@ export function restoredState(value: unknown): Partial<SavedState> {
   return restored;
 }
 
+/** OpenCode refused the answer to a field of a form (`result` of `form` with `field`). */
+export interface FormError {
+  form: string;
+  field?: string;
+  text: string;
+  /** Counts the refusals, so that the same one again shows again. */
+  count: number;
+}
+
 /** `{0}` and on in a text of `ChatStrings`. */
 export function format(template: string, ...args: string[]): string {
   return template.replace(/\{(\d+)\}/g, (match, index: string) => args[Number(index)] ?? match);
@@ -87,6 +96,8 @@ export class ChatState {
   sentText: string | undefined;
   /** Why the last send, stop or retry failed, until the next one works. */
   readonly actionError = signal<string | undefined>(undefined);
+  /** OpenCode's refusal of the answer to a form field (SPEC-PERM-05): its card shows it there. */
+  readonly formError = signal<FormError | undefined>(undefined);
   /** A Retry or "Compact and retry" is on its way; its `result` ends it. Its buttons wait. */
   readonly retrying = signal(false);
   /** A Continue of an interrupted session is on its way (SPEC-INST-07); its `result` ends it. */
@@ -196,6 +207,22 @@ export class ChatState {
           }
           if (typed.action === 'retry') this.retrying.value = false;
           if (typed.action === 'continue') this.continuing.value = false;
+          // SPEC-PERM-05: OpenCode refused the answer to a field; the card shows it there.
+          if (
+            typed.action === 'form' &&
+            !typed.ok &&
+            typeof typed.form === 'string' &&
+            typeof typed.field === 'string'
+          ) {
+            this.formError.value = {
+              form: typed.form,
+              field: typed.field,
+              text: typed.error ?? '',
+              count: (this.formError.peek()?.count ?? 0) + 1,
+            };
+            this.actionError.value = undefined;
+            return;
+          }
           this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
         });
         return true;

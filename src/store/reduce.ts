@@ -456,14 +456,17 @@ const REDUCERS: Record<string, Reducer> = {
       isRecord(context.data.form) ? parseForm(context.data.form) : undefined,
     );
     context.state.forms.set(form.id, form);
+    // The `question` call waits for the form: its row says so (SPEC-PERM-05, #94).
+    context.state.touchRequestRow(form);
     context.state.touch('forms', form.sessionID);
   },
+  // The answer of `form.replied` is user content: the store never keeps it (SPEC-PLAT-04).
   'form.replied': (context) => {
-    context.state.forms.delete(need(context, 'id', str(context.data.id)));
+    context.state.settleForm(need(context, 'id', str(context.data.id)), 'replied');
     context.state.touch('forms', str(context.data.sessionID));
   },
   'form.cancelled': (context) => {
-    context.state.forms.delete(need(context, 'id', str(context.data.id)));
+    context.state.settleForm(need(context, 'id', str(context.data.id)), 'cancelled');
     context.state.touch('forms', str(context.data.sessionID));
   },
 };

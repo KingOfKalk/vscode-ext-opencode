@@ -23,6 +23,8 @@ export type UpdateSessionBody =
   operations['session.update']['requestBody']['content']['application/json'];
 export type PermissionReplyBody =
   operations['session.permission.reply']['requestBody']['content']['application/json'];
+export type FormReplyBody =
+  operations['session.form.reply']['requestBody']['content']['application/json'];
 
 /** The lists of `ApiClient.catalog`, as plain JSON records (NFR-COMP-02). */
 export interface Catalog {
@@ -282,6 +284,38 @@ export class ApiClient {
   /** `GET /api/form`: all pending forms and questions of the instance. */
   async forms(): Promise<Json[]> {
     return records(dataOf(await this.request('GET', '/api/form')));
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/form/{formID}/reply` with `{answer}` (SPEC-PERM-05, SPEC-SUB-03:
+   * the route of the session that asked). Never retried. A wrong value or key is 400
+   * `FormInvalidAnswerError` naming the field; an answered or dismissed form is 409
+   * `FormAlreadySettledError`, an unknown one 404 `FormNotFoundError` (SPEC-PERM-08). The answer is
+   * user content: the API log names the route only.
+   */
+  async replyForm(
+    sessionID: string,
+    formID: string,
+    answer: FormReplyBody['answer'],
+  ): Promise<void> {
+    await this.request(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(formID)}/reply`,
+      { body: { answer } },
+    );
+  }
+
+  /**
+   * `DELETE /api/session/{sessionID}/form/{formID}?message=<reason>` (SPEC-PERM-05): without a
+   * reason the call is declined and the turn ends, with one the model gets it. Never retried; 409
+   * and 404 as for `replyForm`. The reason is in the query, which the API log never writes.
+   */
+  async cancelForm(sessionID: string, formID: string, reason?: string): Promise<void> {
+    await this.request(
+      'DELETE',
+      `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(formID)}`,
+      reason === undefined || reason === '' ? {} : { query: { message: reason } },
+    );
   }
 
   /** `GET /api/session/{sessionID}/message`: the latest page, newest first (SPEC-API-10). */

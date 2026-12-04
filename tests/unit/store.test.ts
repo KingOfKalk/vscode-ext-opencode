@@ -625,10 +625,7 @@ describe('the inbox, permissions and forms', () => {
     expect(store.permissionNote('msg_a', 'call_1000')).toBe('withdrawn');
     // A request without a tool call has nowhere to show it.
     changes.length = 0;
-    store.setPermissionNote(
-      { id: 'per_x', sessionID: 'ses_1', action: 'read', resources: [], save: [], raw: {} },
-      'withdrawn',
-    );
+    store.setPermissionNote({ sessionID: 'ses_1' }, 'withdrawn');
     expect(changes).toEqual([]);
   });
 });

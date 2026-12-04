@@ -17,6 +17,7 @@ import {
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
 import { PermissionBroker } from '../../src/permissions/broker';
+import { FormBroker } from '../../src/permissions/forms';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { SessionStore } from '../../src/store/store';
 import { type FakeWebviewPanel, mock, Uri } from './vscode-mock';
@@ -1326,6 +1327,155 @@ describe('ChatEditors', () => {
         { type: 'run', protocol: PROTOCOL, action: 'focusNext' },
       ]);
       expect(panel().active).toBe(true);
+      expect(replies).toEqual([]);
+    });
+  });
+
+  describe('form cards (SPEC-PERM-05, SPEC-SUB-03, SPEC-PLAT-02)', () => {
+    let forms: FormBroker;
+    let replies: { kind: string; sessionID: string; formID: string; value: unknown }[];
+    let respond: ((error?: Error) => void) | undefined;
+
+    beforeEach(() => {
+      replies = [];
+      respond = undefined;
+      const call = (kind: string, sessionID: string, formID: string, value: unknown) => {
+        replies.push({ kind, sessionID, formID, value });
+        return new Promise<void>((resolve, reject) => {
+          respond = (error) => (error === undefined ? resolve() : reject(error));
+        });
+      };
+      forms = new FormBroker({
+        store,
+        client: () => ({
+          replyForm: (sessionID, formID, answer) => call('reply', sessionID, formID, answer),
+          cancelForm: (sessionID, formID, reason) => call('cancel', sessionID, formID, reason),
+        }),
+        log: { debug: () => undefined, warn: () => undefined },
+        t: (text, ...args) => text.replace(/\{(\d+)\}/g, (_, i: string) => String(args[Number(i)])),
+      });
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        forms,
+      });
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      for (const [id, sessionID] of [
+        ['frm_1', 'ses_c'],
+        ['frm_b', 'ses_b'],
+      ] as const) {
+        store.applyEvent(
+          ev('form.created', {
+            form: {
+              id,
+              sessionID,
+              title: 'Questions',
+              fields: [{ key: 'q0', type: 'string', title: 'Pick', custom: true }],
+              metadata: { kind: 'question', tool: { messageID: `msg_${sessionID}`, id: 'call_q' } },
+            },
+          }),
+        );
+      }
+    });
+
+    afterEach(() => forms.dispose());
+
+    it('passes on only answers to a form pending in the tree of the chat editor, with the arguments of their action', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const command = (extra: Record<string, unknown>) =>
+        panel().receive({ type: 'command', sessionID: 'ses_a', ...extra });
+      command({ command: COMMANDS.pendingSubmitForm, form: 'frm_1', answer: { q0: 'B' } });
+      command({ command: COMMANDS.pendingDismissForm, form: 'frm_1', reason: 'Later' });
+      // Another tree's form, an unknown one, an answer to Dismiss, a reason to Submit: dropped.
+      command({ command: COMMANDS.pendingSubmitForm, form: 'frm_b', answer: {} });
+      command({ command: COMMANDS.pendingSubmitForm, form: 'frm_9', answer: {} });
+      command({ command: COMMANDS.pendingDismissForm, form: 'frm_1', answer: {} });
+      command({ command: COMMANDS.pendingSubmitForm, form: 'frm_1', answer: {}, reason: 'x' });
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.pendingSubmitForm, 'ses_a', { form: 'frm_1', answer: { q0: 'B' } }],
+        [COMMANDS.pendingDismissForm, 'ses_a', { form: 'frm_1', reason: 'Later' }],
+      ]);
+      expect(debug.mock.calls.map(([line]) => line)).toEqual([
+        'Dropped a chat editor message of type command: unknown-request',
+        'Dropped a chat editor message of type command: unknown-request',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+        'Dropped a chat editor message of type command: argument-not-allowed',
+      ]);
+    });
+
+    it("answers a subagent's form on the child's route, shows the card waiting, and reports the field OpenCode refused", async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const submit = mock.commands.get(COMMANDS.pendingSubmitForm)?.('ses_a', {
+        form: 'frm_1',
+        answer: { q0: 'B' },
+      });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const card = () =>
+        (patches(panel()).at(-1)?.session?.pending ?? []).find((p) => p.id === 'frm_1');
+      expect(card()?.sending).toBe(true);
+      expect(replies).toEqual([
+        { kind: 'reply', sessionID: 'ses_c', formID: 'frm_1', value: { q0: 'B' } },
+      ]);
+      respond?.(
+        new OpenCodeError(
+          400,
+          'FormInvalidAnswerError',
+          'Expected string array for form field: q0',
+          {},
+        ),
+      );
+      await submit;
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'form',
+        ok: false,
+        error: 'OpenCode did not accept this answer: Expected string array for form field: q0',
+        form: 'frm_1',
+        field: 'q0',
+      });
+      const dismiss = mock.commands.get(COMMANDS.pendingDismissForm)?.('ses_a', { form: 'frm_1' });
+      respond?.();
+      await dismiss;
+      expect(replies.at(-1)).toEqual({
+        kind: 'cancel',
+        sessionID: 'ses_c',
+        formID: 'frm_1',
+        value: undefined,
+      });
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'form',
+        ok: true,
+        form: 'frm_1',
+      });
+    });
+
+    it('from the Command Palette, the chat editor answers with its focused card', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const before = posted(panel()).length;
+      await mock.commands.get(COMMANDS.pendingSubmitForm)?.();
+      await mock.commands.get(COMMANDS.pendingDismissForm)?.();
+      expect(posted(panel()).slice(before)).toEqual([
+        { type: 'run', protocol: PROTOCOL, action: 'submitForm' },
+        { type: 'run', protocol: PROTOCOL, action: 'dismissForm' },
+      ]);
+      // A form that is no ID, or an answer that is none: nothing goes.
+      await mock.commands.get(COMMANDS.pendingSubmitForm)?.('ses_a', { form: 1 });
+      await mock.commands.get(COMMANDS.pendingSubmitForm)?.('ses_a', {
+        form: 'frm_1',
+        answer: 'B',
+      });
       expect(replies).toEqual([]);
     });
   });

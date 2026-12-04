@@ -45,6 +45,10 @@ const KINDS = [
   'form field',
   'form answer',
   'form metadata',
+  'form default',
+  'form option',
+  'question text',
+  'question answer',
   'file path',
 ] as const;
 
@@ -103,6 +107,29 @@ function tool(id: string, c: Canaries, name = 'bash'): Json {
   };
 }
 
+/** A `question` call with its questions, choices and the answers (SPEC-PERM-05). */
+function question(id: string, c: Canaries): Json {
+  return {
+    type: 'tool',
+    id,
+    name: 'question',
+    state: {
+      status: 'completed',
+      input: {
+        questions: [
+          {
+            question: c['question text'],
+            header: c['question text'],
+            options: [{ label: c['form option'], description: c['form option'] }],
+          },
+        ],
+      },
+      content: [{ type: 'text', text: `User has answered: ${c['question answer']}` }],
+      metadata: { answers: [[c['question answer']]] },
+    },
+  };
+}
+
 /** A store full of content: every field that can hold user content holds a canary. */
 function fullStore(c: Canaries): SessionStore {
   const store = new SessionStore(log);
@@ -128,7 +155,16 @@ function fullStore(c: Canaries): SessionStore {
         id: 'form_1',
         sessionID: 'ses_1',
         title: c['form title'],
-        fields: [{ label: c['form field'], answer: c['form answer'] }],
+        fields: [
+          {
+            key: 'q0',
+            type: 'string',
+            label: c['form field'],
+            default: c['form default'],
+            options: [{ value: c['form option'], label: c['form option'] }],
+            answer: c['form answer'],
+          },
+        ],
         metadata: { note: c['form metadata'] },
       },
     ],
@@ -152,6 +188,7 @@ function fullStore(c: Canaries): SessionStore {
               { type: 'text', text: c['assistant text'] },
               { type: 'reasoning', text: c.reasoning },
               tool('call_1', c),
+              question('call_q', c),
               { type: 'novel', payload: c['unknown part'] },
             ],
           },
@@ -328,11 +365,12 @@ describe('Dump Store (SPEC-DIST-06)', () => {
       ]);
       expect(first?.messages[1]).toMatchObject({
         errorType: 'provider.auth',
-        partCount: 4,
+        partCount: 5,
         parts: [
           { kind: 'text' },
           { kind: 'reasoning' },
           { kind: 'tool', tool: 'bash', callID: 'call_1', toolStatus: 'completed' },
+          { kind: 'tool', tool: 'question', callID: 'call_q', toolStatus: 'completed' },
           { kind: 'unknown', type: 'novel' },
         ],
       });

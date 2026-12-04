@@ -192,8 +192,8 @@ describe('chat editor webview', () => {
     // with a code block, a failed answer (Retry, Compact and retry), an
     // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
     // to latest, Send), working with a permission card and a question (Allow once, Save for this
-    // project, Deny, Stop twice), only subagents working (Stop in the activity row), and deleted
-    // (Close). Cancel of a deny's confirmation only closes it: nothing goes to the host.
+    // project, Deny, Submit, Dismiss, Stop), only subagents working (Stop in the activity row), and
+    // deleted (Close). Cancel of a deny's confirmation only closes it: nothing goes to the host.
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
       ...MESSAGES,
@@ -223,13 +223,23 @@ describe('chat editor webview', () => {
         posted = [];
         fireEvent.click(button);
         expect(posted).toHaveLength(1);
-        const { text, block, message, request, ...rest } = posted[0] as {
+        const { text, block, message, request, form, answer, reason, ...rest } = posted[0] as {
           text?: unknown;
           block?: unknown;
           message?: unknown;
           request?: unknown;
+          form?: unknown;
+          answer?: unknown;
+          reason?: unknown;
         };
         expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
+        const arg = action && 'arg' in action ? action.arg : undefined;
+        expect(typeof form, element).toBe(
+          arg === 'answer' || arg === 'dismissal' ? 'string' : 'undefined',
+        );
+        expect(typeof answer, element).toBe(arg === 'answer' ? 'object' : 'undefined');
+        // No reason typed: Dismiss sends none.
+        expect(reason, element).toBeUndefined();
         // Exactly the argument its action takes.
         expect(typeof text, element).toBe(
           action && 'arg' in action && action.arg === 'text' ? 'string' : 'undefined',
@@ -990,10 +1000,19 @@ describe('chat editor webview', () => {
         }),
       );
       const stops = screen.getAllByRole('button', { name: 'Stop' });
-      expect(stops).toHaveLength(2);
+      expect(stops).toHaveLength(1);
       const card = screen.getByRole('group', { name: 'Permission needed: read .env' });
-      const answers = within(card).getAllByRole('button');
-      expect(answers.map((button) => button.textContent)).toEqual(['Allow once', 'Deny and stop']);
+      const form = screen.getByRole('group', { name: 'Question waiting: Which file?' });
+      const answers = [
+        ...within(card).getAllByRole('button'),
+        ...within(form).getAllByRole('button'),
+      ];
+      expect(answers.map((button) => button.textContent)).toEqual([
+        'Allow once',
+        'Deny and stop',
+        'Submit',
+        'Dismiss and stop',
+      ]);
       posted = [];
       for (const button of [...stops, ...answers]) {
         expect(button.getAttribute('aria-disabled')).toBe('true');
@@ -1184,7 +1203,7 @@ describe('chat editor webview', () => {
       expect(screen.getByText('Retrying in 3 s (attempt 2)')).toBeTruthy();
     });
 
-    it('names a waiting question read-only, offers Stop, and announces it assertively', async () => {
+    it('names a waiting question as its card and announces it assertively (SPEC-PERM-05)', async () => {
       await run();
       await host({
         type: 'patch',
@@ -1196,12 +1215,15 @@ describe('chat editor webview', () => {
         },
       });
       const area = root.querySelector<HTMLElement>('[data-oc-id="chat.pending-area"]');
-      expect(area && within(area).getByText('Question waiting: Which file?')).toBeTruthy();
+      expect(
+        area && within(area).getByRole('group', { name: 'Question waiting: Which file?' }),
+      ).toBeTruthy();
       const live = root.querySelector('[aria-live="assertive"]');
       expect(live?.textContent).toBe('Question waiting: Which file?');
-      // No way to answer it here yet (#84), only Stop (twice: the pending area and the input row).
+      // Answered on its card; Stop only in the input row.
+      expect(screen.getByRole('button', { name: 'Submit' })).toBeTruthy();
       expect(screen.queryByRole('button', { name: /allow|deny|reject/i })).toBeNull();
-      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(2);
+      expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
     });
 
     it('tells the host whether the input box has the focus, also when the window loses it', async () => {
@@ -1752,7 +1774,7 @@ describe('chat editor webview', () => {
       expect(document.activeElement).toBe(group('per_1'));
       await first();
       expect(document.activeElement).toBe(group('per_1'));
-      // Only a question waits: the input box.
+      // Only a question waits: its card (SPEC-PERM-05).
       await host({
         type: 'patch',
         protocol: PROTOCOL,
@@ -1761,6 +1783,16 @@ describe('chat editor webview', () => {
           busy: true,
           pending: [{ id: 'que_1', kind: 'question', text: 'Which file?' }],
         },
+      });
+      await first();
+      expect(document.activeElement).toBe(
+        screen.getByRole('group', { name: 'Question waiting: Which file?' }),
+      );
+      // Nothing waits: the input box.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, busy: true, pending: [] },
       });
       await first();
       await act(() => undefined);
