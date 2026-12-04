@@ -1,22 +1,47 @@
 // SPEC-DIST-05 (webview, Playwright), SPEC-CHAT-11 (NFR-SEC-06), SPEC-CHAT-17, SPEC-PLAT-03 AC-1:
 // the real chat page in Chromium. Every state of the fixtures is shown in the loud palette, Dark
-// Modern and Light Modern; it must raise no content security policy violation, no error and no
-// request outside the page's origin; the loud palette finds every colour that is not a variable's
-// (a hard-coded one, or an element nobody styled); axe finds no critical or serious violation in
-// the two real themes. Screenshots are the artifacts of the CI job; there is no visual diff.
+// Modern, Light Modern, Dark High Contrast and Light High Contrast; it must raise no content
+// security policy violation, no error and no request outside the page's origin; the loud palette
+// finds every colour that is not a variable's (a hard-coded one, or an element nobody styled); axe
+// finds no critical or serious violation in the four real themes, and every contrast it cannot
+// decide is decided. The loud palette runs with the class of dark themes, and once more with those
+// of light and high contrast themes. The buttons are checked hovered and inert (colours and axe),
+// pressed where that looks other than hovered, and focused (colours, and the contrast of the focus
+// ring). Screenshots of the real themes are the artifacts of the CI job; there is no visual diff.
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { strayColours } from './colors';
-import { PROTOCOL } from '../../src/chat/protocol';
-import { FIXTURES, MANY_PENDING, pendingMessage, SQUEEZED } from './fixtures';
-import { type Finding, isKnown, KNOWN_FINDINGS, type KnownFinding } from './known-axe';
+import { type HostMessage, PROTOCOL } from '../../src/chat/protocol';
+import {
+  expandTools,
+  FIXTURES,
+  MANY_PENDING,
+  pendingMessage,
+  SQUEEZED,
+  STOPPING,
+} from './fixtures';
+import {
+  type Finding,
+  INCOMPLETE_DECISIONS,
+  type IncompleteDecision,
+  isDecided,
+  isKnown,
+  KNOWN_FINDINGS,
+  KNOWN_FOCUS_RINGS,
+  type KnownFinding,
+  ocId,
+} from './known-axe';
 import { openChat, type Chat } from './harness';
-import { DARK_MODERN, LOUD, PALETTE, THEMES } from './themes';
+import { DARK_MODERN, LOUD, LOUD_OTHER_KINDS, PALETTE, THEMES, type Theme } from './themes';
 
-const SCREENSHOTS =
-  process.env.E2E_SCREENSHOTS ?? join(__dirname, '..', '..', 'e2e-output', 'screenshots');
+const OUTPUT = join(__dirname, '..', '..', 'e2e-output');
+const SCREENSHOTS = process.env.E2E_SCREENSHOTS ?? join(OUTPUT, 'screenshots');
+/** What axe could not decide about contrast, per test, with the decision: see known-axe.ts. */
+const INCOMPLETE = join(OUTPUT, 'axe-incomplete');
+/** The buttons the button states test checked, per theme. */
+const BUTTON_STATES = join(OUTPUT, 'button-states');
 
 /** Two frames: the app renders after the message, and the history lays out after that. */
 const settle = (page: Page) =>
@@ -46,48 +71,263 @@ async function expectClean(chat: Chat): Promise<void> {
 }
 
 /** The colours of the page are all the palette's (loud theme). */
-async function expectPaletteOnly(chat: Chat): Promise<void> {
+async function expectPaletteOnly(chat: Chat, what = 'colours that are no variable'): Promise<void> {
   const found = await chat.colours();
   expect(found.length).toBeGreaterThan(100);
-  expect(strayColours(found, PALETTE)).toEqual([]);
+  expect(strayColours(found, PALETTE), what).toEqual([]);
 }
 
 /** A node of an axe finding. */
 type NodeResult = Awaited<ReturnType<AxeBuilder['analyze']>>['violations'][number]['nodes'][number];
+type Result = Awaited<ReturnType<AxeBuilder['analyze']>>['violations'][number];
 
-/** `color-contrast`: the colours axe measured. */
-function contrastColours(node: NodeResult): { fg?: string; bg?: string } {
-  const data = node.any[0]?.data as { fgColor?: string; bgColor?: string } | undefined;
-  return data?.fgColor === undefined ? {} : { fg: data.fgColor, bg: data.bgColor };
+/** `color-contrast`: the colours axe measured, and for an undecided node why. */
+function contrastData(node: NodeResult): { fg?: string; bg?: string; reason?: string } {
+  const data = node.any[0]?.data as
+    { fgColor?: string; bgColor?: string; messageKey?: string } | undefined;
+  return {
+    ...(typeof data?.fgColor === 'string' ? { fg: data.fgColor } : {}),
+    ...(typeof data?.bgColor === 'string' ? { bg: data.bgColor } : {}),
+    ...(typeof data?.messageKey === 'string' ? { reason: data.messageKey } : {}),
+  };
 }
 
-/** The critical and serious findings of axe on the page now. */
-async function seriousFindings(page: Page): Promise<Finding[]> {
+const findings = (results: Result[]): Finding[] =>
+  results.flatMap((result) =>
+    result.nodes.map((node) => ({
+      rule: result.id,
+      impact: result.impact ?? '',
+      help: result.help,
+      target: node.target.join(' '),
+      html: node.html,
+      ...contrastData(node),
+    })),
+  );
+
+/** What axe found: critical and serious findings, undecided contrast, and how much it checked. */
+interface AxeRun {
+  serious: Finding[];
+  incomplete: Finding[];
+  /** The nodes axe's contrast check looked at: passed, failed or undecided. */
+  evaluated: number;
+}
+
+/**
+ * axe on the page now, or only on the elements that match `include` and only for contrast: the
+ * critical and serious findings, and the contrast axe could not decide (`incomplete`).
+ */
+async function runAxe(page: Page, include?: string): Promise<AxeRun> {
   // `document-title`: the page is the content of a frame of VS Code, which names it (the editor tab
   // and its frame); it has no window title of its own to give, and the harness is no window.
-  const { violations } = await new AxeBuilder({ page }).disableRules(['document-title']).analyze();
-  return violations
-    .filter((violation) => violation.impact === 'critical' || violation.impact === 'serious')
-    .flatMap((violation) =>
-      violation.nodes.map((node) => ({
-        rule: violation.id,
-        impact: violation.impact ?? '',
-        help: violation.help,
-        target: node.target.join(' '),
-        html: node.html,
-        ...contrastColours(node),
-      })),
+  const builder = new AxeBuilder({ page }).disableRules(['document-title']);
+  if (include !== undefined) builder.include(include).withRules(['color-contrast']);
+  const { violations, incomplete, passes } = await builder.analyze();
+  const contrast = (results: Result[]) =>
+    results.find((result) => result.id === 'color-contrast')?.nodes.length ?? 0;
+  return {
+    serious: findings(
+      violations.filter(
+        (violation) => violation.impact === 'critical' || violation.impact === 'serious',
+      ),
+    ),
+    incomplete: findings(incomplete.filter((result) => result.id === 'color-contrast')),
+    evaluated: contrast(violations) + contrast(incomplete) + contrast(passes),
+  };
+}
+
+/** How a node part of which is out of view came out once it was in view. */
+interface Recheck {
+  outcome: 'passes' | 'violations' | 'incomplete' | 'gone';
+  /** In view by scrolling, or only with the clipping of its scroll containers lifted. */
+  how: 'scrolled' | 'unclipped';
+  fg?: string;
+  bg?: string;
+  reason?: string;
+}
+
+/**
+ * Contrast axe could not decide because part of the element is out of view (`elmPartiallyObscured`:
+ * scrolled out of the history or of a list of a card, or cut by its row): axe cannot see all of
+ * its background. Each such node is scrolled into view and axe runs on it alone; if part of it is
+ * still out of view, the clipping of its scroll containers (overflow, max-height) is lifted for
+ * that run. The scroll positions and styles are restored after each node. In the page, with the
+ * axe the run before left there.
+ */
+function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
+  return page.evaluate(async (selectors) => {
+    interface AxeNode {
+      element?: Element;
+      any: { data?: { fgColor?: unknown; bgColor?: unknown; messageKey?: unknown } | null }[];
+    }
+    type Outcome = 'passes' | 'violations' | 'incomplete';
+    type AxeResults = Record<Outcome, { id: string; nodes: AxeNode[] }[]>;
+    const { axe } = window as unknown as {
+      axe: { run: (context: Element, options: object) => Promise<AxeResults> };
+    };
+    const check = async (element: Element) => {
+      const results = await axe.run(element, {
+        runOnly: ['color-contrast'],
+        elementRef: true,
+      });
+      for (const outcome of ['violations', 'incomplete', 'passes'] as const) {
+        const node = results[outcome]
+          .find((result) => result.id === 'color-contrast')
+          ?.nodes.find((each) => each.element === element);
+        if (!node) continue;
+        const data = node.any[0]?.data ?? {};
+        return {
+          outcome,
+          ...(typeof data.fgColor === 'string' ? { fg: data.fgColor } : {}),
+          ...(typeof data.bgColor === 'string' ? { bg: data.bgColor } : {}),
+          ...(typeof data.messageKey === 'string' ? { reason: data.messageKey } : {}),
+        };
+      }
+      return { outcome: 'gone' as const };
+    };
+    const rechecks: Recheck[] = [];
+    for (const selector of selectors) {
+      const element = document.querySelector(selector);
+      if (!element) {
+        rechecks.push({ outcome: 'gone' as const, how: 'scrolled' as const });
+        continue;
+      }
+      const ancestors: HTMLElement[] = [];
+      for (let up = element.parentElement; up; up = up.parentElement) ancestors.push(up);
+      const scrolls = ancestors.map((each) => [each.scrollTop, each.scrollLeft] as const);
+      const styles = ancestors.map((each) => each.getAttribute('style'));
+      element.scrollIntoView({ block: 'center', inline: 'nearest' });
+      let recheck: Recheck = { ...(await check(element)), how: 'scrolled' };
+      if (recheck.outcome === 'incomplete' && recheck.reason === 'elmPartiallyObscured') {
+        for (const each of ancestors) {
+          const style = getComputedStyle(each);
+          if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+          each.style.setProperty('overflow', 'visible', 'important');
+          each.style.setProperty('max-height', 'none', 'important');
+        }
+        recheck = { ...(await check(element)), how: 'unclipped' };
+      }
+      ancestors.forEach((each, index) => {
+        const style = styles[index];
+        if (style === null || style === undefined) each.removeAttribute('style');
+        else each.setAttribute('style', style);
+      });
+      ancestors.forEach((each, index) => {
+        const [top, left] = scrolls[index] ?? [0, 0];
+        each.scrollTop = top;
+        each.scrollLeft = left;
+      });
+      rechecks.push(recheck);
+    }
+    return rechecks;
+  }, targets);
+}
+
+/** What axe could not decide at first, and how it was decided: for `e2e-output/axe-incomplete`. */
+interface Undecided {
+  where: string;
+  reason: string;
+  id: string;
+  fg?: string;
+  bg?: string;
+  /** `passes after scrolling`, `passes with the clipping lifted`, or the decision (known-axe.ts). */
+  outcome: string;
+  count: number;
+}
+
+/** What axe could not decide in one test: kept once per step, reason, element and outcome. */
+class Incomplete {
+  private readonly kept = new Map<string, Undecided>();
+  readonly used = new Set<IncompleteDecision>();
+
+  constructor(
+    private readonly theme: string,
+    private readonly fixture: () => string,
+  ) {}
+
+  private keep(node: Finding, where: string, outcome: string): void {
+    const id = ocId(node.html) ?? node.target;
+    const key = JSON.stringify([where, node.reason, id, outcome]);
+    const entry = this.kept.get(key);
+    if (entry) entry.count++;
+    else {
+      this.kept.set(key, {
+        where,
+        reason: node.reason ?? '',
+        id,
+        ...(node.fg === undefined ? {} : { fg: node.fg }),
+        ...(node.bg === undefined ? {} : { bg: node.bg }),
+        outcome,
+        count: 1,
+      });
+    }
+  }
+
+  /**
+   * Decides the contrast axe could not decide: a node out of view by axe in view, any other by a
+   * decision of its theme and fixture in known-axe.ts. Returns the contrast failures axe finds in
+   * view, and the nodes still undecided: both fail the test.
+   */
+  async decide(
+    page: Page,
+    nodes: Finding[],
+    where: string,
+  ): Promise<{ failing: Finding[]; undecided: Finding[] }> {
+    const obscured = nodes.filter((node) => node.reason === 'elmPartiallyObscured');
+    const rechecks = await recheckObscured(
+      page,
+      obscured.map((node) => node.target),
     );
+    const failing: Finding[] = [];
+    const undecided: Finding[] = [];
+    obscured.forEach((node, index) => {
+      const recheck = rechecks[index];
+      if (recheck?.outcome === 'passes') {
+        this.keep(
+          node,
+          where,
+          recheck.how === 'scrolled' ? 'passes after scrolling' : 'passes with the clipping lifted',
+        );
+      } else if (recheck?.outcome === 'violations') {
+        failing.push({ ...node, ...recheck, reason: `in view (${recheck.how})` });
+      } else {
+        undecided.push({
+          ...node,
+          reason: `${node.reason ?? ''}, in view: ${recheck?.outcome ?? 'gone'} ${recheck?.reason ?? ''}`,
+        });
+      }
+    });
+    for (const node of nodes) {
+      if (node.reason === 'elmPartiallyObscured') continue;
+      const decision = INCOMPLETE_DECISIONS.find(
+        (entry) =>
+          entry.theme === this.theme && entry.fixture === this.fixture() && isDecided(entry, node),
+      );
+      if (decision) {
+        this.used.add(decision);
+        this.keep(node, where, decision.decision);
+      } else undecided.push(node);
+    }
+    return { failing, undecided };
+  }
+
+  write(name: string): void {
+    mkdirSync(INCOMPLETE, { recursive: true });
+    writeFileSync(
+      join(INCOMPLETE, `${name}.json`),
+      `${JSON.stringify([...this.kept.values()], null, 2)}\n`,
+    );
+  }
 }
 
 for (const fixture of FIXTURES) {
   for (const theme of THEMES) {
     test(`${fixture.name} in ${theme.name}`, async ({ page }) => {
       const chat = await openChat(page, theme);
-      const known = KNOWN_FINDINGS.filter(
-        (finding) => finding.theme === theme.slug && finding.fixture === fixture.name,
-      );
+      const inScope = <T extends { theme: string; fixture: string }>(entry: T) =>
+        entry.theme === theme.slug && entry.fixture === fixture.name;
+      const known = KNOWN_FINDINGS.filter(inScope);
       const seen = new Set<KnownFinding>();
+      const incomplete = new Incomplete(theme.slug, () => fixture.name);
       mkdirSync(SCREENSHOTS, { recursive: true });
       for (const [index, step] of fixture.steps.entries()) {
         await test.step(step.label, async () => {
@@ -95,35 +335,55 @@ for (const fixture of FIXTURES) {
           await step.act?.(page);
           await settle(page);
           await expect(page.locator('[data-oc-id="chat.app"]')).toBeVisible();
-          // Every state, for a look by eye: fixture, step, theme.
-          const label = step.label
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '');
-          await page.screenshot({
-            path: join(
-              SCREENSHOTS,
-              `${fixture.name}-${String(index + 1)}-${label}--${theme.slug}.png`,
-            ),
-            animations: 'disabled',
-          });
+          // Every state in the real themes, for a look by eye: fixture, step, theme. The loud
+          // palette is for the colour check, not for the eye.
+          if (theme !== LOUD) {
+            const label = step.label
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, '');
+            await page.screenshot({
+              path: join(
+                SCREENSHOTS,
+                `${fixture.name}-${String(index + 1)}-${label}--${theme.slug}.png`,
+              ),
+              animations: 'disabled',
+            });
+          }
           await expectClean(chat);
           if (theme === LOUD) await expectPaletteOnly(chat);
           if (theme.realContrast) {
+            const run = await runAxe(page);
+            const { failing, undecided } = await incomplete.decide(
+              page,
+              run.incomplete,
+              step.label,
+            );
             const unknown: Finding[] = [];
-            for (const finding of await seriousFindings(page)) {
+            for (const finding of [...run.serious, ...failing]) {
               const match = known.find((entry) => isKnown(entry, finding));
               if (match) seen.add(match);
               else unknown.push(finding);
             }
             expect(unknown, 'axe: critical and serious findings').toEqual([]);
+            expect(
+              undecided,
+              'axe: contrast it could not decide, out of view or without a decision in known-axe.ts',
+            ).toEqual([]);
           }
         });
       }
-      // A known finding that is gone: its entry goes too.
+      if (theme.realContrast) incomplete.write(`${fixture.name}--${theme.slug}`);
+      // A known finding or a decision that is gone: its entry goes too.
       expect(
         known.filter((entry) => !seen.has(entry)).map((entry) => entry.reason),
-        'known-axe.ts entries that no longer occur',
+        'known-axe.ts: KNOWN_FINDINGS that no longer occur',
+      ).toEqual([]);
+      expect(
+        INCOMPLETE_DECISIONS.filter((entry) => inScope(entry) && !incomplete.used.has(entry)).map(
+          (entry) => entry.decision,
+        ),
+        'known-axe.ts: INCOMPLETE_DECISIONS that no longer occur',
       ).toEqual([]);
     });
   }
@@ -148,6 +408,337 @@ test.describe('interaction', () => {
     }
     await expectClean(chat);
   });
+});
+
+/** A state of the page with buttons: the steps of a fixture up to `until`, then `act`. */
+interface Scene {
+  label: string;
+  fixture: string;
+  until: string;
+  /** Then the host sends this. */
+  message?: HostMessage;
+  act?: (page: Page) => Promise<void>;
+}
+
+/**
+ * The buttons in every state they have (issue #99): permission cards (Allow, Allow all, Save, Deny,
+ * the deny confirmation, inert while a reply is on its way), Send and the Stops (inert while a Stop
+ * is under way), Retry and Compact and retry (disabled while a retry is on its way), the provider
+ * buttons and Retry of the connection, Copy, the toggles of Thinking, tool calls and unknown parts,
+ * Show all and Jump to latest.
+ */
+const SCENES: Scene[] = [
+  {
+    label: 'a finished turn, its calls expanded',
+    fixture: 'turn',
+    until: 'finished',
+    act: (page) => expandTools(page, ['bash', 'edit']),
+  },
+  { label: 'a permission card and a question', fixture: 'pending', until: 'a permission card' },
+  { label: 'the deny confirmation', fixture: 'pending', until: 'a deny that rejects' },
+  {
+    label: 'one card for three requests',
+    fixture: 'many-pending',
+    until: 'three requests of one step',
+  },
+  { label: 'a reply is on its way', fixture: 'pending', until: 'a reply is on its way' },
+  { label: 'subagents work', fixture: 'pending', until: 'subagents work' },
+  {
+    label: 'a Stop is under way',
+    fixture: 'pending',
+    until: 'a permission card',
+    message: STOPPING,
+  },
+  { label: 'failed answers', fixture: 'error', until: 'failed answers' },
+  {
+    label: 'a retry is on its way',
+    fixture: 'error',
+    until: 'failed answers',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.retry-message"]').first().click();
+      await expect(page.locator('[data-oc-id="chat.retry-message"]').first()).toBeDisabled();
+    },
+  },
+  { label: 'disconnected, no provider', fixture: 'connection', until: 'disconnected' },
+  {
+    label: 'scrolled up in 1000 messages',
+    fixture: 'history',
+    until: '1000 messages',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+        history.scrollTop = 0;
+        history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      });
+      await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+    },
+  },
+];
+
+async function playScene(chat: Chat, scene: Scene): Promise<void> {
+  const fixture = FIXTURES.find((each) => each.name === scene.fixture);
+  const last = fixture?.steps.findIndex((step) => step.label.startsWith(scene.until)) ?? -1;
+  if (!fixture || last < 0) throw new Error(`no step "${scene.until}" in ${scene.fixture}`);
+  for (const step of fixture.steps.slice(0, last + 1)) {
+    if (step.message) await chat.send(step.message);
+    await step.act?.(chat.page);
+    await settle(chat.page);
+  }
+  if (scene.message) await chat.send(scene.message);
+  await scene.act?.(chat.page);
+  await settle(chat.page);
+}
+
+/** The button: its ID, state and text for messages; whether it is disabled or inert, has text. */
+const describeButton = (button: Locator) =>
+  button.evaluate((element) => {
+    const state = element.getAttribute('data-oc-state');
+    const disabled = (element as HTMLButtonElement).disabled;
+    const inert = disabled || element.getAttribute('aria-disabled') === 'true';
+    const ownText = (element.textContent ?? '').trim();
+    const text = (element.getAttribute('aria-label') ?? ownText).trim();
+    const id = element.getAttribute('data-oc-id') ?? '';
+    return {
+      id,
+      name: `${id}${state ? `[${state}]` : ''} "${text.slice(0, 40)}"${inert ? ' (inert)' : ''}`,
+      disabled,
+      inert,
+      hasText: ownText !== '',
+    };
+  });
+
+/** How the button is drawn: its colours, border, outline, shadow and opacity. */
+const look = (button: Locator) =>
+  button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [
+      style.color,
+      style.backgroundColor,
+      style.borderColor,
+      style.outline,
+      style.boxShadow,
+      style.opacity,
+      style.textDecorationLine,
+    ].join(' | ');
+  });
+
+/**
+ * The focus ring of an element (SPEC-PLAT-02): its outline, and the contrast of the outline's
+ * colour to the background it is drawn next to, at least 3:1 (WCAG 1.4.11). An outline offset
+ * inwards is drawn on the element's own background, one offset outwards on its parent's.
+ */
+function focusRing(element: Element) {
+  type Rgba = [number, number, number, number];
+  const parse = (value: string): Rgba => {
+    const parts = (/rgba?\(([^)]*)\)/.exec(value)?.[1] ?? '')
+      .split(/[\s,/]+/)
+      .filter(Boolean)
+      .map(Number);
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+  };
+  const over = (top: Rgba, below: Rgba): Rgba => [
+    top[0] * top[3] + below[0] * (1 - top[3]),
+    top[1] * top[3] + below[1] * (1 - top[3]),
+    top[2] * top[3] + below[2] * (1 - top[3]),
+    1,
+  ];
+  const own = getComputedStyle(element);
+  const opacity = Number(own.opacity);
+  /** The background of `from`, its own layer faded by the element's opacity. */
+  const background = (from: Element | null): Rgba => {
+    const layers: Rgba[] = [];
+    for (let at = from; at; at = at.parentElement) {
+      const colour = parse(getComputedStyle(at).backgroundColor);
+      if (at === element) colour[3] *= opacity;
+      if (colour[3] > 0) layers.push(colour);
+      if (colour[3] >= 1) break;
+    }
+    return layers.reduceRight<Rgba>((below, layer) => over(layer, below), [255, 255, 255, 1]);
+  };
+  const luminance = ([red, green, blue]: Rgba) => {
+    const channel = (value: number) => {
+      const share = value / 255;
+      return share <= 0.04045 ? share / 12.92 : ((share + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue);
+  };
+  const hex = (colour: Rgba) =>
+    `#${colour
+      .slice(0, 3)
+      .map((value) => Math.round(value).toString(16).padStart(2, '0'))
+      .join('')}`;
+  const offset = parseFloat(own.outlineOffset);
+  const against = background(offset < 0 ? element : element.parentElement);
+  const outline = parse(own.outlineColor);
+  outline[3] *= opacity;
+  const ring = over(outline, against);
+  const [lighter = 0, darker = 0] = [luminance(ring), luminance(against)].sort((a, b) => b - a);
+  return {
+    style: own.outlineStyle,
+    width: parseFloat(own.outlineWidth),
+    offset,
+    ring: hex(ring),
+    against: hex(against),
+    ratio: Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100,
+  };
+}
+
+/**
+ * The colour check (loud palette) or axe's contrast check on the button (real themes) in its
+ * current state, soft: every state of every button is reported in one run. Returns how many nodes
+ * axe's contrast check looked at.
+ */
+async function checkButton(
+  chat: Chat,
+  theme: Theme,
+  button: Locator,
+  what: string,
+  incomplete: Incomplete,
+): Promise<number> {
+  if (theme === LOUD) {
+    expect.soft(strayColours(await chat.colours(), PALETTE), what).toEqual([]);
+    return 0;
+  }
+  // axe takes a selector: the button under test gets a mark of its own for the time of the check.
+  await button.evaluate((element) => element.setAttribute('data-e2e-check', ''));
+  const run = await runAxe(chat.page, '[data-e2e-check]');
+  await button.evaluate((element) => element.removeAttribute('data-e2e-check'));
+  const { failing, undecided } = await incomplete.decide(chat.page, run.incomplete, what);
+  expect.soft([...run.serious, ...failing], `axe: ${what}`).toEqual([]);
+  expect.soft(undecided, `axe: undecided contrast, ${what}`).toEqual([]);
+  return run.evaluated;
+}
+
+test.describe('button states (issue #99)', () => {
+  for (const theme of THEMES) {
+    test(`hover, press, focus and inert buttons in ${theme.name}`, async ({ context }) => {
+      test.setTimeout(240_000);
+      let fixture = '';
+      const incomplete = new Incomplete(theme.slug, () => fixture);
+      const checked: string[] = [];
+      /** What was checked: the numbers go to the top of `e2e-output/button-states`. */
+      const coverage = { buttons: 0, withText: 0, axeNodes: 0, pressed: 0, focusRings: 0 };
+      const knownRings = KNOWN_FOCUS_RINGS.filter((entry) => entry.theme === theme.slug);
+      const seenRings = new Set<string>();
+      for (const scene of SCENES) {
+        await test.step(scene.label, async () => {
+          fixture = scene.fixture;
+          // A page of its own for each scene: the state of one scene never leaks into the next.
+          const page = await context.newPage();
+          const chat = await openChat(page, theme);
+          const before = checked.length;
+          await playScene(chat, scene);
+          const buttons = page.locator('button[data-oc-id]');
+          const count = await buttons.count();
+          for (let index = 0; index < count; index++) {
+            const button = buttons.nth(index);
+            if (!(await button.isVisible())) continue;
+            const info = await describeButton(button);
+            const name = `${scene.label}: ${info.name}`;
+            coverage.buttons++;
+            await button.scrollIntoViewIfNeeded();
+            await button.hover();
+            const evaluated = await checkButton(
+              chat,
+              theme,
+              button,
+              `${name}, hovered`,
+              incomplete,
+            );
+            // A button with text that is not inert: axe checks its text. An inert one it leaves
+            // out (WCAG 1.4.3 exempts inactive controls), as it does buttons with an icon only.
+            if (theme.realContrast && info.hasText && !info.inert) {
+              coverage.withText++;
+              coverage.axeNodes += evaluated;
+              expect.soft(evaluated, `axe: contrast checked, ${name}`).toBeGreaterThan(0);
+            }
+            // Pressed, released elsewhere so it is no click: checked where it looks other than
+            // hovered (no style sheet has an :active rule now).
+            const hovered = await look(button);
+            await page.mouse.down();
+            if ((await look(button)) !== hovered) {
+              coverage.pressed++;
+              await checkButton(chat, theme, button, `${name}, pressed`, incomplete);
+            }
+            await page.mouse.move(0, 0);
+            await page.mouse.up();
+            // Focused from the keyboard: the focus ring (SPEC-PLAT-02). A disabled button takes no
+            // focus; an inert one (`aria-disabled`) keeps it.
+            if (!info.disabled) {
+              await page.keyboard.press('Shift');
+              await button.focus();
+              expect(await button.evaluate((element) => element.matches(':focus-visible'))).toBe(
+                true,
+              );
+              if (theme === LOUD) {
+                await checkButton(chat, theme, button, `${name}, focused`, incomplete);
+              } else {
+                coverage.focusRings++;
+                const ring = await button.evaluate(focusRing);
+                const drawn = ring.style !== 'none' && ring.width > 0;
+                // An inert button needs no contrast (WCAG 1.4.11 exempts inactive controls), but
+                // a ring all the same.
+                const known = knownRings.find(
+                  (entry) =>
+                    entry.ids.includes(info.id) &&
+                    entry.ring === ring.ring &&
+                    entry.against === ring.against,
+                );
+                if (known) seenRings.add(`${known.reason} ${info.id}`);
+                const readable = ring.ratio >= 3 || info.inert || known !== undefined;
+                expect.soft(drawn && readable ? [] : [ring], `focus ring, ${name}`).toEqual([]);
+              }
+              await button.blur();
+            }
+            checked.push(name);
+          }
+          // Each scene shows buttons: none would check nothing.
+          expect(checked.length, `buttons in ${scene.label}`).toBeGreaterThan(before);
+          await expectClean(chat);
+          await page.close();
+        });
+      }
+      if (theme.realContrast) incomplete.write(`buttons--${theme.slug}`);
+      // A known focus ring that is gone, for any of its buttons: the entry changes too.
+      expect(
+        knownRings
+          .flatMap((entry) => entry.ids.map((id) => `${entry.reason} ${id}`))
+          .filter((key) => !seenRings.has(key)),
+        'known-axe.ts: KNOWN_FOCUS_RINGS that no longer occur',
+      ).toEqual([]);
+      // The buttons checked, for a look: which states of which buttons, and how many.
+      mkdirSync(BUTTON_STATES, { recursive: true });
+      writeFileSync(
+        join(BUTTON_STATES, `${theme.slug}.txt`),
+        `${JSON.stringify(coverage)}\n${checked.join('\n')}\n`,
+      );
+    });
+  }
+});
+
+/**
+ * The loud palette with the classes VS Code puts on `body` for light and high contrast themes, all
+ * at once: the rules for those kinds (token colours of light themes, the border of Stop in high
+ * contrast) use no colour but a variable's. The loud theme above runs with the class of dark
+ * themes only.
+ */
+test('the loud palette with the classes of light and high contrast themes', async ({ context }) => {
+  const colours = FIXTURES.find((fixture) => fixture.name === 'colours');
+  const page = await context.newPage();
+  const chat = await openChat(page, LOUD_OTHER_KINDS);
+  for (const step of colours?.steps ?? []) {
+    if (step.message) await chat.send(step.message);
+    await step.act?.(page);
+    await settle(page);
+    await expectPaletteOnly(chat, `colours that are no variable: ${step.label}`);
+  }
+  const stop = await context.newPage();
+  const stopping = await openChat(stop, LOUD_OTHER_KINDS);
+  const scene = SCENES.find((each) => each.message === STOPPING);
+  if (!scene) throw new Error('no scene with a Stop under way');
+  await playScene(stopping, scene);
+  await expectPaletteOnly(stopping, `colours that are no variable: ${scene.label}`);
+  await expectClean(chat);
+  await expectClean(stopping);
 });
 
 /**

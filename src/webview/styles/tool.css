@@ -93,7 +93,8 @@
 .oc-tool[data-oc-state='error'] .oc-tool-status,
 /* A `subagent` row whose subagent failed (SPEC-SUB-02): the call itself completed. */
 .oc-tool-status[data-oc-state='failed'] {
-  color: var(--vscode-errorForeground);
+  /* As the error text (message.css), on the row and its hover too (issue #99). */
+  color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
 .oc-tool-duration {

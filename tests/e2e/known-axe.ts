@@ -1,11 +1,11 @@
-// Serious axe findings that exist today and are not fixed by the pull request that added the E2E
-// job (#82): colours the style sheets take from VS Code variables that, in Dark Modern or Light
-// Modern, do not reach 4.5:1 on the background they are drawn on. Fixing each is a design choice
-// (another variable, or the colour for the icon only), so they are listed here and nothing else
-// is allowed: a new critical or serious finding fails the test, and so does an entry of this list
-// that no longer occurs (remove it with the fix). An entry names the exact node: the element, the
-// state it shows and the colour pair axe measured, so a contrast drop of another status, state or
-// theme colour is a new finding. Test code only.
+// Serious axe findings that are known and left for a decision, and the contrast axe could not
+// decide (`incomplete`) with what was decided about it (issue #99). Nothing else is allowed: a new
+// critical or serious finding fails the test, so does undecided contrast without a decision, and so
+// does an entry of either list that no longer occurs in its theme and fixture (remove it with the
+// fix). An entry names the exact node: the element, the theme, the fixture and the colour pair axe
+// measured, so a contrast drop of another element, state or theme colour is a new finding. The
+// axe lists are empty: every contrast of text in the fixtures is decided and passes; focus rings
+// below 3:1 left for a decision are at the end. Test code only.
 
 /** One node of an axe finding. */
 export interface Finding {
@@ -19,12 +19,17 @@ export interface Finding {
   /** For `color-contrast`: the colours axe measured, `#rrggbb`. */
   fg?: string;
   bg?: string;
+  /** For contrast axe could not decide: why, its message key (`bgOverlap`, `pseudoContent`). */
+  reason?: string;
 }
 
-export interface KnownFinding {
-  /** `slug` of the theme (tests/e2e/themes.ts), the fixture (tests/e2e/fixtures.ts). */
+/** Where an entry applies: `slug` of the theme (tests/e2e/themes.ts), the fixture (fixtures.ts). */
+interface Scope {
   theme: string;
   fixture: string;
+}
+
+export interface KnownFinding extends Scope {
   rule: string;
   /** Matches the target selector axe reports. */
   target: RegExp;
@@ -47,112 +52,82 @@ export function isKnown(entry: KnownFinding, finding: Finding): boolean {
   );
 }
 
-/** The status span of a tool call says "Failed" (it carries no state attribute of its own). */
-const FAILED = /Failed<\/span>$/;
-const CAUSE = { target: /^#oc-cause-/, html: /data-oc-id="chat\.error-cause"/ };
+export const KNOWN_FINDINGS: KnownFinding[] = [];
 
-export const KNOWN_FINDINGS: KnownFinding[] = [
+/** A decision on contrast axe could not decide (`incomplete`) in one theme and fixture. */
+export interface IncompleteDecision extends Scope {
+  /** axe's message key. */
+  reason: string;
+  /** The `data-oc-id` of the element. */
+  id: string;
+  /** The colours axe measured, if it got that far. */
+  fg?: string;
+  bg?: string;
+  decision: string;
+}
+
+/**
+ * Contrast axe could not decide, decided by hand. Part of an element out of view
+ * (`elmPartiallyObscured`) needs no entry: the test scrolls it into view and lets axe decide it
+ * there (chat.spec.ts).
+ */
+export const INCOMPLETE_DECISIONS: IncompleteDecision[] = [];
+
+/** The `data-oc-id` of the element, from its opening tag only. */
+export const ocId = (html: string): string | undefined =>
+  /^<[^>]*\sdata-oc-id="([^"]+)"/.exec(html)?.[1];
+
+export function isDecided(entry: IncompleteDecision, node: Finding): boolean {
+  return (
+    entry.reason === node.reason &&
+    entry.id === ocId(node.html) &&
+    entry.fg === node.fg &&
+    entry.bg === node.bg
+  );
+}
+
+/**
+ * A focus ring of a button below 3:1 to the background next to it (chat.spec.ts, button states),
+ * known and left for a decision. Scoped like the findings: theme, buttons, the ring's colour and
+ * the background's, so a ring on another background is a new failure; an entry none of whose
+ * buttons shows it any more fails too.
+ */
+export interface KnownFocusRing {
+  theme: string;
+  /** The `data-oc-id`s of the buttons. */
+  ids: string[];
+  ring: string;
+  against: string;
+  /** What it is, and the ratio. */
+  reason: string;
+}
+
+/**
+ * Dark Modern's focus border colour (#0078d4) is below 3:1 on its input background (#313131) and
+ * on its error background (#5a1d1d): VS Code's own input box has the same ring on the same
+ * background when it has the focus. Another colour would part from VS Code's focus colour: the
+ * owner's decision (issue #99). The other three themes reach 3:1 everywhere.
+ */
+export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
     theme: 'dark-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /^\.oc-code-gutter$/,
-    fg: '#6e7681',
-    bg: '#2b2b2b',
-    reason: 'line numbers: editorLineNumber.foreground on the code block, 3.08:1',
+    ids: ['chat.send', 'chat.stop'],
+    ring: '#0078d4',
+    against: '#313131',
+    reason: 'focusBorder next to input.background (the input box), 2.87:1 (owner decision)',
   },
   {
-    theme: 'light-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /^\.oc-code-gutter$/,
-    fg: '#6e7681',
-    bg: '#f8f8f8',
-    reason: 'line numbers: editorLineNumber.foreground on the code block, 4.32:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /> \.oc-tool-status/,
-    html: FAILED,
-    fg: '#f85149',
-    bg: '#ffffff',
-    reason: 'status "Failed" of a tool call: errorForeground on the page, 3.35:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'pending',
-    rule: 'color-contrast',
-    target: /> \.oc-tool-status/,
-    html: FAILED,
-    fg: '#f85149',
-    bg: '#ffffff',
-    reason: 'status "Failed" of a tool call: errorForeground on the page, 3.35:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /^\.hljs-built_in$/,
-    fg: '#d67e00',
-    bg: '#f8f8f8',
-    reason: 'code token: symbolIcon.classForeground on the code block, 2.88:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /^\.hljs-number$/,
-    fg: '#098658',
-    bg: '#f8f8f8',
-    reason: 'code token: debugTokenExpression.number on the code block, 4.33:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'turn',
-    rule: 'color-contrast',
-    target: /^\.hljs-variable$/,
-    fg: '#007acc',
-    bg: '#f8f8f8',
-    reason: 'code token: symbolIcon.variableForeground on the code block, 4.24:1',
-  },
-  ...['error', 'history'].flatMap((fixture): KnownFinding[] => [
-    {
-      ...CAUSE,
-      theme: 'dark-modern',
-      fixture,
-      rule: 'color-contrast',
-      fg: '#f85149',
-      bg: '#5a1d1d',
-      reason: 'error cause: errorForeground on inputValidation.errorBackground, 3.84:1',
-    },
-    {
-      ...CAUSE,
-      theme: 'light-modern',
-      fixture,
-      rule: 'color-contrast',
-      fg: '#f85149',
-      bg: '#f2dede',
-      reason: 'error cause: errorForeground on inputValidation.errorBackground, 2.59:1',
-    },
-  ]),
-  {
-    theme: 'light-modern',
-    fixture: 'connection',
-    rule: 'color-contrast',
-    target: /chat\.connection-text/,
-    fg: '#bf8803',
-    bg: '#ffffff',
-    reason: 'connection text, disconnected: editorWarning.foreground on the page, 3.11:1',
-  },
-  {
-    theme: 'light-modern',
-    fixture: 'connection',
-    rule: 'color-contrast',
-    target: /chat\.connection-text/,
-    fg: '#f85149',
-    bg: '#ffffff',
-    reason: 'connection text, error: errorForeground on the page, 3.35:1',
+    theme: 'dark-modern',
+    ids: [
+      'chat.retry-message',
+      'chat.compact-and-retry',
+      'chat.permission-deny-all',
+      'chat.permission-confirm-cancel',
+    ],
+    ring: '#0078d4',
+    against: '#5a1d1d',
+    reason:
+      'focusBorder next to inputValidation.errorBackground (an error block, the deny ' +
+      'confirmation), 2.85:1 (owner decision)',
   },
 ];

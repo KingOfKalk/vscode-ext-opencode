@@ -59,7 +59,7 @@ What the live regions announce on each change of a session's status: [state-mach
 
 **Acceptance criteria**
 
-- AC-1 An automated axe check of the chat editor (rendered fixture sessions, in Dark Modern and Light Modern; SPEC-DIST-05, check `E2E`) reports no critical or serious violations (decision of 2026-12-03). Findings that exist today are listed in `tests/e2e/known-axe.ts` until they are fixed; a new one fails the check.
+- AC-1 An automated axe check of the chat editor (rendered fixture sessions and the states of their buttons, in Dark Modern, Light Modern, Dark High Contrast and Light High Contrast; SPEC-DIST-05, check `E2E`) reports no critical or serious violations (decision of 2026-12-03). Findings left for a decision would be listed in `tests/e2e/known-axe.ts` (none since issue #99); a new one fails the check, and so does contrast axe cannot decide: an element partly out of view is checked again in view, anything else needs a decision there. Focus rings of buttons reach 3:1 to the background next to them, but those listed there for a decision (Dark Modern's focus border next to the input box and the error background).
 - AC-2 With a screen reader (NVDA on Windows, VoiceOver on macOS; release checklist), a new permission request is announced without moving focus.
 
 ## SPEC-PLAT-04 Extension log channel

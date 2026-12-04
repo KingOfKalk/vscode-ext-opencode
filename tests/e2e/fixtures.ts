@@ -6,11 +6,12 @@ import type {
   InitMessage,
   PatchMessage,
   ViewMessage,
+  ViewPart,
   ViewPending,
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
-import { PROTOCOL } from '../../src/chat/protocol';
+import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
 
@@ -990,6 +991,150 @@ const quotes: Fixture = {
   ],
 };
 
+/** The host sends a message: from a step's `act`, after what the user did. */
+const hostSends = (page: Page, message: HostMessage) =>
+  page.evaluate((data) => {
+    window.dispatchEvent(new MessageEvent('message', { data }));
+  }, message);
+
+/** Expands the tool calls named `names`: what a click on their button does through the host. */
+export async function expandTools(page: Page, names: string[]): Promise<void> {
+  for (const name of names) {
+    const toggle = page
+      .locator('[data-oc-id="chat.tool-toggle"]')
+      .filter({ has: page.locator('[data-oc-id="chat.tool-name"]', { hasText: name }) })
+      .first();
+    const block = await toggle.getAttribute('data-block');
+    if (block === null) throw new Error(`no tool call ${name}`);
+    await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  }
+}
+
+/**
+ * Code in every language whose tokens take a colour of their own in code.css (ADR-3): keywords,
+ * built-ins and types, titles, variables, parameters and properties, attributes, names and tags,
+ * strings, regular expressions and characters, numbers, symbols, bullets and links, meta, comments
+ * and quotes, additions and deletions (issue #99). Two steps: each fits the history, so axe sees
+ * every token whole.
+ */
+const TOKENS = [
+  '```ts',
+  '/** Builds the bundle. @param entry the entry point */',
+  'export async function build(entry: string, minify = true): Promise<number> {',
+  '  const pattern = /\\.tsx?$/;',
+  '  console.log(`entry ${entry}`, this.options?.target ?? null);',
+  '  return 42;',
+  '}',
+  '```',
+  '',
+  '```diff',
+  '@@ -1,2 +1,2 @@',
+  '-  bundle: false,',
+  '+  bundle: true,',
+  '```',
+  '',
+  '```css',
+  'body > #root .oc-chat:hover { margin: 4px; }',
+  '```',
+  '',
+  '```html',
+  '<!DOCTYPE html>',
+  '<a href="https://opencode.ai" class="link">docs</a> <!-- a comment -->',
+  '```',
+  '',
+  '```bash',
+  '#!/bin/bash',
+  'echo "$HOME" && export PATH=/usr/bin  # a comment',
+  '```',
+].join('\n');
+
+const MORE_TOKENS = [
+  '```python',
+  '@cached',
+  'def run(path, retries=3):',
+  '    return len(path) + 0x1F',
+  '```',
+  '',
+  '```yaml',
+  'name: build',
+  'enabled: true',
+  '```',
+  '',
+  '```markdown',
+  '# Title',
+  '- an item with [a link](https://opencode.ai)',
+  '> a quote',
+  '```',
+  '',
+  '```ruby',
+  'puts :symbol',
+  '```',
+  '',
+  '```c',
+  "char c = 'a';",
+  '```',
+].join('\n');
+
+/** The answer of the `colours` fixture, its parts replaced by each step. */
+const answer = (parts: ViewPart[]): ViewMessage => ({
+  id: 'msg_2',
+  role: 'assistant',
+  parts,
+});
+
+/**
+ * Every colour of text the style sheets set, for axe (issue #99): every token of the highlighter in
+ * code blocks, the error of a failed call, an action error and a draft that is too long.
+ */
+const colours: Fixture = {
+  name: 'colours',
+  steps: [
+    {
+      label: 'tokens of TypeScript, a diff, CSS, HTML and shell',
+      message: init({
+        session: session({ status: 'done', statusText: 'Done', icon: 'check' }),
+        messages: [
+          user('msg_1', 'Show me some code'),
+          answer([{ kind: 'text', text: TOKENS, state: 'done' }]),
+        ],
+      }),
+    },
+    {
+      label: 'tokens of Python, YAML, Markdown, Ruby and C',
+      message: patch({ messages: [answer([{ kind: 'text', text: MORE_TOKENS, state: 'done' }])] }),
+    },
+    {
+      label: 'the error of a failed call',
+      message: patch({ messages: [answer([editTool])] }),
+      act: (page) => expandTools(page, ['edit']),
+    },
+    {
+      label: 'an action error and a draft that is too long',
+      message: {
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: 'OpenCode did not take the message: 500 Internal Server Error',
+      },
+      act: async (page) => {
+        await page.locator('[data-oc-id="chat.input"]').fill('x'.repeat(MAX_PROMPT_LENGTH + 1));
+        await expect(page.locator('[data-oc-id="chat.too-long"]')).toBeVisible();
+      },
+    },
+  ],
+};
+
+/** A Stop is under way (SPEC-CHAT-07): Stop and the Stop of a question say "Stopping..." */
+export const STOPPING: HostMessage = patch({
+  session: session({
+    ...WORKING,
+    stopping: true,
+    pending: [{ id: 'que_1', kind: 'question', text: 'Which branch should the fix go to?' }],
+  }),
+});
+
 export const FIXTURES: Fixture[] = [
   turn,
   pending,
@@ -999,4 +1144,5 @@ export const FIXTURES: Fixture[] = [
   connection,
   history,
   quotes,
+  colours,
 ];

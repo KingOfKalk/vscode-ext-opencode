@@ -71,7 +71,8 @@
   min-width: var(--oc-gutter-min-width);
   padding: var(--oc-space-1) var(--oc-gutter-gap) var(--oc-space-2) var(--oc-gutter-inset);
   background: var(--vscode-textCodeBlock-background);
-  color: var(--vscode-editorLineNumber-foreground);
+  /* Not VS Code's line number colour, which is below 4.5:1 on a code block (issue #99). */
+  color: var(--vscode-descriptionForeground);
   text-align: right;
   white-space: pre;
   -webkit-user-select: none;
@@ -170,4 +171,36 @@
 
 .hljs-emphasis {
   font-style: italic;
+}
+
+/*
+ * Tokens that need another colour than above to be read (issue #99, at least 4.5:1 on a code block
+ * in VS Code's default themes). In light themes the symbol icon colours (class, variable) and the
+ * debug number colour, made for icons and the debug views, are too light for text: these tokens
+ * take darker colours VS Code uses for text there, the list warning colour (high contrast: the
+ * editor warning colour), the editor info colour and the git colour of untracked files (without the
+ * Git extension: the debug number colour). In dark themes the git colour of deleted files is too
+ * dark: deletions take the list error colour there. High contrast dark keeps the colours above,
+ * which it shows readably.
+ */
+body.vscode-light,
+body.vscode-high-contrast-light {
+  & :is(.hljs-built_in, .hljs-type, .hljs-selector-class, .hljs-selector-id) {
+    color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
+  }
+
+  & :is(.hljs-variable, .hljs-template-variable, .hljs-params, .hljs-property) {
+    color: var(--vscode-editorInfo-foreground);
+  }
+
+  & .hljs-number {
+    color: var(
+      --vscode-gitDecoration-untrackedResourceForeground,
+      var(--vscode-debugTokenExpression-number)
+    );
+  }
+}
+
+body.vscode-dark .hljs-deletion {
+  color: var(--vscode-list-errorForeground, var(--vscode-gitDecoration-deletedResourceForeground));
 }
