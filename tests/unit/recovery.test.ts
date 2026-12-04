@@ -402,6 +402,16 @@ describe('detection after a new instance (SPEC-INST-07)', () => {
     expect(recovery.runningIds).toEqual([]);
   });
 
+  it('a working session deleted leaves the running set and does not go into the stopped set', async () => {
+    create();
+    newInstance([record('ses_1')]);
+    start('ses_1');
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_1' }));
+    await vi.advanceTimersByTimeAsync(RUNNING_SET_WRITE_MS);
+    expect(recovery.runningIds).toEqual([]);
+    expect(stopped.saves).toEqual([]);
+  });
+
   it('a new turn clears the flag', () => {
     running = new Memory(['ses_1']);
     create();

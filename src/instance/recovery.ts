@@ -426,7 +426,12 @@ export class SessionRecovery {
         // dismiss without a message ends it `interrupted`, reason `shutdown`): OpenCode writes no
         // `time.idle` then (2.4.1–2.4.3, contract recovery.test), so the fallback would take it
         // for a cut-off turn. The stopped set skips it until its next turn.
-        if (!running && session?.parentID === undefined && session?.outcome !== 'succeeded') {
+        if (
+          session &&
+          !running &&
+          session.parentID === undefined &&
+          session.outcome !== 'succeeded'
+        ) {
           this.stopped.delete(id);
           this.stopped.set(id, (this.deps.now ?? Date.now)());
           ended = true;
