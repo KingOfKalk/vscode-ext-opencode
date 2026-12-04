@@ -4,18 +4,26 @@
 // where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
 // feedback (the turn ends) and "Deny with feedback" with it (the agent goes on, decision 18). A
 // deny of a step with other pending requests asks in place first, as OpenCode denies them all.
+// A card of several requests (one session, step and tool, #98) lists all their targets and offers
+// "Allow all (n)" instead of Allow once; a deny of it needs no confirmation unless the step has
+// requests of another tool too, and names them per tool. A list that scrolls is one tab stop (axe
+// `scrollable-region-focusable`), not one per item; a long one ends in "and 4800 more". A deny of
+// a step of more than `MAX_STEP` requests cannot go at once: the card says so.
 // The buttons run the `opencode.pending.*` commands through the host (FR-UI-01), which checks
 // every answer (chat/checks.ts, permissions/broker.ts).
+import type { RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
   MAX_FEEDBACK_LENGTH,
+  MAX_STEP,
   type ViewPending,
+  type ViewStepRequest,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
 import { Codicon } from './codicon';
-import { elementProps } from './elements';
+import { type ElementId, elementProps } from './elements';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
@@ -37,9 +45,97 @@ interface CardProps {
   api: WebviewApi;
   /** The focus was in this card when it went: what comes next takes it. */
   focusLost: (requestID: string) => void;
+  /** Shows why an answer cannot go, where the host's errors show (`actionError`). */
+  showError: (text: string) => void;
 }
 
-export function PermissionCard({ item, strings, sessionID, connected, api, focusLost }: CardProps) {
+/** The IDs of the requests of a card, the first one first (#98). */
+export function requestsOf(item: ViewPending): string[] {
+  return [item.id, ...(item.group ?? [])];
+}
+
+/**
+ * Whether the element's content is taller than the element: it scrolls, so it takes a tab stop of
+ * its own, which lets the keyboard scroll it. Measured after every render and on a resize.
+ */
+function useScrolls(ref: RefObject<HTMLElement | null>): boolean {
+  const [scrolls, setScrolls] = useState(false);
+  const measure = () => {
+    const element = ref.current;
+    if (element) setScrolls(element.scrollHeight > element.clientHeight);
+  };
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return scrolls;
+}
+
+interface ListProps {
+  id: ElementId;
+  itemId: ElementId;
+  items: readonly string[];
+  /** The `id` of the element that names the list. */
+  labelledBy: string;
+  /** "and 4800 more", after the items, when the host cut the list (#98). */
+  more?: string;
+}
+
+/** A list of targets, patterns or requests: it scrolls after a few lines, one tab stop if it does. */
+function CardList({ id, itemId, items, labelledBy, more }: ListProps) {
+  const ref = useRef<HTMLUListElement>(null);
+  const scrolls = useScrolls(ref);
+  return (
+    <ul
+      {...elementProps(id)}
+      ref={ref}
+      class="oc-card-list"
+      aria-labelledby={labelledBy}
+      tabIndex={scrolls ? 0 : undefined}
+    >
+      {items.map((text, index) => (
+        <li key={index} {...elementProps(itemId)} class="oc-card-code">
+          {text}
+        </li>
+      ))}
+      {more !== undefined && (
+        <li {...elementProps('chat.permission-more')} class="oc-card-label">
+          {more}
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/**
+ * The other requests of a step in the deny confirmation, per tool in the order of their first (#98):
+ * "30 requests: read", or the request's own text when it is the only one of its tool.
+ */
+function stepLines(others: readonly ViewStepRequest[], group: string): string[] {
+  const byAction = new Map<string, ViewStepRequest[]>();
+  for (const other of others) {
+    const same = byAction.get(other.action);
+    if (same) same.push(other);
+    else byAction.set(other.action, [other]);
+  }
+  return [...byAction].map(([action, same]) =>
+    same.length === 1 && same[0] ? same[0].text : format(group, String(same.length), action),
+  );
+}
+
+export function PermissionCard({
+  item,
+  strings,
+  sessionID,
+  connected,
+  api,
+  focusLost,
+  showError,
+}: CardProps) {
   const texts = strings.permission;
   const [feedback, setFeedback] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -51,13 +147,20 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
   const sending = item.sending === true;
   // Inert while a reply is on its way or not connected; `aria-disabled` keeps the focus on it.
   const inert = sending || !connected;
-  const count = (item.step?.length ?? 0) + 1;
+  const requests = requestsOf(item);
+  const several = requests.length > 1;
+  /** The other pending requests of the step, not on this card: a deny rejects them too. */
+  const outside = item.step ?? [];
+  const count = requests.length + outside.length;
   const withFeedback = feedback.trim() !== '';
+  // The request IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const hintID = `oc-deny-hint-${item.id}`;
   const confirmID = `oc-confirm-${item.id}`;
+  const targetsID = `oc-targets-${item.id}`;
+  const patternsID = `oc-patterns-${item.id}`;
 
   // The confirmation takes the focus; when it closes with the focus in it (Cancel, Escape, Deny
-  // all, or the step shrank to this request), Deny gets it back.
+  // all, or the step shrank to this card), Deny gets it back.
   useEffect(() => {
     if (confirming) denyAll.current?.focus();
     else if (returnFocus.current) deny.current?.focus();
@@ -67,42 +170,52 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
     if (confirm.current?.contains(document.activeElement)) returnFocus.current = true;
     setConfirming(false);
   };
-  // A step that has no other pending request any more needs no confirmation.
+  // A step that has no other pending request outside the card any more needs no confirmation.
   useEffect(() => {
-    if (count === 1 && confirming) closeConfirmation();
-  }, [count, confirming]);
-  const { id } = item;
+    if (outside.length === 0 && confirming) closeConfirmation();
+  }, [outside.length, confirming]);
+  // The first request of a card of several changes as its requests settle; the card stays (its key
+  // is the card's, `ViewPending.key`). Only when the card goes does the focus move on.
+  const firstID = useRef(item.id);
+  firstID.current = item.id;
   useLayoutEffect(() => {
     const element = card.current;
     return () => {
-      if (element !== null && element.contains(document.activeElement)) focusLost(id);
+      if (element !== null && element.contains(document.activeElement)) {
+        focusLost(firstID.current);
+      }
     };
-  }, [focusLost, id]);
+  }, [focusLost]);
 
-  const answer = (action: WebviewAction, args: Record<string, unknown> = {}) => {
+  const post = (action: WebviewAction, args: Record<string, unknown>) => {
     if (inert) return;
-    api.postMessage({
-      type: 'command',
-      command: action.command,
-      sessionID,
-      request: item.id,
-      ...args,
-    });
+    api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
   };
+  /** Allow once or Save: the request, or all the requests of a card of several (#98). */
+  const allow = (action: WebviewAction) =>
+    post(action, several ? { requests } : { request: item.id });
   const denyNow = (confirmed: boolean) => {
     if (inert) return;
-    if (count > 1 && !confirmed) {
+    // The host takes at most `MAX_STEP` confirmed requests (checks.ts): say why nothing happens.
+    if (count > MAX_STEP) {
+      showError(texts.stepTooLarge);
+      return;
+    }
+    if (outside.length > 0 && !confirmed) {
       setConfirming(true);
       return;
     }
-    answer(WEBVIEW_ACTIONS.deny, {
+    post(WEBVIEW_ACTIONS.deny, {
+      request: item.id,
       ...(withFeedback ? { feedback } : {}),
       // The requests the user saw and confirmed: the host denies only if they are the step.
-      ...(count > 1 ? { step: [item.id, ...(item.step ?? []).map((other) => other.id)] } : {}),
+      ...(count > 1 ? { step: [...requests, ...outside.map((other) => other.id)] } : {}),
     });
     closeConfirmation();
   };
   const name = permissionName(item, strings);
+  const moreText = (more: number | undefined) =>
+    more === undefined || more <= 0 ? undefined : format(texts.more, String(more));
   const button = (disabled: boolean) => ({
     class: 'oc-button',
     type: 'button' as const,
@@ -128,6 +241,11 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
         <span {...elementProps('chat.permission-action')} class="oc-card-action">
           {item.action}
         </span>
+        {several && (
+          <span {...elementProps('chat.permission-count')} class="oc-card-meta">
+            {format(texts.requestCount, String(requests.length))}
+          </span>
+        )}
         {item.subagent !== undefined && (
           <span {...elementProps('chat.permission-subagent')} class="oc-card-meta">
             {format(texts.fromSubagent, item.subagent)}
@@ -136,30 +254,38 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
       </p>
       {(item.targets?.length ?? 0) > 0 && (
         <>
-          <p {...elementProps('chat.permission-targets-label')} class="oc-card-label">
+          <p
+            {...elementProps('chat.permission-targets-label')}
+            class="oc-card-label"
+            id={targetsID}
+          >
             {texts.targets}
           </p>
-          <ul {...elementProps('chat.permission-targets')} class="oc-card-list">
-            {item.targets?.map((target, index) => (
-              <li key={index} {...elementProps('chat.permission-target')} class="oc-card-code">
-                {target}
-              </li>
-            ))}
-          </ul>
+          <CardList
+            id="chat.permission-targets"
+            itemId="chat.permission-target"
+            items={item.targets ?? []}
+            labelledBy={targetsID}
+            more={moreText(item.moreTargets)}
+          />
         </>
       )}
       {item.canSave && (item.patterns?.length ?? 0) > 0 && (
         <>
-          <p {...elementProps('chat.permission-patterns-label')} class="oc-card-label">
+          <p
+            {...elementProps('chat.permission-patterns-label')}
+            class="oc-card-label"
+            id={patternsID}
+          >
             {texts.patterns}
           </p>
-          <ul {...elementProps('chat.permission-patterns')} class="oc-card-list">
-            {item.patterns?.map((pattern, index) => (
-              <li key={index} {...elementProps('chat.permission-pattern')} class="oc-card-code">
-                {pattern}
-              </li>
-            ))}
-          </ul>
+          <CardList
+            id="chat.permission-patterns"
+            itemId="chat.permission-pattern"
+            items={item.patterns ?? []}
+            labelledBy={patternsID}
+            more={moreText(item.morePatterns)}
+          />
         </>
       )}
       {confirming ? (
@@ -179,13 +305,15 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
           <p {...elementProps('chat.permission-confirm-text')} id={confirmID}>
             {format(texts.confirmDeny, String(count))}
           </p>
-          <ul {...elementProps('chat.permission-step')} class="oc-card-list">
-            {[item.text, ...(item.step ?? []).map((other) => other.text)].map((text, index) => (
-              <li key={index} {...elementProps('chat.permission-step-item')} class="oc-card-code">
-                {text}
-              </li>
-            ))}
-          </ul>
+          <CardList
+            id="chat.permission-step"
+            itemId="chat.permission-step-item"
+            items={[
+              several ? format(texts.group, String(requests.length), item.action ?? '') : item.text,
+              ...stepLines(outside, texts.group),
+            ]}
+            labelledBy={confirmID}
+          />
           <div {...elementProps('chat.permission-confirm-actions')} class="oc-card-actions">
             <button
               {...elementProps('chat.permission-deny-all')}
@@ -209,12 +337,12 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
       ) : (
         <div {...elementProps('chat.permission-actions')} class="oc-card-actions">
           <button
-            {...elementProps('chat.permission-allow-once')}
+            {...elementProps(several ? 'chat.permission-allow-all' : 'chat.permission-allow-once')}
             {...button(inert)}
             {...{ [ANSWER]: 'allowOnce' }}
-            onClick={() => answer(WEBVIEW_ACTIONS.allowOnce)}
+            onClick={() => allow(WEBVIEW_ACTIONS.allowOnce)}
           >
-            {texts.allowOnce}
+            {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
           </button>
           {item.canSave && (
             <button
@@ -223,7 +351,7 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
               class="oc-button oc-secondary-button"
               title={texts.saveTooltip}
               {...{ [ANSWER]: 'allowAndSave' }}
-              onClick={() => answer(WEBVIEW_ACTIONS.allowAndSave)}
+              onClick={() => allow(WEBVIEW_ACTIONS.allowAndSave)}
             >
               {texts.allowAndSave}
             </button>
@@ -271,11 +399,15 @@ export function PermissionCard({ item, strings, sessionID, connected, api, focus
 }
 
 /**
- * "Permission needed: npm test, from subagent explore": the name of a card and its announcement
- * (SPEC-PLAT-03, SPEC-SUB-03).
+ * "Permission needed: npm test, from subagent explore", or for a card of several requests
+ * "Permission needed: 30 requests: read": the name of a card and its announcement (SPEC-PLAT-03,
+ * SPEC-SUB-03, #98).
  */
 export function permissionName(item: ViewPending, strings: ChatStrings): string {
-  const name = format(strings.pendingPermission, item.text);
+  const count = requestsOf(item).length;
+  const what =
+    count > 1 ? format(strings.permission.group, String(count), item.action ?? '') : item.text;
+  const name = format(strings.pendingPermission, what);
   return item.subagent === undefined
     ? name
     : `${name}, ${format(strings.permission.fromSubagent, item.subagent)}`;
@@ -286,6 +418,18 @@ export function cardsIn(root: ParentNode): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(`[${REQUEST}]`)];
 }
 const cards = cardsIn;
+
+/**
+ * Puts the focus on a card and scrolls the pending area so that as much of it shows as fits, its
+ * top first: a card is never left under the input box (#98).
+ */
+export function focusCard(card: HTMLElement): void {
+  card.focus({ preventScroll: true });
+  // jsdom has no layout and no `scrollIntoView`.
+  if (typeof card.scrollIntoView !== 'function') return;
+  const area = card.parentElement?.clientHeight ?? 0;
+  card.scrollIntoView({ block: area > 0 && card.offsetHeight > area ? 'start' : 'nearest' });
+}
 
 /** The card that has the focus, if one has. */
 function focusedCard(): HTMLElement | undefined {
@@ -303,14 +447,16 @@ export function focusNextCard(root: ParentNode): void {
   const all = cards(root);
   const current = focusedCard();
   const index = current === undefined ? -1 : all.indexOf(current);
-  all[(index + 1) % Math.max(all.length, 1)]?.focus();
+  const next = all[(index + 1) % Math.max(all.length, 1)];
+  if (next) focusCard(next);
 }
 
 /**
  * Allow once, Save for this project or Deny of the Command Palette (or a keybinding): the card
- * that has the focus answers as if its button was clicked. Without a focused card nothing is
- * answered: the first card gets the focus, so the user sees which request a second run answers.
- * `not-offered`: the focused card has no such button (Save for this project).
+ * that has the focus answers as if its button was clicked; on a card of several requests Allow
+ * once is its "Allow all" (#98). Without a focused card nothing is answered: the first card gets
+ * the focus, so the user sees which request a second run answers. `not-offered`: the focused card
+ * has no such button (Save for this project).
  */
 export function answerFocused(
   root: ParentNode,
@@ -319,7 +465,7 @@ export function answerFocused(
   const card = focusedCard();
   if (!card) {
     const first = cards(root)[0];
-    first?.focus();
+    if (first) focusCard(first);
     return first ? 'focused' : 'none';
   }
   const button = card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`);

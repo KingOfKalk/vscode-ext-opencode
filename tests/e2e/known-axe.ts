@@ -52,14 +52,6 @@ const FAILED = /Failed<\/span>$/;
 const CAUSE = { target: /^#oc-cause-/, html: /data-oc-id="chat\.error-cause"/ };
 
 export const KNOWN_FINDINGS: KnownFinding[] = [
-  ...['dark-modern', 'light-modern'].map((theme): KnownFinding => ({
-    theme,
-    fixture: 'pending',
-    rule: 'scrollable-region-focusable',
-    target: /^li\[data-oc-id="chat\.permission-target"\]:nth-child\(1\)$/,
-    reason:
-      'a permission target longer than the lines a card shows scrolls inside its card and cannot be reached by keyboard',
-  })),
   {
     theme: 'dark-modern',
     fixture: 'turn',

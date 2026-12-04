@@ -72,6 +72,12 @@ export interface PermissionReplies {
     decision: Decision,
     options?: ReplyOptions,
   ): Promise<ActionOutcome>;
+  /** "Allow all" and Save of a card of several requests: each that is still pending (#98). */
+  replyAll(
+    rootID: string,
+    requestIDs: readonly string[],
+    decision: Exclude<Decision, 'reject'>,
+  ): Promise<ActionOutcome>;
   /** A reply to the request is on its way: its card waits. */
   replying(requestID: string): boolean;
   onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
@@ -527,20 +533,48 @@ export class ChatEditors implements vscode.Disposable {
   /**
    * SPEC-PERM-02, -08: answers a permission request of the chat editor of `sessionID`. The
    * arguments come from the webview (checked, checks.ts) or from anyone who runs the command: the
-   * broker answers only a request pending in that chat editor's session tree. Without a request
-   * (the Command Palette, a keybinding), the chat editor answers with the card that has the focus.
+   * broker answers only a request pending in that chat editor's session tree. `{requests}` of a
+   * card of several (#98) allows or saves each that is still pending, never denies. Without a
+   * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
+   * focus.
    */
   private async answer(decision: Decision, sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
     if (!chat) return;
     const request = isRecord(args) && typeof args.request === 'string' ? args.request : undefined;
-    if (request === undefined) {
+    const requests =
+      isRecord(args) &&
+      Array.isArray(args.requests) &&
+      args.requests.every((id): id is string => typeof id === 'string')
+        ? args.requests
+        : undefined;
+    // A caller that names requests in a form that is none answers nothing, not the focused card.
+    if (
+      isRecord(args) &&
+      ((args.request !== undefined && request === undefined) ||
+        (args.requests !== undefined && requests === undefined))
+    ) {
+      this.deps.logger.debug('Ignored an answer to permission requests that are not request IDs');
+      return;
+    }
+    if (request === undefined && requests === undefined) {
       if (chat.ready) chat.post({ type: 'run', protocol: PROTOCOL, action: ANSWER_RUNS[decision] });
       return;
     }
+    // A deny names one request and the step it confirmed.
+    if (request === undefined && decision === 'reject') return;
     const { permissions } = this.deps;
     if (!permissions) {
       this.postResult(chat, 'reply', { ok: false, error: t('Not connected to OpenCode.') });
+      return;
+    }
+    if (request === undefined) {
+      if (requests === undefined || decision === 'reject') return;
+      this.postResult(
+        chat,
+        'reply',
+        await permissions.replyAll(chat.sessionID, requests, decision),
+      );
       return;
     }
     const options: ReplyOptions = {};
@@ -764,7 +798,9 @@ export class ChatEditors implements vscode.Disposable {
             ...(feedback === undefined ? {} : { feedback }),
             ...(step === undefined ? {} : { step }),
           });
-        } else await vscode.commands.executeCommand(command, sessionID);
+        } else if (message.requests !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
+        else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
       case 'loadOlder':

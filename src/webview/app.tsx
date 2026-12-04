@@ -14,6 +14,7 @@ import {
   PROTOCOL,
   type RunMessage,
   type ViewMessage,
+  type ViewPending,
   type ViewRetry,
   type ViewSession,
   type ViewTool,
@@ -29,10 +30,12 @@ import type { PartsContext } from './parts';
 import {
   answerFocused,
   cardsIn,
+  focusCard,
   focusNextCard,
   PermissionCard,
   permissionName,
   REQUEST_ATTRIBUTE,
+  requestsOf,
 } from './permission';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
@@ -320,11 +323,22 @@ function RetryCountdown({ retry, strings }: { retry: ViewRetry; strings: ChatStr
 /** More pending requests than this, and the pending area says how many (SPEC-PERM-08). */
 const COUNT_FROM = 4;
 
+/** How many requests the pending area shows: a card of several counts each (#98). */
+function requestCount(pending: readonly ViewPending[]): number {
+  return pending.reduce(
+    (sum, item) => sum + (item.kind === 'permission' ? requestsOf(item).length : 1),
+    0,
+  );
+}
+
 /**
  * The pending area above the input box: OpenCode retrying by itself (SPEC-CHAT-16), a card per
  * permission request of the session or a subagent (SPEC-PERM-02, SPEC-SUB-03) in arrival order,
- * and the questions, named read-only with Stop until #84. With more than three requests it says
- * how many, and it scrolls (SPEC-PERM-08).
+ * the requests of one step and tool on one card (#98), and the questions, named read-only with
+ * Stop until #84. With more than three requests it says how many. The cards scroll below the count
+ * in an area of at most a few lines, which also gives way to the input box in a short window, so
+ * no card or button is ever under the input box; a card that gets the focus is scrolled into view
+ * (SPEC-PERM-08, #98).
  */
 function PendingArea({ state, api }: Props) {
   const session = state.session.value;
@@ -338,6 +352,9 @@ function PendingArea({ state, api }: Props) {
   const focusLost = useCallback((requestID: string) => {
     lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
+  const showError = useCallback((text: string) => {
+    state.actionError.value = text;
+  }, []);
   useLayoutEffect(() => {
     const all = area.current ? cardsIn(area.current) : [];
     order.current = all.map((card) => card.getAttribute(REQUEST_ATTRIBUTE) ?? '');
@@ -345,37 +362,43 @@ function PendingArea({ state, api }: Props) {
     if (index === undefined) return;
     lost.current = undefined;
     const next = all[index] ?? all[0];
-    if (next) next.focus();
+    if (next) focusCard(next);
     else state.focusRequest.value++;
   });
   if (!session || !strings || (!session.retry && !session.pending)) return null;
   const pending = session.pending ?? [];
+  const count = requestCount(pending);
   const questions = pending.some((item) => item.kind === 'question');
   const connected = state.connection.value?.state === 'connected';
   return (
     <div {...elementProps('chat.pending-area')} ref={area} class="oc-pending">
       {session.retry && <RetryCountdown retry={session.retry} strings={strings} />}
-      {pending.length >= COUNT_FROM && (
+      {count >= COUNT_FROM && (
         <p {...elementProps('chat.pending-count')} class="oc-pending-line oc-card-label">
-          {format(strings.pendingCount, String(pending.length))}
+          {format(strings.pendingCount, String(count))}
         </p>
       )}
-      {pending.map((item) =>
-        item.kind === 'permission' ? (
-          <PermissionCard
-            key={item.id}
-            item={item}
-            strings={strings}
-            sessionID={session.id}
-            connected={connected}
-            api={api}
-            focusLost={focusLost}
-          />
-        ) : (
-          <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
-            {format(strings.pendingQuestion, item.text)}
-          </p>
-        ),
+      {pending.length > 0 && (
+        <div {...elementProps('chat.pending-cards')} class="oc-pending-cards">
+          {pending.map((item) =>
+            item.kind === 'permission' ? (
+              <PermissionCard
+                key={item.key ?? item.id}
+                item={item}
+                strings={strings}
+                sessionID={session.id}
+                connected={connected}
+                api={api}
+                focusLost={focusLost}
+                showError={showError}
+              />
+            ) : (
+              <p key={item.id} {...elementProps('chat.pending-question')} class="oc-pending-line">
+                {format(strings.pendingQuestion, item.text)}
+              </p>
+            ),
+          )}
+        </div>
       )}
       {questions && (
         <div {...elementProps('chat.pending-actions')} class="oc-actions">
@@ -389,32 +412,72 @@ function PendingArea({ state, api }: Props) {
   );
 }
 
+/** More new cards at once than this, and the announcer says how many requests wait instead. */
+const ANNOUNCE_CARDS = 3;
+/** A card that grows is said again once no request has joined it for this long (#98). */
+export const ANNOUNCE_GROWN_MS = 1000;
+
+/** The key of a card or question: it stays while the requests of a card come and go. */
+const keyOf = (item: ViewPending) => item.key ?? item.id;
+
 /**
  * The assertive live region (SPEC-PLAT-03): a new permission request or question interrupts, as
- * the session cannot go on without the user.
+ * the session cannot go on without the user. A new card is said at once; a card that grows is said
+ * again with its count once it has stopped growing for a second ("Permission needed: 30 requests:
+ * read", #98), not on every request that joins it. More than three cards at once are said as the
+ * number of requests that wait.
  */
 function PendingAnnouncer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
-  const known = useRef<Set<string> | undefined>(undefined);
+  const known = useRef<{ cards: Set<string>; requests: Set<string> } | undefined>(undefined);
+  /** The cards that grew since they were last said. */
+  const grown = useRef(new Set<string>());
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   useSignalEffect(() => {
     const session = state.session.value;
     const strings = state.strings.value;
     if (!session || !strings) return;
     const pending = session.pending ?? [];
     const before = known.current;
-    known.current = new Set(pending.map((item) => item.id));
+    const ids = (item: ViewPending) => (item.kind === 'permission' ? requestsOf(item) : [item.id]);
+    known.current = {
+      cards: new Set(pending.map(keyOf)),
+      requests: new Set(pending.flatMap(ids)),
+    };
     // What was pending when the editor opened is not new.
     if (before === undefined) return;
-    const fresh = pending.filter((item) => !before.has(item.id));
-    if (fresh.length === 0) return;
-    const text = fresh
-      .map((item) =>
-        item.kind === 'permission'
-          ? permissionName(item, strings)
-          : format(strings.pendingQuestion, item.text),
-      )
-      .join('. ');
-    setSaid((previous) => ({ text, count: previous.count + 1 }));
+    const say = (items: ViewPending[], all: ViewPending[]) => {
+      if (items.length === 0) return;
+      const text =
+        items.length > ANNOUNCE_CARDS
+          ? format(strings.pendingCount, String(requestCount(all)))
+          : items
+              .map((item) =>
+                item.kind === 'permission'
+                  ? permissionName(item, strings)
+                  : format(strings.pendingQuestion, item.text),
+              )
+              .join('. ');
+      setSaid((previous) => ({ text, count: previous.count + 1 }));
+    };
+    const fresh = pending.filter((item) => !before.cards.has(keyOf(item)));
+    const growing = pending.filter(
+      (item) => before.cards.has(keyOf(item)) && ids(item).some((id) => !before.requests.has(id)),
+    );
+    say(fresh, pending);
+    if (growing.length === 0) return;
+    for (const item of growing) grown.current.add(keyOf(item));
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const now = state.session.peek()?.pending ?? [];
+      const keys = grown.current;
+      grown.current = new Set();
+      say(
+        now.filter((item) => keys.has(keyOf(item))),
+        now,
+      );
+    }, ANNOUNCE_GROWN_MS);
   });
   return (
     <div
@@ -609,7 +672,7 @@ function Input(props: Props) {
           {...elementProps('chat.input')}
           ref={ref}
           class="oc-input"
-          // One line; the style sheet grows it with its content up to ten lines (field-sizing).
+          // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
           rows={1}
           aria-label={strings.input}
           aria-describedby={KEY_HINT}
@@ -851,7 +914,7 @@ function run(
     case 'focusNext':
       if (message.first === true) {
         const first = cardsIn(root)[0];
-        if (first) first.focus();
+        if (first) focusCard(first);
         else state.focusRequest.value++;
       } else focusNextCard(root);
       return;

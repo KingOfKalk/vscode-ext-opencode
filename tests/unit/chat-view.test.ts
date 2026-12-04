@@ -478,7 +478,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       expect(card?.text).toHaveLength(200);
     });
 
-    it('names the other pending requests of the same step, not those of other steps or sessions', () => {
+    it('names the other pending requests of the same step that are not on the card, not those of other steps or sessions', () => {
       const store = storeWith('T');
       store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
       store.applyEvent(
@@ -488,10 +488,11 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
           source: source('msg_s1', 'call_1'),
         }),
       );
+      // Another tool of the same step: another card (#98).
       store.applyEvent(
         asked('per_2', {
-          action: 'read',
-          resources: ['.env.local'],
+          action: 'shell',
+          resources: ['cat .env.local'],
           source: source('msg_s1', 'call_2'),
         }),
       );
@@ -510,11 +511,173 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       );
       const steps = (viewSession(store, input).pending ?? []).map(({ id, step }) => ({ id, step }));
       expect(steps).toEqual([
-        { id: 'per_1', step: [{ id: 'per_2', text: 'read .env.local' }] },
-        { id: 'per_2', step: [{ id: 'per_1', text: 'read .env' }] },
+        { id: 'per_1', step: [{ id: 'per_2', action: 'shell', text: 'shell cat .env.local' }] },
+        { id: 'per_2', step: [{ id: 'per_1', action: 'read', text: 'read .env' }] },
         { id: 'per_3', step: undefined },
         { id: 'per_4', step: undefined },
       ]);
+    });
+
+    describe('cards of several requests (#98)', () => {
+      const read = (id: string, path: string, messageID = 'msg_s1', data = {}) =>
+        asked(id, {
+          action: 'read',
+          resources: [path],
+          save: ['*'],
+          source: source(messageID, `call_${id}`),
+          ...data,
+        });
+      const pendingOf = (store: SessionStore, replying?: (id: string) => boolean) =>
+        viewSession(store, { ...input, ...(replying ? { replying } : {}) }).pending ?? [];
+
+      it('0, 1 and 3 requests of one step and tool: no card, a card of its own, one card of three', () => {
+        const store = storeWith('T');
+        expect(pendingOf(store)).toEqual([]);
+        store.applyEvent(read('per_1', 'a.ts'));
+        const [one] = pendingOf(store);
+        expect(one).toEqual({
+          id: 'per_1',
+          kind: 'permission',
+          text: 'read a.ts',
+          key: JSON.stringify(['ses_a', 'msg_s1', 'read']),
+          action: 'read',
+          targets: ['a.ts'],
+        });
+        store.applyEvent(read('per_2', 'b.ts'));
+        store.applyEvent(read('per_3', 'c.ts'));
+        expect(pendingOf(store)).toEqual([
+          {
+            id: 'per_1',
+            kind: 'permission',
+            text: 'read a.ts, b.ts, c.ts',
+            // The card keeps its key while its requests come and go.
+            key: one?.key,
+            group: ['per_2', 'per_3'],
+            action: 'read',
+            targets: ['a.ts', 'b.ts', 'c.ts'],
+          },
+        ]);
+        // The first one is answered: the same card, the next request first.
+        store.applyEvent(
+          ev('permission.replied', { sessionID: 'ses_a', requestID: 'per_1', reply: 'once' }),
+        );
+        expect(pendingOf(store)).toEqual([
+          expect.objectContaining({ id: 'per_2', key: one?.key, group: ['per_3'] }),
+        ]);
+      });
+
+      it('mixed steps, tools and subagents: a card each, in the order of their first request; the step names the other cards', () => {
+        const store = storeWith('T');
+        store.applyEvent(
+          ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', agent: 'explore' }),
+        );
+        store.applyEvent(read('per_1', 'a.ts'));
+        store.applyEvent(
+          asked('per_2', { action: 'shell', resources: ['ls'], source: source('msg_s1', 'x') }),
+        );
+        store.applyEvent(read('per_3', 'b.ts'));
+        store.applyEvent(read('per_4', 'c.ts', 'msg_s2'));
+        store.applyEvent(read('per_5', 'd.ts', 'msg_s1', { sessionID: 'ses_c' }));
+        store.applyEvent(read('per_6', 'e.ts', 'msg_s1', { sessionID: 'ses_c' }));
+        store.applyEvent(asked('per_7', { action: 'read', resources: ['f.ts'] }));
+        store.applyEvent(asked('per_8', { action: 'read', resources: ['g.ts'] }));
+        const cards = pendingOf(store).map(({ id, group, step, subagent }) => ({
+          id,
+          group,
+          step: step?.map((other) => other.id),
+          subagent,
+        }));
+        expect(cards).toEqual([
+          { id: 'per_1', group: ['per_3'], step: ['per_2'], subagent: undefined },
+          { id: 'per_2', group: undefined, step: ['per_1', 'per_3'], subagent: undefined },
+          { id: 'per_4', group: undefined, step: undefined, subagent: undefined },
+          { id: 'per_5', group: ['per_6'], step: undefined, subagent: 'explore' },
+          // Without a step, each is a card of its own.
+          { id: 'per_7', group: undefined, step: undefined, subagent: undefined },
+          { id: 'per_8', group: undefined, step: undefined, subagent: undefined },
+        ]);
+      });
+
+      it('Save only if every request of the card offers it, with the patterns of all, each once; waits while one of them is answered', () => {
+        const store = storeWith('T');
+        const shell = (id: string, command: string, save: string[]) =>
+          asked(id, { action: 'shell', resources: [command], save, source: source('msg_s1', id) });
+        store.applyEvent(shell('per_1', 'echo a', ['echo *']));
+        store.applyEvent(shell('per_2', 'echo b', ['echo *']));
+        store.applyEvent(shell('per_3', 'ls -la', ['ls *']));
+        expect(pendingOf(store)[0]).toMatchObject({ canSave: true, patterns: ['echo *', 'ls *'] });
+        expect(pendingOf(store)[0]?.sending).toBeUndefined();
+        expect(pendingOf(store, (id) => id === 'per_3')[0]?.sending).toBe(true);
+        store.applyEvent(shell('per_4', 'rm -rf x', ['*']));
+        expect(pendingOf(store)[0]).not.toHaveProperty('canSave');
+        expect(pendingOf(store)[0]).not.toHaveProperty('patterns');
+      });
+
+      it('very large: 1000 requests of one step are one card, 1001 two; 1000 of different steps 1000 cards; long targets are cut at 4000, the list at 200 and the name at 200', () => {
+        const store = storeWith('T');
+        const long = 'p/'.repeat(3000);
+        for (let index = 0; index < 1001; index++) {
+          store.applyEvent(
+            read(`per_${String(index)}`, index === 0 ? long : `f${String(index)}.ts`),
+          );
+        }
+        const [first, second, ...rest] = pendingOf(store);
+        expect(rest).toEqual([]);
+        expect(first?.group).toHaveLength(999);
+        expect(first?.targets).toHaveLength(200);
+        expect(first?.targets?.at(-1)).toBe('f199.ts');
+        expect(first?.moreTargets).toBe(800);
+        expect(first?.targets?.[0]).toHaveLength(4000);
+        expect(first?.text).toHaveLength(200);
+        expect(second).toMatchObject({ id: 'per_1000', key: `${first?.key ?? ''}#1` });
+        expect(second?.group).toBeUndefined();
+        expect(second?.targets).toEqual(['f1000.ts']);
+        expect(second).not.toHaveProperty('moreTargets');
+        // Each part names the other as the rest of its step.
+        expect(first?.step?.map((other) => other.id)).toEqual(['per_1000']);
+        expect(second?.step).toHaveLength(1000);
+        const steps = storeWith('T');
+        for (let index = 0; index < 1000; index++) {
+          steps.applyEvent(read(`per_${String(index)}`, 'a.ts', `msg_${String(index)}`));
+        }
+        const started = performance.now();
+        const cards = pendingOf(steps);
+        expect(cards).toHaveLength(1000);
+        expect(cards.every((card) => card.group === undefined && card.step === undefined)).toBe(
+          true,
+        );
+        // Linear: well under a frame of the 50 ms flush, also on a slow runner.
+        expect(performance.now() - started).toBeLessThan(500);
+      });
+
+      it('very large: a card of 1000 shell requests of 50 resources and 50 patterns each posts the first 200 of each list and how many more', () => {
+        const store = storeWith('T');
+        for (let index = 0; index < 1000; index++) {
+          const n = String(index);
+          store.applyEvent(
+            asked(`per_${n}`, {
+              action: 'shell',
+              resources: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)}`),
+              save: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)} *`),
+              source: source('msg_s1', `call_${n}`),
+            }),
+          );
+        }
+        const started = performance.now();
+        const [card, ...rest] = pendingOf(store);
+        expect(performance.now() - started).toBeLessThan(500);
+        expect(rest).toEqual([]);
+        expect(card?.group).toHaveLength(999);
+        expect(card?.targets).toHaveLength(200);
+        expect(card?.targets?.slice(0, 2)).toEqual(['task-0-0', 'task-0-1']);
+        expect(card?.targets?.at(-1)).toBe('task-3-49');
+        expect(card?.moreTargets).toBe(50 * 1000 - 200);
+        expect(card?.canSave).toBe(true);
+        expect(card?.patterns).toHaveLength(200);
+        expect(card?.morePatterns).toBe(50 * 1000 - 200);
+        // Small to post: far less than the 50 000 targets and patterns would be.
+        expect(JSON.stringify(card).length).toBeLessThan(20_000);
+      });
     });
 
     it('names the subagent by its agent, else its title; marks a card whose reply is on its way', () => {

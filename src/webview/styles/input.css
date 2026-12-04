@@ -4,8 +4,23 @@
  * for later controls, the key hint, and Send or Stop on the right.
  */
 
+/*
+ * A column no higher than the page leaves it (the last row of `.oc-chat`): in a short window only
+ * the pending area gives way (permission.css), the other rows keep their height (#98).
+ */
 .oc-input-area {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: var(--oc-space-3) var(--oc-space-5) var(--oc-space-4);
+
+  & > * {
+    flex-shrink: 0;
+  }
+
+  & > .oc-pending {
+    flex-shrink: 1;
+  }
 }
 
 /*
@@ -77,7 +92,10 @@
   box-sizing: border-box;
   width: 100%;
   min-height: calc(1lh + 2 * var(--oc-space-2));
-  max-height: calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2));
+  max-height: min(
+    calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2)),
+    var(--oc-input-max-share)
+  );
   padding: var(--oc-space-2) var(--oc-space-3);
   overflow-y: auto;
   border: 0;

@@ -6,7 +6,8 @@
 
 .oc-chat {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* The input area may be lower than its content in a short window: its pending area scrolls. */
+  grid-template-rows: auto minmax(0, 1fr) minmax(0, auto);
   /* No content, however long a word in it, makes the page wider than the editor. */
   grid-template-columns: minmax(0, 1fr);
   height: 100%;

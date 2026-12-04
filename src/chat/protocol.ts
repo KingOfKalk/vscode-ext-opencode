@@ -33,7 +33,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * 3: a permission request in `ViewSession.pending` is a card the user answers (SPEC-PERM-02,
  * -08): an older webview would name it read-only and tell the user this version cannot answer
  * it, and an older host would drop the answers of a newer webview. The tool status `waiting`
- * (a call whose permission request is pending, #94) belongs to this version too.
+ * (a call whose permission request is pending, #94) belongs to this version too, and so do the
+ * cards of several requests (`ViewPending.group`, `key`) and "Allow all" (`CommandMessage.requests`,
+ * #98): no release had 3 without them.
  */
 export const PROTOCOL = 3;
 
@@ -172,6 +174,16 @@ export interface PermissionStrings {
   /** "Saved for the project as:": the label of the patterns of "Save for this project". */
   patterns: string;
   allowOnce: string;
+  /** "Allow all ({0})": `once` to every request of a card of several requests (#98). */
+  allowAll: string;
+  /** "{0} requests: {1}", {1} the tool: what a card of several requests is about (#98). */
+  group: string;
+  /** "{0} requests": the count in the heading of a card of several requests (#98). */
+  requestCount: string;
+  /** "and {0} more": the last line of a list of targets or patterns that is cut (#98). */
+  more: string;
+  /** A deny of a step of more than {0} (`MAX_STEP`) requests: it cannot go at once (#98). */
+  stepTooLarge: string;
   /** "Save for this project": `always`. */
   allowAndSave: string;
   /** The tooltip of "Save for this project": OpenCode saves the patterns for the whole project. */
@@ -261,35 +273,64 @@ export interface ViewRetry {
 
 /** A permission request or a question that waits for the user. */
 export interface ViewPending {
+  /** The request, or the first request of a card of several (#98). */
   id: string;
   kind: 'permission' | 'question';
   /**
-   * What it is about, cut to 200 characters: the action and its resources, or the title of the
-   * question. The name of the card and its announcement.
+   * What it is about, cut to 200 characters: the action and its resources (of all the requests of
+   * the card), or the title of the question. The name of a card of one request and its
+   * announcement.
    */
   text: string;
+  /**
+   * A permission request: the key of its card, which stays while requests of the card come and go
+   * (its session, step and action, #98); the webview keys the card with it. Never set means `id`.
+   */
+  key?: string;
+  /**
+   * A card of several requests (#98): the other pending requests of the same session, step and
+   * action, oldest first, at most `MAX_STEP` with `id`. "Allow all" replies `once` to each. Never
+   * set means one request.
+   */
+  group?: string[];
   /** A permission request: the tool or action that asks (`shell`, `read`, ...). */
   action?: string;
-  /** A permission request: what it asks for (`resources`: commands, paths, URLs). */
+  /**
+   * What the requests of the card ask for (`resources`: commands, paths, URLs), in order: the
+   * first 200 (#98).
+   */
   targets?: string[];
-  /** "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02). */
+  /** How many targets there are after `targets` ("and 4800 more"); never set means none. */
+  moreTargets?: number;
+  /**
+   * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02): on a card of
+   * several requests only if every one of them offers it.
+   */
   canSave?: true;
-  /** The exact patterns "Save for this project" saves (`save`), when it is offered. */
+  /**
+   * The exact patterns "Save for this project" saves (`save`), when it is offered; on a card of
+   * several requests those of all of them, each once; the first 200.
+   */
   patterns?: string[];
+  /** How many patterns there are after `patterns`; never set means none. */
+  morePatterns?: number;
   /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
   subagent?: string;
   /**
-   * The other pending requests of the same step: a deny rejects them too (SPEC-PERM-08). The
-   * confirmation names them and sends their IDs. Never set means it is the only one.
+   * The other pending requests of the same step that are not on this card (another tool, SPEC-
+   * PERM-08): a deny rejects them too. The confirmation names them and sends their IDs. Never set
+   * means the card has the whole step.
    */
   step?: ViewStepRequest[];
-  /** A reply is on its way: the card waits. */
+  /** A reply to a request of the card is on its way, or waits for its turn: the card waits. */
   sending?: true;
 }
 
 /** Another pending request of a card's step. */
 export interface ViewStepRequest {
   id: string;
+  /** Its tool or action: the deny confirmation counts the others per tool ("30 requests: read"). */
+  action: string;
   /** Its action and resources, cut to 200 characters. */
   text: string;
 }
@@ -578,6 +619,12 @@ export interface CommandMessage {
    * the chat editor.
    */
   request?: string;
+  /**
+   * "Allow all" and "Save for this project" of a card of several requests (#98): the IDs of its
+   * requests, at most `MAX_STEP`, instead of `request`. At least one must be pending in the session
+   * tree of the chat editor; the host answers those that still are.
+   */
+  requests?: string[];
   /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   feedback?: string;
   /**
@@ -660,8 +707,8 @@ export interface WebviewAction {
   needsSession: boolean;
   /**
    * The argument of the command message: the code to copy, the block it acts on, the failed
-   * message to retry, or the permission request to answer (`request`; `denial` adds the feedback
-   * and the confirmed step).
+   * message to retry, or the permission request to answer (`request`, or the `requests` of a card
+   * of several; `denial`: one `request` with the feedback and the confirmed step).
    */
   arg?: 'text' | 'block' | 'message' | 'request' | 'denial';
   /**
@@ -754,15 +801,21 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     args: [],
   },
-  /** Allow once: reply `once` to a permission request (SPEC-PERM-02). */
+  /**
+   * Allow once: reply `once` to a permission request (SPEC-PERM-02); "Allow all (n)" of a card of
+   * several requests: `once` to each (#98).
+   */
   allowOnce: {
     command: COMMANDS.pendingAllowOnce,
-    elements: ['chat.permission-allow-once'],
+    elements: ['chat.permission-allow-once', 'chat.permission-allow-all'],
     needsSession: true,
     arg: 'request',
     run: 'allowOnce',
   },
-  /** Save for this project: reply `always` (SPEC-PERM-02); not for edits and `*`. */
+  /**
+   * Save for this project: reply `always` (SPEC-PERM-02); not for edits and `*`. On a card of
+   * several requests `always` to each, if every one offers it (#98).
+   */
   allowAndSave: {
     command: COMMANDS.pendingAllowAndSave,
     elements: ['chat.permission-save'],
@@ -799,5 +852,9 @@ export const MAX_PROMPT_LENGTH = 262_144;
 /** Feedback for the agent with a deny is at most this long (in UTF-16 units). */
 export const MAX_FEEDBACK_LENGTH = 10_000;
 
-/** A deny confirms at most this many requests of a step: more is no step of a real turn. */
+/**
+ * A deny confirms at most this many requests of a step, and a card holds at most this many
+ * requests ("Allow all", #98; a larger group goes on on the next card): more is no step of a real
+ * turn.
+ */
 export const MAX_STEP = 1000;
