@@ -49,6 +49,18 @@ describe('compareListing', () => {
 });
 
 describe('expected vsix contents', () => {
+  it('rejects the UI screenshots of docs/ui: they never go into the .vsix (issue #110)', () => {
+    const listing = [
+      ...REQUIRED_FILES,
+      'extension/docs/ui/overview.png',
+      'extension/docs/ui/manifest.json',
+    ];
+    expect(compareListing(listing, REQUIRED_FILES, OPTIONAL_FILES)).toEqual({
+      missing: [],
+      unexpected: ['extension/docs/ui/manifest.json', 'extension/docs/ui/overview.png'],
+    });
+  });
+
   it('requires the manifest, its l10n files, the icons, the user guide, the bundles, the notices, readme, license and vsce metadata', () => {
     expect([...REQUIRED_FILES].sort()).toEqual(
       [

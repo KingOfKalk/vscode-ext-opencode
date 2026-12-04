@@ -1,0 +1,793 @@
+// The states of the chat editor that docs/ui/ shows (issue #110): host messages as the controller
+// sends them, like tests/e2e/fixtures.ts, which this file does not touch. One list of steps per
+// image; the last step is the state of the picture. The texts are short on purpose: a picture is
+// for finding an element, not for reading a conversation.
+import { expect, type Page } from '@playwright/test';
+import type {
+  HostMessage,
+  InitMessage,
+  PatchMessage,
+  ViewMessage,
+  ViewPart,
+  ViewPending,
+  ViewSession,
+  ViewTool,
+} from '../../src/chat/protocol';
+import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
+import { chatStrings } from '../../src/chat/strings';
+import renderTurn from '../webview/fixtures/render-turn.json';
+import { expandTools, readCard, type Step } from './fixtures';
+
+const strings = chatStrings((key, ...args) =>
+  key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
+);
+
+const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
+  id: 'ses_docs',
+  title: 'Fix the failing build',
+  status: 'idle',
+  statusText: 'Idle',
+  icon: 'circle-outline',
+  model: 'claude-sonnet-4',
+  agent: 'build',
+  presence: 'known',
+  ...extra,
+});
+
+const init = (extra: Partial<InitMessage> = {}): InitMessage => ({
+  type: 'init',
+  protocol: PROTOCOL,
+  sessionID: 'ses_docs',
+  language: 'en',
+  strings,
+  theme: 'dark',
+  session: session(),
+  connection: { state: 'connected', text: '', retry: false },
+  history: { older: false, loadingOlder: false },
+  messages: [],
+  ...extra,
+});
+
+const patch = (extra: Omit<PatchMessage, 'type' | 'protocol'>): PatchMessage => ({
+  type: 'patch',
+  protocol: PROTOCOL,
+  ...extra,
+});
+
+const user = (id: string, text: string): ViewMessage => ({ id, role: 'user', text });
+
+const assistant = (
+  id: string,
+  parts: ViewPart[],
+  extra: Partial<ViewMessage> = {},
+): ViewMessage => ({
+  id,
+  role: 'assistant',
+  parts,
+  ...extra,
+});
+
+const tool = (extra: Partial<ViewTool> & Pick<ViewTool, 'id' | 'name' | 'status'>): ViewTool => ({
+  kind: 'tool',
+  icon: 'tools',
+  input: '{}',
+  ...extra,
+});
+
+const WORKING = {
+  status: 'working',
+  statusText: 'Working',
+  icon: 'sync~spin',
+  busy: true,
+} as const;
+
+const DONE = { status: 'done', statusText: 'Done', icon: 'check' } as const;
+
+const text = (source: string, state: 'streaming' | 'done' | 'incomplete' = 'done'): ViewPart => ({
+  kind: 'text',
+  text: source,
+  state,
+});
+
+/** The answer text of the rendering fixture: Markdown, code, a table, tasks, links and HTML. */
+const ANSWER = (renderTurn as { answer: string }).answer;
+
+/** A step that sends one message. */
+const send = (label: string, message: HostMessage): Step => ({ label, message });
+
+/** Opens a block by what its button does: the host toggles it (`opencode.chat.toggleBlock`). */
+async function expand(page: Page, id: string, which = 0): Promise<void> {
+  const toggle = page.locator(`[data-oc-id="${id}"]`).nth(which);
+  const block = await toggle.getAttribute('data-block');
+  if (block === null) throw new Error(`no ${id} to open`);
+  await page.evaluate(
+    (data) => {
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block } satisfies HostMessage,
+  );
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+const readTool = tool({
+  id: 'call_read',
+  name: 'read',
+  status: 'completed',
+  icon: 'file',
+  target: 'src/build.ts',
+  input: '{"path": "src/build.ts"}',
+  output: 'import { build } from "esbuild";\nawait build({ bundle: true });',
+  duration: 40,
+});
+
+/** 250 lines: the output is cut after 200 and offers "Show all". */
+const LONG_OUTPUT = Array.from(
+  { length: 250 },
+  (_, index) => `ok  tests/unit/case-${String(index + 1)}.test.ts`,
+).join('\n');
+
+const bashTool = tool({
+  id: 'call_bash',
+  name: 'bash',
+  status: 'completed',
+  icon: 'terminal',
+  target: 'npm test',
+  input: '{"command": "npm test"}',
+  output: LONG_OUTPUT,
+  duration: 12_400,
+});
+
+const editTool = tool({
+  id: 'call_edit',
+  name: 'edit',
+  status: 'error',
+  icon: 'edit',
+  target: 'src/build.ts',
+  input: '{"path": "src/build.ts", "old": "bundle: false"}',
+  error: 'The text to replace was not found in src/build.ts.',
+  duration: 15,
+});
+
+const bashWaiting = tool({
+  id: 'call_wait',
+  name: 'bash',
+  status: 'waiting',
+  icon: 'terminal',
+  target: 'rm -rf build',
+  input: '{"command": "rm -rf build"}',
+});
+
+const waiting = (pending: ViewPending[], extra: Partial<ViewSession> = {}): ViewSession =>
+  session({
+    status: 'waiting-permission',
+    statusText: 'Waiting for permission',
+    icon: 'shield',
+    busy: true,
+    pending,
+    ...extra,
+  });
+
+const card = (n: number, extra: Partial<ViewPending> = {}): ViewPending => ({
+  id: `per_${String(n)}`,
+  kind: 'permission',
+  text: `shell: npm run task-${String(n)}`,
+  action: 'shell',
+  targets: [`npm run task-${String(n)}`],
+  canSave: true,
+  patterns: [`npm run task-${String(n)} *`],
+  ...extra,
+});
+
+const question: ViewPending = {
+  id: 'que_1',
+  kind: 'question',
+  text: 'Which branch should the fix go to?',
+};
+
+// One list of steps per image.
+
+/** The whole page, with something waiting for the user. */
+export const OVERVIEW: Step[] = [
+  send(
+    'a permission request and a question wait',
+    init({
+      session: waiting([
+        card(1, {
+          text: 'shell: npm test',
+          targets: ['npm test'],
+          patterns: ['npm test *'],
+        }),
+        question,
+      ]),
+      messages: [
+        user('msg_1', 'Clean the build directory and test'),
+        assistant('msg_2', [text('I will remove the old build first.'), bashWaiting], {
+          streaming: true,
+        }),
+      ],
+    }),
+  ),
+];
+
+/** The header with everything it can hold: folder, status, model, agent and a connection line. */
+export const HEADER: Step[] = [
+  send(
+    'a long-named session in a multi-root workspace, disconnected',
+    init({
+      session: session({ ...WORKING, folder: 'api-server' }),
+      connection: { state: 'disconnected', text: 'Not connected to OpenCode', retry: true },
+    }),
+  ),
+];
+
+/** The session is not known yet: the loading notice takes the history's place. */
+export const LOADING: Step[] = [
+  send(
+    'the session is loading',
+    init({ session: session({ presence: 'loading', title: 'Untitled session' }) }),
+  ),
+];
+
+/** A session without messages. */
+export const EMPTY: Step[] = [send('no messages yet', init())];
+
+/** The messages of a turn that streams: the dots of the timeline in every state. */
+export const MESSAGES: Step[] = [
+  send(
+    'a turn that streams',
+    init({
+      session: session(WORKING),
+      history: { older: true, loadingOlder: true },
+      messages: [
+        user('msg_1', 'Fix the build and run the tests'),
+        assistant(
+          'msg_2',
+          [
+            {
+              kind: 'reasoning',
+              text: 'Look at the build script first.',
+              state: 'done',
+              duration: 3100,
+            },
+            readTool,
+            editTool,
+            { kind: 'text', text: 'The build failed because', state: 'streaming', gap: true },
+          ],
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** The answer text in Markdown: every element of it. */
+export const ANSWER_TEXT: Step[] = [
+  send(
+    'an answer with every Markdown element',
+    init({
+      session: session(DONE),
+      messages: [user('msg_1', 'Show me everything'), assistant('msg_2', [text(ANSWER)])],
+    }),
+  ),
+];
+
+/** A code block with the pointer over it, after a click on Copy. */
+export const ANSWER_CODE: Step[] = [
+  send(
+    'a code block',
+    init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Show the fix'),
+        assistant('msg_2', [
+          text(
+            'Here is the fix:\n\n```ts\nimport { build } from "esbuild";\n\nawait build({\n  entryPoints: ["src/main.ts"],\n  bundle: true,\n});\n```\n',
+          ),
+        ]),
+      ],
+    }),
+  ),
+  {
+    label: 'Copy was clicked',
+    act: async (page) => {
+      const copy = page.locator('[data-oc-id="chat.copy-code"]');
+      await copy.click();
+      await expect(copy).toHaveAttribute('data-oc-state', 'copied');
+    },
+  },
+];
+
+/** Thinking, open, and a Thinking row without text. */
+export const REASONING: Step[] = [
+  send(
+    'reasoning with text, and one without',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Why does the build fail?'),
+        assistant(
+          'msg_2',
+          [
+            {
+              kind: 'reasoning',
+              text: 'Look at the build script first.\n\nThe bundle option is off.',
+              state: 'streaming',
+            },
+            { kind: 'reasoning', text: '', state: 'streaming' },
+          ],
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** The tool calls closed, in the states a call can have. */
+export const TOOLS: Step[] = [
+  send(
+    'tool calls in every state',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Fix the build'),
+        assistant(
+          'msg_2',
+          [
+            tool({
+              id: 'call_a',
+              name: 'read',
+              status: 'streaming',
+              icon: 'file',
+              input: '{"pa',
+            }),
+            tool({
+              id: 'call_b',
+              name: 'glob',
+              status: 'running',
+              icon: 'search',
+              target: 'src/**/*.ts',
+              input: '{"pattern": "src/**/*.ts"}',
+            }),
+            bashWaiting,
+            readTool,
+            editTool,
+            tool({
+              id: 'call_c',
+              name: 'write',
+              status: 'interrupted',
+              icon: 'edit',
+              target: 'src/store.ts',
+              input: '{"path": "src/store.ts"',
+              gap: true,
+            }),
+            tool({
+              ...bashWaiting,
+              id: 'call_d',
+              status: 'completed',
+              target: 'git push',
+              permissionNote: 'answered-elsewhere',
+            }),
+          ],
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** Tool calls opened: input, output (cut), an error. */
+export const TOOLS_OPEN: Step[] = [
+  send(
+    'three tool calls',
+    init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Fix the build'),
+        assistant('msg_2', [readTool, bashTool, editTool]),
+      ],
+    }),
+  ),
+  {
+    label: 'all three opened',
+    act: (page) => expandTools(page, ['read', 'bash', 'edit']),
+  },
+];
+
+/** The CSS of the picture of an opened tool call: 200 lines of output would be 3600 px tall. */
+export const SHORT_OUTPUT =
+  '[data-oc-id="chat.tool-output"] { max-height: 7lh; overflow: hidden; }';
+
+/** The subagent row in the states of its child. */
+export const SUBAGENTS: Step[] = [
+  send(
+    'subagent rows',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Check the callers, the tests and the docs'),
+        assistant(
+          'msg_2',
+          (
+            [
+              ['working', 'running', 'Find the callers'],
+              ['waiting', 'running', 'Run the tests'],
+              ['done', 'completed', 'Read the docs'],
+              ['failed', 'completed', 'Update the lock file'],
+              ['cancelled', 'completed', 'Check the license'],
+              ['interrupted', 'completed', 'Profile the build'],
+            ] as const
+          ).map(([subagent, status, target], index) =>
+            tool({
+              id: `call_task_${String(index)}`,
+              name: 'task',
+              status,
+              icon: 'organization',
+              target,
+              input: `{"description": "${target}"}`,
+              subagent,
+              ...(subagent === 'working' || subagent === 'waiting' ? {} : { duration: 8300 }),
+              ...(subagent === 'waiting' ? { permissionNote: 'withdrawn' as const } : {}),
+            }),
+          ),
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** Many equal tool calls: 30 rows, a box each, one label for the 30. */
+export const TOOLS_MANY: Step[] = [
+  send(
+    '30 tool calls',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Read every file of the project'),
+        assistant(
+          'msg_2',
+          Array.from({ length: 30 }, (_, index) =>
+            tool({
+              id: `call_${String(index)}`,
+              name: 'read',
+              status: 'completed',
+              icon: 'file',
+              target: `src/module-${String(index + 1)}.ts`,
+              input: '{}',
+              duration: 20 + index,
+            }),
+          ),
+          { streaming: true },
+        ),
+      ],
+    }),
+  ),
+];
+
+/** A card with every part: a subagent asks, targets and patterns are cut after a few. */
+export const PERMISSION_CARD: Step[] = [
+  send(
+    'a card with every part',
+    init({
+      session: waiting([
+        card(1, {
+          text: 'shell: npm test',
+          subagent: 'Explore the config',
+          targets: ['npm test', 'npm run lint -- --fix'],
+          moreTargets: 4,
+          patterns: ['npm test *', 'npm run lint *'],
+          morePatterns: 2,
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Test and lint'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/** One card for the requests of several calls (#98): the count and Allow all. */
+export const PERMISSION_GROUP: Step[] = [
+  send(
+    'a card of three requests',
+    init({
+      session: waiting([readCard(3, (index) => `src/a-${String(index)}.ts`)]),
+      messages: [
+        user('msg_1', 'Read three files'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/** Deny of a card whose step has other requests: the confirmation. */
+export const PERMISSION_CONFIRM: Step[] = [
+  send(
+    'a card and another request of its step',
+    init({
+      session: waiting([
+        card(2, {
+          text: 'read .env, .env.local',
+          key: 'card-read',
+          action: 'read',
+          targets: ['.env', '.env.local'],
+          canSave: undefined,
+          patterns: undefined,
+          step: [{ id: 'per_4', action: 'shell', text: 'shell cat .env.test' }],
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Check the config'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Deny was clicked',
+    act: async (page) => {
+      const first = page.locator('[data-oc-id="chat.permission-card"]').first();
+      await first.getByRole('textbox').fill('Not these files.');
+      await first.getByRole('button', { name: /^Deny/ }).click();
+      await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
+    },
+  },
+];
+
+/** The answer of a card is on its way. */
+export const PERMISSION_SENDING: Step[] = [
+  send(
+    'a reply is on its way',
+    init({
+      session: waiting([
+        card(1, { text: 'shell: npm test', targets: ['npm test'], sending: true }),
+      ]),
+      messages: [user('msg_1', 'Test'), assistant('msg_2', [bashWaiting], { streaming: true })],
+    }),
+  ),
+];
+
+/** Five requests and a question: the count, the cards that scroll. */
+export const PERMISSION_MANY: Step[] = [
+  send(
+    '30 requests wait',
+    init({
+      session: waiting(Array.from({ length: 30 }, (_, index) => card(index + 1))),
+      messages: [
+        user('msg_1', 'Run all tasks'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/** A question, OpenCode's retry countdown and Stop. */
+export const PENDING_QUESTION: Step[] = [
+  send(
+    'a question waits, OpenCode retries',
+    init({
+      session: session({
+        ...WORKING,
+        retry: { attempt: 2, remainingMs: 30_000 },
+        pending: [question],
+      }),
+      messages: [
+        user('msg_1', 'Fix it'),
+        assistant('msg_2', [text('Working on it.')], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/** Failed answers: authentication, a context overflow, an answer the provider cut off. */
+export const ERRORS: Step[] = [
+  send(
+    'three failed answers',
+    init({
+      session: session({ status: 'error', statusText: 'Failed', icon: 'error' }),
+      messages: [
+        user('msg_1', 'Summarize the repository'),
+        assistant('msg_2', [text('The repository has three packages.')], {
+          error: {
+            cause: 'Authentication with the provider failed',
+            message: '401 Unauthorized: the API key was rejected',
+            type: 'provider.auth',
+          },
+        }),
+        user('msg_3', 'Now the whole history, please'),
+        assistant('msg_4', [], {
+          error: {
+            cause: 'The conversation is too long for the model',
+            message: 'context_length_exceeded',
+            type: 'context.overflow',
+            overflow: true,
+          },
+        }),
+        user('msg_5', 'And the tests?'),
+        assistant('msg_6', [text('The tests are in tests/ and', 'incomplete')], {
+          error: {
+            cause: 'The provider stopped the answer',
+            message: 'max_tokens',
+            type: 'provider.length',
+            incomplete: true,
+          },
+        }),
+      ],
+    }),
+  ),
+];
+
+/** What ends a step other than an answer: cut off, stopped, unknown content. */
+export const NOTES: Step[] = [
+  send(
+    'an interrupted answer, a stopped one, an unknown part',
+    init({
+      session: session({
+        status: 'interrupted',
+        statusText: 'Interrupted',
+        icon: 'debug-disconnect',
+      }),
+      messages: [
+        user('msg_1', 'Refactor the store'),
+        assistant(
+          'msg_2',
+          [
+            { kind: 'reasoning', text: 'Plan the refactoring.', state: 'incomplete' },
+            tool({
+              id: 'call_edit',
+              name: 'edit',
+              status: 'interrupted',
+              icon: 'edit',
+              target: 'src/store.ts',
+              input: '{"path": "src/store.ts"',
+              gap: true,
+            }),
+            {
+              kind: 'unknown',
+              type: 'snapshot',
+              json: '{\n  "type": "snapshot",\n  "id": "s1"\n}',
+            },
+            { kind: 'text', text: 'I changed the store and', state: 'incomplete', gap: true },
+          ],
+          { incomplete: true },
+        ),
+        user('msg_3', 'Stop, that is the wrong file'),
+        { id: 'msg_4', role: 'assistant', cancelled: true, parts: [] },
+      ],
+    }),
+  ),
+  {
+    label: 'the unknown part opened',
+    act: (page) => expand(page, 'chat.unknown-toggle'),
+  },
+];
+
+/** Only subagents work: the activity row and its Stop, and Send stays. */
+export const ACTIVITY: Step[] = [
+  send(
+    'two subagents work',
+    init({
+      session: session({ ...WORKING, busy: undefined, subagents: 2 }),
+      messages: [
+        user('msg_1', 'Check the callers'),
+        assistant('msg_2', [text('Started two helpers.')]),
+      ],
+    }),
+  ),
+];
+
+/** The input box with a draft: the toolbar, the key hint, Send. */
+export const INPUT_BAR: Step[] = [
+  send(
+    'an idle session',
+    init({ messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])] }),
+  ),
+  {
+    label: 'a draft',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.input"]').fill('Run the tests again');
+    },
+  },
+];
+
+/** Everything the input area can say at once: no provider, not connected, a draft too long, an error. */
+export const INPUT_AREA: Step[] = [
+  send(
+    'not connected, no provider, a send that failed, a draft that is too long',
+    init({
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+      connection: {
+        state: 'disconnected',
+        text: 'Not connected to OpenCode',
+        retry: true,
+        noProvider: true,
+      },
+    }),
+  ),
+  send('a failed send', {
+    type: 'result',
+    protocol: PROTOCOL,
+    action: 'send',
+    ok: false,
+    error: 'OpenCode did not take the message: 500 Internal Server Error',
+  }),
+  {
+    label: 'a draft that is too long',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.input"]').fill('x'.repeat(MAX_PROMPT_LENGTH + 1));
+      await expect(page.locator('[data-oc-id="chat.too-long"]')).toBeVisible();
+    },
+  },
+];
+
+/** A deleted session. */
+export const DELETED: Step[] = [
+  send('the session was deleted', init({ session: session({ presence: 'deleted' }) })),
+];
+
+/** 300 messages with a tool call each, scrolled up from the one with the focus. */
+export const HISTORY_SCROLLED: Step[] = [
+  send(
+    '300 messages, scrolled up, one of the last has the focus',
+    init({
+      history: { older: true, loadingOlder: false },
+      messages: Array.from({ length: 300 }, (_, index) =>
+        index % 2 === 0
+          ? user(`msg_${String(index)}`, `Question ${String(index / 2 + 1)}`)
+          : assistant(`msg_${String(index)}`, [
+              text(`Answer ${String((index - 1) / 2 + 1)}`),
+              tool({
+                id: `call_${String(index)}`,
+                name: 'read',
+                status: 'completed',
+                icon: 'file',
+                target: 'src/a.ts',
+                input: '{}',
+              }),
+            ]),
+      ),
+    }),
+  ),
+  {
+    label: 'the focus on the last tool call, then scrolled up',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.tool-toggle"]').last().focus();
+      await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+        history.scrollTop = 0;
+        history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      });
+      await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+    },
+  },
+];
+
+/** The elements only screen readers get: the announcements, the labels, the headings. */
+export const SCREEN_READER: Step[] = [
+  send(
+    'an answer that finished',
+    init({
+      session: session(WORKING),
+      messages: [
+        user('msg_1', 'Hello'),
+        assistant('msg_2', [text('Hi!', 'streaming')], { streaming: true }),
+      ],
+    }),
+  ),
+  send(
+    'the announcement',
+    patch({
+      session: session(DONE),
+      messages: [assistant('msg_2', [text('Hi!')])],
+    }),
+  ),
+  send(
+    'a permission request arrives',
+    patch({
+      session: waiting([card(1, { text: 'shell: npm test', targets: ['npm test'] })]),
+    }),
+  ),
+];
+
+/** The CSS that shows what is hidden from the eye but not from screen readers. */
+export const REVEAL =
+  '.oc-visually-hidden { position: static !important; width: auto !important; height: auto !important; clip-path: none !important; overflow: visible !important; }';
