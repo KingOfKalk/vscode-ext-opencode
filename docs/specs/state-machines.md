@@ -354,6 +354,27 @@ stateDiagram-v2
 - The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop). The requests this window answered or denied by cascade get none, also when they are withdrawn before their event comes. A subagent's latest note also shows on its parent's `subagent` row; a new note is said in the polite live region.
 - Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowAndSave` and `.deny` answer the focused card, or focus the first one when none has the focus.
 
+### A form card
+
+`src/permissions/forms.ts`, `src/webview/form.tsx` (SPEC-PERM-05, SPEC-SUB-03; v0.3.0, #84). Each pending form of the session or one of its subagents (the questions of the `question` tool, or a form of another source) has a card in the pending area, after the permission cards. The element state is `sending`; a field with an error has the state `invalid`.
+
+```mermaid
+stateDiagram-v2
+  state "asking" as asking
+  state "sending" as sending
+  [*] --> asking: form.created
+  asking --> asking: Submit, a field has an error (shown at the field)
+  asking --> sending: Submit, Dismiss, Dismiss and stop
+  sending --> [*]: form.replied, form.cancelled
+  sending --> [*]: 409 or 404, "Answered in another client"
+  sending --> asking: 400 at a field, or refused or failed (the error below the input box)
+  asking --> [*]: answered or dismissed elsewhere, withdrawn, with a note
+```
+
+- `asking`: "Question waiting: …" for a screen reader (assertive); the fields, **Submit**, the reason field and **Dismiss and stop** (no reason: the turn ends) or **Dismiss** (a reason: the agent goes on). The fields follow `when` as the user changes them. Buttons inert while not connected.
+- `sending`: "Sending...", `aria-busy`, fields and buttons inert, from the click until OpenCode's event, on the route of the session that asked. A second answer meanwhile sends nothing.
+- Focus, the next card and the notes on the `question` call are as for a permission card; `opencode.pending.submitForm` and `.dismissForm` answer the focused card.
+
 ## 9. Answer step
 
 `src/store/reduce.ts`, `state.ts`, `src/chat/view.ts` (SPEC-CHAT-04, -07, -16, SPEC-API-09). An answer is made of steps: each step is one assistant message, which streams until OpenCode ends it. A step ends well, fails with an error, or is stopped. If the server ends before the step was saved, the extension keeps what it streamed and marks it incomplete.
@@ -712,5 +733,4 @@ These states exist in the specs or in the code's types, but the code never reach
 
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
-- **Answering questions** (v0.3.0, #84): the pending area names them read-only, with Stop.
 - **Allow for this session** (#86): the broker has the hook (`reply` with `once`), no button yet. Unattended mode is built (#81, SPEC-PERM-04).

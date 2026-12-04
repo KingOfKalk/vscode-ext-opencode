@@ -67,7 +67,7 @@ The extension keeps its sessions in **its own database per workspace** (see [Ses
 
 With OpenCode 2.4.1 to 2.4.3 and no rules of your own, only reading `.env` files asks (`*.env`, `*.env.*`; 2.4.3 also asks before loading a skill pinned by digest). Shell commands, edits, writes, other reads and subagents run without asking. Your own rules with `"effect": "ask"` add more.
 
-When a tool asks, the turn waits and a card appears above the input box of the chat editor; a screen reader announces it at once. The card shows the tool, what it asks for (the command, the file, the address) and, when a subagent asks, "from subagent" with its name: the requests of a subagent are answered in the chat editor of the session that started it. With more than three requests waiting, the area says how many; the cards scroll below that count, in an area that never pushes a card or its buttons under the input box, also in a small window: there a long draft gives way too, and the whole area scrolls when even the count, a card and Stop do not fit. A long list of targets or patterns scrolls inside its card; Tab reaches the list once, and the arrow keys scroll it. A card lists the first 200 targets and patterns, then "and N more".
+When a tool asks, the turn waits and a card appears above the input box of the chat editor; a screen reader announces it at once. The card shows the tool, what it asks for (the command, the file, the address) and, when a subagent asks, "from subagent" with its name: the requests of a subagent are answered in the chat editor of the session that started it. With more than three requests waiting, the area says how many; the cards scroll below that count, in an area that never pushes a card or its buttons under the input box, also in a small window: there a long draft gives way too, and the whole area scrolls when even the count and a card do not fit. A long list of targets or patterns scrolls inside its card; Tab reaches the list once, and the arrow keys scroll it. A card lists the first 200 targets and patterns, then "and N more".
 
 - **Several requests of one tool in one step:** when the agent asks for many things of the same tool at once (for example 30 files to read), they share one card, "read 30 requests", with their targets. A screen reader announces the card when it appears, and once more with its count ("30 requests: read") when no request has joined it for a second.
 - **Allow once:** the tool runs this time; the next request of the kind asks again.
@@ -93,6 +93,20 @@ To decide such a request up front, add a rule to your OpenCode configuration (`~
 ```
 
 Use `"effect": "allow"` instead to let the agent read `.env` files, or `"effect": "ask"` to be asked.
+
+### Questions
+
+The agent can ask you questions (OpenCode's `question` tool), and other sources can ask you to fill in a form. The turn then waits, and a card appears above the input box, after the permission cards; a screen reader announces it at once ("Question waiting: …"). The questions of a subagent are answered in the chat editor of the session that started it, and the card says "from subagent" with its name.
+
+- **Answering:** each question has its choices as option buttons, plus **Own answer** with a text field when the agent allows your own words; a question that allows several answers has checkboxes. Forms of other sources can also have text fields, numbers, checkboxes and links to answer outside the chat editor (for example to sign in in your browser); fields may show or hide as you fill in others. Defaults are filled in. A field marked "(required)" must be answered; a question you leave empty tells the agent "Unanswered".
+- **Submit** sends the answers and the agent goes on. A field that is not right (a required field left empty, text where a number belongs, too many choices) says what is wrong below it, and the cursor moves to it; nothing is sent until it is right. If OpenCode refuses an answer, it says so at the field too.
+- **Dismiss and stop:** without a reason, dismissing ends the turn, as **Stop** would.
+- **Dismiss with a reason:** type a reason for the agent into the field below the questions first; the button then says **Dismiss**, and the agent gets your reason and goes on.
+- **Keyboard:** Tab moves through the fields, then to **Submit**, the reason and **Dismiss**. Enter in a single-line field (a number, your own answer) submits; in a larger text field and in the reason it adds a new line. Escape never dismisses a card. Ctrl+Alt+P (Cmd+Alt+P on macOS) moves the focus to the next card; **OpenCode: Submit Answers** and **OpenCode: Dismiss Question** act on the card that has the focus.
+- **In the answer:** the `question` row of the answer lists the questions and, once you answered, your answers ("Your answer: …", or "Unanswered").
+- **Answered elsewhere:** questions answered in another client (the TUI, another window) disappear, and their row says "Answered in another client". While the answers are on their way the card says "Sending..." and does nothing more.
+- **Private:** your answers and reasons are never written to the log.
+- **Many questions:** a card shows the first 100 fields of a form and the first 1000 choices of a field, then "and N more".
 
 ### Running unattended
 
@@ -158,7 +172,7 @@ A session opens in a chat editor: an editor tab like a file, with the session ti
 - **No model provider:** if OpenCode has no model provider set up, a note above the input box says so, with **How to set one up** and **Log in** (see [Provider login](#provider-login)). This is only a hint: you can still send, and OpenCode reports an error if it cannot answer.
 - **When an answer fails:** the answer shows an error block with the cause in words (for example "Authentication with the provider failed" or "Rate limit reached") and OpenCode's own message. **Retry** (or **OpenCode: Retry Message**) sends the same message again. When the context window of the model is full, the cause is "Context window exceeded; compaction suggested", and **Compact and retry** (or **OpenCode: Compact Session and Retry Message**) lets OpenCode summarize the session first and, once that has worked, sends the message again; if the compaction fails or you stop it, the message is not sent and the input box says so. **Compact and retry** shows only while no subagent works. See [An answer failed](#an-answer-failed).
 - **When OpenCode retries by itself:** after a rate limit or a network failure OpenCode tries again on its own. Above the input box it then shows "Retrying in N s (attempt n)" and counts down.
-- **When OpenCode waits for you:** if a tool needs a permission, a card above the input box asks you, see [Tools that ask for permission](#tools-that-ask-for-permission). If the agent asks a question, the line above the input box names it, for example "Question waiting: Which file?". This version cannot answer questions yet (that comes in 0.3.0): **Stop** the session, see [Known pitfalls](#known-pitfalls). A screen reader announces each request at once.
+- **When OpenCode waits for you:** if a tool needs a permission, a card above the input box asks you, see [Tools that ask for permission](#tools-that-ask-for-permission). If the agent asks a question, a card with the question appears there too, see [Questions](#questions). A screen reader announces each request at once.
 
 ### Reading answers
 
@@ -220,7 +234,6 @@ The extension starts its own OpenCode server per window with its own session dat
 
 - **Workspace Trust:** OpenCode starts only in a trusted workspace. In Restricted Mode nothing runs, and the chat editor cannot send; see [Workspace Trust](#workspace-trust).
 - **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
-- **Questions this version cannot answer:** until 0.3.0 the extension shows a question of the agent but cannot answer it, so the turn waits until you stop it. Permission requests you answer in the chat editor, see [Tools that ask for permission](#tools-that-ask-for-permission).
 - **One message at a time:** while a session works on an answer, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer. Subagents that still work in the background do not block it.
 - **Thinking without text:** current Claude models (Anthropic) think by default but do not share the thinking text, so the chat editor shows only "Thought for N s". To see a summary of the thinking, set the `thinking` option of the model in your `opencode.json` to `{"type": "adaptive", "display": "summarized"}`, with the model ID in place of `<model>`:
 
