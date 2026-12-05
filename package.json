@@ -2,7 +2,7 @@
   "name": "vscode-ext-opencode",
   "displayName": "OpenCode",
   "description": "Native VS Code UI for OpenCode.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "KingOfKalk",
   "icon": "media/icon.png",
   "private": true,
