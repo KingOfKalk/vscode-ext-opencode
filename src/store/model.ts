@@ -194,9 +194,11 @@ export interface SettledPermission {
  * The note a tool call keeps in the history when its permission request went without an answer
  * from this window (SPEC-PERM-08): answered in another client, withdrawn, or allowed by a saved
  * approval (the cascade of an `always`); or when this window approved it by itself because the
- * session runs unattended (SPEC-PERM-04).
+ * session runs unattended (SPEC-PERM-04), or because a session grant covers it (SPEC-PERM-02,
+ * "Allow for this session").
  */
-export type PermissionNote = 'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended';
+export type PermissionNote =
+  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
 
 export interface FormRequest {
   id: string;

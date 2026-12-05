@@ -30,6 +30,7 @@
   "command.chat.compactAndRetry.title": "Compact Session and Retry Message",
   "command.pending.focusNext.title": "Focus Next Pending Request",
   "command.pending.allowOnce.title": "Allow Once",
+  "command.pending.allowForSession.title": "Allow for This Session",
   "command.pending.allowAndSave.title": "Allow and Save for This Project",
   "command.pending.deny.title": "Deny Permission Request",
   "command.pending.submitForm.title": "Submit Answers",

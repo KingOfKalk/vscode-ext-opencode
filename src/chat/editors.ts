@@ -91,6 +91,11 @@ export interface PermissionReplies {
     requestIDs: readonly string[],
     decision: Exclude<Decision, 'reject'>,
   ): Promise<ActionOutcome>;
+  /**
+   * "Allow for this session" of a card (#86): `once` to each request that is still pending, and a
+   * grant of their patterns. Without it, it is never offered.
+   */
+  allowForSession?(rootID: string, requestIDs: readonly string[]): Promise<ActionOutcome>;
   /** A reply to the request is on its way: its card waits. */
   replying(requestID: string): boolean;
   onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
@@ -132,9 +137,13 @@ export interface ApprovalControl {
 /** More sessions widened elsewhere at once than this become one notification. */
 export const MAX_WIDENED_NOTICES = 3;
 
+/** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
+type CardDecision = Decision | 'session';
+
 /** The `run` action of each answer, for the commands run without a request. */
-const ANSWER_RUNS: Record<Decision, WebviewRunAction> = {
+const ANSWER_RUNS: Record<CardDecision, WebviewRunAction> = {
   once: 'allowOnce',
+  session: 'allowForSession',
   always: 'allowAndSave',
   reject: 'deny',
 };
@@ -335,6 +344,10 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.pendingAllowOnce,
         (sessionID?: unknown, args?: unknown) => this.answer('once', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.pendingAllowForSession,
+        (sessionID?: unknown, args?: unknown) => this.answer('session', sessionID, args),
       ),
       vscode.commands.registerCommand(
         COMMANDS.pendingAllowAndSave,
@@ -669,11 +682,12 @@ export class ChatEditors implements vscode.Disposable {
    * SPEC-PERM-02, -08: answers a permission request of the chat editor of `sessionID`. The
    * arguments come from the webview (checked, checks.ts) or from anyone who runs the command: the
    * broker answers only a request pending in that chat editor's session tree. `{requests}` of a
-   * card of several (#98) allows or saves each that is still pending, never denies. Without a
+   * card of several (#98) allows or saves each that is still pending, never denies. "Allow for this
+   * session" (#86) takes `{request}` or `{requests}` and grants only what the card offers. Without a
    * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
    * focus.
    */
-  private async answer(decision: Decision, sessionID: unknown, args: unknown): Promise<void> {
+  private async answer(decision: CardDecision, sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
     if (!chat) return;
     const request = isRecord(args) && typeof args.request === 'string' ? args.request : undefined;
@@ -701,6 +715,17 @@ export class ChatEditors implements vscode.Disposable {
     const { permissions } = this.deps;
     if (!permissions) {
       this.postResult(chat, 'reply', { ok: false, error: t('Not connected to OpenCode.') });
+      return;
+    }
+    // Allow for this session (#86): the request, or the requests of a card of several.
+    if (decision === 'session') {
+      const outcome = permissions.allowForSession
+        ? await permissions.allowForSession(chat.sessionID, requests ?? [request ?? ''])
+        : {
+            ok: false as const,
+            error: t('Allow for this session is not offered for this request.'),
+          };
+      this.postResult(chat, 'reply', outcome);
       return;
     }
     if (request === undefined) {

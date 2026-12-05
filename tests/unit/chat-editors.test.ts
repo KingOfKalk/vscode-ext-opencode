@@ -788,6 +788,8 @@ describe('ChatEditors', () => {
           action: 'read',
           targets: ['.env'],
           subagent: 'Child',
+          canGrant: true,
+          patterns: ['.env'],
         },
       ]);
     });
@@ -1261,6 +1263,7 @@ describe('ChatEditors', () => {
       ]) {
         await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', args);
         await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', args);
+        await mock.commands.get(COMMANDS.pendingAllowForSession)?.('ses_a', args);
         await mock.commands.get(COMMANDS.pendingDeny)?.('ses_a', args);
       }
       expect(posted(panel()).slice(before)).toEqual([]);
@@ -1279,6 +1282,74 @@ describe('ChatEditors', () => {
       // No chat editor of ses_b is open: nothing to answer from.
       await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_b', { request: 'per_b' });
       await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', { request: 'per_x' });
+      await mock.commands.get(COMMANDS.pendingAllowForSession)?.('ses_a', { request: 'per_b' });
+      expect(replies).toEqual([]);
+    });
+
+    it('#86: Allow for this session passes the request or the requests of the card to the broker, and its result to the chat editor; without grants it is not offered', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      // The broker of this suite has no session grants.
+      await mock.commands.get(COMMANDS.pendingAllowForSession)?.('ses_a', {
+        requests: ['per_1', 'per_2'],
+      });
+      expect(replies).toEqual([]);
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'reply',
+        ok: false,
+        error: 'Allow for this session is not offered for this request.',
+      });
+      const calls: unknown[] = [];
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        permissions: {
+          pendingIn: (rootID, requestID) => broker.pendingIn(rootID, requestID),
+          reply: (...args) => broker.reply(...args),
+          replyAll: (...args) => broker.replyAll(...args),
+          replying: (requestID) => broker.replying(requestID),
+          onDidChangeReplying: (listener) => broker.onDidChangeReplying(listener),
+          allowForSession: (rootID, requestIDs) => {
+            calls.push([rootID, requestIDs]);
+            return Promise.resolve({ ok: true });
+          },
+        },
+      });
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      chat.receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowForSession,
+        requests: ['per_1', 'per_2'],
+      });
+      await settle();
+      // The webview's button runs the command with the card's requests.
+      expect(mock.executed.at(-1)).toEqual([
+        COMMANDS.pendingAllowForSession,
+        'ses_a',
+        { requests: ['per_1', 'per_2'] },
+      ]);
+      await mock.commands.get(COMMANDS.pendingAllowForSession)?.('ses_a', {
+        requests: ['per_1', 'per_2'],
+      });
+      await mock.commands.get(COMMANDS.pendingAllowForSession)?.('ses_a', { request: 'per_1' });
+      expect(calls).toEqual([
+        ['ses_a', ['per_1', 'per_2']],
+        ['ses_a', ['per_1']],
+      ]);
+      expect(results(chat).filter((result) => result.action === 'reply')).toEqual([
+        { type: 'result', protocol: PROTOCOL, action: 'reply', ok: true },
+        { type: 'result', protocol: PROTOCOL, action: 'reply', ok: true },
+      ]);
       expect(replies).toEqual([]);
     });
 
@@ -1314,6 +1385,7 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'ready' });
       const before = posted(panel()).length;
       await mock.commands.get(COMMANDS.pendingAllowOnce)?.();
+      await mock.commands.get(COMMANDS.pendingAllowForSession)?.();
       await mock.commands.get(COMMANDS.pendingAllowAndSave)?.();
       await mock.commands.get(COMMANDS.pendingDeny)?.();
       panel().setState({ active: false });
@@ -1322,6 +1394,7 @@ describe('ChatEditors', () => {
         // After the init: the focus asked for before the webview was ready.
         { type: 'run', protocol: PROTOCOL, action: 'focusNext' },
         { type: 'run', protocol: PROTOCOL, action: 'allowOnce' },
+        { type: 'run', protocol: PROTOCOL, action: 'allowForSession' },
         { type: 'run', protocol: PROTOCOL, action: 'allowAndSave' },
         { type: 'run', protocol: PROTOCOL, action: 'deny' },
         { type: 'run', protocol: PROTOCOL, action: 'focusNext' },

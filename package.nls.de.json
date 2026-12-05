@@ -30,6 +30,7 @@
   "command.chat.compactAndRetry.title": "Sitzung komprimieren und Nachricht erneut senden",
   "command.pending.focusNext.title": "Nächste offene Anfrage fokussieren",
   "command.pending.allowOnce.title": "Einmal erlauben",
+  "command.pending.allowForSession.title": "Für diese Sitzung erlauben",
   "command.pending.allowAndSave.title": "Erlauben und für dieses Projekt speichern",
   "command.pending.deny.title": "Berechtigungsanfrage ablehnen",
   "command.pending.submitForm.title": "Antworten senden",
