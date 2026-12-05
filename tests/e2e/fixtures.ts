@@ -497,7 +497,9 @@ const pending: Fixture = {
             ...card(1),
             text: `${`shell ${HUGE_WORD}`.slice(0, 199)}…`,
             targets: HUGE_TARGETS,
-            commands: [hostCommand(HUGE_TARGETS, { command: HUGE_TARGETS.join(' && ') })],
+            // The command as long as the first target: a command of 4000 characters is taller than
+            // the window of the axe check, which then cannot decide its contrast.
+            commands: [hostCommand(HUGE_TARGETS, { command: HUGE_WORD })],
             canSave: true,
             patterns: Array.from({ length: 40 }, (_, index) => `npm run task-${String(index)} *`),
           },
