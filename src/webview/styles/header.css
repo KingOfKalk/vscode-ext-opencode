@@ -1,7 +1,8 @@
 /*
  * The layout and the header (SPEC-CHAT-02): header and input box stay, only the history scrolls
  * (AC-1). The header has the session title on the left, its status, and "model · agent" on the
- * right, read-only until the pickers of v0.4.0.
+ * right, read-only until the pickers of v0.4.0. On the grid (#132): the title on the edge column,
+ * the last item on the right edge column, one unit above and below.
  */
 
 .oc-chat {
@@ -14,13 +15,14 @@
 }
 
 .oc-header {
-  padding: var(--oc-space-2) var(--oc-space-5);
+  /* Its bottom border inside the unit below it: the history starts on the grid. */
+  padding: var(--oc-grid) var(--oc-page-margin) var(--oc-box-padding-in-border);
   border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
 }
 
 .oc-header-line {
   display: flex;
-  gap: var(--oc-space-3);
+  gap: var(--oc-grid);
   align-items: center;
   min-height: var(--oc-row-height);
 }
@@ -39,7 +41,7 @@
 .oc-status,
 .oc-folder {
   display: inline-flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
@@ -63,15 +65,15 @@
 
 /* The "·" between model and agent; a screen reader reads a comma: "Model x, Agent y". */
 .oc-meta-item + .oc-meta-item::before {
-  margin: 0 var(--oc-space-1);
+  margin: 0 var(--oc-control-gap);
   content: '\00B7' / ', ';
 }
 
 .oc-connection {
   display: flex;
-  gap: var(--oc-space-2);
+  gap: var(--oc-grid);
   align-items: center;
-  margin-top: var(--oc-space-1);
+  margin-top: var(--oc-inner-gap);
   /*
    * VS Code's list warning and error colours: its warning and error text, readable on the editor
    * background in light themes too (issue #99); high contrast themes leave them unset.
@@ -96,9 +98,9 @@
 .oc-badge {
   display: inline-flex;
   flex: none;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
-  padding: 0 var(--oc-space-1);
+  padding: 0 var(--oc-control-gap);
   border: 1px solid currentcolor;
   border-radius: var(--oc-radius-small);
   font-size: var(--oc-font-size-small);

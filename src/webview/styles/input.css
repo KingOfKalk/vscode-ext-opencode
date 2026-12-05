@@ -1,7 +1,9 @@
 /*
  * The input area (SPEC-CHAT-05, SPEC-CHAT-07): the activity row while the session works, the
  * pending area and the hints, then one box with the text area and a toolbar row below it: slots
- * for later controls, the key hint, and Send or Stop on the right.
+ * for later controls, the key hint, and Send or Stop on the right. On the grid (#132): the boxes on
+ * the edge column, their text and the hints on the text column, Send and Stop ending on the right
+ * text column; one unit between the rows.
  */
 
 /*
@@ -11,8 +13,9 @@
 .oc-input-area {
   display: flex;
   flex-direction: column;
+  gap: var(--oc-inner-gap);
   min-height: 0;
-  padding: var(--oc-space-3) var(--oc-space-5) var(--oc-space-4);
+  padding: var(--oc-grid) var(--oc-page-margin) var(--oc-page-margin);
 
   & > * {
     flex-shrink: 0;
@@ -25,13 +28,15 @@
 
 /*
  * "Working: …" with a running dot while the session or a subagent works; Stop at its end while
- * only subagents work.
+ * only subagents work. The dot on the edge column, where the timeline's dots are, the text on the
+ * text column, Stop ending on the right text column.
  */
 .oc-activity {
   display: flex;
-  gap: var(--oc-space-2);
+  gap: calc(var(--oc-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2);
   align-items: center;
-  margin: 0 0 var(--oc-space-2);
+  margin: 0;
+  padding-right: var(--oc-indent);
   color: var(--vscode-descriptionForeground);
 }
 
@@ -45,33 +50,42 @@
 }
 
 .oc-activity-dot {
+  margin-left: calc(-1 * (var(--oc-dot-size) - var(--oc-line)) / 2);
   color: var(--vscode-progressBar-background);
   animation: oc-pulse 1.2s ease-in-out infinite;
 }
 
-/* The pending area, the provider hint and why Send did nothing, above the input box. */
-.oc-pending,
-.oc-hint {
-  margin: 0 0 var(--oc-space-2);
-}
-
+/* The provider hint and why Send did nothing, above the input box: running text. */
 .oc-hint {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--oc-space-2);
+  gap: var(--oc-inner-gap);
   align-items: center;
+  margin: 0;
+  padding: 0 var(--oc-indent);
   color: var(--vscode-descriptionForeground);
 }
 
+/*
+ * The pending area: its bar on the edge column, inside the unit before the text column. Its lines
+ * have one unit of padding; the cards have their own (permission.css), so that a card's focus ring
+ * lies on the area's edges.
+ */
 .oc-pending {
-  padding: var(--oc-space-1) var(--oc-space-2);
+  margin: 0;
+  padding: 0;
   border-left: var(--oc-bar) solid var(--vscode-editorWarning-foreground);
   background: var(--vscode-textBlockQuote-background, transparent);
 }
 
 .oc-pending-line {
-  margin: 0 0 var(--oc-space-1);
+  margin: 0;
+  padding: var(--oc-box-padding) var(--oc-box-padding) 0 var(--oc-box-padding-beside-bar);
   overflow-wrap: anywhere;
+
+  &:last-child {
+    padding-bottom: var(--oc-box-padding);
+  }
 }
 
 /* The box: the focus of the text area outlines all of it. */
@@ -88,15 +102,19 @@
   }
 }
 
+/*
+ * The text area: its text one unit inside the box (its border inside the unit), and one unit above
+ * the toolbar.
+ */
 .oc-input {
   box-sizing: border-box;
   width: 100%;
-  min-height: calc(1lh + 2 * var(--oc-space-2));
+  min-height: calc(1lh + var(--oc-box-padding-in-border) + var(--oc-inner-gap));
   max-height: min(
-    calc(var(--oc-input-max-lines) * 1lh + 2 * var(--oc-space-2)),
+    calc(var(--oc-input-max-lines) * 1lh + var(--oc-box-padding-in-border) + var(--oc-inner-gap)),
     var(--oc-input-max-share)
   );
-  padding: var(--oc-space-2) var(--oc-space-3);
+  padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) var(--oc-inner-gap);
   overflow-y: auto;
   border: 0;
   background: transparent;
@@ -117,17 +135,18 @@
   }
 }
 
+/* The toolbar: its controls one unit inside the box, below the text. */
 .oc-input-toolbar {
   display: flex;
-  gap: var(--oc-space-2);
+  gap: var(--oc-grid);
   align-items: center;
-  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-2) var(--oc-space-3);
+  padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
 }
 
 /* The slots of later controls: empty, so they take no space. */
 .oc-input-slot {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
 
   &:empty {

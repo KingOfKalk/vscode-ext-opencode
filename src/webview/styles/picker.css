@@ -13,11 +13,13 @@
 /* A toolbar button, as the controls of VS Code's chat input: no fill until hovered. */
 .oc-picker-button {
   display: inline-flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
   min-width: 0;
   min-height: var(--oc-row-height);
-  padding: 0 var(--oc-space-1);
+  /* Its text on the text column, its hover reaching out as a row of a tool call does (#132). */
+  margin-left: calc(-1 * var(--oc-row-reach));
+  padding: 0 calc(var(--oc-row-reach) - var(--oc-line));
   border: 1px solid transparent;
   border-radius: var(--oc-radius-small);
   background: none;
@@ -37,14 +39,15 @@
 .oc-picker-list {
   position: absolute;
   bottom: 100%;
-  left: 0;
+  /* Its border on the edge column, as the input box below it (#132). */
+  left: calc(-1 * var(--oc-indent));
   z-index: 10;
   /* As wide as its texts, one line each where the window allows (as VS Code's Quick Pick). */
   width: max-content;
   min-width: var(--oc-picker-min-width);
   max-width: var(--oc-picker-max-width);
-  margin: 0 0 var(--oc-space-1);
-  padding: var(--oc-space-1) 0;
+  margin: 0 0 var(--oc-inner-gap);
+  padding: var(--oc-row-reach) 0;
   border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius);
   background: var(--vscode-dropdown-background);
@@ -54,9 +57,10 @@
 
 .oc-picker-option {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: flex-start;
-  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-1) var(--oc-space-1);
+  /* The check mark on the text column: the list's and its own border inside the unit. */
+  padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
   border: 1px solid transparent;
   cursor: pointer;
 

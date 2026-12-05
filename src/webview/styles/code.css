@@ -1,6 +1,8 @@
 /*
  * Code (SPEC-CHAT-03): code blocks with their language and Copy, inline code, and the code of tool
- * calls, in the editor font.
+ * calls, in the editor font. A code block is a box on the grid (#132): one unit of padding with its
+ * border inside it, so its language and line numbers are on the inside column and Copy ends one
+ * unit before its right edge; one unit between the header and the code.
  */
 
 .oc-inline-code,
@@ -11,7 +13,7 @@
 }
 
 .oc-inline-code {
-  padding: 0 var(--oc-space-1);
+  padding: 0 var(--oc-control-gap);
   border-radius: var(--oc-radius-small);
   background: var(--vscode-textCodeBlock-background);
 }
@@ -25,10 +27,10 @@
 
 .oc-code-header {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
   justify-content: space-between;
-  padding: var(--oc-space-half) var(--oc-space-2);
+  padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) 0;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
 }
@@ -44,8 +46,8 @@
  * focus makes it visible.
  */
 .oc-copy-button {
-  /* As high as the header's text: the header keeps its height. */
-  margin-block: calc(-1 * var(--oc-space-half));
+  /* Centred on the header's line of text and no higher: the header keeps its height. */
+  margin-block: calc((1lh - var(--oc-row-height)) / 2);
   opacity: 0;
 }
 
@@ -87,7 +89,8 @@ body.vscode-light .oc-copy-button[data-oc-state='copied'] {
   box-sizing: content-box;
   flex: none;
   min-width: var(--oc-gutter-min-width);
-  padding: var(--oc-space-1) var(--oc-gutter-gap) var(--oc-space-2) var(--oc-gutter-inset);
+  padding: var(--oc-inner-gap) var(--oc-indent) var(--oc-box-padding-in-border)
+    var(--oc-box-padding-in-border);
   background: var(--vscode-textCodeBlock-background);
   /* Not VS Code's line number colour, which is below 4.5:1 on a code block (issue #99). */
   color: var(--vscode-descriptionForeground);
@@ -97,14 +100,16 @@ body.vscode-light .oc-copy-button[data-oc-state='copied'] {
   user-select: none;
 }
 
+/* The code keeps its own column after the gutter, and ends one unit before the right edge. */
 .oc-code-body > .oc-code {
   flex: 1 1 0;
   min-width: 0;
+  padding: var(--oc-inner-gap) var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) 0;
 }
 
 .oc-code {
   margin: 0;
-  padding: var(--oc-space-1) var(--oc-space-2) var(--oc-space-2);
+  padding: 0;
   overflow-x: auto;
   background: var(--vscode-textCodeBlock-background);
   white-space: pre;

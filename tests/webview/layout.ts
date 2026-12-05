@@ -125,8 +125,11 @@ export function stack(
   };
 }
 
-/** The padding of the history above and below its content, as in `styles/history.css`. */
-export const PADDING = { top: 4, bottom: 16 };
+/**
+ * The padding of the history above and below its content, as in `styles/history.css`: one unit and
+ * one line of the grid (#132), at 13 px rounded.
+ */
+export const PADDING = { top: 10, bottom: 20 };
 /** The row of "Jump to latest" below the history: the history is that much shorter while it shows. */
 export const JUMP_ROW = 34;
 

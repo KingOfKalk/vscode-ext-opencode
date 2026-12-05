@@ -29,15 +29,19 @@
 
 /*
  * The cards scroll (and clip) at the list's edge, and the focus ring of a button sits outside its
- * button, so the list keeps room for the ring inside its edge, on all four sides (WCAG 2.4.7,
- * 2.4.11, #117): `padding` where the list is not scrolled, `scroll-padding` where focus scrolls a
- * control to the edge (`revealFocus` in permission.tsx sees to it for what the browser leaves). One
- * rule for the list, none per button, for permission and form cards.
+ * button, so the ring needs room inside the list's edge, on all four sides (WCAG 2.4.7, 2.4.11,
+ * #117): the cards' own padding of one unit, more than the ring needs, where the list is not
+ * scrolled, and `scroll-padding` where focus scrolls a control to the edge (`revealFocus` in
+ * permission.tsx sees to it for what the browser leaves). One rule for the list and the cards,
+ * none per button, for permission and form cards. The list reaches the edges of the pending area,
+ * so a card's focus ring lies on them (#132). One line below the last card: the list scrolls by
+ * whole pixels and its height on the grid is not one, so scrolled to its end the list would cut
+ * the last card's ring by a fraction of a pixel.
  */
 .oc-pending-cards {
   flex: 0 1 auto;
   min-height: 0;
-  padding: var(--oc-focus-room);
+  padding: 0 0 var(--oc-line);
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding: var(--oc-focus-scroll-room);
@@ -47,13 +51,23 @@
   }
 }
 
+/*
+ * A card: one unit of padding, its text on the text column beside the area's bar, so two cards are
+ * one empty line apart; one unit between its parts. Its focus ring hugs it on the grid (#132): on
+ * the area's bar and right edge, and half way between two cards, one frame with the area's bar,
+ * not a second frame inside it. The card has the focus, never its first control.
+ */
 .oc-card {
-  margin: 0 0 var(--oc-space-2);
-  padding: var(--oc-space-1) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-inner-gap);
+  margin: 0;
+  padding: var(--oc-box-padding) var(--oc-box-padding) var(--oc-box-padding)
+    var(--oc-box-padding-beside-bar);
 
   &:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
 }
 
@@ -65,9 +79,9 @@
 .oc-card-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
-  margin: 0 0 var(--oc-space-1);
+  margin: 0;
   color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 }
 
@@ -87,13 +101,27 @@
 }
 
 /*
+ * What the card asks for: a label with its list right below it, one unit to the next label or
+ * warning. Without any, it takes no room.
+ */
+.oc-card-content {
+  &:empty {
+    display: none;
+  }
+
+  & > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+/*
  * Targets, patterns and the requests of a step: after a few lines the list scrolls inside the card,
  * one tab stop for the whole list (it gets `tabindex` when it scrolls), so a card of 500 targets is
  * as high as one of 6 and its buttons stay in view (#98).
  */
 .oc-card-list {
   max-height: calc(var(--oc-card-list-max-lines) * 1lh);
-  margin: 0 0 var(--oc-space-1);
+  margin: 0 0 var(--oc-inner-gap);
   padding: 0;
   overflow-y: auto;
   list-style: none;
@@ -104,14 +132,19 @@
   }
 }
 
-/* A command or path is shown whole: it wraps anywhere, and a long one scrolls with its list. */
+/*
+ * A command or path is shown whole: it wraps anywhere, and a long one scrolls with its list. A box
+ * on the text column with its text on the inside column (#132); one line of the grid each, the
+ * small gap to the next inside the line, so five of them fill five lines of the list.
+ */
 .oc-card-code {
-  margin: 0 0 var(--oc-space-half);
-  padding: var(--oc-space-half) var(--oc-space-1);
+  margin: 0 0 var(--oc-control-gap-tight);
+  padding: 0 var(--oc-box-padding);
   border-radius: var(--oc-radius-small);
   background: var(--vscode-textCodeBlock-background);
   font-family: var(--oc-font-mono);
   font-size: var(--oc-font-size-mono-small);
+  line-height: calc(2 * var(--oc-grid) - var(--oc-control-gap-tight));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   direction: ltr;
@@ -121,10 +154,10 @@
 
 /*
  * The whole command of a shell request (#138): its notes above, the command as a block, a request
- * apart from the next by a small gap.
+ * one unit apart from the next.
  */
-.oc-card-command-item {
-  margin: 0 0 var(--oc-space-1);
+.oc-card-command-item + * {
+  margin-top: var(--oc-inner-gap);
 }
 
 /*
@@ -143,7 +176,7 @@
   background: none;
   color: inherit;
   text-decoration: underline;
-  text-underline-offset: var(--oc-space-half);
+  text-underline-offset: var(--oc-control-gap-tight);
 }
 
 /*
@@ -151,7 +184,7 @@
  * in the text's colour: it shows where the character is and cannot hide or reorder the text.
  */
 .oc-card-escape {
-  padding: 0 var(--oc-space-half);
+  padding: 0 var(--oc-control-gap-tight);
   border: 1px solid currentcolor;
   border-radius: var(--oc-radius-small);
   font-family: var(--oc-font-mono);
@@ -162,9 +195,9 @@
 .oc-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--oc-space-2);
+  gap: var(--oc-inner-gap);
   align-items: center;
-  margin-top: var(--oc-space-1);
+  margin: 0;
 
   & .oc-note {
     flex: 1 1 100%;
@@ -178,9 +211,9 @@
  */
 .oc-card-warning {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: baseline;
-  margin: 0 0 var(--oc-space-1);
+  margin: 0 0 var(--oc-inner-gap);
   color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 }
 
@@ -200,13 +233,15 @@
  * A step of a card in place of its buttons (#135): the deny or dismiss step and the confirmations of
  * "Allow all" and Save, set off by a bar on the left, red for a deny or dismiss, the warning colour
  * for a confirmation. No background of its own: its controls keep the focus ring of the pending area.
+ * A box on the text column, its content on the inside column, one unit of padding (#132).
  */
 .oc-card-step {
   display: flex;
   flex-direction: column;
-  gap: var(--oc-space-1);
-  margin-top: var(--oc-space-1);
-  padding: var(--oc-space-1) var(--oc-space-2);
+  gap: var(--oc-inner-gap);
+  margin: 0;
+  padding: var(--oc-box-padding) var(--oc-box-padding) var(--oc-box-padding)
+    var(--oc-box-padding-beside-bar);
   border-left: var(--oc-bar) solid var(--vscode-errorForeground);
 
   & .oc-card-actions,
@@ -258,7 +293,7 @@
 }
 
 .oc-tool-note {
-  margin: 0 0 var(--oc-space-1);
+  margin: 0;
 }
 
 /*
@@ -266,7 +301,7 @@
  * left to right in the order they run, like a command.
  */
 .oc-card-inline-code {
-  padding: 0 var(--oc-space-half);
+  padding: 0 var(--oc-control-gap-tight);
   border-radius: var(--oc-radius-small);
   background: var(--vscode-textCodeBlock-background);
   font-family: var(--oc-font-mono);

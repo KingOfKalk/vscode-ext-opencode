@@ -5,7 +5,7 @@
 
 .oc-button {
   min-height: var(--oc-row-height);
-  padding: var(--oc-space-half) var(--oc-space-3);
+  padding: var(--oc-control-padding-block) var(--oc-button-padding-inline);
   border: 1px solid var(--vscode-button-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius-small);
   background: var(--vscode-button-background);
@@ -35,7 +35,16 @@
    * is the button's background in Dark Modern and Light Modern (issue #99).
    */
   &:focus-visible {
-    outline-offset: var(--oc-space-half);
+    outline-offset: var(--oc-focus-offset);
+  }
+
+  /*
+   * An icon first (a codicon, hidden from screen readers: Jump to latest, Stop): its side bearing
+   * is part of the left padding, so the padding is that much less and both sides look the same
+   * (#132). The button keeps its size but for that.
+   */
+  &:has(> [aria-hidden='true']:first-child) {
+    padding-left: calc(var(--oc-button-padding-inline) - var(--oc-icon-bearing));
   }
 }
 
@@ -46,7 +55,7 @@
  */
 .oc-stop-button {
   display: inline-flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
   border: 1px solid var(--vscode-debugIcon-stopForeground);
   background: var(--vscode-button-secondaryBackground);
@@ -87,7 +96,7 @@ body.vscode-high-contrast-light .oc-stop-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: var(--oc-space-half);
+  padding: var(--oc-control-gap-tight);
   border: 1px solid transparent;
   border-radius: var(--oc-radius-small);
   background: none;

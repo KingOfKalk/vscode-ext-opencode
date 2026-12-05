@@ -1,25 +1,19 @@
 // @vitest-environment jsdom
-// SPEC-CHAT-03, SPEC-CHAT-04 (issue #109): the space between the steps of an answer. One line
-// between a text, Thinking, a note or the error block and its neighbour, 8 px between two tool
-// calls in a row, 8 px for a paragraph inside a step (markdown.css, not touched here), and a new
-// turn starts 24 px below. The computed margins and paddings come from the real `message.css`
-// with the real `MessageView`: jsdom cannot read native nesting, so the sheet is flattened first
-// (esbuild, in a child process: it does not run inside jsdom) and the tokens of `tokens.css` are
-// filled in, as jsdom does not resolve `var()` in a shorthand. A browser lays out nothing here:
-// the line is a fixed 20 px for this test, the tokens file is checked for `1lh` on its own, and
-// the E2E test measures the real distances.
+// SPEC-CHAT-03, SPEC-CHAT-04 (issue #109), on the layout grid of #132: the space between the steps
+// of an answer. One line (2u) between a text, Thinking, a note or the error block and its
+// neighbour, one unit (u) between two tool calls in a row, and a new turn starts one line below the
+// answer's tail of one unit. The computed margins and paddings come from the real `message.css`
+// with the real `MessageView`, flattened and with its tokens filled in (`sheet.ts`). A browser lays
+// out nothing here: the line is a fixed 20 px and the unit 10 px for this test, and the E2E tests
+// measure the real distances (chat.spec.ts, grid.spec.ts).
 import { cleanup, render } from '@testing-library/preact';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ViewMessage, ViewPart, ViewTool } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { MessageView, type PartsContext } from '../../src/webview/parts';
-
-const STYLES = join(import.meta.dirname, '..', '..', 'src', 'webview', 'styles');
-/** What `1lh` is in this test. */
-const LINE = '20px';
+import { flatSheet, LINE, STYLES, tokens, UNIT } from './sheet';
 
 const CONTEXT: PartsContext = {
   strings: chatStrings((key, ...args) =>
@@ -41,49 +35,10 @@ const CONTEXT: PartsContext = {
   command: () => undefined,
 };
 
-/** The text of `tokens.css`. */
-const tokensSource = (): string => readFileSync(join(STYLES, 'tokens.css'), 'utf8');
-
-/** The tokens of `tokens.css` that hold a plain value or another token, by name. */
-function tokens(): Map<string, string> {
-  const found = new Map<string, string>();
-  for (const match of tokensSource().matchAll(/(--oc-[\w-]+):\s*([^;]+);/g)) {
-    found.set(match[1] ?? '', (match[2] ?? '').trim());
-  }
-  return found;
-}
-
-/** A value with its tokens resolved, `1lh` as `LINE`. */
-function resolve(value: string, known: Map<string, string>): string {
-  const pattern = /var\((--oc-[\w-]+)\)/g;
-  let result = value;
-  for (let round = 0; round < 5 && pattern.test(result); round += 1) {
-    result = result.replace(pattern, (whole, name: string) => known.get(name) ?? whole);
-  }
-  return result.replace(/\b1lh\b/g, LINE);
-}
-
-/** `message.css` without nesting and without the tokens. */
-function flatSheet(): string {
-  const flat = execFileSync(
-    process.execPath,
-    [
-      '-e',
-      "const { transformSync } = require('esbuild'); process.stdout.write(transformSync(require('node:fs').readFileSync(process.argv[1], 'utf8'), { loader: 'css', target: 'chrome100' }).code)",
-      join(STYLES, 'message.css'),
-    ],
-    { encoding: 'utf8' },
-  );
-  const known = tokens();
-  return flat.replace(/var\((--oc-[\w-]+)\)/g, (whole, name: string) =>
-    resolve(known.get(name) ?? whole, known),
-  );
-}
-
 let style: HTMLStyleElement;
 beforeAll(() => {
   style = document.createElement('style');
-  style.textContent = flatSheet();
+  style.textContent = flatSheet('message.css');
   document.head.append(style);
 });
 afterAll(() => {
@@ -143,17 +98,20 @@ const bottom = (element: Element): string => getComputedStyle(element).paddingBo
 /** The space above each step after the first of a message. */
 const gaps = (article: Element): string[] => steps(article).slice(1).map(top);
 
-const TOOL_GAP = '8px';
-const LINE_GAP = LINE;
-const TAIL = '8px';
+/** One unit: between two tool calls, and the tail of an answer. */
+const TOOL_GAP = `${String(UNIT)}px`;
+/** One line, two units: between two steps. */
+const LINE_GAP = `${String(LINE)}px`;
+const TAIL = TOOL_GAP;
 
 describe('the tokens', () => {
-  it('SPEC-CHAT-17: a step is one line apart, a tool call 8 px, with no px value in the rules', () => {
+  it('SPEC-CHAT-17, #132: a step is one line (2u) apart, a tool call one unit, with no px value in the rules', () => {
     const known = tokens();
-    expect(known.get('--oc-step-gap')).toBe('1lh');
-    expect(known.get('--oc-tool-gap')).toBe('var(--oc-space-2)');
-    expect(known.get('--oc-space-2')).toBe('8px');
-    expect(known.get('--oc-space-6')).toBe('24px');
+    // The unit: half a line of the UI font.
+    expect(known.get('--oc-grid')).toBe('calc(var(--oc-font-size) * var(--oc-line-height) / 2)');
+    expect(known.get('--oc-line-height')).toBe('1.5');
+    expect(known.get('--oc-block-gap')).toBe('calc(2 * var(--oc-grid))');
+    expect(known.get('--oc-inner-gap')).toBe('var(--oc-grid)');
     const rules = readFileSync(join(STYLES, 'message.css'), 'utf8').replace(
       /\/\*[\s\S]*?\*\//g,
       '',
@@ -193,14 +151,14 @@ describe('the space between the steps of an answer (issue #109)', () => {
     expect(gaps(article as HTMLElement)).toEqual([LINE_GAP, LINE_GAP]);
   });
 
-  it('tool calls and subagent rows in a row: 8 px, like a list', () => {
+  it('tool calls and subagent rows in a row: one unit, like a list', () => {
     const [article] = articles(
       history(assistant('a', [tool('c1'), subagent('c2'), tool('c3'), subagent('c4')])),
     );
     expect(gaps(article as HTMLElement)).toEqual([TOOL_GAP, TOOL_GAP, TOOL_GAP]);
   });
 
-  it('n, very large: 30 tool calls in a row are 8 px apart each, the first has no space above', () => {
+  it('n, very large: 30 tool calls in a row are one unit apart each, the first has no space above', () => {
     const calls = Array.from({ length: 30 }, (_, index) => tool(`c${index}`));
     const [article] = articles(history(assistant('a', calls)));
     const all = steps(article as HTMLElement);
@@ -276,7 +234,7 @@ describe('the space across the messages of one turn (issue #109)', () => {
     expect(tails(root)).toEqual([LINE_GAP, LINE_GAP, LINE_GAP, TAIL]);
   });
 
-  it('a tool call then a tool call: 8 px; a tool call then Thinking: one line', () => {
+  it('a tool call then a tool call: one unit; a tool call then Thinking: one line', () => {
     const root = history(
       assistant('a', [text(), tool('c1')]),
       assistant('b', [tool('c2')]),
@@ -304,15 +262,15 @@ describe('the space across the messages of one turn (issue #109)', () => {
     expect(tails(root)).toEqual([LINE_GAP, TAIL]);
   });
 
-  it('the last answer of a turn ends with its small padding, and the user message starts 24 px lower', () => {
+  it('the last answer of a turn ends with its small padding, and the user message starts one line lower', () => {
     const root = history(user('u1'), assistant('a', [text(), tool('c1')]), user('u2'));
     const [first, second] = [...root.querySelectorAll<HTMLElement>('.oc-message-user')];
     expect(tails(root)).toEqual([TAIL]);
-    expect(getComputedStyle(first as HTMLElement).paddingTop).toBe('24px');
-    expect(getComputedStyle(second as HTMLElement).paddingTop).toBe('24px');
+    expect(getComputedStyle(first as HTMLElement).paddingTop).toBe(LINE_GAP);
+    expect(getComputedStyle(second as HTMLElement).paddingTop).toBe(LINE_GAP);
   });
 
-  it('a turn of 30 messages with one tool call each is 8 px apart all the way', () => {
+  it('a turn of 30 messages with one tool call each is one unit apart all the way', () => {
     const root = history(
       ...Array.from({ length: 30 }, (_, index) => assistant(`m${index}`, [tool(`c${index}`)])),
     );

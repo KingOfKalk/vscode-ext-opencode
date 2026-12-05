@@ -1093,6 +1093,17 @@ const history: Fixture = {
         ],
       }),
     },
+    {
+      // Scrolled up by the user, not by a check of the step before: "Jump to latest" shows.
+      label: 'scrolled up from the end: Jump to latest',
+      act: async (page) => {
+        await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+          history.scrollTop -= 2000;
+          history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+        });
+        await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+      },
+    },
   ],
 };
 

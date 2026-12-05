@@ -1,20 +1,25 @@
-/* Markdown of answers and reasoning (SPEC-CHAT-03). */
+/*
+ * Markdown of answers and reasoning (SPEC-CHAT-03). On the grid (#132): one unit between its
+ * blocks; a quote, a code block and a table are boxes on the text column with their content on the
+ * inside column, one unit in; the items of a list two units in, room for a number.
+ */
 
 .oc-markdown {
   overflow-wrap: anywhere;
 
-  & :is(p, ul, ol, blockquote, .oc-table, .oc-code-block) {
-    margin: 0 0 var(--oc-space-2);
+  & :is(p, ul, ol, blockquote, .oc-table, .oc-code-block, .oc-rule) {
+    margin: 0 0 var(--oc-inner-gap);
   }
 
+  /* A heading belongs to what follows it: one unit above it, none below. */
   & :is(h3, h4, h5, h6) {
-    margin: var(--oc-space-2) 0 var(--oc-space-1);
+    margin: var(--oc-inner-gap) 0 0;
     font-size: inherit;
     font-weight: var(--oc-font-weight-strong);
   }
 
   & :is(ul, ol) {
-    padding-left: var(--oc-space-5);
+    padding-left: calc(2 * var(--oc-indent));
   }
 
   /* The first block starts level with the dot, the last ends the step: the timeline spaces them. */
@@ -35,8 +40,10 @@
     margin-bottom: 0;
   }
 
+  /* A box like the code block: one unit of padding, its bar inside it. */
   & blockquote {
-    padding: var(--oc-space-half) var(--oc-space-2);
+    padding: var(--oc-box-padding) var(--oc-box-padding) var(--oc-box-padding)
+      var(--oc-box-padding-beside-bar);
     border-left: var(--oc-bar) solid var(--vscode-textBlockQuote-border);
     background: var(--vscode-textBlockQuote-background);
   }
@@ -52,7 +59,7 @@
   display: inline-grid;
   width: var(--oc-checkbox-size);
   height: var(--oc-checkbox-size);
-  margin: 0 var(--oc-space-1) 0 0;
+  margin: 0 var(--oc-control-gap) 0 0;
   border: 1px solid var(--vscode-checkbox-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius-small);
   background: var(--vscode-checkbox-background);
@@ -71,6 +78,10 @@
   }
 }
 
+/*
+ * A table: its cells' text on the inside column, one unit in from its border; a row is three units
+ * high with its line, half a unit above and below the text.
+ */
 .oc-table {
   display: block;
   max-width: 100%;
@@ -78,7 +89,7 @@
   border-collapse: collapse;
 
   & :is(th, td) {
-    padding: var(--oc-space-half) var(--oc-space-2);
+    padding: calc(var(--oc-grid) / 2 - var(--oc-line) / 2) var(--oc-box-padding-in-border);
     border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
   }
 }

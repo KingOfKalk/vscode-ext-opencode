@@ -4,6 +4,10 @@
  * (history.tsx). Messages have no top margin: the height of a message runs to the next one, the
  * same whether that one is rendered or a spacer. "Jump to latest" has a row of its own below the
  * history, so that it covers no message.
+ *
+ * On the grid (#132): the page margin either side, so the boxes of the messages and the timeline
+ * are on the edge column; one unit above the first message, which starts its turn, and one line
+ * below the last.
  */
 
 .oc-history-area {
@@ -14,31 +18,48 @@
 
 .oc-history {
   position: relative;
-  padding: var(--oc-space-1) var(--oc-space-5) var(--oc-space-4);
+  padding: var(--oc-grid) var(--oc-page-margin) var(--oc-block-gap);
   overflow-y: auto;
   overflow-anchor: none;
 }
 
+/* "Loading older messages", running text above the first message. */
 .oc-older {
-  margin: 0 0 var(--oc-space-2);
+  margin: 0;
+  padding: 0 var(--oc-indent);
   color: var(--vscode-descriptionForeground);
 }
 
-.oc-empty,
+/* Running text where there is no message yet, on the text column. */
+.oc-empty {
+  margin: 0;
+  padding: var(--oc-grid) var(--oc-indent) 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* In place of the history: the page margin and one unit more, the text column. */
 .oc-loading {
-  padding: var(--oc-space-2) var(--oc-space-5);
+  margin: 0;
+  padding: var(--oc-block-gap) calc(var(--oc-page-margin) + var(--oc-indent));
   color: var(--vscode-descriptionForeground);
 }
 
 .oc-deleted {
-  padding: var(--oc-space-4) var(--oc-space-5);
+  padding: var(--oc-block-gap) calc(var(--oc-page-margin) + var(--oc-indent));
+
+  & > p {
+    margin: 0 0 var(--oc-inner-gap);
+  }
 }
 
-/* Jump to latest, bottom right below the history while scrolled up (FR-CHAT-22). */
+/*
+ * Jump to latest, bottom right below the history while scrolled up (FR-CHAT-22): its right edge on
+ * the right text column, where Send and Stop end in the input box below it (#132).
+ */
 .oc-jump {
   display: inline-flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
   justify-self: end;
-  margin: var(--oc-space-1) var(--oc-space-6) var(--oc-space-2);
+  margin: 0 calc(var(--oc-page-margin) + var(--oc-indent)) var(--oc-inner-gap);
 }

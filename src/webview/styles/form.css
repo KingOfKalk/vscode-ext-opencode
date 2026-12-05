@@ -1,16 +1,18 @@
 /*
  * The form cards of the pending area (SPEC-PERM-05): a field per row, its label, description,
  * control and error; and the questions of a `question` call in the history, with their answers.
- * Every text wraps anywhere, so a long word or URL never widens the card.
+ * Every text wraps anywhere, so a long word or URL never widens the card. On the grid (#132): one
+ * empty line between two questions (#130) and before the action row (the card adds one unit to its
+ * own), the lines of a question one after the other, a text field's text on the inside column.
  */
 
 /* A fieldset, so the dismiss step can disable all its controls at once (#135). */
 .oc-form-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--oc-form-field-gap);
+  gap: var(--oc-block-gap);
   min-width: 0;
-  margin: 0 0 var(--oc-form-actions-gap);
+  margin: 0 0 var(--oc-inner-gap);
   padding: 0;
   border: 0;
 
@@ -38,7 +40,7 @@
 
 .oc-form-label {
   display: block;
-  margin: 0 0 var(--oc-space-half);
+  margin: 0;
   padding: 0;
   font-weight: var(--oc-font-weight-strong);
   overflow-wrap: anywhere;
@@ -50,7 +52,7 @@
 }
 
 .oc-form-description {
-  margin: 0 0 var(--oc-space-half);
+  margin: 0;
   color: var(--vscode-descriptionForeground);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -58,9 +60,10 @@
 
 .oc-form-option {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: flex-start;
-  padding: var(--oc-space-half) 0;
+  min-height: var(--oc-row-height);
+  padding: 0;
 
   & .oc-form-label {
     margin: 0;
@@ -121,7 +124,7 @@
   box-sizing: border-box;
   width: 100%;
   min-height: var(--oc-row-height);
-  padding: var(--oc-space-half) var(--oc-space-2);
+  padding: var(--oc-control-padding-block) var(--oc-box-padding-in-border);
   border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius-small);
   background: var(--vscode-input-background);
@@ -152,7 +155,7 @@
 
 /* The error of a field, in the colour of the other error texts (message.css). */
 .oc-form-problem {
-  margin: var(--oc-space-half) 0 0;
+  margin: 0;
   color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
@@ -168,8 +171,8 @@
 .oc-question-list {
   display: flex;
   flex-direction: column;
-  gap: var(--oc-form-field-gap);
-  margin: 0 0 var(--oc-space-1);
+  gap: var(--oc-block-gap);
+  margin: 0;
   padding: 0;
   list-style: none;
 }
