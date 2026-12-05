@@ -372,19 +372,15 @@ export class PermissionBroker {
       pending.map((request) => request.id),
       'once',
     );
-    const granted = grants.grant(first.sessionID, first.action, patterns);
-    const [outcome, grant] = await Promise.all([replied, granted]);
+    const grant = grants.grant(first.sessionID, first.action, patterns);
+    const outcome = await replied;
     log.info(
       `Allowed ${String(pending.length)} permission requests for session ${first.sessionID}: a session grant of ${String(patterns.length)} patterns`,
     );
     if (!grant.ok) {
-      const kept =
-        grant.reason === 'refused'
-          ? t('Allowed once only: this session has too many session grants for another one.')
-          : t(
-              'Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.',
-              grant.error,
-            );
+      const kept = t(
+        'Allowed once only: this session has too many session grants for another one.',
+      );
       return outcome.ok
         ? { ok: false, error: kept }
         : { ok: false, error: `${outcome.error} ${kept}` };

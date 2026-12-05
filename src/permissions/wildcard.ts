@@ -13,13 +13,18 @@
 //   zero-width characters, lone surrogates) matches nothing, also not literally;
 // - a resource that leaves the workspace or names a path from the root (a `..` segment, or one
 //   that starts with `/`, `\`, `~` or a drive letter) matches only a pattern without wildcards
-//   that equals it;
+//   that equals it. For actions other than `read` and `edit` this holds for every word of the
+//   resource, a word starting after a blank, `=`, `:` or a quote: `cat /etc/shadow`,
+//   `cat ~/.ssh/id_rsa`, `npm test --prefix=../other` and `cat "../x"` are never covered by
+//   `cat *` or `npm test *`;
 // - for every action other than `read` and `edit` (whose resources are paths OpenCode made
 //   relative to the workspace), a resource with a shell metacharacter (`;`, `&`, `|`, a backtick,
 //   `$`, `(`, `)`, `<`, `>`, `\`, `%`) matches only a pattern without wildcards that equals it: a
 //   granted `npm test *` covers `npm test --watch`, not `npm test; rm -rf ~` nor `npm test $(…)`;
 // - a resource or pattern longer than `MAX_PATTERN_LENGTH`, an empty one, and a request without
 //   resources match nothing.
+// A shell request is checked against its whole command too (grants.ts): OpenCode leaves parts of
+// it out of `resources` (`cd`, declarations such as `export X=1;`).
 // No regular expression is built from a pattern: the match is a loop, linear in the resource for
 // a pattern without `*` and at most resource × pattern with one.
 
@@ -29,14 +34,23 @@ export const MAX_PATTERN_LENGTH = 4000;
 /** Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph separators. */
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 
-/** A `..` segment: between the start or end, `/`, `\` and blanks. */
+/** A `..` segment of a path: between the start or end, `/`, `\` and blanks. */
 const PARENT_SEGMENT = /(?:^|[/\\\s])\.\.(?:$|[/\\\s])/;
 
 /** A path from the root, a drive or the home directory. */
 const ROOTED = /^(?:[/\\~]|[A-Za-z]:)/;
 
+/** A `..` segment in any word of a command: a word starts after a blank, `=`, `:` or a quote. */
+const PARENT_IN_WORD = /(?:^|[/\\\s=:'"])\.\.(?:$|[/\\\s'"])/;
+
+/**
+ * A word of a command that is a path from the root, a drive or the home directory, also glued to a
+ * short option (`-C/tmp`): stricter than needed, an option with a relative path is caught too.
+ */
+const ROOTED_WORD = /(?:^|[\s=:'"])(?:-[A-Za-z0-9-]*)?(?:[/\\~]|[A-Za-z]:)/;
+
 /** What a shell reads as more than a word of the command. */
-const SHELL_META = /[;&|`$()<>\\%]/;
+export const SHELL_META = /[;&|`$()<>\\%]/;
 
 /** The actions whose resources are paths relative to the workspace (2.4.1–2.4.3). */
 const PATH_ACTIONS: ReadonlySet<string> = new Set(['read', 'edit']);
@@ -53,11 +67,15 @@ export function hasWildcard(pattern: string): boolean {
 
 /**
  * Whether a resource of `action` may be matched by a wildcard: not one with a `..` segment or a
- * rooted path, nor, for actions other than `read` and `edit`, one with a shell metacharacter.
+ * rooted path (for actions other than `read` and `edit`: in any of its words), nor, for actions
+ * other than `read` and `edit`, one with a shell metacharacter.
  */
 export function wildcardMayMatch(action: string, resource: string): boolean {
   if (PARENT_SEGMENT.test(resource) || ROOTED.test(resource)) return false;
-  return PATH_ACTIONS.has(action) || !SHELL_META.test(resource);
+  if (PATH_ACTIONS.has(action)) return true;
+  return (
+    !SHELL_META.test(resource) && !PARENT_IN_WORD.test(resource) && !ROOTED_WORD.test(resource)
+  );
 }
 
 /**
@@ -120,7 +138,24 @@ export function coversAll(
   );
 }
 
-/** A pattern of wildcards and blanks only (`*`, `* *`, `?*`): it covers (nearly) every request. */
+/**
+ * A pattern that covers (nearly) every request of its action: it has a wildcard and no other
+ * character than wildcards, blanks, dots and slashes (`*`, `* *`, `?*`, `*.*`, `./*`).
+ */
 export function isBroad(pattern: string): boolean {
-  return /^[\s*?]*$/.test(pattern);
+  return /[*?]/.test(pattern) && /^[\s*?/\\.]*$/.test(pattern);
+}
+
+/** A literal word of a shell pattern: no blank, quote, wildcard or backslash. */
+const LITERAL_WORDS = /^[^\s"'`*?\\]+(?: [^\s"'`*?\\]+)*$/;
+
+/**
+ * Whether "Allow for this session" may grant a shell pattern (#86): one without a wildcard (it
+ * covers only the same command), or literal words and a single trailing ` *` (`npm test *`: the
+ * command with any arguments). Not `*`, `"*" *`, `*"" *` or `git "*" *`: their reach is not what
+ * the card seems to say.
+ */
+export function isNarrowShellPattern(pattern: string): boolean {
+  if (!hasWildcard(pattern)) return true;
+  return pattern.endsWith(' *') && LITERAL_WORDS.test(pattern.slice(0, -2));
 }

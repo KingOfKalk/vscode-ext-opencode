@@ -2,37 +2,49 @@
 // `{sessionID, action, patterns}` answers the later requests of that session `once` by itself
 // (`UnattendedResponder`), with the note "Allowed for this session".
 //
-// Where grants live: `Session.metadata["vscodeExt.grants"]`, a list of `{sessionID, action,
-// patterns}`, so a reload keeps them (overview §3.3), and in this window's memory from the click
-// on, so the requests that wait meanwhile are answered before OpenCode has the write (and still if
-// the write fails, until the window reloads). A `PATCH` replaces the whole metadata object, so the
-// write goes through the `MetadataWriter` of the approval modes: read, modify, write of the whole
-// object, one write per session at a time, every other key kept (`vscodeExt.modes`, other
-// clients' keys; SPEC-CHG-11).
+// A grant counts only if this VS Code made it (owner decision of 2026-12-05): the click keeps it in
+// this window and in the workspace state (`persist`, like the opt-ins of unattended mode, #81), so
+// a reload keeps it. Nothing another client or window wrote counts, also not a grant in a
+// session's metadata: the extension neither reads nor writes `metadata["vscodeExt.grants"]`.
+// A grant applies to the session that asked only, never to its children (FR-PERM-01.2).
 //
-// Metadata is untrusted input (another window, another client or a direct `PATCH` can write it):
-// - an entry counts only for the session whose metadata holds it AND names it as `sessionID`:
-//   OpenCode copies a parent's metadata into its children and into a fork (OS-1), and those
-//   copies name the parent, so a child never has its parent's grants (FR-PERM-01.2);
-// - an entry is `{sessionID, action, patterns}` and nothing else; an action is a plain name; a
-//   pattern a non-empty string of at most `MAX_PATTERN_LENGTH` without control or format
-//   characters; 1 to `MAX_GRANT_PATTERNS` patterns. Anything else is ignored, entry by entry;
+// The workspace state is read back as untrusted input (an old version, a damaged file):
+// - an entry is `{sessionID, action, patterns}` and nothing else; a session ID and an action are
+//   plain names; a pattern a non-empty string of at most `MAX_PATTERN_LENGTH` without control or
+//   format characters; 1 to `MAX_GRANT_PATTERNS` patterns. Anything else is ignored, entry by
+//   entry; only the first `MAX_ENTRIES_READ` entries are read at all;
 // - at most `MAX_GRANTS` actions per session, `MAX_GRANT_PATTERNS` patterns per action and
-//   `MAX_GRANT_CHARACTERS` in all: what comes after is ignored; only the first
-//   `MAX_ENTRIES_READ` entries are read at all;
-// - patterns are only ever given to the matcher (wildcard.ts), never run or turned into a regular
-//   expression; logs name session and request IDs and counts, never an action's pattern or target.
-// A write keeps the valid entries of the session and drops the rest of the key (copies of the
-// parent's, malformed ones). The extension never clears grants: they end with their session.
-// No VS Code API here: the unit tests drive it with a real store and a fake client.
-import { field, isRecord, type Json } from '../api/json';
-import type { PermissionRequest, SessionRecord } from '../store/model';
+//   `MAX_GRANT_CHARACTERS` per session (an entry over them is ignored whole); at most
+//   `MAX_GRANT_SESSIONS` sessions and `MAX_STORED_CHARACTERS` in all: the sessions granted to
+//   longest ago lose their grants first (they ask again), never the session of a new grant;
+// - the grants of a session that is deleted, or missing from OpenCode's list after a resync, go.
+// Patterns are only ever given to the matcher (wildcard.ts), never run or turned into a regular
+// expression; logs name session and request IDs and counts, never a pattern or a target.
+//
+// A shell request is covered only if its whole command is what OpenCode checked: OpenCode leaves
+// parts of a command out of `resources` (a `cd`, declarations such as `export X=1;`; 2.4.1–2.4.3,
+// `probes-permissions`), so the command of the tool call (command.ts) must be one resource, the
+// same text, without a shell metacharacter or control character, and without a working directory
+// of its own. If the tool call is not in the store (a session without an open chat editor), the
+// card shows.
+//
+// Cost: `covers` is kept per request until the grants or the request's command change. The worst
+// case of one check is resources × patterns of the action × 4000², bounded by this window's own
+// caps (200 patterns, 64 Ki characters per session); the shell patterns a grant may hold
+// (`isNarrowShellPattern`) are literal words and a trailing ` *`, matched in linear time.
+// No VS Code API here: the unit tests drive it with a real store.
+import type { Json } from '../api/json';
+import type { Message, PermissionRequest, SessionRecord } from '../store/model';
 import type { StoreChange } from '../store/state';
-import type { MetadataWriter } from './modes';
-import { coversAll, hasUnsafeCharacter, hasWildcard, MAX_PATTERN_LENGTH } from './wildcard';
-
-/** The metadata key of the session grants (SPEC-PERM-02). */
-export const GRANTS_KEY = 'vscodeExt.grants';
+import { shellInputOf } from './command';
+import {
+  coversAll,
+  hasUnsafeCharacter,
+  hasWildcard,
+  isNarrowShellPattern,
+  MAX_PATTERN_LENGTH,
+  SHELL_META,
+} from './wildcard';
 
 /** At most this many actions (tools) per session have a grant. */
 export const MAX_GRANTS = 50;
@@ -46,8 +58,20 @@ export const MAX_GRANT_PATTERNS = 200;
 /** At most this many characters in all the patterns of a session (64 Ki). */
 export const MAX_GRANT_CHARACTERS = 65_536;
 
-/** Only the first this many entries of the key are read. */
+/** At most this many sessions have grants; a new one drops those granted to longest ago. */
+export const MAX_GRANT_SESSIONS = 50;
+
+/** At most this many pattern characters of all sessions (256 Ki). */
+export const MAX_STORED_CHARACTERS = 262_144;
+
+/** Only the first this many entries of the workspace state are read. */
 export const MAX_ENTRIES_READ = 1000;
+
+/** The action of shell commands (OpenCode's `bash` tool asks as `shell`). */
+const SHELL = 'shell';
+
+/** Actions "Allow for this session" is never offered for: leaving the workspace asks each time. */
+const NEVER_GRANTED: ReadonlySet<string> = new Set(['external_directory']);
 
 /** A grant of one session: the action and the patterns that answer its requests. */
 export interface SessionGrant {
@@ -58,6 +82,9 @@ export interface SessionGrant {
 
 /** An action as OpenCode names them (`read`, `edit`, `shell`, ...). */
 const ACTION = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+/** A session ID as OpenCode makes them (`ses_…`). */
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export function isGrantAction(action: unknown): action is string {
   return typeof action === 'string' && ACTION.test(action);
@@ -75,29 +102,29 @@ export function isGrantPattern(pattern: unknown): pattern is string {
 
 const ENTRY_KEYS = ['action', 'patterns', 'sessionID'];
 
-/** One entry of the key, if it is a valid grant of `sessionID`. */
-function parseEntry(raw: unknown, sessionID: string): SessionGrant | undefined {
-  if (!isRecord(raw)) return undefined;
-  const keys = Object.keys(raw).sort();
+/** One entry of the workspace state, if it is a valid grant. */
+function parseEntry(raw: unknown): SessionGrant | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
   if (keys.length !== ENTRY_KEYS.length || keys.some((key, i) => key !== ENTRY_KEYS[i])) {
     return undefined;
   }
-  const { action, patterns } = raw;
-  if (raw.sessionID !== sessionID || !isGrantAction(action) || !Array.isArray(patterns)) {
-    return undefined;
-  }
+  const { sessionID, action, patterns } = record;
+  if (typeof sessionID !== 'string' || !SESSION_ID.test(sessionID)) return undefined;
+  if (!isGrantAction(action) || !Array.isArray(patterns)) return undefined;
   if (patterns.length === 0 || patterns.length > MAX_GRANT_PATTERNS) return undefined;
   if (!patterns.every(isGrantPattern)) return undefined;
   return { sessionID, action, patterns: [...new Set(patterns)] };
 }
 
 /**
- * Grants by action, within the caps: `add` takes a grant whole or not at all, and says whether it
- * changed anything.
+ * Grants by action, within the caps of a session: `add` takes a grant whole or not at all, and
+ * says whether it changed anything.
  */
 class GrantSet {
   readonly byAction = new Map<string, string[]>();
-  private characters = 0;
+  characters = 0;
 
   constructor(readonly sessionID: string) {}
 
@@ -115,6 +142,12 @@ class GrantSet {
     return 'added';
   }
 
+  copy(): GrantSet {
+    const copy = new GrantSet(this.sessionID);
+    for (const [action, patterns] of this.byAction) copy.add(action, patterns);
+    return copy;
+  }
+
   get grants(): SessionGrant[] {
     return [...this.byAction].map(([action, patterns]) => ({
       sessionID: this.sessionID,
@@ -124,52 +157,61 @@ class GrantSet {
   }
 }
 
-/** The grants of `sessionID` that its metadata holds, valid and within the caps, by action. */
-function grantSetOf(metadata: unknown, sessionID: string): GrantSet {
-  const set = new GrantSet(sessionID);
-  const raw = field(metadata, GRANTS_KEY);
-  if (!Array.isArray(raw)) return set;
+/** All the grants, by session, the one granted to longest ago first. */
+type Grants = Map<string, GrantSet>;
+
+const charactersOf = (grants: Grants) =>
+  [...grants.values()].reduce((sum, set) => sum + set.characters, 0);
+
+/** Drops the sessions granted to longest ago, but `keep`, until the caps of all sessions hold. */
+function evict(grants: Grants, keep: string | undefined): number {
+  let dropped = 0;
+  for (const id of [...grants.keys()]) {
+    if (grants.size <= MAX_GRANT_SESSIONS && charactersOf(grants) <= MAX_STORED_CHARACTERS) break;
+    if (id === keep) continue;
+    grants.delete(id);
+    dropped++;
+  }
+  return dropped;
+}
+
+/** The grants of the workspace state, valid and within the caps, the oldest first. */
+function grantsOf(raw: unknown): Grants {
+  const grants: Grants = new Map();
+  if (!Array.isArray(raw)) return grants;
   const entries: unknown[] = raw;
   for (const entry of entries.slice(0, MAX_ENTRIES_READ)) {
-    const grant = parseEntry(entry, sessionID);
-    // An entry over a cap is ignored whole.
-    if (grant) set.add(grant.action, grant.patterns);
+    const grant = parseEntry(entry);
+    if (!grant) continue;
+    const set = grants.get(grant.sessionID) ?? new GrantSet(grant.sessionID);
+    // An entry over a cap of its session is ignored whole.
+    if (set.add(grant.action, grant.patterns) === 'added') grants.set(set.sessionID, set);
   }
-  return set;
+  evict(grants, undefined);
+  return grants;
 }
 
-/** The grants of `sessionID` in its metadata (`Session.metadata`), one per action. */
-export function grantsIn(metadata: unknown, sessionID: string): SessionGrant[] {
-  return grantSetOf(metadata, sessionID).grants;
-}
-
-/**
- * The metadata with the grant added: every other key kept; the key holds the valid grants of the
- * session, one entry per action. Undefined if the grant adds nothing (no write), `full` if it
- * would go over a cap.
- */
-export function withGrant(metadata: unknown, grant: SessionGrant): Json | undefined | 'full' {
-  const base = isRecord(metadata) ? metadata : {};
-  const set = grantSetOf(base, grant.sessionID);
-  const added = set.add(grant.action, grant.patterns);
-  if (added === 'full') return 'full';
-  if (added === 'known') return undefined;
-  return { ...base, [GRANTS_KEY]: set.grants };
+/** The grants the workspace state holds, valid and within the caps (see `SessionGrants`). */
+export function parseGrants(raw: unknown): SessionGrant[] {
+  return [...grantsOf(raw).values()].flatMap((set) => set.grants);
 }
 
 /**
  * The patterns "Allow for this session" grants for a request: its `save` patterns, or its
  * `resources` if `save` is empty (SPEC-PERM-02). Undefined where it is not offered: no patterns,
  * a pattern no grant may hold, a resource used as a pattern that has a wildcard (it would cover
- * more than the request), more than `MAX_GRANT_PATTERNS`.
+ * more than the request), more than `MAX_GRANT_PATTERNS`, a shell pattern other than an exact
+ * command or literal words and a trailing ` *` (`isNarrowShellPattern`), and an
+ * `external_directory` request.
  */
 export function grantPatternsOf(request: PermissionRequest): string[] | undefined {
-  if (!isGrantAction(request.action)) return undefined;
+  if (!isGrantAction(request.action) || NEVER_GRANTED.has(request.action)) return undefined;
   const fromSave = request.save.length > 0;
   const patterns = [...new Set(fromSave ? request.save : request.resources)];
   if (patterns.length === 0 || patterns.length > MAX_GRANT_PATTERNS) return undefined;
   if (!patterns.every(isGrantPattern)) return undefined;
   if (!fromSave && patterns.some(hasWildcard)) return undefined;
+  if (request.action === SHELL && !patterns.every(isNarrowShellPattern)) return undefined;
   return patterns;
 }
 
@@ -190,25 +232,42 @@ export function cardGrantPatterns(requests: readonly PermissionRequest[]): strin
 }
 
 /**
- * How storing a grant went. `refused`: not a grant (invalid, or over a cap): nothing stored;
- * `not-kept`: it holds in this window, but OpenCode does not have it (`error` says why).
+ * Whether a shell request is all of its tool call's command: one resource, the same text as the
+ * command, no shell metacharacter or control character in the command, no working directory of
+ * its own. Else OpenCode checked only part of what runs (a `cd`, `export X=1;`).
  */
-export type GrantOutcome =
-  | { ok: true }
-  | { ok: false; reason: 'refused' }
-  | { ok: false; reason: 'not-kept'; error: string };
+export function isWholeShellCommand(
+  store: { messages(sessionID: string): readonly Message[] },
+  request: PermissionRequest,
+): boolean {
+  const [resource] = request.resources;
+  if (resource === undefined || request.resources.length !== 1) return false;
+  const input = shellInputOf(store, request);
+  if (!input || input.workdir !== undefined) return false;
+  const { command } = input;
+  if (command.length > MAX_PATTERN_LENGTH) return false;
+  if (SHELL_META.test(command) || hasUnsafeCharacter(command)) return false;
+  return command.trim() === resource.trim();
+}
+
+/** How a grant went. `refused`: not a grant (invalid, or over a cap of its session): nothing kept. */
+export type GrantOutcome = { ok: true } | { ok: false; reason: 'refused' };
 
 /** What the grants need of the session store (`SessionStore` has all of it). */
 export interface GrantsStore {
   session(id: string): SessionRecord | undefined;
+  messages(sessionID: string): readonly Message[];
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
 }
 
 export interface GrantsDeps {
   store: GrantsStore;
-  /** The writer of the approval modes: one write per session at a time across both. */
-  writer: Pick<MetadataWriter, 'update'>;
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
+  /**
+   * The workspace state (`opencode.permissions.sessionGrants`): what `load` gives is read as
+   * untrusted; `save` gets the grants after every change, `undefined` when there are none.
+   */
+  persist?: { load(): unknown; save(grants: Json[] | undefined): void };
   /**
    * An edit request held for review in "per change" (SPEC-CHG-09, a later version): a grant never
    * answers it, and it offers no grant (SPEC-PERM-03 rule 1). None yet: nothing is held.
@@ -216,22 +275,28 @@ export interface GrantsDeps {
   held?(request: PermissionRequest): boolean;
 }
 
+/** A coverage check of a request, kept until the grants or the request's command change. */
+interface Checked {
+  version: number;
+  command: string | undefined;
+  covered: boolean;
+}
+
+/** At most this many checks are kept; then they are all checked again. */
+const MAX_CHECKED = 2000;
+
 export class SessionGrants {
-  /** The grants made in this window, by session: they hold at once and until the window ends. */
-  private readonly local = new Map<string, GrantSet>();
-  /** The grants read from a metadata object, by that object (a new object is a new read). */
-  private readonly parsed = new WeakMap<object, Map<string, GrantSet>>();
+  /** The grants this VS Code made, by session, the one granted to longest ago first. */
+  private readonly grants: Grants;
+  /** Counts every change of the grants: a kept check of an older version is checked again. */
+  private version = 0;
+  private readonly checked = new Map<string, Checked>();
   private readonly listeners = new Set<(sessionID: string) => void>();
   private readonly subscription: { dispose(): void };
 
   constructor(private readonly deps: GrantsDeps) {
-    // A deleted session takes the grants of this window with it.
-    this.subscription = deps.store.onDidChange((change) => {
-      if (!change.reset && !change.kinds.has('sessions')) return;
-      for (const id of [...this.local.keys()]) {
-        if (!deps.store.session(id)) this.local.delete(id);
-      }
-    });
+    this.grants = grantsOf(deps.persist?.load());
+    this.subscription = deps.store.onDidChange((change) => this.storeChanged(change));
   }
 
   dispose(): void {
@@ -239,7 +304,7 @@ export class SessionGrants {
     this.listeners.clear();
   }
 
-  /** Called with the session whose grants this window changed (not those OpenCode reports). */
+  /** Called with the session whose grants this window changed. */
   onDidChange(listener: (sessionID: string) => void): { dispose(): void } {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
@@ -253,107 +318,106 @@ export class SessionGrants {
 
   /**
    * Whether a grant of the request's own session and action covers every one of its resources
-   * (SPEC-PERM-03 rule 1): never an edit held for review, never a request without resources.
+   * (SPEC-PERM-03 rule 1): never an edit held for review, never a request without resources, a
+   * shell request only if it is the whole command of its tool call.
    */
   covers(request: PermissionRequest): boolean {
     if (this.deps.held?.(request) === true) return false;
     if (request.resources.length === 0) return false;
-    const patterns = this.patterns(request.sessionID, request.action);
-    return patterns.length > 0 && coversAll(request.action, patterns, request.resources);
+    const patterns = this.grants.get(request.sessionID)?.byAction.get(request.action);
+    if (patterns === undefined || patterns.length === 0) return false;
+    const shell = request.action === SHELL;
+    const command = shell ? shellInputOf(this.deps.store, request)?.command : undefined;
+    const kept = this.checked.get(request.id);
+    if (kept?.version === this.version && kept.command === command) return kept.covered;
+    const covered =
+      (!shell || isWholeShellCommand(this.deps.store, request)) &&
+      coversAll(request.action, patterns, request.resources);
+    if (this.checked.size >= MAX_CHECKED) this.checked.clear();
+    this.checked.set(request.id, { version: this.version, command, covered });
+    return covered;
   }
 
   /** How many actions and patterns a session has grants for: counts only, never a pattern. */
   count(sessionID: string): { actions: number; patterns: number } {
-    const all = this.merged(sessionID);
+    const set = this.grants.get(sessionID);
     let patterns = 0;
-    for (const list of all.byAction.values()) patterns += list.length;
-    return { actions: all.byAction.size, patterns };
+    for (const list of set?.byAction.values() ?? []) patterns += list.length;
+    return { actions: set?.byAction.size ?? 0, patterns };
   }
 
-  /** Whether the grant fits within the caps, with what the session has. */
+  /** How many sessions have grants. */
+  get sessions(): number {
+    return this.grants.size;
+  }
+
+  /** Whether the grant fits within the caps of the session, with what it has. */
   fits(sessionID: string, action: string, patterns: readonly string[]): boolean {
-    return this.merged(sessionID).add(action, patterns) !== 'full';
+    const set = this.grants.get(sessionID)?.copy() ?? new GrantSet(sessionID);
+    return set.add(action, patterns) !== 'full';
   }
 
   /**
-   * Grants the patterns to the session's requests of `action` ("Allow for this session"): in this
-   * window at once, and written to the session's metadata. The caller has checked the request
-   * and the patterns the card showed.
+   * Grants the patterns to the session's requests of `action` ("Allow for this session"): at once,
+   * and kept in the workspace state. The caller has checked the request and the patterns the card
+   * showed. Over the caps of all sessions, the sessions granted to longest ago lose theirs.
    */
-  async grant(
-    sessionID: string,
-    action: string,
-    patterns: readonly string[],
-  ): Promise<GrantOutcome> {
+  grant(sessionID: string, action: string, patterns: readonly string[]): GrantOutcome {
     const { log } = this.deps;
-    if (!isGrantAction(action) || patterns.length === 0 || !patterns.every(isGrantPattern)) {
+    if (
+      !SESSION_ID.test(sessionID) ||
+      !isGrantAction(action) ||
+      patterns.length === 0 ||
+      !patterns.every(isGrantPattern)
+    ) {
       return { ok: false, reason: 'refused' };
     }
-    if (!this.fits(sessionID, action, patterns)) return { ok: false, reason: 'refused' };
-    let local = this.local.get(sessionID);
-    if (!local) {
-      local = new GrantSet(sessionID);
-      this.local.set(sessionID, local);
+    const set = this.grants.get(sessionID)?.copy() ?? new GrantSet(sessionID);
+    const added = set.add(action, patterns);
+    if (added === 'full') return { ok: false, reason: 'refused' };
+    if (added === 'known') return { ok: true };
+    // The latest grant goes last: its session is the last to be dropped.
+    this.grants.delete(sessionID);
+    this.grants.set(sessionID, set);
+    const dropped = evict(this.grants, sessionID);
+    if (dropped > 0) {
+      log.info(`Dropped the session grants of ${String(dropped)} sessions (too many)`);
     }
-    if (local.add(action, patterns) === 'added') {
-      for (const listener of [...this.listeners]) listener(sessionID);
-    }
-    const grant: SessionGrant = { sessionID, action, patterns: [...patterns] };
-    let full = false;
-    try {
-      await this.deps.writer.update(sessionID, (metadata) => {
-        const next = withGrant(metadata, grant);
-        if (next === 'full') full = true;
-        return next === 'full' ? undefined : next;
-      });
-    } catch (error) {
-      log.warn(`A session grant of session ${sessionID} was not written; it holds in this window`);
-      const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, reason: 'not-kept', error: message };
-    }
-    if (full) {
-      log.warn(
-        `Session ${sessionID} has too many grants in OpenCode; this one holds in this window`,
-      );
-      return { ok: false, reason: 'not-kept', error: 'full' };
-    }
-    log.debug(
-      `Stored a session grant of ${String(patterns.length)} patterns for session ${sessionID}`,
-    );
+    this.changed();
+    log.debug(`Granted ${String(patterns.length)} patterns for session ${sessionID}`);
+    for (const listener of [...this.listeners]) listener(sessionID);
     return { ok: true };
   }
 
-  /** The patterns of a session's grants of `action`: its metadata's and this window's. */
-  private patterns(sessionID: string, action: string): string[] {
-    const fromMetadata = this.fromMetadata(sessionID)?.byAction.get(action) ?? [];
-    const fromHere = this.local.get(sessionID)?.byAction.get(action) ?? [];
-    if (fromHere.length === 0) return fromMetadata;
-    if (fromMetadata.length === 0) return fromHere;
-    return [...new Set([...fromMetadata, ...fromHere])];
+  private storeChanged(change: StoreChange): void {
+    const { store } = this.deps;
+    if (!change.reset && !change.kinds.has('sessions')) return;
+    // A resync: what is kept for a session missing from OpenCode's list is over. An event: a
+    // session that is gone (deleted).
+    const ids = change.reset ? [...this.grants.keys()] : [...change.sessionIDs];
+    let gone = 0;
+    for (const id of ids) {
+      if (this.grants.has(id) && !store.session(id)) {
+        this.grants.delete(id);
+        gone++;
+      }
+    }
+    if (gone === 0) return;
+    this.deps.log.debug(`Dropped the session grants of ${String(gone)} sessions that ended`);
+    this.changed();
   }
 
-  /** A copy of the session's grants, its metadata's and this window's, within the caps. */
-  private merged(sessionID: string): GrantSet {
-    const all = new GrantSet(sessionID);
-    for (const source of [this.fromMetadata(sessionID), this.local.get(sessionID)]) {
-      for (const [action, patterns] of source?.byAction ?? []) all.add(action, patterns);
-    }
-    return all;
-  }
-
-  private fromMetadata(sessionID: string): GrantSet | undefined {
-    const metadata: unknown = this.deps.store.session(sessionID)?.metadata;
-    if (!isRecord(metadata) || !Array.isArray(metadata[GRANTS_KEY])) return undefined;
-    let bySession = this.parsed.get(metadata);
-    if (!bySession) {
-      bySession = new Map();
-      this.parsed.set(metadata, bySession);
-    }
-    let set = bySession.get(sessionID);
-    if (!set) {
-      set = grantSetOf(metadata, sessionID);
-      bySession.set(sessionID, set);
-    }
-    return set;
+  /** A new version for the kept checks, and the workspace state. */
+  private changed(): void {
+    this.version++;
+    this.checked.clear();
+    const all: Json[] = [...this.grants.values()].flatMap((set) =>
+      set.grants.map((grant) => ({
+        sessionID: grant.sessionID,
+        action: grant.action,
+        patterns: grant.patterns,
+      })),
+    );
+    this.deps.persist?.save(all.length > 0 ? all : undefined);
   }
 }

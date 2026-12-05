@@ -51,15 +51,21 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   const connectedClient = () =>
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
-  // Every write of the extension to a session's metadata (approval modes, session grants): read,
-  // modify, write of the whole object, one write per session at a time (SPEC-CHG-11).
+  // Every write of the extension to a session's metadata (the approval modes): read, modify, write
+  // of the whole object, one write per session at a time (SPEC-CHG-11).
   const metadataWriter = new MetadataWriter(connectedClient);
-  // "Allow for this session" (SPEC-PERM-02, #86): kept in the session's metadata and in memory;
-  // logs name IDs and counts only.
+  const { workspaceState } = context;
+  // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
+  // the workspace state; logs name IDs and counts only.
   const grants = new SessionGrants({
     store: instance.store,
-    writer: metadataWriter,
     log: instance.logger,
+    persist: {
+      load: () => workspaceState.get(WORKSPACE_STATE.sessionGrants),
+      save: (all) => {
+        void workspaceState.update(WORKSPACE_STATE.sessionGrants, all);
+      },
+    },
   });
   // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
   // feedback text.
@@ -85,7 +91,6 @@ export function activate(context: vscode.ExtensionContext): void {
   // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
   // automatic `once` replies of unattended sessions and session grants; logs name the tool and the
   // request ID only.
-  const { workspaceState } = context;
   const approval = new ApprovalModes({
     store: instance.store,
     writer: metadataWriter,

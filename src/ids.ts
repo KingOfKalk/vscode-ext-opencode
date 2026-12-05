@@ -172,6 +172,11 @@ export const WORKSPACE_STATE = {
   /** The sessions the user made unattended in this workspace (the local opt-in, SPEC-PERM-04). */
   optedInSessions: 'opencode.approval.optedIn',
   /**
+   * The session grants this VS Code made ("Allow for this session", SPEC-PERM-02, #86): the only
+   * ones that count. `{sessionID, action, patterns}` entries, capped (permissions/grants.ts).
+   */
+  sessionGrants: 'opencode.permissions.sessionGrants',
+  /**
    * The sessions with server status `busy` or `retry` (SPEC-INST-07): after an instance end, those
    * not running again are marked interrupted. Session IDs only.
    */

@@ -9,6 +9,7 @@ import {
   globMatch,
   hasUnsafeCharacter,
   isBroad,
+  isNarrowShellPattern,
   MAX_PATTERN_LENGTH,
   wildcardMayMatch,
 } from '../../src/permissions/wildcard';
@@ -277,10 +278,84 @@ describe('globMatch equals OpenCode on random patterns and resources', () => {
 });
 
 describe('isBroad', () => {
-  it('a pattern of wildcards and blanks only', () => {
-    for (const pattern of ['*', '* *', '**', '?*', '?', ' * ']) expect(isBroad(pattern)).toBe(true);
-    for (const pattern of ['npm test *', 'src/*', '*.ts', '.env']) {
-      expect(isBroad(pattern)).toBe(false);
+  it('a pattern with a wildcard and only wildcards, blanks, dots and slashes besides', () => {
+    for (const pattern of ['*', '* *', '**', '?*', '?', ' * ', '*.*', './*', '**/*', '*/*', '.*']) {
+      expect(isBroad(pattern), pattern).toBe(true);
     }
+    for (const pattern of ['npm test *', 'src/*', '*.ts', '.env', '', '..', '/']) {
+      expect(isBroad(pattern), pattern).toBe(false);
+    }
+  });
+});
+
+describe('isNarrowShellPattern (#86)', () => {
+  it('an exact command, or literal words and one trailing ` *`', () => {
+    for (const pattern of [
+      'npm test *',
+      'git status *',
+      'ls *',
+      'npm run build *',
+      'git status --short',
+      'npm test',
+    ]) {
+      expect(isNarrowShellPattern(pattern), pattern).toBe(true);
+    }
+    for (const pattern of [
+      '*',
+      '* *',
+      ' *',
+      '"*" *',
+      '*"" *',
+      'git "*" *',
+      "git '*' *",
+      'git `x` *',
+      'git \\* *',
+      'git\\x *',
+      'git *x',
+      'git * *',
+      'g?t *',
+      'npm  test *',
+      ' npm test *',
+      'npm test*',
+      'npm\ttest *',
+    ]) {
+      expect(isNarrowShellPattern(pattern), pattern).toBe(false);
+    }
+  });
+});
+
+describe('words of a command (#86): `..` and rooted paths in any word', () => {
+  it('a wildcard never covers a command with such a word; read and edit paths keep the path rules', () => {
+    const commands = [
+      'cat /etc/shadow',
+      'cat ~/.ssh/id_rsa',
+      'npm test --prefix=../other',
+      'cat "../x"',
+      "cat '/etc/passwd'",
+      'npm test --dir=/tmp',
+      'cat C:\\x',
+      'cat c:/x',
+      'git -C/tmp status',
+      'tar -xf a.tar -C ~',
+      'cat a b/../../x',
+      'cat x:/y',
+      'curl https://example.com',
+    ];
+    for (const command of commands) {
+      expect(wildcardMayMatch('shell', command), command).toBe(false);
+      expect(covers('shell', 'cat *', command), command).toBe(false);
+      expect(covers('shell', 'npm test *', command), command).toBe(false);
+    }
+    for (const command of [
+      'cat src/a.ts',
+      'npm test --watch',
+      'npm run lint:fix',
+      'git log -n 3',
+    ]) {
+      expect(wildcardMayMatch('shell', command), command).toBe(true);
+    }
+    // Paths of read and edit: only the start or a segment counts.
+    expect(wildcardMayMatch('read', 'a=b/c.txt')).toBe(true);
+    expect(wildcardMayMatch('read', 'src/../x')).toBe(false);
   });
 });

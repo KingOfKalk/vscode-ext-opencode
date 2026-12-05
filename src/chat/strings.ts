@@ -89,10 +89,16 @@ export function chatStrings(t: Translate): ChatStrings {
       bothPatterns: t('Allowed for this session or saved for the project as'),
       allowOnce: t('Allow once'),
       allowForSession: t('Allow for this session'),
+      allowForSessionCount: t('Allow for this session ({0} patterns)', '{0}'),
       sessionTooltip: t(
         'Allow once now, and from now on allow what these patterns cover without asking, in the session that asks, until it ends. Other sessions, subagents included, still ask.',
       ),
       broad: t('The pattern {0} allows every {1} request of this session.', '{0}', '{1}'),
+      broadSeveral: t('The patterns {0} allow every {1} request of this session.', '{0}', '{1}'),
+      sessionHint: t(
+        'For this session until it ends: other sessions, its subagents included, still ask.',
+      ),
+      sessionArguments: t('A pattern that ends in * allows the command with any arguments.'),
       sessionNotOffered: t('Allow for this session is not offered for this request.'),
       allowedForSession: t('Allowed for this session: {0}', '{0}'),
       allowAll: t('Allow all ({0})', '{0}'),

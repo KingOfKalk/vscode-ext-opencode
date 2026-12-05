@@ -113,6 +113,9 @@
   font-size: var(--oc-font-size-mono-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  direction: ltr;
+  /* Right-to-left characters in it do not reorder the text around them. */
+  unicode-bidi: isolate;
 }
 
 .oc-card-actions {
@@ -192,4 +195,16 @@
 
 .oc-tool-note {
   margin: 0 0 var(--oc-space-1);
+}
+
+/* A pattern named in the warning: code in the line of text, isolated like the lists' code. */
+.oc-card-inline-code {
+  padding: 0 var(--oc-space-half);
+  border-radius: var(--oc-radius-small);
+  background: var(--vscode-textCodeBlock-background);
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+  overflow-wrap: anywhere;
+  direction: ltr;
+  unicode-bidi: isolate;
 }

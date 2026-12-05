@@ -1,24 +1,25 @@
-// SPEC-PERM-02 "Allow for this session", SPEC-PERM-03 rule 1, FR-PERM-01.2 (#86): the grants in
-// `Session.metadata["vscodeExt.grants"]` (untrusted: validated and capped), the broker's
-// `allowForSession`, and the automatic `once` replies of the requests a grant covers, with a real
-// session store, the real broker, modes, grants and responder, and a fake client.
+// SPEC-PERM-02 "Allow for this session", SPEC-PERM-03 rule 1, FR-PERM-01.2 (#86): the grants this
+// VS Code made (kept in the workspace state, read back as untrusted: validated and capped), the
+// broker's `allowForSession`, and the automatic `once` replies of the requests a grant covers, with
+// a real session store, the real broker, modes, grants and responder, and a fake client.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PermissionReplyBody, UpdateSessionBody } from '../../src/api/client';
 import type { ApiEvent } from '../../src/api/events';
-import { isRecord, type Json } from '../../src/api/json';
+import type { Json } from '../../src/api/json';
 import { SignalDetector } from '../../src/notify/signals';
 import { PermissionBroker } from '../../src/permissions/broker';
 import {
   cardGrantPatterns,
-  GRANTS_KEY,
   grantPatternsOf,
-  grantsIn,
+  isWholeShellCommand,
   MAX_ENTRIES_READ,
   MAX_GRANT_CHARACTERS,
   MAX_GRANT_PATTERNS,
+  MAX_GRANT_SESSIONS,
   MAX_GRANTS,
+  MAX_STORED_CHARACTERS,
+  parseGrants,
   SessionGrants,
-  withGrant,
 } from '../../src/permissions/grants';
 import { ApprovalModes, approvalOf, MetadataWriter, MODES_KEY } from '../../src/permissions/modes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
@@ -54,35 +55,24 @@ const parsed = (raw: Json): PermissionRequest => {
 const shellRequest = (id: string, resources: string[], save: string[], sessionID = 'ses_a') =>
   parsed({ id, sessionID, action: 'shell', resources, save });
 
-describe('grants in metadata: validated, capped, never another session’s (untrusted input)', () => {
-  it('0, 1 and n grants; one entry per action, patterns merged, each once', () => {
-    expect(grantsIn(undefined, 'ses_a')).toEqual([]);
-    expect(grantsIn({}, 'ses_a')).toEqual([]);
-    expect(grantsIn({ [GRANTS_KEY]: [] }, 'ses_a')).toEqual([]);
-    expect(grantsIn({ [GRANTS_KEY]: [grant('ses_a', 'shell', ['npm test *'])] }, 'ses_a')).toEqual([
+describe('grants in the workspace state: validated and capped (untrusted input)', () => {
+  it('0, 1 and n grants; one per session and action, patterns merged, each once, oldest session first', () => {
+    expect(parseGrants(undefined)).toEqual([]);
+    expect(parseGrants({})).toEqual([]);
+    expect(parseGrants([])).toEqual([]);
+    expect(parseGrants([grant('ses_a', 'shell', ['npm test *'])])).toEqual([
       { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *'] },
     ]);
     expect(
-      grantsIn(
-        {
-          [GRANTS_KEY]: [
-            grant('ses_a', 'shell', ['npm test *', 'npm test *']),
-            grant('ses_a', 'read', ['*']),
-            grant('ses_a', 'shell', ['ls *', 'npm test *']),
-          ],
-        },
-        'ses_a',
-      ),
+      parseGrants([
+        grant('ses_a', 'shell', ['npm test *', 'npm test *']),
+        grant('ses_b', 'read', ['*']),
+        grant('ses_a', 'shell', ['ls *', 'npm test *']),
+      ]),
     ).toEqual([
       { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *', 'ls *'] },
-      { sessionID: 'ses_a', action: 'read', patterns: ['*'] },
+      { sessionID: 'ses_b', action: 'read', patterns: ['*'] },
     ]);
-  });
-
-  it('ignores the entries of another session: the copies OpenCode makes into a child or a fork (OS-1)', () => {
-    const copied = { [GRANTS_KEY]: [grant('ses_parent', 'shell', ['*'])] };
-    expect(grantsIn(copied, 'ses_child')).toEqual([]);
-    expect(grantsIn(copied, 'ses_parent')).toHaveLength(1);
   });
 
   it('ignores malformed entries one by one, keeps the valid ones', () => {
@@ -95,20 +85,22 @@ describe('grants in metadata: validated, capped, never another session’s (untr
       { sessionID: 'ses_a', action: 'shell' },
       { sessionID: 'ses_a', patterns: ['*'] },
       { action: 'shell', patterns: ['*'] },
-      { ...grant('ses_a', 'shell', ['*']), extra: true },
+      { ...(grant('ses_a', 'shell', ['*']) as object), extra: true },
       grant('ses_a', 'shell', []),
       grant('ses_a', 'shell', '*' as never),
       grant('ses_a', 'shell', [42]),
       grant('ses_a', 'shell', ['']),
       grant('ses_a', 'shell', ['ok *', null]),
       grant('ses_a', 'shell', ['npm test *\nrm -rf ~']),
-      grant('ses_a', 'shell', ['npm ‮test *']),
+      grant('ses_a', 'shell', ['npm \u202etest *']),
       grant('ses_a', 'shell', ['x'.repeat(MAX_PATTERN_LENGTH + 1)]),
       grant('ses_a', '', ['*']),
       grant('ses_a', 'she ll', ['*']),
       grant('ses_a', 'x'.repeat(65), ['*']),
       grant('ses_a', 42 as never, ['*']),
       grant(42 as never, 'shell', ['*']),
+      grant('', 'shell', ['*']),
+      grant('../ses', 'shell', ['*']),
       grant(
         'ses_a',
         'shell',
@@ -116,87 +108,58 @@ describe('grants in metadata: validated, capped, never another session’s (untr
       ),
     ];
     for (const entry of bad) {
-      expect(
-        grantsIn({ [GRANTS_KEY]: [entry] }, 'ses_a'),
-        JSON.stringify(entry)?.slice(0, 80),
-      ).toEqual([]);
+      expect(parseGrants([entry]), JSON.stringify(entry)?.slice(0, 80)).toEqual([]);
     }
-    expect(grantsIn({ [GRANTS_KEY]: [...bad, valid] }, 'ses_a')).toEqual([
+    expect(parseGrants([...bad, valid])).toEqual([
       { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *'] },
     ]);
-    // Not a list at all.
-    for (const key of [{}, 'x', 1, null, { 0: valid }]) {
-      expect(grantsIn({ [GRANTS_KEY]: key }, 'ses_a')).toEqual([]);
-    }
   });
 
-  it('caps: MAX_GRANTS actions, MAX_GRANT_PATTERNS per action, MAX_GRANT_CHARACTERS in all, the first MAX_ENTRIES_READ entries', () => {
+  it('caps: actions, patterns and characters per session (cap + 1 ignored whole), sessions and characters in all (the oldest go), the first 1000 entries', () => {
     const actions = Array.from({ length: MAX_GRANTS + 1 }, (_, i) =>
       grant('ses_a', `tool${String(i)}`, ['*']),
     );
-    const read = grantsIn({ [GRANTS_KEY]: actions }, 'ses_a');
+    const read = parseGrants(actions);
     expect(read).toHaveLength(MAX_GRANTS);
     expect(read.at(-1)?.action).toBe(`tool${String(MAX_GRANTS - 1)}`);
-    // 200 patterns of one action in two entries; the entry that would make 201 is ignored whole.
     const half = (from: number) =>
       Array.from({ length: MAX_GRANT_PATTERNS / 2 }, (_, i) => `c${String(from + i)} *`);
-    const full = grantsIn(
-      {
-        [GRANTS_KEY]: [
-          grant('ses_a', 'shell', half(0)),
-          grant('ses_a', 'shell', half(100)),
-          grant('ses_a', 'shell', ['one more *', 'c0 *']),
-        ],
-      },
-      'ses_a',
-    );
+    const full = parseGrants([
+      grant('ses_a', 'shell', half(0)),
+      grant('ses_a', 'shell', half(100)),
+      grant('ses_a', 'shell', ['one more *', 'c0 *']),
+    ]);
     expect(full[0]?.patterns).toHaveLength(MAX_GRANT_PATTERNS);
     expect(full[0]?.patterns).not.toContain('one more *');
-    // Characters: 17 patterns of 4000 are more than 64 Ki; the entries after the cap are ignored.
+    // Characters of one session: 17 patterns of 4000 are more than 64 Ki.
     const long = (i: number) =>
       `${String(i).padStart(3, '0')}${'x'.repeat(MAX_PATTERN_LENGTH - 3)}`;
     const big = Array.from({ length: 17 }, (_, i) => grant('ses_a', `t${String(i)}`, [long(i)]));
-    const characters = grantsIn({ [GRANTS_KEY]: big }, 'ses_a');
-    expect(characters).toHaveLength(Math.floor(MAX_GRANT_CHARACTERS / MAX_PATTERN_LENGTH));
+    expect(parseGrants(big)).toHaveLength(Math.floor(MAX_GRANT_CHARACTERS / MAX_PATTERN_LENGTH));
+    // Sessions: the 51st makes the oldest go.
+    const sessions = Array.from({ length: MAX_GRANT_SESSIONS + 1 }, (_, i) =>
+      grant(`ses_${String(i)}`, 'shell', ['ls *']),
+    );
+    const kept = parseGrants(sessions).map((each) => each.sessionID);
+    expect(kept).toHaveLength(MAX_GRANT_SESSIONS);
+    expect(kept[0]).toBe('ses_1');
+    // Characters of all sessions: 5 sessions of 64 Ki are more than 256 Ki.
+    const heavy = Array.from({ length: 5 }, (_, s) =>
+      Array.from({ length: 16 }, (_, i) => grant(`ses_${String(s)}`, `t${String(i)}`, [long(i)])),
+    ).flat();
+    const stored = parseGrants(heavy);
+    const characters = stored.reduce(
+      (sum, each) => sum + each.patterns.reduce((all, p) => all + p.length, 0),
+      0,
+    );
+    expect(characters).toBeLessThanOrEqual(MAX_STORED_CHARACTERS);
+    expect(stored[0]?.sessionID).toBe('ses_1');
     // Very large: an entry past the first 1000 is not read at all.
     const filler = Array.from({ length: MAX_ENTRIES_READ }, () => null);
-    expect(
-      grantsIn({ [GRANTS_KEY]: [...filler, grant('ses_a', 'shell', ['*'])] }, 'ses_a'),
-    ).toEqual([]);
+    expect(parseGrants([...filler, grant('ses_a', 'shell', ['*'])])).toEqual([]);
   });
 
-  it('withGrant keeps every other key, the other keys of the extension included, and drops copies and malformed entries of its own key', () => {
-    const metadata = {
-      [MODES_KEY]: { approval: 'unattended', review: 'later' },
-      'other.client': { kept: [1, 2] },
-      [GRANTS_KEY]: [grant('ses_parent', 'shell', ['*']), 'junk', grant('ses_a', 'read', ['*'])],
-    };
-    expect(
-      withGrant(metadata, { sessionID: 'ses_a', action: 'shell', patterns: ['ls *'] }),
-    ).toEqual({
-      [MODES_KEY]: { approval: 'unattended', review: 'later' },
-      'other.client': { kept: [1, 2] },
-      [GRANTS_KEY]: [grant('ses_a', 'read', ['*']), grant('ses_a', 'shell', ['ls *'])],
-    });
-    // Nothing new: no write.
-    expect(withGrant(metadata, { sessionID: 'ses_a', action: 'read', patterns: ['*'] })).toBe(
-      undefined,
-    );
-    // Over a cap: no write, and it says so.
-    const crowded = {
-      [GRANTS_KEY]: Array.from({ length: MAX_GRANTS }, (_, i) =>
-        grant('ses_a', `t${String(i)}`, ['*']),
-      ),
-    };
-    expect(withGrant(crowded, { sessionID: 'ses_a', action: 'shell', patterns: ['*'] })).toBe(
-      'full',
-    );
-    expect(withGrant(undefined, { sessionID: 'ses_a', action: 'shell', patterns: ['*'] })).toEqual({
-      [GRANTS_KEY]: [grant('ses_a', 'shell', ['*'])],
-    });
-  });
-
-  it('grantPatternsOf: `save`, else the resources without wildcards; nothing for none, too many or bad ones', () => {
+  it('grantPatternsOf: `save`, else the resources without wildcards; nothing for none, too many, bad ones, broad shell patterns or `external_directory`', () => {
     expect(grantPatternsOf(shellRequest('a', ['npm test'], ['npm test *']))).toEqual([
       'npm test *',
     ]);
@@ -209,6 +172,42 @@ describe('grants in metadata: validated, capped, never another session’s (untr
     expect(grantPatternsOf(shellRequest('a', ['ls ?'], []))).toBeUndefined();
     expect(grantPatternsOf(shellRequest('a', [], []))).toBeUndefined();
     expect(grantPatternsOf(shellRequest('a', ['x'], ['x\n*']))).toBeUndefined();
+    // Shell: an exact command, or literal words and a trailing ` *`; nothing broader.
+    for (const broad of [
+      '*',
+      '* *',
+      '"*" *',
+      '*"" *',
+      'git "*" *',
+      "git '*' *",
+      'git \\* *',
+      'git *x',
+      'git * *',
+      'g?t *',
+      'npm  test *',
+    ]) {
+      expect(grantPatternsOf(shellRequest('a', ['x'], [broad])), broad).toBeUndefined();
+    }
+    expect(grantPatternsOf(shellRequest('a', ['x'], ['git status --short']))).toEqual([
+      'git status --short',
+    ]);
+    // Other actions keep `*`, with the warning.
+    expect(
+      grantPatternsOf(
+        parsed({ id: 'r', sessionID: 's', action: 'read', resources: ['a'], save: ['*'] }),
+      ),
+    ).toEqual(['*']);
+    expect(
+      grantPatternsOf(
+        parsed({
+          id: 'e',
+          sessionID: 's',
+          action: 'external_directory',
+          resources: ['/tmp/*'],
+          save: ['/tmp/*'],
+        }),
+      ),
+    ).toBeUndefined();
     const many = (n: number) => Array.from({ length: n }, (_, i) => `c${String(i)} *`);
     expect(grantPatternsOf(shellRequest('a', ['x'], many(MAX_GRANT_PATTERNS)))).toHaveLength(200);
     expect(grantPatternsOf(shellRequest('a', ['x'], many(MAX_GRANT_PATTERNS + 1)))).toBeUndefined();
@@ -216,21 +215,21 @@ describe('grants in metadata: validated, capped, never another session’s (untr
     expect(
       grantPatternsOf(parsed({ id: 'a', sessionID: 's', action: 'bad action', resources: ['x'] })),
     ).toBeUndefined();
-    // A card: all of them, each once; not if one of them offers none or they are too many.
     const a = shellRequest('a', ['echo hi'], ['echo *']);
     const b = shellRequest('b', ['echo ho', 'ls'], ['echo *', 'ls *']);
     expect(cardGrantPatterns([a, b])).toEqual(['echo *', 'ls *']);
     expect(cardGrantPatterns([a, shellRequest('c', ['ls *.ts'], [])])).toBeUndefined();
     expect(cardGrantPatterns([])).toBeUndefined();
-    const halves = [
-      shellRequest('d', ['x'], many(150)),
-      shellRequest(
-        'e',
-        ['y'],
-        many(151).map((p) => `z${p}`),
-      ),
-    ];
-    expect(cardGrantPatterns(halves)).toBeUndefined();
+    expect(
+      cardGrantPatterns([
+        shellRequest('d', ['x'], many(150)),
+        shellRequest(
+          'e',
+          ['y'],
+          many(151).map((p) => `z${p}`),
+        ),
+      ]),
+    ).toBeUndefined();
   });
 });
 
@@ -249,26 +248,31 @@ describe('Allow for this session: the broker, the grants and the automatic repli
   let modes: ApprovalModes;
   let grants: SessionGrants;
   let responder: UnattendedResponder;
-  let writer: MetadataWriter;
   let sent: Sent[];
   let lines: string[];
   let connected: boolean;
   /** The fake OpenCode answers each reply at once and sends its `permission.replied`. */
   let auto: boolean;
-  /** Writes of metadata fail (`PATCH` refused). */
-  let failWrites: boolean;
-  /** Each metadata write waits for this before it lands, if set. */
-  let gate: Promise<void> | undefined;
   let held: (request: PermissionRequest) => boolean;
+  /** The workspace state of the grants. */
+  let saved: unknown;
+  let saves: number;
   const metadata = new Map<string, Json>();
   const patches: { id: string; metadata: Json }[] = [];
+  let call = 0;
 
   const session = (id: string, extra: Record<string, unknown> = {}): Json => ({
     id,
     time: { created: 1, updated: 1 },
     ...extra,
   });
-  let call = 0;
+  /** The tool call of a request: a shell call with its command, unless `input` says otherwise. */
+  const toolCall = (sessionID: string, messageID: string, id: string, input: Json | undefined) => {
+    const base = { sessionID, assistantMessageID: messageID };
+    store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
+    store.applyEvent(ev('session.tool.input.started', { ...base, id, name: 'shell' }));
+    if (input !== undefined) store.applyEvent(ev('session.tool.called', { ...base, id, input }));
+  };
   const ask = (
     id: string,
     data: {
@@ -277,29 +281,36 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       action?: string;
       sessionID?: string;
       step?: string;
+      /** The input of the tool call: `{command}` of the first resource by default; `null`: none. */
+      input?: Json | null;
     } = {},
   ) => {
     call++;
+    const sessionID = data.sessionID ?? 'ses_a';
+    const resources = data.resources ?? ['npm test'];
+    const messageID = data.step ?? `msg_${String(call)}`;
+    const input = data.input === null ? undefined : (data.input ?? { command: resources[0] ?? '' });
+    toolCall(sessionID, messageID, `call_${id}`, input);
     store.applyEvent(
       ev('permission.asked', {
         id,
-        sessionID: data.sessionID ?? 'ses_a',
+        sessionID,
         action: data.action ?? 'shell',
-        resources: data.resources ?? ['npm test'],
+        resources,
         save: data.save ?? ['npm test *'],
-        source: { type: 'tool', messageID: data.step ?? `msg_${String(call)}`, id: `call_${id}` },
+        source: { type: 'tool', messageID, id: `call_${id}` },
       }),
     );
   };
   const replied = (id: string, reply: string, sessionID = 'ses_a') =>
     store.applyEvent(ev('permission.replied', { sessionID, requestID: id, reply }));
   const replies = () => sent.map((reply) => `${reply.requestID} ${reply.body.decision}`);
+  const sources = new Map<string, { messageID: string; toolID: string }>();
   const noteOf = (id: string) => {
-    const request = sentRequests.get(id);
-    return request ? store.permissionNote(request.messageID, request.toolID) : undefined;
+    const source = sources.get(id);
+    return source ? store.permissionNote(source.messageID, source.toolID) : undefined;
   };
-  /** The tool call of each request asked, for its note. */
-  const sentRequests = new Map<string, { messageID: string; toolID: string }>();
+  const pendingIDs = () => store.permissions().map((request) => request.id);
   const snapshot = (sessions: Json[], permissions: Json[] = []) =>
     store.applySnapshot({
       sessions,
@@ -314,24 +325,43 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     info: (message: string) => lines.push(`info ${message}`),
     warn: (message: string) => lines.push(`warn ${message}`),
   };
+  const newStore = () => {
+    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    store.registerOpenSessions(() => ['ses_a', 'ses_b', 'ses_c']);
+    store.onDidChange(() => {
+      for (const request of store.permissions()) {
+        if (request.source) sources.set(request.id, request.source);
+      }
+    });
+  };
 
   const startAll = () => {
-    writer = new MetadataWriter(() =>
+    const writer = new MetadataWriter(() =>
       connected
         ? {
             session: (id: string) => Promise.resolve({ id, metadata: metadata.get(id) ?? {} }),
-            updateSession: async (id: string, body: UpdateSessionBody) => {
-              await gate;
-              if (failWrites) throw new Error('PATCH refused');
+            updateSession: (id: string, body: UpdateSessionBody) => {
               const next = body.metadata as Json;
               metadata.set(id, next);
               patches.push({ id, metadata: next });
               store.applyEvent(ev('session.metadata.updated', { sessionID: id, metadata: next }));
+              return Promise.resolve();
             },
           }
         : undefined,
     );
-    grants = new SessionGrants({ store, writer, log, held: (request) => held(request) });
+    grants = new SessionGrants({
+      store,
+      log,
+      held: (request) => held(request),
+      persist: {
+        load: () => saved,
+        save: (all) => {
+          saves++;
+          saved = all === undefined ? undefined : JSON.parse(JSON.stringify(all));
+        },
+      },
+    });
     broker = new PermissionBroker({
       store,
       client: () =>
@@ -339,8 +369,7 @@ describe('Allow for this session: the broker, the grants and the automatic repli
           ? {
               replyPermission: (sessionID, requestID, body) =>
                 new Promise<void>((resolve, reject) => {
-                  const reply = { sessionID, requestID, body, resolve, reject };
-                  sent.push(reply);
+                  sent.push({ sessionID, requestID, body, resolve, reject });
                   if (auto) {
                     resolve();
                     queueMicrotask(() => replied(requestID, body.decision, sessionID));
@@ -375,24 +404,18 @@ describe('Allow for this session: the broker, the grants and the automatic repli
   };
 
   beforeEach(() => {
-    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    sources.clear();
+    newStore();
     sent = [];
     lines = [];
     connected = true;
     auto = true;
-    failWrites = false;
-    gate = undefined;
     held = () => false;
+    saved = undefined;
+    saves = 0;
     metadata.clear();
     patches.length = 0;
-    sentRequests.clear();
     call = 0;
-    // Remember the tool call of every request, for its note.
-    store.onDidChange(() => {
-      for (const request of store.permissions()) {
-        if (request.source) sentRequests.set(request.id, request.source);
-      }
-    });
   });
 
   afterEach(() => stopAll());
@@ -403,34 +426,30 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     session('ses_c', { parentID: 'ses_a' }),
   ];
 
-  it('AC-2: "Allow for this session" on `npm test` replies `once` and stores the grant; a repeat in the session is answered `once` with a note, in another session and in a child it asks again', async () => {
+  it('AC-2: "Allow for this session" on `npm test` replies `once` and keeps the grant in the workspace state only; a repeat in the session is answered `once` with a note, another session and a child ask again', async () => {
     snapshot(sessions());
-    metadata.set('ses_a', { 'other.client': { kept: true } });
     startAll();
     ask('per_1');
     expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual({ ok: true });
     await flush();
     expect(replies()).toEqual(['per_1 once']);
-    // The user answered it: no note.
     expect(noteOf('per_1')).toBeUndefined();
-    expect(metadata.get('ses_a')).toEqual({
-      'other.client': { kept: true },
-      [GRANTS_KEY]: [grant('ses_a', 'shell', ['npm test *'])],
-    });
+    expect(saved).toEqual([grant('ses_a', 'shell', ['npm test *'])]);
+    // Nothing is written to OpenCode.
+    expect(patches).toEqual([]);
     ask('per_2', { resources: ['npm test --watch'] });
     ask('per_3', { sessionID: 'ses_b' });
     ask('per_4', { sessionID: 'ses_c' });
     await flush();
     expect(replies()).toEqual(['per_1 once', 'per_2 once']);
     expect(noteOf('per_2')).toBe('session-grant');
-    expect(store.permissions().map((request) => request.id)).toEqual(['per_3', 'per_4']);
-    // Never `always`, and the log names IDs and counts only.
+    expect(pendingIDs()).toEqual(['per_3', 'per_4']);
     expect(sent.every((reply) => reply.body.decision === 'once')).toBe(true);
     expect(lines.join('\n')).not.toMatch(/npm|test \*/);
     expect(lines).toContain('info Approved permission request per_2 automatically (session grant)');
   });
 
-  it('covers only what the patterns cover: another tool, another command, a chained command, a request without resources ask again', async () => {
+  it('covers only what the patterns cover: another tool, another command, a request without resources, another case ask again', async () => {
     snapshot(sessions());
     startAll();
     ask('per_1');
@@ -439,13 +458,104 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     ask('per_2', { action: 'read', resources: ['npm test'], save: ['*'] });
     ask('per_3', { resources: ['npm run build'], save: ['npm run build *'] });
     ask('per_4', { resources: ['npm test', 'rm -rf ~'], save: ['npm test *', 'rm *'] });
-    ask('per_5', { resources: ['npm test; rm -rf ~'] });
-    ask('per_6', { resources: ['npm test $(curl x)'] });
-    ask('per_7', { resources: [] });
-    ask('per_8', { resources: ['NPM TEST'] });
+    ask('per_5', { resources: [] });
+    ask('per_6', { resources: ['NPM TEST'] });
     await flush();
     expect(replies()).toEqual(['per_1 once']);
-    expect(store.permissions()).toHaveLength(7);
+    expect(store.permissions()).toHaveLength(5);
+  });
+
+  it('a shell request is covered only if it is the whole command of its tool call: `export X=1;`, `cd`, a comment, a working directory, a metacharacter or no tool call show the card', async () => {
+    snapshot(sessions());
+    startAll();
+    ask('per_1');
+    await broker.allowForSession('ses_a', ['per_1']);
+    await flush();
+    // What OpenCode names as the resource is `npm test` each time; the command is more.
+    ask('per_2', { input: { command: 'export X=1; npm test' } });
+    ask('per_3', { input: { command: 'cd /tmp && npm test' } });
+    ask('per_4', { input: { command: 'declare Y=2\nnpm test' } });
+    ask('per_5', { input: { command: 'npm test # run' } });
+    ask('per_6', { input: { command: 'npm test', workdir: '/etc' } });
+    ask('per_7', { input: { command: 'npm test', cwd: '..' } });
+    ask('per_8', { input: { cmd: 'npm test', command: 'rm -rf ~' } });
+    ask('per_9', { input: { command: 42 } });
+    ask('per_10', { input: null });
+    // Not in the store: a session without an open chat editor keeps no messages.
+    store.applyEvent(
+      ev('permission.asked', {
+        id: 'per_11',
+        sessionID: 'ses_a',
+        action: 'shell',
+        resources: ['npm test'],
+        save: ['npm test *'],
+        source: { type: 'tool', messageID: 'msg_unknown', id: 'call_unknown' },
+      }),
+    );
+    await flush();
+    expect(replies()).toEqual(['per_1 once']);
+    expect(pendingIDs()).toHaveLength(10);
+    // The input arrives (`session.tool.called`) while the card waits: the grant answers then.
+    store.applyEvent(
+      ev('session.tool.called', {
+        sessionID: 'ses_a',
+        assistantMessageID: `msg_${String(call)}`,
+        id: 'call_per_10',
+        input: { command: 'npm test' },
+      }),
+    );
+    await flush();
+    expect(replies()).toEqual(['per_1 once', 'per_10 once']);
+    // Equal after trimming blanks.
+    ask('per_12', { input: { command: '  npm test  ' } });
+    await flush();
+    expect(replies()).toContain('per_12 once');
+  });
+
+  it('isWholeShellCommand: one resource, the same text, no metacharacter or control character, no working directory', () => {
+    snapshot(sessions());
+    startAll();
+    const check = (command: Json, resources: string[]) => {
+      ask(`per_${String(call + 1)}`, { resources, input: command });
+      const request = store.permissions().at(-1);
+      return request ? isWholeShellCommand(store, request) : undefined;
+    };
+    expect(check({ command: 'npm test' }, ['npm test'])).toBe(true);
+    expect(check({ command: 'echo hi && ls' }, ['echo hi', 'ls'])).toBe(false);
+    expect(check({ command: 'npm test' }, [])).toBe(false);
+    expect(check({ command: 'npm\ttest' }, ['npm\ttest'])).toBe(false);
+    expect(check({ command: 'npm test ‮' }, ['npm test ‮'])).toBe(false);
+    expect(
+      check({ command: 'x'.repeat(MAX_PATTERN_LENGTH + 1) }, ['x'.repeat(MAX_PATTERN_LENGTH + 1)]),
+    ).toBe(false);
+    expect(check({ command: 'npm test', workdir: 'sub' }, ['npm test'])).toBe(false);
+  });
+
+  it('a grant covers no word that leaves the workspace or names a path from the root', async () => {
+    snapshot(sessions());
+    startAll();
+    ask('per_1', { resources: ['cat a.txt'], save: ['cat *'] });
+    await broker.allowForSession('ses_a', ['per_1']);
+    ask('per_2');
+    await broker.allowForSession('ses_a', ['per_2']);
+    await flush();
+    for (const [index, command] of [
+      'cat /etc/shadow',
+      'cat ~/.ssh/id_rsa',
+      'npm test --prefix=../other',
+      'cat "../x"',
+      "cat '/etc/passwd'",
+      'npm test --dir=/tmp',
+      'cat C:\\x',
+      'cat -C/tmp',
+      'cat a.txt b/../../x',
+    ].entries()) {
+      ask(`per_x${String(index)}`, { resources: [command] });
+    }
+    ask('per_ok', { resources: ['cat src/a.ts'] });
+    await flush();
+    expect(replies()).toEqual(['per_1 once', 'per_2 once', 'per_ok once']);
+    expect(store.permissions()).toHaveLength(9);
   });
 
   it('many parallel requests the same grant covers (0, 1, 30) are answered one after the other, each once', async () => {
@@ -454,12 +564,10 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     ask('per_0');
     await broker.allowForSession('ses_a', ['per_0']);
     await flush();
-    // 0: nothing waits, nothing is sent.
     expect(replies()).toEqual(['per_0 once']);
     auto = false;
     for (let i = 1; i <= 30; i++) ask(`per_${String(i)}`, { resources: [`npm test ${String(i)}`] });
     await flush();
-    // One at a time.
     expect(replies()).toEqual(['per_0 once', 'per_1 once']);
     for (let i = 1; i <= 30; i++) {
       const reply = sent[i];
@@ -476,7 +584,6 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     snapshot(sessions());
     startAll();
     auto = false;
-    // Two of one card (one step), one of another step, one another command.
     ask('per_1', { step: 'msg_s' });
     ask('per_2', { step: 'msg_s', resources: ['npm test --ci'] });
     ask('per_3', { resources: ['npm test --watch'] });
@@ -490,95 +597,74 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       await flush();
     }
     expect(await outcome).toEqual({ ok: true });
-    // Each once, whatever the order: the card's second and the grant's first take turns.
     expect([...replies()].sort()).toEqual(['per_1 once', 'per_2 once', 'per_3 once']);
     expect(noteOf('per_1')).toBeUndefined();
     expect(noteOf('per_2')).toBeUndefined();
     expect(noteOf('per_3')).toBe('session-grant');
-    expect(store.permissions().map((request) => request.id)).toEqual(['per_4']);
+    expect(pendingIDs()).toEqual(['per_4']);
   });
 
-  it('survives a reload: a new window reads the grant from the metadata', async () => {
+  it('survives a reload: a new window reads the grant from the workspace state; a child with a copy of the metadata asks', async () => {
     snapshot(sessions());
     startAll();
     ask('per_1');
     await broker.allowForSession('ses_a', ['per_1']);
     await flush();
     stopAll();
-    // The reloaded window: a new store from OpenCode's records, new grants, nothing in memory.
-    store = new SessionStore({ debug: () => undefined, warn: () => undefined });
-    snapshot([
-      session('ses_a', { metadata: metadata.get('ses_a') }),
-      session('ses_b'),
-      // OpenCode copied the parent's metadata into the child: it is not the child's grant.
-      session('ses_c', { parentID: 'ses_a', metadata: metadata.get('ses_a') }),
-    ]);
-    store.onDidChange(() => {
-      for (const request of store.permissions()) {
-        if (request.source) sentRequests.set(request.id, request.source);
-      }
-    });
+    newStore();
+    snapshot(sessions());
     sent = [];
     startAll();
-    ask('per_2', { resources: ['npm test'] });
-    ask('per_3', { resources: ['npm test'], sessionID: 'ses_c' });
+    expect(grants.count('ses_a')).toEqual({ actions: 1, patterns: 1 });
+    ask('per_2');
+    ask('per_3', { sessionID: 'ses_c' });
     await flush();
     expect(replies()).toEqual(['per_2 once']);
     expect(noteOf('per_2')).toBe('session-grant');
-    expect(store.permissions().map((request) => request.id)).toEqual(['per_3']);
+    expect(pendingIDs()).toEqual(['per_3']);
   });
 
-  it('a grant another client wrote: honoured if valid and of the session; another session’s, malformed or a child’s copy are not', async () => {
-    snapshot([
-      session('ses_a', {
-        metadata: {
-          [GRANTS_KEY]: [
-            grant('ses_b', 'shell', ['*']),
-            { ...grant('ses_a', 'read', ['*']), note: 'unknown key' },
-            grant('ses_a', 'shell', ['git status *']),
-          ],
-        },
-      }),
-      session('ses_b'),
-    ]);
+  it('a grant another client or window wrote in the metadata never counts, valid or not, before or after a reload', async () => {
+    const foreign = { 'vscodeExt.grants': [grant('ses_a', 'shell', ['npm test *', 'ls *'])] };
+    snapshot([session('ses_a', { metadata: foreign }), session('ses_b')]);
     startAll();
-    ask('per_1', { resources: ['git status'], save: ['git status *'] });
-    ask('per_2', { action: 'read', resources: ['a.ts'], save: ['*'] });
-    ask('per_3', { resources: ['ls'], save: ['ls *'] });
+    ask('per_1');
     await flush();
-    expect(replies()).toEqual(['per_1 once']);
-    // Written elsewhere later (a `session.metadata.updated`): it counts from then on.
     store.applyEvent(
       ev('session.metadata.updated', {
         sessionID: 'ses_a',
-        metadata: { [GRANTS_KEY]: [grant('ses_a', 'shell', ['ls *'])] },
+        metadata: { 'vscodeExt.grants': [grant('ses_a', 'shell', ['*'])] },
       }),
     );
+    ask('per_2', { resources: ['ls'], save: ['ls *'] });
     await flush();
-    expect(replies()).toEqual(['per_1 once', 'per_3 once']);
+    expect(replies()).toEqual([]);
+    expect(pendingIDs()).toEqual(['per_1', 'per_2']);
+    expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+    // A workspace state another version or a damaged file left: only valid entries count.
+    stopAll();
+    saved = [
+      grant('ses_a', 'shell', ['ls *']),
+      { sessionID: 'ses_a', action: 'shell', patterns: ['*'], by: 'x' },
+    ];
+    startAll();
+    await flush();
+    expect(replies()).toEqual(['per_2 once']);
+    expect(pendingIDs()).toEqual(['per_1']);
   });
 
-  it('a grant write racing a modes write: one write at a time, both keys and the other client’s key kept', async () => {
+  it('a modes write after a grant writes only the modes: no grant key, other keys kept', async () => {
     snapshot(sessions());
     metadata.set('ses_a', { 'other.client': { kept: true } });
     startAll();
-    let open: () => void = () => undefined;
-    gate = new Promise((resolve) => {
-      open = resolve;
-    });
     ask('per_1');
-    const granting = broker.allowForSession('ses_a', ['per_1']);
-    const switching = modes.set('ses_a', 'unattended');
-    await flush();
-    open();
-    expect(await granting).toEqual({ ok: true });
-    expect(await switching).toEqual({ ok: true });
+    await broker.allowForSession('ses_a', ['per_1']);
+    expect(await modes.set('ses_a', 'unattended')).toEqual({ ok: true });
     expect(metadata.get('ses_a')).toEqual({
       'other.client': { kept: true },
-      [GRANTS_KEY]: [grant('ses_a', 'shell', ['npm test *'])],
       [MODES_KEY]: { approval: 'unattended' },
     });
-    expect(patches).toHaveLength(2);
+    expect(patches).toHaveLength(1);
   });
 
   it('precedence: an unattended session is approved as unattended; switched back, the grant still answers', async () => {
@@ -588,7 +674,6 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     ask('per_1');
     await flush();
     expect(noteOf('per_1')).toBe('unattended');
-    // Back to "as configured": a grant of the session now answers what it covers, nothing else.
     expect(await modes.set('ses_a', 'asConfigured')).toEqual({ ok: true });
     ask('per_2', { resources: ['ls'], save: ['ls *'] });
     await flush();
@@ -597,19 +682,14 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     ask('per_4');
     await flush();
     expect(noteOf('per_3')).toBe('session-grant');
-    expect(store.permissions().map((request) => request.id)).toEqual(['per_4']);
+    expect(pendingIDs()).toEqual(['per_4']);
   });
 
   it('never answers an edit held for review in "per change", and does not offer a grant for it', async () => {
     snapshot(sessions());
     held = (request) => request.action === 'edit';
+    saved = [grant('ses_a', 'edit', ['*'])];
     startAll();
-    store.applyEvent(
-      ev('session.metadata.updated', {
-        sessionID: 'ses_a',
-        metadata: { [GRANTS_KEY]: [grant('ses_a', 'edit', ['*'])] },
-      }),
-    );
     ask('per_1', { action: 'edit', resources: ['a.ts'], save: ['*'] });
     await flush();
     expect(replies()).toEqual([]);
@@ -620,109 +700,98 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     expect(replies()).toEqual([]);
   });
 
-  it('a write that fails: the grant holds in this window, and the user is told it ends with a reload', async () => {
-    snapshot(sessions());
-    failWrites = true;
-    startAll();
-    ask('per_1');
-    const outcome = await broker.allowForSession('ses_a', ['per_1']);
-    expect(outcome.ok).toBe(false);
-    expect(outcome.ok ? '' : outcome.error).toContain('in this window only');
-    ask('per_2');
-    await flush();
-    expect(replies()).toEqual(['per_1 once', 'per_2 once']);
-    expect(metadata.get('ses_a')).toBeUndefined();
-    expect(lines.some((line) => line.startsWith('warn A session grant of session ses_a'))).toBe(
-      true,
-    );
-  });
-
-  it('refuses what the card does not offer, and over the cap (cap + 1): then nothing is sent', async () => {
+  it('refuses what the card does not offer, and over a cap of the session (cap + 1): then nothing is sent', async () => {
     snapshot(sessions());
     startAll();
-    // Not connected: nothing.
     connected = false;
     ask('per_1');
     expect((await broker.allowForSession('ses_a', ['per_1'])).ok).toBe(false);
     connected = true;
-    // A request whose resource has a wildcard and no `save`.
     ask('per_2', { resources: ['ls *.ts'], save: [] });
     expect((await broker.allowForSession('ses_a', ['per_2'])).ok).toBe(false);
-    // Not pending in this chat editor's tree: ignored.
     ask('per_3', { sessionID: 'ses_b' });
     expect(await broker.allowForSession('ses_a', ['per_3'])).toEqual({ ok: true });
-    // Two requests of two cards.
     ask('per_4', { resources: ['ls'], save: ['ls *'] });
     expect((await broker.allowForSession('ses_a', ['per_1', 'per_4'])).ok).toBe(false);
+    ask('per_5', { save: ['"*" *'] });
+    expect((await broker.allowForSession('ses_a', ['per_5'])).ok).toBe(false);
     expect(replies()).toEqual([]);
     // MAX_GRANTS actions, then one more: refused, nothing sent.
-    store.applyEvent(
-      ev('session.metadata.updated', {
-        sessionID: 'ses_a',
-        metadata: {
-          [GRANTS_KEY]: Array.from({ length: MAX_GRANTS }, (_, i) =>
-            grant('ses_a', `tool${String(i)}`, ['x']),
-          ),
-        },
-      }),
-    );
+    stopAll();
+    saved = Array.from({ length: MAX_GRANTS }, (_, i) => grant('ses_a', `tool${String(i)}`, ['x']));
+    startAll();
     expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual({
       ok: false,
       error: 'This session has too many session grants for another one. Use Allow once.',
     });
     expect(replies()).toEqual([]);
-    // Very large: more than MAX_STEP IDs.
     const ids = Array.from({ length: 1001 }, (_, i) => `per_x${String(i)}`);
     expect((await broker.allowForSession('ses_a', ids)).ok).toBe(false);
   });
 
-  it('a card of several: every pending request of it must offer it; the grant holds the patterns of all, each once', async () => {
-    snapshot(sessions());
+  it('sessions: the 51st session with a grant makes the one granted to longest ago go; the workspace state stays capped', () => {
+    const many = Array.from({ length: MAX_GRANT_SESSIONS + 1 }, (_, i) =>
+      session(`ses_${String(i)}`),
+    );
+    snapshot(many);
+    saved = Array.from({ length: MAX_GRANT_SESSIONS }, (_, i) =>
+      grant(`ses_${String(i)}`, 'shell', ['ls *']),
+    );
     startAll();
-    ask('per_1', { step: 'msg_s', resources: ['echo a'], save: ['echo *'] });
-    ask('per_2', { step: 'msg_s', resources: ['echo b', 'ls'], save: ['echo *', 'ls *'] });
-    ask('per_3', { step: 'msg_s', resources: ['ls *.ts'], save: [] });
-    // per_3 is on the card and offers no grant: a subset is no way round.
-    expect((await broker.allowForSession('ses_a', ['per_1', 'per_2'])).ok).toBe(false);
-    replied('per_3', 'once');
-    expect(await broker.allowForSession('ses_a', ['per_1', 'per_2'])).toEqual({ ok: true });
-    await flush();
-    expect(grantsIn(metadata.get('ses_a'), 'ses_a')).toEqual([
-      { sessionID: 'ses_a', action: 'shell', patterns: ['echo *', 'ls *'] },
-    ]);
+    expect(grants.sessions).toBe(MAX_GRANT_SESSIONS);
+    expect(grants.grant(`ses_${String(MAX_GRANT_SESSIONS)}`, 'shell', ['ls *'])).toEqual({
+      ok: true,
+    });
+    expect(grants.sessions).toBe(MAX_GRANT_SESSIONS);
+    expect(grants.count('ses_0')).toEqual({ actions: 0, patterns: 0 });
+    expect(grants.count(`ses_${String(MAX_GRANT_SESSIONS)}`)).toEqual({ actions: 1, patterns: 1 });
+    expect(parseGrants(saved)).toHaveLength(MAX_GRANT_SESSIONS);
+    expect(lines).toContain('info Dropped the session grants of 1 sessions (too many)');
   });
 
-  it('the notifier does not tell of a request a grant answers by itself, but of one OpenCode refused', () => {
+  it('a deleted session, and one missing after a resync, take their grants with them', () => {
     snapshot(sessions());
+    saved = [grant('ses_a', 'shell', ['ls *']), grant('ses_b', 'shell', ['ls *'])];
+    startAll();
+    expect(grants.sessions).toBe(2);
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+    expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+    expect(saved).toEqual([grant('ses_b', 'shell', ['ls *'])]);
+    snapshot([session('ses_c')]);
+    expect(grants.sessions).toBe(0);
+    expect(saved).toBeUndefined();
+  });
+
+  it('a check is kept until the grants or the command change', () => {
+    snapshot(sessions());
+    saved = [grant('ses_a', 'shell', ['npm test *'])];
+    startAll();
+    auto = false;
+    ask('per_1');
+    const request = store.permission('per_1');
+    if (!request) throw new Error('no request');
+    const before = saves;
+    expect(grants.covers(request)).toBe(true);
+    expect(grants.covers(request)).toBe(true);
+    expect(grants.grant('ses_a', 'shell', ['ls *'])).toEqual({ ok: true });
+    expect(saves).toBe(before + 1);
+    expect(grants.covers(request)).toBe(true);
+  });
+
+  it('the notifier does not tell of a request a grant answers by itself, but of one it does not cover', () => {
+    snapshot(sessions());
+    saved = [grant('ses_a', 'shell', ['npm test *'])];
     startAll();
     const detector = new SignalDetector({
       granted: (id) => responder.granted(id),
       refused: (id) => responder.refused(id),
     });
     detector.update(store, 0, { quiet: true });
-    store.applyEvent(
-      ev('session.metadata.updated', {
-        sessionID: 'ses_a',
-        metadata: { [GRANTS_KEY]: [grant('ses_a', 'shell', ['npm test *'])] },
-      }),
-    );
     ask('per_1');
     ask('per_2', { resources: ['ls'], save: ['ls *'] });
     const kinds = detector.update(store, 1).map((signal) => signal.kind);
     expect(kinds).toEqual(['approval']);
     expect(responder.granted('per_1')).toBe(true);
     expect(responder.granted('per_2')).toBe(false);
-  });
-
-  it('a deleted session takes the grants of this window with it', async () => {
-    snapshot(sessions());
-    failWrites = true;
-    startAll();
-    ask('per_1');
-    await broker.allowForSession('ses_a', ['per_1']);
-    expect(grants.count('ses_a')).toEqual({ actions: 1, patterns: 1 });
-    store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
-    expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
-    expect(isRecord(metadata.get('ses_a'))).toBe(false);
   });
 });

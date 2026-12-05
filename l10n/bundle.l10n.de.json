@@ -269,5 +269,8 @@
   "Allowed for this session": "Für diese Sitzung erlaubt",
   "This session has too many session grants for another one. Use Allow once.": "Diese Sitzung hat zu viele Sitzungsfreigaben für eine weitere. Verwenden Sie „Einmal erlauben“.",
   "Allowed once only: this session has too many session grants for another one.": "Nur einmal erlaubt: Diese Sitzung hat zu viele Sitzungsfreigaben für eine weitere.",
-  "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.": "Nur in diesem Fenster für diese Sitzung erlaubt: OpenCode hat die Freigabe nicht behalten ({0}), daher endet sie mit einem Neuladen."
+  "Allow for this session ({0} patterns)": "Für diese Sitzung erlauben ({0} Muster)",
+  "The patterns {0} allow every {1} request of this session.": "Die Muster {0} erlauben jede {1}-Anfrage dieser Sitzung.",
+  "For this session until it ends: other sessions, its subagents included, still ask.": "Für diese Sitzung, bis sie endet: andere Sitzungen, auch ihre Subagenten, fragen weiterhin.",
+  "A pattern that ends in * allows the command with any arguments.": "Ein Muster, das auf * endet, erlaubt den Befehl mit beliebigen Argumenten."
 }

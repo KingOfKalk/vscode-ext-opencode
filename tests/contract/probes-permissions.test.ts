@@ -225,6 +225,50 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
   });
 
+  it('SPEC-PERM-02 (#86): a shell request names only the commands OpenCode checks: declarations and `cd` are left out of `resources`, the full command is only in the tool call', async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('shell', '*', 'ask')],
+    });
+    const session = await createSession(instance, sandbox.work);
+    const calls = [
+      shell('export X=1; echo hi'),
+      shell('declare Y=2; npm test'),
+      shell('cd /tmp && ls'),
+      shell('readonly Z=3 && echo ho'),
+    ];
+    const requests = await ask(instance, stream, mock, session.id, 'DECLARE', calls);
+    const byCall = new Map(requests.map((request) => [request.source.id as string, request]));
+    const started = eventsOf(stream, session.id).filter(
+      (event) => event.type === 'session.tool.input.started',
+    );
+    const asked = started.map((event) => {
+      const { resources, save } = byCall.get(event.data.id as string);
+      return { resources, save };
+    });
+    // The request carries no command of its own: only the tool call has the whole command.
+    for (const request of requests) {
+      expect(Object.keys(request).sort()).toEqual([
+        'action',
+        'id',
+        'resources',
+        'save',
+        'sessionID',
+        'source',
+      ]);
+    }
+    const called = eventsOf(stream, session.id)
+      .filter((event) => event.type === 'session.tool.called')
+      .map((event) => (event.data.input as { command?: string }).command);
+    expect([...called].sort()).toEqual(calls.map((call) => call.args.command as string).sort());
+    expect(asked).toEqual([
+      { resources: ['echo hi'], save: ['echo *'] },
+      { resources: ['npm test'], save: ['npm test *'] },
+      { resources: ['ls'], save: ['ls *'] },
+      { resources: ['echo ho'], save: ['echo *'] },
+    ]);
+    await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+  });
+
   it("SPEC-PERM-02, SPEC-PERM-03: OpenCode's wildcard matches the whole resource, case-sensitively; `*` spans `/` and spaces, `?` one character, and a trailing ` *` may match nothing", async () => {
     const { mock, sandbox, instance, stream } = await start();
     mkdirSync(join(sandbox.work, 'src', 'deep'), { recursive: true });

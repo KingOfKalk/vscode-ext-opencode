@@ -11,7 +11,7 @@ import type { ViewTool } from '../../src/chat/protocol';
 import { viewMessages } from '../../src/chat/view';
 import { Logger } from '../../src/log/logger';
 import { PermissionBroker } from '../../src/permissions/broker';
-import { GRANTS_KEY, grantsIn, SessionGrants } from '../../src/permissions/grants';
+import { parseGrants, SessionGrants } from '../../src/permissions/grants';
 import { ApprovalModes, MetadataWriter } from '../../src/permissions/modes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
 import type { PermissionRequest } from '../../src/store/model';
@@ -39,7 +39,26 @@ const ASK_SHELL = { permissions: [{ action: 'shell', resource: '*', effect: 'ask
  * reloaded window), the chat actions, the broker with the session grants, the modes and the
  * responder, wired as extension.ts wires them.
  */
-function windowOf(setup: Setup, store: SessionStore = setup.store, connection = setup.connection) {
+/** The workspace state of the grants, shared by the windows of one workspace. */
+function workspaceOf() {
+  let saved: unknown;
+  return {
+    load: () => saved,
+    save: (next: unknown) => {
+      saved = next;
+    },
+    get saved() {
+      return saved;
+    },
+  };
+}
+
+function windowOf(
+  setup: Setup,
+  store: SessionStore = setup.store,
+  connection = setup.connection,
+  workspace = workspaceOf(),
+) {
   const { lines } = setup;
   const client = () => (connection.state === 'connected' ? connection.client : undefined);
   const log = {
@@ -48,7 +67,7 @@ function windowOf(setup: Setup, store: SessionStore = setup.store, connection = 
     warn: (message: string) => lines.push(`warn ${message}`),
   };
   const writer = new MetadataWriter(client);
-  const grants = new SessionGrants({ store, writer, log });
+  const grants = new SessionGrants({ store, log, persist: workspace });
   const actions = new ChatActionRunner({ store, client, log, t: format });
   const broker = new PermissionBroker({ store, client, log, t: format, grants });
   let optIns: Readonly<Record<string, number>> = {};
@@ -140,7 +159,9 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
     await until('the turn ended', idle(setup, id));
     const kept = await metadataOf(second, id);
     expect(kept['other.client']).toEqual({ kept: true });
-    expect(grantsIn(kept, id)).toEqual([{ sessionID: id, action: 'shell', patterns: first.save }]);
+    // The grant is this window's: nothing is written to OpenCode.
+    expect(kept['vscodeExt.grants']).toBeUndefined();
+    expect(window.grants.count(id)).toEqual({ actions: 1, patterns: first.save.length });
     // The user answered it: no note.
     expect(toolsOf(store, id).map((tool) => tool.permissionNote)).toEqual([undefined]);
 
@@ -204,7 +225,8 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
     const { store, mock, lines } = setup;
     const id = await newSession(setup);
     store.registerOpenSessions(() => [id]);
-    const first = windowOf(setup);
+    const workspace = workspaceOf();
+    const first = windowOf(setup, store, setup.connection, workspace);
     mock.script(
       { kind: 'tools', when: both(fromUser('BEFORE'), notAfterTool), calls: [shell('echo a')] },
       { kind: 'text', when: both(fromUser('BEFORE'), afterTool), text: 'Ran.' },
@@ -230,9 +252,12 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
       await until('the new window is connected', () => connection.state === 'connected');
       await until('the new window knows the session', () => reloaded.session(id) !== undefined);
       reloaded.registerOpenSessions(() => [id]);
-      expect(isRecord(reloaded.session(id)?.metadata)).toBe(true);
-      expect(Array.isArray(reloaded.session(id)?.metadata[GRANTS_KEY])).toBe(true);
-      const second = windowOf(setup, reloaded, connection);
+      // The workspace state keeps the grant; OpenCode has none.
+      expect(reloaded.session(id)?.metadata['vscodeExt.grants']).toBeUndefined();
+      expect(parseGrants(workspace.saved)).toEqual([
+        { sessionID: id, action: 'shell', patterns: request.save },
+      ]);
+      const second = windowOf(setup, reloaded, connection, workspace);
       expect(second.grants.count(id)).toEqual({ actions: 1, patterns: request.save.length });
       await second.actions.send(id, 'AFTER');
       // The answer after the tool result: the new window answered the request by the grant.
@@ -251,5 +276,68 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
     } finally {
       connection.dispose();
     }
+  }, 120_000);
+
+  it('#86: a command OpenCode checks only in part (`export X=1; npm test`) shows the card under a grant of the part', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const window = windowOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('GRANT'), notAfterTool), calls: [shell('npm test')] },
+      { kind: 'text', when: both(fromUser('GRANT'), afterTool), text: 'Ran.' },
+      {
+        kind: 'tools',
+        when: both(fromUser('EXPORT'), notAfterTool),
+        calls: [shell('export X=1; npm test')],
+      },
+      { kind: 'text', when: both(fromUser('EXPORT'), afterTool), text: 'Ran too.' },
+    );
+    await window.actions.send(id, 'GRANT');
+    const first = await askedIn(store, id);
+    expect(first.save).toEqual(['npm test *']);
+    expect(await window.broker.allowForSession(id, [first.id])).toEqual({ ok: true });
+    await until('the turn ended', idle(setup, id));
+    await window.actions.send(id, 'EXPORT');
+    const request = await askedIn(store, id);
+    // OpenCode asks for `npm test` only, which `npm test *` covers; the command is more.
+    expect(request.resources).toEqual(['npm test']);
+    // The card stays: give the responder time to answer if it wrongly would.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(store.permission(request.id)?.id).toBe(request.id);
+    expect(window.grants.covers(request)).toBe(false);
+    expect(await window.broker.reply(id, request.id, 'once')).toEqual({ ok: true });
+    await until('the call ran', () => mock.turns().some(both(fromUser('EXPORT'), afterTool)));
+    window.dispose();
+  }, 120_000);
+
+  it('#86: a grant another client wrote into the metadata counts for nothing', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const second = setup.second();
+    await second.updateSession(id, {
+      metadata: {
+        'vscodeExt.grants': [{ sessionID: id, action: 'shell', patterns: ['echo *'] }],
+      } as never,
+    });
+    await until('the store has the metadata', () =>
+      Array.isArray(store.session(id)?.metadata['vscodeExt.grants']),
+    );
+    const window = windowOf(setup);
+    mock.script(
+      { kind: 'tools', when: both(fromUser('FOREIGN'), notAfterTool), calls: [shell('echo x')] },
+      { kind: 'text', when: both(fromUser('FOREIGN'), afterTool), text: 'Ran.' },
+    );
+    await window.actions.send(id, 'FOREIGN');
+    const request = await askedIn(store, id);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(store.permission(request.id)?.id).toBe(request.id);
+    expect(window.grants.count(id)).toEqual({ actions: 0, patterns: 0 });
+    expect(await window.broker.reply(id, request.id, 'once')).toEqual({ ok: true });
+    await until('the call ran', () => mock.turns().some(both(fromUser('FOREIGN'), afterTool)));
+    window.dispose();
   }, 120_000);
 });

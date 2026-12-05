@@ -459,7 +459,7 @@ export const TOOLS_MANY: Step[] = [
   ),
 ];
 
-/** A card with every part: a subagent asks, targets and patterns are cut after a few. */
+/** A card with every part: a subagent asks, the targets are cut after a few. */
 export const PERMISSION_CARD: Step[] = [
   send(
     'a card with every part',
@@ -471,7 +471,6 @@ export const PERMISSION_CARD: Step[] = [
           targets: ['npm test', 'npm run lint -- --fix'],
           moreTargets: 4,
           patterns: ['npm test *', 'npm run lint *'],
-          morePatterns: 2,
         }),
       ]),
       messages: [

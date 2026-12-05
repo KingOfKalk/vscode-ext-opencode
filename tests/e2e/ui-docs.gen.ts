@@ -37,9 +37,12 @@ const FONT = '12px ui-monospace, monospace';
 const LEAD = 28;
 const PAD = 14;
 
-/** Two frames: the app renders after a message, and the history lays out after that. */
-const settle = (page: Page) =>
-  page.evaluate(
+/**
+ * Two frames: the app renders after a message, and the history lays out after that. Then no
+ * "Allow for this session" is still settling (#86): the screenshots show it as it is clicked.
+ */
+const settle = async (page: Page) => {
+  await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
@@ -49,6 +52,8 @@ const settle = (page: Page) =>
         });
       }),
   );
+  await page.waitForFunction(() => document.querySelector('[data-oc-state="settling"]') === null);
+};
 
 /** What the page says about the elements in `scope`. */
 interface Seen {

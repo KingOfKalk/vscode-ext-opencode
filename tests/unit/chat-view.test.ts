@@ -521,12 +521,13 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
           patterns: ['https://x.y/'],
           broad: undefined,
         },
+        // A shell `*` is not offered: neither saved nor granted (#86).
         {
           id: 'per_wide',
           canSave: undefined,
-          canGrant: true,
-          patterns: ['git *', '*'],
-          broad: ['*'],
+          canGrant: undefined,
+          patterns: undefined,
+          broad: undefined,
         },
       ]);
       expect(pending[0]).toMatchObject({ action: 'shell', targets: ['echo hi', 'ls -la'] });
@@ -546,6 +547,14 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       );
       // A resource used as a pattern must not have a wildcard: it would cover more than itself.
       store.applyEvent(asked('per_glob', { action: 'shell', resources: ['ls *.ts'] }));
+      // Leaving the workspace asks each time.
+      store.applyEvent(
+        asked('per_ext', { action: 'external_directory', resources: ['/tmp'], save: ['/tmp/*'] }),
+      );
+      // Broad patterns of other actions: offered, and named in the warning.
+      store.applyEvent(
+        asked('per_any', { action: 'glob', resources: ['x'], save: ['**/*', '*.*'] }),
+      );
       const pending = viewSession(store, input).pending ?? [];
       const of = (id: string) => pending.find((card) => card.id === id);
       expect(of('per_0')).toBeDefined();
@@ -564,6 +573,9 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       expect(of('per_glob')).toBeDefined();
       expect(of('per_glob')?.canGrant).toBeUndefined();
       expect(of('per_glob')?.patterns).toBeUndefined();
+      expect(of('per_ext')).toBeDefined();
+      expect(of('per_ext')?.canGrant).toBeUndefined();
+      expect(of('per_any')).toMatchObject({ canGrant: true, broad: ['**/*', '*.*'] });
     });
 
     it('shows a whole long target (up to 4000 characters) but cuts the name at 200', () => {
@@ -713,13 +725,10 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(pendingOf(store)[0]?.sending).toBeUndefined();
         expect(pendingOf(store, (id) => id === 'per_3')[0]?.sending).toBe(true);
         store.applyEvent(shell('per_4', 'rm -rf x', ['*']));
-        // A shell `*`: not saved for the project, but a grant of the session, with a warning.
+        // A shell `*`: neither saved for the project nor granted for the session (#86).
         expect(pendingOf(store)[0]).not.toHaveProperty('canSave');
-        expect(pendingOf(store)[0]).toMatchObject({
-          canGrant: true,
-          patterns: ['echo *', 'ls *', '*'],
-          broad: ['*'],
-        });
+        expect(pendingOf(store)[0]).not.toHaveProperty('canGrant');
+        expect(pendingOf(store)[0]).not.toHaveProperty('patterns');
       });
 
       it('very large: 1000 requests of one step are one card, 1001 two; 1000 of different steps 1000 cards; long targets are cut at 4000, the list at 200 and the name at 200', () => {

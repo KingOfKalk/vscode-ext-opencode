@@ -269,5 +269,8 @@
   "Allowed for this session": "Allowed for this session",
   "This session has too many session grants for another one. Use Allow once.": "This session has too many session grants for another one. Use Allow once.",
   "Allowed once only: this session has too many session grants for another one.": "Allowed once only: this session has too many session grants for another one.",
-  "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.": "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload."
+  "Allow for this session ({0} patterns)": "Allow for this session ({0} patterns)",
+  "The patterns {0} allow every {1} request of this session.": "The patterns {0} allow every {1} request of this session.",
+  "For this session until it ends: other sessions, its subagents included, still ask.": "For this session until it ends: other sessions, its subagents included, still ask.",
+  "A pattern that ends in * allows the command with any arguments.": "A pattern that ends in * allows the command with any arguments."
 }

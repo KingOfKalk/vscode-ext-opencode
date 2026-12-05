@@ -16,6 +16,7 @@ import type {
 import { MAX_PROMPT_LENGTH, MAX_STEP, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { ANNOUNCE_GROWN_MS, SAVE_DELAY_MS, start } from '../../src/webview/app';
+import { GRANT_SETTLE_MS } from '../../src/webview/permission';
 import { format, restoredState } from '../../src/webview/state';
 import { layOut, scrollTo } from './layout';
 
@@ -324,6 +325,10 @@ describe('chat editor webview', () => {
         messages: [],
       }),
     );
+    // Allow for this session takes clicks once the card has settled (#86).
+    await act(() => {
+      vi.advanceTimersByTime(GRANT_SETTLE_MS);
+    });
     check();
     // Only subagents work: Send, and Stop in the activity row.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
@@ -1315,6 +1320,79 @@ describe('chat editor webview', () => {
         command('allowOnce', { request: 'per_1' }),
         command('allowAndSave', { request: 'per_1' }),
       ]);
+    });
+
+    it('Allow for this session names its scope, takes clicks once settled, and counts several patterns (#86)', async () => {
+      await run(init({ messages: [] }));
+      await pending(card('per_1', { canGrant: true, patterns: ['npm test *'] }));
+      const one = group('per_1');
+      const grant = within(one).getByRole('button', { name: 'Allow for this session' });
+      // The scope is visible text the button points at, not only its tooltip; `… *` says what it
+      // allows.
+      const hint = document.getElementById(grant.getAttribute('aria-describedby') ?? '');
+      expect(hint?.textContent).toBe(
+        'For this session until it ends: other sessions, its subagents included, still ask. A pattern that ends in * allows the command with any arguments.',
+      );
+      // Inert right after the card appeared: a click posts nothing.
+      expect(grant.getAttribute('aria-disabled')).toBe('true');
+      expect(grant.getAttribute('data-oc-state')).toBe('settling');
+      posted = [];
+      fireEvent.click(grant);
+      expect(posted).toEqual([]);
+      await act(() => {
+        vi.advanceTimersByTime(GRANT_SETTLE_MS);
+      });
+      expect(grant.getAttribute('aria-disabled')).toBeNull();
+      // New patterns on the same card: inert again.
+      await pending(card('per_1', { canGrant: true, patterns: ['npm test *', 'npm run *'] }));
+      const two = within(group('per_1')).getByRole('button', {
+        name: 'Allow for this session (2 patterns)',
+      });
+      expect(two.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(two);
+      expect(posted).toEqual([]);
+      await act(() => {
+        vi.advanceTimersByTime(GRANT_SETTLE_MS);
+      });
+      fireEvent.click(two);
+      expect(posted).toEqual([command('allowForSession', { request: 'per_1' })]);
+    });
+
+    it('Allow for this session warns about broad patterns and names them as code (#86)', async () => {
+      await run(init({ messages: [] }));
+      await pending(
+        card('per_1', {
+          action: 'glob',
+          canGrant: true,
+          patterns: ['*', '**/*'],
+          broad: ['*', '**/*'],
+        }),
+      );
+      const one = group('per_1');
+      const grant = within(one).getByRole('button', {
+        name: 'Allow for this session (2 patterns)',
+      });
+      const [hintID, broadID] = (grant.getAttribute('aria-describedby') ?? '').split(' ');
+      // No shell: no "any arguments".
+      expect(document.getElementById(hintID ?? '')?.textContent).toBe(
+        'For this session until it ends: other sessions, its subagents included, still ask.',
+      );
+      const warning = document.getElementById(broadID ?? '');
+      expect(warning?.textContent).toBe(
+        'The patterns *, **/* allow every glob request of this session.',
+      );
+      expect(
+        [...(warning?.querySelectorAll('code') ?? [])].map((each) => each.textContent),
+      ).toEqual(['*', '**/*']);
+      // One broad pattern: the singular.
+      await pending(
+        card('per_1', { action: 'glob', canGrant: true, patterns: ['*'], broad: ['*'] }),
+      );
+      const single = within(group('per_1')).getByRole('button', { name: 'Allow for this session' });
+      const singleBroad = (single.getAttribute('aria-describedby') ?? '').split(' ')[1];
+      expect(document.getElementById(singleBroad ?? '')?.textContent).toBe(
+        'The pattern * allows every glob request of this session.',
+      );
     });
 
     it('Deny without feedback is "Deny and stop"; with feedback it is "Deny with feedback" and sends it', async () => {

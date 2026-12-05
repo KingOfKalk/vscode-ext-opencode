@@ -221,13 +221,21 @@ export interface PermissionStrings {
   allowOnce: string;
   /** "Allow for this session": `once`, and a grant of the patterns for the session (#86). */
   allowForSession: string;
+  /** "Allow for this session ({0} patterns)": its label with more than one pattern. */
+  allowForSessionCount: string;
   /** Its tooltip: what the grant covers, and for how long. */
   sessionTooltip: string;
+  /** The visible hint of "Allow for this session": for how long, and who still asks. */
+  sessionHint: string;
+  /** Added to the hint where a shell pattern ends in ` *`: the command with any arguments. */
+  sessionArguments: string;
   /**
    * The warning of a pattern that covers every request of the tool (`*`, owner decision 5 of #14):
    * "The pattern {0} allows every {1} request of this session", {0} the patterns, {1} the tool.
    */
   broad: string;
+  /** The same for several patterns: "The patterns {0} allow every {1} request of this session". */
+  broadSeveral: string;
   /** Allow for this session from the Command Palette on a card that does not offer it. */
   sessionNotOffered: string;
   /** "Allowed for this session: {0}": the note of a tool call a grant allowed, {0} its target. */

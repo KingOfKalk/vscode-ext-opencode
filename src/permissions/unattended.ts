@@ -74,13 +74,16 @@ export class UnattendedResponder {
     this.subscriptions = [
       deps.store.onDidChange((change) => {
         if (change.reset) this.failed.clear();
-        // A new request, a mode that changed (the flag mirrors it), grants in the metadata, or a
-        // resync.
+        // A new request, a mode that changed (the flag mirrors it), or a resync; with grants, the
+        // tool call of a pending request that got its input (a shell grant checks its command).
         if (
           change.reset ||
           change.kinds.has('permissions') ||
           change.kinds.has('flags') ||
-          change.kinds.has('sessions')
+          change.kinds.has('sessions') ||
+          (deps.grants !== undefined &&
+            change.kinds.has('messages') &&
+            deps.store.permissions().some((request) => change.sessionIDs.has(request.sessionID)))
         ) {
           this.schedule();
         }
