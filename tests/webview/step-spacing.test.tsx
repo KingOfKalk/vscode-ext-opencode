@@ -119,8 +119,13 @@ const user = (id: string): ViewMessage => ({ id, role: 'user', text: 'Hi' });
 function history(...messages: ViewMessage[]): HTMLElement {
   const { container } = render(
     <div>
-      {messages.map((message) => (
-        <MessageView key={message.id} message={message} context={CONTEXT} />
+      {messages.map((message, index) => (
+        <MessageView
+          key={message.id}
+          message={message}
+          next={messages[index + 1]}
+          context={CONTEXT}
+        />
       ))}
     </div>,
   );
@@ -312,5 +317,22 @@ describe('the space across the messages of one turn (issue #109)', () => {
       ...Array.from({ length: 30 }, (_, index) => assistant(`m${index}`, [tool(`c${index}`)])),
     );
     expect(tails(root)).toEqual([...Array<string>(29).fill(TOOL_GAP), TAIL]);
+  });
+
+  it('keeps the space when the virtualizer renders a spacer instead of the next message (issue #115)', () => {
+    // The history renders only the messages near the view; the next answer of the turn may be a
+    // spacer in the page. Its space must not change with that, or the height of the message
+    // changes with what is rendered next to it and the history renders without end.
+    const next = [assistant('b', [text()]), assistant('d', [tool('c2')])];
+    const { container } = render(
+      <div>
+        <MessageView message={assistant('a', [text()])} next={next[0]} context={CONTEXT} />
+        <div class="oc-spacer" aria-hidden="true" />
+        <MessageView message={assistant('c', [tool('c1')])} next={next[1]} context={CONTEXT} />
+        <div class="oc-spacer" aria-hidden="true" />
+        <MessageView message={assistant('e', [tool('c3')])} context={CONTEXT} />
+      </div>,
+    );
+    expect(tails(container as HTMLElement)).toEqual([LINE_GAP, TOOL_GAP, TAIL]);
   });
 });

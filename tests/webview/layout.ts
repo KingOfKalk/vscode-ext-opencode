@@ -38,11 +38,24 @@ export function scrollTo(element: HTMLElement, top: number): void {
   element.dispatchEvent(new Event('scroll'));
 }
 
+/** A box at `top`, `height` tall, as `getBoundingClientRect` gives it (no widths: none is read). */
+export const rect = (top: number, height: number): DOMRect => ({
+  x: 0,
+  y: top,
+  top,
+  bottom: top + height,
+  left: 0,
+  right: 0,
+  width: 0,
+  height,
+  toJSON: () => ({}),
+});
+
 /**
  * A small layout for the history: its children stacked, each article `height` px tall (or as
  * `heightOf` says), a spacer as tall as its inline height, anything else 20 px. Offsets count from
- * the history, as when it is the offset parent. Returns the box of the history and a function
- * that undoes it.
+ * the history, as when it is the offset parent; `getBoundingClientRect` from the top of the
+ * viewport of the history. Returns the box of the history and a function that undoes it.
  */
 export function stack(
   history: HTMLElement,
@@ -53,6 +66,7 @@ export function stack(
   const saved = {
     offsetTop: Object.getOwnPropertyDescriptor(proto, 'offsetTop'),
     offsetHeight: Object.getOwnPropertyDescriptor(proto, 'offsetHeight'),
+    getBoundingClientRect: Object.getOwnPropertyDescriptor(proto, 'getBoundingClientRect'),
   };
   const height = (element: HTMLElement): number => {
     if (element.dataset.messageId !== undefined) return heightOf(element);
@@ -92,11 +106,20 @@ export function stack(
         0,
       ),
   });
+  Object.defineProperty(proto, 'getBoundingClientRect', {
+    configurable: true,
+    writable: true,
+    value(this: HTMLElement) {
+      if (this.parentElement !== history) return rect(0, 0);
+      return rect(this.offsetTop - history.scrollTop, height(this));
+    },
+  });
   return {
     box,
     undo: () => {
       for (const [name, descriptor] of Object.entries(saved)) {
         if (descriptor) Object.defineProperty(proto, name, descriptor);
+        else Reflect.deleteProperty(proto, name);
       }
     },
   };
@@ -113,7 +136,18 @@ export interface Page {
   clientHeight: number;
   /** The height of a message, by its ID. */
   heightOf: (id: string) => number;
+  /**
+   * Laid out to the fraction of a pixel, as a browser does: `offsetTop` and `offsetHeight` round
+   * to whole pixels, `getBoundingClientRect` does not. Otherwise all three are exact.
+   */
+  subpixel?: boolean;
 }
+
+/**
+ * More reads of the layout than this between two frames: the history lays out again and again
+ * without the browser getting a frame, so the page hangs (issue #115). The layout fails then.
+ */
+export const LAYOUT_READS_PER_FRAME = 100_000;
 
 /** A browser-like page around the history: see `browser`. */
 export interface Browser {
@@ -195,27 +229,59 @@ export function browser(page: Page): Browser {
   const saved: [object, string, PropertyDescriptor | undefined][] = [
     [proto, 'offsetTop', Object.getOwnPropertyDescriptor(proto, 'offsetTop')],
     [proto, 'offsetHeight', Object.getOwnPropertyDescriptor(proto, 'offsetHeight')],
+    [
+      proto,
+      'getBoundingClientRect',
+      Object.getOwnPropertyDescriptor(proto, 'getBoundingClientRect'),
+    ],
     [elementProto, 'scrollTop', Object.getOwnPropertyDescriptor(elementProto, 'scrollTop')],
     [elementProto, 'scrollHeight', Object.getOwnPropertyDescriptor(elementProto, 'scrollHeight')],
     [elementProto, 'clientHeight', Object.getOwnPropertyDescriptor(elementProto, 'clientHeight')],
   ];
+  /** Reads of the layout since the last frame (see LAYOUT_READS_PER_FRAME). */
+  let reads = 0;
+  const read = () => {
+    reads++;
+    if (reads > LAYOUT_READS_PER_FRAME) {
+      throw new Error(
+        `${String(LAYOUT_READS_PER_FRAME)} layout reads without a frame: the history lays out without end`,
+      );
+    }
+  };
+  const whole = (value: number) => (page.subpixel === true ? Math.round(value) : value);
+  /** Where a child of the history begins in its content, exact. */
+  const topOf = (element: HTMLElement): number => {
+    let top = PADDING.top;
+    for (let sibling = element.previousElementSibling; sibling;) {
+      if (sibling instanceof HTMLElement) top += height(sibling);
+      sibling = sibling.previousElementSibling;
+    }
+    return top;
+  };
   Object.defineProperty(proto, 'offsetHeight', {
     configurable: true,
     get(this: HTMLElement) {
+      read();
       if (isHistory(this)) return clientHeight();
-      return this.parentElement && isHistory(this.parentElement) ? height(this) : 0;
+      return this.parentElement && isHistory(this.parentElement) ? whole(height(this)) : 0;
     },
   });
   Object.defineProperty(proto, 'offsetTop', {
     configurable: true,
     get(this: HTMLElement) {
+      read();
       if (!this.parentElement || !isHistory(this.parentElement)) return 0;
-      let top = PADDING.top;
-      for (let sibling = this.previousElementSibling; sibling;) {
-        if (sibling instanceof HTMLElement) top += height(sibling);
-        sibling = sibling.previousElementSibling;
-      }
-      return top;
+      return whole(topOf(this));
+    },
+  });
+  Object.defineProperty(proto, 'getBoundingClientRect', {
+    configurable: true,
+    writable: true,
+    value(this: HTMLElement) {
+      read();
+      const parent = this.parentElement;
+      if (!parent || !isHistory(parent)) return rect(0, 0);
+      return rect(topOf(this) - position, height(this));
     },
   });
   Object.defineProperty(elementProto, 'scrollHeight', {
@@ -263,6 +329,7 @@ export function browser(page: Page): Browser {
   const sizeOf = (element: Element): number =>
     element instanceof HTMLElement && element.isConnected ? element.offsetHeight : 0;
   const frame = async () => {
+    reads = 0;
     const element = document.querySelector<HTMLElement>('[data-oc-id="chat.history"]');
     if (element) move(element, position);
     if (element && pending) {
