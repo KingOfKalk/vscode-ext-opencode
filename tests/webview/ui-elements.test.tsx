@@ -169,9 +169,15 @@ const MESSAGES: ViewMessage[] = [
         (subagent) => tool(`s_${subagent}`, 'completed', { name: 'subagent', subagent }),
       ),
       // Tool calls whose request went without this window's answer (SPEC-PERM-08).
-      ...(['answered-elsewhere', 'withdrawn', 'saved-approval', 'unattended'] as const).map(
-        (permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote }),
-      ),
+      ...(
+        [
+          'answered-elsewhere',
+          'withdrawn',
+          'saved-approval',
+          'unattended',
+          'session-grant',
+        ] as const
+      ).map((permissionNote) => tool(`p_${permissionNote}`, 'completed', { permissionNote })),
       // The questions of a `question` call with their answers (SPEC-PERM-05).
       tool('q1', 'completed', {
         name: 'question',
@@ -310,6 +316,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           action: 'shell',
           targets: ['npm test'],
           canSave: true,
+          canGrant: true,
           patterns: ['npm test *'],
           subagent: 'explore',
           step: [{ id: 'per_2', action: 'shell', text: 'npm run lint' }],
@@ -320,7 +327,17 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           text: 'npm run lint',
           step: [{ id: 'per_1', action: 'shell', text: 'npm test' }],
         },
-        { id: 'per_3', kind: 'permission', text: 'read .env' },
+        // "Allow for this session" of `*`: the warning (#86).
+        {
+          id: 'per_3',
+          kind: 'permission',
+          text: 'read .env',
+          action: 'read',
+          targets: ['.env'],
+          canGrant: true,
+          patterns: ['*'],
+          broad: ['*'],
+        },
         // A card of several requests (#98): its count, "Allow all" and a cut list of targets.
         {
           id: 'per_4',

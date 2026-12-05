@@ -14,8 +14,12 @@
 // Unattended mode (#81, SPEC-PERM-04) replies `once` through `approveUnattended`, with the same
 // checks and the same handling of a request answered elsewhere meanwhile (a 404 is no error); it
 // never replies `always` and adds no rule. Its log line names the tool and the request ID only.
-// Hook for a later sub-issue: "Allow for this session" (#86) replies `once` through `reply` and
-// stores a grant.
+//
+// "Allow for this session" (#86, SPEC-PERM-02) replies `once` to the requests of the card, as
+// "Allow once" or "Allow all" does, and stores a session grant of the patterns the card showed
+// (`allowForSession`, grants.ts). The requests a grant covers later are answered `once` through
+// `approveByGrant`, as `approveUnattended` does, with the note "Allowed for this session"; its log
+// line names the request ID only.
 // No VS Code API here: the unit tests drive it with a real store and a fake client.
 import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
@@ -28,8 +32,12 @@ import type {
   SettledPermission,
 } from '../store/model';
 import type { StoreChange } from '../store/store';
+import { cardGrantPatterns, type SessionGrants } from './grants';
 
-/** What the user can answer (SPEC-PERM-02); "Allow for this session" comes with #86. */
+/**
+ * What the user can answer (SPEC-PERM-02). "Allow for this session" is `once` plus a grant
+ * (`allowForSession`): OpenCode gets `once`, never `always`.
+ */
 export type Decision = 'once' | 'always' | 'reject';
 
 /**
@@ -146,6 +154,8 @@ export interface BrokerDeps {
   client(): Pick<ApiClient, 'replyPermission'> | undefined;
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
   t: Translate;
+  /** The session grants ("Allow for this session", #86); without them it is never offered. */
+  grants?: Pick<SessionGrants, 'offers' | 'fits' | 'grant'>;
 }
 
 export interface ReplyOptions {
@@ -268,6 +278,23 @@ export class PermissionBroker {
    * (unattended)"; the log line names the tool and the request ID, never the target.
    */
   async approveUnattended(requestID: string): Promise<AutoOutcome> {
+    return this.approveAutomatically(requestID, 'unattended');
+  }
+
+  /**
+   * A session grant covers the request (SPEC-PERM-03 rule 1, #86): replies `once` as
+   * {@link approveUnattended} does, never `always`. Whether a grant covers it is the caller's check
+   * (unattended.ts, grants.ts). A request it approved keeps the note "Allowed for this session";
+   * the log line names the request ID only, never the target or the grant.
+   */
+  async approveByGrant(requestID: string): Promise<AutoOutcome> {
+    return this.approveAutomatically(requestID, 'session-grant');
+  }
+
+  private async approveAutomatically(
+    requestID: string,
+    why: 'unattended' | 'session-grant',
+  ): Promise<AutoOutcome> {
     const request = this.deps.store.permission(requestID);
     if (!request || this.replying(requestID)) return 'settled';
     if (!this.deps.client()) return 'offline';
@@ -275,14 +302,94 @@ export class PermissionBroker {
     if (!outcome.ok) return 'failed';
     if (outcome.sent !== true) return 'settled';
     this.deps.log.info(
-      `Approved permission request ${request.id} automatically (unattended): ${request.action}`,
+      why === 'unattended'
+        ? `Approved permission request ${request.id} automatically (unattended): ${request.action}`
+        : `Approved permission request ${request.id} automatically (session grant)`,
     );
     // A note set meanwhile (a settlement of another client that came first) is kept.
     const { source } = request;
     if (!source || this.deps.store.permissionNote(source.messageID, source.toolID) === undefined) {
-      this.note(request, 'unattended');
+      this.note(request, why);
     }
     return 'approved';
+  }
+
+  /**
+   * "Allow for this session" of a card (SPEC-PERM-02, #86): replies `once` to each request of
+   * `requestIDs` still pending in the chat editor of `rootID`, as "Allow once" ("Allow all") does,
+   * and grants their patterns (`save`, else `resources`) to their session's requests of their
+   * action. The pending ones must be one card (the same session, step and action), and every
+   * pending request of that card must offer it, as the card shows it (`viewPending`); the grant
+   * holds the patterns of the requests named that are still pending, never more than the card
+   * listed. Refused when the grant would go over a cap: then nothing is sent. The replies go first,
+   * so the grant does not answer the card's own requests by itself.
+   */
+  async allowForSession(rootID: string, requestIDs: readonly string[]): Promise<ReplyOutcome> {
+    const { t, store, log, grants } = this.deps;
+    const notOffered = t('Allow for this session is not offered for this request.');
+    if (!grants) return { ok: false, error: notOffered };
+    const ids = [...new Set(requestIDs)];
+    if (ids.length > MAX_STEP) {
+      return { ok: false, error: t('At most {0} requests can be answered at once.', MAX_STEP) };
+    }
+    const pending = ids
+      .map((id) => this.pendingIn(rootID, id))
+      .filter((request): request is PermissionRequest => request !== undefined)
+      .filter((request) => !this.replying(request.id));
+    const [first] = pending;
+    if (first === undefined) {
+      log.debug('Ignored a session grant of requests that are not pending in this chat editor');
+      return { ok: true };
+    }
+    if (!pending.every((request) => sameGroup(first, request))) {
+      return {
+        ok: false,
+        error: t('The requests of this card changed. Check them and answer again.'),
+      };
+    }
+    // Every pending request of the card offers it, as the card shows it: a subset is no way round.
+    const card = store.permissions().filter((other) => sameGroup(first, other));
+    if (!card.every((request) => grants.offers(request) !== undefined)) {
+      return { ok: false, error: notOffered };
+    }
+    const patterns = cardGrantPatterns(pending);
+    if (patterns === undefined) return { ok: false, error: notOffered };
+    if (!grants.fits(first.sessionID, first.action, patterns)) {
+      return {
+        ok: false,
+        error: t('This session has too many session grants for another one. Use Allow once.'),
+      };
+    }
+    if (!this.deps.client()) {
+      return {
+        ok: false,
+        error: t('Not connected to OpenCode. Answer again once it is connected.'),
+      };
+    }
+    // The replies take the card's requests at once (on their way or queued), then the grant holds.
+    const replied = this.replyAll(
+      rootID,
+      pending.map((request) => request.id),
+      'once',
+    );
+    const granted = grants.grant(first.sessionID, first.action, patterns);
+    const [outcome, grant] = await Promise.all([replied, granted]);
+    log.info(
+      `Allowed ${String(pending.length)} permission requests for session ${first.sessionID}: a session grant of ${String(patterns.length)} patterns`,
+    );
+    if (!grant.ok) {
+      const kept =
+        grant.reason === 'refused'
+          ? t('Allowed once only: this session has too many session grants for another one.')
+          : t(
+              'Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.',
+              grant.error,
+            );
+      return outcome.ok
+        ? { ok: false, error: kept }
+        : { ok: false, error: `${outcome.error} ${kept}` };
+    }
+    return outcome;
   }
 
   /**

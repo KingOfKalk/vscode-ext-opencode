@@ -258,5 +258,16 @@
   "OpenCode did not accept this answer.": "OpenCode did not accept this answer.",
   "The answers were not sent ({0}).": "The answers were not sent ({0}).",
   "The question was not dismissed ({0}).": "The question was not dismissed ({0}).",
-  "OpenCode did not answer": "OpenCode did not answer"
+  "OpenCode did not answer": "OpenCode did not answer",
+  "Allowed for this session as": "Allowed for this session as",
+  "Allowed for this session or saved for the project as": "Allowed for this session or saved for the project as",
+  "Allow for this session": "Allow for this session",
+  "Allow once now, and from now on allow what these patterns cover without asking, in the session that asks, until it ends. Other sessions, subagents included, still ask.": "Allow once now, and from now on allow what these patterns cover without asking, in the session that asks, until it ends. Other sessions, subagents included, still ask.",
+  "The pattern {0} allows every {1} request of this session.": "The pattern {0} allows every {1} request of this session.",
+  "Allow for this session is not offered for this request.": "Allow for this session is not offered for this request.",
+  "Allowed for this session: {0}": "Allowed for this session: {0}",
+  "Allowed for this session": "Allowed for this session",
+  "This session has too many session grants for another one. Use Allow once.": "This session has too many session grants for another one. Use Allow once.",
+  "Allowed once only: this session has too many session grants for another one.": "Allowed once only: this session has too many session grants for another one.",
+  "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.": "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload."
 }

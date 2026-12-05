@@ -191,8 +191,9 @@ describe('chat editor webview', () => {
     // Every state that has buttons: disconnected (Retry) without a provider (its hint), a history
     // with a code block, a failed answer (Retry, Compact and retry), an
     // expanded tool block with a long output and scrolled up (Copy, the blocks, Show all, Jump
-    // to latest, Send), working with a permission card and a question (Allow once, Save for this
-    // project, Deny, Submit, Dismiss, Stop), only subagents working (Stop in the activity row), and
+    // to latest, Send), working with a permission card and a question (Allow once, Allow for this
+    // session, Save for this project, Deny, Submit, Dismiss, Stop), only subagents working (Stop in
+    // the activity row), and
     // deleted (Close). Cancel of a deny's confirmation only closes it: nothing goes to the host.
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
@@ -314,6 +315,7 @@ describe('chat editor webview', () => {
               action: 'shell',
               targets: ['npm test'],
               canSave: true,
+              canGrant: true,
               patterns: ['npm test *'],
             },
             { id: 'que_1', kind: 'question', text: 'Which file?' },

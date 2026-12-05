@@ -46,6 +46,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Still 3 with the form cards (`ViewPending.fields`, `CommandMessage.form`, `answer`, `reason`, the
  * result `form`, `ChatStrings.form`, `ViewTool.questions`; SPEC-PERM-05, #84): no release had 3
  * without them.
+ * Still 3 with "Allow for this session" (`ViewPending.canGrant`, `broad`, the note
+ * `session-grant`, the strings of `PermissionStrings` for it; SPEC-PERM-02, #86): no release had 3
+ * without it.
  */
 export const PROTOCOL = 3;
 
@@ -211,7 +214,24 @@ export interface PermissionStrings {
   targets: string;
   /** "Saved for the project as:": the label of the patterns of "Save for this project". */
   patterns: string;
+  /** The label of the patterns of "Allow for this session", where Save is not offered (#86). */
+  sessionPatterns: string;
+  /** The label of the patterns where both "Allow for this session" and Save are offered (#86). */
+  bothPatterns: string;
   allowOnce: string;
+  /** "Allow for this session": `once`, and a grant of the patterns for the session (#86). */
+  allowForSession: string;
+  /** Its tooltip: what the grant covers, and for how long. */
+  sessionTooltip: string;
+  /**
+   * The warning of a pattern that covers every request of the tool (`*`, owner decision 5 of #14):
+   * "The pattern {0} allows every {1} request of this session", {0} the patterns, {1} the tool.
+   */
+  broad: string;
+  /** Allow for this session from the Command Palette on a card that does not offer it. */
+  sessionNotOffered: string;
+  /** "Allowed for this session: {0}": the note of a tool call a grant allowed, {0} its target. */
+  allowedForSession: string;
   /** "Allow all ({0})": `once` to every request of a card of several requests (#98). */
   allowAll: string;
   /** "{0} requests: {1}", {1} the tool: what a card of several requests is about (#98). */
@@ -299,9 +319,12 @@ export interface FormStrings {
   notOffered: string;
 }
 
-/** The notes of SPEC-PERM-08 and of unattended mode, SPEC-PERM-04 (`PermissionNote` of the store). */
+/**
+ * The notes of SPEC-PERM-08, of unattended mode (SPEC-PERM-04) and of session grants (SPEC-PERM-02,
+ * #86): `PermissionNote` of the store.
+ */
 export type ViewPermissionNote =
-  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended';
+  'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
 
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
@@ -407,12 +430,23 @@ export interface ViewPending {
    */
   canSave?: true;
   /**
-   * The exact patterns "Save for this project" saves (`save`), when it is offered; on a card of
-   * several requests those of all of them, each once; the first 200.
+   * "Allow for this session" is offered (SPEC-PERM-02, #86): on a card of several requests only if
+   * every one of them offers it, and only where `patterns` lists every pattern it grants, in full.
+   */
+  canGrant?: true;
+  /**
+   * The exact patterns "Allow for this session" grants and "Save for this project" saves (`save`,
+   * for a grant `resources` where `save` is empty), when one of them is offered; on a card of
+   * several requests those of all of them, each once; the first 200 (with `canGrant` all of them).
    */
   patterns?: string[];
   /** How many patterns there are after `patterns`; never set means none. */
   morePatterns?: number;
+  /**
+   * With `canGrant`: the patterns that cover every request of the tool (`*`, wildcards and blanks
+   * only): the card warns with them (owner decision 5 of #14). Never set means none.
+   */
+  broad?: string[];
   /** The subagent that asks, when it is not the session itself (SPEC-SUB-03). */
   subagent?: string;
   /**
@@ -718,7 +752,8 @@ export interface AddDraftMessage {
 /**
  * What a command of the webview does in it (FR-UI-01). `send`: the webview posts its draft as a
  * `send` message (SPEC-CHAT-05), unless sending is not possible now. `focusNext`: the focus goes
- * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowAndSave`, `deny`, `submitForm`,
+ * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowForSession`, `allowAndSave`, `deny`,
+ * `submitForm`,
  * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
  * focused card, the first card gets the focus and nothing is answered.
  */
@@ -730,6 +765,7 @@ export type WebviewRunAction =
   | 'send'
   | 'focusNext'
   | 'allowOnce'
+  | 'allowForSession'
   | 'allowAndSave'
   | 'deny'
   | 'submitForm'
@@ -1039,6 +1075,18 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'request',
     run: 'allowOnce',
+  },
+  /**
+   * Allow for this session: reply `once` and grant the card's patterns to the requests of the
+   * session that asks (SPEC-PERM-02, #86). On a card of several requests `once` to each, if every
+   * one offers it.
+   */
+  allowForSession: {
+    command: COMMANDS.pendingAllowForSession,
+    elements: ['chat.permission-allow-session'],
+    needsSession: true,
+    arg: 'request',
+    run: 'allowForSession',
   },
   /**
    * Save for this project: reply `always` (SPEC-PERM-02); not for edits and `*`. On a card of

@@ -1,7 +1,9 @@
 // A permission card in the pending area (SPEC-PERM-02, -08, SPEC-SUB-03): the tool and what it
-// asks for, the subagent that asks, and the answers. "Allow once" replies `once`; "Save for this
-// project" replies `always` and shows the exact patterns OpenCode saves (offered by the host only
-// where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
+// asks for, the subagent that asks, and the answers. "Allow once" replies `once`; "Allow for this
+// session" (#86) replies `once` and grants the exact patterns the card lists to the session that
+// asks, with a warning that names a pattern that covers every request of the tool (`*`); "Save for
+// this project" replies `always` and shows the exact patterns OpenCode saves (offered by the host
+// only where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
 // feedback (the turn ends) and "Deny with feedback" with it (the agent goes on, decision 18). A
 // deny of a step with other pending requests asks in place first, as OpenCode denies them all.
 // A card of several requests (one session, step and tool, #98) lists all their targets and offers
@@ -27,7 +29,8 @@ import { type ElementId, elementProps } from './elements';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
-export type CardAnswer = 'allowOnce' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
+export type CardAnswer =
+  'allowOnce' | 'allowForSession' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
 
 /**
  * The attribute that names a card's request, and the one that names what a button answers: the
@@ -158,6 +161,10 @@ export function PermissionCard({
   const confirmID = `oc-confirm-${item.id}`;
   const targetsID = `oc-targets-${item.id}`;
   const patternsID = `oc-patterns-${item.id}`;
+  const broadID = `oc-broad-${item.id}`;
+  /** The patterns of "Allow for this session" that cover every request of the tool, for the warning. */
+  const broad =
+    item.canGrant && (item.broad?.length ?? 0) > 0 ? (item.broad ?? []).join(', ') : undefined;
 
   // The confirmation takes the focus; when it closes with the focus in it (Cancel, Escape, Deny
   // all, or the step shrank to this card), Deny gets it back.
@@ -270,14 +277,18 @@ export function PermissionCard({
           />
         </>
       )}
-      {item.canSave && (item.patterns?.length ?? 0) > 0 && (
+      {(item.canSave || item.canGrant) && (item.patterns?.length ?? 0) > 0 && (
         <>
           <p
             {...elementProps('chat.permission-patterns-label')}
             class="oc-card-label"
             id={patternsID}
           >
-            {texts.patterns}
+            {item.canGrant
+              ? item.canSave
+                ? texts.bothPatterns
+                : texts.sessionPatterns
+              : texts.patterns}
           </p>
           <CardList
             id="chat.permission-patterns"
@@ -287,6 +298,16 @@ export function PermissionCard({
             more={moreText(item.morePatterns)}
           />
         </>
+      )}
+      {broad !== undefined && (
+        // Owner decision 5 of #14: a pattern that covers every request of the tool is offered with
+        // a warning that names it. It describes "Allow for this session".
+        <p {...elementProps('chat.permission-broad')} class="oc-card-warning" id={broadID}>
+          <Codicon id="chat.permission-broad-icon" name="warning" />
+          <span {...elementProps('chat.permission-broad-text')} class="oc-card-warning-text">
+            {format(texts.broad, broad, item.action ?? '')}
+          </span>
+        </p>
       )}
       {confirming ? (
         <div
@@ -344,6 +365,19 @@ export function PermissionCard({
           >
             {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
           </button>
+          {item.canGrant && (
+            <button
+              {...elementProps('chat.permission-allow-session')}
+              {...button(inert)}
+              class="oc-button oc-secondary-button"
+              title={texts.sessionTooltip}
+              aria-describedby={broad === undefined ? undefined : broadID}
+              {...{ [ANSWER]: 'allowForSession' }}
+              onClick={() => allow(WEBVIEW_ACTIONS.allowForSession)}
+            >
+              {texts.allowForSession}
+            </button>
+          )}
           {item.canSave && (
             <button
               {...elementProps('chat.permission-save')}
@@ -469,11 +503,12 @@ export function focusNextCard(root: ParentNode): void {
 }
 
 /**
- * Allow once, Save for this project, Deny, Submit or Dismiss of the Command Palette (or a
- * keybinding): the card that has the focus answers as if its button was clicked; on a card of
- * several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
+ * Allow once, Allow for this session, Save for this project, Deny, Submit or Dismiss of the Command
+ * Palette (or a keybinding): the card that has the focus answers as if its button was clicked; on a
+ * card of several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
  * answered: the first card gets the focus, so the user sees which request a second run answers.
- * `not-offered`: the focused card has no such button (Save for this project); `other-card`: the
+ * `not-offered`: the focused card has no such button (Allow for this session, Save for this
+ * project); `other-card`: the
  * command answers the other kind of card (a permission answer on a form card, Submit on a
  * permission card).
  */
@@ -492,8 +527,10 @@ export function answerFocused(
     button.click();
     return 'answered';
   }
-  // A permission card without Save for this project, or a card of the other kind (SPEC-PERM-05).
-  return answer === 'allowAndSave' && card.querySelector(`[${ANSWER}="deny"]`) !== null
+  // A permission card without Save for this project or Allow for this session (#86), or a card of
+  // the other kind (SPEC-PERM-05).
+  return (answer === 'allowAndSave' || answer === 'allowForSession') &&
+    card.querySelector(`[${ANSWER}="deny"]`) !== null
     ? 'not-offered'
     : 'other-card';
 }

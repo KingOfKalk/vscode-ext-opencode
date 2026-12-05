@@ -337,7 +337,7 @@ stateDiagram-v2
   state "confirming" as confirming
   state "sending" as sending
   [*] --> asking: permission asked
-  asking --> sending: Allow once, Save for this project, Deny (no other request in the step)
+  asking --> sending: Allow once, Allow for this session, Save for this project, Deny (no other request in the step)
   asking --> confirming: Deny, other requests of the step wait
   confirming --> asking: Cancel
   confirming --> sending: Deny all N
@@ -347,12 +347,12 @@ stateDiagram-v2
   asking --> [*]: replied elsewhere, a cascade or withdrawn, with a note
 ```
 
-- `asking`: "Permission needed: …" for a screen reader (assertive, SPEC-PLAT-03); the tool, its targets, "from subagent X" for a subagent's request, and the answers: **Allow once** (`once`), **Save for this project** (`always`, with the exact patterns; not for edits, nor when a pattern is `*`), the feedback field and **Deny** ("Deny and stop" without feedback, "Deny with feedback" with it). All inert while not connected.
+- `asking`: "Permission needed: …" for a screen reader (assertive, SPEC-PLAT-03); the tool, its targets, "from subagent X" for a subagent's request, and the answers: **Allow once** (`once`), **Allow for this session** (`once`, and a grant of the listed patterns that answers what they cover in the session that asked by itself; a pattern `*` is warned; #86), **Save for this project** (`always`, with the exact patterns; not for edits, nor when a pattern is `*`), the feedback field and **Deny** ("Deny and stop" without feedback, "Deny with feedback" with it). All inert while not connected.
 - `confirming`: one `reject` settles every pending request of its step (the same assistant message of the same session), so Deny asks in place: "Deny all N requests of this step?" with the list. The host refuses the deny if the step no longer has N requests. A subagent's requests are a step of their own: the reject cascade does not cross sessions (pinned by the contract tests).
 - `sending`: "Sending...", `aria-busy`, every button inert; the broker sends the reply on the route of the session that asked (a subagent's own). It lasts from the click until OpenCode's `permission.replied` (or a withdrawal), not only until the 200, and covers the other requests of the step while a deny is on its way. A second answer meanwhile sends nothing. The deny sends the IDs of the requests the user confirmed; the host refuses it unless they are exactly the step.
 - When the card goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. When the confirmation closes with the focus in it (Cancel, Escape, Deny all, or the step shrank to this request), Deny takes it.
-- The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop). The requests this window answered or denied by cascade get none, also when they are withdrawn before their event comes. A subagent's latest note also shows on its parent's `subagent` row; a new note is said in the polite live region.
-- Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowAndSave` and `.deny` answer the focused card, or focus the first one when none has the focus.
+- The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop), "Allowed for this session: <target>" (a grant of the session answered it by itself, #86). The requests this window answered or denied by cascade get none, also when they are withdrawn before their event comes. A subagent's latest note also shows on its parent's `subagent` row; a new note is said in the polite live region.
+- Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowForSession`, `.allowAndSave` and `.deny` answer the focused card, or focus the first one when none has the focus.
 
 ### A form card
 
@@ -733,4 +733,3 @@ These states exist in the specs or in the code's types, but the code never reach
 
 - **`waiting-review`** display status (SPEC-CHG-06): set by the review manager, which comes later.
 - **Queued messages** (SPEC-CHAT-05, v0.4.0): until then Send waits while the session itself works (section 11).
-- **Allow for this session** (#86): the broker has the hook (`reply` with `once`), no button yet. Unattended mode is built (#81, SPEC-PERM-04).

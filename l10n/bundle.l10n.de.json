@@ -258,5 +258,16 @@
   "OpenCode did not accept this answer.": "OpenCode hat diese Antwort nicht angenommen.",
   "The answers were not sent ({0}).": "Die Antworten wurden nicht gesendet ({0}).",
   "The question was not dismissed ({0}).": "Die Frage wurde nicht verworfen ({0}).",
-  "OpenCode did not answer": "OpenCode hat nicht geantwortet"
+  "OpenCode did not answer": "OpenCode hat nicht geantwortet",
+  "Allowed for this session as": "Für diese Sitzung erlaubt als",
+  "Allowed for this session or saved for the project as": "Für diese Sitzung erlaubt oder für das Projekt gespeichert als",
+  "Allow for this session": "Für diese Sitzung erlauben",
+  "Allow once now, and from now on allow what these patterns cover without asking, in the session that asks, until it ends. Other sessions, subagents included, still ask.": "Jetzt einmal erlauben und ab jetzt ohne Nachfrage erlauben, was diese Muster abdecken, in der Sitzung, die fragt, bis sie endet. Andere Sitzungen, auch die von Subagenten, fragen weiterhin.",
+  "The pattern {0} allows every {1} request of this session.": "Das Muster {0} erlaubt jede {1}-Anfrage dieser Sitzung.",
+  "Allow for this session is not offered for this request.": "„Für diese Sitzung erlauben“ wird für diese Anfrage nicht angeboten.",
+  "Allowed for this session: {0}": "Für diese Sitzung erlaubt: {0}",
+  "Allowed for this session": "Für diese Sitzung erlaubt",
+  "This session has too many session grants for another one. Use Allow once.": "Diese Sitzung hat zu viele Sitzungsfreigaben für eine weitere. Verwenden Sie „Einmal erlauben“.",
+  "Allowed once only: this session has too many session grants for another one.": "Nur einmal erlaubt: Diese Sitzung hat zu viele Sitzungsfreigaben für eine weitere.",
+  "Allowed for this session in this window only: OpenCode did not keep it ({0}), so it ends with a reload.": "Nur in diesem Fenster für diese Sitzung erlaubt: OpenCode hat die Freigabe nicht behalten ({0}), daher endet sie mit einem Neuladen."
 }
