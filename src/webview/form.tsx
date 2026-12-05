@@ -38,7 +38,7 @@ import {
   singleChoice,
   visibleFields,
 } from './formModel';
-import { REQUEST_ATTRIBUTE, STEP_ATTRIBUTE } from './permission';
+import { REQUEST_ATTRIBUTE, STEP_ATTRIBUTE, useSettling } from './permission';
 import { format, type FormError, type WebviewApi } from './state';
 
 interface FormCardProps {
@@ -74,6 +74,8 @@ interface FieldProps {
   error?: string;
   strings: ChatStrings;
   inert: boolean;
+  /** The dismiss step is open (issue 135): a link of the field does not open either. */
+  disabled?: boolean;
   change: (state: FieldState) => void;
   submit: () => void;
 }
@@ -313,7 +315,13 @@ function Field(props: FieldProps) {
             {strings.form.external}
           </p>
           {field.url !== undefined && (
-            <a {...elementProps('chat.form-link')} class="oc-form-link" href={field.url}>
+            // While the dismiss step is open the link is text: the fieldset disables controls, not
+            // links, and nothing of the greyed card may act (issue 135).
+            <a
+              {...elementProps('chat.form-link')}
+              class="oc-form-link"
+              href={props.disabled === true ? undefined : field.url}
+            >
               {field.url}
             </a>
           )}
@@ -441,6 +449,9 @@ export function FormCard({
   const sending = item.sending === true;
   const inert = sending || !connected;
   const withReason = reason.trim() !== '';
+  // The step's button waits a moment after the step opened: a double click on "Dismiss..." or a
+  // held keybinding does not dismiss at once (issue 135).
+  const settling = useSettling(dismissing, '');
   // The form IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const base = `oc-form-${item.id}`;
   const hintID = `${base}-hint`;
@@ -526,7 +537,7 @@ export function FormCard({
     });
   };
   const dismiss = () => {
-    if (inert || !dismissing) return;
+    if (inert || !dismissing || settling) return;
     api.postMessage({
       type: 'command',
       command: WEBVIEW_ACTIONS.dismissForm.command,
@@ -567,6 +578,13 @@ export function FormCard({
       aria-label={formName(item, strings)}
       aria-busy={sending ? 'true' : undefined}
       {...{ [REQUEST_ATTRIBUTE]: item.id }}
+      onKeyDown={(event) => {
+        // Escape anywhere in the card cancels the step; it never dismisses.
+        if (!dismissing || event.key !== 'Escape' || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeStep();
+      }}
     >
       <p {...elementProps('chat.form-heading')} class="oc-card-heading">
         <Codicon id="chat.form-icon" name="comment-discussion" />
@@ -591,6 +609,7 @@ export function FormCard({
               error={errors.get(field.key)}
               strings={strings}
               inert={sending}
+              disabled={dismissing}
               change={change(field.key)}
               submit={submit}
             />
@@ -610,12 +629,6 @@ export function FormCard({
           role="group"
           aria-labelledby={headingID}
           {...{ [STEP_ATTRIBUTE]: 'dismiss' }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || event.isComposing) return;
-            event.preventDefault();
-            event.stopPropagation();
-            closeStep();
-          }}
         >
           <p
             {...elementProps('chat.form-dismiss-heading')}
@@ -647,8 +660,9 @@ export function FormCard({
           </p>
           <div {...elementProps('chat.form-dismiss-actions')} class="oc-card-actions">
             <button
-              {...elementProps('chat.form-dismiss-send')}
+              {...elementProps('chat.form-dismiss-send', settling ? 'settling' : undefined)}
               {...button}
+              aria-disabled={inert || settling ? 'true' : undefined}
               class="oc-button"
               aria-describedby={hintID}
               data-answer="dismissForm"

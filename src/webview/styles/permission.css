@@ -230,7 +230,7 @@
  * While a step is open, what the card asks for stays in view, greyed (#135). A warning keeps its
  * icon in the warning colour; its text greys with the rest.
  */
-.oc-card-content[aria-disabled='true'] {
+.oc-card-content[data-oc-state='greyed'] {
   color: var(--vscode-descriptionForeground);
 
   & .oc-card-warning-text {
@@ -238,8 +238,11 @@
   }
 }
 
-/* The other answers next to the main one: VS Code's secondary button colours. */
-.oc-secondary-button {
+/*
+ * The other answers next to the main one: VS Code's secondary button colours. `.oc-button` comes
+ * later (button.css): the two classes together win over it, at rest and hovered (issue 135).
+ */
+.oc-button.oc-secondary-button {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
 

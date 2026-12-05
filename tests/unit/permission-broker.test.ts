@@ -798,6 +798,28 @@ describe('PermissionBroker', () => {
         expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 201));
       });
 
+      it('Allow once of one request the card does not list is refused too; a listed one goes', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 201)) ask(id);
+        expect(await broker.reply('ses_a', 'per_201', 'once')).toEqual(unlisted);
+        expect(sent).toEqual([]);
+        expect(await broker.reply('ses_a', 'per_200', 'once')).toEqual({ ok: true });
+        expect(sent.map((reply) => reply.requestID)).toEqual(['per_200']);
+      });
+
+      it('the confirmation answers only the requests it names; unknown ones are not answered', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 203)) ask(id);
+        // The webview confirmed 201 of them; two more came after: they wait for their own answer.
+        expect(
+          await broker.replyAll('ses_a', [...ids(1, 201), 'per_x', 'per_999'], 'once', {
+            unlisted: true,
+          }),
+        ).toEqual({ ok: true });
+        expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 201));
+        expect(ids(202, 2).some((id) => broker.replying(id))).toBe(false);
+      });
+
       it('0, 1 and n: a card that lists all its commands (up to 200) needs no confirmation', async () => {
         respond = (reply) => reply.resolve();
         // 0: no request pending, nothing to refuse.

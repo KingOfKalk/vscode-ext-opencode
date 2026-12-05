@@ -84,16 +84,25 @@ interface CardProps {
  */
 export const GRANT_SETTLE_MS = 750;
 
-/** Whether `key` changed less than `GRANT_SETTLE_MS` ago (or the card just appeared). */
-function useSettling(on: boolean, key: string): boolean {
-  const [settling, setSettling] = useState(on);
+/**
+ * Whether `on` turned on or `key` changed less than `GRANT_SETTLE_MS` ago (or the card just
+ * appeared). Known in the render that shows the change, not only after an effect: a click or a
+ * command that lands between the two does not answer what the user had no time to see (issue 135).
+ */
+export function useSettling(on: boolean, key: string): boolean {
+  const last = useRef({ key: '', generation: 0 });
+  const now = `${String(on)}\n${key}`;
+  if (last.current.key !== now) {
+    last.current = { key: now, generation: last.current.generation + 1 };
+  }
+  const { generation } = last.current;
+  const [settled, setSettled] = useState(0);
   useEffect(() => {
     if (!on) return;
-    setSettling(true);
-    const timer = setTimeout(() => setSettling(false), GRANT_SETTLE_MS);
+    const timer = setTimeout(() => setSettled(generation), GRANT_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [on, key]);
-  return settling;
+  }, [on, generation]);
+  return on && settled !== generation;
 }
 
 /** Where the `index`th list goes in a text made by `format`: no text of the bundles has it. */
@@ -444,8 +453,11 @@ export function PermissionCard({
   const allowCancel = useRef<HTMLButtonElement>(null);
   const denyOpener = useRef<HTMLButtonElement>(null);
   const allowOpener = useRef<HTMLButtonElement>(null);
-  /** The step that closed with the focus in it: its button in the row takes the focus back. */
-  const closed = useRef<CardStep | undefined>(undefined);
+  /**
+   * The step that closed with the focus in it: its button in the row takes the focus back; `card`:
+   * it closed by itself, the card takes it.
+   */
+  const closed = useRef<CardStep | 'card' | undefined>(undefined);
   const sending = item.sending === true;
   // Inert while a reply is on its way or not connected; `aria-disabled` keeps the focus on it.
   const inert = sending || !connected;
@@ -479,25 +491,48 @@ export function PermissionCard({
     item.canGrant === true,
     `${requests.join(' ')}\n${grantPatterns.join('\n')}`,
   );
+  /** The requests a deny from the step rejects: the card's and the others of its step. */
+  const stepIDs = [...requests, ...outside.map((other) => other.id)];
+  /**
+   * What the confirmation of "Allow all" shows and allows: the card's requests and the commands it
+   * did not list when it opened, or when they last changed (issue 135). Requests that come later
+   * are not allowed by it: the confirmation shows them first, and its button waits again.
+   */
+  const [confirm, setConfirm] = useState<{ requests: string[]; unlisted: number } | undefined>();
+  // The step's button waits a moment after the step opened or what it answers changed: a double
+  // click, a held key or keybinding does not answer at once, nor what the user had no time to see.
+  const denySettling = useSettling(step === 'deny', stepIDs.join(' '));
+  const confirmSettling = useSettling(step === 'allow', confirm?.requests.join(' ') ?? '');
+  /** Enter went down in the feedback field: its release denies (a held Enter from elsewhere does not). */
+  const enterDown = useRef(false);
 
   // A step takes the focus: the deny step in its feedback field, the confirmation of "Allow all" on
-  // Cancel (Enter there allows nothing). When it closes with the focus in it (Cancel, Escape, or
-  // the card lists every command again), the button that opened it gets the focus back.
+  // Cancel (Enter there allows nothing). When it closes with the focus in it (Cancel, Escape), the
+  // button that opened it gets the focus back; when it closes by itself (the card lists every
+  // command again), the card takes it, never a button that answers.
   useEffect(() => {
     if (step === 'deny') feedbackField.current?.focus();
     else if (step === 'allow') allowCancel.current?.focus();
     else if (closed.current === 'deny') denyOpener.current?.focus();
     else if (closed.current === 'allow') allowOpener.current?.focus();
+    else if (closed.current === 'card' && card.current) focusCard(card.current);
     closed.current = undefined;
   }, [step]);
-  const closeStep = () => {
-    if (stepRef.current?.contains(document.activeElement)) closed.current = step;
+  const closeStep = (by: 'user' | 'itself' = 'user') => {
+    if (stepRef.current?.contains(document.activeElement)) {
+      closed.current = by === 'itself' ? 'card' : step;
+    }
     setStep(undefined);
   };
-  // A card that lists every command again (its requests settled) needs no confirmation.
   useEffect(() => {
-    if (step === 'allow' && unlisted === 0) closeStep();
-  }, [unlisted, step]);
+    if (step !== 'allow') return;
+    // A card that lists every command again (its requests settled) needs no confirmation.
+    if (unlisted === 0) closeStep('itself');
+    // Requests came or went: the confirmation shows them, and its button waits again.
+    else if (confirm?.requests.join(' ') !== requests.join(' ') || confirm.unlisted !== unlisted) {
+      setConfirm({ requests, unlisted });
+    }
+  }, [requests.join(' '), unlisted, step]);
   // The first request of a card of several changes as its requests settle; the card stays (its key
   // is the card's, `ViewPending.key`). Only when the card goes does the focus move on.
   const firstID = useRef(item.id);
@@ -521,8 +556,15 @@ export function PermissionCard({
   /** "Allow all" of the row: on a card that does not list every command, its confirmation first. */
   const allowAll = () => {
     if (inert) return;
-    if (unlisted > 0) setStep('allow');
-    else allow(WEBVIEW_ACTIONS.allowOnce);
+    if (unlisted > 0) {
+      setConfirm({ requests, unlisted });
+      setStep('allow');
+    } else allow(WEBVIEW_ACTIONS.allowOnce);
+  };
+  /** The confirmed "Allow all": only the requests the confirmation shows, once it has settled. */
+  const allowConfirmed = () => {
+    if (inert || step !== 'allow' || confirmSettling || confirm === undefined) return;
+    post(WEBVIEW_ACTIONS.allowOnce, { requests: confirm.requests, unlisted: true });
   };
   const openDeny = () => {
     if (inert) return;
@@ -534,7 +576,7 @@ export function PermissionCard({
     setStep('deny');
   };
   const denyNow = () => {
-    if (inert || step !== 'deny') return;
+    if (inert || step !== 'deny' || denySettling) return;
     if (count > MAX_STEP) {
       showError(texts.stepTooLarge);
       return;
@@ -543,7 +585,7 @@ export function PermissionCard({
       request: item.id,
       ...(withFeedback ? { feedback } : {}),
       // The requests the user saw in the step: the host denies only if they are the step.
-      ...(count > 1 ? { step: [...requests, ...outside.map((other) => other.id)] } : {}),
+      ...(count > 1 ? { step: stepIDs } : {}),
     });
   };
   const name = permissionName(item, strings);
@@ -568,9 +610,9 @@ export function PermissionCard({
       : several
         ? format(texts.denyHeadingCard, String(requests.length))
         : texts.denyHeading;
-  /** Escape in a step closes it; nothing else in the card answers Escape. */
+  /** Escape anywhere in the card closes an open step; it never denies or allows. */
   const escape = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.isComposing) return;
+    if (step === undefined || event.key !== 'Escape' || event.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
     closeStep();
@@ -595,6 +637,7 @@ export function PermissionCard({
       aria-label={name}
       aria-busy={sending ? 'true' : undefined}
       {...{ [REQUEST]: item.id }}
+      onKeyDown={escape}
     >
       <p {...elementProps('chat.permission-heading')} class="oc-card-heading">
         <Codicon id="chat.permission-icon" name="shield" />
@@ -612,11 +655,14 @@ export function PermissionCard({
           </span>
         )}
       </p>
-      {/* In a step what the card asks for stays, greyed (issue 135). */}
+      {/*
+        In a step what the card asks for stays, greyed (issue 135): a state for the eye only. It
+        holds no control but its lists, which still scroll and are read; `inert` would hide it
+        from screen readers, and `aria-disabled` is no state of a generic element.
+      */}
       <div
-        {...elementProps('chat.permission-content')}
+        {...elementProps('chat.permission-content', step !== undefined ? 'greyed' : undefined)}
         class="oc-card-content"
-        aria-disabled={step !== undefined ? 'true' : undefined}
       >
         {commands.length > 0 && (
           <>
@@ -717,7 +763,6 @@ export function PermissionCard({
           role="group"
           aria-labelledby={headingID}
           {...{ [STEP]: 'deny' }}
-          onKeyDown={escape}
         >
           <p
             {...elementProps('chat.permission-deny-heading')}
@@ -762,11 +807,22 @@ export function PermissionCard({
               setFeedback(text);
               onDraft?.(cardKey(item), text);
             }}
+            // Enter denies with the feedback; Shift+Enter is a new line. Only an Enter pressed in
+            // the field, on its release: not one held down from the button that opened the step or
+            // from a command, not its repeats.
             onKeyDown={(event) => {
-              // Enter denies with the feedback; Shift+Enter is a new line.
               if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
               event.preventDefault();
-              if (withFeedback) denyNow();
+              if (!event.repeat) enterDown.current = true;
+            }}
+            onKeyUp={(event) => {
+              if (event.key !== 'Enter') return;
+              const pressed = enterDown.current;
+              enterDown.current = false;
+              if (pressed && !event.shiftKey && withFeedback) denyNow();
+            }}
+            onBlur={() => {
+              enterDown.current = false;
             }}
           />
           <p {...elementProps('chat.permission-deny-hint')} class="oc-note" id={hintID}>
@@ -774,8 +830,8 @@ export function PermissionCard({
           </p>
           <div {...elementProps('chat.permission-deny-actions')} class="oc-card-actions">
             <button
-              {...elementProps('chat.permission-deny-send')}
-              {...button(inert)}
+              {...elementProps('chat.permission-deny-send', denySettling ? 'settling' : undefined)}
+              {...button(inert || denySettling)}
               aria-describedby={hintID}
               {...{ [ANSWER]: 'deny' }}
               onClick={denyNow}
@@ -786,7 +842,7 @@ export function PermissionCard({
               {...elementProps('chat.permission-deny-cancel')}
               class="oc-button oc-secondary-button"
               type="button"
-              onClick={closeStep}
+              onClick={() => closeStep()}
             >
               {texts.cancel}
             </button>
@@ -800,30 +856,37 @@ export function PermissionCard({
           role="group"
           aria-labelledby={confirmID}
           {...{ [STEP]: 'allow' }}
-          onKeyDown={escape}
         >
           <p
             {...elementProps('chat.permission-allow-confirm-text')}
             class="oc-card-step-heading"
             id={confirmID}
           >
-            {format(texts.confirmUnlisted, String(unlisted))}
+            {format(
+              (confirm?.unlisted ?? unlisted) === 1
+                ? texts.confirmUnlistedOne
+                : texts.confirmUnlisted,
+              String(confirm?.unlisted ?? unlisted),
+            )}
           </p>
           <div {...elementProps('chat.permission-allow-confirm-actions')} class="oc-card-actions">
             <button
-              {...elementProps('chat.permission-allow-confirmed')}
-              {...button(inert)}
+              {...elementProps(
+                'chat.permission-allow-confirmed',
+                confirmSettling ? 'settling' : undefined,
+              )}
+              {...button(inert || confirmSettling)}
               {...{ [ANSWER]: 'allowOnce' }}
-              onClick={() => allow(WEBVIEW_ACTIONS.allowOnce, { unlisted: true })}
+              onClick={allowConfirmed}
             >
-              {texts.allowAllConfirmed}
+              {format(texts.allowAllConfirmed, String((confirm?.requests ?? requests).length))}
             </button>
             <button
               {...elementProps('chat.permission-allow-cancel')}
               ref={allowCancel}
               class="oc-button oc-secondary-button"
               type="button"
-              onClick={closeStep}
+              onClick={() => closeStep()}
             >
               {texts.cancel}
             </button>
@@ -982,12 +1045,13 @@ export function focusNextCard(root: ParentNode): void {
  * answers. `not-offered`: the focused card has no such button (Allow for this session, Save for
  * this project); `in-step`: a step is open in the card that does not offer the answer (Allow in the
  * deny step, Submit in the dismiss step); `other-card`: the command answers the other kind of card
- * (a permission answer on a form card, Submit on a permission card).
+ * (a permission answer on a form card, Submit on a permission card); `repeated`: see `repeated`.
  */
 export function answerFocused(
   root: ParentNode,
   answer: CardAnswer,
-): 'answered' | 'focused' | 'not-offered' | 'in-step' | 'other-card' | 'none' {
+  repeated = false,
+): 'answered' | 'focused' | 'not-offered' | 'in-step' | 'other-card' | 'repeated' | 'none' {
   const card = focusedCard();
   if (!card) {
     const first = cards(root)[0];
@@ -996,6 +1060,9 @@ export function answerFocused(
   }
   const button = card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`);
   if (button) {
+    // `repeated`: the command came again right after the last (a held keybinding): it does not
+    // answer from a step it may have just opened (issue 135).
+    if (repeated && button.closest(`[${STEP}]`) !== null) return 'repeated';
     button.click();
     return 'answered';
   }

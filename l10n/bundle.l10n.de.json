@@ -287,7 +287,6 @@
   "Without feedback the turn of the subagent stops.": "Ohne Rückmeldung endet die Antwort des Subagenten.",
   "The subagent gets your feedback and goes on.": "Der Subagent erhält Ihre Rückmeldung und macht weiter.",
   "{0} commands are not shown. Allow all anyway?": "{0} Befehle werden nicht angezeigt. Trotzdem alle erlauben?",
-  "Allow all": "Alle erlauben",
   "Finish or cancel the open step of this card first.": "Schließen Sie zuerst den offenen Schritt dieser Karte ab, oder brechen Sie ihn ab.",
   "This card does not show all of its commands. Allow all on the card and confirm there.": "Diese Karte zeigt nicht alle ihre Befehle an. Erlauben Sie alle auf der Karte, und bestätigen Sie es dort.",
   "Dismiss...": "Verwerfen...",
@@ -296,5 +295,7 @@
   "Without a reason the turn stops.": "Ohne Begründung endet die Antwort.",
   "The agent gets your reason and goes on.": "Der Agent erhält Ihre Begründung und macht weiter.",
   "Without a reason the turn of the subagent stops.": "Ohne Begründung endet die Antwort des Subagenten.",
-  "The subagent gets your reason and goes on.": "Der Subagent erhält Ihre Begründung und macht weiter."
+  "The subagent gets your reason and goes on.": "Der Subagent erhält Ihre Begründung und macht weiter.",
+  "1 command is not shown. Allow all anyway?": "1 Befehl wird nicht angezeigt. Trotzdem alle erlauben?",
+  "Allow all {0}": "Alle {0} erlauben"
 }

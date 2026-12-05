@@ -315,7 +315,9 @@ export interface PermissionStrings {
    * card that lists fewer commands than it allows (more than 200 requests, #135).
    */
   confirmUnlisted: string;
-  /** "Allow all": the button of that confirmation. */
+  /** "1 command is not shown. Allow all anyway?": the same for one command. */
+  confirmUnlistedOne: string;
+  /** "Allow all {0}": the button of that confirmation, with the number of requests it allows. */
   allowAllConfirmed: string;
   /** Cancel of a step in the card: the deny step, the confirmation of "Allow all". */
   cancel: string;

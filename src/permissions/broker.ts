@@ -109,6 +109,14 @@ export function groupKeyOf(request: PermissionRequest): string | undefined {
 }
 
 /**
+ * Whether a card lists every request it answers (issue 135): its targets and commands are cut after
+ * `PENDING_LIST_LENGTH` requests (`viewPending`). "Allow for this session" is offered only then.
+ */
+export function listsAll(card: readonly PermissionRequest[]): boolean {
+  return card.length <= PENDING_LIST_LENGTH;
+}
+
+/**
  * The cards of `requests` in the order of their first requests (#98): the requests of one session,
  * step and action together, in arrival order, at most `MAX_STEP` on one card (the next ones start
  * another). A request without a step is a card of its own. Linear in the number of requests.
@@ -366,6 +374,9 @@ export class PermissionBroker {
     if (!card.every((request) => grants.offers(request) !== undefined)) {
       return { ok: false, error: notOffered };
     }
+    // Nor where the card does not list every request it would answer (more than
+    // `PENDING_LIST_LENGTH`, issue 135): the grant would allow what the user was not shown.
+    if (!listsAll(this.cardOf(first))) return { ok: false, error: notOffered };
     const patterns = cardGrantPatterns(pending);
     if (patterns === undefined) return { ok: false, error: notOffered };
     if (!grants.fits(first.sessionID, first.action, patterns)) {
@@ -381,14 +392,14 @@ export class PermissionBroker {
       };
     }
     // The replies take the card's requests at once (on their way or queued), then the grant holds.
-    // The card lists every pattern the grant holds (`cardGrantPatterns`); the confirmation of
-    // commands it does not list is "Allow all"'s (#135).
+    // `replyAll` checks before its first reply, as for "Allow all": a refused reply makes no grant
+    // (nothing of the card is queued then).
     const replied = this.replyAll(
       rootID,
       pending.map((request) => request.id),
       'once',
-      { unlisted: true },
     );
+    if (!pending.some((request) => this.replying(request.id))) return replied;
     const grant = grants.grant(first.sessionID, first.action, patterns);
     const outcome = await replied;
     log.info(
@@ -426,6 +437,10 @@ export class PermissionBroker {
     if (this.replying(request.id)) return { ok: true };
     if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
+    }
+    // A request its shell card does not list (issue 135): only its card's confirmed "Allow all".
+    if (decision === 'once' && wholeCard && this.unlisted(request, [request])) {
+      return { ok: false, error: this.unlistedError() };
     }
     const step = stepOf(store.permissions(), request);
     if (decision === 'reject' && step.length > 1 && !sameIDs(step, options.step)) {
@@ -547,12 +562,7 @@ export class PermissionBroker {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     if (decision === 'once' && options.unlisted !== true && this.unlisted(first, pending)) {
-      return {
-        ok: false,
-        error: t(
-          'This card does not show all of its commands. Allow all on the card and confirm there.',
-        ),
-      };
+      return { ok: false, error: this.unlistedError() };
     }
     if (!this.deps.client()) {
       return {
@@ -626,12 +636,26 @@ export class PermissionBroker {
    */
   private unlisted(first: PermissionRequest, pending: readonly PermissionRequest[]): boolean {
     if (first.action !== SHELL_ACTION) return false;
-    const card = groupsOf(this.deps.store.permissions()).find((group) =>
-      group.some((request) => request.id === first.id),
-    );
-    if (card === undefined || card.length <= PENDING_LIST_LENGTH) return false;
+    const card = this.cardOf(first);
+    if (listsAll(card)) return false;
     const listed = new Set(card.slice(0, PENDING_LIST_LENGTH).map((request) => request.id));
     return pending.some((request) => !listed.has(request.id));
+  }
+
+  /** Why an answer of requests the card does not list is refused (issue 135). */
+  private unlistedError(): string {
+    return this.deps.t(
+      'This card does not show all of its commands. Allow all on the card and confirm there.',
+    );
+  }
+
+  /** The pending requests of the card of `request`, as `viewPending` cuts the group (`groupsOf`). */
+  private cardOf(request: PermissionRequest): PermissionRequest[] {
+    return (
+      groupsOf(this.deps.store.permissions()).find((group) =>
+        group.some((other) => other.id === request.id),
+      ) ?? [request]
+    );
   }
 
   /**

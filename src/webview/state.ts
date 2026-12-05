@@ -124,6 +124,11 @@ export class ChatState {
    * the focus.
    */
   focusLost = false;
+  /**
+   * When the last answer command came from the Command Palette or a keybinding (`Date.now()`): one
+   * that comes again before `GRANT_SETTLE_MS` (a held key) does not act from a step (issue 135).
+   */
+  lastAnswerRun = Number.NEGATIVE_INFINITY;
   /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
   readonly sending = signal(false);
   /**

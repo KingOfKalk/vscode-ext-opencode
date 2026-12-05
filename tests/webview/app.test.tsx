@@ -229,6 +229,10 @@ describe('chat editor webview', () => {
       // its Cancel closes it again and sends nothing.
       const step = card?.querySelector<HTMLElement>('[data-step]');
       if (posted.length === 0 && step) {
+        // A step that just opened sends nothing for a moment.
+        act(() => {
+          vi.advanceTimersByTime(GRANT_SETTLE_MS);
+        });
         const send = step.querySelector<HTMLElement>('[data-answer]');
         expect(send, element).not.toBeNull();
         if (send) verify(send);
@@ -1338,6 +1342,16 @@ describe('chat editor webview', () => {
       sessionID: 'ses_a',
       ...args,
     });
+    /** Lets the 0.75 s pass in which a step that just opened, or changed, sends nothing. */
+    const settle = () =>
+      act(() => {
+        vi.advanceTimersByTime(GRANT_SETTLE_MS);
+      });
+    /** Enter in a field: pressed there and let go. */
+    const enter = (field: HTMLElement, init: KeyboardEventInit = {}) => {
+      fireEvent.keyDown(field, { key: 'Enter', ...init });
+      fireEvent.keyUp(field, { key: 'Enter', ...init });
+    };
 
     it('shows the tool, what it asks for and the subagent, announces it, and has no Stop of its own', async () => {
       await run(init({ messages: [] }));
@@ -1472,11 +1486,12 @@ describe('chat editor webview', () => {
       expect(posted).toEqual([]);
       const step = within(one).getByRole('group', { name: 'Deny this request' });
       expect(one.getAttribute('data-oc-state')).toBe('denying');
-      // The row of answers gives way to the step; what the card asks for stays, greyed.
+      // The row of answers gives way to the step; what the card asks for stays, greyed (a look,
+      // not `aria-disabled`, which a plain `div` may not have).
       expect(within(one).queryByRole('button', { name: 'Allow once' })).toBeNull();
-      expect(
-        one.querySelector('[data-oc-id="chat.permission-content"]')?.getAttribute('aria-disabled'),
-      ).toBe('true');
+      const content = one.querySelector('[data-oc-id="chat.permission-content"]');
+      expect(content?.getAttribute('data-oc-state')).toBe('greyed');
+      expect(content?.hasAttribute('aria-disabled')).toBe(false);
       expect(within(one).getByText('npm test per_1')).toBeTruthy();
       const feedback = within(step).getByRole('textbox', {
         name: 'Feedback for the agent (optional)',
@@ -1487,6 +1502,14 @@ describe('chat editor webview', () => {
         document.getElementById(deny.getAttribute('aria-describedby') ?? '')?.textContent;
       expect(hint()).toBe('Without feedback the turn stops.');
       expect(feedback.getAttribute('aria-describedby')).toBe(deny.getAttribute('aria-describedby'));
+      // Just opened: a second click of "Deny..." on its place does not deny.
+      expect(deny.getAttribute('aria-disabled')).toBe('true');
+      expect(deny.getAttribute('data-oc-state')).toBe('settling');
+      fireEvent.click(deny);
+      expect(posted).toEqual([]);
+      settle();
+      expect(deny.getAttribute('aria-disabled')).toBeNull();
+      expect(deny.getAttribute('data-oc-state')).toBeNull();
       fireEvent.input(feedback, { target: { value: 'Run the unit tests only' } });
       expect(deny.textContent).toBe('Deny');
       expect(hint()).toBe('The agent gets your feedback and goes on.');
@@ -1504,11 +1527,22 @@ describe('chat editor webview', () => {
       // Enter in the field denies with the feedback; Shift+Enter is a new line; Enter without
       // feedback does nothing.
       posted = [];
-      fireEvent.keyDown(feedback, { key: 'Enter' });
+      enter(feedback);
       fireEvent.input(feedback, { target: { value: 'Not now' } });
-      fireEvent.keyDown(feedback, { key: 'Enter', shiftKey: true });
+      enter(feedback, { shiftKey: true });
       expect(posted).toEqual([]);
+      // Only an Enter pressed in the field: not one held down (its repeats), not one pressed
+      // elsewhere and let go here.
+      fireEvent.keyDown(feedback, { key: 'Enter', repeat: true });
+      fireEvent.keyUp(feedback, { key: 'Enter' });
+      fireEvent.keyUp(feedback, { key: 'Enter' });
+      expect(posted).toEqual([]);
+      // Pressed, then the focus left: no deny either.
       fireEvent.keyDown(feedback, { key: 'Enter' });
+      fireEvent.blur(feedback);
+      fireEvent.keyUp(feedback, { key: 'Enter' });
+      expect(posted).toEqual([]);
+      enter(feedback);
       expect(posted).toEqual([command('deny', { request: 'per_1', feedback: 'Not now' })]);
       // Cancel closes the step and sends nothing; the feedback stays for the next time.
       posted = [];
@@ -1546,6 +1580,13 @@ describe('chat editor webview', () => {
       expect(posted).toEqual([]);
       expect(within(one).queryByRole('group')).toBeNull();
       expect(document.activeElement).toBe(within(one).getByRole('button', { name: 'Deny...' }));
+      // Anywhere in the card: in its greyed list of what it asks for, too.
+      fireEvent.click(within(one).getByRole('button', { name: 'Deny...' }));
+      const content = one.querySelector<HTMLElement>('[data-oc-id="chat.permission-content"]');
+      fireEvent.keyDown(content?.firstElementChild ?? one, { key: 'Escape' });
+      await act(() => undefined);
+      expect(posted).toEqual([]);
+      expect(within(one).queryByRole('group')).toBeNull();
     });
 
     it('a deny of a step with other pending requests names them in its step and denies them all', async () => {
@@ -1564,6 +1605,7 @@ describe('chat editor webview', () => {
           .getAllByRole('listitem')
           .map((item) => item.textContent),
       ).toEqual(['npm test per_1', 'npm test per_2']);
+      settle();
       fireEvent.click(within(step).getByRole('button', { name: 'Deny and stop' }));
       expect(posted).toEqual([command('deny', { request: 'per_1', step: ['per_1', 'per_2'] })]);
       // The step and the focus stay in the card while the answer is on its way.
@@ -1582,6 +1624,7 @@ describe('chat editor webview', () => {
       );
       fireEvent.click(within(group('per_1')).getByRole('button', { name: 'Deny...' }));
       fireEvent.input(document.activeElement ?? document.body, { target: { value: 'No' } });
+      settle();
       // per_2 was answered elsewhere.
       await pending(card('per_1'));
       await act(() => undefined);
@@ -1591,6 +1634,10 @@ describe('chat editor webview', () => {
       expect(feedback.value).toBe('No');
       expect(document.activeElement).toBe(feedback);
       posted = [];
+      fireEvent.click(within(step).getByRole('button', { name: 'Deny' }));
+      // The step changed: its button waits again before it denies what the step now names.
+      expect(posted).toEqual([]);
+      settle();
       fireEvent.click(within(step).getByRole('button', { name: 'Deny' }));
       expect(posted).toEqual([command('deny', { request: 'per_1', feedback: 'No' })]);
     });
@@ -1997,6 +2044,7 @@ describe('chat editor webview', () => {
         expect(posted).toEqual([]);
         const step = within(three).getByRole('group', { name: 'Deny these 3 requests' });
         expect(within(step).queryByRole('list')).toBeNull();
+        settle();
         fireEvent.click(within(step).getByRole('button', { name: 'Deny and stop' }));
         expect(posted).toEqual([command('deny', { request: 'per_1', step: ids(3) })]);
         // Another tool joins the step while the deny step is open: it names them all now.
@@ -2012,8 +2060,15 @@ describe('chat editor webview', () => {
             .getAllByRole('listitem')
             .map((item) => item.textContent),
         ).toEqual(['3 requests: read', 'shell ls']);
+        // The heading and list changed first; the button waits again, so a click meant for the
+        // three reads does not deny the shell request as well.
+        const wider = within(four).getByRole('button', { name: 'Deny and stop' });
+        expect(wider.getAttribute('data-oc-state')).toBe('settling');
         posted = [];
-        fireEvent.click(within(four).getByRole('button', { name: 'Deny and stop' }));
+        fireEvent.click(wider);
+        expect(posted).toEqual([]);
+        settle();
+        fireEvent.click(wider);
         expect(posted).toEqual([command('deny', { request: 'per_1', step: [...ids(3), 'per_9'] })]);
         // The other card's step names the reads per tool too, not one line each.
         const shell = group('per_9');
@@ -2083,6 +2138,12 @@ describe('chat editor webview', () => {
         expect(document.activeElement).toBe(
           within(confirm).getByRole('button', { name: 'Cancel' }),
         );
+        // Its button names how many it allows, and waits a moment before it does.
+        const confirmed = within(confirm).getByRole('button', { name: 'Allow all 203' });
+        expect(confirmed.className).toBe('oc-button');
+        expect(confirmed.getAttribute('data-oc-state')).toBe('settling');
+        fireEvent.click(confirmed);
+        expect(posted).toEqual([]);
         fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }));
         await act(() => undefined);
         expect(within(big).queryByRole('group')).toBeNull();
@@ -2095,17 +2156,35 @@ describe('chat editor webview', () => {
         await act(() => undefined);
         expect(within(big).queryByRole('group')).toBeNull();
         expect(posted).toEqual([]);
-        // Confirmed: every request, and that the user knew of the commands not shown.
+        // More requests join while it is open: its text and button say so, and it waits again; it
+        // allows what it names, not what was there when it opened.
         fireEvent.click(within(big).getByRole('button', { name: 'Allow all (203)' }));
-        fireEvent.click(within(big).getByRole('button', { name: 'Allow all' }));
-        expect(posted).toEqual([command('allowOnce', { requests: ids(203), unlisted: true })]);
-        // Its requests settle until it lists every command: the confirmation goes, the focus
-        // back on Allow all, which allows at once.
+        settle();
+        await pending(shell(205, 5));
+        const grown = within(big).getByRole('group', {
+          name: '5 commands are not shown. Allow all anyway?',
+        });
+        const five = within(grown).getByRole('button', { name: 'Allow all 205' });
+        expect(five.getAttribute('data-oc-state')).toBe('settling');
+        fireEvent.click(five);
+        expect(posted).toEqual([]);
+        settle();
+        // One not shown: the singular.
+        await pending(shell(201, 1));
+        const one = within(big).getByRole('group', {
+          name: '1 command is not shown. Allow all anyway?',
+        });
+        settle();
+        // Confirmed: the requests it names, and that the user knew of the commands not shown.
+        fireEvent.click(within(one).getByRole('button', { name: 'Allow all 201' }));
+        expect(posted).toEqual([command('allowOnce', { requests: ids(201), unlisted: true })]);
+        // Its requests settle until it lists every command: the confirmation closes by itself,
+        // the focus goes to the card, never to a button that allows.
         await pending(shell(200));
         await act(() => undefined);
         expect(within(big).queryByRole('group')).toBeNull();
+        expect(document.activeElement).toBe(big);
         const listed = within(big).getByRole('button', { name: 'Allow all (200)' });
-        expect(document.activeElement).toBe(listed);
         posted = [];
         fireEvent.click(listed);
         expect(posted).toEqual([command('allowOnce', { requests: ids(200) })]);
@@ -2329,6 +2408,7 @@ describe('chat editor webview', () => {
         expect(
           within(card999).getByRole('group', { name: 'Deny all 1000 requests of this step' }),
         ).toBeTruthy();
+        settle();
         fireEvent.click(within(card999).getByRole('button', { name: 'Deny and stop' }));
         expect(posted).toEqual([
           command('deny', { request: 'per_1', step: [...ids(MAX_STEP - 1), 'per_1001'] }),
@@ -2403,6 +2483,16 @@ describe('chat editor webview', () => {
       expect(commands()).toEqual([]);
       const step = within(group('per_1')).getByRole('group', { name: 'Deny this request' });
       expect(document.activeElement).toBe(within(step).getByRole('textbox'));
+      // A held keybinding runs it again and again: it opened the step, it never answers from it.
+      for (let repeat = 0; repeat < 30; repeat++) {
+        await act(() => {
+          vi.advanceTimersByTime(GRANT_SETTLE_MS / 10);
+        });
+        await runAction('deny');
+      }
+      expect(commands()).toEqual([]);
+      expect(within(group('per_1')).getByRole('group', { name: 'Deny this request' })).toBe(step);
+      settle();
       // Another answer of the card while its step is open: nothing, and it says why.
       await runAction('allowAndSave');
       await runAction('allowOnce');
@@ -2410,6 +2500,7 @@ describe('chat editor webview', () => {
       expect(screen.getByRole('alert').textContent).toBe(
         'Finish or cancel the open step of this card first.',
       );
+      settle();
       await runAction('deny');
       expect(commands()).toEqual([command('deny', { request: 'per_1' })]);
       // Allow once of a card that does not list all its commands opens its confirmation; run
@@ -2420,8 +2511,11 @@ describe('chat editor webview', () => {
       await runAction('allowOnce');
       expect(commands()).toEqual([]);
       expect(
-        within(shell).getByRole('group', { name: '1 commands are not shown. Allow all anyway?' }),
+        within(shell).getByRole('group', { name: '1 command is not shown. Allow all anyway?' }),
       ).toBeTruthy();
+      await runAction('allowOnce');
+      expect(commands()).toEqual([]);
+      settle();
       await runAction('allowOnce');
       expect(commands()).toEqual([
         command('allowOnce', { requests: ['per_2', 'per_3'], unlisted: true }),

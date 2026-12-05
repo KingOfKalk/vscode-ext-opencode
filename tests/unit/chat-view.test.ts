@@ -708,6 +708,36 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         ]);
       });
 
+      it('"Allow for this session" only on a card that lists every request it answers: 200 yes, 201 and 1000 no (issue 135)', () => {
+        const store = storeWith('T');
+        const grantOf = () => {
+          const [card] = pendingOf(store);
+          return { canGrant: card?.canGrant, patterns: card?.patterns, broad: card?.broad };
+        };
+        for (let index = 1; index <= 200; index++) {
+          store.applyEvent(read(`per_${String(index)}`, `f${String(index)}.ts`));
+        }
+        expect(grantOf()).toEqual({ canGrant: true, patterns: ['*'], broad: ['*'] });
+        store.applyEvent(read('per_201', 'f201.ts'));
+        expect(grantOf()).toEqual({ canGrant: undefined, patterns: undefined, broad: undefined });
+        for (let index = 202; index <= 1000; index++) {
+          store.applyEvent(read(`per_${String(index)}`, `f${String(index)}.ts`));
+        }
+        expect(pendingOf(store)).toHaveLength(1);
+        expect(grantOf().canGrant).toBeUndefined();
+        // Down to 200 again: offered again.
+        for (let index = 1; index <= 800; index++) {
+          store.applyEvent(
+            ev('permission.replied', {
+              sessionID: 'ses_a',
+              requestID: `per_${String(index)}`,
+              reply: 'once',
+            }),
+          );
+        }
+        expect(grantOf().canGrant).toBe(true);
+      });
+
       it('mixed steps, tools and subagents: a card each, in the order of their first request; the step names the other cards', () => {
         const store = storeWith('T');
         store.applyEvent(

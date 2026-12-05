@@ -686,14 +686,19 @@ export class ChatEditors implements vscode.Disposable {
    * SPEC-PERM-02, -08: answers a permission request of the chat editor of `sessionID`. The
    * arguments come from the webview (checked, checks.ts) or from anyone who runs the command: the
    * broker answers only a request pending in that chat editor's session tree. `{requests}` of a
-   * card of several (#98) allows or saves each that is still pending, never denies; an "Allow all"
-   * of more commands than the card lists needs `{unlisted: true}`, the user's confirmation in the
-   * card (#135). "Allow for this
+   * card of several (#98) allows or saves each that is still pending, never denies. "Allow for this
    * session" (#86) takes `{request}` or `{requests}` and grants only what the card offers. Without a
    * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
-   * focus.
+   * focus. `confirmed`: the user confirmed in the card an "Allow all" of more commands than it lists
+   * (issue 135); only the webview's message passes it, never the arguments of the command, so a
+   * keybinding or another extension cannot.
    */
-  private async answer(decision: CardDecision, sessionID: unknown, args: unknown): Promise<void> {
+  private async answer(
+    decision: CardDecision,
+    sessionID: unknown,
+    args: unknown,
+    confirmed: ReplyAllOptions = {},
+  ): Promise<void> {
     const chat = this.target(sessionID);
     if (!chat) return;
     const request = isRecord(args) && typeof args.request === 'string' ? args.request : undefined;
@@ -736,8 +741,7 @@ export class ChatEditors implements vscode.Disposable {
     }
     if (request === undefined) {
       if (requests === undefined || decision === 'reject') return;
-      // "Allow all" of more commands than the card lists: only as the user confirmed it (#135).
-      const unlisted = decision === 'once' && isRecord(args) && args.unlisted === true;
+      // "Allow all" of more commands than the card lists: only as the user confirmed it (issue 135).
       this.postResult(
         chat,
         'reply',
@@ -745,7 +749,7 @@ export class ChatEditors implements vscode.Disposable {
           chat.sessionID,
           requests,
           decision,
-          unlisted ? { unlisted: true } : {},
+          decision === 'once' && confirmed.unlisted === true ? { unlisted: true } : {},
         ),
       );
       return;
@@ -1188,12 +1192,16 @@ export class ChatEditors implements vscode.Disposable {
             ...(feedback === undefined ? {} : { feedback }),
             ...(step === undefined ? {} : { step }),
           });
+        } else if (
+          message.unlisted === true &&
+          message.requests !== undefined &&
+          command === COMMANDS.pendingAllowOnce
+        ) {
+          // The confirmed "Allow all" of the card (issue 135; checks.ts: Allow once only): not through
+          // the command, whose arguments anyone can pass.
+          await this.answer('once', sessionID, { requests: message.requests }, { unlisted: true });
         } else if (message.requests !== undefined) {
-          const { requests, unlisted } = message;
-          await vscode.commands.executeCommand(command, sessionID, {
-            requests,
-            ...(unlisted === undefined ? {} : { unlisted }),
-          });
+          await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
         } else if (message.form !== undefined) {
           // SPEC-PERM-05: the answer and the reason go on as they are; never logged.
           const { form, answer, reason } = message;

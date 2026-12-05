@@ -287,7 +287,6 @@
   "Without feedback the turn of the subagent stops.": "Without feedback the turn of the subagent stops.",
   "The subagent gets your feedback and goes on.": "The subagent gets your feedback and goes on.",
   "{0} commands are not shown. Allow all anyway?": "{0} commands are not shown. Allow all anyway?",
-  "Allow all": "Allow all",
   "Finish or cancel the open step of this card first.": "Finish or cancel the open step of this card first.",
   "This card does not show all of its commands. Allow all on the card and confirm there.": "This card does not show all of its commands. Allow all on the card and confirm there.",
   "Dismiss...": "Dismiss...",
@@ -296,5 +295,7 @@
   "Without a reason the turn stops.": "Without a reason the turn stops.",
   "The agent gets your reason and goes on.": "The agent gets your reason and goes on.",
   "Without a reason the turn of the subagent stops.": "Without a reason the turn of the subagent stops.",
-  "The subagent gets your reason and goes on.": "The subagent gets your reason and goes on."
+  "The subagent gets your reason and goes on.": "The subagent gets your reason and goes on.",
+  "1 command is not shown. Allow all anyway?": "1 command is not shown. Allow all anyway?",
+  "Allow all {0}": "Allow all {0}"
 }

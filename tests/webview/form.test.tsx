@@ -7,7 +7,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ChatStrings,
   HostMessage,
@@ -24,6 +24,7 @@ import {
 } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
+import { GRANT_SETTLE_MS } from '../../src/webview/permission';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const DE = JSON.parse(readFileSync(join(ROOT, 'l10n', 'bundle.l10n.de.json'), 'utf8')) as Record<
@@ -118,7 +119,14 @@ describe('form cards (SPEC-PERM-05)', () => {
     );
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
+  /** Lets the 0.75 s pass in which a step that just opened sends nothing. */
+  const settle = () =>
+    act(() => {
+      vi.advanceTimersByTime(GRANT_SETTLE_MS);
+    });
+
   beforeEach(() => {
+    vi.useFakeTimers();
     kept = undefined;
     posted = [];
     root = document.createElement('div');
@@ -129,6 +137,7 @@ describe('form cards (SPEC-PERM-05)', () => {
     stop?.();
     stop = undefined;
     root.remove();
+    vi.useRealTimers();
   });
 
   describe('questions of the `question` tool', () => {
@@ -456,7 +465,10 @@ describe('form cards (SPEC-PERM-05)', () => {
     const REASON = 'Reason for the agent (optional)';
     const fields = () => root.querySelector<HTMLFieldSetElement>('[data-oc-id="chat.form-fields"]');
     const step = () => screen.queryByRole('group', { name: 'Dismiss these questions' });
-    const openStep = () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+    const openStep = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      settle();
+    };
 
     it('the row: Submit first, the only primary button; "Dismiss..." last; no reason field next to Submit', async () => {
       await show([QUESTION]);
@@ -563,6 +575,58 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(commands()).toEqual([]);
       expect(step()).toBeNull();
       expect(screen.getByRole('group', { name: 'Question waiting: Which one?' })).toBeTruthy();
+    });
+
+    it('just opened, it sends nothing for 0.75 s: a second click of "Dismiss..." cannot dismiss', async () => {
+      await show([QUESTION]);
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      const send = screen.getByRole('button', { name: 'Dismiss and stop' });
+      expect(send.getAttribute('data-oc-state')).toBe('settling');
+      expect(send.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(send);
+      fireEvent.keyDown(screen.getByRole('textbox', { name: REASON }), { key: 'Escape' });
+      expect(step()).toBeNull();
+      // Opened again, it waits again.
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      act(() => {
+        vi.advanceTimersByTime(GRANT_SETTLE_MS - 1);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss and stop' }));
+      expect(commands()).toEqual([]);
+      settle();
+      const ready = screen.getByRole('button', { name: 'Dismiss and stop' });
+      expect(ready.getAttribute('data-oc-state')).toBeNull();
+      expect(ready.getAttribute('aria-disabled')).toBeNull();
+      fireEvent.click(ready);
+      expect(commands()).toEqual([expect.objectContaining({ form: 'que_1' })]);
+    });
+
+    it('Escape anywhere in the card cancels it, also in the greyed fields', async () => {
+      await show([QUESTION]);
+      openStep();
+      fireEvent.keyDown(screen.getByRole('radio', { name: 'B' }), { key: 'Escape' });
+      expect(step()).toBeNull();
+      openStep();
+      fireEvent.keyDown(card('Question waiting: Which one?'), { key: 'Escape' });
+      expect(step()).toBeNull();
+      expect(commands()).toEqual([]);
+    });
+
+    it('a link of an external field is no link while the step is open, and is one again after', async () => {
+      await show([
+        form([
+          { type: 'external', key: 'web', title: 'Sign in', url: 'https://example.com/a' },
+        ]),
+      ]);
+      const link = () => root.querySelector('[data-oc-id="chat.form-link"]');
+      openStep();
+      expect(link()?.textContent).toBe('https://example.com/a');
+      expect(link()?.hasAttribute('href')).toBe(false);
+      expect(screen.queryByRole('link')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByRole('link', { name: 'https://example.com/a' }).getAttribute('href')).toBe(
+        'https://example.com/a',
+      );
     });
 
     it('a form of an MCP server: "Dismiss this form"', async () => {
@@ -760,13 +824,20 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(document.activeElement).toBe(
         screen.getByRole('textbox', { name: 'Reason for the agent (optional)' }),
       );
+      // A held keybinding runs it again at once: it never sends from the step it just opened.
+      await run('dismissForm');
+      expect(commands()).toEqual([]);
+      expect(screen.getByRole('group', { name: 'Dismiss these questions' })).toBeTruthy();
+      settle();
       // Submit is not in the step: the action error says so, nothing goes.
       await run('submitForm');
       expect(commands()).toEqual([]);
       expect(root.querySelector('[data-oc-id="chat.action-error"]')?.textContent).toBe(
         'Finish or cancel the open step of this card first.',
       );
-      // A second run in the step sends as its button does: "Dismiss and stop" without a reason.
+      // A second run in the step, once the key was let go, sends as its button does: "Dismiss and
+      // stop" without a reason.
+      settle();
       await run('dismissForm');
       expect(commands()).toEqual([
         {

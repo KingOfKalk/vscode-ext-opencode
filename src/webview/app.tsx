@@ -36,6 +36,7 @@ import {
   cardsIn,
   focusCard,
   focusNextCard,
+  GRANT_SETTLE_MS,
   PermissionCard,
   permissionName,
   REQUEST_ATTRIBUTE,
@@ -1003,7 +1004,12 @@ function run(
     case 'deny':
     case 'submitForm':
     case 'dismissForm': {
-      const done = answerFocused(root, message.action);
+      // A run soon after the last one (a held keybinding repeats it) opens a step, never answers
+      // from one: each run waits again (issue 135).
+      const now = Date.now();
+      const repeated = now - state.lastAnswerRun < GRANT_SETTLE_MS;
+      state.lastAnswerRun = now;
+      const done = answerFocused(root, message.action, repeated);
       const strings = state.strings.peek();
       if (done === 'not-offered' && strings) {
         state.actionError.value =
