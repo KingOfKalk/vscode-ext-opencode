@@ -535,7 +535,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
 
     it('offers "Allow for this session" only where the card lists every pattern in full: 0, 1, 200, 201 and 1000 patterns, a long one, a resource with a wildcard (#86)', () => {
       const store = storeWith('T');
-      const many = (n: number) => Array.from({ length: n }, (_, i) => `cmd${String(i)} *`);
+      const many = (n: number) => Array.from({ length: n }, (_, i) => `tool${String(i)} *`);
       // No `save` and no resources: nothing to grant.
       store.applyEvent(asked('per_0', { action: 'webfetch', resources: [] }));
       store.applyEvent(asked('per_1', { action: 'shell', resources: ['a'], save: ['a *'] }));

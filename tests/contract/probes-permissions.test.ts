@@ -269,6 +269,28 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
   });
 
+  it('SPEC-PERM-02 (#86): a command runner is one resource with arity 1: `env sh x` asks for `env sh x`, saved as `env *`', async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('shell', '*', 'ask')],
+    });
+    const session = await createSession(instance, sandbox.work);
+    const calls = [shell('env sh x'), shell('nohup node x.js'), shell('python3 -c 1')];
+    const requests = await ask(instance, stream, mock, session.id, 'RUNNER', calls);
+    const byCall = new Map(requests.map((request) => [request.source.id as string, request]));
+    const asked = eventsOf(stream, session.id)
+      .filter((event) => event.type === 'session.tool.input.started')
+      .map((event) => {
+        const { resources, save } = byCall.get(event.data.id as string);
+        return { resources, save };
+      });
+    expect(asked).toEqual([
+      { resources: ['env sh x'], save: ['env *'] },
+      { resources: ['nohup node x.js'], save: ['nohup *'] },
+      { resources: ['python3 -c 1'], save: ['python3 *'] },
+    ]);
+    await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+  });
+
   it("SPEC-PERM-02, SPEC-PERM-03: OpenCode's wildcard matches the whole resource, case-sensitively; `*` spans `/` and spaces, `?` one character, and a trailing ` *` may match nothing", async () => {
     const { mock, sandbox, instance, stream } = await start();
     mkdirSync(join(sandbox.work, 'src', 'deep'), { recursive: true });

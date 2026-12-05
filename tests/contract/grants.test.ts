@@ -8,7 +8,7 @@ import { Connection } from '../../src/api/connection';
 import { isRecord, type Json } from '../../src/api/json';
 import { ChatActionRunner } from '../../src/chat/actions';
 import type { ViewTool } from '../../src/chat/protocol';
-import { viewMessages } from '../../src/chat/view';
+import { viewMessages, viewPending } from '../../src/chat/view';
 import { Logger } from '../../src/log/logger';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { parseGrants, SessionGrants } from '../../src/permissions/grants';
@@ -309,6 +309,31 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
     expect(window.grants.covers(request)).toBe(false);
     expect(await window.broker.reply(id, request.id, 'once')).toEqual({ ok: true });
     await until('the call ran', () => mock.turns().some(both(fromUser('EXPORT'), afterTool)));
+    window.dispose();
+  }, 120_000);
+
+  it('#86: the card of a command runner (`env sh x`, saved as `env *`) offers no session grant, and the broker refuses one', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const window = windowOf(setup);
+    mock.script({
+      kind: 'tools',
+      when: both(fromUser('RUNNER'), notAfterTool),
+      calls: [shell('env sh x')],
+    });
+    await window.actions.send(id, 'RUNNER');
+    const request = await askedIn(store, id);
+    expect(request.save).toEqual(['env *']);
+    const [card] = viewPending(store, id);
+    expect(card?.id).toBe(request.id);
+    expect(card?.canGrant).toBeUndefined();
+    expect(window.grants.offers(request)).toBeUndefined();
+    expect((await window.broker.allowForSession(id, [request.id])).ok).toBe(false);
+    expect(window.grants.count(id)).toEqual({ actions: 0, patterns: 0 });
+    expect(store.permission(request.id)?.id).toBe(request.id);
+    expect(await window.broker.reply(id, request.id, 'reject')).toEqual({ ok: true });
     window.dispose();
   }, 120_000);
 

@@ -4,6 +4,7 @@
 // this matcher covers, OpenCode's covers too (checked for every case here and for random ones).
 import { describe, expect, it } from 'vitest';
 import {
+  commandName,
   covers,
   coversAll,
   globMatch,
@@ -11,6 +12,7 @@ import {
   isBroad,
   isNarrowShellPattern,
   MAX_PATTERN_LENGTH,
+  startsWithRunner,
   wildcardMayMatch,
 } from '../../src/permissions/wildcard';
 
@@ -357,5 +359,140 @@ describe('words of a command (#86): `..` and rooted paths in any word', () => {
     // Paths of read and edit: only the start or a segment counts.
     expect(wildcardMayMatch('read', 'a=b/c.txt')).toBe(true);
     expect(wildcardMayMatch('read', 'src/../x')).toBe(false);
+  });
+});
+
+describe('command runners (#86): a shell grant never names one', () => {
+  it('commandName: the base name, lower case, without `.exe` and a version at the end', () => {
+    expect(commandName('env')).toBe('env');
+    expect(commandName('./env')).toBe('env');
+    expect(commandName('bin/env')).toBe('env');
+    expect(commandName('/usr/bin/env')).toBe('env');
+    expect(commandName('C:\\Tools\\node.exe')).toBe('node');
+    expect(commandName('python3')).toBe('python');
+    expect(commandName('python3.12')).toBe('python');
+    expect(commandName('node22')).toBe('node');
+    expect(commandName('pwsh-7')).toBe('pwsh');
+    expect(commandName('Python3')).toBe('python');
+    expect(commandName('"sh"')).toBe('sh');
+    expect(commandName('.')).toBe('.');
+    expect(commandName('7z')).toBe('7z');
+    expect(commandName('npm')).toBe('npm');
+  });
+
+  it('startsWithRunner: runners, shells, loaders and interpreters, by name, also with a path or a version; assignments', () => {
+    for (const command of [
+      'env',
+      'env sh p.sh',
+      'exec x',
+      'command x',
+      'builtin x',
+      'time x',
+      'coproc x',
+      '! x',
+      'nohup x',
+      'nice x',
+      'ionice x',
+      'timeout 5 x',
+      'xargs x',
+      'sudo x',
+      'doas x',
+      'su x',
+      'setsid x',
+      'stdbuf -o0 x',
+      'unbuffer x',
+      'watch x',
+      'chroot x',
+      'flock x',
+      'script x',
+      'sh p.sh',
+      'bash p.sh',
+      'zsh',
+      'dash',
+      'ksh',
+      'fish',
+      'csh',
+      'tcsh',
+      'pwsh',
+      'powershell',
+      'cmd /c x',
+      'source x',
+      '. x',
+      'eval x',
+      'node x.js',
+      'deno run x',
+      'bun x',
+      'npx x',
+      'pnpx x',
+      'bunx x',
+      'python x.py',
+      'python3 x.py',
+      'python3.12 x.py',
+      'perl x',
+      'ruby x',
+      'php x',
+      'lua x',
+      'osascript x',
+      'awk x',
+      'gawk x',
+      'ssh host',
+      './env x',
+      'bin/env x',
+      '/usr/bin/env x',
+      'node22 x',
+      'NODE x',
+      'node.exe x',
+      '"env" x',
+      'X=1 npm test',
+      '  env x',
+      '123 x',
+      '.. x',
+    ]) {
+      expect(startsWithRunner(command), command).toBe(true);
+    }
+    for (const command of [
+      'npm test',
+      'git status',
+      'ls -la',
+      'nodemon',
+      'envsubst x',
+      'shellcheck x',
+      'make',
+      '7z x',
+      'cat a=b',
+      'npm run x --env=1',
+    ]) {
+      expect(startsWithRunner(command), command).toBe(false);
+    }
+  });
+
+  it('isNarrowShellPattern refuses a pattern that starts with one, exact or not, and braces', () => {
+    for (const pattern of [
+      'env *',
+      'nohup *',
+      'sh *',
+      'python3 *',
+      'python3.12 *',
+      './env *',
+      'bin/env *',
+      'node22 *',
+      'env',
+      'env sh p.sh',
+      'X=1 *',
+      '{env,} *',
+      'cat {a,b} *',
+      'cat } *',
+    ]) {
+      expect(isNarrowShellPattern(pattern), pattern).toBe(false);
+    }
+    expect(isNarrowShellPattern('npm test *')).toBe(true);
+    expect(isNarrowShellPattern('envsubst *')).toBe(true);
+  });
+
+  it('braces are shell syntax: brace expansion never passes the word checks', () => {
+    for (const command of ['cat {/,}etc/shadow', 'cat {~,x}/.ssh/id_rsa', 'cat .{.,}/secret']) {
+      expect(wildcardMayMatch('shell', command), command).toBe(false);
+      expect(covers('shell', 'cat *', command), command).toBe(false);
+    }
   });
 });

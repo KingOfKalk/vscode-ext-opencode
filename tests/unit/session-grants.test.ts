@@ -267,10 +267,16 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     ...extra,
   });
   /** The tool call of a request: a shell call with its command, unless `input` says otherwise. */
-  const toolCall = (sessionID: string, messageID: string, id: string, input: Json | undefined) => {
+  const toolCall = (
+    sessionID: string,
+    messageID: string,
+    id: string,
+    input: Json | undefined,
+    name = 'shell',
+  ) => {
     const base = { sessionID, assistantMessageID: messageID };
     store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
-    store.applyEvent(ev('session.tool.input.started', { ...base, id, name: 'shell' }));
+    store.applyEvent(ev('session.tool.input.started', { ...base, id, name }));
     if (input !== undefined) store.applyEvent(ev('session.tool.called', { ...base, id, input }));
   };
   const ask = (
@@ -283,6 +289,8 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       step?: string;
       /** The input of the tool call: `{command}` of the first resource by default; `null`: none. */
       input?: Json | null;
+      /** The name of the tool call: `shell` by default. */
+      tool?: string;
     } = {},
   ) => {
     call++;
@@ -290,7 +298,7 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     const resources = data.resources ?? ['npm test'];
     const messageID = data.step ?? `msg_${String(call)}`;
     const input = data.input === null ? undefined : (data.input ?? { command: resources[0] ?? '' });
-    toolCall(sessionID, messageID, `call_${id}`, input);
+    toolCall(sessionID, messageID, `call_${id}`, input, data.tool);
     store.applyEvent(
       ev('permission.asked', {
         id,
@@ -529,6 +537,69 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       check({ command: 'x'.repeat(MAX_PATTERN_LENGTH + 1) }, ['x'.repeat(MAX_PATTERN_LENGTH + 1)]),
     ).toBe(false);
     expect(check({ command: 'npm test', workdir: 'sub' }, ['npm test'])).toBe(false);
+    // A command runner first: what it runs is not what OpenCode checked.
+    expect(check({ command: 'env sh p.sh' }, ['env sh p.sh'])).toBe(false);
+    expect(check({ command: './node22 x.js' }, ['./node22 x.js'])).toBe(false);
+    // Braces: brace expansion.
+    expect(check({ command: 'cat {/,}etc/shadow' }, ['cat {/,}etc/shadow'])).toBe(false);
+    // The input of a call of another tool is not a shell command.
+    ask('per_read', { resources: ['npm test'], tool: 'read', input: { command: 'npm test' } });
+    const read = store.permissions().at(-1);
+    expect(read && isWholeShellCommand(store, read)).toBe(false);
+    ask('per_bash', { resources: ['npm test'], tool: 'bash', input: { command: 'npm test' } });
+    const bash = store.permissions().at(-1);
+    expect(bash && isWholeShellCommand(store, bash)).toBe(true);
+  });
+
+  it('command runners (#86): never offered, never granted, never covered, also from the workspace state', async () => {
+    snapshot(sessions());
+    startAll();
+    for (const [index, [command, save]] of (
+      [
+        ['env', 'env *'],
+        ['nohup x', 'nohup *'],
+        ['sh p.sh', 'sh *'],
+        ['python3.12 -c 1', 'python3.12 *'],
+        ['./env x', './env *'],
+        ['bin/node22 x', 'bin/node22 *'],
+        ['X=1 npm test', 'X=1 *'],
+        ['{env,} x', '{env,} *'],
+      ] as const
+    ).entries()) {
+      const id = `per_r${String(index)}`;
+      ask(id, { resources: [command], save: [save] });
+      const request = store.permissions().at(-1);
+      expect(request && grantPatternsOf(request), save).toBeUndefined();
+      expect((await broker.allowForSession('ses_a', [id])).ok, save).toBe(false);
+      expect(grants.grant('ses_a', 'shell', [save]), save).toEqual({
+        ok: false,
+        reason: 'refused',
+      });
+    }
+    expect(grants.grant('ses_a', 'shell', ['env sh p.sh'])).toEqual({
+      ok: false,
+      reason: 'refused',
+    });
+    expect(grants.grant('ses_a', 'external_directory', ['src/*'])).toEqual({
+      ok: false,
+      reason: 'refused',
+    });
+    expect(replies()).toEqual([]);
+    // A stored `env *` (an older build, a hand edit) counts for nothing.
+    stopAll();
+    sent = [];
+    saved = [grant('ses_a', 'shell', ['env *', 'cat *'])];
+    startAll();
+    ask('per_env', { resources: ['env sh p.sh'] });
+    ask('per_brace', { resources: ['cat {/,}etc/shadow'] });
+    ask('per_brace2', { resources: ['cat {~,x}/.ssh/id_rsa'] });
+    ask('per_brace3', { resources: ['cat .{.,}/secret'] });
+    ask('per_cat', { resources: ['cat a.txt'] });
+    await flush();
+    expect(replies()).toEqual(['per_cat once']);
+    expect(store.permissions().map((request) => request.id)).toEqual(
+      expect.arrayContaining(['per_env', 'per_brace', 'per_brace2', 'per_brace3']),
+    );
   });
 
   it('a grant covers no word that leaves the workspace or names a path from the root', async () => {

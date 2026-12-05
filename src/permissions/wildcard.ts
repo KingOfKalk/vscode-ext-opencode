@@ -19,12 +19,15 @@
 //   `cat *` or `npm test *`;
 // - for every action other than `read` and `edit` (whose resources are paths OpenCode made
 //   relative to the workspace), a resource with a shell metacharacter (`;`, `&`, `|`, a backtick,
-//   `$`, `(`, `)`, `<`, `>`, `\`, `%`) matches only a pattern without wildcards that equals it: a
-//   granted `npm test *` covers `npm test --watch`, not `npm test; rm -rf ~` nor `npm test $(…)`;
+//   `$`, `(`, `)`, `<`, `>`, `\`, `%`, and the braces of brace expansion) matches only a pattern
+//   without wildcards that equals it: a granted `npm test *` covers `npm test --watch`, not
+//   `npm test; rm -rf ~`, `npm test $(…)` nor `cat {/,}etc/shadow` under `cat *`;
 // - a resource or pattern longer than `MAX_PATTERN_LENGTH`, an empty one, and a request without
 //   resources match nothing.
 // A shell request is checked against its whole command too (grants.ts): OpenCode leaves parts of
-// it out of `resources` (`cd`, declarations such as `export X=1;`).
+// it out of `resources` (`cd`, declarations such as `export X=1;`). A shell pattern or command
+// that starts with a command runner, shell or interpreter (`env`, `sh`, `python3`; OpenCode gives
+// them arity 1) is never granted or covered (`startsWithRunner`).
 // No regular expression is built from a pattern: the match is a loop, linear in the resource for
 // a pattern without `*` and at most resource × pattern with one.
 
@@ -50,7 +53,7 @@ const PARENT_IN_WORD = /(?:^|[/\\\s=:'"])\.\.(?:$|[/\\\s'"])/;
 const ROOTED_WORD = /(?:^|[\s=:'"])(?:-[A-Za-z0-9-]*)?(?:[/\\~]|[A-Za-z]:)/;
 
 /** What a shell reads as more than a word of the command. */
-export const SHELL_META = /[;&|`$()<>\\%]/;
+export const SHELL_META = /[;&|`$()<>\\%{}]/;
 
 /** The actions whose resources are paths relative to the workspace (2.4.1–2.4.3). */
 const PATH_ACTIONS: ReadonlySet<string> = new Set(['read', 'edit']);
@@ -146,16 +149,106 @@ export function isBroad(pattern: string): boolean {
   return /[*?]/.test(pattern) && /^[\s*?/\\.]*$/.test(pattern);
 }
 
-/** A literal word of a shell pattern: no blank, quote, wildcard or backslash. */
-const LITERAL_WORDS = /^[^\s"'`*?\\]+(?: [^\s"'`*?\\]+)*$/;
+/** Literal words of a shell pattern: no blank, quote, wildcard, backslash or brace. */
+const LITERAL_WORDS = /^[^\s"'`*?\\{}]+(?: [^\s"'`*?\\{}]+)*$/;
+
+/**
+ * Commands that run another command, a shell, a script or code they are given (#86): OpenCode
+ * gives them arity 1, so `env sh p.sh` is one resource that `env *` covers. No shell grant names
+ * one, and no shell request that starts with one is covered.
+ */
+const RUNNERS: ReadonlySet<string> = new Set([
+  '!',
+  '.',
+  'awk',
+  'bash',
+  'builtin',
+  'bun',
+  'bunx',
+  'busybox',
+  'chroot',
+  'cmd',
+  'command',
+  'coproc',
+  'csh',
+  'dash',
+  'deno',
+  'doas',
+  'env',
+  'eval',
+  'exec',
+  'fish',
+  'flock',
+  'gawk',
+  'ionice',
+  'ksh',
+  'lua',
+  'mawk',
+  'nawk',
+  'nice',
+  'node',
+  'nodejs',
+  'nohup',
+  'npx',
+  'osascript',
+  'perl',
+  'php',
+  'pnpx',
+  'powershell',
+  'pwsh',
+  'python',
+  'ruby',
+  'script',
+  'setsid',
+  'sh',
+  'source',
+  'ssh',
+  'stdbuf',
+  'su',
+  'sudo',
+  'tcsh',
+  'time',
+  'timeout',
+  'unbuffer',
+  'watch',
+  'xargs',
+  'zsh',
+]);
+
+/**
+ * The name a command word runs as, for `RUNNERS`: without quotes and backslashes, its base name
+ * (after the last `/` or `\`), in lower case (stricter than the shell on a case-sensitive file
+ * system), without an `.exe`, `.cmd`, `.bat` or `.com` ending and without a version at its end
+ * (`python3.12`, `node22`, `pwsh-7` → `python`, `node`, `pwsh`). `.` stays `.`.
+ */
+export function commandName(word: string): string {
+  const parts = word.replace(/["']/g, '').split(/[/\\]/);
+  const base = (parts.at(-1) ?? '').toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+  const name = base.replace(/[-_.]?[\d.]+$/, '');
+  return name === '' ? base : name;
+}
+
+/**
+ * Whether a shell command or pattern starts with a word no grant may cover: a command runner,
+ * shell, script loader or interpreter (`RUNNERS`, by `commandName`), a variable assignment
+ * (`X=1 …`), or a word without a name (empty, or only digits and dots other than `.`).
+ */
+export function startsWithRunner(command: string): boolean {
+  const [first = ''] = command.trimStart().split(/\s/, 1);
+  if (first.includes('=')) return true;
+  const name = commandName(first);
+  return RUNNERS.has(name) || (name !== '.' && /^[\d.]*$/.test(name));
+}
 
 /**
  * Whether "Allow for this session" may grant a shell pattern (#86): one without a wildcard (it
  * covers only the same command), or literal words and a single trailing ` *` (`npm test *`: the
- * command with any arguments). Not `*`, `"*" *`, `*"" *` or `git "*" *`: their reach is not what
- * the card seems to say.
+ * command with any arguments). Not `*`, `"*" *`, `*"" *`, `git "*" *` or `{env,} *`: their reach
+ * is not what the card seems to say. Never one that starts with a command runner (`env *`,
+ * `sh *`, `python3 *`; `startsWithRunner`).
  */
 export function isNarrowShellPattern(pattern: string): boolean {
+  if (startsWithRunner(pattern)) return false;
   if (!hasWildcard(pattern)) return true;
   return pattern.endsWith(' *') && LITERAL_WORDS.test(pattern.slice(0, -2));
 }

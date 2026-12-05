@@ -44,6 +44,7 @@ import {
   isNarrowShellPattern,
   MAX_PATTERN_LENGTH,
   SHELL_META,
+  startsWithRunner,
 } from './wildcard';
 
 /** At most this many actions (tools) per session have a grant. */
@@ -234,7 +235,8 @@ export function cardGrantPatterns(requests: readonly PermissionRequest[]): strin
 /**
  * Whether a shell request is all of its tool call's command: one resource, the same text as the
  * command, no shell metacharacter or control character in the command, no working directory of
- * its own. Else OpenCode checked only part of what runs (a `cd`, `export X=1;`).
+ * its own, not started by a command runner (`env sh p.sh`, `startsWithRunner`). Else OpenCode
+ * checked only part of what runs (a `cd`, `export X=1;`, what `env` runs).
  */
 export function isWholeShellCommand(
   store: { messages(sessionID: string): readonly Message[] },
@@ -247,6 +249,7 @@ export function isWholeShellCommand(
   const { command } = input;
   if (command.length > MAX_PATTERN_LENGTH) return false;
   if (SHELL_META.test(command) || hasUnsafeCharacter(command)) return false;
+  if (startsWithRunner(command)) return false;
   return command.trim() === resource.trim();
 }
 
@@ -330,9 +333,11 @@ export class SessionGrants {
     const command = shell ? shellInputOf(this.deps.store, request)?.command : undefined;
     const kept = this.checked.get(request.id);
     if (kept?.version === this.version && kept.command === command) return kept.covered;
-    const covered =
-      (!shell || isWholeShellCommand(this.deps.store, request)) &&
-      coversAll(request.action, patterns, request.resources);
+    // Shell patterns are checked again: only narrow ones count, whatever the workspace state holds.
+    const covered = shell
+      ? isWholeShellCommand(this.deps.store, request) &&
+        coversAll(request.action, patterns.filter(isNarrowShellPattern), request.resources)
+      : coversAll(request.action, patterns, request.resources);
     if (this.checked.size >= MAX_CHECKED) this.checked.clear();
     this.checked.set(request.id, { version: this.version, command, covered });
     return covered;
@@ -367,8 +372,10 @@ export class SessionGrants {
     if (
       !SESSION_ID.test(sessionID) ||
       !isGrantAction(action) ||
+      NEVER_GRANTED.has(action) ||
       patterns.length === 0 ||
-      !patterns.every(isGrantPattern)
+      !patterns.every(isGrantPattern) ||
+      (action === SHELL && !patterns.every(isNarrowShellPattern))
     ) {
       return { ok: false, reason: 'refused' };
     }

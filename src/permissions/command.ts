@@ -29,13 +29,18 @@ export interface ShellInput {
   workdir?: unknown;
 }
 
+/** The names a call of the shell tool has (`shell`, and `bash` the way models also call it). */
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['shell', 'bash']);
+
 /**
  * The whole command of a shell request, from its tool call's decoded input (`command`, or `cmd`
  * if that is all there is). Undefined while the input streams, without a tool call in the store,
- * or when `command` and `cmd` differ.
+ * for a call of another tool, or when `command` and `cmd` differ.
  */
 export function shellInputOf(store: Messages, request: PermissionRequest): ShellInput | undefined {
-  const input = toolCallOf(store, request)?.input;
+  const call = toolCallOf(store, request);
+  if (call === undefined || !SHELL_TOOLS.has(call.name)) return undefined;
+  const input = call.input;
   if (!isRecord(input)) return undefined;
   const { command, cmd } = input;
   const text = typeof command === 'string' ? command : typeof cmd === 'string' ? cmd : undefined;
