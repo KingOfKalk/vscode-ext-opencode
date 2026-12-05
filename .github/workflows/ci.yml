@@ -208,8 +208,10 @@ jobs:
         env:
           VERSION: ${{ steps.opencode.outputs.version }}
         run: node scripts/opencode.mjs "$VERSION"
+      # The tests take about a minute: a hang fails this step, and the summary still runs (#141).
       - name: Lifecycle tests
         id: lifecycle
+        timeout-minutes: 10
         env:
           OPENCODE_VERSION: ${{ steps.opencode.outputs.version }}
         run: >-

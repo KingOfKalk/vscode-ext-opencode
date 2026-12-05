@@ -13,6 +13,13 @@ export interface ProcessInfo {
   ppid: number;
   /** The command line, arguments separated by spaces. */
   command: string;
+  /**
+   * Windows: when the process was created, in 100 ns ticks (FILETIME), if Windows tells. Windows
+   * keeps the PID of the creator as `ppid` after the creator has gone, and gives that PID to a new
+   * process soon: only a process created after its parent is its child (issue #141). Linux and
+   * macOS hand an orphan to another live process, so `ppid` always names the real parent there.
+   */
+  created?: bigint;
 }
 
 /** Every live process. Slow on Windows (PowerShell starts, about 1 s): poll with `isAlive`. */
@@ -55,35 +62,43 @@ async function fromPs(): Promise<ProcessInfo[]> {
   return found;
 }
 
-async function fromCim(): Promise<ProcessInfo[]> {
-  const script =
-    '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
-    'Get-CimInstance Win32_Process | ' +
-    'Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress';
-  const { stdout } = await run(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
-  );
-  const parsed = JSON.parse(stdout) as
-    | {
-        ProcessId: number;
-        ParentProcessId: number;
-        Name: string | null;
-        CommandLine: string | null;
-      }[]
-    | {
-        ProcessId: number;
-        ParentProcessId: number;
-        Name: string | null;
-        CommandLine: string | null;
-      };
+/** The PowerShell script of `fromCim`: one JSON array (or one object) of the processes. */
+export const CIM_SCRIPT =
+  '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
+  'Get-CimInstance Win32_Process | ' +
+  'Select-Object ProcessId, ParentProcessId, Name, CommandLine, ' +
+  // As a string: the ticks need more than the 53 bits of a JSON number.
+  "@{ n = 'Created'; e = { if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc().ToString() } } } | " +
+  'ConvertTo-Json -Compress';
+
+interface CimProcess {
+  ProcessId: number;
+  ParentProcessId: number;
+  Name: string | null;
+  CommandLine: string | null;
+  Created?: string | null;
+}
+
+/** The output of CIM_SCRIPT as ProcessInfo: ConvertTo-Json writes a single process as an object. */
+export function parseCim(stdout: string): ProcessInfo[] {
+  if (stdout.trim() === '') return [];
+  const parsed = JSON.parse(stdout) as CimProcess[] | CimProcess;
   return (Array.isArray(parsed) ? parsed : [parsed]).map((entry) => ({
     pid: entry.ProcessId,
     ppid: entry.ParentProcessId,
     // A process of another user has no command line for us; its name is enough to tell it apart.
     command: entry.CommandLine ?? entry.Name ?? '',
+    ...(entry.Created ? { created: BigInt(entry.Created) } : {}),
   }));
+}
+
+async function fromCim(): Promise<ProcessInfo[]> {
+  const { stdout } = await run(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', CIM_SCRIPT],
+    { maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+  );
+  return parseCim(stdout);
 }
 
 /** Whether the process exists and is no zombie. Fast on every platform. */
@@ -105,18 +120,68 @@ export function isAlive(pid: number, platform: NodeJS.Platform = process.platfor
   }
 }
 
-/** The processes below `pid` in `list`, children first, then their children. */
-export function descendants(pid: number, list: readonly ProcessInfo[]): ProcessInfo[] {
+/**
+ * Whether `child` names `parent` as its parent and really is its child: on Windows (both with a
+ * creation time) only if it was created after `parent`; an older one was started by an earlier
+ * process with the same PID (issue #141).
+ */
+export function isChildOf(child: ProcessInfo, parent: ProcessInfo | number): boolean {
+  if (typeof parent === 'number') return child.ppid === parent;
+  if (child.ppid !== parent.pid || child.pid === parent.pid) return false;
+  if (parent.created === undefined) return true;
+  return child.created !== undefined && child.created >= parent.created;
+}
+
+/**
+ * The processes below `pid` in `list`, children first, then their children. A process that names
+ * a PID of the tree as its parent but is older than that process is not in the tree (issue #141):
+ * it goes to `stale`, if given.
+ */
+export function descendants(
+  pid: number,
+  list: readonly ProcessInfo[],
+  stale?: ProcessInfo[],
+): ProcessInfo[] {
+  const byPid = new Map(list.map((entry) => [entry.pid, entry]));
+  const children = new Map<number, ProcessInfo[]>();
+  for (const entry of list) {
+    const siblings = children.get(entry.ppid);
+    if (siblings) siblings.push(entry);
+    else children.set(entry.ppid, [entry]);
+  }
   const found: ProcessInfo[] = [];
-  let level = [pid];
-  const seen = new Set(level);
+  let level: (ProcessInfo | number)[] = [byPid.get(pid) ?? pid];
+  const seen = new Set([pid]);
   while (level.length > 0) {
-    const next = list.filter((entry) => level.includes(entry.ppid) && !seen.has(entry.pid));
-    for (const entry of next) seen.add(entry.pid);
+    const next: ProcessInfo[] = [];
+    for (const parent of level) {
+      const parentPid = typeof parent === 'number' ? parent : parent.pid;
+      for (const entry of children.get(parentPid) ?? []) {
+        if (seen.has(entry.pid)) continue;
+        if (isChildOf(entry, parent)) {
+          seen.add(entry.pid);
+          next.push(entry);
+        } else {
+          stale?.push(entry);
+        }
+      }
+    }
     found.push(...next);
-    level = next.map((entry) => entry.pid);
+    level = next;
   }
   return found;
+}
+
+/** One line per process for a test message: PID and command line, cut at 200 characters. */
+export function describeProcesses(list: readonly ProcessInfo[]): string {
+  if (list.length === 0) return 'none';
+  return list
+    .map((entry) => {
+      const command =
+        entry.command.length > 200 ? `${entry.command.slice(0, 200)}…` : entry.command;
+      return `${String(entry.pid)} ${command || '(no command line)'}`;
+    })
+    .join('\n');
 }
 
 /** Live processes whose command line contains `marker`, without the one that asks. */
