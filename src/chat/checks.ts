@@ -302,7 +302,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const request = message.request !== undefined;
         // The requests of a card go with Allow once and Save only, instead of one request (#98).
         const requests = message.requests !== undefined;
-        // The confirmation of commands the card does not list goes with "Allow all" only (#135).
+        // The confirmation of what the card does not show goes with "Allow all" and Save of the
+        // requests it names only (issue 135).
         const unlisted = message.unlisted !== undefined;
         // Feedback and the confirmed step go with a deny of a named request only.
         const denial = message.feedback !== undefined || message.step !== undefined;
@@ -318,7 +319,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (retried && action.arg !== 'message') ||
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
           (requests && (action.arg !== 'request' || request)) ||
-          (unlisted && (action !== WEBVIEW_ACTIONS.allowOnce || !requests)) ||
+          (unlisted &&
+            ((action !== WEBVIEW_ACTIONS.allowOnce && action !== WEBVIEW_ACTIONS.allowAndSave) ||
+              !requests)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
           (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||

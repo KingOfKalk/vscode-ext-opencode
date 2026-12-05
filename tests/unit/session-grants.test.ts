@@ -846,9 +846,7 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       for (const id of ids(249)) ask(id, lint);
       ask('per_250', { ...lint, input: { command: 'export X=1; npm run lint' } });
       expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual(notOffered);
-      expect(await broker.allowForSession('ses_a', [...ids(249), 'per_250'])).toEqual(
-        notOffered,
-      );
+      expect(await broker.allowForSession('ses_a', [...ids(249), 'per_250'])).toEqual(notOffered);
       expect(sent).toEqual([]);
       expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
     });

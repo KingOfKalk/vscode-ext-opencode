@@ -57,7 +57,21 @@ export const STEP_ATTRIBUTE = 'data-step';
 const STEP = STEP_ATTRIBUTE;
 
 /** A step of a permission card: the deny step, or the confirmation of "Allow all" (issue 135). */
-type CardStep = 'deny' | 'allow';
+type CardStep = 'deny' | 'allow' | 'save';
+
+/**
+ * What a confirmation of "Allow all" or Save shows and answers (issue 135): the card's requests,
+ * how many of them the card does not show, and how many of its patterns.
+ */
+interface Confirmed {
+  requests: string[];
+  unlisted: number;
+  patterns: number;
+}
+
+/** A confirmation changed when this did: it shows it first, and its button waits again. */
+const confirmKey = (confirmed: Confirmed) =>
+  `${confirmed.requests.join(' ')}\n${String(confirmed.unlisted)}\n${String(confirmed.patterns)}`;
 
 /** The key of a card: it stays while the requests of a card of several come and go (#98). */
 export const cardKey = (item: ViewPending): string => item.key ?? item.id;
@@ -445,14 +459,16 @@ export function PermissionCard({
 }: CardProps) {
   const texts = strings.permission;
   const [feedback, setFeedback] = useState(() => draft ?? '');
-  /** The step open in place of the buttons: the deny step, or the confirmation of "Allow all". */
+  /** The step open in place of the buttons: the deny step, the confirmation of "Allow all" or Save. */
   const [step, setStep] = useState<CardStep | undefined>(undefined);
   const card = useRef<HTMLElement>(null);
   const stepRef = useRef<HTMLDivElement>(null);
   const feedbackField = useRef<HTMLTextAreaElement>(null);
-  const allowCancel = useRef<HTMLButtonElement>(null);
+  /** Cancel of a confirmation: it takes the focus (Enter there answers nothing). */
+  const confirmCancel = useRef<HTMLButtonElement>(null);
   const denyOpener = useRef<HTMLButtonElement>(null);
   const allowOpener = useRef<HTMLButtonElement>(null);
+  const saveOpener = useRef<HTMLButtonElement>(null);
   /**
    * The step that closed with the focus in it: its button in the row takes the focus back; `card`:
    * it closed by itself, the card takes it.
@@ -467,8 +483,18 @@ export function PermissionCard({
   const outside = item.step ?? [];
   const count = requests.length + outside.length;
   const withFeedback = feedback.trim() !== '';
-  /** The commands of a shell card that it does not list: "Allow all" asks first (issue 135). */
-  const unlisted = several ? (item.moreCommands ?? 0) : 0;
+  /**
+   * The requests the card does not show (issue 135): "Allow all" and Save ask first. The user never
+   * allows or saves what the card did not show.
+   */
+  const unlisted = item.unlisted ?? 0;
+  /** The patterns of Save the card does not show ("and N more"): Save asks first too. */
+  const unlistedPatterns = item.canSave ? (item.morePatterns ?? 0) : 0;
+  /** Whether a confirmation is still needed: what it would answer is not all shown. */
+  const needs = (which: CardStep | undefined) =>
+    which === 'allow'
+      ? unlisted > 0
+      : which === 'save' && item.canSave === true && unlisted + unlistedPatterns > 0;
   // The request IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const hintID = `oc-deny-hint-${item.id}`;
   const headingID = `oc-deny-heading-${item.id}`;
@@ -494,27 +520,32 @@ export function PermissionCard({
   /** The requests a deny from the step rejects: the card's and the others of its step. */
   const stepIDs = [...requests, ...outside.map((other) => other.id)];
   /**
-   * What the confirmation of "Allow all" shows and allows: the card's requests and the commands it
-   * did not list when it opened, or when they last changed (issue 135). Requests that come later
-   * are not allowed by it: the confirmation shows them first, and its button waits again.
+   * What a confirmation shows and answers: the card's requests and what it did not show when it
+   * opened, or when they last changed (issue 135). Requests that come later are not answered by
+   * it: the confirmation shows them first, and its button waits again.
    */
-  const [confirm, setConfirm] = useState<{ requests: string[]; unlisted: number } | undefined>();
+  const [confirm, setConfirm] = useState<Confirmed | undefined>();
+  const shown: Confirmed = { requests, unlisted, patterns: unlistedPatterns };
   // The step's button waits a moment after the step opened or what it answers changed: a double
   // click, a held key or keybinding does not answer at once, nor what the user had no time to see.
   const denySettling = useSettling(step === 'deny', stepIDs.join(' '));
-  const confirmSettling = useSettling(step === 'allow', confirm?.requests.join(' ') ?? '');
+  const confirmSettling = useSettling(
+    step === 'allow' || step === 'save',
+    `${step ?? ''}\n${confirm === undefined ? '' : confirmKey(confirm)}`,
+  );
   /** Enter went down in the feedback field: its release denies (a held Enter from elsewhere does not). */
   const enterDown = useRef(false);
 
-  // A step takes the focus: the deny step in its feedback field, the confirmation of "Allow all" on
-  // Cancel (Enter there allows nothing). When it closes with the focus in it (Cancel, Escape), the
-  // button that opened it gets the focus back; when it closes by itself (the card lists every
-  // command again), the card takes it, never a button that answers.
+  // A step takes the focus: the deny step in its feedback field, a confirmation on Cancel (Enter
+  // there answers nothing). When it closes with the focus in it (Cancel, Escape), the button that
+  // opened it gets the focus back; when it closes by itself (the card shows all again), the card
+  // takes it, never a button that answers.
   useEffect(() => {
     if (step === 'deny') feedbackField.current?.focus();
-    else if (step === 'allow') allowCancel.current?.focus();
+    else if (step === 'allow' || step === 'save') confirmCancel.current?.focus();
     else if (closed.current === 'deny') denyOpener.current?.focus();
     else if (closed.current === 'allow') allowOpener.current?.focus();
+    else if (closed.current === 'save') saveOpener.current?.focus();
     else if (closed.current === 'card' && card.current) focusCard(card.current);
     closed.current = undefined;
   }, [step]);
@@ -525,14 +556,14 @@ export function PermissionCard({
     setStep(undefined);
   };
   useEffect(() => {
-    if (step !== 'allow') return;
-    // A card that lists every command again (its requests settled) needs no confirmation.
-    if (unlisted === 0) closeStep('itself');
+    if (step !== 'allow' && step !== 'save') return;
+    // A card that shows all again (its requests settled) needs no confirmation.
+    if (!needs(step)) closeStep('itself');
     // Requests came or went: the confirmation shows them, and its button waits again.
-    else if (confirm?.requests.join(' ') !== requests.join(' ') || confirm.unlisted !== unlisted) {
-      setConfirm({ requests, unlisted });
+    else if (confirm === undefined || confirmKey(confirm) !== confirmKey(shown)) {
+      setConfirm(shown);
     }
-  }, [requests.join(' '), unlisted, step]);
+  }, [confirmKey(shown), item.canSave, step]);
   // The first request of a card of several changes as its requests settle; the card stays (its key
   // is the card's, `ViewPending.key`). Only when the card goes does the focus move on.
   const firstID = useRef(item.id);
@@ -553,19 +584,48 @@ export function PermissionCard({
   /** Allow once or Save: the request, or all the requests of a card of several (#98). */
   const allow = (action: WebviewAction, extra: Record<string, unknown> = {}) =>
     post(action, several ? { requests, ...extra } : { request: item.id });
-  /** "Allow all" of the row: on a card that does not list every command, its confirmation first. */
-  const allowAll = () => {
+  /** "Allow all" or Save of the row: on a card that does not show all, its confirmation first. */
+  const answerOrConfirm = (which: 'allow' | 'save') => {
     if (inert) return;
-    if (unlisted > 0) {
-      setConfirm({ requests, unlisted });
-      setStep('allow');
-    } else allow(WEBVIEW_ACTIONS.allowOnce);
+    if (needs(which)) {
+      setConfirm(shown);
+      setStep(which);
+    } else allow(which === 'allow' ? WEBVIEW_ACTIONS.allowOnce : WEBVIEW_ACTIONS.allowAndSave);
   };
-  /** The confirmed "Allow all": only the requests the confirmation shows, once it has settled. */
-  const allowConfirmed = () => {
-    if (inert || step !== 'allow' || confirmSettling || confirm === undefined) return;
-    post(WEBVIEW_ACTIONS.allowOnce, { requests: confirm.requests, unlisted: true });
+  /** The confirmed answer: only the requests the confirmation shows, once it has settled. */
+  const confirmed = () => {
+    if (inert || confirmSettling || confirm === undefined) return;
+    if (step !== 'allow' && step !== 'save') return;
+    const action = step === 'allow' ? WEBVIEW_ACTIONS.allowOnce : WEBVIEW_ACTIONS.allowAndSave;
+    post(action, { requests: confirm.requests, unlisted: true });
   };
+  /** "3 commands are not shown." or "3 requests are not shown." */
+  const unlistedText = (count: number) =>
+    item.commands === undefined
+      ? format(count === 1 ? texts.unlistedRequestsOne : texts.unlistedRequests, String(count))
+      : format(count === 1 ? texts.unlistedCommandsOne : texts.unlistedCommands, String(count));
+  const confirmation = confirm ?? shown;
+  const confirmText = [
+    step === 'save' && confirmation.patterns > 0
+      ? format(
+          confirmation.patterns === 1 ? texts.unlistedPatternsOne : texts.unlistedPatterns,
+          String(confirmation.patterns),
+        )
+      : '',
+    confirmation.unlisted > 0 ? unlistedText(confirmation.unlisted) : '',
+    step === 'save' ? texts.saveAnyway : texts.allowAnyway,
+  ]
+    .filter((sentence) => sentence !== '')
+    .join(' ');
+  const confirmCount = String(confirmation.requests.length);
+  const confirmLabel =
+    step === 'save'
+      ? several
+        ? format(texts.saveAllConfirmed, confirmCount)
+        : texts.allowAndSave
+      : several
+        ? format(texts.allowAllConfirmed, confirmCount)
+        : texts.allowOnce;
   const openDeny = () => {
     if (inert) return;
     // The host takes at most `MAX_STEP` confirmed requests (checks.ts): say why nothing happens.
@@ -626,7 +686,7 @@ export function PermissionCard({
           ? 'sending'
           : step === 'deny'
             ? 'denying'
-            : step === 'allow'
+            : step === 'allow' || step === 'save'
               ? 'confirming'
               : undefined,
       )}
@@ -848,42 +908,55 @@ export function PermissionCard({
             </button>
           </div>
         </div>
-      ) : step === 'allow' ? (
+      ) : step === 'allow' || step === 'save' ? (
+        // The confirmation of "Allow all" or Save (issue 135): one look, its own element IDs.
         <div
-          {...elementProps('chat.permission-allow-confirm')}
+          {...elementProps(
+            step === 'allow' ? 'chat.permission-allow-confirm' : 'chat.permission-save-confirm',
+          )}
           ref={stepRef}
-          class="oc-card-step oc-card-step-allow"
+          class="oc-card-step oc-card-step-confirm"
           role="group"
           aria-labelledby={confirmID}
-          {...{ [STEP]: 'allow' }}
+          {...{ [STEP]: step }}
         >
           <p
-            {...elementProps('chat.permission-allow-confirm-text')}
+            {...elementProps(
+              step === 'allow'
+                ? 'chat.permission-allow-confirm-text'
+                : 'chat.permission-save-confirm-text',
+            )}
             class="oc-card-step-heading"
             id={confirmID}
           >
-            {format(
-              (confirm?.unlisted ?? unlisted) === 1
-                ? texts.confirmUnlistedOne
-                : texts.confirmUnlisted,
-              String(confirm?.unlisted ?? unlisted),
-            )}
+            {confirmText}
           </p>
-          <div {...elementProps('chat.permission-allow-confirm-actions')} class="oc-card-actions">
+          <div
+            {...elementProps(
+              step === 'allow'
+                ? 'chat.permission-allow-confirm-actions'
+                : 'chat.permission-save-confirm-actions',
+            )}
+            class="oc-card-actions"
+          >
             <button
               {...elementProps(
-                'chat.permission-allow-confirmed',
+                step === 'allow'
+                  ? 'chat.permission-allow-confirmed'
+                  : 'chat.permission-save-confirmed',
                 confirmSettling ? 'settling' : undefined,
               )}
               {...button(inert || confirmSettling)}
-              {...{ [ANSWER]: 'allowOnce' }}
-              onClick={allowConfirmed}
+              {...{ [ANSWER]: step === 'allow' ? 'allowOnce' : 'allowAndSave' }}
+              onClick={confirmed}
             >
-              {format(texts.allowAllConfirmed, String((confirm?.requests ?? requests).length))}
+              {confirmLabel}
             </button>
             <button
-              {...elementProps('chat.permission-allow-cancel')}
-              ref={allowCancel}
+              {...elementProps(
+                step === 'allow' ? 'chat.permission-allow-cancel' : 'chat.permission-save-cancel',
+              )}
+              ref={confirmCancel}
               class="oc-button oc-secondary-button"
               type="button"
               onClick={() => closeStep()}
@@ -899,7 +972,7 @@ export function PermissionCard({
             {...button(inert)}
             ref={allowOpener}
             {...{ [ANSWER]: 'allowOnce' }}
-            onClick={allowAll}
+            onClick={() => answerOrConfirm('allow')}
           >
             {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
           </button>
@@ -927,8 +1000,9 @@ export function PermissionCard({
               {...button(inert)}
               class="oc-button oc-secondary-button"
               title={texts.saveTooltip}
+              ref={saveOpener}
               {...{ [ANSWER]: 'allowAndSave' }}
-              onClick={() => allow(WEBVIEW_ACTIONS.allowAndSave)}
+              onClick={() => answerOrConfirm('save')}
             >
               {texts.allowAndSave}
             </button>

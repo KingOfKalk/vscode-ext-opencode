@@ -582,13 +582,28 @@ export const readCard = (
     key: 'card-read',
     action: 'read',
     targets: targets.slice(0, 200),
-    ...(n > 200 ? { moreTargets: n - 200 } : {}),
+    ...(n > 200 ? { moreTargets: n - 200, unlisted: n - 200 } : {}),
     ...(n > 1
       ? { group: Array.from({ length: n - 1 }, (_, index) => `per_r${String(index + 2)}`) }
       : {}),
     ...extra,
   };
 };
+
+/**
+ * A card of `n` reads that offers Save, each with a pattern of its own (issue 135): the first 200
+ * patterns, then "and N more"; from 201 on, Save asks first.
+ */
+export const savingCard = (n: number): ViewPending =>
+  readCard(n, (index) => `src/dir-${String(index)}/index.ts`, {
+    key: 'card-save',
+    canSave: true,
+    patterns: Array.from(
+      { length: Math.min(n, 200) },
+      (_, index) => `src/dir-${String(index + 1)}/*`,
+    ),
+    ...(n > 200 ? { morePatterns: n - 200 } : {}),
+  });
 
 /** The n-th request of a list, each of its own step (another `id` than `card`). */
 const stepCard = (n: number): ViewPending => ({ ...card(n), id: `per_s${String(n)}` });
@@ -621,7 +636,7 @@ export const shellCard = (n: number, extra: Partial<ViewPending> = {}): ViewPend
       { length: Math.min(n, 200) },
       (_, index) => `npm run task-${String(index)}`,
     ),
-    ...(n > 200 ? { moreTargets: n - 200, moreCommands: n - 200 } : {}),
+    ...(n > 200 ? { moreTargets: n - 200, moreCommands: n - 200, unlisted: n - 200 } : {}),
     commands,
     commandsAlso: count(0),
     ...(count(1) > 0 ? { commandsMissing: count(1) } : {}),
@@ -811,6 +826,9 @@ export const SHELL_PENDING: { label: string; pending: ViewPending[] }[] = [
   { label: 'a shell card of 1000 commands', pending: [shellCard(1000)] },
 ];
 
+/** A card of 1000 reads that saves 1000 patterns, 800 of them not shown (issue 135). */
+const SAVING = savingCard(1000);
+
 const shellPending: Fixture = {
   name: 'shell-pending',
   steps: [
@@ -824,6 +842,19 @@ const shellPending: Fixture = {
         await openCardStep(page, 'allow');
         await expect(page.locator('[data-oc-id="chat.permission-allow-confirm-text"]')).toHaveText(
           '800 commands are not shown. Allow all anyway?',
+        );
+      },
+    },
+    {
+      label: 'a card of 1000 reads that saves 1000 patterns',
+      message: pendingMessage([SAVING], false),
+    },
+    {
+      label: 'Save of 1000 patterns, 800 not shown, asks first (#135)',
+      act: async (page) => {
+        await openCardStep(page, 'save');
+        await expect(page.locator('[data-oc-id="chat.permission-save-confirm-text"]')).toHaveText(
+          '800 patterns are not shown. 800 requests are not shown. Save anyway?',
         );
       },
     },
@@ -1651,10 +1682,10 @@ const formOf = (id: string, n: number): ViewPending => ({
 
 /**
  * A step of a card, opened in place of its buttons (#135): the deny step of the first permission
- * card, the dismiss step of the last form card, or the confirmation of "Allow all" of the first
- * permission card (on a shell card that lists fewer commands than it allows).
+ * card, the dismiss step of the last form card, or the confirmation of "Allow all" or Save of the
+ * first permission card (on a card that does not show all it answers).
  */
-export type CardStepOpen = 'deny' | 'dismiss' | 'allow';
+export type CardStepOpen = 'deny' | 'dismiss' | 'allow' | 'save';
 
 /** Opens `step` as a click does, and waits until it has the focus. */
 export async function openCardStep(page: Page, step: CardStepOpen): Promise<void> {
@@ -1671,9 +1702,12 @@ export async function openCardStep(page: Page, step: CardStepOpen): Promise<void
   if (step === 'deny') {
     await card.getByRole('button', { name: 'Deny...' }).click();
     await expect(page.locator('[data-oc-id="chat.permission-feedback"]')).toBeFocused();
-  } else {
+  } else if (step === 'allow') {
     await card.locator('[data-oc-id="chat.permission-allow-all"]').click();
     await expect(page.locator('[data-oc-id="chat.permission-allow-cancel"]')).toBeFocused();
+  } else {
+    await card.locator('[data-oc-id="chat.permission-save"]').click();
+    await expect(page.locator('[data-oc-id="chat.permission-save-cancel"]')).toBeFocused();
   }
 }
 
@@ -1681,7 +1715,8 @@ export async function openCardStep(page: Page, step: CardStepOpen): Promise<void
  * The states of the pending list for the focus ring check (#117), on top of `MANY_PENDING`: every
  * control of every card is focused at the list's top and bottom edge (chat.spec.ts). `step` opens
  * a step of a card first (#135): the deny step of a card whose step has other requests, the
- * dismiss step of a question, the confirmation of "Allow all" of 1000 shell commands.
+ * dismiss step of a question, the confirmations of "Allow all" of 1000 shell commands and of Save
+ * of 1000 patterns.
  */
 export const FOCUS_RING_STATES: { label: string; pending: ViewPending[]; step?: CardStepOpen }[] = [
   { label: 'a form with every type of field and a question', pending: [FORM, QUESTION] },
@@ -1699,6 +1734,7 @@ export const FOCUS_RING_STATES: { label: string; pending: ViewPending[]; step?: 
     pending: [shellCard(1000)],
     step: 'allow',
   },
+  { label: 'the confirmation of Save of 1000 patterns', pending: [SAVING], step: 'save' },
 ];
 
 const answeredQuestions = tool({

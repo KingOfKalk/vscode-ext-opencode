@@ -1353,7 +1353,7 @@ describe('ChatEditors', () => {
       expect(replies).toEqual([]);
     });
 
-    it('#135: the confirmation of commands the card does not list goes to the broker from the webview only', async () => {
+    it('#135: the confirmation of what the card does not show goes to the broker from the webview only', async () => {
       const calls: unknown[] = [];
       editors.dispose();
       editors = new ChatEditors({
@@ -1388,7 +1388,7 @@ describe('ChatEditors', () => {
       // Straight to the broker, not through the command: a command anyone may run with any
       // arguments (a keybinding's `args`, another extension) never confirms.
       expect(mock.executed.some(([command]) => command === COMMANDS.pendingAllowOnce)).toBe(false);
-      // The confirmation with Save, from the webview: the checks drop it, nothing goes.
+      // The confirmation of Save, from the webview: the same, as `always`.
       chat.receive({
         type: 'command',
         sessionID: 'ses_a',
@@ -1397,6 +1397,9 @@ describe('ChatEditors', () => {
         unlisted: true,
       });
       await settle();
+      expect(mock.executed.some(([command]) => command === COMMANDS.pendingAllowAndSave)).toBe(
+        false,
+      );
       // The command with `unlisted: true`, without it, with anything but `true`, and with Save:
       // not confirmed.
       await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
@@ -1414,6 +1417,7 @@ describe('ChatEditors', () => {
       });
       expect(calls).toEqual([
         ['ses_a', ['per_1', 'per_2'], 'once', { unlisted: true }],
+        ['ses_a', ['per_2'], 'always', { unlisted: true }],
         ['ses_a', ['per_1', 'per_2'], 'once', {}],
         ['ses_a', ['per_1'], 'once', {}],
         ['ses_a', ['per_1'], 'once', {}],

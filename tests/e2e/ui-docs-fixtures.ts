@@ -22,6 +22,7 @@ import {
   LONG_TAIL_COMMAND,
   QUESTION,
   readCard,
+  savingCard,
   type Step,
 } from './fixtures';
 
@@ -669,6 +670,7 @@ export const PERMISSION_ALLOW_CONFIRM: Step[] = [
           group: Array.from({ length: 202 }, (_, index) => `per_${String(index + 2)}`),
           targets: Array.from({ length: 200 }, (_, index) => `npm run task-${String(index)}`),
           moreTargets: 3,
+          unlisted: 3,
           patterns: undefined,
           canGrant: undefined,
           canSave: undefined,
@@ -692,6 +694,33 @@ export const PERMISSION_ALLOW_CONFIRM: Step[] = [
       await page.locator('[data-oc-id="chat.permission-allow-all"]').click();
       await expect(page.locator('[data-oc-id="chat.permission-allow-confirm"]')).toBeVisible();
       // The mouse away from the confirmation: its Allow all is at rest.
+      await page.mouse.move(0, 0);
+    },
+  },
+];
+
+/**
+ * Save of a card of 205 reads with a pattern each, which lists 200 patterns and 200 targets (issue
+ * 135): its confirmation in place of the buttons.
+ */
+export const PERMISSION_SAVE_CONFIRM: Step[] = [
+  send(
+    'a card of 205 reads that saves 205 patterns',
+    init({
+      session: waiting([savingCard(205)]),
+      messages: [
+        user('msg_1', 'Read the sources'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Save was clicked',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.permission-save"]').click();
+      await expect(page.locator('[data-oc-id="chat.permission-save-confirm"]')).toBeVisible();
+      await page.locator('[data-oc-id="chat.permission-save-confirm"]').scrollIntoViewIfNeeded();
+      // The mouse away from the confirmation: its Save all is at rest.
       await page.mouse.move(0, 0);
     },
   },

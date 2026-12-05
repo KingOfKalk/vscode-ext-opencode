@@ -738,6 +738,63 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(grantOf().canGrant).toBe(true);
       });
 
+      it('says how many requests a card does not show (issue 135): shell by commands, other tools by targets; 0, 1, 200, 201 and 1000', () => {
+        const unlistedOf = (store: SessionStore) =>
+          pendingOf(store).map(({ id, unlisted, moreTargets, moreCommands, canGrant }) => ({
+            id,
+            unlisted,
+            moreTargets,
+            moreCommands,
+            canGrant,
+          }));
+        // Reads: 200 targets all shown; the 201st is not.
+        const reads = storeWith('T');
+        expect(unlistedOf(reads)).toEqual([]);
+        for (let index = 1; index <= 200; index++) {
+          reads.applyEvent(read(`per_${String(index)}`, `f${String(index)}.ts`));
+        }
+        expect(unlistedOf(reads)).toEqual([
+          {
+            id: 'per_1',
+            unlisted: undefined,
+            moreTargets: undefined,
+            moreCommands: undefined,
+            canGrant: true,
+          },
+        ]);
+        reads.applyEvent(read('per_201', 'f201.ts'));
+        expect(unlistedOf(reads)[0]).toMatchObject({
+          unlisted: 1,
+          moreTargets: 1,
+          canGrant: undefined,
+        });
+        for (let index = 202; index <= 1000; index++) {
+          reads.applyEvent(read(`per_${String(index)}`, `f${String(index)}.ts`));
+        }
+        expect(unlistedOf(reads)[0]).toMatchObject({ unlisted: 800, moreTargets: 800 });
+        // Fewer than 200 requests, but one of two targets after the 200th: not shown in full.
+        const pairs = storeWith('T');
+        for (let index = 1; index <= 199; index++) {
+          pairs.applyEvent(read(`per_${String(index)}`, `f${String(index)}.ts`));
+        }
+        pairs.applyEvent(read('per_200', 'a.ts', 'msg_s1', { resources: ['a.ts', 'b.ts'] }));
+        expect(unlistedOf(pairs)[0]).toMatchObject({ unlisted: 1, moreTargets: 1 });
+        // Shell: the commands of the first 200 requests.
+        const shell = storeWith('T');
+        const command = (index: number) =>
+          asked(`per_${String(index)}`, {
+            action: 'shell',
+            resources: [`task ${String(index)}`],
+            source: source('msg_s1', `call_${String(index)}`),
+          });
+        for (let index = 1; index <= 200; index++) shell.applyEvent(command(index));
+        expect(unlistedOf(shell)[0]?.unlisted).toBeUndefined();
+        shell.applyEvent(command(201));
+        expect(unlistedOf(shell)[0]).toMatchObject({ unlisted: 1, moreCommands: 1 });
+        for (let index = 202; index <= 1000; index++) shell.applyEvent(command(index));
+        expect(unlistedOf(shell)[0]).toMatchObject({ unlisted: 800, moreCommands: 800 });
+      });
+
       it('mixed steps, tools and subagents: a card each, in the order of their first request; the step names the other cards', () => {
         const store = storeWith('T');
         store.applyEvent(

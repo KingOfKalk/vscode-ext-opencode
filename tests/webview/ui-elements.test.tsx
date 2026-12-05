@@ -301,8 +301,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   },
   // Connected, four requests (the count): a card with everything, its deny step open with the
-  // other request of its step (denying), the confirmation of "Allow all" of a shell card that
-  // lists fewer commands than it allows (confirming), the dismiss step of the questions
+  // other request of its step (denying), the confirmations of "Allow all" of a shell card that
+  // lists fewer commands than it allows and of Save of a card that lists fewer patterns
+  // (confirming), the dismiss step of the questions
   // (dismissing), then the answers on their way (sending).
   {
     type: 'patch',
@@ -350,6 +351,10 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           group: ['per_5'],
           targets: ['a.ts', 'b.ts'],
           moreTargets: 3,
+          unlisted: 3,
+          canSave: true,
+          patterns: ['src/*'],
+          morePatterns: 2,
         },
         // A shell card of several (#138): a whole command that runs more than OpenCode asks
         // about, in a folder, cut, with a hidden character, an input key the shell tool
@@ -380,6 +385,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           commandsAlso: 1,
           commandsMissing: 1,
           moreCommands: 1,
+          unlisted: 1,
         },
         QUESTIONS,
         FORM,
@@ -390,6 +396,10 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   () =>
     document
       .querySelector<HTMLElement>('[data-request="per_6"] [data-oc-id="chat.permission-allow-all"]')
+      ?.click(),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="per_4"] [data-oc-id="chat.permission-save"]')
       ?.click(),
   () =>
     document

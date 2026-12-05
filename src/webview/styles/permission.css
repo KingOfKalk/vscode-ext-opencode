@@ -1,8 +1,8 @@
 /*
  * The permission cards of the pending area (SPEC-PERM-02, -08): the tool and its targets, the
- * patterns "Save for this project" saves, and the answers; the deny step and the confirmation of
- * "Allow all" in a card (#135); and the note a tool call keeps in the history when its request went
- * without an answer from here.
+ * patterns "Save for this project" saves, and the answers; the deny step and the confirmations of
+ * "Allow all" and Save in a card (#135); and the note a tool call keeps in the history when its
+ * request went without an answer from here.
  */
 
 /*
@@ -197,9 +197,9 @@
 }
 
 /*
- * A step of a card in place of its buttons (#135): the deny or dismiss step and the confirmation of
- * "Allow all", set off by a bar on the left, red for a deny or dismiss, the warning colour for the
- * confirmation. No background of its own: its controls keep the focus ring of the pending area.
+ * A step of a card in place of its buttons (#135): the deny or dismiss step and the confirmations of
+ * "Allow all" and Save, set off by a bar on the left, red for a deny or dismiss, the warning colour
+ * for a confirmation. No background of its own: its controls keep the focus ring of the pending area.
  */
 .oc-card-step {
   display: flex;
@@ -216,7 +216,7 @@
   }
 }
 
-.oc-card-step-allow {
+.oc-card-step-confirm {
   border-left-color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 }
 

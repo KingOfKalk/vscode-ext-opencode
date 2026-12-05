@@ -167,6 +167,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.pending-area',
   },
   {
+    name: 'permission-save-confirm',
+    state: 'Save of a card of 205 patterns asks first: 5 patterns and 5 requests are not shown',
+    steps: states.PERMISSION_SAVE_CONFIRM,
+    scope: 'chat.pending-area',
+  },
+  {
     name: 'permission-sending',
     state: 'a reply is on its way',
     steps: states.PERMISSION_SENDING,

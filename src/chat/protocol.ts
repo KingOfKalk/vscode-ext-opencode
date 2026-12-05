@@ -311,15 +311,26 @@ export interface PermissionStrings {
   /** Allow and save from the Command Palette on a card that offers no Save. */
   saveNotOffered: string;
   /**
-   * "{0} commands are not shown. Allow all anyway?": the confirmation of "Allow all" on a shell
-   * card that lists fewer commands than it allows (more than 200 requests, #135).
+   * The confirmations of "Allow all" and Save on a card that does not show all it answers (issue
+   * 135): "{0} commands are not shown." (a shell card), "{0} requests are not shown." (another
+   * card), "{0} patterns are not shown." (Save), each with its form for one; then "Allow all
+   * anyway?" or "Save anyway?". Whole sentences, joined with a space.
    */
-  confirmUnlisted: string;
-  /** "1 command is not shown. Allow all anyway?": the same for one command. */
-  confirmUnlistedOne: string;
-  /** "Allow all {0}": the button of that confirmation, with the number of requests it allows. */
+  unlistedCommands: string;
+  unlistedCommandsOne: string;
+  unlistedRequests: string;
+  unlistedRequestsOne: string;
+  unlistedPatterns: string;
+  unlistedPatternsOne: string;
+  allowAnyway: string;
+  saveAnyway: string;
+  /**
+   * "Allow all {0}", "Save all {0}": the buttons of those confirmations on a card of several, with
+   * the number of requests they answer.
+   */
   allowAllConfirmed: string;
-  /** Cancel of a step in the card: the deny step, the confirmation of "Allow all". */
+  saveAllConfirmed: string;
+  /** Cancel of a step in the card: the deny step, the confirmations of "Allow all" and Save. */
   cancel: string;
   /**
    * An answer of the Command Palette (or a keybinding) on a card whose step is open, which the step
@@ -510,6 +521,13 @@ export interface ViewPending {
   commandsAlso?: number;
   commandsMissing?: number;
   /**
+   * How many requests of the card it does not show in full (issue 135): of a shell card those after
+   * the first 200 commands, of another card those with a target after the first 200 targets.
+   * "Allow all" and Save confirm them in the card first; "Allow for this session" is not offered.
+   * Never set means none.
+   */
+  unlisted?: number;
+  /**
    * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02; on a shell card
    * not when a command runs more than OpenCode asks about or is not available, #138): on a card of
    * several requests only if every one of them offers it.
@@ -517,7 +535,8 @@ export interface ViewPending {
   canSave?: true;
   /**
    * "Allow for this session" is offered (SPEC-PERM-02, #86): on a card of several requests only if
-   * every one of them offers it, and only where `patterns` lists every pattern it grants, in full.
+   * every one of them offers it, and only where `patterns` lists every pattern it grants, in full,
+   * and the card shows every request (no `unlisted`, issue 135).
    */
   canGrant?: true;
   /**
@@ -1005,9 +1024,9 @@ export interface CommandMessage {
    */
   requests?: string[];
   /**
-   * "Allow all" of a shell card that lists fewer commands than it allows (more than
-   * `PENDING_LIST_LENGTH` requests): the user confirmed it in the card (#135). Without it the
-   * broker refuses such an "Allow all".
+   * "Allow all" or Save of `requests` of a card that does not show all it answers (`ViewPending`
+   * `unlisted`, `morePatterns`): the user confirmed it in the card (issue 135). Without it the
+   * broker refuses such an answer.
    */
   unlisted?: true;
   /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */

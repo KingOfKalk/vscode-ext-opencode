@@ -230,7 +230,7 @@ describe('chat editor webview', () => {
       const step = card?.querySelector<HTMLElement>('[data-step]');
       if (posted.length === 0 && step) {
         // A step that just opened sends nothing for a moment.
-        act(() => {
+        void act(() => {
           vi.advanceTimersByTime(GRANT_SETTLE_MS);
         });
         const send = step.querySelector<HTMLElement>('[data-answer]');
@@ -384,6 +384,7 @@ describe('chat editor webview', () => {
               group: ['per_3'],
               targets: ['npm run a', 'npm run b'],
               moreCommands: 1,
+              unlisted: 1,
             },
             { id: 'que_1', kind: 'question', text: 'Which file?' },
           ],
@@ -1343,10 +1344,11 @@ describe('chat editor webview', () => {
       ...args,
     });
     /** Lets the 0.75 s pass in which a step that just opened, or changed, sends nothing. */
-    const settle = () =>
-      act(() => {
+    const settle = () => {
+      void act(() => {
         vi.advanceTimersByTime(GRANT_SETTLE_MS);
       });
+    };
     /** Enter in a field: pressed there and let go. */
     const enter = (field: HTMLElement, init: KeyboardEventInit = {}) => {
       fireEvent.keyDown(field, { key: 'Enter', ...init });
@@ -2121,7 +2123,7 @@ describe('chat editor webview', () => {
             commands: Array.from({ length: Math.min(n, 200) }, (_, index) => ({
               parts: [{ text: `task ${String(index)}`, kind: 'asked' as const }],
             })),
-            ...(moreCommands === undefined ? {} : { moreCommands }),
+            ...(moreCommands === undefined ? {} : { moreCommands, unlisted: moreCommands }),
           });
         await run(init({ messages: [] }));
         await pending(shell(203, 3));
@@ -2193,6 +2195,142 @@ describe('chat editor webview', () => {
         posted = [];
         fireEvent.click(within(big).getByRole('button', { name: 'Allow once' }));
         expect(posted).toEqual([command('allowOnce', { request: 'per_1' })]);
+      });
+
+      it('Allow all of another tool that does not show all its requests asks first, in requests (issue 135)', async () => {
+        await run(init({ messages: [] }));
+        // 300 reads: the card shows 200 targets.
+        await pending(
+          reads(300, { targets: ids(200), moreTargets: 100, unlisted: 100, key: 'card-reads' }),
+        );
+        const many = named('Permission needed: 300 requests: read');
+        posted = [];
+        fireEvent.click(within(many).getByRole('button', { name: 'Allow all (300)' }));
+        expect(posted).toEqual([]);
+        const confirm = within(many).getByRole('group', {
+          name: '100 requests are not shown. Allow all anyway?',
+        });
+        settle();
+        fireEvent.click(within(confirm).getByRole('button', { name: 'Allow all 300' }));
+        expect(posted).toEqual([command('allowOnce', { requests: ids(300), unlisted: true })]);
+        // One not shown: the singular.
+        await pending(
+          reads(201, { targets: ids(200), moreTargets: 1, unlisted: 1, key: 'card-reads' }),
+        );
+        expect(
+          within(many).getByRole('group', { name: '1 request is not shown. Allow all anyway?' }),
+        ).toBeTruthy();
+      });
+
+      it('Allow once of one request that does not show all its targets asks first too (issue 135)', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          card('per_1', { action: 'read', targets: ids(200), moreTargets: 5, unlisted: 1 }),
+        );
+        const one = group('per_1');
+        posted = [];
+        fireEvent.click(within(one).getByRole('button', { name: 'Allow once' }));
+        expect(posted).toEqual([]);
+        const confirm = within(one).getByRole('group', {
+          name: '1 request is not shown. Allow all anyway?',
+        });
+        settle();
+        // Its button is Allow once; it names the request as the confirmation's.
+        fireEvent.click(within(confirm).getByRole('button', { name: 'Allow once' }));
+        expect(posted).toEqual([command('allowOnce', { requests: ['per_1'], unlisted: true })]);
+      });
+
+      it('Save of a card that does not show all its patterns or requests asks first; it follows the card (issue 135)', async () => {
+        const saving = (n: number, extra: Partial<Pending> = {}): Pending =>
+          reads(n, {
+            key: 'card-save',
+            canSave: true,
+            patterns: Array.from({ length: Math.min(n, 200) }, (_, i) => `src/${String(i)}/*`),
+            ...(n > 200 ? { morePatterns: n - 200 } : {}),
+            ...extra,
+          });
+        await run(init({ messages: [] }));
+        // 0 and 1 not shown: 200 patterns of 2 requests, all shown: Save at once.
+        await pending(saving(2, { patterns: ['src/*'] }));
+        const card = named('Permission needed: 2 requests: read');
+        posted = [];
+        fireEvent.click(within(card).getByRole('button', { name: 'Save for this project' }));
+        expect(posted).toEqual([command('allowAndSave', { requests: ids(2) })]);
+        // 205 patterns of 205 requests, 5 of them not shown either.
+        await pending(saving(205, { unlisted: 5 }));
+        posted = [];
+        fireEvent.click(within(card).getByRole('button', { name: 'Save for this project' }));
+        expect(posted).toEqual([]);
+        expect(card.getAttribute('data-oc-state')).toBe('confirming');
+        const confirm = within(card).getByRole('group', {
+          name: '5 patterns are not shown. 5 requests are not shown. Save anyway?',
+        });
+        // Cancel has the focus: Enter there saves nothing.
+        expect(document.activeElement).toBe(
+          within(confirm).getByRole('button', { name: 'Cancel' }),
+        );
+        const save = within(confirm).getByRole('button', { name: 'Save all 205' });
+        expect(save.getAttribute('data-oc-state')).toBe('settling');
+        fireEvent.click(save);
+        expect(posted).toEqual([]);
+        settle();
+        // More come while it is open: it shows them and waits again; it saves what it names.
+        await pending(saving(1000, { unlisted: 800 }));
+        const more = within(card).getByRole('group', {
+          name: '800 patterns are not shown. 800 requests are not shown. Save anyway?',
+        });
+        const all = within(more).getByRole('button', { name: 'Save all 1000' });
+        expect(all.getAttribute('data-oc-state')).toBe('settling');
+        fireEvent.click(all);
+        expect(posted).toEqual([]);
+        settle();
+        // One pattern not shown, all requests shown: the singular, patterns only.
+        await pending(saving(201));
+        const one = within(card).getByRole('group', {
+          name: '1 pattern is not shown. Save anyway?',
+        });
+        settle();
+        fireEvent.click(within(one).getByRole('button', { name: 'Save all 201' }));
+        expect(posted).toEqual([command('allowAndSave', { requests: ids(201), unlisted: true })]);
+        // Cancel and Escape close it, the focus back on Save.
+        fireEvent.click(within(one).getByRole('button', { name: 'Cancel' }));
+        await act(() => undefined);
+        expect(within(card).queryByRole('group')).toBeNull();
+        expect(document.activeElement).toBe(
+          within(card).getByRole('button', { name: 'Save for this project' }),
+        );
+        // The card shows all again while it is open: it closes, the focus on the card.
+        fireEvent.click(within(card).getByRole('button', { name: 'Save for this project' }));
+        await pending(saving(200));
+        await act(() => undefined);
+        expect(within(card).queryByRole('group')).toBeNull();
+        expect(document.activeElement).toBe(card);
+        // Save no longer offered while it is open: it closes too.
+        await pending(saving(201));
+        fireEvent.click(within(card).getByRole('button', { name: 'Save for this project' }));
+        await pending(saving(201, { canSave: undefined }));
+        await act(() => undefined);
+        expect(within(card).queryByRole('group')).toBeNull();
+      });
+
+      it('keyboard: Save of a card that does not show all opens its confirmation; a held key does not save', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          reads(3, { canSave: true, patterns: ['src/*'], morePatterns: 1, key: 'card-save' }),
+        );
+        const card = named('Permission needed: 3 requests: read');
+        card.focus();
+        posted = [];
+        const save = () => host({ type: 'run', protocol: PROTOCOL, action: 'allowAndSave' });
+        await save();
+        await save();
+        expect(posted).toEqual([]);
+        expect(
+          within(card).getByRole('group', { name: '1 pattern is not shown. Save anyway?' }),
+        ).toBeTruthy();
+        settle();
+        await save();
+        expect(posted).toEqual([command('allowAndSave', { requests: ids(3), unlisted: true })]);
       });
 
       it('announces a new card at once, and a card that grows once more with its count when no request has joined it for a second; more than three new cards at once as the number of requests', async () => {
@@ -2470,6 +2608,7 @@ describe('chat editor webview', () => {
           group: ['per_3'],
           commands: [{ parts: [{ text: 'npm test per_2', kind: 'asked' }] }],
           moreCommands: 1,
+          unlisted: 1,
         }),
       );
       const runAction = (action: 'allowOnce' | 'allowAndSave' | 'deny') =>

@@ -689,7 +689,7 @@ export class ChatEditors implements vscode.Disposable {
    * card of several (#98) allows or saves each that is still pending, never denies. "Allow for this
    * session" (#86) takes `{request}` or `{requests}` and grants only what the card offers. Without a
    * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
-   * focus. `confirmed`: the user confirmed in the card an "Allow all" of more commands than it lists
+   * focus. `confirmed`: the user confirmed in the card an "Allow all" or Save of what it does not show
    * (issue 135); only the webview's message passes it, never the arguments of the command, so a
    * keybinding or another extension cannot.
    */
@@ -741,7 +741,7 @@ export class ChatEditors implements vscode.Disposable {
     }
     if (request === undefined) {
       if (requests === undefined || decision === 'reject') return;
-      // "Allow all" of more commands than the card lists: only as the user confirmed it (issue 135).
+      // "Allow all" or Save of what the card does not show: only as the user confirmed it (issue 135).
       this.postResult(
         chat,
         'reply',
@@ -749,7 +749,7 @@ export class ChatEditors implements vscode.Disposable {
           chat.sessionID,
           requests,
           decision,
-          decision === 'once' && confirmed.unlisted === true ? { unlisted: true } : {},
+          confirmed.unlisted === true ? { unlisted: true } : {},
         ),
       );
       return;
@@ -1195,11 +1195,16 @@ export class ChatEditors implements vscode.Disposable {
         } else if (
           message.unlisted === true &&
           message.requests !== undefined &&
-          command === COMMANDS.pendingAllowOnce
+          (command === COMMANDS.pendingAllowOnce || command === COMMANDS.pendingAllowAndSave)
         ) {
-          // The confirmed "Allow all" of the card (issue 135; checks.ts: Allow once only): not through
-          // the command, whose arguments anyone can pass.
-          await this.answer('once', sessionID, { requests: message.requests }, { unlisted: true });
+          // The confirmed "Allow all" or Save of the card (issue 135; checks.ts: those two only): not
+          // through the command, whose arguments anyone can pass.
+          await this.answer(
+            command === COMMANDS.pendingAllowOnce ? 'once' : 'always',
+            sessionID,
+            { requests: message.requests },
+            { unlisted: true },
+          );
         } else if (message.requests !== undefined) {
           await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
         } else if (message.form !== undefined) {

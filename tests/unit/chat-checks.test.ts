@@ -399,27 +399,29 @@ describe('untrusted sender (overview §3.4)', () => {
     }
   });
 
-  it('#135: the confirmation of commands a card does not list goes with "Allow all" only, as `true`', () => {
+  it('#135: the confirmation of what a card does not show goes with "Allow all" and Save of named requests only, as `true`', () => {
     const withRequests = {
       ...sender,
       hasRequest: (id: string, request: string) => id === 'ses_a' && request === 'per_1',
     };
     const answer = (command: string, extra: Record<string, unknown>) =>
       checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, withRequests);
-    expect(answer(COMMANDS.pendingAllowOnce, { requests: ['per_1'], unlisted: true })).toEqual({
-      ok: true,
-      message: {
-        type: 'command',
-        sessionID: 'ses_a',
-        command: COMMANDS.pendingAllowOnce,
-        requests: ['per_1'],
-        unlisted: true,
-      },
-    });
-    // Not with one request, not with Save, Allow for this session or Deny.
+    for (const command of [COMMANDS.pendingAllowOnce, COMMANDS.pendingAllowAndSave]) {
+      expect(answer(command, { requests: ['per_1'], unlisted: true })).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command,
+          requests: ['per_1'],
+          unlisted: true,
+        },
+      });
+    }
+    // Not with one request (`request`), not with Allow for this session or Deny.
     for (const [command, extra] of [
       [COMMANDS.pendingAllowOnce, { request: 'per_1', unlisted: true }],
-      [COMMANDS.pendingAllowAndSave, { requests: ['per_1'], unlisted: true }],
+      [COMMANDS.pendingAllowAndSave, { request: 'per_1', unlisted: true }],
       [COMMANDS.pendingAllowForSession, { requests: ['per_1'], unlisted: true }],
       [COMMANDS.pendingDeny, { request: 'per_1', unlisted: true }],
     ] as const) {

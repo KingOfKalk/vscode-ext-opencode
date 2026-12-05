@@ -109,11 +109,48 @@ export function groupKeyOf(request: PermissionRequest): string | undefined {
 }
 
 /**
- * Whether a card lists every request it answers (issue 135): its targets and commands are cut after
- * `PENDING_LIST_LENGTH` requests (`viewPending`). "Allow for this session" is offered only then.
+ * The requests of a card that it does not show in full (issue 135), as `viewPending` cuts it: a
+ * shell card lists the commands of its first `PENDING_LIST_LENGTH` requests, another card the first
+ * `PENDING_LIST_LENGTH` targets of its requests, then "and N more". A request with a target after
+ * the cut is not shown in full. Linear in the number of requests.
+ */
+export function unlistedOf(card: readonly PermissionRequest[]): PermissionRequest[] {
+  if (card[0]?.action === SHELL_ACTION) return card.slice(PENDING_LIST_LENGTH);
+  const unlisted: PermissionRequest[] = [];
+  let left = PENDING_LIST_LENGTH;
+  for (const request of card) {
+    if (request.resources.length > left) {
+      unlisted.push(request);
+      left = 0;
+    } else left -= request.resources.length;
+  }
+  return unlisted;
+}
+
+/**
+ * Whether a card shows every request it answers (issue 135, `unlistedOf`). The user never allows or
+ * saves what the card did not show: "Allow all" and Save confirm it first, "Allow for this session"
+ * is not offered.
  */
 export function listsAll(card: readonly PermissionRequest[]): boolean {
-  return card.length <= PENDING_LIST_LENGTH;
+  return unlistedOf(card).length === 0;
+}
+
+/**
+ * The patterns of "Save for this project" that a card does not show (issue 135): it lists the first
+ * `PENDING_LIST_LENGTH` of its requests' patterns, each once, then "and N more" (`viewPending`).
+ */
+export function listedPatterns(card: readonly PermissionRequest[]): {
+  listed: Set<string>;
+  more: number;
+} {
+  const listed = new Set<string>();
+  let more = 0;
+  for (const pattern of new Set(card.flatMap((request) => request.save))) {
+    if (listed.size < PENDING_LIST_LENGTH) listed.add(pattern);
+    else more++;
+  }
+  return { listed, more };
 }
 
 /**
@@ -183,9 +220,10 @@ export interface ReplyOptions {
 
 export interface ReplyAllOptions {
   /**
-   * With `once` of a shell card: the user confirmed in the card that it does not list every command
-   * it allows (more than `PENDING_LIST_LENGTH` requests, #135). Without it such an "Allow all" is
-   * refused, from the webview, the Command Palette or any caller of the command alike.
+   * The user confirmed in the card that it does not show every request it allows, or every pattern
+   * it saves (issue 135, `unlistedOf`, `listedPatterns`). Without it such an "Allow all" or Save is
+   * refused, from the webview, the Command Palette or any caller of the command alike; only the
+   * webview's confirmation passes it (editors.ts).
    */
   unlisted?: true;
 }
@@ -438,10 +476,11 @@ export class PermissionBroker {
     if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
-    // A request its shell card does not list (issue 135): only its card's confirmed "Allow all".
-    if (decision === 'once' && wholeCard && this.unlisted(request, [request])) {
-      return { ok: false, error: this.unlistedError() };
-    }
+    // A request its card does not show, or Save of patterns it does not show (issue 135): only as
+    // its card's confirmation (`replyAll`). Not for a reply of the broker's own (unattended, a grant).
+    const unlisted =
+      wholeCard && decision !== 'reject' ? this.unlisted(request, [request], decision) : undefined;
+    if (unlisted !== undefined) return { ok: false, error: unlisted };
     const step = stepOf(store.permissions(), request);
     if (decision === 'reject' && step.length > 1 && !sameIDs(step, options.step)) {
       return {
@@ -561,9 +600,10 @@ export class PermissionBroker {
     if (decision === 'always' && !this.cardCanSave(first)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
-    if (decision === 'once' && options.unlisted !== true && this.unlisted(first, pending)) {
-      return { ok: false, error: this.unlistedError() };
-    }
+    // What the card does not show: only as the user confirmed it in the card (issue 135).
+    const unlisted =
+      options.unlisted === true ? undefined : this.unlisted(first, pending, decision);
+    if (unlisted !== undefined) return { ok: false, error: unlisted };
     if (!this.deps.client()) {
       return {
         ok: false,
@@ -630,23 +670,30 @@ export class PermissionBroker {
   }
 
   /**
-   * Whether `pending` (requests of the card of `first`) has a shell request that the card does not
-   * list (#135): the card shows the commands of the first `PENDING_LIST_LENGTH` requests of its
-   * part of the group, as `viewPending` cuts it (`groupsOf`), then "and N more".
+   * Why an answer of `pending` (requests of the card of `first`) needs the card's confirmation, or
+   * undefined (issue 135): one of them the card does not show (`unlistedOf`), or, for Save, one of
+   * their patterns (`listedPatterns`).
    */
-  private unlisted(first: PermissionRequest, pending: readonly PermissionRequest[]): boolean {
-    if (first.action !== SHELL_ACTION) return false;
+  private unlisted(
+    first: PermissionRequest,
+    pending: readonly PermissionRequest[],
+    decision: Exclude<Decision, 'reject'>,
+  ): string | undefined {
+    const { t } = this.deps;
     const card = this.cardOf(first);
-    if (listsAll(card)) return false;
-    const listed = new Set(card.slice(0, PENDING_LIST_LENGTH).map((request) => request.id));
-    return pending.some((request) => !listed.has(request.id));
-  }
-
-  /** Why an answer of requests the card does not list is refused (issue 135). */
-  private unlistedError(): string {
-    return this.deps.t(
-      'This card does not show all of its commands. Allow all on the card and confirm there.',
-    );
+    const hidden = new Set(unlistedOf(card).map((request) => request.id));
+    const shown = !pending.some((request) => hidden.has(request.id));
+    if (decision === 'always') {
+      const { listed, more } = listedPatterns(card);
+      const saved = more === 0 || pending.every((one) => one.save.every((p) => listed.has(p)));
+      return shown && saved
+        ? undefined
+        : t('This card does not show all it would save. Save on the card and confirm there.');
+    }
+    if (shown) return undefined;
+    return first.action === SHELL_ACTION
+      ? t('This card does not show all of its commands. Allow all on the card and confirm there.')
+      : t('This card does not show all of its requests. Allow all on the card and confirm there.');
   }
 
   /** The pending requests of the card of `request`, as `viewPending` cuts the group (`groupsOf`). */

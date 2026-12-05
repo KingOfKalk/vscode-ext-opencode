@@ -468,6 +468,32 @@
         "chat.permission-more"
       ]
     },
+    "permission-save-confirm.png": {
+      "state": "Save of a card of 205 patterns asks first: 5 patterns and 5 requests are not shown",
+      "ids": [
+        "chat.pending-area",
+        "chat.pending-cards",
+        "chat.pending-count",
+        "chat.permission-action",
+        "chat.permission-card",
+        "chat.permission-content",
+        "chat.permission-count",
+        "chat.permission-heading",
+        "chat.permission-icon",
+        "chat.permission-more",
+        "chat.permission-pattern",
+        "chat.permission-patterns",
+        "chat.permission-patterns-label",
+        "chat.permission-save-cancel",
+        "chat.permission-save-confirm",
+        "chat.permission-save-confirm-actions",
+        "chat.permission-save-confirm-text",
+        "chat.permission-save-confirmed",
+        "chat.permission-target",
+        "chat.permission-targets",
+        "chat.permission-targets-label"
+      ]
+    },
     "permission-sending.png": {
       "state": "a reply is on its way",
       "ids": [

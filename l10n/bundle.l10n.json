@@ -286,7 +286,6 @@
   "The agent gets your feedback and goes on.": "The agent gets your feedback and goes on.",
   "Without feedback the turn of the subagent stops.": "Without feedback the turn of the subagent stops.",
   "The subagent gets your feedback and goes on.": "The subagent gets your feedback and goes on.",
-  "{0} commands are not shown. Allow all anyway?": "{0} commands are not shown. Allow all anyway?",
   "Finish or cancel the open step of this card first.": "Finish or cancel the open step of this card first.",
   "This card does not show all of its commands. Allow all on the card and confirm there.": "This card does not show all of its commands. Allow all on the card and confirm there.",
   "Dismiss...": "Dismiss...",
@@ -296,6 +295,16 @@
   "The agent gets your reason and goes on.": "The agent gets your reason and goes on.",
   "Without a reason the turn of the subagent stops.": "Without a reason the turn of the subagent stops.",
   "The subagent gets your reason and goes on.": "The subagent gets your reason and goes on.",
-  "1 command is not shown. Allow all anyway?": "1 command is not shown. Allow all anyway?",
-  "Allow all {0}": "Allow all {0}"
+  "Allow all {0}": "Allow all {0}",
+  "{0} commands are not shown.": "{0} commands are not shown.",
+  "1 command is not shown.": "1 command is not shown.",
+  "{0} requests are not shown.": "{0} requests are not shown.",
+  "1 request is not shown.": "1 request is not shown.",
+  "{0} patterns are not shown.": "{0} patterns are not shown.",
+  "1 pattern is not shown.": "1 pattern is not shown.",
+  "Allow all anyway?": "Allow all anyway?",
+  "Save anyway?": "Save anyway?",
+  "Save all {0}": "Save all {0}",
+  "This card does not show all of its requests. Allow all on the card and confirm there.": "This card does not show all of its requests. Allow all on the card and confirm there.",
+  "This card does not show all it would save. Save on the card and confirm there.": "This card does not show all it would save. Save on the card and confirm there."
 }

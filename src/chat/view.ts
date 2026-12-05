@@ -39,7 +39,7 @@ import {
   type ShellInput,
   shellInputOfCall,
 } from '../permissions/command';
-import { canSave, groupKeyOf, groupsOf, listsAll } from '../permissions/broker';
+import { canSave, groupKeyOf, groupsOf, unlistedOf } from '../permissions/broker';
 import { cardGrantPatterns } from '../permissions/grants';
 import { isBroad } from '../permissions/wildcard';
 import { ABORTED, viewError } from './errors';
@@ -336,9 +336,12 @@ export function viewPending(
     }
     if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
     const savable = asksAll && group.every(canSave);
+    // What the card does not show (issue 135): "Allow all" and Save confirm it first.
+    const unlisted = unlistedOf(group).length;
+    if (unlisted > 0) card.unlisted = unlisted;
     // "Allow for this session" (#86): only where the card lists every pattern it grants, in full,
     // and every request it answers (issue 135): its one click allows them all.
-    const granted = listsAll(group) ? cardGrantPatterns(group) : undefined;
+    const granted = unlisted === 0 ? cardGrantPatterns(group) : undefined;
     if (granted !== undefined) {
       card.canGrant = true;
       card.patterns = granted;

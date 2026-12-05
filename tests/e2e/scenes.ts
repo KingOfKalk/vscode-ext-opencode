@@ -16,8 +16,24 @@ export interface Scene {
 }
 
 /**
+ * The button of a step waits 0.75 s after the step opened (issue 135): the scene waits for it, so
+ * that it does not change between its look at rest and hovered.
+ */
+const stepSettled = async (page: Page): Promise<void> => {
+  await page.waitForFunction(
+    () => document.querySelector('[data-step] [data-oc-state="settling"]') === null,
+  );
+};
+
+/** The mouse away, so the button the click left it over is at rest; the step's button settled. */
+const stepAtRest = async (page: Page) => {
+  await page.mouse.move(0, 0);
+  await stepSettled(page);
+};
+
+/**
  * The buttons in every state they have (issue #99): permission cards (Allow, Allow all, Save, Deny...,
- * the deny step and the confirmation of Allow all (#135), inert while a reply is on its way), form cards (Submit, Dismiss... and the dismiss step, inert
+ * the deny step and the confirmations of Allow all and Save (#135), inert while a reply is on its way), form cards (Submit, Dismiss... and the dismiss step, inert
  * while the answers are on their way), Send and the Stops (inert while a Stop is under way), Retry
  * and Compact and retry (disabled while a retry is on its way), the provider buttons and Retry of
  * the connection, Copy, the toggles of Thinking, tool calls and unknown parts, Show all and Jump to
@@ -31,7 +47,7 @@ export const SCENES: Scene[] = [
     act: (page) => expandTools(page, ['bash', 'edit']),
   },
   { label: 'a permission card and a question', fixture: 'pending', until: 'a permission card' },
-  { label: 'the deny step', fixture: 'pending', until: 'a deny that rejects' },
+  { label: 'the deny step', fixture: 'pending', until: 'a deny that rejects', act: stepSettled },
   {
     label: 'one card for three requests',
     fixture: 'many-pending',
@@ -42,11 +58,23 @@ export const SCENES: Scene[] = [
     fixture: 'shell-pending',
     until: 'Allow all of 1000 commands',
     // The click that opened it leaves the mouse over its Allow all: away, so it is at rest.
-    act: (page) => page.mouse.move(0, 0),
+    act: stepAtRest,
+  },
+  {
+    label: 'the confirmation of Save',
+    fixture: 'shell-pending',
+    until: 'Save of 1000 patterns',
+    // The click that opened it leaves the mouse over its Save all: away, so it is at rest.
+    act: stepAtRest,
   },
   { label: 'a reply is on its way', fixture: 'pending', until: 'a reply is on its way' },
   { label: 'a form card', fixture: 'forms', until: 'a form with every type of field' },
-  { label: 'the dismiss step', fixture: 'forms', until: 'the dismiss step of the questions' },
+  {
+    label: 'the dismiss step',
+    fixture: 'forms',
+    until: 'the dismiss step of the questions',
+    act: stepSettled,
+  },
   { label: 'answers are on their way', fixture: 'forms', until: 'the answers are on their way' },
   { label: 'subagents work', fixture: 'pending', until: 'subagents work' },
   {

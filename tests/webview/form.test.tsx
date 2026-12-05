@@ -120,10 +120,11 @@ describe('form cards (SPEC-PERM-05)', () => {
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
   /** Lets the 0.75 s pass in which a step that just opened sends nothing. */
-  const settle = () =>
-    act(() => {
+  const settle = () => {
+    void act(() => {
       vi.advanceTimersByTime(GRANT_SETTLE_MS);
     });
+  };
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -588,7 +589,7 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(step()).toBeNull();
       // Opened again, it waits again.
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
-      act(() => {
+      void act(() => {
         vi.advanceTimersByTime(GRANT_SETTLE_MS - 1);
       });
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss and stop' }));
@@ -614,9 +615,7 @@ describe('form cards (SPEC-PERM-05)', () => {
 
     it('a link of an external field is no link while the step is open, and is one again after', async () => {
       await show([
-        form([
-          { type: 'external', key: 'web', title: 'Sign in', url: 'https://example.com/a' },
-        ]),
+        form([{ type: 'external', key: 'web', title: 'Sign in', url: 'https://example.com/a' }]),
       ]);
       const link = () => root.querySelector('[data-oc-id="chat.form-link"]');
       openStep();
