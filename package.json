@@ -153,6 +153,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.pending.allowForSession",
+        "title": "%command.pending.allowForSession.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.pending.allowAndSave",
         "title": "%command.pending.allowAndSave.title%",
         "category": "OpenCode"
@@ -340,6 +345,10 @@
         },
         {
           "command": "opencode.pending.allowOnce",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.pending.allowForSession",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

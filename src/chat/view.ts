@@ -29,6 +29,8 @@ import type {
 } from './protocol';
 import { PROTOCOL } from './protocol';
 import { canSave, groupKeyOf, groupsOf } from '../permissions/broker';
+import { cardGrantPatterns } from '../permissions/grants';
+import { isBroad } from '../permissions/wildcard';
 import { ABORTED, viewError } from './errors';
 import { formText, isQuestion, viewFormFields } from './forms';
 import { displayJson, type SubagentSource, viewTool } from './tools';
@@ -118,8 +120,10 @@ const stepKey = (request: PermissionRequest) =>
  * The permission requests and questions the session or one of its subagents waits for, in arrival
  * order (SPEC-PERM-02, -08, SPEC-SUB-03). The permission requests of one session, step and action
  * are one card (#98; `groupsOf`), at most `MAX_STEP` requests; a request alone is a card of its own.
- * A card has the tool or action, the targets, the patterns "Save for this project" would save
- * (only where every request of it offers it), the subagent that asks, the other pending requests
+ * A card has the tool or action, the targets, the patterns "Allow for this session" would grant
+ * (#86) and "Save for this project" would save (only where every request of it offers it; a grant
+ * only where the card lists all its patterns, with a warning for those of wildcards only), the
+ * subagent that asks, the other pending requests
  * of its step that are not on it (what a deny rejects too), and whether a reply is on its way.
  * Each form (the questions of a `question` call, SPEC-PERM-05) is a card of its own, after the
  * permission cards: its fields, the subagent that asks, and whether its answer is on its way.
@@ -163,7 +167,16 @@ export function viewPending(
       card.key = part === 0 ? groupKey : `${groupKey}#${String(part)}`;
     }
     if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
-    if (group.every(canSave)) {
+    const savable = group.every(canSave);
+    // "Allow for this session" (#86): only where the card lists every pattern it grants, in full.
+    const granted = cardGrantPatterns(group);
+    if (granted !== undefined) {
+      card.canGrant = true;
+      card.patterns = granted;
+      const broad = granted.filter(isBroad);
+      if (broad.length > 0) card.broad = broad;
+      if (savable) card.canSave = true;
+    } else if (savable) {
       card.canSave = true;
       const patterns = listOf(new Set(group.flatMap((one) => one.save)));
       card.patterns = patterns.list;

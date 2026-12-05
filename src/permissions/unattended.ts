@@ -1,17 +1,26 @@
-// Unattended mode (SPEC-PERM-04, FR-PERM-05, -07): every permission request of a session that runs
-// unattended (modes.ts) is answered `once`, one request at a time, in the order they came, through
-// the permission broker (`approveUnattended`). Nothing else:
+// The automatic replies (SPEC-PERM-03): every permission request of a session that runs unattended
+// (SPEC-PERM-04, FR-PERM-05, -07; modes.ts), and every request a session grant covers ("Allow for
+// this session", SPEC-PERM-02, #86; grants.ts), is answered `once`, one request at a time, in the
+// order they came, through the permission broker (`approveUnattended`, `approveByGrant`). Nothing
+// else:
+// - precedence: a request of an unattended session is approved as unattended; one of a session as
+//   configured only if a grant of its own session and action covers every resource of it. Neither
+//   ever widens the other: both reply `once` to a request OpenCode asked about and nothing else;
 // - only requests OpenCode asks about: a tool configured `deny` never asks, so it stays denied, and
 //   one configured `allow` never reaches the extension (SPEC-PERM-03);
 // - never `always`, never a rule for the session or for OpenCode;
 // - questions and forms are no permission requests: they wait for the user (SPEC-PERM-07);
-// - the mode is checked again right before each reply, so a switch back to "as configured" stops
-//   the replies at once, also in the middle of a burst; the requests after it show cards;
+// - an edit held for review in "per change" (a later version) is never answered by a grant
+//   (`SessionGrants.covers`);
+// - the mode and the grant are checked again right before each reply, so a switch back to "as
+//   configured" stops the replies at once, also in the middle of a burst; the requests after it
+//   show cards;
 // - a request answered elsewhere meanwhile (another client, the TUI, a card of this window) gets no
 //   second reply and causes no error (the broker);
 // - a request OpenCode refused to take is not tried again until the next resync: its card waits
-//   for the user, who gets the approval notification for it (`onDidRefuse`). Without a connection nothing is sent; the resync after the reconnect (a snapshot
-//   with the pending requests, also after a window reload) starts over.
+//   for the user, who gets the approval notification for it (`onDidRefuse`). Without a connection
+//   nothing is sent; the resync after the reconnect (a snapshot with the pending requests, also
+//   after a window reload) starts over.
 // - while a Stop or Restart of the server is under way nothing is approved (SPEC-INST-08): the
 //   sessions are being cancelled, and their requests end with the instance.
 // No VS Code API here: the unit tests drive it with a real store and fakes.
@@ -28,8 +37,14 @@ export interface UnattendedDeps {
   modes: { isUnattended(sessionID: string): boolean };
   broker: {
     approveUnattended(requestID: string): Promise<AutoOutcome>;
+    approveByGrant?(requestID: string): Promise<AutoOutcome>;
     replying(requestID: string): boolean;
     onDidChangeReplying(listener: (requestID: string) => void): { dispose(): void };
+  };
+  /** The session grants (#86): without them only unattended sessions are answered. */
+  grants?: {
+    covers(request: PermissionRequest): boolean;
+    onDidChange(listener: (sessionID: string) => void): { dispose(): void };
   };
   /**
    * A Stop or Restart of the server is under way (`InstanceManager.isStopping`, SPEC-INST-08): no
@@ -39,6 +54,9 @@ export interface UnattendedDeps {
   /** Runs a scan after the current change (default `queueMicrotask`): one per burst of changes. */
   defer?: (run: () => void) => void;
 }
+
+/** Why a request is answered by itself, if it is. */
+type Automatic = 'unattended' | 'session-grant';
 
 export class UnattendedResponder {
   /** The requests to approve, oldest first. */
@@ -56,18 +74,24 @@ export class UnattendedResponder {
     this.subscriptions = [
       deps.store.onDidChange((change) => {
         if (change.reset) this.failed.clear();
-        // A new request, a mode that changed (the flag mirrors it), or a resync.
+        // A new request, a mode that changed (the flag mirrors it), or a resync; with grants, the
+        // tool call of a pending request that got its input (a shell grant checks its command).
         if (
           change.reset ||
           change.kinds.has('permissions') ||
           change.kinds.has('flags') ||
-          change.kinds.has('sessions')
+          change.kinds.has('sessions') ||
+          (deps.grants !== undefined &&
+            change.kinds.has('messages') &&
+            deps.store.permissions().some((request) => change.sessionIDs.has(request.sessionID)))
         ) {
           this.schedule();
         }
       }),
       // A reply of this window ended without settling a request (an "Allow all" that stopped).
       deps.broker.onDidChangeReplying(() => this.schedule()),
+      // A grant of this window ("Allow for this session"): the requests it covers that wait.
+      ...(deps.grants ? [deps.grants.onDidChange(() => this.schedule())] : []),
     ];
     this.schedule();
   }
@@ -88,6 +112,18 @@ export class UnattendedResponder {
     return this.failed.has(requestID);
   }
 
+  /**
+   * Whether a session grant answers the request by itself (#86): it is pending, its session is
+   * not unattended (that has its own flag), a grant covers it, and OpenCode did not refuse it. The
+   * notifier does not tell of it (SPEC-PERM-07).
+   */
+  granted(requestID: string): boolean {
+    const request = this.deps.store.permission(requestID);
+    return (
+      request !== undefined && !this.failed.has(requestID) && this.why(request) === 'session-grant'
+    );
+  }
+
   /** Called with the session of a request whose automatic reply OpenCode refused. */
   onDidRefuse(listener: (sessionID: string) => void): { dispose(): void } {
     this.refuseListeners.add(listener);
@@ -99,6 +135,15 @@ export class UnattendedResponder {
     return this.running || this.queue.length > 0;
   }
 
+  /** Why the request is answered by itself now: its session runs unattended, or a grant covers it. */
+  private why(request: PermissionRequest): Automatic | undefined {
+    if (this.deps.modes.isUnattended(request.sessionID)) return 'unattended';
+    if (this.deps.broker.approveByGrant && this.deps.grants?.covers(request) === true) {
+      return 'session-grant';
+    }
+    return undefined;
+  }
+
   private schedule(): void {
     if (this.scanScheduled || this.disposed) return;
     this.scanScheduled = true;
@@ -108,16 +153,16 @@ export class UnattendedResponder {
     });
   }
 
-  /** Queues the pending requests of unattended sessions that are not queued or answered yet. */
+  /** Queues the pending requests answered by themselves that are not queued or answered yet. */
   private scan(): void {
     if (this.disposed || this.deps.paused?.()) return;
-    const { store, modes, broker } = this.deps;
+    const { store, broker } = this.deps;
     const pending = store.permissions();
     const ids = new Set<string>();
     for (const request of pending) {
       ids.add(request.id);
       if (this.queued.has(request.id) || this.failed.has(request.id)) continue;
-      if (broker.replying(request.id) || !modes.isUnattended(request.sessionID)) continue;
+      if (broker.replying(request.id) || this.why(request) === undefined) continue;
       this.queue.push(request.id);
       this.queued.add(request.id);
     }
@@ -137,12 +182,18 @@ export class UnattendedResponder {
         try {
           if (this.disposed) return;
           const request = this.deps.store.permission(id);
-          // Gone, answered from a card meanwhile, or the session is no longer unattended.
+          // Gone, answered from a card meanwhile.
           if (!request || this.deps.broker.replying(id)) continue;
-          if (!this.deps.modes.isUnattended(request.sessionID)) continue;
+          // The session is no longer unattended, and no grant covers it (any more).
+          const why = this.why(request);
+          if (why === undefined) continue;
           // A Stop began meanwhile: nothing more goes out.
           if (this.deps.paused?.()) continue;
-          const outcome = await this.deps.broker.approveUnattended(id);
+          const { broker } = this.deps;
+          const outcome =
+            why === 'unattended' || !broker.approveByGrant
+              ? await broker.approveUnattended(id)
+              : await broker.approveByGrant(id);
           if (outcome === 'failed') {
             this.failed.add(id);
             for (const listener of [...this.refuseListeners]) listener(request.sessionID);

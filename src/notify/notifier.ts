@@ -57,11 +57,13 @@ export interface NotifierDeps {
   /** Whether the window has the focus; `vscode.window.state.focused` by default. */
   windowFocused?(): boolean;
   /**
-   * The automatic replies of unattended sessions (`UnattendedResponder`): a request whose reply
-   * OpenCode refused waits for the user and notifies (SPEC-PERM-04, -07).
+   * The automatic replies of unattended sessions and session grants (`UnattendedResponder`): a
+   * request whose reply OpenCode refused waits for the user and notifies (SPEC-PERM-04, -07); one
+   * a session grant answers by itself does not (#86).
    */
   refused?: {
     refused(requestID: string): boolean;
+    granted?(requestID: string): boolean;
     onDidRefuse(listener: (sessionID: string) => void): { dispose(): void };
   };
 }
@@ -78,7 +80,12 @@ export class Notifier implements vscode.Disposable {
   constructor(private readonly deps: NotifierDeps) {
     const { refused } = deps;
     this.detector = new SignalDetector(
-      refused ? { refused: (requestID) => refused.refused(requestID) } : {},
+      refused
+        ? {
+            refused: (requestID) => refused.refused(requestID),
+            granted: (requestID) => refused.granted?.(requestID) === true,
+          }
+        : {},
     );
     this.snapshotSeen = deps.store.sessions().length > 0;
     this.detector.update(deps.store, Date.now(), { quiet: true });

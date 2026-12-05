@@ -116,7 +116,7 @@ flowchart LR
 | --- | --- | --- |
 | Sessions, messages, diffs, snapshots, saved approvals | OpenCode | Extension's own OpenCode DB |
 | Approval mode, review mode, review state per change | Extension | `Session.metadata` keys under `vscodeExt.*`; OpenCode copies the parent's metadata into a child session when it creates it and never updates the copy (2.4.1–2.4.3, `probes-session` "OS-1: a child session copies the metadata of its parent at creation and keeps its own copy") |
-| Session-scoped "allow always" grants | Extension | Memory, plus `Session.metadata` so a reload keeps them |
+| Session-scoped "allow always" grants | Extension | Memory, plus the workspace state so a reload keeps them; only grants this VS Code made count (owner decision 2026-12-05, #86) |
 | Open chat editors and their scroll/input draft | VSCode | Webview serializer state (`getState`/`setState`) |
 | Client instructions: user level | Extension | File in `globalStorageUri` |
 | Client instructions: workspace level | Extension | File in `storageUri` |
