@@ -88,8 +88,8 @@ row() { # <class> <label>
 # The Status Bar item as VS Code draws it: the glyph at 16 px in front of 13 px text.
 status() { # <class> <label>
   printf '<div class="bar %s"><b>%s</b>' "$1" "$2"
-  printf '<span><span class="oc">&#xE001;</span> connecting</span>'
-  printf '<span><span class="oc">&#xE001;</span> 3 sessions</span>'
+  printf '<span><span class="oc">&#xE001;</span>   connecting</span>'
+  printf '<span><span class="oc">&#xE001;</span>   <i class="ci"></i> 2   <i class="ci"></i> 1   <i class="ci"></i> 1</span>'
   printf '<span><span class="oc">&#xE001;</span></span>'
   printf '</div>'
 }
@@ -101,8 +101,8 @@ body{margin:0;font:12px sans-serif}
 .row{display:flex;align-items:center;gap:16px;padding:12px 16px}
 .row b{width:48px}.row i{width:24px}
 .light{background:#fff;color:#424242}.dark{background:#1e1e1e;color:#c5c5c5}
-.bar{display:flex;align-items:center;gap:24px;height:28px;padding:0 16px;font:13px sans-serif}
-.bar b{width:48px;font-size:12px}
+.bar{display:flex;align-items:center;gap:24px;white-space:pre;height:28px;padding:0 16px;font:13px sans-serif}
+.bar b{width:48px;font-size:12px}.ci{display:inline-block;width:14px;height:14px;margin:0 1px;border:1px solid currentColor;border-radius:3px;vertical-align:text-bottom;box-sizing:border-box}
 .bar.light{background:#f8f8f8;color:#3b3b3b}.bar.dark{background:#181818;color:#cccccc}
 .oc{font:normal normal 16px/1 oc;display:inline-block;vertical-align:text-bottom}
 </style>
