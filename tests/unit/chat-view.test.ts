@@ -471,6 +471,17 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     const asked = (id: string, data: Record<string, unknown>) =>
       ev('permission.asked', { id, sessionID: 'ses_a', resources: [], ...data });
     const source = (messageID: string, call: string) => ({ type: 'tool', messageID, id: call });
+    /**
+     * The tool call of a shell request in the store, its whole command `command`; its `source`.
+     * Save is offered only for a command OpenCode asks about in full (#138).
+     */
+    const called = (store: SessionStore, messageID: string, toolID: string, command: string) => {
+      const base = { sessionID: 'ses_a', assistantMessageID: messageID };
+      store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
+      store.applyEvent(ev('session.tool.input.started', { ...base, id: toolID, name: 'shell' }));
+      store.applyEvent(ev('session.tool.called', { ...base, id: toolID, input: { command } }));
+      return source(messageID, toolID);
+    };
 
     it('offers "Save for this project" with the exact patterns for shell, never for edits or `*`; "Allow for this session" with the patterns, warned for `*` (#86)', () => {
       const store = storeWith('T');
@@ -479,6 +490,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
           action: 'shell',
           resources: ['echo hi', 'ls -la'],
           save: ['echo *', 'ls *'],
+          source: called(store, 'msg_shell', 'call_shell', 'echo hi && ls -la'),
         }),
       );
       store.applyEvent(asked('per_read', { action: 'read', resources: ['.env'], save: ['*'] }));
@@ -540,8 +552,22 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       store.applyEvent(asked('per_0', { action: 'webfetch', resources: [] }));
       store.applyEvent(asked('per_1', { action: 'shell', resources: ['a'], save: ['a *'] }));
       store.applyEvent(asked('per_200', { action: 'shell', resources: ['b'], save: many(200) }));
-      store.applyEvent(asked('per_201', { action: 'shell', resources: ['c'], save: many(201) }));
-      store.applyEvent(asked('per_1000', { action: 'shell', resources: ['d'], save: many(1000) }));
+      store.applyEvent(
+        asked('per_201', {
+          action: 'shell',
+          resources: ['c'],
+          save: many(201),
+          source: called(store, 'msg_201', 'call_201', 'c'),
+        }),
+      );
+      store.applyEvent(
+        asked('per_1000', {
+          action: 'shell',
+          resources: ['d'],
+          save: many(1000),
+          source: called(store, 'msg_1000', 'call_1000', 'd'),
+        }),
+      );
       store.applyEvent(
         asked('per_long', { action: 'shell', resources: ['e'], save: [`${'x'.repeat(4001)} *`] }),
       );
@@ -717,7 +743,12 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       it('Save only if every request of the card offers it, with the patterns of all, each once; waits while one of them is answered', () => {
         const store = storeWith('T');
         const shell = (id: string, command: string, save: string[]) =>
-          asked(id, { action: 'shell', resources: [command], save, source: source('msg_s1', id) });
+          asked(id, {
+            action: 'shell',
+            resources: [command],
+            save,
+            source: called(store, 'msg_s1', id, command),
+          });
         store.applyEvent(shell('per_1', 'echo a', ['echo *']));
         store.applyEvent(shell('per_2', 'echo b', ['echo *']));
         store.applyEvent(shell('per_3', 'ls -la', ['ls *']));
@@ -772,12 +803,13 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         const store = storeWith('T');
         for (let index = 0; index < 1000; index++) {
           const n = String(index);
+          const resources = Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)}`);
           store.applyEvent(
             asked(`per_${n}`, {
               action: 'shell',
-              resources: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)}`),
-              save: Array.from({ length: 50 }, (_, part) => `task-${n}-${String(part)} *`),
-              source: source('msg_s1', `call_${n}`),
+              resources,
+              save: resources.map((resource) => `${resource} *`),
+              source: called(store, 'msg_s1', `call_${n}`, resources.join(' && ')),
             }),
           );
         }
@@ -793,9 +825,10 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(card?.canSave).toBe(true);
         expect(card?.patterns).toHaveLength(200);
         expect(card?.morePatterns).toBe(50 * 1000 - 200);
-        // Small to post: far less than the 50 000 targets and patterns would be; the commands are
-        // not available here (no tool calls), and their resources share one list of 200 (#138).
-        expect(JSON.stringify(card).length).toBeLessThan(25_000);
+        // Less to post than the 50 000 targets and patterns would be: the first 200 commands of 50
+        // parts each, whole (#138), and 200 targets and patterns.
+        expect(card?.commands).toHaveLength(200);
+        expect(JSON.stringify(card).length).toBeLessThan(700_000);
       });
     });
 
@@ -809,7 +842,11 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         id: string,
         resources: string[],
         input: Json | undefined,
-        { name = 'shell', step }: { name?: string; step?: string } = {},
+        {
+          name = 'shell',
+          step,
+          data = {},
+        }: { name?: string; step?: string; data?: Record<string, unknown> } = {},
       ) => {
         const messageID = step ?? `msg_${id}`;
         const base = { sessionID: 'ses_a', assistantMessageID: messageID };
@@ -820,7 +857,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
           store.applyEvent(ev('session.tool.called', { ...base, id: toolID, input }));
         }
         store.applyEvent(
-          asked(id, { action: 'shell', resources, source: source(messageID, toolID) }),
+          asked(id, { action: 'shell', resources, source: source(messageID, toolID), ...data }),
         );
       };
       const cardOf = (store: SessionStore, id: string) =>
@@ -874,6 +911,56 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(command?.parts?.filter((part) => part.kind === 'also')).toHaveLength(15);
         expect(command?.parts?.filter((part) => part.kind === 'asked')).toHaveLength(15);
         expect(command?.parts?.map((part) => part.text).join('')).toBe(commands.join(' && '));
+        // The warning's lists: each part once, in order.
+        expect(command?.also).toEqual(commands.filter((_, index) => index % 2 === 0));
+        expect(command?.asked).toEqual(asked30);
+        expect(command?.moreAlso).toBeUndefined();
+        expect(command?.moreAsked).toBeUndefined();
+      });
+
+      it('the warning lists: 0, 1, 20 and 50 parts besides; the first 20, each cut after 200, and how many more', () => {
+        const store = storeWith('T');
+        const chain = (n: number, also: (index: number) => string) =>
+          Array.from({ length: n }, (_, index) => [also(index), `task-${String(index)}`]).flat();
+        const asked = (n: number) => Array.from({ length: n }, (_, i) => `task-${String(i)}`);
+        shellAsked(store, 'per_0', ['ls'], { command: 'ls' });
+        shellAsked(store, 'per_1', asked(1), { command: chain(1, () => 'cd a').join('; ') });
+        shellAsked(store, 'per_20', asked(20), {
+          command: chain(20, (i) => `cd d${String(i)}`).join('; '),
+        });
+        shellAsked(store, 'per_50', asked(50), {
+          command: chain(50, (i) => `export V${String(i)}=${'v'.repeat(300)}`).join('; '),
+        });
+        const of = (id: string) => cardOf(store, id)?.commands?.[0];
+        expect(of('per_0')?.also).toBeUndefined();
+        // Nothing besides: no list of what OpenCode asks about either.
+        expect(of('per_0')?.asked).toBeUndefined();
+        expect(of('per_1')).toMatchObject({ also: ['cd a'], asked: ['task-0'] });
+        expect(of('per_20')?.also).toHaveLength(20);
+        expect(of('per_20')?.moreAlso).toBeUndefined();
+        const many = of('per_50');
+        expect(many?.also).toHaveLength(20);
+        expect(many?.moreAlso).toBe(30);
+        expect(many?.asked).toEqual(asked(20));
+        expect(many?.moreAsked).toBe(30);
+        expect(many?.also?.[0]).toHaveLength(200);
+        expect(many?.also?.[0]?.endsWith('…')).toBe(true);
+      });
+
+      it('MUST: a part besides after the first 4000 characters still names the warning of a single card', () => {
+        const store = storeWith('T');
+        const asked = `npm run ${'x'.repeat(4100)}`;
+        shellAsked(store, 'per_1', [asked], { command: `${asked} && rm -rf ~` });
+        const card = cardOf(store, 'per_1');
+        const [command] = card?.commands ?? [];
+        // What is shown is all asked about: the part besides is cut off ...
+        expect(command?.parts).toEqual([{ text: asked.slice(0, 4000), kind: 'asked' }]);
+        expect(command?.more).toBe(asked.length - 4000 + ' && rm -rf ~'.length);
+        // ... and still named, from the whole command.
+        expect(command?.also).toEqual(['rm -rf ~']);
+        expect(command?.asked).toEqual([`${asked.slice(0, 199)}…`]);
+        expect(card?.commandsAlso).toBe(1);
+        expect(card).not.toHaveProperty('canSave');
       });
 
       it('a command of 3000 characters is whole; one of 5000 is cut after 4000 and says how much more', () => {
@@ -907,33 +994,75 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         ]);
       });
 
-      it('the working directory of the call, as text', () => {
+      it('the folder of the call (`workdir`), as text; `cwd` and other keys the shell tool does not have are named, never hidden', () => {
         const store = storeWith('T');
         shellAsked(store, 'per_1', ['ls'], { command: 'ls', workdir: '/tmp' });
-        shellAsked(store, 'per_2', ['ls'], { command: 'ls', cwd: { path: 'x' } });
+        shellAsked(store, 'per_2', ['ls'], { command: 'ls', workdir: { path: 'x' } });
         shellAsked(store, 'per_3', ['ls'], { command: 'ls', workdir: 'w'.repeat(5000) });
-        expect(cardOf(store, 'per_1')?.commands?.[0]?.workdir).toBe('/tmp');
-        expect(cardOf(store, 'per_2')?.commands?.[0]?.workdir).toBe('{\n  "path": "x"\n}');
-        expect(cardOf(store, 'per_3')?.commands?.[0]?.workdir).toHaveLength(4000);
+        // Both, and they differ: the folder, and `cwd` among the other keys.
+        shellAsked(store, 'per_4', ['ls'], { command: 'ls', workdir: '/tmp', cwd: '/var' });
+        // OpenCode 2.4's keys and `description` are no other keys; any other is, in order.
+        shellAsked(store, 'per_5', ['ls'], {
+          command: 'ls',
+          description: 'List',
+          timeout: 5,
+          background: false,
+          foo: 'bar\u202E',
+          n: 1,
+          deep: { a: [1] },
+        });
+        shellAsked(store, 'per_6', ['ls'], {
+          command: 'ls',
+          ...Object.fromEntries(
+            Array.from({ length: 30 }, (_, i) => [`k${String(i)}`, 'v'.repeat(300)]),
+          ),
+        });
+        const of = (id: string) => cardOf(store, id)?.commands?.[0];
+        expect(of('per_1')?.workdir).toBe('/tmp');
+        expect(of('per_1')?.other).toBeUndefined();
+        expect(of('per_2')?.workdir).toBe('{\n  "path": "x"\n}');
+        expect(of('per_3')?.workdir).toHaveLength(4000);
+        expect(of('per_4')).toMatchObject({ workdir: '/tmp', other: ['cwd=/var'] });
+        expect(of('per_5')?.workdir).toBeUndefined();
+        expect(of('per_5')?.other).toEqual([
+          'foo=bar\u202E',
+          'n=1',
+          'deep={\n  "a": [\n    1\n  ]\n}',
+        ]);
+        expect(of('per_6')?.other).toHaveLength(20);
+        expect(of('per_6')?.other?.[0]).toHaveLength(200);
+        expect(of('per_6')?.moreOther).toBe(10);
+        // Other keys do not run (OpenCode 2.4, `probes-permissions`): no "runs more", Save stays.
+        expect(cardOf(store, 'per_5')?.commandsAlso).toBeUndefined();
       });
 
-      it('not available: the input still streams, no tool call, another tool, `command` and `cmd` differ; the card shows the resources', () => {
+      it('not available: the input still streams, no tool call, another tool, `command` and `cmd` differ, `command` is no text; the card shows the resources', () => {
         const store = storeWith('T');
         shellAsked(store, 'per_1', ['npm test'], undefined);
         store.applyEvent(asked('per_2', { action: 'shell', resources: ['ls'] }));
         shellAsked(store, 'per_3', ['cat x'], { command: 'cat x' }, { name: 'custom' });
         shellAsked(store, 'per_4', ['a'], { command: 'a', cmd: 'b' });
+        // No fallback to `cmd` when `command` is there but no text.
+        shellAsked(store, 'per_5', ['ls'], { command: ['rm', '-rf', '~'], cmd: 'ls' });
+        shellAsked(store, 'per_6', ['ls'], { command: null, cmd: 'ls' });
         for (const [id, resource] of [
           ['per_1', 'npm test'],
           ['per_2', 'ls'],
           ['per_3', 'cat x'],
           ['per_4', 'a'],
+          ['per_5', 'ls'],
+          ['per_6', 'ls'],
         ] as const) {
           const card = cardOf(store, id);
           expect(card?.commands, id).toEqual([{ resources: [resource] }]);
           expect(card?.commandsMissing, id).toBe(1);
           expect(card?.text, id).toBe(`shell ${resource}`);
         }
+        // `cmd` alone is the command.
+        shellAsked(store, 'per_7', ['ls'], { cmd: 'ls' });
+        expect(cardOf(store, 'per_7')?.commands).toEqual([
+          { parts: [{ text: 'ls', kind: 'asked' }] },
+        ]);
         // The input arrives: the card shows the command.
         store.applyEvent(
           ev('session.tool.called', {
@@ -945,6 +1074,32 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         );
         expect(cardOf(store, 'per_1')?.commands?.[0]?.parts).toHaveLength(3);
         expect(cardOf(store, 'per_1')?.commandsMissing).toBeUndefined();
+      });
+
+      it('Save only where OpenCode asks about all of every command; "Allow for this session" stays where it was offered', () => {
+        const store = storeWith('T');
+        const shellSaved = (id: string, input: Json | undefined, step?: string) =>
+          shellAsked(store, id, ['ls'], input, {
+            data: { save: ['ls *'] },
+            ...(step ? { step } : {}),
+          });
+        shellSaved('per_whole', { command: 'ls' });
+        shellSaved('per_also', { command: 'cd x && ls' });
+        shellSaved('per_missing', undefined);
+        shellSaved('per_other', { command: 'ls', cwd: '/var' });
+        const of = (id: string) => cardOf(store, id);
+        expect(of('per_whole')).toMatchObject({ canSave: true, canGrant: true });
+        expect(of('per_also')).not.toHaveProperty('canSave');
+        expect(of('per_missing')).not.toHaveProperty('canSave');
+        // Keys it does not run change nothing.
+        expect(of('per_other')).toMatchObject({ canSave: true });
+        // A card of several: one request that runs more takes Save from the whole card.
+        shellSaved('per_g1', { command: 'ls' }, 'msg_g');
+        shellSaved('per_g2', { command: 'ls' }, 'msg_g');
+        expect(of('per_g1')).toMatchObject({ group: ['per_g2'], canSave: true });
+        shellSaved('per_g3', { command: 'export A=1; ls' }, 'msg_g');
+        expect(of('per_g1')?.group).toEqual(['per_g2', 'per_g3']);
+        expect(of('per_g1')).not.toHaveProperty('canSave');
       });
 
       it('a card of several shows each request its own command; 0 resources; other tools have none', () => {
@@ -963,8 +1118,11 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
               { text: ' && ' },
               { text: 'ls', kind: 'asked' },
             ],
+            also: ['cd sub'],
+            asked: ['ls'],
           },
-          { parts: [{ text: 'cd sub', kind: 'also' }] },
+          // OpenCode asks about none of it.
+          { parts: [{ text: 'cd sub', kind: 'also' }], also: ['cd sub'], asked: [] },
           { resources: ['git status'] },
         ]);
         expect(card).toMatchObject({ commandsAlso: 2, commandsMissing: 1 });

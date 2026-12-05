@@ -126,8 +126,15 @@
   margin: 0 0 var(--oc-space-1);
 }
 
+/*
+ * Its characters left to right in the order they run, whatever their direction: right-to-left text
+ * cannot make one part of the command look like another (issue 138). Its escapes and underlined
+ * parts keep that order.
+ */
 .oc-card-command {
   display: block;
+  direction: ltr;
+  unicode-bidi: isolate-override;
 }
 
 /* The parts OpenCode asks about, underlined: no colour of `mark`'s own. */
@@ -230,7 +237,10 @@
   margin: 0 0 var(--oc-space-1);
 }
 
-/* A pattern named in the warning: code in the line of text, isolated like the lists' code. */
+/*
+ * Code named in a warning (a pattern, a part of a command): in the line of text, its characters
+ * left to right in the order they run, like a command.
+ */
 .oc-card-inline-code {
   padding: 0 var(--oc-space-half);
   border-radius: var(--oc-radius-small);
@@ -239,5 +249,5 @@
   font-size: var(--oc-font-size-mono-small);
   overflow-wrap: anywhere;
   direction: ltr;
-  unicode-bidi: isolate;
+  unicode-bidi: isolate-override;
 }

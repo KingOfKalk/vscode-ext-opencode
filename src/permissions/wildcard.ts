@@ -34,8 +34,12 @@
 /** A pattern is at most this long (UTF-16 units); a longer resource is never covered either. */
 export const MAX_PATTERN_LENGTH = 4000;
 
-/** Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph separators. */
-const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+/**
+ * Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph
+ * separators, and the other default-ignorable characters (variation selectors, Hangul fillers): the
+ * characters the permission card shows as escapes (`HIDDEN` of webview/permission.tsx, #138).
+ */
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 /** A `..` segment of a path: between the start or end, `/`, `\` and blanks. */
 const PARENT_SEGMENT = /(?:^|[/\\\s])\.\.(?:$|[/\\\s])/;

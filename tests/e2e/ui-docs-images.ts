@@ -137,6 +137,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.pending-area',
   },
   {
+    name: 'permission-command-long',
+    state: 'a long shell command that runs more after the first 4000 characters',
+    steps: states.PERMISSION_COMMAND_LONG,
+    scope: 'chat.pending-area',
+  },
+  {
     name: 'permission-commands',
     state: 'one card for three shell commands, one not available',
     steps: states.PERMISSION_COMMANDS,
@@ -144,7 +150,7 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'permission-group',
-    state: 'one card for three requests',
+    state: 'one card for 203 requests: Allow all, the targets cut after 200',
     steps: states.PERMISSION_GROUP,
     scope: 'chat.pending-area',
   },

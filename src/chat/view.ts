@@ -32,8 +32,10 @@ import type {
 } from './protocol';
 import { PROTOCOL } from './protocol';
 import {
+  asksAboutAll,
   type CommandPart,
   commandParts,
+  SHELL_ACTION,
   type ShellInput,
   shellInputOfCall,
 } from '../permissions/command';
@@ -128,9 +130,6 @@ function requestText(
   return cutTo([action, text].filter((s) => s !== '').join(' '), length);
 }
 
-/** The action of a shell request. */
-const SHELL = 'shell';
-
 /**
  * The shell input of a request (`shellInputOf`), with the tool calls of a session looked up once
  * for all its requests: a card of 1000 requests in a step of 1000 calls costs no more than a
@@ -178,45 +177,83 @@ function cutParts(
   return { parts: cut, more };
 }
 
+/** How many items of a warning list a command sends (`ViewCommand.also`, `asked`, `other`). */
+export const COMMAND_LIST_LENGTH = 20;
+/** After how many characters an item of such a list is cut. */
+export const COMMAND_ITEM_LENGTH = 200;
+
+/** The first `COMMAND_LIST_LENGTH` of `items`, each cut, and how many more there are. */
+function shortList(items: readonly string[]): { list: string[]; more: number } {
+  const list = items.slice(0, COMMAND_LIST_LENGTH).map((item) => cutTo(item, COMMAND_ITEM_LENGTH));
+  return { list, more: items.length - list.length };
+}
+
+/** `key=value` of an input key the shell tool does not have: the value as JSON unless text. */
+const otherText = ([key, value]: [string, unknown]) =>
+  `${key}=${typeof value === 'string' ? value : displayJson(value)}`;
+
 /**
- * What a shell card shows of one request (#138): its whole command, or its resources, of which the
- * card shows `PENDING_LIST_LENGTH` in all (`budget`, what is left), as it does targets.
+ * What a shell card shows of one request (#138), from its shell input (`shellInputOf`): its whole
+ * command in pieces, cut after `PENDING_TARGET_LENGTH`, with the lists its warnings name taken
+ * from the whole command, so that they never depend on what is cut off: what runs besides what
+ * OpenCode asks about, what OpenCode asks about, the keys of the input the shell tool does not
+ * have, and the folder it runs in. Without the input, its resources, of which the card shows
+ * `PENDING_LIST_LENGTH` in all (`budget`, what is left), as it does targets.
  */
-function viewCommand(
-  request: PermissionRequest,
+export function viewCommand(
   input: ShellInput | undefined,
-  parts: readonly CommandPart[] | undefined,
-  budget: { left: number },
+  resources: readonly string[],
+  budget: { left: number } = { left: PENDING_LIST_LENGTH },
 ): ViewCommand {
-  if (input === undefined || parts === undefined) {
-    const list = request.resources
+  if (input === undefined) {
+    const list = resources
       .slice(0, budget.left)
       .map((resource) => cutTo(resource, PENDING_TARGET_LENGTH));
     budget.left -= list.length;
     const view: ViewCommand = {};
     if (list.length > 0) view.resources = list;
-    const more = request.resources.length - list.length;
+    const more = resources.length - list.length;
     if (more > 0) view.moreResources = more;
     return view;
   }
+  const parts = commandParts(input.command, resources);
   const cut = cutParts(parts, PENDING_TARGET_LENGTH);
   const view: ViewCommand = { parts: cut.parts };
   if (cut.more > 0) view.more = cut.more;
-  if (input.workdir !== undefined) {
-    view.workdir = cutTo(displayJson(input.workdir), PENDING_TARGET_LENGTH);
+  const also = shortList(parts.filter((part) => part.kind === 'also').map((part) => part.text));
+  if (also.list.length > 0) {
+    view.also = also.list;
+    if (also.more > 0) view.moreAlso = also.more;
+    const asked = shortList(parts.filter((part) => part.kind === 'asked').map((part) => part.text));
+    view.asked = asked.list;
+    if (asked.more > 0) view.moreAsked = asked.more;
+  }
+  if (input.other !== undefined) {
+    const other = shortList(input.other.map(otherText));
+    view.other = other.list;
+    if (other.more > 0) view.moreOther = other.more;
+  }
+  if (input.folder !== undefined) {
+    const folder = input.folder;
+    view.workdir = cutTo(
+      typeof folder === 'string' ? folder : displayJson(folder),
+      PENDING_TARGET_LENGTH,
+    );
   }
   return view;
 }
 
 /**
  * The whole commands of a shell card (#138): the first `PENDING_LIST_LENGTH`, and of all of them
- * how many run more than OpenCode asks about and how many are not available.
+ * how many run more than OpenCode asks about and how many are not available. Whether OpenCode
+ * asks about all of every command (neither), the condition for "Save for this project"
+ * (`canSaveCommand` of permissions/command.ts, which the broker checks again).
  */
 function addCommands(
   card: ViewPending,
   group: readonly PermissionRequest[],
   shellInput: (request: PermissionRequest) => ShellInput | undefined,
-): void {
+): boolean {
   const commands: ViewCommand[] = [];
   let more = 0;
   let also = 0;
@@ -224,17 +261,17 @@ function addCommands(
   const budget = { left: PENDING_LIST_LENGTH };
   for (const request of group) {
     const input = shellInput(request);
-    const parts = input && commandParts(input.command, request.resources);
-    if (parts === undefined) missing++;
-    else if (parts.some((part) => part.kind === 'also')) also++;
+    if (input === undefined) missing++;
+    else if (!asksAboutAll(input, request.resources)) also++;
     if (commands.length < PENDING_LIST_LENGTH) {
-      commands.push(viewCommand(request, input, parts, budget));
+      commands.push(viewCommand(input, request.resources, budget));
     } else more++;
   }
   card.commands = commands;
   if (more > 0) card.moreCommands = more;
   if (also > 0) card.commandsAlso = also;
   if (missing > 0) card.commandsMissing = missing;
+  return also === 0 && missing === 0;
 }
 
 /** The key of a step: the requests of one session and one assistant message (`stepOf`). */
@@ -275,7 +312,7 @@ export function viewPending(
   const shellInput = shellInputs(source);
   /** A shell request's whole command (#138), else its resources: what the card's name says. */
   const described: Described = (request) => {
-    const command = request.action === SHELL ? shellInput(request)?.command : undefined;
+    const command = request.action === SHELL_ACTION ? shellInput(request)?.command : undefined;
     return command === undefined ? request.resources : [command];
   };
   /** How many cards a group key has had, for the key of the next (a group over `MAX_STEP`). */
@@ -292,7 +329,8 @@ export function viewPending(
       targets: targets.list,
     };
     if (targets.more > 0) card.moreTargets = targets.more;
-    if (request.action === SHELL) addCommands(card, group, shellInput);
+    // Save only where OpenCode asks about all of every command (#138, `canSaveCommand`).
+    const asksAll = request.action !== SHELL_ACTION || addCommands(card, group, shellInput);
     const groupKey = groupKeyOf(request);
     if (groupKey !== undefined) {
       const part = parts.get(groupKey) ?? 0;
@@ -300,7 +338,7 @@ export function viewPending(
       card.key = part === 0 ? groupKey : `${groupKey}#${String(part)}`;
     }
     if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
-    const savable = group.every(canSave);
+    const savable = asksAll && group.every(canSave);
     // "Allow for this session" (#86): only where the card lists every pattern it grants, in full.
     const granted = cardGrantPatterns(group);
     if (granted !== undefined) {

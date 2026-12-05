@@ -27,15 +27,37 @@ export interface ShellInput {
   command: string;
   /** `workdir` or `cwd` of the input, whatever its value: the command runs elsewhere. */
   workdir?: unknown;
+  /** `workdir` of the input: the folder OpenCode 2.4 runs the command in (`probes-permissions`). */
+  folder?: unknown;
+  /**
+   * The keys of the input OpenCode 2.4's shell tool does not have (`SHELL_KEYS`), with their
+   * values, in order: `cwd`, and whatever else a model sends. OpenCode keeps them in the input
+   * (`probes-permissions`); the card names them rather than hide any input (#138).
+   */
+  other?: [string, unknown][];
 }
 
 /** The names a call of the shell tool has (`shell`, and `bash` the way models also call it). */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['shell', 'bash']);
 
 /**
+ * The keys of the input of OpenCode 2.4's shell tool (2.4.1–2.4.3, `probes-permissions` "SPEC-PERM-02
+ * (#138): the shell tool's input …"), and `description`, which models send with it; `cmd` where it
+ * is the command or the same text.
+ */
+const SHELL_KEYS: ReadonlySet<string> = new Set([
+  'command',
+  'workdir',
+  'timeout',
+  'background',
+  'description',
+]);
+
+/**
  * The whole command of a shell request, from its tool call's decoded input (`command`, or `cmd`
- * if that is all there is). Undefined while the input streams, without a tool call in the store,
- * for a call of another tool, or when `command` and `cmd` differ.
+ * if there is no `command`). Undefined while the input streams, without a tool call in the store,
+ * for a call of another tool, when `command` is there but no text, or when `command` and `cmd`
+ * differ.
  */
 export function shellInputOf(store: Messages, request: PermissionRequest): ShellInput | undefined {
   return shellInputOfCall(toolCallOf(store, request));
@@ -47,11 +69,17 @@ export function shellInputOfCall(call: ToolPart | undefined): ShellInput | undef
   const input = call.input;
   if (!isRecord(input)) return undefined;
   const { command, cmd } = input;
+  if (command !== undefined && typeof command !== 'string') return undefined;
   const text = typeof command === 'string' ? command : typeof cmd === 'string' ? cmd : undefined;
   if (text === undefined) return undefined;
   if (cmd !== undefined && cmd !== text) return undefined;
+  const shell: ShellInput = { command: text };
   const workdir = input.workdir ?? input.cwd;
-  return workdir === undefined ? { command: text } : { command: text, workdir };
+  if (workdir !== undefined) shell.workdir = workdir;
+  if (input.workdir !== undefined) shell.folder = input.workdir;
+  const other = Object.entries(input).filter(([key]) => key !== 'cmd' && !SHELL_KEYS.has(key));
+  if (other.length > 0) shell.other = other;
+  return shell;
 }
 
 /**
@@ -119,4 +147,30 @@ function findCommand(command: string, needle: string, from: number): number {
     if (before && after) return index;
   }
   return -1;
+}
+
+/** The action of a shell request. */
+export const SHELL_ACTION = 'shell';
+
+/**
+ * Whether the whole command is known and runs nothing OpenCode does not ask about: no `also` part
+ * (`commandParts`). Keys of the input other than the command (`ShellInput.other`) do not count:
+ * OpenCode 2.4 does not run them (`probes-permissions`).
+ */
+export function asksAboutAll(input: ShellInput | undefined, resources: readonly string[]): boolean {
+  return (
+    input !== undefined && !commandParts(input.command, resources).some((p) => p.kind === 'also')
+  );
+}
+
+/**
+ * Whether "Save for this project" may answer a request as far as its command goes (#138, owner
+ * decision): a shell request only if OpenCode asks about all of its command (`asksAboutAll`), as
+ * a saved pattern would allow a command that also runs more, or one the card cannot show, without
+ * asking again. Any other action: yes. `canSave` (broker.ts) has the other conditions.
+ */
+export function canSaveCommand(store: Messages, request: PermissionRequest): boolean {
+  return (
+    request.action !== SHELL_ACTION || asksAboutAll(shellInputOf(store, request), request.resources)
+  );
 }

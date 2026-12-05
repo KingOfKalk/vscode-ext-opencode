@@ -350,7 +350,8 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           moreTargets: 3,
         },
         // A shell card of several (#138): a whole command that runs more than OpenCode asks
-        // about, in a folder, cut, with a hidden character; one not available; the summary.
+        // about, in a folder, cut, with a hidden character, an input key the shell tool
+        // does not have; one not available; the summary.
         {
           id: 'per_6',
           kind: 'permission',
@@ -368,6 +369,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
               ],
               more: 10,
               workdir: '/tmp',
+              also: ['export X=1\u202E'],
+              asked: ['npm test'],
+              other: ['cwd=/var'],
             },
             { resources: ['ls'], moreResources: 2 },
           ],

@@ -17,7 +17,8 @@ import type {
 import { MAX_PROMPT_LENGTH, MAX_STEP, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { ANNOUNCE_GROWN_MS, SAVE_DELAY_MS, start } from '../../src/webview/app';
-import { GRANT_SETTLE_MS } from '../../src/webview/permission';
+import { hasUnsafeCharacter } from '../../src/permissions/wildcard';
+import { GRANT_SETTLE_MS, visibleText } from '../../src/webview/permission';
 import { format, restoredState } from '../../src/webview/state';
 import { layOut, scrollTo } from './layout';
 
@@ -1527,27 +1528,39 @@ describe('chat editor webview', () => {
     describe('the whole command of a shell card (#138)', () => {
       const commandCard = (id: string, commands: ViewCommand[], extra: Partial<Pending> = {}) =>
         card(id, { commands, ...extra });
+      /** The card of a request, whatever its name. */
+      const byRequest = (id: string) => {
+        const found = root.querySelector<HTMLElement>(`[data-request="${id}"]`);
+        if (!found) throw new Error(`no card ${id}`);
+        return found;
+      };
       const ofId = (scope: HTMLElement, id: string) =>
         [...scope.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)].map(
           (element) => element.textContent,
         );
 
-      it('shows the whole command in place of the targets: what runs besides, the asked parts underlined, the folder, how much is cut', async () => {
+      it('shows the whole command in place of the targets: the folder, what runs besides in words, how much is cut, then the command with the asked parts underlined', async () => {
         await run(init({ messages: [] }));
         await pending(
-          commandCard('per_1', [
-            {
-              workdir: '/tmp',
-              parts: [
-                { text: 'export X=1', kind: 'also' },
-                { text: '; ' },
-                { text: 'npm test', kind: 'asked' },
-              ],
-              more: 1000,
-            },
-          ]),
+          commandCard(
+            'per_1',
+            [
+              {
+                workdir: '/tmp',
+                parts: [
+                  { text: 'export X=1', kind: 'also' },
+                  { text: '; ' },
+                  { text: 'npm test', kind: 'asked' },
+                ],
+                more: 1000,
+                also: ['export X=1'],
+                asked: ['npm test'],
+              },
+            ],
+            { commandsAlso: 1 },
+          ),
         );
-        const one = group('per_1');
+        const one = byRequest('per_1');
         expect(within(one).getByText('Runs')).toBeTruthy();
         expect(within(one).queryByText('Asks for')).toBeNull();
         const list = within(one).getByRole('list', { name: 'Runs' });
@@ -1557,18 +1570,101 @@ describe('chat editor webview', () => {
         expect(one.querySelector('[data-oc-id="chat.permission-command-asked"]')?.tagName).toBe(
           'MARK',
         );
+        // In words, not by the underline alone.
         expect(ofId(one, 'chat.permission-command-also')).toEqual([
-          'OpenCode asks only about the underlined parts. Also runs: export X=1',
+          'OpenCode asks only about: npm test. Also runs: export X=1',
         ]);
+        expect(ofId(one, 'chat.permission-command-asked-part')).toEqual(['npm test']);
         expect(ofId(one, 'chat.permission-command-also-part')).toEqual(['export X=1']);
         expect(ofId(one, 'chat.permission-command-workdir')).toEqual(['In folder: /tmp']);
         expect(ofId(one, 'chat.permission-command-cut')).toEqual([
-          '1000 more characters of the command are not shown.',
+          'Long command: 1000 more characters are not shown.',
         ]);
+        // The notes first, the command last: the cut note is above it.
+        const item = one.querySelector('[data-oc-id="chat.permission-command"]');
+        expect(
+          [...(item?.children ?? [])].map((child) => child.getAttribute('data-oc-id')),
+        ).toEqual([
+          'chat.permission-command-workdir',
+          'chat.permission-command-also',
+          'chat.permission-command-cut',
+          'chat.permission-command-text',
+        ]);
+        // The name says that more runs.
+        expect(one.getAttribute('aria-label')).toBe(
+          'Permission needed: npm test per_1, runs more than OpenCode asks about',
+        );
         // The answers are those of any card.
         posted = [];
         fireEvent.click(within(one).getByRole('button', { name: 'Allow once' }));
         expect(posted).toEqual([command('allowOnce', { request: 'per_1' })]);
+      });
+
+      it('MUST: a part besides that is cut off is still named, from the host list', async () => {
+        await run(init({ messages: [] }));
+        const asked = `npm run ${'x'.repeat(3992)}`;
+        await pending(
+          commandCard(
+            'per_1',
+            [
+              {
+                parts: [{ text: asked, kind: 'asked' }],
+                more: 12,
+                also: ['rm -rf ~'],
+                asked: [`${asked.slice(0, 199)}…`],
+              },
+            ],
+            { commandsAlso: 1 },
+          ),
+        );
+        const one = byRequest('per_1');
+        expect(ofId(one, 'chat.permission-command-also-part')).toEqual(['rm -rf ~']);
+        expect(ofId(one, 'chat.permission-command-cut')).toEqual([
+          'Long command: 12 more characters are not shown.',
+        ]);
+        // The part asked about is underlined: something else runs.
+        expect(ofId(one, 'chat.permission-command-asked')).toEqual([asked]);
+      });
+
+      it('the warning lists: none asked about, cut lists with "and N more", other input keys', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          commandCard('per_1', [
+            { parts: [{ text: 'cd sub', kind: 'also' }], also: ['cd sub'], asked: [] },
+          ]),
+          commandCard('per_2', [
+            {
+              parts: [{ text: 'a; b', kind: 'also' }],
+              also: ['a', 'b'],
+              moreAlso: 30,
+              asked: ['c'],
+              moreAsked: 5,
+            },
+          ]),
+          commandCard('per_3', [
+            {
+              parts: [{ text: 'ls', kind: 'asked' }],
+              other: ['cwd=/var', 'foo=x\u202Ey'],
+              moreOther: 18,
+            },
+          ]),
+        );
+        expect(ofId(group('per_1'), 'chat.permission-command-also')).toEqual([
+          'OpenCode asks about no part of it. It runs: cd sub',
+        ]);
+        expect(ofId(group('per_2'), 'chat.permission-command-also')).toEqual([
+          'OpenCode asks only about: c and 5 more. Also runs: a, b and 30 more',
+        ]);
+        expect(ofId(group('per_3'), 'chat.permission-command-other')).toEqual([
+          'Also has: cwd=/var, foo=x\\u{202E}y and 18 more',
+        ]);
+        expect(ofId(group('per_3'), 'chat.permission-command-other-part')).toEqual([
+          'cwd=/var',
+          'foo=x\\u{202E}y',
+        ]);
+        // Nothing runs besides: nothing underlined, no "Also runs".
+        expect(ofId(group('per_3'), 'chat.permission-command-asked')).toEqual([]);
+        expect(ofId(group('per_3'), 'chat.permission-command-also')).toEqual([]);
       });
 
       it('a command OpenCode asks about whole: nothing underlined, no warning', async () => {
@@ -1602,9 +1698,11 @@ describe('chat editor webview', () => {
                 { text: '\n' },
                 { text: 'echo \u202Etxt.exe\u200B\t\u0000', kind: 'also' },
               ],
+              also: ['echo \u202Etxt.exe\u200B\t\u0000'],
+              asked: ['npm test'],
             },
           ]),
-          card('per_2', { targets: ['cat a\u2066b', 'plain'] }),
+          card('per_2', { targets: ['cat a\u2066b', 'plain\uFE0F\u3164'] }),
         );
         const [text] = ofId(group('per_1'), 'chat.permission-command-text');
         expect(text).toBe('npm test\\n\necho \\u{202E}txt.exe\\u{200B}\\t\\u{0000}');
@@ -1616,10 +1714,11 @@ describe('chat editor webview', () => {
           '\\u{202E}',
           '\\u{200B}\\t\\u{0000}',
         ]);
-        // Targets, as any text of a card.
+        // Targets, as any text of a card; default-ignorable characters too (a variation selector,
+        // a Hangul filler).
         expect(ofId(group('per_2'), 'chat.permission-target')).toEqual([
           'cat a\\u{2066}b',
-          'plain',
+          'plain\\u{FE0F}\\u{3164}',
         ]);
         const shown = group('per_1').textContent ?? '';
         for (const hidden of ['\u202E', '\u200B', '\u2066', '\t', '\u0000']) {
@@ -1627,17 +1726,51 @@ describe('chat editor webview', () => {
         }
       });
 
-      it('not available: says so, with what OpenCode asks about', async () => {
+      it('the tool, the subagent and the name of a card show hidden characters as escapes too', async () => {
         await run(init({ messages: [] }));
-        await pending(commandCard('per_1', [{ resources: ['npm test', 'ls'], moreResources: 3 }]));
-        const one = group('per_1');
+        await pending(
+          card('per_1', {
+            action: 'sh\u202Eell',
+            text: 'sh\u202Eell rm\u200B -rf',
+            subagent: 'ex\u2066plore',
+          }),
+        );
+        const one = byRequest('per_1');
+        expect(one.getAttribute('aria-label')).toBe(
+          'Permission needed: sh\\u{202E}ell rm\\u{200B} -rf, from subagent ex\\u{2066}plore',
+        );
+        expect(ofId(one, 'chat.permission-action')).toEqual(['sh\\u{202E}ell']);
+        expect(ofId(one, 'chat.permission-subagent')).toEqual(['from subagent ex\\u{2066}plore']);
+        expect((one.textContent ?? '').includes('\u202E')).toBe(false);
+      });
+
+      it('the card escapes what permissions/wildcard.ts finds unsafe, every code point, and no other', () => {
+        const differ: number[] = [];
+        for (let code = 0; code <= 0x10ffff; code++) {
+          const char = String.fromCodePoint(code);
+          if ((visibleText(char) !== char) !== hasUnsafeCharacter(char)) differ.push(code);
+        }
+        expect(differ).toEqual([]);
+      });
+
+      it('not available: says so, that it may run more, with what OpenCode asks about; the name says so', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          commandCard('per_1', [{ resources: ['npm test', 'ls'], moreResources: 3 }], {
+            commandsMissing: 1,
+          }),
+        );
+        const one = byRequest('per_1');
         expect(ofId(one, 'chat.permission-command-missing')).toEqual([
-          'Full command not available. OpenCode asks about: npm test, ls and 3 more',
+          'Full command not available. It may run more than OpenCode asks about: npm test, ls and 3 more',
         ]);
         expect(ofId(one, 'chat.permission-command-resource')).toEqual(['npm test', 'ls']);
         expect(ofId(one, 'chat.permission-command-text')).toEqual([]);
         // A card of one request has no summary: the line is in its command.
         expect(ofId(one, 'chat.permission-commands-summary')).toEqual([]);
+        expect(one.getAttribute('aria-label')).toBe(
+          'Permission needed: npm test per_1, full command not available',
+        );
       });
 
       it('a card of several: each request its own command, and a summary of all of them; 1000 commands: the first 200 and "and 800 more"', async () => {
@@ -1650,6 +1783,8 @@ describe('chat editor webview', () => {
               { text: ' && ' },
               { text: 'npm run build', kind: 'asked' },
             ],
+            also: ['cd docs'],
+            asked: ['npm run build'],
           },
           { resources: ['git status'] },
         ];
@@ -1661,7 +1796,7 @@ describe('chat editor webview', () => {
           }),
         );
         const three = screen.getByRole('group', {
-          name: 'Permission needed: 3 requests: shell',
+          name: 'Permission needed: 3 requests: shell, runs more than OpenCode asks about, full command not available',
         });
         expect(ofId(three, 'chat.permission-command-text')).toEqual([
           'npm test',
@@ -1669,7 +1804,7 @@ describe('chat editor webview', () => {
         ]);
         expect(ofId(three, 'chat.permission-command-missing')).toHaveLength(1);
         expect(ofId(three, 'chat.permission-commands-summary')).toEqual([
-          'Commands that run more than OpenCode asks about: 1 Commands not available in full: 1',
+          'Commands that run more than OpenCode asks about: 1. Commands not available in full: 1.',
         ]);
         await pending(
           commandCard(

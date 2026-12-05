@@ -217,16 +217,27 @@ export interface PermissionStrings {
   /** "Runs": the label of the whole commands of a shell card (#138). */
   commands: string;
   /**
-   * "OpenCode asks only about the underlined parts. Also runs: {0}", {0} the parts of a command
-   * OpenCode does not ask about (#138).
+   * "OpenCode asks only about: {0}. Also runs: {1}", {0} the parts of a command OpenCode asks
+   * about, {1} those it does not (#138). Says it in words, not by the underline.
    */
   alsoRuns: string;
-  /** "Full command not available. OpenCode asks about: {0}", {0} the request's resources. */
+  /** "OpenCode asks about no part of it. It runs: {0}": nothing of the command is asked about. */
+  alsoRunsOnly: string;
+  /** "Also has: {0}": the keys of the input OpenCode's shell tool does not have, `key=value`. */
+  otherInput: string;
+  /**
+   * "Full command not available. It may run more than OpenCode asks about: {0}", {0} the
+   * request's resources.
+   */
   commandMissing: string;
-  /** "{0} more characters of the command are not shown": a command cut after 4000. */
+  /** "Long command: {0} more characters are not shown.": a command cut after 4000. */
   commandCut: string;
   /** "In folder: {0}": the working directory a shell call names. */
   workdir: string;
+  /** "runs more than OpenCode asks about": added to the name of such a shell card. */
+  nameAlso: string;
+  /** "full command not available": added to the name of such a shell card. */
+  nameMissing: string;
   /** "Commands that run more than OpenCode asks about: {0}", on a card of several (#138). */
   commandsAlso: string;
   /** "Commands not available in full: {0}", on a card of several (#138). */
@@ -466,7 +477,8 @@ export interface ViewPending {
   commandsAlso?: number;
   commandsMissing?: number;
   /**
-   * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02): on a card of
+   * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02; on a shell card
+   * not when a command runs more than OpenCode asks about or is not available, #138): on a card of
    * several requests only if every one of them offers it.
    */
   canSave?: true;
@@ -524,7 +536,23 @@ export interface ViewCommand {
   parts?: ViewCommandPart[];
   /** How many characters of the command are cut off; never set means none. */
   more?: number;
-  /** The working directory the call names (`workdir` or `cwd`), as text, cut after 4000. */
+  /**
+   * With `parts`, of the whole command, also what is cut off: the parts that run besides what
+   * OpenCode asks about (`also`) and those it asks about (`asked`), the first 50, each cut after
+   * 400 characters, and how many more there are. The card's warning names them: it never depends
+   * on what of the command is shown. Never set means none.
+   */
+  also?: string[];
+  moreAlso?: number;
+  asked?: string[];
+  moreAsked?: number;
+  /**
+   * The keys of the input OpenCode's shell tool does not have, as `key=value` (the value as JSON
+   * unless it is text), the first 20, each cut after 200 characters: the card names them.
+   */
+  other?: string[];
+  moreOther?: number;
+  /** The folder the call names (`workdir`), as text, cut after 4000; `cwd` is in `other`. */
   workdir?: string;
   /** Without `parts`: what OpenCode asks about (`resources`), the first 200, each cut. */
   resources?: string[];

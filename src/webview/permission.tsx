@@ -76,14 +76,16 @@ function useSettling(on: boolean, key: string): boolean {
   return settling;
 }
 
-/** Where the patterns go in a text made by `format`: no text of the bundles has it. */
-const PLACEHOLDER = '\u0000';
+/** Where the `index`th list goes in a text made by `format`: no text of the bundles has it. */
+const placeholder = (index: number) => String.fromCharCode(index);
+const PLACEHOLDER = placeholder(0);
 
 /**
  * Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph
- * separators: the characters `hasUnsafeCharacter` of permissions/wildcard.ts finds, in runs.
+ * separators, and the other default-ignorable characters (variation selectors, Hangul fillers):
+ * the characters `hasUnsafeCharacter` of permissions/wildcard.ts finds, in runs.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+/gu;
 
 const ESCAPES: Readonly<Record<string, string>> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
 
@@ -91,6 +93,14 @@ const ESCAPES: Readonly<Record<string, string>> = { '\n': '\\n', '\r': '\\r', '\
 export function escapeOf(char: string): string {
   const code = char.codePointAt(0) ?? 0;
   return ESCAPES[char] ?? `\\u{${code.toString(16).toUpperCase().padStart(4, '0')}}`;
+}
+
+/**
+ * Untrusted text as one string with its hidden characters as escapes (`escapeOf`), as `Visible`
+ * shows them: for an accessible name or an announcement, which has no frame.
+ */
+export function visibleText(text: string): string {
+  return text.replace(HIDDEN, (run) => [...run].map(escapeOf).join(''));
 }
 
 /**
@@ -120,23 +130,50 @@ export function Visible({ text }: { text: string }) {
   return <>{children}</>;
 }
 
-/** The text with `codes` as inline code where `PLACEHOLDER` is, separated by commas. */
-function WithCodes({ text, codes, id }: { text: string; codes: readonly string[]; id: ElementId }) {
-  const [before = '', after = ''] = text.split(PLACEHOLDER);
-  return (
-    <>
-      {before}
-      {codes.map((code, index) => (
-        <Fragment key={index}>
-          {index > 0 && ', '}
-          <code {...elementProps(id)} class="oc-card-inline-code">
-            <Visible text={code} />
-          </code>
-        </Fragment>
-      ))}
-      {after}
-    </>
-  );
+/** A list of a text (`WithCodes`): its items as inline code, then "and 3 more" if it was cut. */
+interface Codes {
+  codes: readonly string[];
+  id: ElementId;
+  more?: string | undefined;
+}
+
+/**
+ * The text with each list as inline code where its placeholder is (`placeholder(0)` the first),
+ * separated by commas, in the order the placeholders stand in the text.
+ */
+function WithCodes({ text, lists }: { text: string; lists: readonly Codes[] }) {
+  const children: ComponentChildren[] = [];
+  let rest = text;
+  for (;;) {
+    let next = -1;
+    let at = rest.length;
+    lists.forEach((_, index) => {
+      const found = rest.indexOf(placeholder(index));
+      if (found >= 0 && found < at) {
+        at = found;
+        next = index;
+      }
+    });
+    const list = lists[next];
+    if (list === undefined) break;
+    children.push(
+      <Visible key={`text-${String(next)}`} text={rest.slice(0, at)} />,
+      <Fragment key={next}>
+        {list.codes.map((code, index) => (
+          <Fragment key={index}>
+            {index > 0 && ', '}
+            <code {...elementProps(list.id)} class="oc-card-inline-code">
+              <Visible text={code} />
+            </code>
+          </Fragment>
+        ))}
+        {list.more !== undefined && ` ${list.more}`}
+      </Fragment>,
+    );
+    rest = rest.slice(at + 1);
+  }
+  children.push(<Visible key="text" text={rest} />);
+  return <>{children}</>;
 }
 
 /** The IDs of the requests of a card, the first one first (#98). */
@@ -227,48 +264,86 @@ function CommandWarning({ id, children }: { id: ElementId; children: ComponentCh
 }
 
 /**
- * One request of a shell card (issue 138): the folder it runs in, what runs besides what OpenCode asks
- * about, the whole command with the parts OpenCode asks about underlined (only where more runs),
- * and how much of it is cut off; or, when the command is not available, that it is not, and what
- * OpenCode asks about.
+ * One request of a shell card (issue 138): the folder it runs in, what runs besides what OpenCode
+ * asks about, the input keys the shell tool does not have, how much of the command is cut off,
+ * then the whole command with the parts OpenCode asks about underlined (only where more runs).
+ * The warnings name the host's lists of the whole command, so a part cut off is named too. When
+ * the command is not available: that it is not, and what OpenCode asks about.
  */
 function CommandItem({ command, texts }: { command: ViewCommand; texts: PermissionStrings }) {
   const { parts } = command;
+  const more = (count: number | undefined) =>
+    count === undefined ? undefined : format(texts.more, String(count));
   if (parts === undefined) {
-    const more =
-      command.moreResources === undefined
-        ? ''
-        : ` ${format(texts.more, String(command.moreResources))}`;
     return (
       <CommandWarning id="chat.permission-command-missing">
         <WithCodes
-          text={`${format(texts.commandMissing, PLACEHOLDER)}${more}`}
-          codes={command.resources ?? []}
-          id="chat.permission-command-resource"
+          text={format(texts.commandMissing, PLACEHOLDER)}
+          lists={[
+            {
+              codes: command.resources ?? [],
+              id: 'chat.permission-command-resource',
+              more: more(command.moreResources),
+            },
+          ]}
         />
       </CommandWarning>
     );
   }
-  const also = parts.filter((part) => part.kind === 'also').map((part) => part.text);
+  const also = command.also ?? [];
+  const asked = command.asked ?? [];
+  const other = command.other ?? [];
   return (
     <>
       {command.workdir !== undefined && (
         <p {...elementProps('chat.permission-command-workdir')} class="oc-card-label">
           <WithCodes
             text={format(texts.workdir, PLACEHOLDER)}
-            codes={[command.workdir]}
-            id="chat.permission-command-workdir-path"
+            lists={[{ codes: [command.workdir], id: 'chat.permission-command-workdir-path' }]}
           />
         </p>
       )}
       {also.length > 0 && (
         <CommandWarning id="chat.permission-command-also">
           <WithCodes
-            text={format(texts.alsoRuns, PLACEHOLDER)}
-            codes={also}
-            id="chat.permission-command-also-part"
+            text={
+              asked.length > 0
+                ? format(texts.alsoRuns, placeholder(0), placeholder(1))
+                : format(texts.alsoRunsOnly, placeholder(1))
+            }
+            lists={[
+              {
+                codes: asked,
+                id: 'chat.permission-command-asked-part',
+                more: more(command.moreAsked),
+              },
+              {
+                codes: also,
+                id: 'chat.permission-command-also-part',
+                more: more(command.moreAlso),
+              },
+            ]}
           />
         </CommandWarning>
+      )}
+      {other.length > 0 && (
+        <CommandWarning id="chat.permission-command-other">
+          <WithCodes
+            text={format(texts.otherInput, PLACEHOLDER)}
+            lists={[
+              {
+                codes: other,
+                id: 'chat.permission-command-other-part',
+                more: more(command.moreOther),
+              },
+            ]}
+          />
+        </CommandWarning>
+      )}
+      {command.more !== undefined && (
+        <p {...elementProps('chat.permission-command-cut')} class="oc-card-label">
+          {format(texts.commandCut, String(command.more))}
+        </p>
       )}
       <code {...elementProps('chat.permission-command-text')} class="oc-card-code oc-card-command">
         {parts.map((part, index) =>
@@ -285,11 +360,6 @@ function CommandItem({ command, texts }: { command: ViewCommand; texts: Permissi
           ),
         )}
       </code>
-      {command.more !== undefined && (
-        <p {...elementProps('chat.permission-command-cut')} class="oc-card-label">
-          {format(texts.commandCut, String(command.more))}
-        </p>
-      )}
     </>
   );
 }
@@ -460,7 +530,7 @@ export function PermissionCard({
       <p {...elementProps('chat.permission-heading')} class="oc-card-heading">
         <Codicon id="chat.permission-icon" name="shield" />
         <span {...elementProps('chat.permission-action')} class="oc-card-action">
-          {item.action}
+          <Visible text={item.action ?? ''} />
         </span>
         {several && (
           <span {...elementProps('chat.permission-count')} class="oc-card-meta">
@@ -469,7 +539,7 @@ export function PermissionCard({
         )}
         {item.subagent !== undefined && (
           <span {...elementProps('chat.permission-subagent')} class="oc-card-meta">
-            {format(texts.fromSubagent, item.subagent)}
+            <Visible text={format(texts.fromSubagent, item.subagent)} />
           </span>
         )}
       </p>
@@ -555,10 +625,10 @@ export function PermissionCard({
               text={format(
                 broad.length > 1 ? texts.broadSeveral : texts.broad,
                 PLACEHOLDER,
-                item.action ?? '',
+                // Escaped first: a control character of it is no placeholder.
+                visibleText(item.action ?? ''),
               )}
-              codes={broad}
-              id="chat.permission-broad-pattern"
+              lists={[{ codes: broad, id: 'chat.permission-broad-pattern' }]}
             />
           </span>
         </p>
@@ -699,16 +769,20 @@ export function PermissionCard({
 /**
  * "Permission needed: npm test, from subagent explore", or for a card of several requests
  * "Permission needed: 30 requests: read": the name of a card and its announcement (SPEC-PLAT-03,
- * SPEC-SUB-03, #98).
+ * SPEC-SUB-03, #98). A shell card whose command runs more than OpenCode asks about, or is not
+ * available, says so (issue 138). Hidden characters are escapes (`visibleText`), as on the card.
  */
 export function permissionName(item: ViewPending, strings: ChatStrings): string {
+  const texts = strings.permission;
   const count = requestsOf(item).length;
-  const what =
-    count > 1 ? format(strings.permission.group, String(count), item.action ?? '') : item.text;
-  const name = format(strings.pendingPermission, what);
-  return item.subagent === undefined
-    ? name
-    : `${name}, ${format(strings.permission.fromSubagent, item.subagent)}`;
+  const what = count > 1 ? format(texts.group, String(count), item.action ?? '') : item.text;
+  const notes = [
+    format(strings.pendingPermission, what),
+    item.commandsAlso === undefined ? '' : texts.nameAlso,
+    item.commandsMissing === undefined ? '' : texts.nameMissing,
+    item.subagent === undefined ? '' : format(texts.fromSubagent, item.subagent),
+  ];
+  return visibleText(notes.filter((note) => note !== '').join(', '));
 }
 
 /** The cards of the pending area, in order. */

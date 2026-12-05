@@ -175,7 +175,7 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     dispose();
   });
 
-  it('SPEC-PERM-02 (#138): a shell card shows the whole command of each request, also what OpenCode leaves out of its resources (`export X=1;`, `cd sub &&`)', async () => {
+  it('SPEC-PERM-02 (#138): a shell card shows the whole command of each request, also what OpenCode leaves out of its resources (`export X=1;`, `cd sub &&`); no Save', async () => {
     const setup = await connect(binary, version, { config: ASK_SHELL });
     const { store, mock } = setup;
     const id = await newSession(setup);
@@ -218,6 +218,12 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     expect(card?.text).toBe(`shell ${requests.map(wholeOf).join(', ')}`);
     const [first, second] = requests;
     if (!first || !second) throw new Error('no request');
+    // No Save where more runs (owner decision): not on the card, and the host refuses `always` for
+    // the card and for one of its requests, as from the keyboard.
+    expect(card).not.toHaveProperty('canSave');
+    const refused = { ok: false, error: 'This request cannot be saved for the project.' };
+    expect(await broker.replyAll(id, [first.id, second.id], 'always')).toEqual(refused);
+    expect(await broker.reply(id, first.id, 'always')).toEqual(refused);
     expect(await broker.reply(id, first.id, 'reject', { step: [first.id, second.id] })).toEqual({
       ok: true,
     });

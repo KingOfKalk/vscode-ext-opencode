@@ -3,7 +3,13 @@
 // OpenCode 2.4.1–2.4.3 sends (`probes-permissions`): one per command of a chain, no `cd`, no
 // declarations.
 import { describe, expect, it } from 'vitest';
-import { type CommandPart, commandParts } from '../../src/permissions/command';
+import {
+  asksAboutAll,
+  type CommandPart,
+  commandParts,
+  shellInputOfCall,
+} from '../../src/permissions/command';
+import type { ToolPart } from '../../src/store/model';
 
 /** The parts OpenCode does not ask about. */
 const alsoOf = (parts: CommandPart[]) =>
@@ -103,5 +109,64 @@ describe('commandParts (SPEC-PERM-02, #138)', () => {
     expect(performance.now() - started).toBeLessThan(500);
     expect(askedOf(parts)).toHaveLength(1000);
     expect(parts.map((part) => part.text).join('')).toBe(command);
+  });
+});
+
+describe('shellInputOfCall (SPEC-PERM-02, #138)', () => {
+  const call = (input: unknown, name = 'shell') => ({ kind: 'tool', name, input }) as ToolPart;
+
+  it('the command, `cmd` where there is no `command`; nothing for another tool or no text', () => {
+    expect(shellInputOfCall(call({ command: 'ls' }))).toEqual({ command: 'ls' });
+    expect(shellInputOfCall(call({ cmd: 'ls' }, 'bash'))).toEqual({ command: 'ls' });
+    expect(shellInputOfCall(call({ command: 'ls', cmd: 'ls' }))).toEqual({ command: 'ls' });
+    expect(shellInputOfCall(call({ command: 'ls', cmd: 'rm' }))).toBeUndefined();
+    expect(shellInputOfCall(call({ command: 'ls' }, 'read'))).toBeUndefined();
+    expect(shellInputOfCall(call('ls'))).toBeUndefined();
+    expect(shellInputOfCall(undefined)).toBeUndefined();
+    // `command` there but no text: not available, never `cmd` in its place.
+    for (const command of [1, null, ['ls'], { text: 'ls' }, true]) {
+      expect(shellInputOfCall(call({ command, cmd: 'ls' })), JSON.stringify(command)).toBe(
+        undefined,
+      );
+    }
+  });
+
+  it('the folder (`workdir`), the working directory of the grants (`workdir` or `cwd`), the other keys in order', () => {
+    expect(shellInputOfCall(call({ command: 'ls', workdir: '/w' }))).toEqual({
+      command: 'ls',
+      workdir: '/w',
+      folder: '/w',
+    });
+    expect(shellInputOfCall(call({ command: 'ls', cwd: '/c' }))).toEqual({
+      command: 'ls',
+      workdir: '/c',
+      other: [['cwd', '/c']],
+    });
+    expect(shellInputOfCall(call({ command: 'ls', workdir: '/w', cwd: '/c' }))).toEqual({
+      command: 'ls',
+      workdir: '/w',
+      folder: '/w',
+      other: [['cwd', '/c']],
+    });
+    expect(
+      shellInputOfCall(
+        call({ command: 'ls', description: 'd', timeout: 1, background: true, x: 1, cmd: 'ls' }),
+      ),
+    ).toEqual({ command: 'ls', other: [['x', 1]] });
+    const many = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${String(i)}`, i]));
+    expect(shellInputOfCall(call({ command: 'ls', ...many }))?.other).toHaveLength(1000);
+  });
+});
+
+describe('asksAboutAll: Save of a shell request (#138)', () => {
+  it('only a known command OpenCode asks about in full', () => {
+    expect(asksAboutAll({ command: 'ls' }, ['ls'])).toBe(true);
+    expect(asksAboutAll({ command: 'a && b' }, ['a', 'b'])).toBe(true);
+    expect(asksAboutAll({ command: 'ls', other: [['cwd', '/']] }, ['ls'])).toBe(true);
+    expect(asksAboutAll({ command: 'cd x && ls' }, ['ls'])).toBe(false);
+    expect(asksAboutAll({ command: 'ls' }, [])).toBe(false);
+    expect(asksAboutAll(undefined, ['ls'])).toBe(false);
+    const long = `npm run ${'x'.repeat(5000)}`;
+    expect(asksAboutAll({ command: `${long}; rm -rf ~` }, [long])).toBe(false);
   });
 });

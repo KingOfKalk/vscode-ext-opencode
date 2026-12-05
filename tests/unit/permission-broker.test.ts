@@ -124,13 +124,41 @@ describe('PermissionBroker', () => {
   const note = (id: string) => store.permissionNote('msg_1', `call_${id}`);
   const replied = (id: string, reply: string, sessionID = 'ses_a') =>
     store.applyEvent(ev('permission.replied', { sessionID, requestID: id, reply }));
-  const ask = (id: string, data: Record<string, unknown> = {}) =>
-    store.applyEvent(ev('permission.asked', request(id, data)));
+  /** The steps that have a tool call so far: `session.step.started` once each. */
+  let steps: Set<string>;
+  /**
+   * Asks. A shell request of `ses_a` (whose messages the store keeps) gets its tool call first,
+   * its command its resources joined by ` && `: OpenCode asks about all of it, so Save stays
+   * offered (#138). `call: false` leaves the tool call out; `input` is its input instead.
+   */
+  const ask = (
+    id: string,
+    data: Record<string, unknown> = {},
+    { call = true, input }: { call?: boolean; input?: Json } = {},
+  ) => {
+    const raw = request(id, data);
+    const asked = parsePermission(raw);
+    if (call && asked?.action === 'shell' && asked.source && asked.sessionID === 'ses_a') {
+      const { messageID, toolID } = asked.source;
+      const base = { sessionID: asked.sessionID, assistantMessageID: messageID };
+      if (!steps.has(messageID)) {
+        steps.add(messageID);
+        store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
+      }
+      store.applyEvent(ev('session.tool.input.started', { ...base, id: toolID, name: 'shell' }));
+      const command = asked.resources.join(' && ');
+      store.applyEvent(
+        ev('session.tool.called', { ...base, id: toolID, input: input ?? { command } }),
+      );
+    }
+    store.applyEvent(ev('permission.asked', raw));
+  };
   /** Lets the reply's promise go on after the fake client ended it. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   beforeEach(() => {
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
+    steps = new Set();
     store.registerOpenSessions(() => ['ses_a']);
     store.applySnapshot({
       sessions: [
@@ -704,9 +732,10 @@ describe('PermissionBroker', () => {
       replied('per_3', 'once');
       expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual({ ok: true });
       expect(sent.map((reply) => reply.body.decision)).toEqual(['once', 'always']);
-      // A request without a step is a card of its own.
-      ask('per_4', { save: ['echo *'], source: undefined });
-      ask('per_5', { save: ['*'], source: undefined });
+      // A request without a step is a card of its own (not shell: without its tool call a shell
+      // request offers no Save, #138).
+      ask('per_4', { action: 'webfetch', save: ['https://example.com/*'], source: undefined });
+      ask('per_5', { action: 'webfetch', save: ['*'], source: undefined });
       expect(await broker.reply('ses_a', 'per_4', 'always')).toEqual({ ok: true });
     });
 
@@ -742,6 +771,63 @@ describe('PermissionBroker', () => {
       expect(await broker.replyAll('ses_a', ids(1, 1000), 'once')).toEqual({ ok: true });
       expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 1000));
       expect(new Set(sent.map((reply) => reply.body.decision))).toEqual(new Set(['once']));
+    });
+  });
+
+  describe('Save of a shell request: only for a command OpenCode asks about in full (#138)', () => {
+    const ids = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => `per_${String(from + index)}`);
+    const refused = { ok: false, error: 'This request cannot be saved for the project.' };
+
+    it('refuses Save where more runs or the command is not available; Allow once still goes', async () => {
+      respond = (reply) => reply.resolve();
+      // One: `cd sub` runs besides `npm test`.
+      ask('per_1', { resources: ['npm test'] }, { input: { command: 'cd sub && npm test' } });
+      expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual(refused);
+      // Without its tool call (a subagent's, or not in the store): not available.
+      ask('per_2', { source: { type: 'tool', messageID: 'msg_2', id: 'c2' } }, { call: false });
+      expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual(refused);
+      ask('per_3', { sessionID: 'ses_c', source: { type: 'tool', messageID: 'msg_3', id: 'c3' } });
+      expect(await broker.reply('ses_a', 'per_3', 'always')).toEqual(refused);
+      // A `command` that is no text: not available, though `cmd` has one.
+      ask(
+        'per_4',
+        { resources: ['ls'], source: { type: 'tool', messageID: 'msg_4', id: 'c4' } },
+        { input: { command: 1, cmd: 'ls' } },
+      );
+      expect(await broker.reply('ses_a', 'per_4', 'always')).toEqual(refused);
+      expect(sent).toEqual([]);
+      expect(await broker.reply('ses_a', 'per_1', 'once')).toEqual({ ok: true });
+      expect(sent.map((reply) => reply.body.decision)).toEqual(['once']);
+    });
+
+    it('saves a command OpenCode asks about in full: one resource, several, input keys it does not run', async () => {
+      respond = (reply) => reply.resolve();
+      ask('per_1', { resources: ['npm test'] }, { input: { command: 'npm test' } });
+      expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual({ ok: true });
+      ask(
+        'per_2',
+        {
+          resources: ['git status', 'git diff'],
+          source: { type: 'tool', messageID: 'msg_2', id: 'c2' },
+        },
+        { input: { command: 'git status && git diff', timeout: 5, cwd: '/tmp' } },
+      );
+      expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual({ ok: true });
+      expect(sent.map((reply) => reply.body.decision)).toEqual(['always', 'always']);
+    });
+
+    it('a card of several: no Save if one request runs more, for the whole card and for a subset; 1000 requests', async () => {
+      for (const id of ids(1, 999)) ask(id);
+      ask('per_1000', { resources: ['ls'] }, { input: { command: 'export X=1; ls' } });
+      expect(await broker.replyAll('ses_a', ids(1, 1000), 'always')).toEqual(refused);
+      expect(await broker.replyAll('ses_a', ids(1, 2), 'always')).toEqual(refused);
+      expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual(refused);
+      expect(sent).toEqual([]);
+      // Once it went, the rest of the card may be saved.
+      replied('per_1000', 'once');
+      respond = (reply) => reply.resolve();
+      expect(await broker.replyAll('ses_a', ids(1, 2), 'always')).toEqual({ ok: true });
     });
   });
 });
