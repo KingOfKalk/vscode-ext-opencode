@@ -24,6 +24,13 @@
   --oc-indent: var(--oc-grid);
 
   /*
+   * The scroll bar of the history (#150), inside the page margin on the right: the width of VS
+   * Code's default styles of a webview (`::-webkit-scrollbar`, VS Code 1.149.0). The history sets
+   * it itself; Chromium would draw its own, 15px wide, as VS Code also sets `scrollbar-color`.
+   */
+  --oc-scrollbar-width: 10px;
+
+  /*
    * One unit of padding on all four sides of every box; a 1px border or the 3px bar sits inside it
    * (box-sizing), so the content is on the next column whatever the border.
    */
