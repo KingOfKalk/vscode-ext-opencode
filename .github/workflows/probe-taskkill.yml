@@ -1,0 +1,32 @@
+# Temporary (issue #144), removed again before review: does `taskkill /T` follow a reused parent PID?
+name: Probe taskkill
+
+on:
+  push:
+    branches: [fix/144-taskkill-pid-reuse]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+jobs:
+  probe:
+    name: Probe taskkill /T (windows)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - name: Probe
+        timeout-minutes: 16
+        run: node scripts/probe-taskkill.mjs
