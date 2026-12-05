@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { minimumVersion } from '../../scripts/vscode.mjs';
 import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEW_TYPES, VIEWS } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
+import { ICON } from '../../src/ui/statusBarText';
 
 interface Command {
   command: string;
@@ -36,6 +37,7 @@ interface Manifest {
   displayName: string;
   description: string;
   publisher: string;
+  icon: string;
   version: string;
   license: string;
   main: string;
@@ -48,6 +50,10 @@ interface Manifest {
   contributes: {
     commands: Command[];
     configuration: { title: string; properties: Record<string, Setting> };
+    icons: Record<
+      string,
+      { description: string; default: { fontPath: string; fontCharacter: string } }
+    >;
     viewsContainers: { activitybar: { id: string; title: string; icon: string }[] };
     views: Record<string, { id: string; name: string }[]>;
     viewsWelcome: WelcomeEntry[];
@@ -109,6 +115,8 @@ describe('package.json manifest', () => {
       '!package.nls.de.json',
       '!l10n/bundle.l10n.json',
       '!l10n/bundle.l10n.de.json',
+      '!media/icon.png',
+      '!media/opencode.woff',
       '!media/opencode.svg',
       '!docs/user-guide.md',
       '!README.md',
@@ -270,6 +278,51 @@ describe('Sessions view (SPEC-SES-01)', () => {
     expect(svg).toContain('currentColor');
     // One colour, no embedded images, scripts or outside references.
     expect(svg).not.toMatch(/<image|<script|href=|#[0-9a-f]{3,6}\b|rgb\(/i);
+    // The letters "OC" are drawn as shapes: no text, no font to depend on.
+    expect(svg).not.toMatch(/<text|font/i);
+    expect(svg).toMatch(/viewBox="0 0 24 24"/);
+  });
+
+  it('has an extension icon: a 128x128 PNG that is in the .vsix, drawn from media/icon.svg', () => {
+    expect(pkg.icon).toBe('media/icon.png');
+    const png = readFileSync(new URL('../../media/icon.png', import.meta.url));
+    // PNG signature, then the IHDR chunk: width and height as 32-bit big-endian numbers.
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(128);
+    expect(png.readUInt32BE(20)).toBe(128);
+    const source = readFileSync(new URL('../../media/icon.svg', import.meta.url), 'utf8');
+    expect(source).toMatch(/viewBox="0 0 24 24"/);
+    // Shapes only, no text and no outside references; the source stays out of the .vsix.
+    expect(source).not.toMatch(/<text|<image|<script|href=|font/i);
+    const ignore = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8');
+    expect(ignore).toContain('!media/icon.png');
+    expect(ignore).not.toContain('icon.svg');
+  });
+
+  it('contributes the product icon `opencode-icon` of the Status Bar item from a woff that is in the .vsix', () => {
+    // `contributes.icons` exists since VS Code 1.54.
+    const [major, minor] = minimumVersion(pkg.engines.vscode).split('.').map(Number);
+    expect(major === 1 && (minor ?? 0) >= 54).toBe(true);
+    expect(pkg.contributes.icons).toEqual({
+      'opencode-icon': {
+        description: 'OpenCode',
+        default: { fontPath: './media/opencode.woff', fontCharacter: '\\E001' },
+      },
+    });
+    // The font file: a WOFF (signature "wOFF"), packaged; its glyph source is not.
+    const woff = readFileSync(new URL('../../media/opencode.woff', import.meta.url));
+    expect(woff.subarray(0, 4).toString('latin1')).toBe('wOFF');
+    const ignore = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8');
+    expect(ignore).toContain('!media/opencode.woff');
+    expect(ignore).not.toContain('glyphs');
+    // The item uses it by that ID, in every state.
+    expect(ICON).toBe('$(opencode-icon)');
+    // The glyph is a filled outline (a font glyph cannot be a stroke), no text or reference.
+    const glyph = readFileSync(
+      new URL('../../media/glyphs/opencode-icon.svg', import.meta.url),
+      'utf8',
+    );
+    expect(glyph).not.toMatch(/<text|<image|<script|href=|font|stroke/i);
   });
 
   it('has the view `opencode.sessions` named "Sessions" in the container', () => {

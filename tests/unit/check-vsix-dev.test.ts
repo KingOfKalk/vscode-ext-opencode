@@ -76,6 +76,8 @@ describe('which entries are scanned', () => {
     'extension/docs/user-guide.md',
     'extension/readme.md',
     'extension/changelog.md',
+    'extension/media/icon.png',
+    'extension/media/opencode.woff',
     'extension/media/opencode.svg',
     'extension.vsixmanifest',
     '[Content_Types].xml',
