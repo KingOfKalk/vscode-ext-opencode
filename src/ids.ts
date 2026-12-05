@@ -97,6 +97,11 @@ export const COMMANDS = {
   /** SPEC-PERM-02: replies `always` ("Save for this project"); arguments as `pendingAllowOnce`. */
   pendingAllowAndSave: 'opencode.pending.allowAndSave',
   /**
+   * SPEC-PERM-02 (#86): "Allow for this session": replies `once` and grants the patterns the card
+   * shows to the requests of the session that asks; arguments as `pendingAllowOnce`.
+   */
+  pendingAllowForSession: 'opencode.pending.allowForSession',
+  /**
    * SPEC-PERM-02, -08: replies `reject` (arguments: the session ID and `{request, feedback?,
    * step?}`, `step` the number of requests of the step the user confirmed); without them, the
    * card that has the focus, with its feedback and its confirmation.
@@ -166,6 +171,11 @@ export const WORKSPACE_STATE = {
   narrowedSessions: 'opencode.approval.narrowed',
   /** The sessions the user made unattended in this workspace (the local opt-in, SPEC-PERM-04). */
   optedInSessions: 'opencode.approval.optedIn',
+  /**
+   * The session grants this VS Code made ("Allow for this session", SPEC-PERM-02, #86): the only
+   * ones that count. `{sessionID, action, patterns}` entries, capped (permissions/grants.ts).
+   */
+  sessionGrants: 'opencode.permissions.sessionGrants',
   /**
    * The sessions with server status `busy` or `retry` (SPEC-INST-07): after an instance end, those
    * not running again are marked interrupted. Session IDs only.

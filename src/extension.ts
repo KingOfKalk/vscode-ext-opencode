@@ -7,6 +7,7 @@ import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
 import { FormBroker } from './permissions/forms';
+import { SessionGrants } from './permissions/grants';
 import { ApprovalModes, MetadataWriter } from './permissions/modes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
@@ -48,14 +49,32 @@ export function activate(context: vscode.ExtensionContext): void {
     log: instance.logger,
     t: vscode.l10n.t,
   });
+  const connectedClient = () =>
+    instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
+  // Every write of the extension to a session's metadata (the approval modes): read, modify, write
+  // of the whole object, one write per session at a time (SPEC-CHG-11).
+  const metadataWriter = new MetadataWriter(connectedClient);
+  const { workspaceState } = context;
+  // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
+  // the workspace state; logs name IDs and counts only.
+  const grants = new SessionGrants({
+    store: instance.store,
+    log: instance.logger,
+    persist: {
+      load: () => workspaceState.get(WORKSPACE_STATE.sessionGrants),
+      save: (all) => {
+        void workspaceState.update(WORKSPACE_STATE.sessionGrants, all);
+      },
+    },
+  });
   // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
   // feedback text.
   const permissions = new PermissionBroker({
     store: instance.store,
-    client: () =>
-      instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
+    client: connectedClient,
     log: instance.logger,
     t: vscode.l10n.t,
+    grants,
   });
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an
   // answer or a reason.
@@ -69,14 +88,12 @@ export function activate(context: vscode.ExtensionContext): void {
   // The dev build only (SPEC-DIST-06): the protocol log sees every chat editor message. The release
   // bundle drops it with the dev commands below.
   const protocolLog = __DEV__ ? createProtocolLog(host.logger) : undefined;
-  const connectedClient = () =>
-    instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
   // The approval mode of each session, kept in its metadata (SPEC-PERM-04, SPEC-CHG-11), and the
-  // automatic `once` replies of unattended sessions; logs name the tool and the request ID only.
-  const { workspaceState } = context;
+  // automatic `once` replies of unattended sessions and session grants; logs name the tool and the
+  // request ID only.
   const approval = new ApprovalModes({
     store: instance.store,
-    writer: new MetadataWriter(connectedClient),
+    writer: metadataWriter,
     log: instance.logger,
     // A switch back that OpenCode does not have yet stays "as configured" after a reload too.
     persist: {
@@ -113,6 +130,7 @@ export function activate(context: vscode.ExtensionContext): void {
     store: instance.store,
     modes: approval,
     broker: permissions,
+    grants,
     // SPEC-INST-08: nothing is approved while the server stops.
     paused: () => instance.manager.isStopping,
   });
@@ -163,6 +181,7 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => forms.dispose() },
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
+    { dispose: () => grants.dispose() },
     ...registerSessionCommands({
       connection: host.connection,
       openers: host.openers,

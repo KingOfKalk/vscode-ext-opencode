@@ -9,7 +9,7 @@
 //
 // Writing (SPEC-CHG-11, probe of #77): a `PATCH` with `metadata` replaces the whole object, and of
 // two writes at the same time one wins whole. So `MetadataWriter` reads the record from OpenCode,
-// changes its own key and keeps every other one (`vscodeExt.grants`, other clients' keys), writes
+// changes its own key and keeps every other one (other clients' keys), writes
 // the whole object, and writes to one session one at a time.
 //
 // Which mode counts (`ApprovalModes.mode`):

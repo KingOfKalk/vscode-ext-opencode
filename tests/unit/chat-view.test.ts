@@ -459,6 +459,9 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         action: 'read',
         targets: ['.env', 'a.ts'],
         subagent: 'ses_c',
+        // No `save`: the resources, which have no wildcard, are the patterns of a grant (#86).
+        canGrant: true,
+        patterns: ['.env', 'a.ts'],
       },
       { id: 'frm_1', kind: 'question', text: `${'q'.repeat(199)}…`, fields: [] },
     ]);
@@ -469,7 +472,7 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
       ev('permission.asked', { id, sessionID: 'ses_a', resources: [], ...data });
     const source = (messageID: string, call: string) => ({ type: 'tool', messageID, id: call });
 
-    it('offers "Save for this project" with the exact patterns for shell, never for edits or `*`', () => {
+    it('offers "Save for this project" with the exact patterns for shell, never for edits or `*`; "Allow for this session" with the patterns, warned for `*` (#86)', () => {
       const store = storeWith('T');
       store.applyEvent(
         asked('per_shell', {
@@ -485,14 +488,94 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         asked('per_wide', { action: 'shell', resources: ['x'], save: ['git *', '*'] }),
       );
       const pending = viewSession(store, input).pending ?? [];
-      expect(pending.map(({ id, canSave, patterns }) => ({ id, canSave, patterns }))).toEqual([
-        { id: 'per_shell', canSave: true, patterns: ['echo *', 'ls *'] },
-        { id: 'per_read', canSave: undefined, patterns: undefined },
-        { id: 'per_edit', canSave: undefined, patterns: undefined },
-        { id: 'per_none', canSave: undefined, patterns: undefined },
-        { id: 'per_wide', canSave: undefined, patterns: undefined },
+      expect(
+        pending.map(({ id, canSave, canGrant, patterns, broad }) => ({
+          id,
+          canSave,
+          canGrant,
+          patterns,
+          broad,
+        })),
+      ).toEqual([
+        {
+          id: 'per_shell',
+          canSave: true,
+          canGrant: true,
+          patterns: ['echo *', 'ls *'],
+          broad: undefined,
+        },
+        // "Allow for this session" (#86): `*` with its warning, an edit, the resource where
+        // there is no `save`.
+        { id: 'per_read', canSave: undefined, canGrant: true, patterns: ['*'], broad: ['*'] },
+        {
+          id: 'per_edit',
+          canSave: undefined,
+          canGrant: true,
+          patterns: ['a.ts'],
+          broad: undefined,
+        },
+        {
+          id: 'per_none',
+          canSave: undefined,
+          canGrant: true,
+          patterns: ['https://x.y/'],
+          broad: undefined,
+        },
+        // A shell `*` is not offered: neither saved nor granted (#86).
+        {
+          id: 'per_wide',
+          canSave: undefined,
+          canGrant: undefined,
+          patterns: undefined,
+          broad: undefined,
+        },
       ]);
       expect(pending[0]).toMatchObject({ action: 'shell', targets: ['echo hi', 'ls -la'] });
+    });
+
+    it('offers "Allow for this session" only where the card lists every pattern in full: 0, 1, 200, 201 and 1000 patterns, a long one, a resource with a wildcard (#86)', () => {
+      const store = storeWith('T');
+      const many = (n: number) => Array.from({ length: n }, (_, i) => `tool${String(i)} *`);
+      // No `save` and no resources: nothing to grant.
+      store.applyEvent(asked('per_0', { action: 'webfetch', resources: [] }));
+      store.applyEvent(asked('per_1', { action: 'shell', resources: ['a'], save: ['a *'] }));
+      store.applyEvent(asked('per_200', { action: 'shell', resources: ['b'], save: many(200) }));
+      store.applyEvent(asked('per_201', { action: 'shell', resources: ['c'], save: many(201) }));
+      store.applyEvent(asked('per_1000', { action: 'shell', resources: ['d'], save: many(1000) }));
+      store.applyEvent(
+        asked('per_long', { action: 'shell', resources: ['e'], save: [`${'x'.repeat(4001)} *`] }),
+      );
+      // A resource used as a pattern must not have a wildcard: it would cover more than itself.
+      store.applyEvent(asked('per_glob', { action: 'shell', resources: ['ls *.ts'] }));
+      // Leaving the workspace asks each time.
+      store.applyEvent(
+        asked('per_ext', { action: 'external_directory', resources: ['/tmp'], save: ['/tmp/*'] }),
+      );
+      // Broad patterns of other actions: offered, and named in the warning.
+      store.applyEvent(
+        asked('per_any', { action: 'glob', resources: ['x'], save: ['**/*', '*.*'] }),
+      );
+      const pending = viewSession(store, input).pending ?? [];
+      const of = (id: string) => pending.find((card) => card.id === id);
+      expect(of('per_0')).toBeDefined();
+      expect(of('per_0')?.canGrant).toBeUndefined();
+      expect(of('per_0')?.patterns).toBeUndefined();
+      expect(of('per_1')).toMatchObject({ canGrant: true, patterns: ['a *'] });
+      expect(of('per_200')?.canGrant).toBe(true);
+      expect(of('per_200')?.patterns).toEqual(many(200));
+      expect(of('per_200')?.morePatterns).toBeUndefined();
+      // Over 200: Save still shows its cut list, the grant is not offered.
+      expect(of('per_201')).toMatchObject({ canSave: true, morePatterns: 1 });
+      expect(of('per_201')?.canGrant).toBeUndefined();
+      expect(of('per_1000')).toMatchObject({ morePatterns: 800 });
+      expect(of('per_1000')?.canGrant).toBeUndefined();
+      expect(of('per_long')?.canGrant).toBeUndefined();
+      expect(of('per_glob')).toBeDefined();
+      expect(of('per_glob')?.canGrant).toBeUndefined();
+      expect(of('per_glob')?.patterns).toBeUndefined();
+      expect(of('per_ext')).toBeDefined();
+      expect(of('per_ext')?.canGrant).toBeUndefined();
+      expect(of('per_any')).toMatchObject({ canGrant: true, broad: ['**/*', '*.*'] });
     });
 
     it('shows a whole long target (up to 4000 characters) but cuts the name at 200', () => {
@@ -568,6 +651,10 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
           key: JSON.stringify(['ses_a', 'msg_s1', 'read']),
           action: 'read',
           targets: ['a.ts'],
+          // OpenCode's `save` of a read is `*`: a grant of every read of the session, warned (#86).
+          canGrant: true,
+          patterns: ['*'],
+          broad: ['*'],
         });
         store.applyEvent(read('per_2', 'b.ts'));
         store.applyEvent(read('per_3', 'c.ts'));
@@ -581,6 +668,9 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
             group: ['per_2', 'per_3'],
             action: 'read',
             targets: ['a.ts', 'b.ts', 'c.ts'],
+            canGrant: true,
+            patterns: ['*'],
+            broad: ['*'],
           },
         ]);
         // The first one is answered: the same card, the next request first.
@@ -635,7 +725,9 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(pendingOf(store)[0]?.sending).toBeUndefined();
         expect(pendingOf(store, (id) => id === 'per_3')[0]?.sending).toBe(true);
         store.applyEvent(shell('per_4', 'rm -rf x', ['*']));
+        // A shell `*`: neither saved for the project nor granted for the session (#86).
         expect(pendingOf(store)[0]).not.toHaveProperty('canSave');
+        expect(pendingOf(store)[0]).not.toHaveProperty('canGrant');
         expect(pendingOf(store)[0]).not.toHaveProperty('patterns');
       });
 

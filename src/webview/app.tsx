@@ -267,10 +267,12 @@ function Announcer({ state }: { state: ChatState }) {
     const fresh: string[] = [];
     for (const message of messages) {
       for (const part of message.parts ?? []) {
-        // An automatic approval (unattended) is no news: the user chose it, and a burst would
-        // flood the region.
+        // An automatic approval (unattended, or a session grant, #86) is no news: the user chose
+        // it, and a burst would flood the region.
         if (part.kind !== 'tool' || part.permissionNote === undefined) continue;
-        if (part.permissionNote === 'unattended') continue;
+        if (part.permissionNote === 'unattended' || part.permissionNote === 'session-grant') {
+          continue;
+        }
         const key = `${message.id}/${part.id}/${part.permissionNote}`;
         now.add(key);
         if (before === undefined || before.has(key)) continue;
@@ -985,6 +987,7 @@ function run(
       return;
     // SPEC-PERM-02, -05: an answer of the focused card, as if its button was clicked.
     case 'allowOnce':
+    case 'allowForSession':
     case 'allowAndSave':
     case 'deny':
     case 'submitForm':
@@ -992,7 +995,10 @@ function run(
       const done = answerFocused(root, message.action);
       const strings = state.strings.peek();
       if (done === 'not-offered' && strings) {
-        state.actionError.value = strings.permission.saveNotOffered;
+        state.actionError.value =
+          message.action === 'allowForSession'
+            ? strings.permission.sessionNotOffered
+            : strings.permission.saveNotOffered;
       } else if (done === 'other-card' && strings) {
         state.actionError.value = strings.form.notOffered;
       }

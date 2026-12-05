@@ -1,7 +1,9 @@
 // A permission card in the pending area (SPEC-PERM-02, -08, SPEC-SUB-03): the tool and what it
-// asks for, the subagent that asks, and the answers. "Allow once" replies `once`; "Save for this
-// project" replies `always` and shows the exact patterns OpenCode saves (offered by the host only
-// where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
+// asks for, the subagent that asks, and the answers. "Allow once" replies `once`; "Allow for this
+// session" (#86) replies `once` and grants the exact patterns the card lists to the session that
+// asks, with a warning that names a pattern that covers every request of the tool (`*`); "Save for
+// this project" replies `always` and shows the exact patterns OpenCode saves (offered by the host
+// only where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
 // feedback (the turn ends) and "Deny with feedback" with it (the agent goes on, decision 18). A
 // deny of a step with other pending requests asks in place first, as OpenCode denies them all.
 // A card of several requests (one session, step and tool, #98) lists all their targets and offers
@@ -11,7 +13,7 @@
 // a step of more than `MAX_STEP` requests cannot go at once: the card says so.
 // The buttons run the `opencode.pending.*` commands through the host (FR-UI-01), which checks
 // every answer (chat/checks.ts, permissions/broker.ts).
-import type { RefObject } from 'preact';
+import { Fragment, type RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
@@ -27,7 +29,8 @@ import { type ElementId, elementProps } from './elements';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
-export type CardAnswer = 'allowOnce' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
+export type CardAnswer =
+  'allowOnce' | 'allowForSession' | 'allowAndSave' | 'deny' | 'submitForm' | 'dismissForm';
 
 /**
  * The attribute that names a card's request, and the one that names what a button answers: the
@@ -47,6 +50,46 @@ interface CardProps {
   focusLost: (requestID: string) => void;
   /** Shows why an answer cannot go, where the host's errors show (`actionError`). */
   showError: (text: string) => void;
+}
+
+/**
+ * How long "Allow for this session" stays inert after its card appeared or its requests or
+ * patterns changed (#86): a click meant for what was there before does not grant what came.
+ */
+export const GRANT_SETTLE_MS = 750;
+
+/** Whether `key` changed less than `GRANT_SETTLE_MS` ago (or the card just appeared). */
+function useSettling(on: boolean, key: string): boolean {
+  const [settling, setSettling] = useState(on);
+  useEffect(() => {
+    if (!on) return;
+    setSettling(true);
+    const timer = setTimeout(() => setSettling(false), GRANT_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [on, key]);
+  return settling;
+}
+
+/** Where the patterns go in a text made by `format`: no text of the bundles has it. */
+const PLACEHOLDER = '\u0000';
+
+/** The text with the patterns as code where `PLACEHOLDER` is, separated by commas. */
+function WithPatterns({ text, patterns }: { text: string; patterns: readonly string[] }) {
+  const [before = '', after = ''] = text.split(PLACEHOLDER);
+  return (
+    <>
+      {before}
+      {patterns.map((pattern, index) => (
+        <Fragment key={index}>
+          {index > 0 && ', '}
+          <code {...elementProps('chat.permission-broad-pattern')} class="oc-card-inline-code">
+            {pattern}
+          </code>
+        </Fragment>
+      ))}
+      {after}
+    </>
+  );
 }
 
 /** The IDs of the requests of a card, the first one first (#98). */
@@ -158,6 +201,18 @@ export function PermissionCard({
   const confirmID = `oc-confirm-${item.id}`;
   const targetsID = `oc-targets-${item.id}`;
   const patternsID = `oc-patterns-${item.id}`;
+  const broadID = `oc-broad-${item.id}`;
+  const sessionHintID = `oc-session-hint-${item.id}`;
+  /** The patterns of "Allow for this session" that cover every request of the tool, for the warning. */
+  const broad = item.canGrant ? (item.broad ?? []) : [];
+  const grantPatterns = item.canGrant ? (item.patterns ?? []) : [];
+  /** A shell pattern that ends in ` *`: the hint says it allows any arguments. */
+  const anyArguments =
+    item.action === 'shell' && grantPatterns.some((pattern) => pattern.endsWith(' *'));
+  const settling = useSettling(
+    item.canGrant === true,
+    `${requests.join(' ')}\n${grantPatterns.join('\n')}`,
+  );
 
   // The confirmation takes the focus; when it closes with the focus in it (Cancel, Escape, Deny
   // all, or the step shrank to this card), Deny gets it back.
@@ -270,14 +325,18 @@ export function PermissionCard({
           />
         </>
       )}
-      {item.canSave && (item.patterns?.length ?? 0) > 0 && (
+      {(item.canSave || item.canGrant) && (item.patterns?.length ?? 0) > 0 && (
         <>
           <p
             {...elementProps('chat.permission-patterns-label')}
             class="oc-card-label"
             id={patternsID}
           >
-            {texts.patterns}
+            {item.canGrant
+              ? item.canSave
+                ? texts.bothPatterns
+                : texts.sessionPatterns
+              : texts.patterns}
           </p>
           <CardList
             id="chat.permission-patterns"
@@ -287,6 +346,23 @@ export function PermissionCard({
             more={moreText(item.morePatterns)}
           />
         </>
+      )}
+      {broad.length > 0 && (
+        // Owner decision 5 of #14: a pattern that covers every request of the tool is offered with
+        // a warning that names it. It describes "Allow for this session".
+        <p {...elementProps('chat.permission-broad')} class="oc-card-warning" id={broadID}>
+          <Codicon id="chat.permission-broad-icon" name="warning" />
+          <span {...elementProps('chat.permission-broad-text')} class="oc-card-warning-text">
+            <WithPatterns
+              text={format(
+                broad.length > 1 ? texts.broadSeveral : texts.broad,
+                PLACEHOLDER,
+                item.action ?? '',
+              )}
+              patterns={broad}
+            />
+          </span>
+        </p>
       )}
       {confirming ? (
         <div
@@ -344,6 +420,24 @@ export function PermissionCard({
           >
             {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
           </button>
+          {item.canGrant && (
+            <button
+              {...elementProps('chat.permission-allow-session', settling ? 'settling' : undefined)}
+              {...button(inert || settling)}
+              class="oc-button oc-secondary-button"
+              title={texts.sessionTooltip}
+              aria-describedby={broad.length > 0 ? `${sessionHintID} ${broadID}` : sessionHintID}
+              {...{ [ANSWER]: 'allowForSession' }}
+              onClick={() => {
+                // A click right after the card's requests or patterns changed is not taken.
+                if (!settling) allow(WEBVIEW_ACTIONS.allowForSession);
+              }}
+            >
+              {grantPatterns.length > 1
+                ? format(texts.allowForSessionCount, String(grantPatterns.length))
+                : texts.allowForSession}
+            </button>
+          )}
           {item.canSave && (
             <button
               {...elementProps('chat.permission-save')}
@@ -386,6 +480,11 @@ export function PermissionCard({
           <p {...elementProps('chat.permission-deny-hint')} class="oc-note" id={hintID}>
             {item.subagent === undefined ? texts.denyHint : texts.denyHintSubagent}
           </p>
+          {item.canGrant && (
+            <p {...elementProps('chat.permission-session-hint')} class="oc-note" id={sessionHintID}>
+              {anyArguments ? `${texts.sessionHint} ${texts.sessionArguments}` : texts.sessionHint}
+            </p>
+          )}
         </div>
       )}
       {/* No live region: `aria-busy` says it, and the polite announcer says how it ended. */}
@@ -469,11 +568,12 @@ export function focusNextCard(root: ParentNode): void {
 }
 
 /**
- * Allow once, Save for this project, Deny, Submit or Dismiss of the Command Palette (or a
- * keybinding): the card that has the focus answers as if its button was clicked; on a card of
- * several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
+ * Allow once, Allow for this session, Save for this project, Deny, Submit or Dismiss of the Command
+ * Palette (or a keybinding): the card that has the focus answers as if its button was clicked; on a
+ * card of several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
  * answered: the first card gets the focus, so the user sees which request a second run answers.
- * `not-offered`: the focused card has no such button (Save for this project); `other-card`: the
+ * `not-offered`: the focused card has no such button (Allow for this session, Save for this
+ * project); `other-card`: the
  * command answers the other kind of card (a permission answer on a form card, Submit on a
  * permission card).
  */
@@ -492,8 +592,10 @@ export function answerFocused(
     button.click();
     return 'answered';
   }
-  // A permission card without Save for this project, or a card of the other kind (SPEC-PERM-05).
-  return answer === 'allowAndSave' && card.querySelector(`[${ANSWER}="deny"]`) !== null
+  // A permission card without Save for this project or Allow for this session (#86), or a card of
+  // the other kind (SPEC-PERM-05).
+  return (answer === 'allowAndSave' || answer === 'allowForSession') &&
+    card.querySelector(`[${ANSWER}="deny"]`) !== null
     ? 'not-offered'
     : 'other-card';
 }

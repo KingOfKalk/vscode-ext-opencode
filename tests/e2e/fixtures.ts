@@ -317,6 +317,7 @@ const pending: Fixture = {
               action: 'shell',
               targets: ['npm test', 'npm run lint -- --fix'],
               canSave: true,
+              canGrant: true,
               patterns: ['npm test *', 'npm run lint *'],
             },
             QUESTION,
@@ -354,6 +355,10 @@ const pending: Fixture = {
               group: ['per_3'],
               action: 'read',
               targets: ['.env', '.env.local', '.env.production'],
+              // "Allow for this session" of `*`, with its warning (#86).
+              canGrant: true,
+              patterns: ['*'],
+              broad: ['*'],
               subagent: 'Explore the config',
               step: [stepRequest('per_4', 'shell cat .env.test')],
             },

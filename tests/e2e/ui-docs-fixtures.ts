@@ -174,6 +174,7 @@ const card = (n: number, extra: Partial<ViewPending> = {}): ViewPending => ({
   action: 'shell',
   targets: [`npm run task-${String(n)}`],
   canSave: true,
+  canGrant: true,
   patterns: [`npm run task-${String(n)} *`],
   ...extra,
 });
@@ -458,7 +459,7 @@ export const TOOLS_MANY: Step[] = [
   ),
 ];
 
-/** A card with every part: a subagent asks, targets and patterns are cut after a few. */
+/** A card with every part: a subagent asks, the targets are cut after a few. */
 export const PERMISSION_CARD: Step[] = [
   send(
     'a card with every part',
@@ -470,7 +471,6 @@ export const PERMISSION_CARD: Step[] = [
           targets: ['npm test', 'npm run lint -- --fix'],
           moreTargets: 4,
           patterns: ['npm test *', 'npm run lint *'],
-          morePatterns: 2,
         }),
       ]),
       messages: [
@@ -507,7 +507,9 @@ export const PERMISSION_CONFIRM: Step[] = [
           action: 'read',
           targets: ['.env', '.env.local'],
           canSave: undefined,
-          patterns: undefined,
+          // "Allow for this session" of `*`, with its warning (#86).
+          patterns: ['*'],
+          broad: ['*'],
           step: [{ id: 'per_4', action: 'shell', text: 'shell cat .env.test' }],
         }),
       ]),

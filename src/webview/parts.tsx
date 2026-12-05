@@ -289,7 +289,14 @@ function ToolBlock({
           {...elementProps('chat.permission-note', part.permissionNote)}
           class="oc-note oc-tool-note"
         >
-          {strings.permissionNotes[part.permissionNote]}
+          {
+            // A session grant (#86): "Allowed for this session: <target>", on the call itself.
+            part.permissionNote === 'session-grant' &&
+            subagent === undefined &&
+            part.target !== undefined
+              ? format(strings.permission.allowedForSession, part.target)
+              : strings.permissionNotes[part.permissionNote]
+          }
         </p>
       )}
       {part.questions !== undefined && (
