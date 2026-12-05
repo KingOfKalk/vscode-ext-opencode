@@ -36,6 +36,7 @@ import {
   LONG_LINE_PLACES,
   longLine,
   MANY_PENDING,
+  SHELL_PENDING,
   pendingMessage,
   SQUEEZED,
   STEPS_MESSAGES,
@@ -1470,7 +1471,8 @@ test.describe('pending area layout (#98)', () => {
       test.setTimeout(120_000);
       await page.setViewportSize(viewport);
       const chat = await openChat(page, DARK_MODERN);
-      for (const [index, state] of MANY_PENDING.entries()) {
+      // The shell cards first (#138): the mixed step of `MANY_PENDING` stays last, for the deny below.
+      for (const [index, state] of [...SHELL_PENDING, ...MANY_PENDING].entries()) {
         await test.step(state.label, async () => {
           await chat.send(pendingMessage(state.pending, index === 0));
           await settle(page);
@@ -1777,6 +1779,7 @@ async function focusRingsOfPending(page: Page, chat: Chat): Promise<RingRun> {
 test.describe('focus rings in the pending list (issue #117)', () => {
   const STATES: { label: string; pending: ViewPending[]; deny?: true }[] = [
     ...MANY_PENDING,
+    ...SHELL_PENDING,
     ...FOCUS_RING_STATES,
   ];
   for (const theme of THEMES.filter((each) => each.realContrast)) {

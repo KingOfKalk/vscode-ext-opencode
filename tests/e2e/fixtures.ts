@@ -710,11 +710,6 @@ export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
     ],
   },
   { label: '1000 reads of one step', pending: [readCard(1000)] },
-  // The whole commands of shell cards (#138): one, 30 and 1000 requests, a long one.
-  { label: 'a shell card of one command that runs more than asked', pending: [shellCard(1)] },
-  { label: 'a shell card of 30 commands', pending: [shellCard(30)] },
-  { label: 'one command of 3000 characters with hidden characters', pending: [LONG_COMMAND] },
-  { label: 'a shell card of 1000 commands', pending: [shellCard(1000)] },
   { label: 'steps, tools and a subagent mixed', pending: MIXED },
 ];
 
@@ -764,6 +759,25 @@ const manyPending: Fixture = {
   ],
 };
 
+/**
+ * The whole commands of shell cards (#138): one, 30 and 1000 requests, and a long one with hidden
+ * characters. A fixture of their own (`shell-pending`), so that `many-pending` stays within its
+ * time; the layout and focus ring tests check them with `MANY_PENDING` (chat.spec.ts).
+ */
+export const SHELL_PENDING: { label: string; pending: ViewPending[] }[] = [
+  { label: 'a shell card of one command that runs more than asked', pending: [shellCard(1)] },
+  { label: 'a shell card of 30 commands', pending: [shellCard(30)] },
+  { label: 'one command of 3000 characters with hidden characters', pending: [LONG_COMMAND] },
+  { label: 'a shell card of 1000 commands', pending: [shellCard(1000)] },
+];
+
+const shellPending: Fixture = {
+  name: 'shell-pending',
+  steps: SHELL_PENDING.map(({ label, pending }, index): Step => ({
+    label,
+    message: pendingMessage(pending, index === 0),
+  })),
+};
 const failedMessages = (): ViewMessage[] => [
   user('msg_1', 'Summarize the repository'),
   {
@@ -1665,6 +1679,7 @@ export const FIXTURES: Fixture[] = [
   pending,
   forms,
   manyPending,
+  shellPending,
   error,
   interrupted,
   connection,
