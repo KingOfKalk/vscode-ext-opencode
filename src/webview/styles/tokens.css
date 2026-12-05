@@ -1,19 +1,61 @@
 /*
- * The design tokens of the chat editor (SPEC-CHAT-17). Sizes follow VS Code's 4 px grid; the fonts
- * come from VS Code's --vscode-* variables, so a font change applies at once. Colours are no
- * tokens: every colour is a --vscode-* variable where it is used. The component sheets use no px
- * value but these tokens, 1px borders and focus outlines (stylelint.config.mjs).
+ * The design tokens of the chat editor (SPEC-CHAT-17). The layout follows one grid of half a line
+ * (#132); the fonts come from VS Code's --vscode-* variables, so a font change applies at once, and
+ * the grid scales with it. Colours are no tokens: every colour is a --vscode-* variable where it is
+ * used. The component sheets use no px value but these tokens, 1px borders and focus outlines
+ * (stylelint.config.mjs).
  */
 
 :root {
-  /* Spacing: multiples of 4 px, and half a step for tight spots. */
-  --oc-space-half: 2px;
-  --oc-space-1: 4px;
-  --oc-space-2: 8px;
-  --oc-space-3: 12px;
-  --oc-space-4: 16px;
-  --oc-space-5: 20px;
-  --oc-space-6: 24px;
+  /*
+   * The layout grid (#132): the unit u is half a line of the UI font (0.5lh of the base text, about
+   * 10px at 13px), so one line of text is 2u and text lines and boxes keep one rhythm. Every edge
+   * and every gap between blocks lies on it, left and right alike.
+   */
+  --oc-grid: calc(var(--oc-font-size) * var(--oc-line-height) / 2);
+
+  /*
+   * The columns, as offsets, mirrored on the right: the page keeps two units either side, which is
+   * the edge column (the header title, the borders of boxes, the timeline and its dots); one unit
+   * in is the text column (all running text, the input placeholder, card text); one more the
+   * inside column (the content of a block in the text: code, quote, tool details, a card's code).
+   */
+  --oc-page-margin: calc(2 * var(--oc-grid));
+  --oc-indent: var(--oc-grid);
+
+  /*
+   * One unit of padding on all four sides of every box; a 1px border or the 3px bar sits inside it
+   * (box-sizing), so the content is on the next column whatever the border.
+   */
+  --oc-box-padding: var(--oc-grid);
+  --oc-box-padding-in-border: calc(var(--oc-box-padding) - var(--oc-line));
+  --oc-box-padding-beside-bar: calc(var(--oc-box-padding) - var(--oc-bar));
+
+  /*
+   * The space between blocks is one empty line (2u): between the steps of an answer, a message and
+   * the next, two cards, two questions of a form. Inside a block it is one unit: paragraphs, two
+   * tool calls in a row, the parts of a card, the rows of the input area.
+   */
+  --oc-block-gap: calc(2 * var(--oc-grid));
+  --oc-inner-gap: var(--oc-grid);
+
+  /*
+   * Inside a control or a line of text, off the grid: the native sizes of VS Code's controls stay
+   * (#132). The space between an icon and its text; the half of it for tight spots (a status icon,
+   * the escape of a hidden character); the padding of a button and a text field; how far the hover
+   * of a row (a tool call, the picker) reaches past its content, which stays on the text column.
+   */
+  --oc-control-gap: 4px;
+  --oc-control-gap-tight: 2px;
+  --oc-control-padding-block: 2px;
+  --oc-button-padding-inline: 12px;
+  --oc-row-reach: 4px;
+
+  /*
+   * The side bearing of a codicon: the empty space left of its drawing in its 16px box. A button
+   * that starts with an icon takes it off its left padding, so both sides look the same (#132).
+   */
+  --oc-icon-bearing: 2px;
 
   /* Boxes (messages, code blocks, the input box) and small controls (buttons, inline code). */
   --oc-radius: 4px;
@@ -24,27 +66,13 @@
   --oc-checkbox-tick: 2px;
 
   /*
-   * The space between the steps of an answer: one line between a text, Thinking, a note or the
-   * error block and its neighbour, and a small one between two tool calls in a row, like a list.
-   * A paragraph inside a step keeps --oc-space-2.
+   * The focus ring outside a button in button colours: its offset (button.css). The room a focus
+   * ring needs outside its control: the ring's 1px line and that offset, the widest ring outside a
+   * control. A list that scrolls keeps at least this much inside its edge, so its edge never cuts
+   * a ring (#117): the cards' padding of one unit is more.
    */
-  --oc-step-gap: 1lh;
-  --oc-tool-gap: var(--oc-space-2);
-
-  /*
-   * The space in a form card (#130): one empty line between two questions (also in the answered
-   * list of a `question` call), and one before the action row. The options of one question keep
-   * their tight spacing.
-   */
-  --oc-form-field-gap: 1lh;
-  --oc-form-actions-gap: 1lh;
-
-  /*
-   * The room a focus ring needs outside its control: the ring's 1px line and the --oc-space-half
-   * offset of the buttons (button.css), the widest ring outside a control. A list that scrolls
-   * keeps this much inside its edge, so its edge never cuts a ring (#117).
-   */
-  --oc-focus-room: calc(var(--oc-line) + var(--oc-space-half));
+  --oc-focus-offset: 2px;
+  --oc-focus-room: calc(var(--oc-line) + var(--oc-focus-offset));
   /* Where focus scrolls a control to: a scroll position is whole pixels and can fall 1px short. */
   --oc-focus-scroll-room: calc(var(--oc-focus-room) + var(--oc-line));
 
@@ -55,9 +83,8 @@
   --oc-line: 1px;
   --oc-bar: 3px;
 
-  /* The timeline of an answer: the status dot of a step, and the indent of its content. */
+  /* The status dot of a step on the timeline. */
   --oc-dot-size: 8px;
-  --oc-timeline-indent: var(--oc-space-4);
 
   /*
    * The input box grows with its content up to this many lines, then scrolls; in a short window
@@ -87,17 +114,15 @@
 
   /* The narrowest list of the approval mode picker (SPEC-PERM-01), its check mark column. */
   --oc-picker-min-width: 20em;
-  /* At most the window less a margin either side: one line per text where it fits. */
-  --oc-picker-max-width: calc(100vw - 2 * var(--oc-space-6));
+  /* At most the window less the page margin either side: one line per text where it fits. */
+  --oc-picker-max-width: calc(100vw - 2 * var(--oc-page-margin));
   --oc-picker-check-size: 16px;
 
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 
-  /* The line numbers of a code block: at least two digits wide, and their space around. */
+  /* The line numbers of a code block: at least two digits wide. */
   --oc-gutter-min-width: 2ch;
-  --oc-gutter-inset: var(--oc-space-2);
-  --oc-gutter-gap: var(--oc-space-1);
 
   /* Fonts: the UI font for text, the editor font for code. */
   --oc-font-family: var(--vscode-font-family);

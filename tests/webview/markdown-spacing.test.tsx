@@ -1,17 +1,14 @@
 // @vitest-environment jsdom
 // SPEC-CHAT-03 (issue #97): the first block inside a quote, a list item or a cell has no top margin and the last no bottom
-// margin, so the space above and below the content of a quote is the same. The computed margins
-// come from the real `styles/markdown.css`: jsdom cannot read native nesting, so the sheet is
-// flattened first (esbuild, in a child process: esbuild does not run inside jsdom) and the spacing
-// tokens are filled in, as jsdom does not resolve `var()` in a shorthand.
+// margin, so the space above and below the content of a quote is the same. On the grid of #132 the
+// gap between blocks is one unit, and a heading keeps one unit above it and none below: it belongs
+// to the text after it. The computed margins come from the real `styles/markdown.css`, flattened
+// and with its tokens filled in (`sheet.ts`).
 import { cleanup, render } from '@testing-library/preact';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Markdown, type MarkdownContext } from '../../src/webview/markdown';
+import { flatSheet, UNIT } from './sheet';
 
-const STYLES = join(import.meta.dirname, '..', '..', 'src', 'webview', 'styles');
 const CONTEXT: MarkdownContext = {
   task: 'Task',
   plainText: 'Text',
@@ -20,39 +17,10 @@ const CONTEXT: MarkdownContext = {
   copyCode: () => undefined,
 };
 
-/** The spacing tokens of `tokens.css`, by name, in px. */
-function spacing(): Map<string, string> {
-  const tokens = new Map<string, string>();
-  for (const match of readFileSync(join(STYLES, 'tokens.css'), 'utf8').matchAll(
-    /(--oc-space-[\w-]+):\s*(\d+px)/g,
-  )) {
-    tokens.set(match[1] ?? '', match[2] ?? '');
-  }
-  return tokens;
-}
-
-/** `markdown.css` without nesting and without the spacing tokens. */
-function flatSheet(): string {
-  const flat = execFileSync(
-    process.execPath,
-    [
-      '-e',
-      "const { transformSync } = require('esbuild'); process.stdout.write(transformSync(require('node:fs').readFileSync(process.argv[1], 'utf8'), { loader: 'css', target: 'chrome100' }).code)",
-      join(STYLES, 'markdown.css'),
-    ],
-    { encoding: 'utf8' },
-  );
-  const tokens = spacing();
-  return flat.replace(
-    /var\((--oc-space-[\w-]+)\)/g,
-    (whole, name: string) => tokens.get(name) ?? whole,
-  );
-}
-
 let style: HTMLStyleElement;
 beforeAll(() => {
   style = document.createElement('style');
-  style.textContent = flatSheet();
+  style.textContent = flatSheet('markdown.css');
   document.head.append(style);
 });
 afterAll(() => {
@@ -81,8 +49,8 @@ const quotes = (root: ParentNode): HTMLElement[] => [
   ...root.querySelectorAll<HTMLElement>('[data-oc-id="chat.md-blockquote"]'),
 ];
 
-/** The gap between blocks the quote's own text keeps: the token `--oc-space-2`. */
-const GAP = Number.parseFloat(spacing().get('--oc-space-2') ?? '');
+/** The gap between blocks the quote's own text keeps: one unit, `--oc-inner-gap` (#132). */
+const GAP = UNIT;
 
 describe('the sheet', () => {
   it('is what makes the difference: without its rule the last block keeps the gap', () => {
@@ -240,7 +208,8 @@ describe('a table cell (SPEC-CHAT-03, #97)', () => {
 });
 
 describe('the first block (SPEC-CHAT-03, #97)', () => {
-  const HEADING_GAP = Number.parseFloat(spacing().get('--oc-space-1') ?? '');
+  /** Below a heading: none, it belongs to the text after it (#132). */
+  const HEADING_GAP = 0;
 
   it('is what makes the difference: without its rule a heading first in a quote keeps its top margin', () => {
     const rule = /\.oc-markdown :is\(blockquote, li, td, th\) > :first-child \{[^}]*\}/;
@@ -257,7 +226,7 @@ describe('the first block (SPEC-CHAT-03, #97)', () => {
     expect(top(heading)).toBe(0);
   });
 
-  it('1: a heading first in a quote has no top margin, and keeps the gap below it', () => {
+  it('1: a heading first in a quote has no top margin, and none below it', () => {
     const [quote] = quotes(answer('> # Title\n>\n> text'));
     expect(
       children(quote as Element).map((child) => [child.tagName, top(child), bottom(child)]),
@@ -274,7 +243,7 @@ describe('the first block (SPEC-CHAT-03, #97)', () => {
     ).toEqual([['H3', 0, 0]]);
   });
 
-  it('n: a heading in the middle of a quote keeps both margins', () => {
+  it('n: a heading in the middle of a quote keeps its top margin, none below it', () => {
     const [quote] = quotes(answer('> one\n>\n> # Title\n>\n> two'));
     expect(
       children(quote as Element).map((child) => [child.tagName, top(child), bottom(child)]),

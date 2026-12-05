@@ -1,7 +1,9 @@
 /*
  * Blocks (SPEC-CHAT-04): Thinking, tool calls and unknown parts are disclosure buttons, one
  * compact row each. A tool row shows its name and target, then its status in words and its
- * duration; expanded, its input, output and error in a panel, labels on the left.
+ * duration; expanded, its input, output and error in a panel, labels on the left. On the grid
+ * (#132): the row's content on the text column, its status on the right text column; what opens
+ * below it one unit lower, a panel's content on the inside column.
  */
 
 .oc-reasoning,
@@ -13,17 +15,20 @@
   );
 }
 
-/* The button fills the row; its text lines up with the text steps, its hover reaches out. */
+/*
+ * The button fills the row; its content lines up with the text steps, on the text column, and its
+ * hover reaches out a little on both sides, as a row of VS Code's lists does.
+ */
 .oc-disclosure {
   box-sizing: border-box;
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
-  width: calc(100% + 2 * var(--oc-space-1));
+  width: calc(100% + 2 * var(--oc-row-reach));
   min-width: 0;
   min-height: var(--oc-row-height);
-  margin: 0 calc(-1 * var(--oc-space-1));
-  padding: 0 var(--oc-space-1);
+  margin: 0 calc(-1 * var(--oc-row-reach));
+  padding: 0 calc(var(--oc-row-reach) - var(--oc-line));
   border: 1px solid transparent;
   border-radius: var(--oc-radius-small);
   background: none;
@@ -60,7 +65,7 @@
 }
 
 .oc-reasoning-text {
-  margin-top: var(--oc-space-1);
+  margin-top: var(--oc-inner-gap);
   color: var(--vscode-descriptionForeground);
   font-style: italic;
 }
@@ -83,7 +88,7 @@
 
 .oc-tool-status {
   display: inline-flex;
-  gap: var(--oc-space-half);
+  gap: var(--oc-control-gap-tight);
   align-items: center;
   margin-left: auto;
   font-size: var(--oc-font-size-small);
@@ -102,11 +107,21 @@
   white-space: nowrap;
 }
 
-/* The panel of an expanded call: one row each for input, output and error, labels on the left. */
+/* The questions of a `question` call, below its row (form.css). */
+.oc-tool > .oc-question-list {
+  margin-top: var(--oc-inner-gap);
+}
+
+/*
+ * The panel of an expanded call, a box on the text column: one row each for input, output and
+ * error, labels on the inside column and the code in a column of its own one unit after them. A
+ * row's text is one unit from the box's border and two from the next row's, the line between them
+ * inside the unit.
+ */
 .oc-tool-details {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  margin-top: var(--oc-space-1);
+  margin-top: var(--oc-inner-gap);
   overflow: hidden;
   border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius);
@@ -114,33 +129,41 @@
   font-size: var(--oc-font-size-mono-small);
 
   & > .oc-code {
-    padding: var(--oc-space-1) var(--oc-space-2);
+    padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border)
+      var(--oc-box-padding-in-border) 0;
     background: none;
     font-size: inherit;
   }
 
   & > .oc-detail-label:not(:first-child),
   & > .oc-detail-label:not(:first-child) + .oc-code {
+    padding-top: var(--oc-box-padding);
     border-top: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
   }
 
-  /* Show all, below the output it belongs to. */
+  /* Show all, below the output it belongs to, in the code's column. */
   & > .oc-link-button {
     grid-column: 2;
     justify-self: start;
-    padding: var(--oc-space-1) var(--oc-space-2);
+    padding: 0 0 var(--oc-box-padding-in-border);
   }
 }
 
+/* A label of the panel, or of an answer in the questions of a `question` call (inline there). */
 .oc-detail-label {
   margin: 0;
-  padding: var(--oc-space-1) var(--oc-space-2);
   color: var(--vscode-descriptionForeground);
   text-transform: uppercase;
 }
 
-/* The data of an unknown part. */
+.oc-tool-details > .oc-detail-label {
+  padding: var(--oc-box-padding-in-border) var(--oc-indent) var(--oc-box-padding-in-border)
+    var(--oc-box-padding-in-border);
+}
+
+/* The data of an unknown part: a box below its row, its content one unit in. */
 .oc-unknown > .oc-code {
-  margin-top: var(--oc-space-1);
+  margin-top: var(--oc-inner-gap);
+  padding: var(--oc-box-padding);
   border-radius: var(--oc-radius);
 }

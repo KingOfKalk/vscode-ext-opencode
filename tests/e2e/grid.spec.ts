@@ -1,0 +1,669 @@
+// SPEC-CHAT-17, issue #132: the chat editor on one layout grid of half a line. The unit u is half a
+// line of the UI font; the columns are the edge (two units in from the page), the text (one more)
+// and the inside (one more), mirrored on the right; every box has one unit of padding, its border
+// inside it; the gaps between blocks are multiples of u. Measured on the laid out page, at the font
+// sizes 13 and 16, in narrow and wide windows, for the states of the fixtures: every edge of text
+// and blocks named below falls on its column, every vertical gap is a multiple of u (± 1 px), and
+// the controls keep VS Code's native sizes. One evaluation per state: the check is fast.
+import { expect, test, type Page } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { type HostMessage } from '../../src/chat/protocol';
+import {
+  type CardStepOpen,
+  expandTools,
+  FIXTURES,
+  FOCUS_RING_STATES,
+  longLine,
+  MANY_PENDING,
+  MIXED,
+  openCardStep,
+  pendingMessage,
+} from './fixtures';
+import { type Chat, openChat } from './harness';
+import { DARK_MODERN } from './themes';
+
+const SCREENSHOTS =
+  process.env.E2E_SCREENSHOTS ?? join(__dirname, '..', '..', 'e2e-output', 'grid');
+
+/** The font sizes of VS Code's UI font the grid is checked at; the editor font stays at 14px. */
+const FONT_SIZES = [13, 16] as const;
+
+/** The three columns, by how many units they are in from the page's side. */
+type Column = 'edge' | 'text' | 'inside';
+
+/**
+ * Where an element's edges are: `box` is its border box, `content` its content box (inside its
+ * border and padding), `grid` any line of the grid (a block nested in another, a list's items).
+ */
+interface Edges {
+  box?: Column | 'grid';
+  content?: Column | 'grid';
+}
+
+/** An element (by `data-oc-id`) and where its left and right edges are, or its centre (a dot). */
+interface Place {
+  id: string;
+  left?: Edges;
+  right?: Edges;
+  /** A dot of the timeline: its centre on the 1px line at the edge column. */
+  dot?: true;
+}
+
+/**
+ * The edges of the chat editor on the columns. The right side mirrors the left: the header's last
+ * item and the boxes end on the right edge column, running text, Send, Stop and Jump to latest on
+ * the right text column.
+ */
+const PLACES: Place[] = [
+  // The header: the title on the edge column, its last item on the right edge column.
+  { id: 'chat.title', left: { content: 'edge' } },
+  { id: 'chat.header-line', left: { box: 'edge' }, right: { box: 'edge' } },
+  // The history: running text where there is no message.
+  { id: 'chat.history-empty', left: { content: 'text' } },
+  { id: 'chat.history-older', left: { content: 'text' } },
+  { id: 'chat.loading', left: { content: 'text' } },
+  { id: 'chat.deleted-notice', left: { content: 'text' } },
+  // The user's message: the box on the edge column, its text on the text column.
+  {
+    id: 'chat.user-text',
+    left: { box: 'edge', content: 'text' },
+    right: { box: 'edge', content: 'text' },
+  },
+  // An answer: the timeline and its dots on the edge column, the steps on the text column.
+  {
+    id: 'chat.assistant-message',
+    left: { box: 'edge', content: 'text' },
+    right: { content: 'text' },
+  },
+  { id: 'chat.step-dot', dot: true },
+  ...[
+    'chat.text-part',
+    'chat.reasoning-part',
+    'chat.tool-part',
+    'chat.unknown-part',
+    'chat.incomplete-note',
+    'chat.cancelled-note',
+  ].map((id): Place => ({ id, left: { box: 'text' }, right: { box: 'text' } })),
+  // The rows of Thinking, tool calls and unknown parts: their content on the text column.
+  ...['chat.reasoning-toggle', 'chat.tool-toggle', 'chat.unknown-toggle'].map((id): Place => ({
+    id,
+    left: { content: 'text' },
+    right: { content: 'text' },
+  })),
+  // Boxes in a step: on the text column, their content on the inside column.
+  {
+    id: 'chat.error-block',
+    left: { box: 'text', content: 'inside' },
+    right: { box: 'text', content: 'inside' },
+  },
+  { id: 'chat.tool-details', left: { box: 'text' }, right: { box: 'text' } },
+  ...['chat.tool-input-label', 'chat.tool-output-label', 'chat.tool-error-label'].map(
+    (id): Place => ({ id, left: { content: 'inside' } }),
+  ),
+  { id: 'chat.unknown-json', left: { box: 'text', content: 'inside' } },
+  { id: 'chat.question-list', left: { box: 'text' } },
+  // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
+  { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
+  { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
+  { id: 'chat.code-header', left: { content: 'grid' }, right: { content: 'grid' } },
+  { id: 'chat.code-gutter', left: { content: 'grid' } },
+  { id: 'chat.copy-code', right: { box: 'grid' } },
+  { id: 'chat.md-list-item', left: { content: 'grid' } },
+  { id: 'chat.md-table', left: { box: 'grid' } },
+  // The input area: the boxes on the edge column, their text on the text column.
+  { id: 'chat.activity-dot', dot: true },
+  { id: 'chat.activity-text', left: { box: 'text' } },
+  { id: 'chat.activity', right: { content: 'text' } },
+  ...['chat.provider-hint', 'chat.send-blocked', 'chat.too-long', 'chat.action-error'].map(
+    (id): Place => ({ id, left: { content: 'text' } }),
+  ),
+  { id: 'chat.interrupted-notice', left: { content: 'text' } },
+  { id: 'chat.pending-area', left: { box: 'edge' }, right: { box: 'edge' } },
+  ...['chat.pending-count', 'chat.retrying'].map((id): Place => ({
+    id,
+    left: { content: 'text' },
+    right: { content: 'text' },
+  })),
+  // A card: its text on the text column, its focus ring on the area's right edge.
+  ...['chat.permission-card', 'chat.form-card'].map((id): Place => ({
+    id,
+    left: { content: 'text' },
+    right: { box: 'edge', content: 'text' },
+  })),
+  ...['chat.permission-heading', 'chat.form-heading', 'chat.permission-actions'].map(
+    (id): Place => ({ id, left: { box: 'text' } }),
+  ),
+  ...['chat.form-actions'].map((id): Place => ({
+    id,
+    left: { box: 'text' },
+    right: { box: 'text' },
+  })),
+  // A card's code: a box on the text column, its text on the inside column.
+  ...['chat.permission-target', 'chat.permission-pattern', 'chat.permission-command-text'].map(
+    (id): Place => ({ id, left: { box: 'text', content: 'inside' } }),
+  ),
+  // In a step, one column further in.
+  { id: 'chat.permission-step-item', left: { box: 'inside', content: 'grid' } },
+  // A card's step: its bar on the text column, its content on the inside column.
+  ...[
+    'chat.permission-deny-step',
+    'chat.permission-allow-confirm',
+    'chat.permission-save-confirm',
+    'chat.form-dismiss-step',
+  ].map((id): Place => ({
+    id,
+    left: { box: 'text', content: 'inside' },
+    right: { box: 'text', content: 'inside' },
+  })),
+  // A text field: on the column of its card or step, its text one unit in.
+  ...[
+    'chat.form-text',
+    'chat.form-number',
+    'chat.form-own-text',
+    'chat.form-reason',
+    'chat.permission-feedback',
+  ].map((id): Place => ({ id, left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } })),
+  // The input box: on the edge column, its text and toolbar on the text column; Send and Stop end
+  // on the right text column, and so does Jump to latest above it.
+  { id: 'chat.input-row', left: { box: 'edge' }, right: { box: 'edge' } },
+  { id: 'chat.input', left: { content: 'text' }, right: { content: 'text' } },
+  { id: 'chat.input-toolbar', left: { content: 'text' }, right: { content: 'text' } },
+  { id: 'chat.approval-icon', left: { box: 'text' } },
+  { id: 'chat.approval-list', left: { box: 'edge' } },
+  { id: 'chat.approval-option-mark', left: { box: 'text' } },
+  { id: 'chat.send', right: { box: 'text' } },
+  { id: 'chat.stop', right: { box: 'text' } },
+  { id: 'chat.jump-to-latest', right: { box: 'text' } },
+];
+
+/**
+ * The blocks whose children are stacked: the gap above the first, between two and below the last
+ * is a multiple of u. `ends: false` for a list that scrolls: its ends move with it.
+ */
+const STACKS: { id: string; ends?: false }[] = [
+  { id: 'chat.header' },
+  { id: 'chat.user-message' },
+  { id: 'chat.assistant-message' },
+  { id: 'chat.text-part' },
+  { id: 'chat.reasoning-text' },
+  { id: 'chat.md-blockquote' },
+  { id: 'chat.code-block' },
+  { id: 'chat.tool-part' },
+  { id: 'chat.tool-details' },
+  { id: 'chat.question-list' },
+  { id: 'chat.error-block' },
+  { id: 'chat.input-area' },
+  { id: 'chat.input-row' },
+  { id: 'chat.pending-area', ends: false },
+  { id: 'chat.pending-cards', ends: false },
+  { id: 'chat.permission-card' },
+  { id: 'chat.permission-content' },
+  { id: 'chat.form-card' },
+  { id: 'chat.form-fields' },
+  { id: 'chat.permission-deny-step' },
+  { id: 'chat.permission-allow-confirm' },
+  { id: 'chat.permission-save-confirm' },
+  { id: 'chat.form-dismiss-step' },
+];
+
+/**
+ * Boxes with one unit of padding, the border or bar inside it: the distance from the border box of
+ * `outer` to the content box of `inner` (the element itself where it is the same) on each side.
+ */
+type Side = 'left' | 'top' | 'right' | 'bottom';
+const ALL_SIDES: Side[] = ['left', 'top', 'right', 'bottom'];
+const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
+  { outer: 'chat.user-text', sides: ALL_SIDES },
+  { outer: 'chat.md-blockquote', sides: ALL_SIDES },
+  { outer: 'chat.error-block', sides: ALL_SIDES },
+  { outer: 'chat.unknown-json', sides: ALL_SIDES },
+  { outer: 'chat.code-block', inner: 'chat.code-header', sides: ['left', 'top', 'right'] },
+  { outer: 'chat.code-block', inner: 'chat.code-gutter', sides: ['left', 'bottom'] },
+  { outer: 'chat.input-row', inner: 'chat.input', sides: ['left', 'top', 'right'] },
+  { outer: 'chat.input-row', inner: 'chat.input-toolbar', sides: ['left', 'right', 'bottom'] },
+  // A card's left padding is the unit less the area's bar, which is outside the card.
+  { outer: 'chat.permission-card', sides: ['top', 'right', 'bottom'] },
+  { outer: 'chat.form-card', sides: ['top', 'right', 'bottom'] },
+  ...[
+    'chat.permission-deny-step',
+    'chat.permission-allow-confirm',
+    'chat.permission-save-confirm',
+    'chat.form-dismiss-step',
+  ].map((outer) => ({ outer, sides: ALL_SIDES })),
+];
+
+/** Controls keep VS Code's sizes: rows and buttons a list row high or more, checkboxes 16 px. */
+const ROW = 22;
+const CHECKBOX = 16;
+
+interface Report {
+  u: number;
+  checked: Record<string, number>;
+  problems: string[];
+}
+
+/** Measures the page against the grid; runs in the page. */
+function measureGrid(spec: {
+  places: Place[];
+  stacks: { id: string; ends?: false }[];
+  paddings: { outer: string; inner?: string; sides: string[] }[];
+  row: number;
+  checkbox: number;
+}): Report {
+  const TOLERANCE = 1;
+  const u = parseFloat(getComputedStyle(document.body).lineHeight) / 2;
+  const problems: string[] = [];
+  const checked: Record<string, number> = {};
+  const count = (id: string) => {
+    checked[id] = (checked[id] ?? 0) + 1;
+  };
+  const shown = (element: Element): element is HTMLElement => {
+    if (!(element instanceof HTMLElement)) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 1 && box.height > 1 && getComputedStyle(element).visibility !== 'hidden';
+  };
+  const all = (id: string): HTMLElement[] =>
+    [...document.querySelectorAll(`[data-oc-id="${id}"]`)].filter(shown);
+  const name = (element: HTMLElement, index: number) =>
+    `${element.getAttribute('data-oc-id') ?? element.tagName} #${String(index + 1)}`;
+  const round = (value: number) => Math.round(value * 100) / 100;
+  /** The content box: inside the border, the padding and a scroll bar. */
+  const content = (element: HTMLElement) => {
+    const box = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const left = box.left + element.clientLeft + parseFloat(style.paddingLeft);
+    const top = box.top + element.clientTop + parseFloat(style.paddingTop);
+    return {
+      left,
+      top,
+      right: box.left + element.clientLeft + element.clientWidth - parseFloat(style.paddingRight),
+      bottom: box.top + element.clientTop + element.clientHeight - parseFloat(style.paddingBottom),
+    };
+  };
+  /**
+   * The region an element is laid out in (header, history, input area, the row of Jump to latest,
+   * the page), without its scroll bar and those of the lists that scroll between.
+   */
+  const FRAMES = [
+    'chat.header',
+    'chat.history',
+    'chat.input-area',
+    'chat.history-area',
+    'chat.app',
+  ];
+  const frameOf = (element: HTMLElement) => {
+    let bars = 0;
+    for (let at = element.parentElement; at; at = at.parentElement) {
+      const id = at.getAttribute('data-oc-id') ?? '';
+      if (FRAMES.includes(id)) {
+        const box = at.getBoundingClientRect();
+        const left = box.left + at.clientLeft;
+        return { left, right: left + at.clientWidth - bars };
+      }
+      const style = getComputedStyle(at);
+      if (style.overflowY !== 'visible') {
+        bars +=
+          at.offsetWidth -
+          at.clientWidth -
+          parseFloat(style.borderLeftWidth) -
+          parseFloat(style.borderRightWidth);
+      }
+    }
+    return { left: 0, right: document.documentElement.clientWidth };
+  };
+  const UNITS: Record<Column, number> = { edge: 2, text: 3, inside: 4 };
+  /** Whether `x` is on `column` (or on any line of the grid) counted from `side` of the frame. */
+  const place = (
+    x: number,
+    column: Column | 'grid',
+    side: 'left' | 'right',
+    frame: { left: number; right: number },
+  ): string | undefined => {
+    const from = side === 'left' ? x - frame.left : frame.right - x;
+    const units = column === 'grid' ? Math.round(from / u) : UNITS[column];
+    const off = from - units * u;
+    if (column === 'grid' && units >= 2 && Math.abs(off) <= TOLERANCE) return undefined;
+    if (column !== 'grid' && Math.abs(off) <= TOLERANCE) return undefined;
+    return `${side} ${round(from)}px from the side, ${column === 'grid' ? 'not on the grid' : `not on the ${column} column (${round(units * u)}px)`}`;
+  };
+
+  for (const rule of spec.places) {
+    all(rule.id).forEach((element, index) => {
+      const frame = frameOf(element);
+      const box = element.getBoundingClientRect();
+      const inner = content(element);
+      const found: string[] = [];
+      if (rule.dot) {
+        const centre = (box.left + box.right) / 2;
+        // The line is 1px wide: its centre is half a pixel right of the edge column.
+        const problem = place(centre - 0.5, 'edge', 'left', frame);
+        if (problem) found.push(`centre ${problem}`);
+      }
+      for (const side of ['left', 'right'] as const) {
+        const edges = rule[side];
+        if (!edges) continue;
+        if (edges.box) {
+          const problem = place(box[side], edges.box, side, frame);
+          if (problem) found.push(`border box ${problem}`);
+        }
+        if (edges.content) {
+          const problem = place(inner[side], edges.content, side, frame);
+          if (problem) found.push(`content ${problem}`);
+        }
+      }
+      count(rule.id);
+      for (const problem of found) problems.push(`${name(element, index)}: ${problem}`);
+    });
+  }
+
+  const multiple = (gap: number) => Math.abs(gap - Math.round(gap / u) * u) <= TOLERANCE;
+  for (const { id, ends } of spec.stacks) {
+    all(id).forEach((element, index) => {
+      const outer = element.getBoundingClientRect();
+      const children = [...element.children]
+        .filter(shown)
+        .filter((child) => !['absolute', 'fixed'].includes(getComputedStyle(child).position))
+        .map((child) => ({ child, box: child.getBoundingClientRect() }))
+        .sort((a, b) => a.box.top - b.box.top);
+      if (children.length === 0) return;
+      count(`${id} (stack)`);
+      const gaps: [string, number][] = [];
+      const first = children[0];
+      if (first && ends !== false) gaps.push(['above the first', first.box.top - outer.top]);
+      let bottom = first?.box.bottom ?? outer.top;
+      for (const { child, box } of children.slice(1)) {
+        // Side by side (a row of a grid): no gap between them.
+        if (box.top < bottom - TOLERANCE) {
+          bottom = Math.max(bottom, box.bottom);
+          continue;
+        }
+        gaps.push([`above ${child.getAttribute('data-oc-id') ?? child.tagName}`, box.top - bottom]);
+        bottom = box.bottom;
+      }
+      if (ends !== false) gaps.push(['below the last', outer.bottom - bottom]);
+      for (const [where, gap] of gaps) {
+        if (!multiple(gap)) {
+          problems.push(
+            `${name(element, index)}: gap ${where} ${round(gap)}px, not a multiple of ${round(u)}px`,
+          );
+        }
+      }
+    });
+  }
+
+  for (const { outer: outerId, inner: innerId, sides } of spec.paddings) {
+    all(outerId).forEach((element, index) => {
+      const box = element.getBoundingClientRect();
+      const target =
+        innerId === undefined
+          ? element
+          : element.querySelector<HTMLElement>(`[data-oc-id="${innerId}"]`);
+      if (!target || !shown(target)) return;
+      const inner = content(target);
+      count(`${outerId} > ${innerId ?? 'itself'} (padding)`);
+      for (const side of sides as ('left' | 'top' | 'right' | 'bottom')[]) {
+        const distance =
+          side === 'left' || side === 'top' ? inner[side] - box[side] : box[side] - inner[side];
+        if (Math.abs(distance - u) > TOLERANCE) {
+          problems.push(
+            `${name(element, index)}${innerId ? ` > ${innerId}` : ''}: ${side} padding ${round(distance)}px, not ${round(u)}px`,
+          );
+        }
+      }
+    });
+  }
+
+  // Native sizes: every button and text field at least a row high (but the link buttons, Show
+  // all, which are text), every checkbox 16 px.
+  document
+    .querySelectorAll('button, input:not([type="checkbox"], [type="radio"]), textarea')
+    .forEach((element, index) => {
+      if (!shown(element) || element.getAttribute('data-oc-id') === 'chat.tool-show-all') return;
+      if (element.getAttribute('data-oc-id') === 'chat.input') return;
+      count('native size');
+      const height = element.getBoundingClientRect().height;
+      if (height < spec.row - 0.5) {
+        problems.push(
+          `${name(element, index)}: ${round(height)}px high, lower than a row (${String(spec.row)}px)`,
+        );
+      }
+    });
+  document
+    .querySelectorAll('input[type="checkbox"], input[type="radio"]')
+    .forEach((element, index) => {
+      if (!shown(element)) return;
+      count('checkbox size');
+      const box = element.getBoundingClientRect();
+      if (Math.abs(box.width - spec.checkbox) > 0.5 || Math.abs(box.height - spec.checkbox) > 0.5) {
+        problems.push(
+          `${name(element, index)}: ${round(box.width)}×${round(box.height)}px, not ${String(spec.checkbox)}px`,
+        );
+      }
+    });
+  return { u, checked, problems };
+}
+
+/** Two frames: the app renders after the message, and the history lays out after that. */
+const settle = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+  );
+
+/** Measures the current state; `label` names it in the problems. */
+type Measure = (label: string) => Promise<void>;
+
+/**
+ * A state of the chat editor, or several in a row: how to get there, measured after each; the
+ * elements it must have checked; and the height of the window (a tall one renders more messages).
+ */
+interface Case {
+  name: string;
+  show: (chat: Chat, measure: Measure) => Promise<void>;
+  checks: string[];
+  height?: number;
+}
+
+/** Every state of a fixture, one after the other, each measured. */
+const fixture = (name: string, checks: string[], height?: number): Case => ({
+  name: `the ${name} fixture`,
+  checks,
+  ...(height === undefined ? {} : { height }),
+  show: async (chat, measure) => {
+    const found = FIXTURES.find((each) => each.name === name);
+    if (!found) throw new Error(`no fixture ${name}`);
+    for (const step of found.steps) {
+      if (step.message) await chat.send(step.message);
+      if (step.act) await step.act(chat.page);
+      await settle(chat.page);
+      await measure(step.label);
+    }
+  },
+});
+
+type PendingState = { pending: Parameters<typeof pendingMessage>[0]; step?: CardStepOpen };
+
+const pending = (name: string, state: PendingState, checks: string[]): Case => ({
+  name,
+  checks,
+  show: async (chat, measure) => {
+    await chat.send(pendingMessage(state.pending, true));
+    await settle(chat.page);
+    if (state.step) await openCardStep(chat.page, state.step);
+    await measure(name);
+  },
+});
+
+const message = (name: string, sent: HostMessage, checks: string[], open: string[] = []): Case => ({
+  name,
+  checks,
+  show: async (chat, measure) => {
+    await chat.send(sent);
+    await settle(chat.page);
+    if (open.length > 0) await expandTools(chat.page, open);
+    await measure(name);
+  },
+});
+
+const stateOf = (list: (PendingState & { label: string })[], label: string): PendingState => {
+  const found = list.find((each) => each.label === label);
+  if (!found) throw new Error(`no state ${label}`);
+  return found;
+};
+
+const INIT = pendingMessage([], true);
+const EMPTY: HostMessage = INIT.type === 'init' ? { ...INIT, messages: [] } : INIT;
+/** The session in another presence: still loading, or deleted. */
+const presence = (value: 'loading' | 'deleted'): HostMessage =>
+  INIT.type === 'init'
+    ? { ...INIT, messages: [], session: { ...INIT.session, presence: value } }
+    : INIT;
+
+const CASES: Case[] = [
+  message('0: an empty history', EMPTY, ['chat.history-empty', 'chat.input-row', 'chat.title']),
+  message('1: one message', INIT, ['chat.user-text', 'chat.user-message (stack)']),
+  message('the session loads', presence('loading'), ['chat.loading']),
+  message('the session was deleted', presence('deleted'), ['chat.deleted-notice']),
+  fixture('turn', [
+    'chat.assistant-message',
+    'chat.step-dot',
+    'chat.tool-toggle',
+    'chat.code-block',
+    'chat.activity-dot',
+    'chat.stop',
+  ]),
+  fixture('quotes', [
+    'chat.md-blockquote',
+    'chat.code-block',
+    'chat.md-blockquote > itself (padding)',
+    'chat.md-list-item',
+  ]),
+  fixture('steps', ['chat.assistant-message (stack)', 'chat.tool-part', 'chat.error-block'], 9000),
+  fixture('history', ['chat.assistant-message', 'chat.error-block']),
+  {
+    name: 'n: 1000 messages, scrolled up: Jump to latest',
+    checks: ['chat.jump-to-latest'],
+    show: async (chat, measure) => {
+      const many = FIXTURES.find((each) => each.name === 'history')?.steps[1]?.message;
+      if (!many) throw new Error('no history fixture');
+      await chat.send(many);
+      await settle(chat.page);
+      await chat.page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+        history.scrollTop = 0;
+        history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+      });
+      await expect(chat.page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+      await measure('scrolled up');
+    },
+  },
+  fixture('pending', ['chat.permission-card', 'chat.permission-deny-step']),
+  fixture('error', ['chat.error-block', 'chat.error-block (stack)']),
+  fixture('interrupted', ['chat.assistant-message', 'chat.interrupted-notice']),
+  fixture('connection', ['chat.header (stack)']),
+  fixture('forms', ['chat.form-card', 'chat.form-fields (stack)', 'chat.question-list']),
+  fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
+  fixture('shell-pending', ['chat.permission-command-text']),
+  fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.approval-icon']),
+  message('n: a line of 10,000 characters in a code block', longLine('a code block', 10_000), [
+    'chat.code-block',
+  ]),
+  message(
+    'n: a line of 10,000 characters in a tool output',
+    longLine('a tool output', 10_000),
+    ['chat.tool-details', 'chat.tool-output-label'],
+    ['bash'],
+  ),
+  pending('1: one card', stateOf(MANY_PENDING, 'one request'), ['chat.permission-card']),
+  pending('very large: 1000 reads on one card', stateOf(MANY_PENDING, '1000 reads of one step'), [
+    'chat.permission-card',
+    'chat.permission-target',
+  ]),
+  pending('n: 30 cards', stateOf(MANY_PENDING, '30 requests of different steps'), [
+    'chat.pending-count',
+    'chat.pending-cards (stack)',
+  ]),
+  pending('steps, tools and a subagent mixed', { pending: MIXED }, ['chat.permission-card']),
+  pending(
+    'very large: a form of 60 fields',
+    stateOf(FOCUS_RING_STATES, 'a form card of 60 fields'),
+    ['chat.form-fields (stack)', 'chat.form-text'],
+  ),
+  ...FOCUS_RING_STATES.filter((state) => state.step !== undefined).map((state) =>
+    pending(`a step open: ${state.label}`, state, []),
+  ),
+];
+
+/** The cases that run in a narrow (about 320 px) and a wide window too. */
+const WIDE = [
+  'the turn fixture',
+  'the quotes fixture',
+  'steps, tools and a subagent mixed',
+  'the forms fixture',
+];
+const WIDTHS = [320, 1600];
+
+async function check(page: Page, item: Case, size: number, width: number): Promise<void> {
+  await page.setViewportSize({ width, height: item.height ?? 1000 });
+  const chat = await openChat(page, DARK_MODERN);
+  await page.evaluate((px) => {
+    document.documentElement.style.setProperty('--vscode-font-size', `${String(px)}px`);
+  }, size);
+  const problems: string[] = [];
+  const checked: Record<string, number> = {};
+  let states = 0;
+  await item.show(chat, async (label) => {
+    await settle(page);
+    const report = await page.evaluate(measureGrid, {
+      places: PLACES,
+      stacks: STACKS,
+      paddings: PADDINGS,
+      row: ROW,
+      checkbox: CHECKBOX,
+    });
+    expect(report.u, 'the unit is half a line').toBeCloseTo((size * 1.5) / 2, 1);
+    for (const problem of report.problems) problems.push(`${label}: ${problem}`);
+    for (const [id, n] of Object.entries(report.checked)) checked[id] = (checked[id] ?? 0) + n;
+    states++;
+  });
+  mkdirSync(SCREENSHOTS, { recursive: true });
+  await page.screenshot({
+    path: join(
+      SCREENSHOTS,
+      `${item.name.replace(/\W+/g, '-')}--${String(size)}px--${String(width)}.png`,
+    ),
+    animations: 'disabled',
+  });
+  expect(states, 'states measured').toBeGreaterThan(0);
+  for (const id of item.checks) expect(checked[id] ?? 0, `${id} checked`).toBeGreaterThan(0);
+  expect(Object.keys(checked).length, 'kinds of elements checked').toBeGreaterThan(3);
+  expect(problems).toEqual([]);
+  expect(chat.errors, 'console errors').toEqual([]);
+}
+
+test.describe('the layout grid of half a line (#132)', () => {
+  for (const size of FONT_SIZES) {
+    for (const item of CASES) {
+      test(`${item.name}, font size ${String(size)}`, async ({ page }) => {
+        await check(page, item, size, 800);
+      });
+    }
+    for (const width of WIDTHS) {
+      for (const name of WIDE) {
+        const item = CASES.find((each) => each.name === name);
+        if (!item) throw new Error(`no case ${name}`);
+        test(`${item.name}, font size ${String(size)}, ${String(width)} px wide`, async ({
+          page,
+        }) => {
+          await check(page, item, size, width);
+        });
+      }
+    }
+  }
+});

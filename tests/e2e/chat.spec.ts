@@ -247,6 +247,13 @@ function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
         each.scrollTop = top;
         each.scrollLeft = left;
       });
+      // The history lays its window out again after its clipping came back (the virtualizer): two
+      // frames, so the next node is looked up in that layout, not in one being replaced.
+      if (recheck.how === 'unclipped') {
+        for (let frame = 0; frame < 2; frame++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+      }
       rechecks.push(recheck);
     }
     return rechecks;
@@ -1300,7 +1307,7 @@ function stepBoxes(): {
 test.describe('space between the steps of an answer (issue #109)', () => {
   const TOOL_KIND = 'chat.tool-part';
   for (const theme of THEMES) {
-    test(`one line between steps, 8 px between tool calls, 24 px before a user message, the timeline unbroken in ${theme.name}`, async ({
+    test(`one line between steps, half a line (one unit of the grid, #132) between tool calls, one and a half before a user message, the timeline unbroken in ${theme.name}`, async ({
       page,
     }) => {
       // Tall, so that the virtualized history renders every message.
@@ -1340,7 +1347,7 @@ test.describe('space between the steps of an answer (issue #109)', () => {
         if (turn) continue;
         if (before === TOOL_KIND && after === TOOL_KIND) {
           tools += 1;
-          expect(gap, `${before} then ${after}`).toBeCloseTo(8, 0);
+          expect(gap, `${before} then ${after}`).toBeCloseTo(line / 2, 0);
         } else {
           lines += 1;
           expect(gap, `${before} then ${after}`).toBeCloseTo(line, 0);
@@ -1349,9 +1356,9 @@ test.describe('space between the steps of an answer (issue #109)', () => {
       // 30 tool calls in a row are 29 gaps; every other pair is one line.
       expect(tools).toBeGreaterThanOrEqual(35);
       expect(lines).toBeGreaterThanOrEqual(15);
-      // A new turn: the small tail of the answer and 24 px.
+      // A new turn: the tail of the answer, one unit, and one line (#132).
       expect(userGaps.length).toBeGreaterThanOrEqual(5);
-      for (const gap of userGaps) expect(gap).toBeCloseTo(8 + 24, 0);
+      for (const gap of userGaps) expect(gap).toBeCloseTo(1.5 * (steps[0]?.line ?? 0), 0);
       // The timeline: each message ends where the next starts, and every dot sits on the line and
       // level with the first line of its step.
       for (const { above, below } of seams) expect(below).toBeCloseTo(above, 1);

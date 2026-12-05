@@ -4,19 +4,26 @@
  * the notes and the error block). A dot on the line shows the state of each step by colour and
  * shape (data-oc-state); the step says it in words as well, so colour is never all there is.
  * The message headings are for screen readers only.
+ *
+ * On the grid (#132): the box of the user's message and the timeline on the edge column, the text
+ * of both on the text column, one unit in; the answer ends one unit before the right edge, as the
+ * text of the box does.
  */
 
 .oc-message {
   margin: 0;
 }
 
+/*
+ * A new turn: one empty line above the user's message, after the small tail of the answer before
+ * it, and one between it and the answer.
+ */
 .oc-message-user {
-  /* The space before a new turn: more than one line between the steps (--oc-step-gap). */
-  padding: var(--oc-space-6) 0 var(--oc-space-3);
+  padding: var(--oc-block-gap) 0;
 
   & > .oc-text {
     margin: 0;
-    padding: var(--oc-space-2) var(--oc-space-3);
+    padding: var(--oc-box-padding-in-border);
     border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
     border-radius: var(--oc-radius);
     background: var(--vscode-input-background);
@@ -26,19 +33,18 @@
 /*
  * One step of the agent: the steps of a turn follow each other on one line, also across messages,
  * so the space between them is inside the message, not between them. Between two steps it is one
- * line (--oc-step-gap), between two tool calls in a row less (--oc-tool-gap): a margin above the
- * second step, its dot moves with it. The last step of a message ends with a small padding; if
- * another answer message follows, that is the space to its first step.
+ * empty line (--oc-block-gap), between two tool calls in a row one unit (--oc-inner-gap): a margin
+ * above the second step, its dot moves with it. The last step of a message ends with one unit of
+ * padding; if another answer message follows, that is the space to its first step.
  */
 .oc-message-assistant {
   display: flex;
   flex-direction: column;
-  margin-left: var(--oc-space-1);
-  padding: 0 0 var(--oc-space-2) var(--oc-timeline-indent);
+  padding: 0 var(--oc-indent) var(--oc-inner-gap) var(--oc-box-padding-in-border);
   border-left: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
 
   & > .oc-step + .oc-step {
-    margin-top: var(--oc-step-gap);
+    margin-top: var(--oc-block-gap);
   }
 
   /* A step with nothing to show (an empty text is hidden) is no step: no space above the next. */
@@ -48,7 +54,7 @@
 
   & > .oc-tool + .oc-tool,
   & > .oc-tool + .oc-step[hidden] + .oc-tool {
-    margin-top: var(--oc-tool-gap);
+    margin-top: var(--oc-inner-gap);
   }
 
   /*
@@ -59,25 +65,28 @@
    */
   &.oc-continued-by-step,
   &.oc-continued-by-tool {
-    padding-bottom: var(--oc-step-gap);
+    padding-bottom: var(--oc-block-gap);
   }
 
   &.oc-continued-by-tool:has(> .oc-tool:last-child) {
-    padding-bottom: var(--oc-tool-gap);
+    padding-bottom: var(--oc-inner-gap);
   }
 }
 
 /* Plain text as written: line breaks stay, long words wrap. */
 .oc-text {
-  margin: 0 0 var(--oc-space-1);
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* A step: its dot sits on the line, centred on its first line (a row for the blocks). */
+/*
+ * A step: its dot sits on the line, centred on its first line (a row for the blocks). The line is
+ * one unit left of the step, the dot centred on its 1px.
+ */
 .oc-step {
   --oc-dot-top: calc((1lh - var(--oc-dot-size)) / 2);
-  --oc-dot-left: calc(-1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2);
+  --oc-dot-left: calc(-1 * var(--oc-indent) - (var(--oc-dot-size) - var(--oc-line)) / 2);
 
   position: relative;
   min-width: 0;
@@ -155,24 +164,31 @@
   font-style: italic;
 }
 
-/* SPEC-CHAT-16: the error block of a failed step; its dot is level with the cause. */
+/*
+ * SPEC-CHAT-16: the error block of a failed step, a box with its bar on the text column and its
+ * content on the inside column, one unit apart; its dot is level with the cause.
+ */
 .oc-failure {
-  --oc-dot-top: calc(var(--oc-space-1) + (1lh - var(--oc-dot-size)) / 2);
+  --oc-dot-top: calc(var(--oc-box-padding) + (1lh - var(--oc-dot-size)) / 2);
   /* Its position starts inside its bar: back onto the line by the width of the bar. */
   --oc-dot-left: calc(
-    -1 * var(--oc-timeline-indent) - (var(--oc-dot-size) + var(--oc-line)) / 2 - var(--oc-bar)
+    -1 * var(--oc-indent) - (var(--oc-dot-size) - var(--oc-line)) / 2 - var(--oc-bar)
   );
 
-  padding: var(--oc-space-1) var(--oc-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-inner-gap);
+  padding: var(--oc-box-padding) var(--oc-box-padding) var(--oc-box-padding)
+    var(--oc-box-padding-beside-bar);
   border-left: var(--oc-bar) solid var(--vscode-errorForeground);
   background: var(--vscode-inputValidation-errorBackground, transparent);
 }
 
 .oc-failure-cause {
   display: flex;
-  gap: var(--oc-space-1);
+  gap: var(--oc-control-gap);
   align-items: center;
-  margin: 0 0 var(--oc-space-1);
+  margin: 0;
   font-weight: var(--oc-font-weight-strong);
 }
 
@@ -194,12 +210,12 @@
   );
 }
 
+/* The buttons of the error block: one unit apart, and one unit below what it says. */
 .oc-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--oc-space-2);
+  gap: var(--oc-inner-gap);
   align-items: center;
-  margin-top: var(--oc-space-1);
 
   & .oc-note {
     flex: 1 1 var(--oc-note-min-width);

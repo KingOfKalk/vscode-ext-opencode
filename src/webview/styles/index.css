@@ -3,8 +3,8 @@
  * bundles them, in this order, into dist/webview/main.css. Plain CSS with native nesting (VS Code
  * 1.95 and later run Chromium 128 or newer).
  *
- * - Sizes come from the tokens (tokens.css), on VS Code's 4 px grid: no other px value than a 1px
- *   border or focus outline.
+ * - Sizes come from the tokens (tokens.css), on the layout grid of half a line (#132): no other px
+ *   value than a 1px border or focus outline.
  * - Colours and fonts come only from the --vscode-* variables, so a theme or font change applies
  *   at once. Borders and focus outlines use --vscode-contrastBorder and --vscode-focusBorder for
  *   the high contrast themes.
