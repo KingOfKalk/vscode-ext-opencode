@@ -313,8 +313,9 @@ export interface PermissionStrings {
   /**
    * The confirmations of "Allow all" and Save on a card that does not show all it answers (issue
    * 135): "{0} commands are not shown." (a shell card), "{0} requests are not shown." (another
-   * card), "{0} patterns are not shown." (Save), each with its form for one; then "Allow all
-   * anyway?" or "Save anyway?". Whole sentences, joined with a space.
+   * card), "{0} patterns are not shown." (Save), and on a card of one request "{0} targets are not
+   * shown.", each with its form for one; then "Allow all anyway?" ("Allow anyway?" on a card of one
+   * request) or "Save anyway?". Whole sentences, joined with a space.
    */
   unlistedCommands: string;
   unlistedCommandsOne: string;
@@ -322,7 +323,10 @@ export interface PermissionStrings {
   unlistedRequestsOne: string;
   unlistedPatterns: string;
   unlistedPatternsOne: string;
+  unlistedTargets: string;
+  unlistedTargetsOne: string;
   allowAnyway: string;
+  allowOneAnyway: string;
   saveAnyway: string;
   /**
    * "Allow all {0}", "Save all {0}": the buttons of those confirmations on a card of several, with

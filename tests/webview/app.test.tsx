@@ -2231,13 +2231,35 @@ describe('chat editor webview', () => {
         posted = [];
         fireEvent.click(within(one).getByRole('button', { name: 'Allow once' }));
         expect(posted).toEqual([]);
+        // One request: it counts the targets it does not show, and asks without "all".
         const confirm = within(one).getByRole('group', {
-          name: '1 request is not shown. Allow all anyway?',
+          name: '5 targets are not shown. Allow anyway?',
         });
         settle();
         // Its button is Allow once; it names the request as the confirmation's.
         fireEvent.click(within(confirm).getByRole('button', { name: 'Allow once' }));
         expect(posted).toEqual([command('allowOnce', { requests: ['per_1'], unlisted: true })]);
+        // Save of it likewise; 1 target is singular.
+        await pending(
+          card('per_2', {
+            action: 'read',
+            targets: ids(200),
+            moreTargets: 1,
+            unlisted: 1,
+            canSave: true,
+            patterns: ['src/*'],
+          }),
+        );
+        const two = group('per_2');
+        posted = [];
+        fireEvent.click(within(two).getByRole('button', { name: 'Save for this project' }));
+        expect(posted).toEqual([]);
+        const save = within(two).getByRole('group', {
+          name: '1 target is not shown. Save anyway?',
+        });
+        settle();
+        fireEvent.click(within(save).getByRole('button', { name: 'Save for this project' }));
+        expect(posted).toEqual([command('allowAndSave', { requests: ['per_2'], unlisted: true })]);
       });
 
       it('Save of a card that does not show all its patterns or requests asks first; it follows the card (issue 135)', async () => {
@@ -2659,6 +2681,76 @@ describe('chat editor webview', () => {
       expect(commands()).toEqual([
         command('allowOnce', { requests: ['per_2', 'per_3'], unlisted: true }),
       ]);
+    });
+
+    it('keyboard: a held key answers no card after the first, nor from a step it opened, until let go (#135)', async () => {
+      await run(init({ messages: [] }));
+      const runAction = (action: 'allowOnce' | 'deny') =>
+        host({ type: 'run', protocol: PROTOCOL, action });
+      const commands = () =>
+        posted.filter((message) => (message as { type: string }).type === 'command');
+      /** The keybinding's key (Ctrl+Alt+Y): a keydown, then the command it runs. */
+      const press = (repeat = false) => {
+        const target = document.activeElement ?? document.body;
+        fireEvent.keyDown(target, { key: 'Control', code: 'ControlLeft', ctrlKey: true, repeat });
+        fireEvent.keyDown(target, { key: 'y', code: 'KeyY', ctrlKey: true, altKey: true, repeat });
+      };
+      const release = () => {
+        fireEvent.keyUp(document.activeElement ?? document.body, { key: 'y', code: 'KeyY' });
+      };
+      /** Later than the time window: only the held key keeps the run from answering. */
+      const later = async () => {
+        await act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+      };
+      // Allow once held over 3 cards: the first press answers the first card; the focus moves
+      // to the next, and the 30 repeats answer none of them, 1 s apart or not.
+      await pending(card('per_1'), card('per_2'), card('per_3'));
+      group('per_1').focus();
+      posted = [];
+      press();
+      await runAction('allowOnce');
+      expect(commands()).toEqual([command('allowOnce', { request: 'per_1' })]);
+      await pending(card('per_2'), card('per_3'));
+      expect(document.activeElement).toBe(group('per_2'));
+      for (let repeat = 0; repeat < 30; repeat++) {
+        if (repeat % 2 === 0) await later();
+        press(true);
+        await runAction(repeat % 3 === 0 ? 'deny' : 'allowOnce');
+      }
+      // Deny may open its step, but nothing answers from it.
+      expect(commands()).toEqual([command('allowOnce', { request: 'per_1' })]);
+      expect(document.activeElement?.closest('[data-request]')).toBe(group('per_2'));
+      // Let go, then press again: it answers.
+      release();
+      await later();
+      press();
+      await runAction('deny');
+      expect(commands()).toEqual([
+        command('allowOnce', { request: 'per_1' }),
+        command('deny', { request: 'per_2' }),
+      ]);
+      await pending(card('per_3'));
+      // Deny held: it opens the step; its first repeat 1 s later does not deny from it.
+      release();
+      await later();
+      group('per_3').focus();
+      posted = [];
+      press();
+      await runAction('deny');
+      const step = within(group('per_3')).getByRole('group', { name: 'Deny this request' });
+      await later();
+      press(true);
+      await runAction('deny');
+      expect(commands()).toEqual([]);
+      expect(within(group('per_3')).getByRole('group', { name: 'Deny this request' })).toBe(step);
+      // Leaving the webview lets go of all keys (their keyup goes elsewhere).
+      fireEvent.blur(window);
+      await later();
+      press();
+      await runAction('deny');
+      expect(commands()).toEqual([command('deny', { request: 'per_3' })]);
     });
 
     it('the Quick Pick or a notification\'s "Open" lands on the first card, whatever has the focus, else on the input box (SPEC-SES-04 AC-1)', async () => {

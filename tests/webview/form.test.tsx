@@ -813,6 +813,8 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(commands()).toEqual([]);
       expect(document.activeElement).toBe(card('Question waiting: Which one?'));
       fireEvent.click(screen.getByRole('radio', { name: 'C' }));
+      // The next run comes later than a held keybinding's repeat would (issue 135).
+      settle();
       await run('submitForm');
       expect(commands()).toEqual([expect.objectContaining({ form: 'que_1', answer: { q0: 'C' } })]);
       posted = [];

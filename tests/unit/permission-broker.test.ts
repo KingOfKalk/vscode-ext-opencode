@@ -849,6 +849,48 @@ describe('PermissionBroker', () => {
         expect(sent).toHaveLength(200);
       });
 
+      describe('a shell card without the commands: as the view shows their resources (one budget of 200)', () => {
+        const bare = (id: string, resources: string[]) =>
+          ask(id, { resources, save: [] }, { call: false });
+
+        it('101 requests of 2 resources: the 101st is not shown; Allow all, its Allow once and the grant are refused without the confirmation', async () => {
+          respond = (reply) => reply.resolve();
+          for (const id of ids(1, 101)) bare(id, [`a ${id}`, `b ${id}`]);
+          expect(await broker.replyAll('ses_a', ids(1, 101), 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_101', 'once')).toEqual(unlisted);
+          expect(sent).toEqual([]);
+          // The first 100 are shown.
+          expect(await broker.reply('ses_a', 'per_100', 'once')).toEqual({ ok: true });
+          expect(await broker.replyAll('ses_a', ids(1, 101), 'once', { unlisted: true })).toEqual({
+            ok: true,
+          });
+          expect(sent).toHaveLength(101);
+        });
+
+        it('1 request of 200 resources is shown; of 201 it is not', async () => {
+          respond = (reply) => reply.resolve();
+          const resources = (n: number) => Array.from({ length: n }, (_, i) => `r ${String(i)}`);
+          bare('per_1', resources(200));
+          expect(await broker.reply('ses_a', 'per_1', 'once')).toEqual({ ok: true });
+          ask('per_2', { resources: resources(201), save: [], source: undefined }, { call: false });
+          expect(await broker.reply('ses_a', 'per_2', 'once')).toEqual(unlisted);
+        });
+
+        it('mixed: those with their command take none of the budget', async () => {
+          respond = (reply) => reply.resolve();
+          // Odd ones with their command, even ones without it and with 3 resources each: the
+          // 67th of those (per_134) shows 2 of its 3, it and those after it are not shown.
+          for (const [index, id] of ids(1, 200).entries()) {
+            if (index % 2 === 0) ask(id);
+            else bare(id, [`x ${id}`, `y ${id}`, `z ${id}`]);
+          }
+          expect(await broker.reply('ses_a', 'per_132', 'once')).toEqual({ ok: true });
+          expect(await broker.reply('ses_a', 'per_134', 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_200', 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_199', 'once')).toEqual({ ok: true });
+        });
+      });
+
       describe('another tool: its card shows the first 200 targets of its requests', () => {
         const requests = {
           ok: false,
@@ -969,6 +1011,25 @@ describe('PermissionBroker', () => {
         expect(await broker.replyAll('ses_a', ids(1001, 5), 'once')).toEqual({ ok: true });
         expect(await broker.replyAll('ses_a', ids(1, 1000), 'once')).toEqual(unlisted);
         expect(sent).toHaveLength(5);
+      });
+
+      it('very large: the cards split anew as the first request settles; an answer that now spans two cards says the card changed', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 1005)) ask(id);
+        replied('per_1', 'once');
+        // per_1001 moved onto the first card; the second card's answer names it.
+        expect(await broker.replyAll('ses_a', ids(1001, 5), 'once')).toEqual({
+          ok: false,
+          error: 'The requests of this card changed. Check them and answer again.',
+        });
+        // Confirmed or not: the confirmation named another card.
+        expect(await broker.replyAll('ses_a', ids(1001, 5), 'once', { unlisted: true })).toEqual({
+          ok: false,
+          error: 'The requests of this card changed. Check them and answer again.',
+        });
+        expect(sent).toEqual([]);
+        // The second card as it is now: its 4 go.
+        expect(await broker.replyAll('ses_a', ids(1002, 4), 'once')).toEqual({ ok: true });
       });
     });
   });

@@ -39,7 +39,7 @@ import {
   type ShellInput,
   shellInputOfCall,
 } from '../permissions/command';
-import { canSave, groupKeyOf, groupsOf, unlistedOf } from '../permissions/broker';
+import { canSave, type CardListing, groupKeyOf, groupsOf, listingOf } from '../permissions/broker';
 import { cardGrantPatterns } from '../permissions/grants';
 import { isBroad } from '../permissions/wildcard';
 import { ABORTED, viewError } from './errors';
@@ -194,19 +194,18 @@ const otherText = ([key, value]: [string, unknown]) =>
  * command in pieces, cut after `PENDING_TARGET_LENGTH`, with the lists its warnings name taken
  * from the whole command, so that they never depend on what is cut off: what runs besides what
  * OpenCode asks about, what OpenCode asks about, the keys of the input the shell tool does not
- * have, and the folder it runs in. Without the input, its resources, of which the card shows
- * `PENDING_LIST_LENGTH` in all (`budget`, what is left), as it does targets.
+ * have, and the folder it runs in. Without the input, the first `shown` of its resources: the
+ * card shows `PENDING_LIST_LENGTH` of them in all, as it does targets (`listingOf`).
  */
 export function viewCommand(
   input: ShellInput | undefined,
   resources: readonly string[],
-  budget: { left: number } = { left: PENDING_LIST_LENGTH },
+  shown: number = Math.min(resources.length, PENDING_LIST_LENGTH),
 ): ViewCommand {
   if (input === undefined) {
     const list = resources
-      .slice(0, budget.left)
+      .slice(0, shown)
       .map((resource) => cutTo(resource, PENDING_TARGET_LENGTH));
-    budget.left -= list.length;
     const view: ViewCommand = {};
     if (list.length > 0) view.resources = list;
     const more = resources.length - list.length;
@@ -250,19 +249,20 @@ function addCommands(
   card: ViewPending,
   group: readonly PermissionRequest[],
   shellInput: (request: PermissionRequest) => ShellInput | undefined,
+  listing: CardListing,
 ): boolean {
   const commands: ViewCommand[] = [];
   let more = 0;
   let also = 0;
   let missing = 0;
-  const budget = { left: PENDING_LIST_LENGTH };
-  for (const request of group) {
+  for (const [index, request] of group.entries()) {
     const input = shellInput(request);
     if (input === undefined) missing++;
     else if (!asksAboutAll(input, request.resources)) also++;
-    if (commands.length < PENDING_LIST_LENGTH) {
-      commands.push(viewCommand(input, request.resources, budget));
-    } else more++;
+    // As `listingOf` decided: the command, or the resources it counted as shown.
+    const listed = listing.listed[index];
+    if (listed === undefined) more++;
+    else commands.push(viewCommand(input, request.resources, listed === 'command' ? 0 : listed));
   }
   card.commands = commands;
   if (more > 0) card.moreCommands = more;
@@ -326,8 +326,11 @@ export function viewPending(
       targets: targets.list,
     };
     if (targets.more > 0) card.moreTargets = targets.more;
+    // What the card shows of its requests (issue 135): the broker decides it the same way.
+    const listing = listingOf(group, shellInput);
     // Save only where OpenCode asks about all of every command (#138, `canSaveCommand`).
-    const asksAll = request.action !== SHELL_ACTION || addCommands(card, group, shellInput);
+    const asksAll =
+      request.action !== SHELL_ACTION || addCommands(card, group, shellInput, listing);
     const groupKey = groupKeyOf(request);
     if (groupKey !== undefined) {
       const part = parts.get(groupKey) ?? 0;
@@ -337,7 +340,7 @@ export function viewPending(
     if (group.length > 1) card.group = group.slice(1).map((one) => one.id);
     const savable = asksAll && group.every(canSave);
     // What the card does not show (issue 135): "Allow all" and Save confirm it first.
-    const unlisted = unlistedOf(group).length;
+    const unlisted = listing.unlisted.length;
     if (unlisted > 0) card.unlisted = unlisted;
     // "Allow for this session" (#86): only where the card lists every pattern it grants, in full,
     // and every request it answers (issue 135): its one click allows them all.

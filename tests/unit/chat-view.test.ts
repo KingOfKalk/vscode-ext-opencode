@@ -795,6 +795,68 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(unlistedOf(shell)[0]).toMatchObject({ unlisted: 800, moreCommands: 800 });
       });
 
+      describe('a shell card without the commands: its resources share the budget of 200 (issue 135)', () => {
+        /** A shell request without its tool call (a subagent's, its chat editor closed). */
+        const bare = (index: number, resources: string[]) =>
+          asked(`per_${String(index)}`, {
+            action: 'shell',
+            resources,
+            source: source('msg_s1', `call_${String(index)}`),
+          });
+        const two = (index: number) => [`a${String(index)}`, `b${String(index)}`];
+
+        it('101 requests of 2 resources: the 101st shows none of them, so it is not shown; no grant', () => {
+          const store = storeWith('T');
+          for (let index = 1; index <= 100; index++) store.applyEvent(bare(index, two(index)));
+          expect(pendingOf(store)[0]?.unlisted).toBeUndefined();
+          store.applyEvent(bare(101, two(101)));
+          const [card] = pendingOf(store);
+          expect(card?.unlisted).toBe(1);
+          expect(card?.canGrant).toBeUndefined();
+          expect(card?.commands?.[99]).toEqual({ resources: two(100) });
+          expect(card?.commands?.[100]).toEqual({ moreResources: 2 });
+        });
+
+        it('1 request of 200 resources is shown; of 201 it is not', () => {
+          const resources = (n: number) => Array.from({ length: n }, (_, i) => `r${String(i)}`);
+          const store = storeWith('T');
+          store.applyEvent(bare(1, resources(200)));
+          expect(pendingOf(store)[0]?.unlisted).toBeUndefined();
+          const other = storeWith('T');
+          other.applyEvent(bare(1, resources(201)));
+          const [card] = pendingOf(other);
+          expect(card?.unlisted).toBe(1);
+          expect(card?.commands?.[0]?.moreResources).toBe(1);
+        });
+
+        it('mixed: a request with its command takes none of the budget; 34 of 100 without it are not shown', () => {
+          const store = storeWith('T');
+          // Odd ones with their command, even ones without it and with 3 resources each: 66 of
+          // those fit in 200 (198), the 67th shows 2 of its 3.
+          for (let index = 1; index <= 200; index++) {
+            if (index % 2 === 1) {
+              store.applyEvent(
+                asked(`per_${String(index)}`, {
+                  action: 'shell',
+                  resources: [`task ${String(index)}`],
+                  source: called(store, 'msg_s1', `call_${String(index)}`, `task ${String(index)}`),
+                }),
+              );
+            } else {
+              store.applyEvent(
+                bare(index, [`x${String(index)}`, `y${String(index)}`, `z${String(index)}`]),
+              );
+            }
+          }
+          const [card] = pendingOf(store);
+          expect(card?.unlisted).toBe(34);
+          expect(card?.commands).toHaveLength(200);
+          expect(card?.commands?.[133]).toEqual({ resources: ['x134', 'y134'], moreResources: 1 });
+          expect(card?.commands?.[198]?.parts).toBeDefined();
+          expect(card?.commands?.[199]).toEqual({ moreResources: 3 });
+        });
+      });
+
       it('mixed steps, tools and subagents: a card each, in the order of their first request; the step names the other cards', () => {
         const store = storeWith('T');
         store.applyEvent(

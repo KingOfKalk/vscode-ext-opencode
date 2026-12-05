@@ -28,6 +28,7 @@ import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
+import { heldKeys } from './held-keys';
 import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
@@ -1004,11 +1005,13 @@ function run(
     case 'deny':
     case 'submitForm':
     case 'dismissForm': {
-      // A run soon after the last one (a held keybinding repeats it) opens a step, never answers
-      // from one: each run waits again (issue 135).
+      // A held keybinding (its key not released since the last run or a step opened, or a run
+      // soon after the last) may open a step, but never answers (issue 135). Without the focus in
+      // the webview (the Command Palette) no key events come: the time window applies alone.
       const now = Date.now();
-      const repeated = now - state.lastAnswerRun < GRANT_SETTLE_MS;
+      const repeated = now - state.lastAnswerRun < GRANT_SETTLE_MS || heldKeys.held;
       state.lastAnswerRun = now;
+      heldKeys.arm();
       const done = answerFocused(root, message.action, repeated);
       const strings = state.strings.peek();
       if (done === 'not-offered' && strings) {
@@ -1123,6 +1126,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibility);
   const stopLinks = interceptLinks(document, api);
+  const stopKeys = heldKeys.listen(window);
   render(<App state={state} api={api} changed={changed} controls={controls} />, root);
   api.postMessage({ type: 'ready' });
   return () => {
@@ -1132,6 +1136,7 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
     window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('visibilitychange', onVisibility);
     stopLinks();
+    stopKeys();
     render(null, root);
   };
 }

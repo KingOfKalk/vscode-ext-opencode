@@ -306,5 +306,8 @@
   "Save anyway?": "Save anyway?",
   "Save all {0}": "Save all {0}",
   "This card does not show all of its requests. Allow all on the card and confirm there.": "This card does not show all of its requests. Allow all on the card and confirm there.",
-  "This card does not show all it would save. Save on the card and confirm there.": "This card does not show all it would save. Save on the card and confirm there."
+  "This card does not show all it would save. Save on the card and confirm there.": "This card does not show all it would save. Save on the card and confirm there.",
+  "{0} targets are not shown.": "{0} targets are not shown.",
+  "1 target is not shown.": "1 target is not shown.",
+  "Allow anyway?": "Allow anyway?"
 }

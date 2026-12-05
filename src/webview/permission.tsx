@@ -39,6 +39,7 @@ import {
 } from '../chat/protocol';
 import { Codicon } from './codicon';
 import { type ElementId, elementProps } from './elements';
+import { heldKeys } from './held-keys';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
@@ -55,6 +56,12 @@ const ANSWER = 'data-answer';
 /** The attribute of a step open in a card (issue 135): a command the step does not offer waits for it. */
 export const STEP_ATTRIBUTE = 'data-step';
 const STEP = STEP_ATTRIBUTE;
+/**
+ * The attribute of a row button that opens a step instead of answering (issue 135): a held
+ * keybinding may open the step, but it never answers.
+ */
+export const OPENS_STEP_ATTRIBUTE = 'data-opens-step';
+const OPENS_STEP = OPENS_STEP_ATTRIBUTE;
 
 /** A step of a permission card: the deny step, or the confirmation of "Allow all" (issue 135). */
 type CardStep = 'deny' | 'allow' | 'save';
@@ -65,6 +72,7 @@ type CardStep = 'deny' | 'allow' | 'save';
  */
 interface Confirmed {
   requests: string[];
+  /** On a card of several the requests it does not show, on a card of one its targets. */
   unlisted: number;
   patterns: number;
 }
@@ -525,7 +533,12 @@ export function PermissionCard({
    * it: the confirmation shows them first, and its button waits again.
    */
   const [confirm, setConfirm] = useState<Confirmed | undefined>();
-  const shown: Confirmed = { requests, unlisted, patterns: unlistedPatterns };
+  const shown: Confirmed = {
+    requests,
+    // A card of one request does not show some of its targets: it says how many (issue 135).
+    unlisted: several || unlisted === 0 ? unlisted : (item.moreTargets ?? unlisted),
+    patterns: unlistedPatterns,
+  };
   // The step's button waits a moment after the step opened or what it answers changed: a double
   // click, a held key or keybinding does not answer at once, nor what the user had no time to see.
   const denySettling = useSettling(step === 'deny', stepIDs.join(' '));
@@ -588,6 +601,7 @@ export function PermissionCard({
   const answerOrConfirm = (which: 'allow' | 'save') => {
     if (inert) return;
     if (needs(which)) {
+      heldKeys.arm();
       setConfirm(shown);
       setStep(which);
     } else allow(which === 'allow' ? WEBVIEW_ACTIONS.allowOnce : WEBVIEW_ACTIONS.allowAndSave);
@@ -599,11 +613,13 @@ export function PermissionCard({
     const action = step === 'allow' ? WEBVIEW_ACTIONS.allowOnce : WEBVIEW_ACTIONS.allowAndSave;
     post(action, { requests: confirm.requests, unlisted: true });
   };
-  /** "3 commands are not shown." or "3 requests are not shown." */
+  /** "3 commands are not shown.", "3 requests are not shown.", of one request "3 targets …". */
   const unlistedText = (count: number) =>
-    item.commands === undefined
-      ? format(count === 1 ? texts.unlistedRequestsOne : texts.unlistedRequests, String(count))
-      : format(count === 1 ? texts.unlistedCommandsOne : texts.unlistedCommands, String(count));
+    !several
+      ? format(count === 1 ? texts.unlistedTargetsOne : texts.unlistedTargets, String(count))
+      : item.commands === undefined
+        ? format(count === 1 ? texts.unlistedRequestsOne : texts.unlistedRequests, String(count))
+        : format(count === 1 ? texts.unlistedCommandsOne : texts.unlistedCommands, String(count));
   const confirmation = confirm ?? shown;
   const confirmText = [
     step === 'save' && confirmation.patterns > 0
@@ -613,7 +629,7 @@ export function PermissionCard({
         )
       : '',
     confirmation.unlisted > 0 ? unlistedText(confirmation.unlisted) : '',
-    step === 'save' ? texts.saveAnyway : texts.allowAnyway,
+    step === 'save' ? texts.saveAnyway : several ? texts.allowAnyway : texts.allowOneAnyway,
   ]
     .filter((sentence) => sentence !== '')
     .join(' ');
@@ -633,6 +649,7 @@ export function PermissionCard({
       showError(texts.stepTooLarge);
       return;
     }
+    heldKeys.arm();
     setStep('deny');
   };
   const denyNow = () => {
@@ -971,7 +988,7 @@ export function PermissionCard({
             {...elementProps(several ? 'chat.permission-allow-all' : 'chat.permission-allow-once')}
             {...button(inert)}
             ref={allowOpener}
-            {...{ [ANSWER]: 'allowOnce' }}
+            {...{ [ANSWER]: 'allowOnce', [OPENS_STEP]: needs('allow') ? '' : undefined }}
             onClick={() => answerOrConfirm('allow')}
           >
             {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
@@ -1001,7 +1018,7 @@ export function PermissionCard({
               class="oc-button oc-secondary-button"
               title={texts.saveTooltip}
               ref={saveOpener}
-              {...{ [ANSWER]: 'allowAndSave' }}
+              {...{ [ANSWER]: 'allowAndSave', [OPENS_STEP]: needs('save') ? '' : undefined }}
               onClick={() => answerOrConfirm('save')}
             >
               {texts.allowAndSave}
@@ -1012,7 +1029,7 @@ export function PermissionCard({
             {...button(inert)}
             class="oc-button oc-secondary-button oc-card-last"
             ref={denyOpener}
-            {...{ [ANSWER]: 'deny' }}
+            {...{ [ANSWER]: 'deny', [OPENS_STEP]: '' }}
             onClick={openDeny}
           >
             {texts.deny}
@@ -1134,9 +1151,12 @@ export function answerFocused(
   }
   const button = card.querySelector<HTMLButtonElement>(`[${ANSWER}="${answer}"]`);
   if (button) {
-    // `repeated`: the command came again right after the last (a held keybinding): it does not
-    // answer from a step it may have just opened (issue 135).
-    if (repeated && button.closest(`[${STEP}]`) !== null) return 'repeated';
+    // `repeated`: a held keybinding (its key not released since the last run or the step opened,
+    // or the run right after the last): it may open a step, but it never answers, from the row of
+    // a card or from its step (issue 135). Else it would answer card after card as the focus moves.
+    if (repeated && (button.closest(`[${STEP}]`) !== null || !button.hasAttribute(OPENS_STEP))) {
+      return 'repeated';
+    }
     button.click();
     return 'answered';
   }

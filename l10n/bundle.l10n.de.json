@@ -306,5 +306,8 @@
   "Save anyway?": "Trotzdem speichern?",
   "Save all {0}": "Alle {0} speichern",
   "This card does not show all of its requests. Allow all on the card and confirm there.": "Diese Karte zeigt nicht alle ihre Anfragen an. Erlauben Sie alle auf der Karte, und bestätigen Sie es dort.",
-  "This card does not show all it would save. Save on the card and confirm there.": "Diese Karte zeigt nicht alles an, was sie speichern würde. Speichern Sie auf der Karte, und bestätigen Sie es dort."
+  "This card does not show all it would save. Save on the card and confirm there.": "Diese Karte zeigt nicht alles an, was sie speichern würde. Speichern Sie auf der Karte, und bestätigen Sie es dort.",
+  "{0} targets are not shown.": "{0} Ziele werden nicht angezeigt.",
+  "1 target is not shown.": "1 Ziel wird nicht angezeigt.",
+  "Allow anyway?": "Trotzdem erlauben?"
 }

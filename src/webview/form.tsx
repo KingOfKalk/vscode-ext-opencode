@@ -38,7 +38,8 @@ import {
   singleChoice,
   visibleFields,
 } from './formModel';
-import { REQUEST_ATTRIBUTE, STEP_ATTRIBUTE, useSettling } from './permission';
+import { heldKeys } from './held-keys';
+import { OPENS_STEP_ATTRIBUTE, REQUEST_ATTRIBUTE, STEP_ATTRIBUTE, useSettling } from './permission';
 import { format, type FormError, type WebviewApi } from './state';
 
 interface FormCardProps {
@@ -468,6 +469,7 @@ export function FormCard({
   }, [dismissing]);
   const openStep = () => {
     if (inert) return;
+    heldKeys.arm();
     setDismissing(true);
   };
   const closeStep = () => {
@@ -697,6 +699,7 @@ export function FormCard({
             ref={opener}
             class="oc-button oc-secondary-button oc-card-last"
             data-answer="dismissForm"
+            {...{ [OPENS_STEP_ATTRIBUTE]: '' }}
             onClick={openStep}
           >
             {texts.dismissOpen}
