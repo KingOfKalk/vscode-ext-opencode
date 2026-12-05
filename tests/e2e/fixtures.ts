@@ -907,6 +907,44 @@ const history: Fixture = {
   ],
 };
 
+/** Where a very long line goes in `longLine` (issue #115). */
+export const LONG_LINE_PLACES = [
+  'a user message',
+  'an answer text',
+  'a code block',
+  'a tool output',
+  'a tool target',
+  'an error',
+] as const;
+
+/**
+ * 1000 messages and, after the last answer, one more message with a line of `length` characters,
+ * a path without a space, at `place` (issue #115): two answers in a row, as in a turn of several.
+ * `a tool output` is shown once the call is expanded (`expandTools(page, ['bash'])`).
+ */
+export function longLine(place: (typeof LONG_LINE_PLACES)[number], length: number): HostMessage {
+  const line = `/${'very-long-directory-name/'.repeat(Math.ceil(length / 25))}`.slice(0, length);
+  const answer = (parts: ViewPart[], extra: Partial<ViewMessage> = {}): ViewMessage => ({
+    id: 'msg_line',
+    role: 'assistant',
+    parts,
+    ...extra,
+  });
+  const call = (target: string, output: string) =>
+    tool({ id: 'call_line', name: 'bash', status: 'completed', icon: 'terminal', target, output });
+  const last = {
+    'a user message': user('msg_line', line),
+    'an answer text': answer([{ kind: 'text', text: line, state: 'done' }]),
+    'a code block': answer([{ kind: 'text', text: `\`\`\`\n${line}\n\`\`\``, state: 'done' }]),
+    'a tool output': answer([call('seq', line)]),
+    'a tool target': answer([call(line, 'ok')]),
+    'an error': answer([{ kind: 'text', text: 'Failed.', state: 'done' }], {
+      error: { cause: 'The provider failed', message: line, type: 'provider.unknown' },
+    }),
+  }[place];
+  return init({ messages: [...manyMessages(1000), last] });
+}
+
 /**
  * SPEC-CHAT-03 (issue #97), in the real browser: no first block of a quote, a list item or a cell
  * has a top margin and no last block a bottom margin, and the space above the first block of a quote

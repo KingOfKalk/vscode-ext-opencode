@@ -459,18 +459,39 @@ interface MessageProps {
   context: PartsContext;
 }
 
+interface MessageViewProps extends MessageProps {
+  /** The message after this one in the history, rendered or not; none for the last. */
+  next?: ViewMessage | undefined;
+}
+
+/**
+ * How an answer goes on into the next message of the history (issue 109): another answer of the
+ * turn starts with a tool call (`tool`) or another step (`step`); anything else ends the turn.
+ */
+const continuedBy = (next: ViewMessage | undefined): 'step' | 'tool' | undefined =>
+  next?.role !== 'assistant' ? undefined : next.parts?.[0]?.kind === 'tool' ? 'tool' : 'step';
+
 /**
  * One message (SPEC-PLAT-03): an `article` with its heading. Rendered again only when the message
- * or the context changed: a patch replaces only the messages that changed (state.ts), so a delta
- * renders only the streaming message.
+ * or the context changed, or how the next message goes on from it: a patch replaces only the
+ * messages that changed (state.ts), so a delta renders only the streaming message.
+ *
+ * The space to the next answer of the turn comes from `next`, not from the element after this
+ * article (issue 115): the virtualizer renders a spacer there for a message out of view, and a
+ * height that changed with what was rendered next to it made the history render without end.
  */
-export class MessageView extends Component<MessageProps> {
-  override shouldComponentUpdate(next: MessageProps): boolean {
-    return next.message !== this.props.message || next.context !== this.props.context;
+export class MessageView extends Component<MessageViewProps> {
+  override shouldComponentUpdate(next: MessageViewProps): boolean {
+    return (
+      next.message !== this.props.message ||
+      next.context !== this.props.context ||
+      continuedBy(next.next) !== continuedBy(this.props.next)
+    );
   }
 
   override render() {
     const { message, context } = this.props;
+    const continued = message.role === 'assistant' ? continuedBy(this.props.next) : undefined;
     const { strings } = context;
     const heading = `oc-heading-${message.id}`;
     const props =
@@ -483,7 +504,7 @@ export class MessageView extends Component<MessageProps> {
     return (
       <article
         {...props}
-        class={`oc-message oc-message-${message.role}`}
+        class={`oc-message oc-message-${message.role}${continued ? ` oc-continued-by-${continued}` : ''}`}
         data-message-id={message.id}
         aria-labelledby={heading}
         aria-busy={message.streaming && !message.incomplete ? 'true' : undefined}

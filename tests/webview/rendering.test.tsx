@@ -1486,6 +1486,77 @@ describe('history rendering', () => {
       await reopened.frames(5);
       expectPinned(reopened);
     });
+
+    describe('messages of fractional heights, laid out to the subpixel (issue #115)', () => {
+      /**
+       * `count` messages by turns, a user's 52.4 px and an answer 37.65 px tall (lines of 1.4 times
+       * the font size), the last one `tall` px: a very long line at the end.
+       */
+      const openFractional = async (count: number, tall: number) => {
+        page?.undo();
+        const messages = Array.from({ length: count }, (_, index): ViewMessage => {
+          const id = `msg_${String(index).padStart(4, '0')}`;
+          return index % 2 === 0
+            ? { id, role: 'user', text: `Question ${String(index)}` }
+            : assistant(id, [text(`Answer ${String(index)}`)]);
+        });
+        const last = messages.at(-1)?.id;
+        const heightOf = (id: string) =>
+          id === last ? tall : Number(id.slice(4)) % 2 === 0 ? 52.4 : 37.65;
+        const opened = browser({ clientHeight: 821, heightOf, subpixel: true });
+        page = opened;
+        stop?.();
+        stop = start(api, root);
+        await host(init(messages));
+        await opened.frames(5);
+        return opened;
+      };
+      const rendered = (opened: Browser) =>
+        opened.history().querySelectorAll('[data-message-id]').length;
+
+      it.each([
+        ['no message', 0],
+        ['one message', 1],
+        ['60 messages', 60],
+      ])('opens %s at the bottom and settles', async (_, count) => {
+        const opened = await openFractional(count, 2533.7);
+        await opened.frames(3);
+        expect(rendered(opened) > 0).toBe(count > 0);
+        expect(jump()).toBeNull();
+        expect(opened.fromBottom()).toBe(0);
+        expect(opened.blank()).toBe(0);
+      });
+
+      it('settles wherever the user scrolls up to in 1000 messages, a very tall one last', async () => {
+        // The height a message measures must not depend on where the list begins: offsetTop
+        // rounds to whole pixels, so the difference of two offsets changes by 1 px with the
+        // fraction of the spacer above, and that spacer comes from the estimate of these very
+        // heights. The history rendered again and again then, in microtasks: the page hung.
+        const opened = await openFractional(1000, 2533.7);
+        /** Where the view is and what it shows. */
+        const view = () => [
+          opened.history().scrollTop,
+          [...opened.history().querySelectorAll<HTMLElement>('[data-message-id]')]
+            .map((article) => article.dataset.messageId)
+            .join(),
+        ];
+        // Up by 97 px at a time, as a scroll bar drags, through 60 positions.
+        for (let step = 0; step < 60; step++) {
+          await opened.scroll(opened.history().scrollTop - 97);
+          await opened.frames(3);
+          const settled = view();
+          await opened.frames(2);
+          expect(view()).toEqual(settled);
+          expect(opened.blank()).toBe(0);
+        }
+        expect(jump()).not.toBeNull();
+        // Back to the newest: following again.
+        await click(jump() as HTMLElement);
+        await opened.frames(3);
+        expect(jump()).toBeNull();
+        expect(opened.fromBottom()).toBe(0);
+      });
+    });
   });
 
   describe('announcements (SPEC-PLAT-03)', () => {
