@@ -13,6 +13,9 @@ import {
 /** The product icon in front of the text: the "OC" glyph of `contributes.icons` (`media/opencode.woff`, SPEC-SES-03). */
 export const ICON = '$(opencode-icon)';
 
+/** Spacing in a Status Bar item can only come from spaces: three after the icon and between the groups, one between a group's icon and its number. */
+const GAP = '   ';
+
 /** One row of the tooltip's table (SPEC-SES-03, FR-UI-11). */
 export interface SummaryLine {
   title: string;
@@ -71,13 +74,13 @@ function countsLabel(summary: StatusSummary, t: Translate): string {
   return parts.join(', ');
 }
 
-/** `$(window) 3  $(sync) 1  $(bell) 2  $(organization) 1`: zero counts are hidden but the open count. */
+/** `$(window) 3   $(sync) 1   $(bell) 2   $(organization) 1`: zero counts are hidden but the open count. */
 function countsText(summary: StatusSummary): string {
   const parts = [`$(window) ${String(summary.open)}`];
   if (summary.working > 0) parts.push(`$(sync) ${String(summary.working)}`);
   if (summary.waiting > 0) parts.push(`$(bell) ${String(summary.waiting)}`);
   if (summary.subagents > 0) parts.push(`$(organization) ${String(summary.subagents)}`);
-  return parts.join('  ');
+  return parts.join(GAP);
 }
 
 /** A table cell: outside text must not break the row or become Markdown. */
@@ -119,9 +122,9 @@ export function statusBarView(
   const text =
     state === 'connected'
       ? counts
-        ? `${ICON} ${countsText(counts)}`
+        ? `${ICON}${GAP}${countsText(counts)}`
         : ICON
-      : `${ICON} ${
+      : `${ICON}${GAP}${
           state === 'connecting'
             ? t('connecting')
             : state === 'disconnected'
