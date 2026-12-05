@@ -1,7 +1,8 @@
 // The harness page of the E2E tests: the real page of a chat editor (`chatPage()`, with its
 // content security policy and a nonce) and the real bundle in `dist/webview`, in Chromium. What
 // VS Code does around it is replaced by the least that works: `acquireVsCodeApi`, the theme's
-// variables on the root element and its classes on `body`, and the host's messages.
+// variables on the root element and its classes on `body`, the scroll bars of VS Code's default
+// styles, and the host's messages.
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { Page } from '@playwright/test';
@@ -52,6 +53,50 @@ export interface Chat {
   colours: () => Promise<Found[]>;
 }
 
+/**
+ * The scroll bars of VS Code's default styles of a webview, as VS Code puts them first into the
+ * page's head (`src/vs/workbench/contrib/webview/browser/pre/index.html`, VS Code 1.149.0; the
+ * same in 1.95.0): `scrollbar-color` on the root element and a 10px `::-webkit-scrollbar`. Since
+ * Chromium 121 a `scrollbar-color` (inherited) makes Chromium ignore `::-webkit-scrollbar` and
+ * draw its own scroll bar, 15px wide on Linux and Windows (issue #150). The configs start Chromium
+ * without `--hide-scrollbars`, so the scroll bars show as in VS Code.
+ */
+export const VSCODE_SCROLLBAR_STYLES = `@layer vscode-default {
+  html { scrollbar-color: var(--vscode-scrollbarSlider-background) var(--vscode-editor-background); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-corner { background-color: var(--vscode-editor-background); }
+  ::-webkit-scrollbar-thumb { background-color: var(--vscode-scrollbarSlider-background); }
+  ::-webkit-scrollbar-thumb:hover { background-color: var(--vscode-scrollbarSlider-hoverBackground); }
+  ::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground); }
+}`;
+
+/**
+ * The colours of the scroll bar's slider, which only VS Code's default styles use: the defaults of
+ * VS Code's colour registry (`scrollbarSlider.*`, VS Code 1.149.0), which its default themes keep;
+ * in high contrast its contrast border, partly transparent.
+ */
+function scrollbarColours(theme: Theme): Record<string, string> {
+  const border = theme.variables['--vscode-contrastBorder'];
+  if ((theme.kind === 'highContrast' || theme.kind === 'highContrastLight') && border) {
+    return {
+      '--vscode-scrollbarSlider-background': `${border}${theme.kind === 'highContrast' ? '99' : '66'}`,
+      '--vscode-scrollbarSlider-hoverBackground': `${border}cc`,
+      '--vscode-scrollbarSlider-activeBackground': border,
+    };
+  }
+  return theme.kind === 'light'
+    ? {
+        '--vscode-scrollbarSlider-background': '#64646466',
+        '--vscode-scrollbarSlider-hoverBackground': '#646464b3',
+        '--vscode-scrollbarSlider-activeBackground': '#00000099',
+      }
+    : {
+        '--vscode-scrollbarSlider-background': '#79797966',
+        '--vscode-scrollbarSlider-hoverBackground': '#646464b3',
+        '--vscode-scrollbarSlider-activeBackground': '#bfbfbf66',
+      };
+}
+
 /** Runs in the page before any script of it: the stand-in for `acquireVsCodeApi`, and the watch. */
 function installApi(): void {
   const w = window as unknown as Record<string, unknown>;
@@ -85,7 +130,7 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
     scriptUri: `${ORIGIN}/${WEBVIEW_SCRIPT}`,
     styleUri: `${ORIGIN}/${WEBVIEW_STYLE}`,
     language: 'en',
-  });
+  }).replace('<head>', `<head><style id="_defaultStyles">${VSCODE_SCROLLBAR_STYLES}</style>`);
   const errors: string[] = [];
   const foreign: string[] = [];
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
@@ -128,7 +173,10 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
       }
       document.body.classList.add(...bodyClasses);
     },
-    { variables: theme.variables, bodyClasses: theme.bodyClasses },
+    {
+      variables: { ...theme.variables, ...scrollbarColours(theme) },
+      bodyClasses: theme.bodyClasses,
+    },
   );
   await page.waitForFunction(() =>
     (window as unknown as { __ocPosted: { type?: string }[] }).__ocPosted.some(

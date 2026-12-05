@@ -21,7 +21,11 @@ export default defineConfig({
     deviceScaleFactor: 1,
     // The sandbox needs unprivileged user namespaces, which a plain container and the CI runners do not
     // allow: the local container run and the E2E job set this, the sandbox stays on otherwise.
-    launchOptions: { chromiumSandbox: process.env.E2E_NO_SANDBOX !== '1' },
+    // Playwright hides the scroll bars of a headless Chromium: they show, as in VS Code (issue #150).
+    launchOptions: {
+      chromiumSandbox: process.env.E2E_NO_SANDBOX !== '1',
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    },
   },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
 });

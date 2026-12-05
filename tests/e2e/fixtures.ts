@@ -1278,6 +1278,80 @@ export async function expandTools(page: Page, names: string[]): Promise<void> {
 }
 
 /**
+ * `turns` turns, each answered with a quote, a code block and a tool call (issue #150): the boxes
+ * of an answer, which end on the right text column as Send, Stop and Jump to latest do.
+ */
+const turnsWithBlocks = (turns: number): ViewMessage[] =>
+  Array.from({ length: turns }, (_, index): ViewMessage[] => {
+    const n = String(index + 1);
+    return [
+      user(`msg_blocks_${n}_q`, `Question ${n}: why does the build fail?`),
+      {
+        id: `msg_blocks_${n}_a`,
+        role: 'assistant',
+        parts: [
+          {
+            kind: 'text',
+            text: `> The build of step ${n} reads its entry point.\n\nThe fix:\n\n\`\`\`ts\nawait build({ bundle: true });\n\`\`\``,
+            state: 'done',
+          },
+          tool({
+            id: `call_blocks_${n}`,
+            name: 'bash',
+            status: 'completed',
+            icon: 'terminal',
+            target: 'npm test',
+            input: '{"command": "npm test"}',
+            output: 'ok  tests/unit/build.test.ts',
+            duration: 1200,
+          }),
+        ],
+      },
+    ];
+  }).flat();
+
+/** Opens the panel of the last tool call rendered, through the host, as a click does. */
+async function expandLastTool(page: Page): Promise<void> {
+  const toggle = page.locator('[data-oc-id="chat.tool-toggle"]').last();
+  const block = await toggle.getAttribute('data-block');
+  if (block === null) throw new Error('no tool call');
+  if ((await toggle.getAttribute('aria-expanded')) === 'true') return;
+  await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+/**
+ * The right edge of the history (issue #150), while the session works (Stop): one turn, no
+ * scroll bar; 30 turns, a scroll bar, at the end; scrolled up over a quote, a code block and a
+ * tool panel, with Jump to latest. Not one of FIXTURES: the grid check and docs/ui use it.
+ */
+export const SCROLLED_OVER_BLOCKS: Fixture = {
+  name: 'scrolled-over-blocks',
+  steps: [
+    {
+      label: '1: one turn, no scroll bar',
+      message: init({ session: session(WORKING), messages: turnsWithBlocks(1) }),
+      act: expandLastTool,
+    },
+    {
+      label: 'n: 30 turns, a scroll bar, at the end',
+      message: init({ session: session(WORKING), messages: turnsWithBlocks(30) }),
+      act: expandLastTool,
+    },
+    {
+      label: 'scrolled up over a quote, a code block and a tool panel: Jump to latest',
+      act: async (page) => {
+        await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
+          history.scrollTop -= 240;
+          history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+        });
+        await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+      },
+    },
+  ],
+};
+
+/**
  * Code in every language whose tokens take a colour of their own in code.css (ADR-3): keywords,
  * built-ins and types, titles, variables, parameters and properties, attributes, names and tags,
  * strings, regular expressions and characters, numbers, symbols, bullets and links, meta, comments
