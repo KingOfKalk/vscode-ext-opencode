@@ -30,7 +30,7 @@ import type {
   ViewPending,
   ViewSession,
 } from './protocol';
-import { PROTOCOL } from './protocol';
+import { PENDING_LIST_LENGTH, PROTOCOL } from './protocol';
 import {
   asksAboutAll,
   type CommandPart,
@@ -81,11 +81,8 @@ export const PENDING_TEXT_LENGTH = 200;
  * path the user allows, also a long one (it wraps and scrolls).
  */
 export const PENDING_TARGET_LENGTH = 4000;
-/**
- * A card lists this many targets and patterns at most, then "and 4800 more" (#98): a card of 1000
- * requests with many resources each stays small to post and to draw.
- */
-export const PENDING_LIST_LENGTH = 200;
+/** How many targets, patterns and commands a card lists at most (protocol.ts, #98). */
+export { PENDING_LIST_LENGTH };
 
 /** The first `PENDING_LIST_LENGTH` of `items`, each cut, and how many more there are. */
 function listOf(items: Iterable<string>): { list: string[]; more: number } {

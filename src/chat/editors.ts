@@ -14,7 +14,7 @@ import type { SessionStore, StoreChange } from '../store/store';
 import { signalLabel } from '../notify/signals';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
-import type { Decision, ReplyOptions } from '../permissions/broker';
+import type { Decision, ReplyAllOptions, ReplyOptions } from '../permissions/broker';
 import type { FormOutcome } from '../permissions/forms';
 import type { ActionOutcome } from './actions';
 import {
@@ -85,11 +85,15 @@ export interface PermissionReplies {
     decision: Decision,
     options?: ReplyOptions,
   ): Promise<ActionOutcome>;
-  /** "Allow all" and Save of a card of several requests: each that is still pending (#98). */
+  /**
+   * "Allow all" and Save of a card of several requests: each that is still pending (#98).
+   * `unlisted`: the user confirmed an "Allow all" of more commands than the card lists (#135).
+   */
   replyAll(
     rootID: string,
     requestIDs: readonly string[],
     decision: Exclude<Decision, 'reject'>,
+    options?: ReplyAllOptions,
   ): Promise<ActionOutcome>;
   /**
    * "Allow for this session" of a card (#86): `once` to each request that is still pending, and a
@@ -682,7 +686,9 @@ export class ChatEditors implements vscode.Disposable {
    * SPEC-PERM-02, -08: answers a permission request of the chat editor of `sessionID`. The
    * arguments come from the webview (checked, checks.ts) or from anyone who runs the command: the
    * broker answers only a request pending in that chat editor's session tree. `{requests}` of a
-   * card of several (#98) allows or saves each that is still pending, never denies. "Allow for this
+   * card of several (#98) allows or saves each that is still pending, never denies; an "Allow all"
+   * of more commands than the card lists needs `{unlisted: true}`, the user's confirmation in the
+   * card (#135). "Allow for this
    * session" (#86) takes `{request}` or `{requests}` and grants only what the card offers. Without a
    * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
    * focus.
@@ -730,10 +736,17 @@ export class ChatEditors implements vscode.Disposable {
     }
     if (request === undefined) {
       if (requests === undefined || decision === 'reject') return;
+      // "Allow all" of more commands than the card lists: only as the user confirmed it (#135).
+      const unlisted = decision === 'once' && isRecord(args) && args.unlisted === true;
       this.postResult(
         chat,
         'reply',
-        await permissions.replyAll(chat.sessionID, requests, decision),
+        await permissions.replyAll(
+          chat.sessionID,
+          requests,
+          decision,
+          unlisted ? { unlisted: true } : {},
+        ),
       );
       return;
     }
@@ -1175,9 +1188,13 @@ export class ChatEditors implements vscode.Disposable {
             ...(feedback === undefined ? {} : { feedback }),
             ...(step === undefined ? {} : { step }),
           });
-        } else if (message.requests !== undefined)
-          await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
-        else if (message.form !== undefined) {
+        } else if (message.requests !== undefined) {
+          const { requests, unlisted } = message;
+          await vscode.commands.executeCommand(command, sessionID, {
+            requests,
+            ...(unlisted === undefined ? {} : { unlisted }),
+          });
+        } else if (message.form !== undefined) {
           // SPEC-PERM-05: the answer and the reason go on as they are; never logged.
           const { form, answer, reason } = message;
           await vscode.commands.executeCommand(command, sessionID, {

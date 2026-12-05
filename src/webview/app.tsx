@@ -32,6 +32,7 @@ import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
   answerFocused,
+  cardKey,
   cardsIn,
   focusCard,
   focusNextCard,
@@ -370,6 +371,14 @@ function PendingArea({ state, api, changed }: Props) {
     },
     [state, changed],
   );
+  /** The feedback typed on a permission card: kept with the draft too (issue 135). */
+  const onFeedback = useCallback(
+    (key: string, feedback: string) => {
+      state.setFeedbackDraft(key, feedback);
+      changed();
+    },
+    [state, changed],
+  );
   const showError = useCallback((text: string) => {
     state.actionError.value = text;
   }, []);
@@ -411,6 +420,8 @@ function PendingArea({ state, api, changed }: Props) {
                 sessionID={session.id}
                 connected={connected}
                 api={api}
+                draft={state.feedbackDrafts.peek().get(cardKey(item))}
+                onDraft={onFeedback}
                 focusLost={focusLost}
                 showError={showError}
               />
@@ -999,6 +1010,8 @@ function run(
           message.action === 'allowForSession'
             ? strings.permission.sessionNotOffered
             : strings.permission.saveNotOffered;
+      } else if (done === 'in-step' && strings) {
+        state.actionError.value = strings.permission.stepOpen;
       } else if (done === 'other-card' && strings) {
         state.actionError.value = strings.form.notOffered;
       }
@@ -1068,9 +1081,12 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
       return;
     }
     const drafts = state.formDrafts.peek();
+    const feedback = state.feedbackDrafts.peek();
     const known = state.apply(event.data);
-    // A form went: its draft goes from the kept state at once.
-    if (known && state.formDrafts.peek() !== drafts) keep();
+    // A card went: its draft goes from the kept state at once.
+    if (known && (state.formDrafts.peek() !== drafts || state.feedbackDrafts.peek() !== feedback)) {
+      keep();
+    }
     const type = (event.data as { type?: unknown }).type;
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
     // handed over from another chat editor must survive a reload: keep both at once.

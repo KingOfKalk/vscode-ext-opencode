@@ -300,8 +300,10 @@ const FIXTURES: (HostMessage | (() => void))[] = [
       pending: [{ id: 'per_1', kind: 'permission', text: 'read .env' }, QUESTIONS],
     }),
   },
-  // Connected, four requests (the count): a card with everything, a deny of its step asked in
-  // place (confirming), then its answer on its way (sending).
+  // Connected, four requests (the count): a card with everything, its deny step open with the
+  // other request of its step (denying), the confirmation of "Allow all" of a shell card that
+  // lists fewer commands than it allows (confirming), the dismiss step of the questions
+  // (dismissing), then the answers on their way (sending).
   {
     type: 'patch',
     protocol: PROTOCOL,
@@ -377,6 +379,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           ],
           commandsAlso: 1,
           commandsMissing: 1,
+          moreCommands: 1,
         },
         QUESTIONS,
         FORM,
@@ -384,6 +387,14 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   },
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.permission-deny"]')?.click(),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="per_6"] [data-oc-id="chat.permission-allow-all"]')
+      ?.click(),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-request="frm_1"] [data-oc-id="chat.form-dismiss"]')
+      ?.click(),
   // Submit without the required name: the field shows its error (invalid).
   () =>
     document

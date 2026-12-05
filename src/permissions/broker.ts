@@ -8,8 +8,9 @@
 // route of the session that asked (a subagent's own route, SPEC-SUB-03); `always` only where saving
 // is offered; a deny of a step with several pending requests only with the number the user
 // confirmed. Replies go per request, also "Allow all" of a card of several requests (#98): a list of
-// `once` replies the broker checks one by one. Log lines name the decision and the request IDs,
-// never a target or the feedback text (SPEC-PLAT-04).
+// `once` replies the broker checks one by one; of a shell card that lists fewer commands than it
+// allows, only as the user confirmed it in the card (#135). Log lines name the decision and the
+// request IDs, never a target or the feedback text (SPEC-PLAT-04).
 //
 // Unattended mode (#81, SPEC-PERM-04) replies `once` through `approveUnattended`, with the same
 // checks and the same handling of a request answered elsewhere meanwhile (a 404 is no error); it
@@ -23,7 +24,7 @@
 // No VS Code API here: the unit tests drive it with a real store and a fake client.
 import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
-import { MAX_FEEDBACK_LENGTH, MAX_STEP } from '../chat/protocol';
+import { MAX_FEEDBACK_LENGTH, MAX_STEP, PENDING_LIST_LENGTH } from '../chat/protocol';
 import type { Translate } from '../instance/messages';
 import type {
   Message,
@@ -33,7 +34,7 @@ import type {
   SettledPermission,
 } from '../store/model';
 import type { StoreChange } from '../store/store';
-import { canSaveCommand } from './command';
+import { canSaveCommand, SHELL_ACTION } from './command';
 import { cardGrantPatterns, type SessionGrants } from './grants';
 
 /**
@@ -170,6 +171,15 @@ export interface ReplyOptions {
    * included (SPEC-PERM-08). Needed when the step has more than one pending request.
    */
   step?: readonly string[];
+}
+
+export interface ReplyAllOptions {
+  /**
+   * With `once` of a shell card: the user confirmed in the card that it does not list every command
+   * it allows (more than `PENDING_LIST_LENGTH` requests, #135). Without it such an "Allow all" is
+   * refused, from the webview, the Command Palette or any caller of the command alike.
+   */
+  unlisted?: true;
 }
 
 /** A map that forgets its oldest entries, except those `keep` names (#98). */
@@ -371,10 +381,13 @@ export class PermissionBroker {
       };
     }
     // The replies take the card's requests at once (on their way or queued), then the grant holds.
+    // The card lists every pattern the grant holds (`cardGrantPatterns`); the confirmation of
+    // commands it does not list is "Allow all"'s (#135).
     const replied = this.replyAll(
       rootID,
       pending.map((request) => request.id),
       'once',
+      { unlisted: true },
     );
     const grant = grants.grant(first.sessionID, first.action, patterns);
     const outcome = await replied;
@@ -495,13 +508,16 @@ export class PermissionBroker {
    * goes through {@link reply} with the confirmed step. Requests settled meanwhile (another client,
    * withdrawn, the cascade of an `always`), and IDs not pending in the tree, are skipped without an
    * error. The pending ones must be one card (the same session, step and action), at most
-   * `MAX_STEP`; `always` only if every one of them offers it. The first failure other than a 404
-   * stops it: the outcome names how many of the requests were not answered.
+   * `MAX_STEP`; `always` only if every one of them offers it; `once` of a request the shell card
+   * does not list (after its first `PENDING_LIST_LENGTH`) only with `unlisted`, the confirmation
+   * in the card (#135). The first failure other than a 404 stops it: the outcome names how many of
+   * the requests were not answered.
    */
   async replyAll(
     rootID: string,
     requestIDs: readonly string[],
     decision: Exclude<Decision, 'reject'>,
+    options: ReplyAllOptions = {},
   ): Promise<ReplyOutcome> {
     const { t, store, log } = this.deps;
     const ids = [...new Set(requestIDs)];
@@ -529,6 +545,14 @@ export class PermissionBroker {
     // The card offers Save only if every request of it does: a subset of a card is no way round.
     if (decision === 'always' && !this.cardCanSave(first)) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
+    }
+    if (decision === 'once' && options.unlisted !== true && this.unlisted(first, pending)) {
+      return {
+        ok: false,
+        error: t(
+          'This card does not show all of its commands. Allow all on the card and confirm there.',
+        ),
+      };
     }
     if (!this.deps.client()) {
       return {
@@ -593,6 +617,21 @@ export class PermissionBroker {
     return this.deps.store
       .permissions()
       .every((other) => !sameGroup(request, other) || this.canSave(other));
+  }
+
+  /**
+   * Whether `pending` (requests of the card of `first`) has a shell request that the card does not
+   * list (#135): the card shows the commands of the first `PENDING_LIST_LENGTH` requests of its
+   * part of the group, as `viewPending` cuts it (`groupsOf`), then "and N more".
+   */
+  private unlisted(first: PermissionRequest, pending: readonly PermissionRequest[]): boolean {
+    if (first.action !== SHELL_ACTION) return false;
+    const card = groupsOf(this.deps.store.permissions()).find((group) =>
+      group.some((request) => request.id === first.id),
+    );
+    if (card === undefined || card.length <= PENDING_LIST_LENGTH) return false;
+    const listed = new Set(card.slice(0, PENDING_LIST_LENGTH).map((request) => request.id));
+    return pending.some((request) => !listed.has(request.id));
   }
 
   /**

@@ -399,6 +399,41 @@ describe('untrusted sender (overview §3.4)', () => {
     }
   });
 
+  it('#135: the confirmation of commands a card does not list goes with "Allow all" only, as `true`', () => {
+    const withRequests = {
+      ...sender,
+      hasRequest: (id: string, request: string) => id === 'ses_a' && request === 'per_1',
+    };
+    const answer = (command: string, extra: Record<string, unknown>) =>
+      checkWebviewMessage({ type: 'command', sessionID: 'ses_a', command, ...extra }, withRequests);
+    expect(answer(COMMANDS.pendingAllowOnce, { requests: ['per_1'], unlisted: true })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowOnce,
+        requests: ['per_1'],
+        unlisted: true,
+      },
+    });
+    // Not with one request, not with Save, Allow for this session or Deny.
+    for (const [command, extra] of [
+      [COMMANDS.pendingAllowOnce, { request: 'per_1', unlisted: true }],
+      [COMMANDS.pendingAllowAndSave, { requests: ['per_1'], unlisted: true }],
+      [COMMANDS.pendingAllowForSession, { requests: ['per_1'], unlisted: true }],
+      [COMMANDS.pendingDeny, { request: 'per_1', unlisted: true }],
+    ] as const) {
+      expect(answer(command, extra)).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    }
+    // Shape: only `true`.
+    for (const unlisted of [false, 'true', 1, null, {}]) {
+      expect(answer(COMMANDS.pendingAllowOnce, { requests: ['per_1'], unlisted })).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
   it('form answers (SPEC-PERM-05, SPEC-SUB-03): a form pending in the tree; an answer with Submit, a reason with Dismiss only', () => {
     const withForms = {
       ...sender,

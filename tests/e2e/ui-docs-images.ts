@@ -155,9 +155,15 @@ export const IMAGES: Shot[] = [
     scope: 'chat.pending-area',
   },
   {
-    name: 'permission-confirm',
-    state: 'Deny asks first: another request of the step goes too',
-    steps: states.PERMISSION_CONFIRM,
+    name: 'permission-deny-step',
+    state: 'the deny step, with feedback: another request of the step goes too',
+    steps: states.PERMISSION_DENY_STEP,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'permission-allow-confirm',
+    state: 'Allow all of a shell card of 203 requests asks first: 3 commands are not shown',
+    steps: states.PERMISSION_ALLOW_CONFIRM,
     scope: 'chat.pending-area',
   },
   {
@@ -184,6 +190,12 @@ export const IMAGES: Shot[] = [
     steps: states.FORM_CARD,
     scope: 'chat.pending-area',
     css: states.TALL_PENDING,
+  },
+  {
+    name: 'form-dismiss-step',
+    state: 'the dismiss step of the questions, no reason typed',
+    steps: states.FORM_DISMISS_STEP,
+    scope: 'chat.pending-area',
   },
   {
     name: 'form-sending',

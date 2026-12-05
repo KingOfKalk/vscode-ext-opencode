@@ -3,9 +3,14 @@
 // is typed and checked; a boolean is a checkbox; a choice is a radio group (one answer) or a list
 // of checkboxes (several), with an own answer where the form takes one; an `external` field is its
 // description and a link. A field with `when` shows only while its conditions hold, as the user
-// answers. Submit sends the answers; Dismiss without a reason stops the turn ("Dismiss and stop"),
-// with one the agent gets the reason and goes on. Escape never dismisses. Enter submits from a
-// single-line field (a number, an own answer); in a text it is a new line. The answers are checked
+// answers. Submit, the only primary button, sends the answers. "Dismiss..." opens a step of its own
+// in the card in place of the buttons (issue 135): the fields stay, greyed and not editable, and the
+// reason field takes the focus; without a reason the step's button stops the turn ("Dismiss and
+// stop"), with one the agent gets the reason and goes on ("Dismiss"). Cancel or Escape closes the
+// step, the answers kept, the focus back on "Dismiss..."; Escape elsewhere in the card never
+// dismisses. Enter submits from a single-line field (a number, an own answer); in a text and in the
+// reason it is a new line. The answers and the reason stay until the card goes, also while the chat
+// editor is hidden (the draft, `onDraft`). The answers are checked
 // here before they go, by the host again (chat/checks.ts), and by OpenCode, whose refusal of a
 // field shows at the field. The buttons run the `opencode.pending.*` commands through the host
 // (FR-UI-01); an answer is never logged (SPEC-PLAT-04).
@@ -33,7 +38,7 @@ import {
   singleChoice,
   visibleFields,
 } from './formModel';
-import { REQUEST_ATTRIBUTE } from './permission';
+import { REQUEST_ATTRIBUTE, STEP_ATTRIBUTE } from './permission';
 import { format, type FormError, type WebviewApi } from './state';
 
 interface FormCardProps {
@@ -414,6 +419,13 @@ export function FormCard({
   const [states, setStates] = useState(() => draftStates(fields, draft));
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const [reason, setReason] = useState(() => draft?.reason ?? '');
+  /** The dismiss step is open in place of the buttons (issue 135). */
+  const [dismissing, setDismissing] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const reasonField = useRef<HTMLTextAreaElement>(null);
+  const stepRef = useRef<HTMLDivElement>(null);
+  /** The step closed with the focus in it: "Dismiss..." takes it back. */
+  const returnFocus = useRef(false);
   // What the user changed is kept with the draft of the input box (not what the card starts with).
   const touched = useRef(false);
   useEffect(() => {
@@ -432,7 +444,25 @@ export function FormCard({
   // The form IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const base = `oc-form-${item.id}`;
   const hintID = `${base}-hint`;
+  const headingID = `${base}-dismiss-heading`;
+  const reasonID = `${base}-reason`;
   const shown = visibleFields(fields, states, language);
+
+  // The step takes the focus in its reason field; when it closes with the focus in it (Cancel,
+  // Escape), "Dismiss..." gets it back.
+  useEffect(() => {
+    if (dismissing) reasonField.current?.focus();
+    else if (returnFocus.current) opener.current?.focus();
+    returnFocus.current = false;
+  }, [dismissing]);
+  const openStep = () => {
+    if (inert) return;
+    setDismissing(true);
+  };
+  const closeStep = () => {
+    if (stepRef.current?.contains(document.activeElement)) returnFocus.current = true;
+    setDismissing(false);
+  };
 
   // The focus was in the card when it went (answered here or elsewhere): what comes next takes it.
   useLayoutEffect(() => {
@@ -475,7 +505,7 @@ export function FormCard({
     }
   };
   const submit = () => {
-    if (inert) return;
+    if (inert || dismissing) return;
     const built = buildAnswer(fields, states, texts, language);
     if (built.errors.size > 0) {
       setErrors(built.errors);
@@ -496,7 +526,7 @@ export function FormCard({
     });
   };
   const dismiss = () => {
-    if (inert) return;
+    if (inert || !dismissing) return;
     api.postMessage({
       type: 'command',
       command: WEBVIEW_ACTIONS.dismissForm.command,
@@ -515,9 +545,21 @@ export function FormCard({
       ? format(strings.permission.more, String(item.moreFields))
       : undefined;
 
+  const subagent = item.subagent !== undefined;
+  const hint = withReason
+    ? subagent
+      ? texts.dismissHintGoOnSubagent
+      : texts.dismissHintGoOn
+    : subagent
+      ? texts.dismissHintStopSubagent
+      : texts.dismissHintStop;
+
   return (
     <section
-      {...elementProps('chat.form-card', sending ? 'sending' : undefined)}
+      {...elementProps(
+        'chat.form-card',
+        sending ? 'sending' : dismissing ? 'dismissing' : undefined,
+      )}
       ref={card}
       class="oc-card oc-form-card"
       role="group"
@@ -537,7 +579,8 @@ export function FormCard({
           </span>
         )}
       </p>
-      <div {...elementProps('chat.form-fields')} class="oc-form-fields">
+      {/* In the dismiss step the fields stay, greyed and not editable (`disabled`, issue 135). */}
+      <fieldset {...elementProps('chat.form-fields')} class="oc-form-fields" disabled={dismissing}>
         {fields.map((field, index) =>
           shown.has(field.key) ? (
             <Field
@@ -558,45 +601,94 @@ export function FormCard({
             {more}
           </p>
         )}
-      </div>
-      <div {...elementProps('chat.form-actions')} class="oc-card-actions">
-        <button
-          {...elementProps('chat.form-submit')}
-          {...button}
-          class="oc-button"
-          data-answer="submitForm"
-          onClick={submit}
-        >
-          {texts.submit}
-        </button>
-        <textarea
-          {...elementProps('chat.form-reason')}
-          class="oc-card-feedback"
-          rows={1}
-          aria-label={texts.reason}
-          placeholder={texts.reason}
-          maxLength={MAX_FEEDBACK_LENGTH}
-          value={reason}
-          readOnly={sending}
-          onInput={(event) => {
-            touched.current = true;
-            setReason(event.currentTarget.value);
+      </fieldset>
+      {dismissing ? (
+        <div
+          {...elementProps('chat.form-dismiss-step')}
+          ref={stepRef}
+          class="oc-card-step oc-card-step-deny"
+          role="group"
+          aria-labelledby={headingID}
+          {...{ [STEP_ATTRIBUTE]: 'dismiss' }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeStep();
           }}
-        />
-        <button
-          {...elementProps('chat.form-dismiss')}
-          {...button}
-          class="oc-button oc-secondary-button"
-          aria-describedby={hintID}
-          data-answer="dismissForm"
-          onClick={dismiss}
         >
-          {withReason ? texts.dismiss : texts.dismissAndStop}
-        </button>
-        <p {...elementProps('chat.form-dismiss-hint')} class="oc-note" id={hintID}>
-          {item.subagent === undefined ? texts.dismissHint : texts.dismissHintSubagent}
-        </p>
-      </div>
+          <p
+            {...elementProps('chat.form-dismiss-heading')}
+            class="oc-card-step-heading"
+            id={headingID}
+          >
+            {item.questions ? texts.dismissHeading : texts.dismissHeadingForm}
+          </p>
+          <label {...elementProps('chat.form-reason-label')} class="oc-form-label" for={reasonID}>
+            {texts.reason}
+          </label>
+          <textarea
+            {...elementProps('chat.form-reason')}
+            ref={reasonField}
+            class="oc-form-input oc-form-textarea"
+            id={reasonID}
+            rows={2}
+            aria-describedby={hintID}
+            maxLength={MAX_FEEDBACK_LENGTH}
+            value={reason}
+            readOnly={sending}
+            onInput={(event) => {
+              touched.current = true;
+              setReason(event.currentTarget.value);
+            }}
+          />
+          <p {...elementProps('chat.form-dismiss-hint')} class="oc-note" id={hintID}>
+            {hint}
+          </p>
+          <div {...elementProps('chat.form-dismiss-actions')} class="oc-card-actions">
+            <button
+              {...elementProps('chat.form-dismiss-send')}
+              {...button}
+              class="oc-button"
+              aria-describedby={hintID}
+              data-answer="dismissForm"
+              onClick={dismiss}
+            >
+              {withReason ? texts.dismiss : texts.dismissAndStop}
+            </button>
+            <button
+              {...elementProps('chat.form-dismiss-cancel')}
+              type="button"
+              class="oc-button oc-secondary-button"
+              onClick={closeStep}
+            >
+              {strings.permission.cancel}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div {...elementProps('chat.form-actions')} class="oc-card-actions">
+          <button
+            {...elementProps('chat.form-submit')}
+            {...button}
+            class="oc-button"
+            data-answer="submitForm"
+            onClick={submit}
+          >
+            {texts.submit}
+          </button>
+          <button
+            {...elementProps('chat.form-dismiss')}
+            {...button}
+            ref={opener}
+            class="oc-button oc-secondary-button oc-card-last"
+            data-answer="dismissForm"
+            onClick={openStep}
+          >
+            {texts.dismissOpen}
+          </button>
+        </div>
+      )}
       {/* No live region: `aria-busy` says it, and the polite announcer says how it ended. */}
       {sending && (
         <p {...elementProps('chat.form-sending')} class="oc-note">

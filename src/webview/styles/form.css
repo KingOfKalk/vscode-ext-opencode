@@ -4,11 +4,24 @@
  * Every text wraps anywhere, so a long word or URL never widens the card.
  */
 
+/* A fieldset, so the dismiss step can disable all its controls at once (#135). */
 .oc-form-fields {
   display: flex;
   flex-direction: column;
   gap: var(--oc-form-field-gap);
+  min-width: 0;
   margin: 0 0 var(--oc-form-actions-gap);
+  padding: 0;
+  border: 0;
+
+  /* In the dismiss step the fields stay in view, greyed and not editable. */
+  &:disabled {
+    color: var(--vscode-descriptionForeground);
+
+    & .oc-form-input {
+      color: inherit;
+    }
+  }
 }
 
 .oc-form-field {

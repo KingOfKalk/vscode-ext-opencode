@@ -1,16 +1,23 @@
 // A permission card in the pending area (SPEC-PERM-02, -08, SPEC-SUB-03): the tool and what it
-// asks for, the subagent that asks, and the answers. "Allow once" replies `once`; "Allow for this
-// session" (#86) replies `once` and grants the exact patterns the card lists to the session that
-// asks, with a warning that names a pattern that covers every request of the tool (`*`); "Save for
-// this project" replies `always` and shows the exact patterns OpenCode saves (offered by the host
-// only where it may be, never for edits or `*`); Deny replies `reject`, "Deny and stop" without
-// feedback (the turn ends) and "Deny with feedback" with it (the agent goes on, decision 18). A
-// deny of a step with other pending requests asks in place first, as OpenCode denies them all.
+// asks for, the subagent that asks, and the answers, the main one first (issue 135). "Allow once", the
+// only primary button, replies `once`; "Allow for this session" (#86) replies `once` and grants the
+// exact patterns the card lists to the session that asks, with a warning that names a pattern that
+// covers every request of the tool (`*`); "Save for this project" replies `always` and shows the
+// exact patterns OpenCode saves (offered by the host only where it may be, never for edits or
+// `*`). "Deny...", the last button, opens a step of its own in the card in place of the buttons
+// (issue 135): what the card asks for stays, greyed, and the feedback field takes the focus; the step's
+// button replies `reject`, "Deny and stop" without feedback (the turn ends) and "Deny" with it (the
+// agent goes on, decision 18). One `reject` denies every pending request of the step: where the
+// step has requests on other cards too, the deny step names them per tool, so there is one place
+// to deny. Cancel or Escape closes a step, the focus back on the button that opened it; Escape
+// elsewhere in the card never denies. The feedback stays until the card goes, also while the chat
+// editor is hidden (the draft, `onDraft`).
 // A card of several requests (one session, step and tool, #98) lists all their targets and offers
-// "Allow all (n)" instead of Allow once; a deny of it needs no confirmation unless the step has
-// requests of another tool too, and names them per tool. A list that scrolls is one tab stop (axe
-// `scrollable-region-focusable`), not one per item; a long one ends in "and 4800 more". A deny of
-// a step of more than `MAX_STEP` requests cannot go at once: the card says so.
+// "Allow all (n)" instead of Allow once; on a shell card that lists fewer commands than it allows
+// (more than 200 requests) it asks in the card first, "N commands are not shown. Allow all
+// anyway?" (issue 135), and the host refuses it without that confirmation. A list that scrolls is one
+// tab stop (axe `scrollable-region-focusable`), not one per item; a long one ends in "and 4800
+// more". A deny of a step of more than `MAX_STEP` requests cannot go at once: the card says so.
 // A shell card shows the whole command of each request (issue 138) in place of the targets: OpenCode
 // asks only about parts of it (not a `cd`, not `export X=1;`), so the card underlines those and
 // names what runs besides ("Also runs: …"), or says that the command is not available. Every text
@@ -45,6 +52,15 @@ export type CardAnswer =
 export const REQUEST_ATTRIBUTE = 'data-request';
 const REQUEST = REQUEST_ATTRIBUTE;
 const ANSWER = 'data-answer';
+/** The attribute of a step open in a card (issue 135): a command the step does not offer waits for it. */
+export const STEP_ATTRIBUTE = 'data-step';
+const STEP = STEP_ATTRIBUTE;
+
+/** A step of a permission card: the deny step, or the confirmation of "Allow all" (issue 135). */
+type CardStep = 'deny' | 'allow';
+
+/** The key of a card: it stays while the requests of a card of several come and go (#98). */
+export const cardKey = (item: ViewPending): string => item.key ?? item.id;
 
 interface CardProps {
   item: ViewPending;
@@ -52,6 +68,10 @@ interface CardProps {
   sessionID: string;
   connected: boolean;
   api: WebviewApi;
+  /** The feedback the user typed on this card before the chat editor was hidden, if any. */
+  draft?: string;
+  /** Called with the feedback, by the card's key (`cardKey`), after each change. */
+  onDraft?: (key: string, feedback: string) => void;
   /** The focus was in this card when it went: what comes next takes it. */
   focusLost: (requestID: string) => void;
   /** Shows why an answer cannot go, where the host's errors show (`actionError`). */
@@ -409,17 +429,23 @@ export function PermissionCard({
   sessionID,
   connected,
   api,
+  draft,
+  onDraft,
   focusLost,
   showError,
 }: CardProps) {
   const texts = strings.permission;
-  const [feedback, setFeedback] = useState('');
-  const [confirming, setConfirming] = useState(false);
+  const [feedback, setFeedback] = useState(() => draft ?? '');
+  /** The step open in place of the buttons: the deny step, or the confirmation of "Allow all". */
+  const [step, setStep] = useState<CardStep | undefined>(undefined);
   const card = useRef<HTMLElement>(null);
-  const confirm = useRef<HTMLDivElement>(null);
-  const denyAll = useRef<HTMLButtonElement>(null);
-  const deny = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef(false);
+  const stepRef = useRef<HTMLDivElement>(null);
+  const feedbackField = useRef<HTMLTextAreaElement>(null);
+  const allowCancel = useRef<HTMLButtonElement>(null);
+  const denyOpener = useRef<HTMLButtonElement>(null);
+  const allowOpener = useRef<HTMLButtonElement>(null);
+  /** The step that closed with the focus in it: its button in the row takes the focus back. */
+  const closed = useRef<CardStep | undefined>(undefined);
   const sending = item.sending === true;
   // Inert while a reply is on its way or not connected; `aria-disabled` keeps the focus on it.
   const inert = sending || !connected;
@@ -429,8 +455,12 @@ export function PermissionCard({
   const outside = item.step ?? [];
   const count = requests.length + outside.length;
   const withFeedback = feedback.trim() !== '';
+  /** The commands of a shell card that it does not list: "Allow all" asks first (issue 135). */
+  const unlisted = several ? (item.moreCommands ?? 0) : 0;
   // The request IDs are OpenCode's (letters, digits, `_`): safe in an `id`.
   const hintID = `oc-deny-hint-${item.id}`;
+  const headingID = `oc-deny-heading-${item.id}`;
+  const feedbackID = `oc-feedback-${item.id}`;
   const confirmID = `oc-confirm-${item.id}`;
   const targetsID = `oc-targets-${item.id}`;
   const commandsID = `oc-commands-${item.id}`;
@@ -450,21 +480,24 @@ export function PermissionCard({
     `${requests.join(' ')}\n${grantPatterns.join('\n')}`,
   );
 
-  // The confirmation takes the focus; when it closes with the focus in it (Cancel, Escape, Deny
-  // all, or the step shrank to this card), Deny gets it back.
+  // A step takes the focus: the deny step in its feedback field, the confirmation of "Allow all" on
+  // Cancel (Enter there allows nothing). When it closes with the focus in it (Cancel, Escape, or
+  // the card lists every command again), the button that opened it gets the focus back.
   useEffect(() => {
-    if (confirming) denyAll.current?.focus();
-    else if (returnFocus.current) deny.current?.focus();
-    returnFocus.current = false;
-  }, [confirming]);
-  const closeConfirmation = () => {
-    if (confirm.current?.contains(document.activeElement)) returnFocus.current = true;
-    setConfirming(false);
+    if (step === 'deny') feedbackField.current?.focus();
+    else if (step === 'allow') allowCancel.current?.focus();
+    else if (closed.current === 'deny') denyOpener.current?.focus();
+    else if (closed.current === 'allow') allowOpener.current?.focus();
+    closed.current = undefined;
+  }, [step]);
+  const closeStep = () => {
+    if (stepRef.current?.contains(document.activeElement)) closed.current = step;
+    setStep(undefined);
   };
-  // A step that has no other pending request outside the card any more needs no confirmation.
+  // A card that lists every command again (its requests settled) needs no confirmation.
   useEffect(() => {
-    if (outside.length === 0 && confirming) closeConfirmation();
-  }, [outside.length, confirming]);
+    if (step === 'allow' && unlisted === 0) closeStep();
+  }, [unlisted, step]);
   // The first request of a card of several changes as its requests settle; the card stays (its key
   // is the card's, `ViewPending.key`). Only when the card goes does the focus move on.
   const firstID = useRef(item.id);
@@ -483,26 +516,35 @@ export function PermissionCard({
     api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
   };
   /** Allow once or Save: the request, or all the requests of a card of several (#98). */
-  const allow = (action: WebviewAction) =>
-    post(action, several ? { requests } : { request: item.id });
-  const denyNow = (confirmed: boolean) => {
+  const allow = (action: WebviewAction, extra: Record<string, unknown> = {}) =>
+    post(action, several ? { requests, ...extra } : { request: item.id });
+  /** "Allow all" of the row: on a card that does not list every command, its confirmation first. */
+  const allowAll = () => {
+    if (inert) return;
+    if (unlisted > 0) setStep('allow');
+    else allow(WEBVIEW_ACTIONS.allowOnce);
+  };
+  const openDeny = () => {
     if (inert) return;
     // The host takes at most `MAX_STEP` confirmed requests (checks.ts): say why nothing happens.
     if (count > MAX_STEP) {
       showError(texts.stepTooLarge);
       return;
     }
-    if (outside.length > 0 && !confirmed) {
-      setConfirming(true);
+    setStep('deny');
+  };
+  const denyNow = () => {
+    if (inert || step !== 'deny') return;
+    if (count > MAX_STEP) {
+      showError(texts.stepTooLarge);
       return;
     }
     post(WEBVIEW_ACTIONS.deny, {
       request: item.id,
       ...(withFeedback ? { feedback } : {}),
-      // The requests the user saw and confirmed: the host denies only if they are the step.
+      // The requests the user saw in the step: the host denies only if they are the step.
       ...(count > 1 ? { step: [...requests, ...outside.map((other) => other.id)] } : {}),
     });
-    closeConfirmation();
   };
   const name = permissionName(item, strings);
   const moreText = (more: number | undefined) =>
@@ -512,12 +554,39 @@ export function PermissionCard({
     type: 'button' as const,
     'aria-disabled': disabled ? ('true' as const) : undefined,
   });
+  const subagent = item.subagent !== undefined;
+  const hint = withFeedback
+    ? subagent
+      ? texts.denyHintGoOnSubagent
+      : texts.denyHintGoOn
+    : subagent
+      ? texts.denyHintStopSubagent
+      : texts.denyHintStop;
+  const heading =
+    outside.length > 0
+      ? format(texts.denyHeadingStep, String(count))
+      : several
+        ? format(texts.denyHeadingCard, String(requests.length))
+        : texts.denyHeading;
+  /** Escape in a step closes it; nothing else in the card answers Escape. */
+  const escape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeStep();
+  };
 
   return (
     <section
       {...elementProps(
         'chat.permission-card',
-        sending ? 'sending' : confirming ? 'confirming' : undefined,
+        sending
+          ? 'sending'
+          : step === 'deny'
+            ? 'denying'
+            : step === 'allow'
+              ? 'confirming'
+              : undefined,
       )}
       ref={card}
       class="oc-card"
@@ -543,137 +612,218 @@ export function PermissionCard({
           </span>
         )}
       </p>
-      {commands.length > 0 && (
-        <>
-          <p
-            {...elementProps('chat.permission-commands-label')}
-            class="oc-card-label"
-            id={commandsID}
-          >
-            {texts.commands}
-          </p>
-          <CommandList
-            commands={commands}
-            texts={texts}
-            labelledBy={commandsID}
-            more={moreText(item.moreCommands)}
-          />
-          {several && (item.commandsAlso !== undefined || item.commandsMissing !== undefined) && (
-            // The commands of a card of several requests scroll: the card says what is in them.
-            <CommandWarning id="chat.permission-commands-summary">
-              {[
-                item.commandsAlso === undefined
-                  ? ''
-                  : format(texts.commandsAlso, String(item.commandsAlso)),
-                item.commandsMissing === undefined
-                  ? ''
-                  : format(texts.commandsMissing, String(item.commandsMissing)),
-              ]
-                .filter((line) => line !== '')
-                .join(' ')}
-            </CommandWarning>
-          )}
-        </>
-      )}
-      {commands.length === 0 && (item.targets?.length ?? 0) > 0 && (
-        <>
-          <p
-            {...elementProps('chat.permission-targets-label')}
-            class="oc-card-label"
-            id={targetsID}
-          >
-            {texts.targets}
-          </p>
-          <CardList
-            id="chat.permission-targets"
-            itemId="chat.permission-target"
-            items={item.targets ?? []}
-            labelledBy={targetsID}
-            more={moreText(item.moreTargets)}
-          />
-        </>
-      )}
-      {(item.canSave || item.canGrant) && (item.patterns?.length ?? 0) > 0 && (
-        <>
-          <p
-            {...elementProps('chat.permission-patterns-label')}
-            class="oc-card-label"
-            id={patternsID}
-          >
-            {item.canGrant
-              ? item.canSave
-                ? texts.bothPatterns
-                : texts.sessionPatterns
-              : texts.patterns}
-          </p>
-          <CardList
-            id="chat.permission-patterns"
-            itemId="chat.permission-pattern"
-            items={item.patterns ?? []}
-            labelledBy={patternsID}
-            more={moreText(item.morePatterns)}
-          />
-        </>
-      )}
-      {broad.length > 0 && (
-        // Owner decision 5 of #14: a pattern that covers every request of the tool is offered with
-        // a warning that names it. It describes "Allow for this session".
-        <p {...elementProps('chat.permission-broad')} class="oc-card-warning" id={broadID}>
-          <Codicon id="chat.permission-broad-icon" name="warning" />
-          <span {...elementProps('chat.permission-broad-text')} class="oc-card-warning-text">
-            <WithCodes
-              text={format(
-                broad.length > 1 ? texts.broadSeveral : texts.broad,
-                PLACEHOLDER,
-                // Escaped first: a control character of it is no placeholder.
-                visibleText(item.action ?? ''),
-              )}
-              lists={[{ codes: broad, id: 'chat.permission-broad-pattern' }]}
-            />
-          </span>
-        </p>
-      )}
-      {confirming ? (
-        <div
-          {...elementProps('chat.permission-confirm')}
-          ref={confirm}
-          class="oc-card-confirm"
-          role="group"
-          aria-labelledby={confirmID}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            closeConfirmation();
-          }}
-        >
-          <p {...elementProps('chat.permission-confirm-text')} id={confirmID}>
-            {format(texts.confirmDeny, String(count))}
-          </p>
-          <CardList
-            id="chat.permission-step"
-            itemId="chat.permission-step-item"
-            items={[
-              several ? format(texts.group, String(requests.length), item.action ?? '') : item.text,
-              ...stepLines(outside, texts.group),
-            ]}
-            labelledBy={confirmID}
-          />
-          <div {...elementProps('chat.permission-confirm-actions')} class="oc-card-actions">
-            <button
-              {...elementProps('chat.permission-deny-all')}
-              {...button(inert)}
-              ref={denyAll}
-              {...{ [ANSWER]: 'deny' }}
-              onClick={() => denyNow(true)}
+      {/* In a step what the card asks for stays, greyed (issue 135). */}
+      <div
+        {...elementProps('chat.permission-content')}
+        class="oc-card-content"
+        aria-disabled={step !== undefined ? 'true' : undefined}
+      >
+        {commands.length > 0 && (
+          <>
+            <p
+              {...elementProps('chat.permission-commands-label')}
+              class="oc-card-label"
+              id={commandsID}
             >
-              {format(texts.denyAll, String(count))}
+              {texts.commands}
+            </p>
+            <CommandList
+              commands={commands}
+              texts={texts}
+              labelledBy={commandsID}
+              more={moreText(item.moreCommands)}
+            />
+            {several && (item.commandsAlso !== undefined || item.commandsMissing !== undefined) && (
+              // The commands of a card of several requests scroll: the card says what is in them.
+              <CommandWarning id="chat.permission-commands-summary">
+                {[
+                  item.commandsAlso === undefined
+                    ? ''
+                    : format(texts.commandsAlso, String(item.commandsAlso)),
+                  item.commandsMissing === undefined
+                    ? ''
+                    : format(texts.commandsMissing, String(item.commandsMissing)),
+                ]
+                  .filter((line) => line !== '')
+                  .join(' ')}
+              </CommandWarning>
+            )}
+          </>
+        )}
+        {commands.length === 0 && (item.targets?.length ?? 0) > 0 && (
+          <>
+            <p
+              {...elementProps('chat.permission-targets-label')}
+              class="oc-card-label"
+              id={targetsID}
+            >
+              {texts.targets}
+            </p>
+            <CardList
+              id="chat.permission-targets"
+              itemId="chat.permission-target"
+              items={item.targets ?? []}
+              labelledBy={targetsID}
+              more={moreText(item.moreTargets)}
+            />
+          </>
+        )}
+        {(item.canSave || item.canGrant) && (item.patterns?.length ?? 0) > 0 && (
+          <>
+            <p
+              {...elementProps('chat.permission-patterns-label')}
+              class="oc-card-label"
+              id={patternsID}
+            >
+              {item.canGrant
+                ? item.canSave
+                  ? texts.bothPatterns
+                  : texts.sessionPatterns
+                : texts.patterns}
+            </p>
+            <CardList
+              id="chat.permission-patterns"
+              itemId="chat.permission-pattern"
+              items={item.patterns ?? []}
+              labelledBy={patternsID}
+              more={moreText(item.morePatterns)}
+            />
+          </>
+        )}
+        {broad.length > 0 && (
+          // Owner decision 5 of #14: a pattern that covers every request of the tool is offered with
+          // a warning that names it. It describes "Allow for this session".
+          <p {...elementProps('chat.permission-broad')} class="oc-card-warning" id={broadID}>
+            <Codicon id="chat.permission-broad-icon" name="warning" />
+            <span {...elementProps('chat.permission-broad-text')} class="oc-card-warning-text">
+              <WithCodes
+                text={format(
+                  broad.length > 1 ? texts.broadSeveral : texts.broad,
+                  PLACEHOLDER,
+                  // Escaped first: a control character of it is no placeholder.
+                  visibleText(item.action ?? ''),
+                )}
+                lists={[{ codes: broad, id: 'chat.permission-broad-pattern' }]}
+              />
+            </span>
+          </p>
+        )}
+      </div>
+      {step === 'deny' ? (
+        <div
+          {...elementProps('chat.permission-deny-step')}
+          ref={stepRef}
+          class="oc-card-step oc-card-step-deny"
+          role="group"
+          aria-labelledby={headingID}
+          {...{ [STEP]: 'deny' }}
+          onKeyDown={escape}
+        >
+          <p
+            {...elementProps('chat.permission-deny-heading')}
+            class="oc-card-step-heading"
+            id={headingID}
+          >
+            {heading}
+          </p>
+          {outside.length > 0 && (
+            // One `reject` denies the other pending requests of the step too (SPEC-PERM-08).
+            <CardList
+              id="chat.permission-step"
+              itemId="chat.permission-step-item"
+              items={[
+                several
+                  ? format(texts.group, String(requests.length), item.action ?? '')
+                  : item.text,
+                ...stepLines(outside, texts.group),
+              ]}
+              labelledBy={headingID}
+            />
+          )}
+          <label
+            {...elementProps('chat.permission-feedback-label')}
+            class="oc-form-label"
+            for={feedbackID}
+          >
+            {texts.feedback}
+          </label>
+          <textarea
+            {...elementProps('chat.permission-feedback')}
+            ref={feedbackField}
+            class="oc-form-input oc-form-textarea"
+            id={feedbackID}
+            rows={2}
+            aria-describedby={hintID}
+            maxLength={MAX_FEEDBACK_LENGTH}
+            value={feedback}
+            readOnly={sending}
+            onInput={(event) => {
+              const text = event.currentTarget.value;
+              setFeedback(text);
+              onDraft?.(cardKey(item), text);
+            }}
+            onKeyDown={(event) => {
+              // Enter denies with the feedback; Shift+Enter is a new line.
+              if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+              event.preventDefault();
+              if (withFeedback) denyNow();
+            }}
+          />
+          <p {...elementProps('chat.permission-deny-hint')} class="oc-note" id={hintID}>
+            {hint}
+          </p>
+          <div {...elementProps('chat.permission-deny-actions')} class="oc-card-actions">
+            <button
+              {...elementProps('chat.permission-deny-send')}
+              {...button(inert)}
+              aria-describedby={hintID}
+              {...{ [ANSWER]: 'deny' }}
+              onClick={denyNow}
+            >
+              {withFeedback ? texts.denySend : texts.denyAndStop}
             </button>
             <button
-              {...elementProps('chat.permission-confirm-cancel')}
+              {...elementProps('chat.permission-deny-cancel')}
               class="oc-button oc-secondary-button"
               type="button"
-              onClick={closeConfirmation}
+              onClick={closeStep}
+            >
+              {texts.cancel}
+            </button>
+          </div>
+        </div>
+      ) : step === 'allow' ? (
+        <div
+          {...elementProps('chat.permission-allow-confirm')}
+          ref={stepRef}
+          class="oc-card-step oc-card-step-allow"
+          role="group"
+          aria-labelledby={confirmID}
+          {...{ [STEP]: 'allow' }}
+          onKeyDown={escape}
+        >
+          <p
+            {...elementProps('chat.permission-allow-confirm-text')}
+            class="oc-card-step-heading"
+            id={confirmID}
+          >
+            {format(texts.confirmUnlisted, String(unlisted))}
+          </p>
+          <div {...elementProps('chat.permission-allow-confirm-actions')} class="oc-card-actions">
+            <button
+              {...elementProps('chat.permission-allow-confirmed')}
+              {...button(inert)}
+              {...{ [ANSWER]: 'allowOnce' }}
+              onClick={() => allow(WEBVIEW_ACTIONS.allowOnce, { unlisted: true })}
+            >
+              {texts.allowAllConfirmed}
+            </button>
+            <button
+              {...elementProps('chat.permission-allow-cancel')}
+              ref={allowCancel}
+              class="oc-button oc-secondary-button"
+              type="button"
+              onClick={closeStep}
             >
               {texts.cancel}
             </button>
@@ -684,8 +834,9 @@ export function PermissionCard({
           <button
             {...elementProps(several ? 'chat.permission-allow-all' : 'chat.permission-allow-once')}
             {...button(inert)}
+            ref={allowOpener}
             {...{ [ANSWER]: 'allowOnce' }}
-            onClick={() => allow(WEBVIEW_ACTIONS.allowOnce)}
+            onClick={allowAll}
           >
             {several ? format(texts.allowAll, String(requests.length)) : texts.allowOnce}
           </button>
@@ -719,36 +870,16 @@ export function PermissionCard({
               {texts.allowAndSave}
             </button>
           )}
-          <textarea
-            {...elementProps('chat.permission-feedback')}
-            class="oc-card-feedback"
-            rows={1}
-            aria-label={texts.feedback}
-            placeholder={texts.feedback}
-            maxLength={MAX_FEEDBACK_LENGTH}
-            value={feedback}
-            onInput={(event) => setFeedback(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              // Enter denies with the feedback; Shift+Enter is a new line.
-              if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
-              event.preventDefault();
-              if (withFeedback) denyNow(false);
-            }}
-          />
           <button
             {...elementProps('chat.permission-deny')}
             {...button(inert)}
-            class="oc-button oc-secondary-button"
-            ref={deny}
-            aria-describedby={hintID}
+            class="oc-button oc-secondary-button oc-card-last"
+            ref={denyOpener}
             {...{ [ANSWER]: 'deny' }}
-            onClick={() => denyNow(false)}
+            onClick={openDeny}
           >
-            {withFeedback ? texts.denyWithFeedback : texts.denyAndStop}
+            {texts.deny}
           </button>
-          <p {...elementProps('chat.permission-deny-hint')} class="oc-note" id={hintID}>
-            {item.subagent === undefined ? texts.denyHint : texts.denyHintSubagent}
-          </p>
           {item.canGrant && (
             <p {...elementProps('chat.permission-session-hint')} class="oc-note" id={sessionHintID}>
               {anyArguments ? `${texts.sessionHint} ${texts.sessionArguments}` : texts.sessionHint}
@@ -843,17 +974,20 @@ export function focusNextCard(root: ParentNode): void {
 /**
  * Allow once, Allow for this session, Save for this project, Deny, Submit or Dismiss of the Command
  * Palette (or a keybinding): the card that has the focus answers as if its button was clicked; on a
- * card of several requests Allow once is its "Allow all" (#98). Without a focused card nothing is
- * answered: the first card gets the focus, so the user sees which request a second run answers.
- * `not-offered`: the focused card has no such button (Allow for this session, Save for this
- * project); `other-card`: the
- * command answers the other kind of card (a permission answer on a form card, Submit on a
- * permission card).
+ * card of several requests Allow once is its "Allow all" (#98). So a command never skips what the
+ * button shows first (issue 135): Deny and Dismiss open the card's step (a second run, in the step, sends
+ * as its "Deny and stop" or "Dismiss" button does), and "Allow all" of a card that lists fewer
+ * commands than it allows opens its confirmation (a second run allows). Without a focused card
+ * nothing is answered: the first card gets the focus, so the user sees which request a second run
+ * answers. `not-offered`: the focused card has no such button (Allow for this session, Save for
+ * this project); `in-step`: a step is open in the card that does not offer the answer (Allow in the
+ * deny step, Submit in the dismiss step); `other-card`: the command answers the other kind of card
+ * (a permission answer on a form card, Submit on a permission card).
  */
 export function answerFocused(
   root: ParentNode,
   answer: CardAnswer,
-): 'answered' | 'focused' | 'not-offered' | 'other-card' | 'none' {
+): 'answered' | 'focused' | 'not-offered' | 'in-step' | 'other-card' | 'none' {
   const card = focusedCard();
   if (!card) {
     const first = cards(root)[0];
@@ -865,10 +999,11 @@ export function answerFocused(
     button.click();
     return 'answered';
   }
-  // A permission card without Save for this project or Allow for this session (#86), or a card of
-  // the other kind (SPEC-PERM-05).
-  return (answer === 'allowAndSave' || answer === 'allowForSession') &&
-    card.querySelector(`[${ANSWER}="deny"]`) !== null
-    ? 'not-offered'
-    : 'other-card';
+  // A card of the other kind (SPEC-PERM-05): a form card always has Dismiss (in its row or step).
+  const formCard = card.querySelector(`[${ANSWER}="dismissForm"]`) !== null;
+  const formAnswer = answer === 'submitForm' || answer === 'dismissForm';
+  if (formCard !== formAnswer) return 'other-card';
+  // A step of the card is open (issue 135), or a permission card without Save for this project or
+  // Allow for this session (#86).
+  return card.querySelector(`[${STEP}]`) !== null ? 'in-step' : 'not-offered';
 }

@@ -1353,6 +1353,66 @@ describe('ChatEditors', () => {
       expect(replies).toEqual([]);
     });
 
+    it('#135: the confirmation of commands the card does not list goes to the broker with Allow all only', async () => {
+      const calls: unknown[] = [];
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        permissions: {
+          pendingIn: (rootID, requestID) => broker.pendingIn(rootID, requestID),
+          reply: (...args) => broker.reply(...args),
+          replyAll: (...args) => {
+            calls.push(args);
+            return Promise.resolve({ ok: true });
+          },
+          replying: (requestID) => broker.replying(requestID),
+          onDidChangeReplying: (listener) => broker.onDidChangeReplying(listener),
+        },
+      });
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      chat.receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowOnce,
+        requests: ['per_1', 'per_2'],
+        unlisted: true,
+      });
+      await settle();
+      expect(mock.executed.at(-1)).toEqual([
+        COMMANDS.pendingAllowOnce,
+        'ses_a',
+        { requests: ['per_1', 'per_2'], unlisted: true },
+      ]);
+      // The command (the webview, or a keyboard path that names it) takes it to the broker.
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1', 'per_2'],
+        unlisted: true,
+      });
+      // Without it, with anything but `true`, and with Save: not confirmed.
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', { requests: ['per_1'] });
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1'],
+        unlisted: 'yes',
+      });
+      await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', {
+        requests: ['per_1'],
+        unlisted: true,
+      });
+      expect(calls).toEqual([
+        ['ses_a', ['per_1', 'per_2'], 'once', { unlisted: true }],
+        ['ses_a', ['per_1'], 'once', {}],
+        ['ses_a', ['per_1'], 'once', {}],
+        ['ses_a', ['per_1'], 'always', {}],
+      ]);
+    });
+
     it('a deny of a step with two pending requests needs the confirmed requests', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
