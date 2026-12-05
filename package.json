@@ -4,6 +4,7 @@
   "description": "Native VS Code UI for OpenCode.",
   "version": "0.2.0",
   "publisher": "KingOfKalk",
+  "icon": "media/icon.png",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -214,6 +215,15 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "%config.binaryPath.markdownDescription%"
+        }
+      }
+    },
+    "icons": {
+      "opencode-icon": {
+        "description": "OpenCode",
+        "default": {
+          "fontPath": "./media/opencode.woff",
+          "fontCharacter": "\\E001"
         }
       }
     },
