@@ -3,7 +3,8 @@
 // and the inside (one more), mirrored on the right; every box has one unit of padding, its border
 // inside it; the gaps between blocks are multiples of u. Measured on the laid out page, at the font
 // sizes 13 and 16, in narrow and wide windows, for the states of the fixtures: every edge of text
-// and blocks named below falls on its column, every vertical gap is a multiple of u (± 1 px), and
+// and blocks named below falls on its column, counted from the sides of the window, also in the
+// history with its scroll bar (issue #150), every vertical gap is a multiple of u (± 1 px), and
 // the controls keep VS Code's native sizes. One evaluation per state: the check is fast.
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { type HostMessage } from '../../src/chat/protocol';
 import {
   type CardStepOpen,
   expandTools,
+  type Fixture,
   FIXTURES,
   FOCUS_RING_STATES,
   longLine,
@@ -19,6 +21,7 @@ import {
   MIXED,
   openCardStep,
   pendingMessage,
+  SCROLLED_OVER_BLOCKS,
 } from './fixtures';
 import { type Chat, openChat } from './harness';
 import { DARK_MODERN } from './themes';
@@ -44,6 +47,8 @@ interface Edges {
 /** An element (by `data-oc-id`) and where its left and right edges are, or its centre (a dot). */
 interface Place {
   id: string;
+  /** Only where it is in this element: the nearest element with a `data-oc-id` around it. */
+  parent?: string;
   left?: Edges;
   right?: Edges;
   /** A dot of the timeline: its centre on the 1px line at the edge column. */
@@ -59,7 +64,10 @@ const PLACES: Place[] = [
   // The header: the title on the edge column, its last item on the right edge column.
   { id: 'chat.title', left: { content: 'edge' } },
   { id: 'chat.header-line', left: { box: 'edge' }, right: { box: 'edge' } },
-  // The history: running text where there is no message.
+  // The history: its content between the edge columns of the window, its scroll bar inside the
+  // page margin on the right (issue #150).
+  { id: 'chat.history', left: { content: 'edge' }, right: { content: 'edge' } },
+  // Running text where there is no message.
   { id: 'chat.history-empty', left: { content: 'text' } },
   { id: 'chat.history-older', left: { content: 'text' } },
   { id: 'chat.loading', left: { content: 'text' } },
@@ -106,6 +114,13 @@ const PLACES: Place[] = [
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
+  // In an answer's text: on the text column either side, where Send, Stop and Jump to latest end.
+  ...['chat.md-blockquote', 'chat.code-block'].map((id): Place => ({
+    id,
+    parent: 'chat.text-part',
+    left: { box: 'text' },
+    right: { box: 'text' },
+  })),
   { id: 'chat.code-header', left: { content: 'grid' }, right: { content: 'grid' } },
   { id: 'chat.code-gutter', left: { content: 'grid' } },
   { id: 'chat.copy-code', right: { box: 'grid' } },
@@ -263,8 +278,14 @@ function measureGrid(spec: {
     const box = element.getBoundingClientRect();
     return box.width > 1 && box.height > 1 && getComputedStyle(element).visibility !== 'hidden';
   };
-  const all = (id: string): HTMLElement[] =>
-    [...document.querySelectorAll(`[data-oc-id="${id}"]`)].filter(shown);
+  const all = (id: string, parent?: string): HTMLElement[] =>
+    [...document.querySelectorAll(`[data-oc-id="${id}"]`)]
+      .filter(shown)
+      .filter(
+        (element) =>
+          parent === undefined ||
+          element.parentElement?.closest('[data-oc-id]')?.getAttribute('data-oc-id') === parent,
+      );
   const name = (element: HTMLElement, index: number) =>
     `${element.getAttribute('data-oc-id') ?? element.tagName} #${String(index + 1)}`;
   const round = (value: number) => Math.round(value * 100) / 100;
@@ -282,20 +303,16 @@ function measureGrid(spec: {
     };
   };
   /**
-   * The region an element is laid out in (header, history, input area, the row of Jump to latest,
-   * the page), without its scroll bar and those of the lists that scroll between.
+   * The region an element is laid out in (header, history area, input area, the page), each as
+   * wide as the window, without the scroll bars of the lists that scroll between. The history is
+   * none: its columns are the window's, its scroll bar is inside the page margin (issue #150).
    */
-  const FRAMES = [
-    'chat.header',
-    'chat.history',
-    'chat.input-area',
-    'chat.history-area',
-    'chat.app',
-  ];
+  const FRAMES = ['chat.header', 'chat.input-area', 'chat.history-area', 'chat.app'];
   const frameOf = (element: HTMLElement) => {
     let bars = 0;
     for (let at = element.parentElement; at; at = at.parentElement) {
       const id = at.getAttribute('data-oc-id') ?? '';
+      if (id === 'chat.history') continue;
       if (FRAMES.includes(id)) {
         const box = at.getBoundingClientRect();
         const left = box.left + at.clientLeft;
@@ -329,7 +346,7 @@ function measureGrid(spec: {
   };
 
   for (const rule of spec.places) {
-    all(rule.id).forEach((element, index) => {
+    all(rule.id, rule.parent).forEach((element, index) => {
       const frame = frameOf(element);
       const box = element.getBoundingClientRect();
       const inner = content(element);
@@ -352,7 +369,7 @@ function measureGrid(spec: {
           if (problem) found.push(`content ${problem}`);
         }
       }
-      count(rule.id);
+      count(rule.parent === undefined ? rule.id : `${rule.id} in ${rule.parent}`);
       for (const problem of found) problems.push(`${name(element, index)}: ${problem}`);
     });
   }
@@ -471,7 +488,17 @@ interface Case {
   height?: number;
 }
 
-/** Every state of a fixture, one after the other, each measured. */
+/** Every state of `found`, one after the other, each measured. */
+const play = async (found: Fixture, chat: Chat, measure: Measure): Promise<void> => {
+  for (const step of found.steps) {
+    if (step.message) await chat.send(step.message);
+    if (step.act) await step.act(chat.page);
+    await settle(chat.page);
+    await measure(step.label);
+  }
+};
+
+/** Every state of a fixture of FIXTURES. */
 const fixture = (name: string, checks: string[], height?: number): Case => ({
   name: `the ${name} fixture`,
   checks,
@@ -479,12 +506,7 @@ const fixture = (name: string, checks: string[], height?: number): Case => ({
   show: async (chat, measure) => {
     const found = FIXTURES.find((each) => each.name === name);
     if (!found) throw new Error(`no fixture ${name}`);
-    for (const step of found.steps) {
-      if (step.message) await chat.send(step.message);
-      if (step.act) await step.act(chat.page);
-      await settle(chat.page);
-      await measure(step.label);
-    }
+    await play(found, chat, measure);
   },
 });
 
@@ -563,6 +585,27 @@ const CASES: Case[] = [
       await measure('scrolled up');
     },
   },
+  {
+    // Issue #150: the boxes of an answer end where Send, Stop and Jump to latest end, without a
+    // scroll bar and with VS Code's, which Chromium draws here as in VS Code.
+    name: 'the history scrolled up over a quote, a code block and a tool panel',
+    checks: [
+      'chat.history',
+      'chat.md-blockquote in chat.text-part',
+      'chat.code-block in chat.text-part',
+      'chat.tool-details',
+      'chat.user-text',
+      'chat.jump-to-latest',
+      'chat.stop',
+    ],
+    show: async (chat, measure) => {
+      await play(SCROLLED_OVER_BLOCKS, chat, measure);
+      const bar = await chat.page
+        .locator('[data-oc-id="chat.history"]')
+        .evaluate((history: HTMLElement) => history.offsetWidth - history.clientWidth);
+      expect(bar, 'the scroll bar of the history shows').toBeGreaterThan(0);
+    },
+  },
   fixture('pending', ['chat.permission-card', 'chat.permission-deny-step']),
   fixture('error', ['chat.error-block', 'chat.error-block (stack)']),
   fixture('interrupted', ['chat.assistant-message', 'chat.interrupted-notice']),
@@ -602,6 +645,7 @@ const CASES: Case[] = [
 
 /** The cases that run in a narrow (about 320 px) and a wide window too. */
 const WIDE = [
+  'the history scrolled up over a quote, a code block and a tool panel',
   'the turn fixture',
   'the quotes fixture',
   'steps, tools and a subagent mixed',

@@ -1119,17 +1119,24 @@ export const DELETED: Step[] = [
   send('the session was deleted', init({ session: session({ presence: 'deleted' }) })),
 ];
 
-/** 300 messages with a tool call each, scrolled up from the one with the focus. */
+/**
+ * 300 messages with a quote, a code block and a tool call each, while the session works, scrolled
+ * up from the one with the focus, the first tool call open: the history's right edge beside Jump
+ * to latest, Stop and Send (issue #150).
+ */
 export const HISTORY_SCROLLED: Step[] = [
   send(
     '300 messages, scrolled up, one of the last has the focus',
     init({
+      session: session(WORKING),
       history: { older: true, loadingOlder: false },
       messages: Array.from({ length: 300 }, (_, index) =>
         index % 2 === 0
           ? user(`msg_${String(index)}`, `Question ${String(index / 2 + 1)}`)
           : assistant(`msg_${String(index)}`, [
-              text(`Answer ${String((index - 1) / 2 + 1)}`),
+              text(
+                `> Answer ${String((index - 1) / 2 + 1)}\n\n\`\`\`ts\nawait build({ bundle: true });\n\`\`\``,
+              ),
               tool({
                 id: `call_${String(index)}`,
                 name: 'read',
@@ -1143,7 +1150,7 @@ export const HISTORY_SCROLLED: Step[] = [
     }),
   ),
   {
-    label: 'the focus on the last tool call, then scrolled up',
+    label: 'the focus on the last tool call, then scrolled up, the first tool call open',
     act: async (page) => {
       await page.locator('[data-oc-id="chat.tool-toggle"]').last().focus();
       await page.locator('[data-oc-id="chat.history"]').evaluate((history) => {
@@ -1151,6 +1158,7 @@ export const HISTORY_SCROLLED: Step[] = [
         history.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
       });
       await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+      await expand(page, 'chat.tool-toggle');
     },
   },
 ];

@@ -8,6 +8,13 @@
  * On the grid (#132): the page margin either side, so the boxes of the messages and the timeline
  * are on the edge column; one unit above the first message, which starts its turn, and one line
  * below the last.
+ *
+ * The scroll bar lies inside the page margin on the right (#150), its room always kept (a stable
+ * gutter), so the columns are the window's, as in the input area, with or without it. Its width
+ * is ours: VS Code's default styles set `scrollbar-color` on the page, and with it Chromium
+ * ignores their 10px `::-webkit-scrollbar` and draws its own, 15px wide on Windows and Linux, an
+ * overlay on macOS. `scrollbar-color: auto` turns the `::-webkit-scrollbar` styles back on, VS
+ * Code's colours of the slider included; the history sets the width of its own.
  */
 
 .oc-history-area {
@@ -18,9 +25,16 @@
 
 .oc-history {
   position: relative;
-  padding: var(--oc-grid) var(--oc-page-margin) var(--oc-block-gap);
+  padding: var(--oc-grid) calc(var(--oc-page-margin) - var(--oc-scrollbar-width))
+    var(--oc-block-gap) var(--oc-page-margin);
   overflow-y: auto;
   overflow-anchor: none;
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
+
+  &::-webkit-scrollbar {
+    width: var(--oc-scrollbar-width);
+  }
 }
 
 /* "Loading older messages", running text above the first message. */

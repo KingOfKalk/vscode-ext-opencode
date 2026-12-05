@@ -181,7 +181,8 @@ interface Recheck {
  * scrolled out of the history or of a list of a card, or cut by its row): axe cannot see all of
  * its background. Each such node is scrolled into view and axe runs on it alone; if part of it is
  * still out of view, the clipping of its scroll containers (overflow, max-height) is lifted for
- * that run. The scroll positions and styles are restored after each node. In the page, with the
+ * that run, and then the element's own scroll bar hidden. The scroll positions and styles are
+ * restored after each node. In the page, with the
  * axe the run before left there.
  */
 function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
@@ -236,6 +237,20 @@ function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
           each.style.setProperty('max-height', 'none', 'important');
         }
         recheck = { ...(await check(element)), how: 'unclipped' };
+      }
+      // An element that scrolls itself (a text field with a long text): its own scroll bar covers
+      // part of it for axe (issue #150). Without it, for that run.
+      const own = element instanceof HTMLElement ? element.getAttribute('style') : null;
+      if (
+        element instanceof HTMLElement &&
+        recheck.outcome === 'incomplete' &&
+        recheck.reason === 'elmPartiallyObscured' &&
+        element.offsetWidth - element.clientWidth > 0
+      ) {
+        element.style.setProperty('scrollbar-width', 'none', 'important');
+        recheck = { ...(await check(element)), how: 'unclipped' };
+        if (own === null) element.removeAttribute('style');
+        else element.setAttribute('style', own);
       }
       ancestors.forEach((each, index) => {
         const style = styles[index];

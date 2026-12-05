@@ -269,9 +269,11 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'history-scrolled',
-    state: '300 messages, scrolled up, one rendered message has the focus',
+    state:
+      '300 messages, scrolled up, one rendered message has the focus, the session works: its right edge beside Jump to latest and Stop (where Send is)',
     steps: states.HISTORY_SCROLLED,
-    scope: 'chat.history-area',
+    scope: 'chat.app',
+    height: 760,
   },
   {
     name: 'screen-reader',

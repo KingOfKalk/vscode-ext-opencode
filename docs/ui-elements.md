@@ -233,7 +233,7 @@ Why an answer failed, and what to do about it.
 
 A long history is drawn in a window; the spacers stand in for the rest. Jump to latest shows while scrolled up.
 
-![A history scrolled up with a message that has the focus, the spacers and Jump to latest](ui/history-scrolled.png)
+![A history scrolled up with a message that has the focus, the spacers and Jump to latest, while the session works: its boxes end where Jump to latest and Stop end, its scroll bar inside the page margin](ui/history-scrolled.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
