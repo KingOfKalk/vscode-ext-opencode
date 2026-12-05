@@ -11,7 +11,9 @@
 // (colours, and the contrast of the focus ring, which no clipping ancestor may cut), and hovered and
 // focused (the ring stays). Every control of the pending list is focused at the edges of its list
 // with its ring whole (issue #117). The check mark after Copy is measured in every theme (issue
-// #107). Screenshots of the real themes are the artifacts of the CI job; there is no visual diff.
+// #107). After axe's check in view the page must draw and lay out within 5 s, and so must 1000
+// messages with a line of 10,000 or 1,000,000 characters as they scroll (issue #115). Screenshots
+// of the real themes are the artifacts of the CI job; there is no visual diff.
 import AxeBuilder from '@axe-core/playwright';
 import { type ElementHandle, expect, test, type Locator, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -28,8 +30,11 @@ import {
 } from './colors';
 import { type HostMessage, PROTOCOL, type ViewPending } from '../../src/chat/protocol';
 import {
+  expandTools,
   FIXTURES,
   FOCUS_RING_STATES,
+  LONG_LINE_PLACES,
+  longLine,
   MANY_PENDING,
   pendingMessage,
   SQUEEZED,
@@ -244,6 +249,44 @@ function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
   }, targets);
 }
 
+/** How long the page may take for a frame and a layout after a scroll (issue #115). */
+const LAYOUT_MS = 5000;
+
+/**
+ * After the page scrolled (axe's check in view, the wheel): one frame and one layout read within
+ * `LAYOUT_MS` (issue #115). The history's scroll events and resize observations come in that
+ * frame. A render loop or a layout that blocks fails here, at once and by name, instead of as a
+ * test timeout at whatever touches the page next.
+ */
+async function expectLaysOut(
+  page: Page,
+  where: string,
+  after = "axe's check in view",
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('late');
+    }, LAYOUT_MS);
+  });
+  const laidOut = page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve(document.body.getBoundingClientRect().height);
+        });
+      }),
+  );
+  // A page that hangs is closed with the test; its evaluation fails then, unread.
+  laidOut.catch(() => undefined);
+  const outcome = await Promise.race([laidOut, late]);
+  clearTimeout(timer);
+  expect(
+    outcome,
+    `${where}: no frame and layout within ${String(LAYOUT_MS / 1000)} s after ${after} (a render loop or a layout that blocks, issue #115)`,
+  ).not.toBe('late');
+}
+
 /** What axe could not decide at first, and how it was decided: for `e2e-output/axe-incomplete`. */
 interface Undecided {
   where: string;
@@ -287,7 +330,8 @@ class Incomplete {
   /**
    * Decides the contrast axe could not decide: a node out of view by axe in view, any other by a
    * decision of its theme and fixture in known-axe.ts. Returns the contrast failures axe finds in
-   * view, and the nodes still undecided: both fail the test.
+   * view, and the nodes still undecided: both fail the test. Then the page must still draw and lay
+   * out in time (issue #115), with no node to check in view too.
    */
   async decide(
     page: Page,
@@ -299,6 +343,7 @@ class Incomplete {
       page,
       obscured.map((node) => node.target),
     );
+    await expectLaysOut(page, where);
     const failing: Finding[] = [];
     const undecided: Finding[] = [];
     obscured.forEach((node, index) => {
@@ -482,8 +527,8 @@ for (const fixture of FIXTURES) {
           if (theme === LOUD) await expectPaletteOnly(chat);
           if (theme.realContrast) {
             // Icons, which axe skips: every codicon against its background (WCAG 1.4.11). First, in
-            // the state as shown: axe's check in view below scrolls and unclips the page, after which
-            // the page's layout can block for minutes (#115).
+            // the state as shown: axe's check in view below scrolls the page and can lift its
+            // clipping, and the history need not show the same after that.
             expect
               .soft(
                 icons.check(await page.locator('body').evaluate(iconLooks), step.label),
@@ -539,6 +584,37 @@ for (const fixture of FIXTURES) {
     });
   }
 }
+
+// Issue #115: a line of 10,000 and of 1,000,000 characters after 1000 messages, in each place a
+// message shows text. The history must still draw and lay out in time when it opens, at each step
+// of the wheel up and when the editor gets narrower: a message whose height changed with what the
+// virtualizer rendered next to it made the history render without end, and the page hung.
+test.describe('very long lines (issue #115)', () => {
+  // One after the other: 1000 messages and a line of a million characters each, which would load
+  // the machine beside the other tests (and their own time limits) all at once.
+  test.describe.configure({ mode: 'default' });
+  for (const length of [10_000, 1_000_000]) {
+    for (const place of LONG_LINE_PLACES) {
+      test(`a line of ${String(length)} characters in ${place}: the history scrolls and lays out`, async ({
+        page,
+      }) => {
+        const chat = await openChat(page, DARK_MODERN);
+        await chat.send(longLine(place, length));
+        if (place === 'a tool output') await expandTools(page, ['bash']);
+        await expectLaysOut(page, place, 'the message came');
+        await page.locator('[data-oc-id="chat.history"]').hover();
+        for (let step = 1; step <= 10; step++) {
+          await page.mouse.wheel(0, -300);
+          await expectLaysOut(page, `${place}, ${String(step * 300)} px up`, 'the wheel');
+        }
+        await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeVisible();
+        await page.setViewportSize({ width: 500, height: 1000 });
+        await expectLaysOut(page, `${place}, 500 px wide`, 'the editor got narrower');
+        await expectClean(chat);
+      });
+    }
+  }
+});
 
 test.describe('interaction', () => {
   test('hover, focus and a keyboard walk keep the palette and the policy', async ({ page }) => {

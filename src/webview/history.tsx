@@ -277,10 +277,17 @@ export function History({ state, api, changed, controls, context }: Props) {
     }
     const shown = articles();
     for (const article of shown) {
-      // Up to what follows it: the next message or a spacer.
+      // Up to what follows it: the next message or a spacer. To the fraction of a pixel, not by
+      // `offsetTop`, which rounds (issue 115): the difference of two rounded offsets changes by
+      // 1 px with the fraction of the spacer above, which the estimate of these very heights
+      // sets. Measured that way, a height and the spacer changed each other on every render, and
+      // the history rendered without end and hung the page.
       const next = article.nextElementSibling;
       if (next instanceof HTMLElement) {
-        heights.set(article.dataset.messageId ?? '', next.offsetTop - article.offsetTop);
+        heights.set(
+          article.dataset.messageId ?? '',
+          next.getBoundingClientRect().top - article.getBoundingClientRect().top,
+        );
       }
     }
     heights.keep(new Set(keys));
@@ -488,7 +495,12 @@ export function History({ state, api, changed, controls, context }: Props) {
           }
           const message = messages[item];
           return message ? (
-            <MessageView key={message.id} message={message} context={context} />
+            <MessageView
+              key={message.id}
+              message={message}
+              next={messages[item + 1]}
+              context={context}
+            />
           ) : null;
         })}
         <div

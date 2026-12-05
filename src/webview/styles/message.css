@@ -51,12 +51,18 @@
     margin-top: var(--oc-tool-gap);
   }
 
-  /* The next message of the turn goes on with its first step: one line, or the tool gap. */
-  &:has(+ .oc-message-assistant) {
+  /*
+   * The next message of the turn goes on with its first step: one line, or the tool gap. Which
+   * message comes next is the history's to say (parts.tsx), not the next element's: the
+   * virtualizer puts a spacer there for a message out of view, and a message whose height changed
+   * with that made it render without end (issue #115).
+   */
+  &.oc-continued-by-step,
+  &.oc-continued-by-tool {
     padding-bottom: var(--oc-step-gap);
   }
 
-  &:has(> .oc-tool:last-child):has(+ .oc-message-assistant > :not(.oc-step) + .oc-tool) {
+  &.oc-continued-by-tool:has(> .oc-tool:last-child) {
     padding-bottom: var(--oc-tool-gap);
   }
 }
