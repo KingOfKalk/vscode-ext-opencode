@@ -16,7 +16,14 @@ import type {
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
-import { expandTools, QUESTION, readCard, type Step } from './fixtures';
+import {
+  expandTools,
+  hostCommand,
+  LONG_TAIL_COMMAND,
+  QUESTION,
+  readCard,
+  type Step,
+} from './fixtures';
 
 const strings = chatStrings((key, ...args) =>
   key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
@@ -167,17 +174,27 @@ const waiting = (pending: ViewPending[], extra: Partial<ViewSession> = {}): View
     ...extra,
   });
 
-const card = (n: number, extra: Partial<ViewPending> = {}): ViewPending => ({
-  id: `per_${String(n)}`,
-  kind: 'permission',
-  text: `shell: npm run task-${String(n)}`,
-  action: 'shell',
-  targets: [`npm run task-${String(n)}`],
-  canSave: true,
-  canGrant: true,
-  patterns: [`npm run task-${String(n)} *`],
-  ...extra,
-});
+/**
+ * A permission card as the host posts it: a shell card (the default) shows the whole command of its
+ * tool call (#138), here its targets joined by ` && `, which OpenCode asks about in full.
+ */
+const card = (n: number, extra: Partial<ViewPending> = {}): ViewPending => {
+  const targets = extra.targets ?? [`npm run task-${String(n)}`];
+  const command = targets.join(' && ');
+  const shell = (extra.action ?? 'shell') === 'shell';
+  return {
+    id: `per_${String(n)}`,
+    kind: 'permission',
+    text: `shell ${command}`,
+    action: 'shell',
+    targets,
+    ...(shell ? { commands: [hostCommand(targets, { command })] } : {}),
+    canSave: true,
+    canGrant: true,
+    patterns: [`npm run task-${String(n)} *`],
+    ...extra,
+  };
+};
 
 // One list of steps per image.
 
@@ -186,14 +203,7 @@ export const OVERVIEW: Step[] = [
   send(
     'a permission request and a question wait',
     init({
-      session: waiting([
-        card(1, {
-          text: 'shell: npm test',
-          targets: ['npm test'],
-          patterns: ['npm test *'],
-        }),
-        QUESTION,
-      ]),
+      session: waiting([card(1, { targets: ['npm test'], patterns: ['npm test *'] }), QUESTION]),
       messages: [
         user('msg_1', 'Clean the build directory and test'),
         assistant('msg_2', [text('I will remove the old build first.'), bashWaiting], {
@@ -459,17 +469,23 @@ export const TOOLS_MANY: Step[] = [
   ),
 ];
 
-/** A card with every part: a subagent asks, the targets are cut after a few. */
+/**
+ * A card with every part: a subagent asks. Its tool call is not in the store (only open chat
+ * editors' sessions are), so the card says the command is not available and offers no Save
+ * (#138); "Allow for this session" stays.
+ */
 export const PERMISSION_CARD: Step[] = [
   send(
     'a card with every part',
     init({
       session: waiting([
         card(1, {
-          text: 'shell: npm test',
+          text: 'shell npm test, npm run lint -- --fix',
           subagent: 'Explore the config',
           targets: ['npm test', 'npm run lint -- --fix'],
-          moreTargets: 4,
+          commands: [hostCommand(['npm test', 'npm run lint -- --fix'])],
+          commandsMissing: 1,
+          canSave: undefined,
           patterns: ['npm test *', 'npm run lint *'],
         }),
       ]),
@@ -481,18 +497,119 @@ export const PERMISSION_CARD: Step[] = [
   ),
 ];
 
-/** One card for the requests of several calls (#98): the count and Allow all. */
-export const PERMISSION_GROUP: Step[] = [
+const PAYLOAD = "export NODE_OPTIONS='--import=./hook.mjs'; cd app && npm test && echo done\u200B";
+
+/**
+ * The whole command of a shell request (#138), as the host posts it: OpenCode leaves out the
+ * `export` and the `cd`, and `echo done` with a zero-width space is not the `echo done` it asks
+ * about. The card names in words what it asks about and what runs besides, underlines what it
+ * asks about, shows the folder, the `cwd` the shell tool does not have and a hidden character.
+ * No Save: more runs.
+ */
+export const PERMISSION_COMMAND: Step[] = [
   send(
-    'a card of three requests',
+    'a shell command that runs more than OpenCode asks about',
     init({
-      session: waiting([readCard(3, (index) => `src/a-${String(index)}.ts`)]),
+      session: waiting([
+        card(1, {
+          text: `shell ${PAYLOAD}`,
+          targets: ['npm test', 'echo done'],
+          patterns: undefined,
+          canGrant: undefined,
+          canSave: undefined,
+          commands: [
+            hostCommand(['npm test', 'echo done'], {
+              command: PAYLOAD,
+              workdir: '/workspace/api',
+              cwd: '/workspace',
+            }),
+          ],
+          commandsAlso: 1,
+        }),
+      ]),
       messages: [
-        user('msg_1', 'Read three files'),
+        user('msg_1', 'Run the tests'),
         assistant('msg_2', [bashWaiting], { streaming: true }),
       ],
     }),
   ),
+];
+
+/**
+ * A shell command of about 5000 characters (#138): what runs besides comes after the 4000 the
+ * card shows, and the warning above the command names it all the same, with the cut note.
+ */
+export const PERMISSION_COMMAND_LONG: Step[] = [
+  send(
+    'a long shell command that runs more after the first 4000 characters',
+    init({
+      session: waiting([LONG_TAIL_COMMAND]),
+      messages: [user('msg_1', 'Build it'), assistant('msg_2', [bashWaiting], { streaming: true })],
+    }),
+  ),
+];
+
+/**
+ * One card for three shell commands of a step (#138): each its own command, one whole, one with
+ * a `cd`, one not available yet; the summary of the card. No Save: one runs more, one is not
+ * available.
+ */
+export const PERMISSION_COMMANDS: Step[] = [
+  send(
+    'three shell commands of one step',
+    init({
+      session: waiting([
+        card(1, {
+          text: 'shell npm test, cd docs && npm run build, git status',
+          key: 'card-shell',
+          group: ['per_2', 'per_3'],
+          targets: ['npm test', 'npm run build', 'git status'],
+          patterns: undefined,
+          canGrant: undefined,
+          canSave: undefined,
+          commands: [
+            hostCommand(['npm test'], { command: 'npm test' }),
+            hostCommand(['npm run build'], { command: 'cd docs && npm run build' }),
+            hostCommand(['git status']),
+          ],
+          commandsAlso: 1,
+          commandsMissing: 1,
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Test and build'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/**
+ * One card for the requests of several calls (#98): the count, Allow all, and the targets cut after
+ * 200 ("and 3 more", at the end of the list).
+ */
+export const PERMISSION_GROUP: Step[] = [
+  send(
+    'a card of 203 requests',
+    init({
+      session: waiting([readCard(203, (index) => `src/a-${String(index)}.ts`)]),
+      messages: [
+        user('msg_1', 'Read the sources'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'its targets scrolled to the end',
+    act: async (page) => {
+      await page
+        .locator('[data-oc-id="chat.permission-targets"]')
+        .first()
+        .evaluate((list) => {
+          list.scrollTop = list.scrollHeight;
+        });
+    },
+  },
 ];
 
 /** Deny of a card whose step has other requests: the confirmation. */
@@ -535,9 +652,7 @@ export const PERMISSION_SENDING: Step[] = [
   send(
     'a reply is on its way',
     init({
-      session: waiting([
-        card(1, { text: 'shell: npm test', targets: ['npm test'], sending: true }),
-      ]),
+      session: waiting([card(1, { targets: ['npm test'], sending: true })]),
       messages: [user('msg_1', 'Test'), assistant('msg_2', [bashWaiting], { streaming: true })],
     }),
   ),
@@ -956,7 +1071,7 @@ export const SCREEN_READER: Step[] = [
   send(
     'a permission request arrives',
     patch({
-      session: waiting([card(1, { text: 'shell: npm test', targets: ['npm test'] })]),
+      session: waiting([card(1, { targets: ['npm test'] })]),
     }),
   ),
 ];

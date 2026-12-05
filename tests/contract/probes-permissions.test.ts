@@ -269,6 +269,36 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
   });
 
+  it("SPEC-PERM-02 (#138): the shell tool's input has `command`, `workdir`, `timeout` and `background`; OpenCode keeps any other key a model sends in the call's input and asks only about the command", async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('shell', '*', 'ask')],
+    });
+    const session = await createSession(instance, sandbox.work);
+    const input = { command: 'ls', foo: 'bar', workdir: sandbox.work, cwd: '/var' };
+    const [request] = await ask(instance, stream, mock, session.id, 'KEYS', [
+      { name: 'shell', args: input },
+    ]);
+    // What the model is told: the keys the card knows (`SHELL_KEYS` of permissions/command.ts).
+    const tool = mock
+      .turns()
+      .flatMap((turn) => turn.body.tools ?? [])
+      .find((each) => each.function.name === 'shell') as
+      { function: { parameters?: { properties?: Record<string, unknown> } } } | undefined;
+    expect(Object.keys(tool?.function.parameters?.properties ?? {}).sort()).toEqual([
+      'background',
+      'command',
+      'timeout',
+      'workdir',
+    ]);
+    // Other keys stay in the input: the card names them ("Also has").
+    expect(request.resources).toEqual(['ls']);
+    const called = eventsOf(stream, session.id).find(
+      (event) => event.type === 'session.tool.called',
+    );
+    expect(called?.data.input).toEqual(input);
+    await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+  });
+
   it('SPEC-PERM-02 (#86): a command runner is one resource with arity 1: `env sh x` asks for `env sh x`, saved as `env *`', async () => {
     const { mock, sandbox, instance, stream } = await start({
       permissions: [rule('shell', '*', 'ask')],

@@ -213,6 +213,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.disclosure-icon',
     'chat.form-icon',
     'chat.permission-broad-icon',
+    'chat.permission-command-icon',
     'chat.permission-icon',
     'chat.status-icon',
     'chat.stop-icon',
@@ -228,6 +229,12 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-status-icon',
   ],
   'many-pending': ['chat.permission-icon', 'chat.status-icon', 'chat.stop-icon'],
+  'shell-pending': [
+    'chat.permission-command-icon',
+    'chat.permission-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+  ],
   error: ['chat.error-icon', 'chat.status-icon', 'chat.stop-icon'],
   interrupted: [
     'chat.disclosure-icon',

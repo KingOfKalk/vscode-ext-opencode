@@ -49,6 +49,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Still 3 with "Allow for this session" (`ViewPending.canGrant`, `broad`, the note
  * `session-grant`, the strings of `PermissionStrings` for it; SPEC-PERM-02, #86): no release had 3
  * without it.
+ * Still 3 with the whole command of a shell card (`ViewPending.commands`, `ViewCommand`, the
+ * strings of `PermissionStrings` for it; SPEC-PERM-02, #138): no release had 3 without it.
  */
 export const PROTOCOL = 3;
 
@@ -212,6 +214,34 @@ export interface PermissionStrings {
   fromSubagent: string;
   /** The label of the list of targets: what the tool asks for. */
   targets: string;
+  /** "Runs": the label of the whole commands of a shell card (#138). */
+  commands: string;
+  /**
+   * "OpenCode asks only about: {0}. Also runs: {1}", {0} the parts of a command OpenCode asks
+   * about, {1} those it does not (#138). Says it in words, not by the underline.
+   */
+  alsoRuns: string;
+  /** "OpenCode asks about no part of it. It runs: {0}": nothing of the command is asked about. */
+  alsoRunsOnly: string;
+  /** "Also has: {0}": the keys of the input OpenCode's shell tool does not have, `key=value`. */
+  otherInput: string;
+  /**
+   * "Full command not available. It may run more than OpenCode asks about: {0}", {0} the
+   * request's resources.
+   */
+  commandMissing: string;
+  /** "Long command: {0} more characters are not shown.": a command cut after 4000. */
+  commandCut: string;
+  /** "In folder: {0}": the working directory a shell call names. */
+  workdir: string;
+  /** "runs more than OpenCode asks about": added to the name of such a shell card. */
+  nameAlso: string;
+  /** "full command not available": added to the name of such a shell card. */
+  nameMissing: string;
+  /** "Commands that run more than OpenCode asks about: {0}", on a card of several (#138). */
+  commandsAlso: string;
+  /** "Commands not available in full: {0}", on a card of several (#138). */
+  commandsMissing: string;
   /** "Saved for the project as:": the label of the patterns of "Save for this project". */
   patterns: string;
   /** The label of the patterns of "Allow for this session", where Save is not offered (#86). */
@@ -433,7 +463,22 @@ export interface ViewPending {
   /** How many targets there are after `targets` ("and 4800 more"); never set means none. */
   moreTargets?: number;
   /**
-   * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02): on a card of
+   * A shell card (SPEC-PERM-02, #138): the whole command of each of its requests, in order, the
+   * first 200; the card shows them in place of `targets`. Never set means not a shell card.
+   */
+  commands?: ViewCommand[];
+  /** How many commands there are after `commands`; never set means none. */
+  moreCommands?: number;
+  /**
+   * Of all the requests of a shell card, also those after the first 200: how many run more than
+   * OpenCode asks about (`ViewCommandPart` `also`), and how many commands are not available.
+   * Never set means none.
+   */
+  commandsAlso?: number;
+  commandsMissing?: number;
+  /**
+   * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02; on a shell card
+   * not when a command runs more than OpenCode asks about or is not available, #138): on a card of
    * several requests only if every one of them offers it.
    */
   canSave?: true;
@@ -474,6 +519,54 @@ export interface ViewPending {
   fields?: ViewFormField[];
   /** How many fields there are after `fields`; never set means none. */
   moreFields?: number;
+}
+
+/**
+ * The whole command of a shell request (SPEC-PERM-02, #138), from its tool call's input: OpenCode's
+ * `resources` leave parts of it out (`cd`, `export X=1;`). Untrusted text: the webview shows
+ * control and format characters as escapes.
+ */
+export interface ViewCommand {
+  /**
+   * The command in pieces (`commandParts` of permissions/command.ts), cut after 4000 characters.
+   * Never set: the command is not available (its input is still streaming, the tool call is not in
+   * the store, as for a subagent's request, or the call is not one of the shell tool); the card
+   * says so and shows `resources`.
+   */
+  parts?: ViewCommandPart[];
+  /** How many characters of the command are cut off; never set means none. */
+  more?: number;
+  /**
+   * With `parts`, of the whole command, also what is cut off: the parts that run besides what
+   * OpenCode asks about (`also`) and those it asks about (`asked`), the first 50, each cut after
+   * 400 characters, and how many more there are. The card's warning names them: it never depends
+   * on what of the command is shown. Never set means none.
+   */
+  also?: string[];
+  moreAlso?: number;
+  asked?: string[];
+  moreAsked?: number;
+  /**
+   * The keys of the input OpenCode's shell tool does not have, as `key=value` (the value as JSON
+   * unless it is text), the first 20, each cut after 200 characters: the card names them.
+   */
+  other?: string[];
+  moreOther?: number;
+  /** The folder the call names (`workdir`), as text, cut after 4000; `cwd` is in `other`. */
+  workdir?: string;
+  /** Without `parts`: what OpenCode asks about (`resources`), the first 200, each cut. */
+  resources?: string[];
+  /** How many resources there are after `resources`; never set means none. */
+  moreResources?: number;
+}
+
+/**
+ * A piece of a command: `asked` what OpenCode asks about, `also` what runs besides without being
+ * asked about; without a kind the blanks and operators between commands.
+ */
+export interface ViewCommandPart {
+  text: string;
+  kind?: 'asked' | 'also';
 }
 
 /** A choice of a form field (SPEC-PERM-05): `value` is what the answer sends, `label` what shows. */

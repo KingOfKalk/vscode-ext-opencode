@@ -349,6 +349,35 @@ const FIXTURES: (HostMessage | (() => void))[] = [
           targets: ['a.ts', 'b.ts'],
           moreTargets: 3,
         },
+        // A shell card of several (#138): a whole command that runs more than OpenCode asks
+        // about, in a folder, cut, with a hidden character, an input key the shell tool
+        // does not have; one not available; the summary.
+        {
+          id: 'per_6',
+          kind: 'permission',
+          text: 'shell export X=1; npm test',
+          action: 'shell',
+          key: 'group-6',
+          group: ['per_7'],
+          targets: ['npm test', 'ls'],
+          commands: [
+            {
+              parts: [
+                { text: 'export X=1\u202E', kind: 'also' },
+                { text: '; ' },
+                { text: 'npm test', kind: 'asked' },
+              ],
+              more: 10,
+              workdir: '/tmp',
+              also: ['export X=1\u202E'],
+              asked: ['npm test'],
+              other: ['cwd=/var'],
+            },
+            { resources: ['ls'], moreResources: 2 },
+          ],
+          commandsAlso: 1,
+          commandsMissing: 1,
+        },
         QUESTIONS,
         FORM,
       ],

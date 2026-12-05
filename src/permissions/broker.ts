@@ -26,12 +26,14 @@ import { OpenCodeError } from '../api/errors';
 import { MAX_FEEDBACK_LENGTH, MAX_STEP } from '../chat/protocol';
 import type { Translate } from '../instance/messages';
 import type {
+  Message,
   PermissionNote,
   PermissionRequest,
   PermissionSettlement,
   SettledPermission,
 } from '../store/model';
 import type { StoreChange } from '../store/store';
+import { canSaveCommand } from './command';
 import { cardGrantPatterns, type SessionGrants } from './grants';
 
 /**
@@ -63,7 +65,7 @@ export type AutoOutcome = 'approved' | 'settled' | 'offline' | 'failed';
  * Whether "Save for this project" (`always`) is offered: never for edit requests (a saved edit
  * approval would skip review "per change", owner decision 4), never when a saved pattern is `*`
  * (every read or edit of the project, decision 17), and not without patterns. Shell keeps it
- * (`npm test *`).
+ * (`npm test *`), but only for a command OpenCode asks about in full (`canSaveCommand`, #138).
  */
 export function canSave(request: PermissionRequest): boolean {
   return (
@@ -139,6 +141,8 @@ export function sameGroup(a: PermissionRequest, b: PermissionRequest): boolean {
 
 /** What the broker needs of the session store (`SessionStore` has all of it). */
 export interface BrokerStore {
+  /** The messages of a session: the tool call of a shell request (`canSaveCommand`, #138). */
+  messages(sessionID: string): readonly Message[];
   permission(id: string): PermissionRequest | undefined;
   permissions(): readonly PermissionRequest[];
   descendants(id: string): { id: string }[];
@@ -407,7 +411,7 @@ export class PermissionBroker {
     }
     // A second click while the first is on its way, or before its event came.
     if (this.replying(request.id)) return { ok: true };
-    if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : canSave(request))) {
+    if (decision === 'always' && !(wholeCard ? this.cardCanSave(request) : this.canSave(request))) {
       return { ok: false, error: t('This request cannot be saved for the project.') };
     }
     const step = stepOf(store.permissions(), request);
@@ -584,11 +588,19 @@ export class PermissionBroker {
    * of its session, step and action offers it, as the card shows it (`viewPending`).
    */
   private cardCanSave(request: PermissionRequest): boolean {
-    if (!canSave(request)) return false;
+    if (!this.canSave(request)) return false;
     if (groupKeyOf(request) === undefined) return true;
     return this.deps.store
       .permissions()
-      .every((other) => !sameGroup(request, other) || canSave(other));
+      .every((other) => !sameGroup(request, other) || this.canSave(other));
+  }
+
+  /**
+   * Whether "Save for this project" may answer `request` alone: `canSave`, and of a shell request
+   * only if OpenCode asks about all of its command (`canSaveCommand`, #138), as the card shows it.
+   */
+  private canSave(request: PermissionRequest): boolean {
+    return canSave(request) && canSaveCommand(this.deps.store, request);
   }
 
   /** A deny that did not go: the other requests of its step are no longer expected to settle. */

@@ -278,11 +278,17 @@ The count and the cards of the requests that wait (30 here: the cards scroll).
 
 ### Permission cards
 
-One card with every part, one card for several requests, the deny confirmation and a reply on its way.
+One card with every part, the whole command of a shell request, a long one, one card for several shell commands, one card for several requests, the deny confirmation and a reply on its way.
 
-![A permission card with every part](ui/permission-card.png)
+![A permission card with every part, asked by a subagent: its command not available, no Save](ui/permission-card.png)
 
-![One card for three requests, with Allow all](ui/permission-group.png)
+![The whole command of a shell request: what OpenCode asks about and what runs besides in words, the parts asked about underlined, the folder, an input key the shell tool does not have, a hidden character](ui/permission-command.png)
+
+![A long shell command: what runs besides after the first 4000 characters is named above the command, with the note of how much is cut](ui/permission-command-long.png)
+
+![One card for three shell commands: each its own, one not available, the summary](ui/permission-commands.png)
+
+![One card for 203 requests, with Allow all and the targets cut after 200](ui/permission-group.png)
 
 ![The deny confirmation](ui/permission-confirm.png)
 
@@ -290,15 +296,34 @@ One card with every part, one card for several requests, the deny confirmation a
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (with ", from subagent X" for a subagent's request), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `confirming` |
+| `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (on a shell card with ", runs more than OpenCode asks about" or ", full command not available" where that is so, #138; with ", from subagent X" for a subagent's request; hidden characters as escapes), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `confirming` |
 | `chat.permission-heading` | Card heading | permission card | the tool, the count of a card of several, and who asks | – |
 | `chat.permission-icon` | Card icon | card heading | a shield, in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
-| `chat.permission-action` | Card tool | card heading | the tool that asks (shell, edit, read, ...) | – |
+| `chat.permission-action` | Card tool | card heading | the tool that asks (shell, edit, read, ...); hidden characters as escapes | – |
 | `chat.permission-count` | Card count | card heading, on a card of several requests | "N requests" (#98) | – |
-| `chat.permission-subagent` | Card subagent | card heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03) | – |
-| `chat.permission-targets-label` | Targets label | permission card | "Asks for"; names the targets | – |
-| `chat.permission-targets` | Targets | permission card | what the requests of the card ask for: commands, files, URLs, in order, the first 200 (then "and N more"); after 5 lines it scrolls, and is then one tab stop (#98) | – |
-| `chat.permission-target` | Target | targets | one target, as OpenCode sent it; a long one wraps anywhere | – |
+| `chat.permission-subagent` | Card subagent | card heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03); hidden characters of its name as escapes | – |
+| `chat.permission-targets-label` | Targets label | permission card, not on a shell card (it has the commands label) | "Asks for"; names the targets | – |
+| `chat.permission-targets` | Targets | permission card, not on a shell card (it has the commands) | what the requests of the card ask for: commands, files, URLs, in order, the first 200 (then "and N more"); after 5 lines it scrolls, and is then one tab stop (#98) | – |
+| `chat.permission-target` | Target | targets | one target, as OpenCode sent it; a long one wraps anywhere, hidden characters show as escapes | – |
+| `chat.permission-commands-label` | Commands label | shell card, in place of the targets label | "Runs"; names the commands (#138) | – |
+| `chat.permission-commands` | Commands | shell card, in place of the targets | the whole command of each request of the card, from its tool call's input, in order, the first 200 (then "and N more"): OpenCode asks only about parts of a command (its targets) and leaves a `cd` and declarations such as `export X=1;` out (SPEC-PERM-02, #138); scrolls as the targets do | – |
+| `chat.permission-command` | Command | commands | one request: the folder it runs in, what runs besides what OpenCode asks about, the input keys the shell tool does not have, how much of the command is cut off, then the command; or that the command is not available | – |
+| `chat.permission-command-workdir` | Command folder | command, where the call names a folder (`workdir`) | "In folder: <path>" | – |
+| `chat.permission-command-workdir-path` | Folder path | command folder | the folder as inline code, as the call names it (cut after 4000 characters) | – |
+| `chat.permission-command-also` | Also runs | command, where it runs more than OpenCode asks about | "OpenCode asks only about: …. Also runs: …" (or "OpenCode asks about no part of it. It runs: …"), with a warning sign; names the parts as code, from the whole command, also where it is cut off (the first 20 of each, then "and N more"; #138) | – |
+| `chat.permission-command-icon` | Command warning icon | also runs, also has, command not available, commands summary | a warning sign in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
+| `chat.permission-command-warning-text` | Command warning text | also runs, also has, command not available, commands summary | the text of the warning, in the foreground colour | – |
+| `chat.permission-command-asked-part` | Asked part named | also runs | a part of the command OpenCode asks about (one of its targets), as inline code (cut after 200 characters) | – |
+| `chat.permission-command-also-part` | Also runs part | also runs | a part of the command OpenCode does not ask about (`export X=1`, `cd sub`, or any text not among its targets), as inline code (cut after 200 characters) | – |
+| `chat.permission-command-other` | Also has | command, where the call's input has keys OpenCode's shell tool does not have (`cwd`, any other) | "Also has: key=value, …" with a warning sign: no input is hidden (#138) | – |
+| `chat.permission-command-other-part` | Other input | also has | a key of the input and its value (as JSON unless text), as inline code (the first 20, each cut after 200 characters) | – |
+| `chat.permission-command-text` | Command text | command | the whole command as code, wrapping anywhere, its characters left to right in the order they run (`unicode-bidi: isolate-override`); cut after 4000 characters | – |
+| `chat.permission-command-asked` | Asked part | command text, where the command runs more than OpenCode asks about | a part OpenCode asks about (one of its targets), underlined; the also runs warning names it in words | – |
+| `chat.permission-command-cut` | Command cut | command, above the command text, when it is longer than 4000 characters | "Long command: N more characters are not shown." | – |
+| `chat.permission-command-missing` | Command not available | command, in place of the command text | "Full command not available. It may run more than OpenCode asks about: …" with a warning sign and the targets as code (of all the card's such commands the first 200, then "and N more"): the tool call's input is still streaming, the store has no tool call (a subagent's request, whose chat editor is not open), its `command` is no text, or the call is not one of the shell tool (#138) | – |
+| `chat.permission-command-resource` | Asked target | command not available | a target OpenCode asks about, as inline code | – |
+| `chat.permission-commands-summary` | Commands summary | shell card of several requests, below the commands, where one of them runs more than OpenCode asks about or is not available | "Commands that run more than OpenCode asks about: N.", "Commands not available in full: N.", counted over all the requests of the card, also those after the first 200 (#138) | – |
+| `chat.permission-escape` | Hidden character | the texts of a permission card: the tool, the subagent, targets, commands, patterns, the parts and input of a command, the requests of a step | a control, format or other default-ignorable character (a line break, a tab, a bidi control, a zero-width character, a variation selector, NUL) as its escape (`\n`, `\t`, `\u{202E}`) in a frame: it cannot hide or reorder the text; a line break still breaks the line (#138) | – |
 | `chat.permission-patterns-label` | Patterns label | permission card, where "Allow for this session" or saving is offered | "Allowed for this session as", "Saved for the project as", or with both "Allowed for this session or saved for the project as"; names the patterns | – |
 | `chat.permission-patterns` | Patterns | permission card, where "Allow for this session" or saving is offered | the exact patterns "Allow for this session" grants and "Save for this project" saves (of all the requests of the card, each once); with "Allow for this session" all of them, in full (it is offered for at most 200); scrolls as the targets do | – |
 | `chat.permission-pattern` | Pattern | patterns | one pattern | – |
@@ -311,7 +336,7 @@ One card with every part, one card for several requests, the deny confirmation a
 | `chat.permission-allow-once` | Allow once | card actions, on a card of one request | allows this request only: runs `opencode.pending.allowOnce` | – |
 | `chat.permission-allow-all` | Allow all | card actions, on a card of several requests, in place of Allow once | "Allow all (N)": allows each request of the card once (never "always"); those settled meanwhile are skipped, a partial failure names how many were not answered: runs `opencode.pending.allowOnce` with the card's requests (#98) | – |
 | `chat.permission-allow-session` | Allow for this session | card actions, where every request of the card offers it: it has patterns (`save`, else its targets if they have no wildcard), at most 200 on the card, none longer than 4000 characters; for shell only exact commands or literal words and a trailing ` *` (`npm test *`); never for `external_directory` | "Allow for this session", with more than one pattern "Allow for this session (3 patterns)"; allows the requests of the card once and from then on, without a card, every request of the same session and tool whose targets the listed patterns all cover (a shell request only if it is its whole command), each with the note "Allowed for this session: <target>"; never "always", never in other sessions, subagents included; described by the session hint and the broad pattern warning; inert for 0.75 s after the card appeared or its requests or patterns changed: runs `opencode.pending.allowForSession` (#86) | `settling` |
-| `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*`, on a card of several only if every request offers it | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave` | – |
+| `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*`, not on a shell card whose command runs more than OpenCode asks about or is not available (#138; the host refuses it too), on a card of several only if every request offers it | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave` | – |
 | `chat.permission-feedback` | Feedback | card actions | optional feedback for the agent, sent with Deny; Enter denies with it, Shift+Enter is a new line | – |
 | `chat.permission-deny` | Deny | card actions | "Deny and stop" without feedback (the turn ends), "Deny with feedback" with it (the agent goes on): runs `opencode.pending.deny`; denies every request of the card, and asks first when its step has pending requests of another tool too; a step of more than 1000 requests cannot be denied at once, and the action error says so (#98) | – |
 | `chat.permission-deny-hint` | Deny hint | card actions | what Deny does with and without feedback (on a subagent's card: the subagent's turn); describes Deny | – |

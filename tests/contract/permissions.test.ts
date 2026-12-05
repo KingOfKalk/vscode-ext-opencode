@@ -175,6 +175,62 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     dispose();
   });
 
+  it('SPEC-PERM-02 (#138): a shell card shows the whole command of each request, also what OpenCode leaves out of its resources (`export X=1;`, `cd sub &&`); no Save', async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const { actions, broker, dispose } = editorOf(setup);
+    mock.script({
+      kind: 'tools',
+      when: both(fromUser('WHOLE'), notAfterTool),
+      calls: [shell('export X=1; npm test'), shell('cd sub && ls')],
+    });
+    await actions.send(id, 'WHOLE');
+    const requests = await asked(setup, 2);
+    // The input of a call may come after its request: the card says so until it is there.
+    await until(
+      'the card has both commands',
+      () => pendingOf(setup, broker, id)[0]?.commandsMissing === undefined,
+    );
+    const [card, ...rest] = pendingOf(setup, broker, id);
+    expect(rest).toEqual([]);
+    // One card of the step's two shell requests, in the order they asked.
+    expect(card).toMatchObject({ action: 'shell', group: [requests[1]?.id], commandsAlso: 2 });
+    const wholeOf = (request: PermissionRequest) =>
+      request.resources[0] === 'npm test' ? 'export X=1; npm test' : 'cd sub && ls';
+    expect(
+      card?.commands?.map((command) => command.parts?.map((part) => part.text).join('')),
+    ).toEqual(requests.map(wholeOf));
+    // OpenCode asks only about `npm test` and `ls`: the rest runs besides, and the card says so.
+    expect(
+      card?.commands?.map((command) =>
+        command.parts?.filter((part) => part.kind === 'also').map((part) => part.text),
+      ),
+    ).toEqual(
+      requests.map((request) => [request.resources[0] === 'npm test' ? 'export X=1' : 'cd sub']),
+    );
+    expect(
+      card?.commands?.map((command) =>
+        command.parts?.filter((part) => part.kind === 'asked').map((part) => part.text),
+      ),
+    ).toEqual(requests.map((request) => request.resources));
+    expect(card?.text).toBe(`shell ${requests.map(wholeOf).join(', ')}`);
+    const [first, second] = requests;
+    if (!first || !second) throw new Error('no request');
+    // No Save where more runs (owner decision): not on the card, and the host refuses `always` for
+    // the card and for one of its requests, as from the keyboard.
+    expect(card).not.toHaveProperty('canSave');
+    const refused = { ok: false, error: 'This request cannot be saved for the project.' };
+    expect(await broker.replyAll(id, [first.id, second.id], 'always')).toEqual(refused);
+    expect(await broker.reply(id, first.id, 'always')).toEqual(refused);
+    expect(await broker.reply(id, first.id, 'reject', { step: [first.id, second.id] })).toEqual({
+      ok: true,
+    });
+    await until('the turn ended', idle(setup, id));
+    dispose();
+  }, 120_000);
+
   it('SPEC-PERM-08: Deny and stop rejects the whole step and ends the turn as interrupted; no notes', async () => {
     const setup = await connect(binary, version);
     const { store, mock, sandbox } = setup;
