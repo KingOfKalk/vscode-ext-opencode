@@ -109,12 +109,12 @@ stateDiagram-v2
 
 | State | Status Bar | Sessions view (while empty) | Notification |
 | --- | --- | --- | --- |
-| `idle` | `$(opencode-icon) disconnected` | "Connecting to OpenCode..." (the visible view starts the server at once) | – |
-| `untrusted` | `$(opencode-icon) restricted`, no background colour | section 4 | section 4 |
-| `checking`, `starting`, `restarting` | `$(opencode-icon) connecting` | "Connecting to OpenCode..." | a newer version than tested: warning, once per version (section 3) |
-| `running` | `$(opencode-icon) connecting` until the first resync is done, then `$(opencode-icon)` (section 5) | the sessions, or section 16 | – |
-| `failed` | `$(opencode-icon) error`, error background; the tooltip names the reason and has Retry | section 16 | error with the reason and fix actions: binary problems "Open install guide", "Set path", "Retry"; start failures "Show log", "Retry"; crashes "OpenCode stopped unexpectedly." with "Restart", "Show log" |
-| `stopped` | after Stop Server `$(opencode-icon) disconnected`, the tooltip with Retry; on deactivate – (the window is closing) | after Stop Server the sessions stay listed (when there are none, "disconnected" with Retry, section 16); the server stays stopped until the next use | – |
+| `idle` | `$(opencode-icon)   disconnected` | "Connecting to OpenCode..." (the visible view starts the server at once) | – |
+| `untrusted` | `$(opencode-icon)   restricted`, no background colour | section 4 | section 4 |
+| `checking`, `starting`, `restarting` | `$(opencode-icon)   connecting` | "Connecting to OpenCode..." | a newer version than tested: warning, once per version (section 3) |
+| `running` | `$(opencode-icon)   connecting` until the first resync is done, then `$(opencode-icon)` (section 5) | the sessions, or section 16 | – |
+| `failed` | `$(opencode-icon)   error`, error background; the tooltip names the reason and has Retry | section 16 | error with the reason and fix actions: binary problems "Open install guide", "Set path", "Retry"; start failures "Show log", "Retry"; crashes "OpenCode stopped unexpectedly." with "Restart", "Show log" |
+| `stopped` | after Stop Server `$(opencode-icon)   disconnected`, the tooltip with Retry; on deactivate – (the window is closing) | after Stop Server the sessions stay listed (when there are none, "disconnected" with Retry, section 16); the server stays stopped until the next use | – |
 
 ## 3. Version check
 
@@ -164,8 +164,8 @@ stateDiagram-v2
 
 | State | What the user sees |
 | --- | --- |
-| `untrusted` | Status Bar `$(opencode-icon) restricted` without a background colour (restricted mode is the user's choice, not a failure); tooltip "OpenCode needs a trusted workspace because the agent can run code from this folder." and a "Manage Workspace Trust" link. Sessions view: the same text with "Manage Workspace Trust". A command that needs OpenCode: the same text as an info Notification with "Manage Workspace Trust" |
-| `idle` after trust | Status Bar `$(opencode-icon) disconnected` for a moment; a visible Sessions view starts the server at once |
+| `untrusted` | Status Bar `$(opencode-icon)   restricted` without a background colour (restricted mode is the user's choice, not a failure); tooltip "OpenCode needs a trusted workspace because the agent can run code from this folder." and a "Manage Workspace Trust" link. Sessions view: the same text with "Manage Workspace Trust". A command that needs OpenCode: the same text as an info Notification with "Manage Workspace Trust" |
+| `idle` after trust | Status Bar `$(opencode-icon)   disconnected` for a moment; a visible Sessions view starts the server at once |
 
 ## 5. Connection state
 
@@ -193,10 +193,10 @@ stateDiagram-v2
 | State | Status Bar | Chat editor header | Send |
 | --- | --- | --- | --- |
 | `connected` | `$(opencode-icon)` (icon only) | nothing | allowed |
-| `connecting` | `$(opencode-icon) connecting` | "OpenCode connecting" | blocked: "Not connected to OpenCode. Your message is kept." |
-| `disconnected` | `$(opencode-icon) disconnected`; tooltip with Retry | "OpenCode disconnected" and "Retry" | blocked, as above |
-| `error` | `$(opencode-icon) error`, error background | "OpenCode error" in the error text colour (with "Retry" after a failure) | blocked, as above |
-| `error` with the reason `untrusted` (restricted mode) | `$(opencode-icon) restricted`, no background colour (section 17) | "OpenCode in restricted mode" in a neutral colour (`data-oc-state="restricted"`), no "Retry" | blocked, as above |
+| `connecting` | `$(opencode-icon)   connecting` | "OpenCode connecting" | blocked: "Not connected to OpenCode. Your message is kept." |
+| `disconnected` | `$(opencode-icon)   disconnected`; tooltip with Retry | "OpenCode disconnected" and "Retry" | blocked, as above |
+| `error` | `$(opencode-icon)   error`, error background | "OpenCode error" in the error text colour (with "Retry" after a failure) | blocked, as above |
+| `error` with the reason `untrusted` (restricted mode) | `$(opencode-icon)   restricted`, no background colour (section 17) | "OpenCode in restricted mode" in a neutral colour (`data-oc-state="restricted"`), no "Retry" | blocked, as above |
 
 ## 6. Event stream and resync
 
@@ -221,9 +221,9 @@ stateDiagram-v2
 
 | Step | What the user sees |
 | --- | --- |
-| `opening`, `resyncing` | Status Bar `$(opencode-icon) connecting` |
+| `opening`, `resyncing` | Status Bar `$(opencode-icon)   connecting` |
 | `live` | Status Bar `$(opencode-icon)`; answers stream |
-| `waiting` | `$(opencode-icon) connecting`, after 30 s `$(opencode-icon) disconnected` (section 5). Text that was streaming when the stream dropped starts again with "…" ("The beginning of this text is missing.") until its part ends (section 10) |
+| `waiting` | `$(opencode-icon)   connecting`, after 30 s `$(opencode-icon)   disconnected` (section 5). Text that was streaming when the stream dropped starts again with "…" ("The beginning of this text is missing.") until its part ends (section 10) |
 
 ## 7. Provider check
 
@@ -729,10 +729,10 @@ stateDiagram-v2
 
 | State | Text | Tooltip | Background |
 | --- | --- | --- | --- |
-| `connected` | `$(opencode-icon) $(window) 2  $(sync) 1  $(bell) 2  $(organization) 1`: open chat editors, working, waiting, running subagents; zero counts hidden except the open one | "OpenCode connected", a table of the sessions that are open, working or waiting, "OpenCode version: X" | warning while a session waits, else – |
-| `connecting` | `$(opencode-icon) connecting` | "OpenCode connecting", the version | – |
-| `disconnected` | `$(opencode-icon) disconnected` | "OpenCode disconnected", the version, "Retry" | – |
-| `error` | `$(opencode-icon) error` | "OpenCode error", the reason, "Retry" | error |
+| `connected` | `$(opencode-icon)   $(window) 2   $(sync) 1   $(bell) 2   $(organization) 1`: open chat editors, working, waiting, running subagents; zero counts hidden except the open one | "OpenCode connected", a table of the sessions that are open, working or waiting, "OpenCode version: X" | warning while a session waits, else – |
+| `connecting` | `$(opencode-icon)   connecting` | "OpenCode connecting", the version | – |
+| `disconnected` | `$(opencode-icon)   disconnected` | "OpenCode disconnected", the version, "Retry" | – |
+| `error` | `$(opencode-icon)   error` | "OpenCode error", the reason, "Retry" | error |
 | restricted (`error` with the reason `untrusted`) | `$(opencode-icon) restricted` | "OpenCode in restricted mode", the trust text, "Manage Workspace Trust" | – |
 
 Screen readers get the label of the item: the state and the counts in words ("OpenCode connected, 2 open, 1 working, 2 waiting for you, 1 subagent running"). A click runs the Quick Pick of sessions (SPEC-SES-04); the badge of the Sessions view counts the waiting sessions (SPEC-SES-05); Notifications for a finished task, a failed turn and a session that needs the user are in SPEC-PERM-07. The counts, the order of the Quick Pick and the signals are in `src/ui/sessionOverview.ts` and `src/notify/`.

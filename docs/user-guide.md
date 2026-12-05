@@ -202,7 +202,7 @@ The OpenCode item on the left of the Status Bar, the badge of the Sessions view 
 
 ### Counts
 
-While connected, the item shows the icon and four counts: `$(window)` sessions with an open chat editor, `$(sync)` sessions that work, `$(bell)` sessions that wait for you (permission, answer or review, subagent sessions included) and `$(organization)` running subagents. A count of zero is hidden, except the open chat editors. With at least one session waiting for you, the item has the warning background. Screen readers read the counts in words, for example "OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running".
+While connected, the item shows the icon and four counts: `$(window)` sessions with an open chat editor, `$(sync)` sessions that work, `$(bell)` sessions that wait for you (permission, answer or review, subagent sessions included) and `$(organization)` running subagents. A count of zero is hidden, except the open chat editors. Each icon is followed by its number; the OpenCode icon and the groups are set apart by wider gaps, for example "OC   ⧉ 2   ⟳ 1   🔔 1". With at least one session waiting for you, the item has the warning background. Screen readers read the counts in words, for example "OpenCode connected, 3 open, 1 working, 2 waiting for you, 1 subagent running".
 
 The tooltip has a table with one row per session that has an open chat editor, works, waits or runs unattended: its title, its status ("Idle, unattended" for an unattended one) and its running subagents (up to ten rows). It also has the connection state and the OpenCode version. A subagent's session is named after its parent and the subagent, for example "Fix the build (explore)".
 

@@ -37,10 +37,10 @@ describe('statusBarView (SPEC-SES-03)', () => {
     const text = CASES.map(([, status]) => statusBarView(status, format).text);
     expect(text).toEqual([
       ICON,
-      `${ICON} connecting`,
-      `${ICON} disconnected`,
-      `${ICON} restricted`,
-      `${ICON} error`,
+      `${ICON}   connecting`,
+      `${ICON}   disconnected`,
+      `${ICON}   restricted`,
+      `${ICON}   error`,
     ]);
   });
 
@@ -111,10 +111,10 @@ describe('statusBarView (SPEC-SES-03)', () => {
     const text = CASES.map(([, status]) => statusBarView(status, inGerman).text);
     expect(text).toEqual([
       ICON,
-      `${ICON} verbindet`,
-      `${ICON} getrennt`,
-      `${ICON} eingeschränkt`,
-      `${ICON} Fehler`,
+      `${ICON}   verbindet`,
+      `${ICON}   getrennt`,
+      `${ICON}   eingeschränkt`,
+      `${ICON}   Fehler`,
     ]);
     expect(CASES.map(([, status]) => statusBarView(status, inGerman).label)).toEqual([
       'OpenCode verbunden',
@@ -145,7 +145,7 @@ const CONNECTED: ConnectionStatus = { state: 'connected', version: '2.4.2' };
 describe('statusBarView with the session counts (SPEC-SES-03)', () => {
   it('shows the counts, zero ones hidden except the open count', () => {
     expect(statusBarView(CONNECTED, format, SUMMARY).text).toBe(
-      `${ICON} $(window) 2  $(sync) 1  $(bell) 2  $(organization) 1`,
+      `${ICON}   $(window) 2   $(sync) 1   $(bell) 2   $(organization) 1`,
     );
     expect(
       statusBarView(CONNECTED, format, {
@@ -155,9 +155,55 @@ describe('statusBarView with the session counts (SPEC-SES-03)', () => {
         waiting: 0,
         subagents: 0,
       }).text,
-    ).toBe(`${ICON} $(window) 0`);
+    ).toBe(`${ICON}   $(window) 0`);
     expect(statusBarView(CONNECTED, format, { ...SUMMARY, working: 0, subagents: 0 }).text).toBe(
-      `${ICON} $(window) 2  $(bell) 2`,
+      `${ICON}   $(window) 2   $(bell) 2`,
+    );
+  });
+
+  it('spaces the parts: three spaces after the icon and between groups, one between icon and number (#146)', () => {
+    const zero = { ...SUMMARY, open: 0, working: 0, waiting: 0, subagents: 0 };
+    const cases: [string, StatusSummary, string][] = [
+      // 0: only the open count.
+      ['0 counts', zero, '$(window) 0'],
+      // 1: one group beside the open count.
+      ['1 group', { ...zero, open: 1, working: 1 }, '$(window) 1   $(sync) 1'],
+      // n: all four groups.
+      [
+        'all groups',
+        { ...zero, open: 3, working: 2, waiting: 1, subagents: 4 },
+        '$(window) 3   $(sync) 2   $(bell) 1   $(organization) 4',
+      ],
+      // Very large counts stay whole numbers with the same spacing.
+      [
+        'very large counts',
+        { ...zero, open: 1000, working: 1000, waiting: 1000, subagents: 1000 },
+        '$(window) 1000   $(sync) 1000   $(bell) 1000   $(organization) 1000',
+      ],
+    ];
+    for (const [name, summary, counts] of cases) {
+      const { text } = statusBarView(CONNECTED, format, summary);
+      expect(text, name).toBe(`${ICON}   ${counts}`);
+      // Runs of one or three spaces only, none at either end.
+      expect(text, name).not.toMatch(/ {4}|(?<! ) {2}(?! )|^ | $/);
+    }
+  });
+
+  it('puts the same three spaces after the icon in the states with a word, in German too (#146)', () => {
+    for (const translate of [format, inGerman]) {
+      for (const [name, status] of CASES) {
+        if (name === 'connected') continue;
+        const { text } = statusBarView(status, translate, SUMMARY);
+        expect(text.startsWith(`${ICON}   `), name).toBe(true);
+        expect(text.slice(ICON.length + 3), name).toMatch(/^\S+$/);
+      }
+    }
+  });
+
+  it('keeps the label as it was, whatever the spacing (#146)', () => {
+    const big = { ...SUMMARY, open: 1000, working: 1000, waiting: 1000, subagents: 1000 };
+    expect(statusBarView(CONNECTED, format, big).label).toBe(
+      'OpenCode connected, 1000 open, 1000 working, 1000 waiting for you, 1000 subagents running',
     );
   });
 
@@ -292,7 +338,7 @@ describe('StatusBar', () => {
       priority: 100,
       visible: true,
       name: 'OpenCode',
-      text: `${ICON} disconnected`,
+      text: `${ICON}   disconnected`,
       accessibilityInformation: { label: 'OpenCode disconnected' },
     });
     expect(item().backgroundColor).toBeUndefined();
@@ -300,16 +346,16 @@ describe('StatusBar', () => {
 
   it('follows every state at once and trusts only the commands of its tooltip', () => {
     source.set('starting');
-    expect(item().text).toBe(`${ICON} connecting`);
+    expect(item().text).toBe(`${ICON}   connecting`);
     expect((item().tooltip as MarkdownString).isTrusted).toEqual({ enabledCommands: [] });
     source.set('stopped');
-    expect(item().text).toBe(`${ICON} disconnected`);
+    expect(item().text).toBe(`${ICON}   disconnected`);
     expect((item().tooltip as MarkdownString).isTrusted).toEqual({
       enabledCommands: ['opencode.instance.retry'],
     });
     source.set('untrusted');
     expect(item()).toMatchObject({
-      text: `${ICON} restricted`,
+      text: `${ICON}   restricted`,
       accessibilityInformation: { label: 'OpenCode in restricted mode' },
     });
     expect(item().backgroundColor).toBeUndefined();
@@ -317,7 +363,7 @@ describe('StatusBar', () => {
       enabledCommands: ['workbench.trust.manage'],
     });
     source.set('failed', NOT_FOUND);
-    expect(item().text).toBe(`${ICON} error`);
+    expect(item().text).toBe(`${ICON}   error`);
     expect(item().backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
     source.set('idle');
     expect(item().backgroundColor).toBeUndefined();
@@ -387,7 +433,7 @@ describe('StatusBar with sessions (SPEC-SES-03 AC-1, SPEC-API-10)', () => {
   };
 
   it('shows the four numbers and lists the sessions (AC-1)', () => {
-    expect(item().text).toBe(`${ICON} $(window) 2  $(sync) 1  $(bell) 1  $(organization) 1`);
+    expect(item().text).toBe(`${ICON}   $(window) 2   $(sync) 1   $(bell) 1   $(organization) 1`);
     expect(item().accessibilityInformation).toEqual({
       label: 'OpenCode connected, 2 open, 1 working, 1 waiting for you, 1 subagent running',
     });
@@ -403,18 +449,18 @@ describe('StatusBar with sessions (SPEC-SES-03 AC-1, SPEC-API-10)', () => {
     answered(store, 'per_1', 'C');
     vi.advanceTimersByTime(300);
     expect(item().backgroundColor).toBeUndefined();
-    expect(item().text).toBe(`${ICON} $(window) 2  $(sync) 1  $(organization) 1`);
+    expect(item().text).toBe(`${ICON}   $(window) 2   $(sync) 1   $(organization) 1`);
   });
 
   it('shows the error colour, not the warning one, for a failed instance', () => {
     connection.set({ state: 'error', reason: { kind: 'failed', failure: NOT_FOUND } });
-    expect(item().text).toBe(`${ICON} error`);
+    expect(item().text).toBe(`${ICON}   error`);
     expect(item().backgroundColor).toEqual({ id: 'statusBarItem.errorBackground' });
   });
 
   it('follows the connection state at once, without waiting for the throttle (AC-2)', () => {
     connection.set({ state: 'connecting' });
-    expect(item().text).toBe(`${ICON} connecting`);
+    expect(item().text).toBe(`${ICON}   connecting`);
     connection.set({ state: 'connected', version: '2.4.2' });
     expect(item().text).toContain('$(window) 2');
   });
@@ -429,7 +475,7 @@ describe('StatusBar with sessions (SPEC-SES-03 AC-1, SPEC-API-10)', () => {
     store.applyEvent(ev('session.execution.succeeded', { sessionID: 'A' }));
     expect(item().text).toBe(mid);
     vi.advanceTimersByTime(250);
-    expect(item().text).toBe(`${ICON} $(window) 2  $(sync) 1  $(organization) 1`);
+    expect(item().text).toBe(`${ICON}   $(window) 2   $(sync) 1   $(organization) 1`);
   });
 
   it('ignores changes it does not show', () => {
