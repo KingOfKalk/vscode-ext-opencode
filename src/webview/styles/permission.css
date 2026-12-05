@@ -118,6 +118,39 @@
   unicode-bidi: isolate;
 }
 
+/*
+ * The whole command of a shell request (#138): its notes above, the command as a block, a request
+ * apart from the next by a small gap.
+ */
+.oc-card-command-item {
+  margin: 0 0 var(--oc-space-1);
+}
+
+.oc-card-command {
+  display: block;
+}
+
+/* The parts OpenCode asks about, underlined: no colour of `mark`'s own. */
+.oc-card-asked {
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: var(--oc-space-half);
+}
+
+/*
+ * A control or format character of an untrusted text, as its escape (`\n`, `\u{202E}`) in a frame
+ * in the text's colour: it shows where the character is and cannot hide or reorder the text.
+ */
+.oc-card-escape {
+  padding: 0 var(--oc-space-half);
+  border: 1px solid currentcolor;
+  border-radius: var(--oc-radius-small);
+  font-family: var(--oc-font-mono);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 .oc-card-actions {
   display: flex;
   flex-wrap: wrap;

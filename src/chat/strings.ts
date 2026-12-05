@@ -84,6 +84,13 @@ export function chatStrings(t: Translate): ChatStrings {
     permission: {
       fromSubagent: t('from subagent {0}', '{0}'),
       targets: t('Asks for'),
+      commands: t('Runs'),
+      alsoRuns: t('OpenCode asks only about the underlined parts. Also runs: {0}', '{0}'),
+      commandMissing: t('Full command not available. OpenCode asks about: {0}', '{0}'),
+      commandCut: t('{0} more characters of the command are not shown.', '{0}'),
+      workdir: t('In folder: {0}', '{0}'),
+      commandsAlso: t('Commands that run more than OpenCode asks about: {0}', '{0}'),
+      commandsMissing: t('Commands not available in full: {0}', '{0}'),
       patterns: t('Saved for the project as'),
       sessionPatterns: t('Allowed for this session as'),
       bothPatterns: t('Allowed for this session or saved for the project as'),

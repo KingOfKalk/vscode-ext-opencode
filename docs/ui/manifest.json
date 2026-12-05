@@ -305,6 +305,64 @@
         "chat.permission-targets-label"
       ]
     },
+    "permission-command.png": {
+      "state": "a shell command that runs more than OpenCode asks about",
+      "ids": [
+        "chat.pending-area",
+        "chat.pending-cards",
+        "chat.permission-action",
+        "chat.permission-actions",
+        "chat.permission-allow-once",
+        "chat.permission-card",
+        "chat.permission-command",
+        "chat.permission-command-also",
+        "chat.permission-command-also-part",
+        "chat.permission-command-asked",
+        "chat.permission-command-cut",
+        "chat.permission-command-icon",
+        "chat.permission-command-text",
+        "chat.permission-command-warning-text",
+        "chat.permission-command-workdir",
+        "chat.permission-command-workdir-path",
+        "chat.permission-commands",
+        "chat.permission-commands-label",
+        "chat.permission-deny",
+        "chat.permission-deny-hint",
+        "chat.permission-escape",
+        "chat.permission-feedback",
+        "chat.permission-heading",
+        "chat.permission-icon"
+      ]
+    },
+    "permission-commands.png": {
+      "state": "one card for three shell commands, one not available",
+      "ids": [
+        "chat.pending-area",
+        "chat.pending-cards",
+        "chat.permission-action",
+        "chat.permission-actions",
+        "chat.permission-allow-all",
+        "chat.permission-card",
+        "chat.permission-command",
+        "chat.permission-command-also",
+        "chat.permission-command-also-part",
+        "chat.permission-command-asked",
+        "chat.permission-command-icon",
+        "chat.permission-command-missing",
+        "chat.permission-command-resource",
+        "chat.permission-command-text",
+        "chat.permission-command-warning-text",
+        "chat.permission-commands",
+        "chat.permission-commands-label",
+        "chat.permission-commands-summary",
+        "chat.permission-count",
+        "chat.permission-deny",
+        "chat.permission-deny-hint",
+        "chat.permission-feedback",
+        "chat.permission-heading",
+        "chat.permission-icon"
+      ]
+    },
     "permission-group.png": {
       "state": "one card for three requests",
       "ids": [

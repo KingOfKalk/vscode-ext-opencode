@@ -481,6 +481,88 @@ export const PERMISSION_CARD: Step[] = [
   ),
 ];
 
+/**
+ * The whole command of a shell request (#138): OpenCode asks about `npm test` only; the card
+ * names what runs besides, underlines what it asks about, shows the folder, a hidden character
+ * and how much of a long command is cut off.
+ */
+export const PERMISSION_COMMAND: Step[] = [
+  send(
+    'a shell command that runs more than OpenCode asks about',
+    init({
+      session: waiting([
+        card(1, {
+          text: "shell export NODE_OPTIONS='--import=./hook.mjs'; cd app && npm test",
+          targets: ['npm test', 'echo done'],
+          patterns: undefined,
+          canGrant: undefined,
+          canSave: undefined,
+          commands: [
+            {
+              workdir: '/workspace/api',
+              parts: [
+                { text: "export NODE_OPTIONS='--import=./hook.mjs'", kind: 'also' },
+                { text: '; ' },
+                { text: 'cd app', kind: 'also' },
+                { text: ' && ' },
+                { text: 'npm test', kind: 'asked' },
+                { text: ' && ' },
+                { text: 'echo done\u200B', kind: 'asked' },
+              ],
+              more: 1200,
+            },
+          ],
+          commandsAlso: 1,
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Run the tests'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
+/**
+ * One card for three shell commands of a step (#138): each its own command, one whole, one with
+ * a `cd`, one not available yet; the summary of the card.
+ */
+export const PERMISSION_COMMANDS: Step[] = [
+  send(
+    'three shell commands of one step',
+    init({
+      session: waiting([
+        card(1, {
+          text: 'shell npm test, cd docs && npm run build, git status',
+          key: 'card-shell',
+          group: ['per_2', 'per_3'],
+          targets: ['npm test', 'npm run build', 'git status'],
+          patterns: undefined,
+          canGrant: undefined,
+          canSave: undefined,
+          commands: [
+            { parts: [{ text: 'npm test', kind: 'asked' }] },
+            {
+              parts: [
+                { text: 'cd docs', kind: 'also' },
+                { text: ' && ' },
+                { text: 'npm run build', kind: 'asked' },
+              ],
+            },
+            { resources: ['git status'] },
+          ],
+          commandsAlso: 1,
+          commandsMissing: 1,
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Test and build'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+];
+
 /** One card for the requests of several calls (#98): the count and Allow all. */
 export const PERMISSION_GROUP: Step[] = [
   send(

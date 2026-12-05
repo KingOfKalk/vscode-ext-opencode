@@ -11,14 +11,20 @@
 // requests of another tool too, and names them per tool. A list that scrolls is one tab stop (axe
 // `scrollable-region-focusable`), not one per item; a long one ends in "and 4800 more". A deny of
 // a step of more than `MAX_STEP` requests cannot go at once: the card says so.
+// A shell card shows the whole command of each request (issue 138) in place of the targets: OpenCode
+// asks only about parts of it (not a `cd`, not `export X=1;`), so the card underlines those and
+// names what runs besides ("Also runs: …"), or says that the command is not available. Every text
+// of a card is untrusted: control and format characters show as escapes (`\n`, `\u{202E}`).
 // The buttons run the `opencode.pending.*` commands through the host (FR-UI-01), which checks
 // every answer (chat/checks.ts, permissions/broker.ts).
-import { Fragment, type RefObject } from 'preact';
+import { type ComponentChildren, Fragment, type RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
   MAX_FEEDBACK_LENGTH,
   MAX_STEP,
+  type PermissionStrings,
+  type ViewCommand,
   type ViewPending,
   type ViewStepRequest,
   WEBVIEW_ACTIONS,
@@ -73,17 +79,58 @@ function useSettling(on: boolean, key: string): boolean {
 /** Where the patterns go in a text made by `format`: no text of the bundles has it. */
 const PLACEHOLDER = '\u0000';
 
-/** The text with the patterns as code where `PLACEHOLDER` is, separated by commas. */
-function WithPatterns({ text, patterns }: { text: string; patterns: readonly string[] }) {
+/**
+ * Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph
+ * separators: the characters `hasUnsafeCharacter` of permissions/wildcard.ts finds, in runs.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu;
+
+const ESCAPES: Readonly<Record<string, string>> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+
+/** How a hidden character shows: `\n`, `\r`, `\t`, else `\u{202E}`. */
+export function escapeOf(char: string): string {
+  const code = char.codePointAt(0) ?? 0;
+  return ESCAPES[char] ?? `\\u{${code.toString(16).toUpperCase().padStart(4, '0')}}`;
+}
+
+/**
+ * Untrusted text as text nodes, with its control and format characters shown as escapes in a
+ * frame (issue 138): a bidi control cannot reorder what the card shows, a zero-width character or a
+ * carriage return cannot hide a part of a command. A line break shows as `\n` and still breaks
+ * the line.
+ */
+export function Visible({ text }: { text: string }) {
+  const children: ComponentChildren[] = [];
+  let at = 0;
+  for (const match of text.matchAll(HIDDEN)) {
+    const run = match[0];
+    if (match.index > at) children.push(text.slice(at, match.index));
+    children.push(
+      <span key={match.index} {...elementProps('chat.permission-escape')} class="oc-card-escape">
+        {[...run].map(escapeOf).join('')}
+      </span>,
+    );
+    // The line breaks of the run, so a script of several lines keeps them.
+    const breaks = [...run].filter((char) => char === '\n').length;
+    if (breaks > 0) children.push('\n'.repeat(breaks));
+    at = match.index + run.length;
+  }
+  if (at === 0) return <>{text}</>;
+  if (at < text.length) children.push(text.slice(at));
+  return <>{children}</>;
+}
+
+/** The text with `codes` as inline code where `PLACEHOLDER` is, separated by commas. */
+function WithCodes({ text, codes, id }: { text: string; codes: readonly string[]; id: ElementId }) {
   const [before = '', after = ''] = text.split(PLACEHOLDER);
   return (
     <>
       {before}
-      {patterns.map((pattern, index) => (
+      {codes.map((code, index) => (
         <Fragment key={index}>
           {index > 0 && ', '}
-          <code {...elementProps('chat.permission-broad-pattern')} class="oc-card-inline-code">
-            {pattern}
+          <code {...elementProps(id)} class="oc-card-inline-code">
+            <Visible text={code} />
           </code>
         </Fragment>
       ))}
@@ -118,18 +165,17 @@ function useScrolls(ref: RefObject<HTMLElement | null>): boolean {
   return scrolls;
 }
 
-interface ListProps {
+interface ScrollListProps {
   id: ElementId;
-  itemId: ElementId;
-  items: readonly string[];
   /** The `id` of the element that names the list. */
   labelledBy: string;
   /** "and 4800 more", after the items, when the host cut the list (#98). */
   more?: string;
+  children: ComponentChildren;
 }
 
-/** A list of targets, patterns or requests: it scrolls after a few lines, one tab stop if it does. */
-function CardList({ id, itemId, items, labelledBy, more }: ListProps) {
+/** A list of a card: it scrolls after a few lines, one tab stop if it does. */
+function ScrollList({ id, labelledBy, more, children }: ScrollListProps) {
   const ref = useRef<HTMLUListElement>(null);
   const scrolls = useScrolls(ref);
   return (
@@ -140,17 +186,134 @@ function CardList({ id, itemId, items, labelledBy, more }: ListProps) {
       aria-labelledby={labelledBy}
       tabIndex={scrolls ? 0 : undefined}
     >
-      {items.map((text, index) => (
-        <li key={index} {...elementProps(itemId)} class="oc-card-code">
-          {text}
-        </li>
-      ))}
+      {children}
       {more !== undefined && (
         <li {...elementProps('chat.permission-more')} class="oc-card-label">
           {more}
         </li>
       )}
     </ul>
+  );
+}
+
+interface ListProps extends Omit<ScrollListProps, 'children'> {
+  itemId: ElementId;
+  items: readonly string[];
+}
+
+/** A list of targets, patterns or requests, each as code. */
+function CardList({ itemId, items, ...props }: ListProps) {
+  return (
+    <ScrollList {...props}>
+      {items.map((text, index) => (
+        <li key={index} {...elementProps(itemId)} class="oc-card-code">
+          <Visible text={text} />
+        </li>
+      ))}
+    </ScrollList>
+  );
+}
+
+/** A warning line of a shell card: the sign, and the text in the foreground colour (issue 138). */
+function CommandWarning({ id, children }: { id: ElementId; children: ComponentChildren }) {
+  return (
+    <p {...elementProps(id)} class="oc-card-warning">
+      <Codicon id="chat.permission-command-icon" name="warning" />
+      <span {...elementProps('chat.permission-command-warning-text')} class="oc-card-warning-text">
+        {children}
+      </span>
+    </p>
+  );
+}
+
+/**
+ * One request of a shell card (issue 138): the folder it runs in, what runs besides what OpenCode asks
+ * about, the whole command with the parts OpenCode asks about underlined (only where more runs),
+ * and how much of it is cut off; or, when the command is not available, that it is not, and what
+ * OpenCode asks about.
+ */
+function CommandItem({ command, texts }: { command: ViewCommand; texts: PermissionStrings }) {
+  const { parts } = command;
+  if (parts === undefined) {
+    const more =
+      command.moreResources === undefined
+        ? ''
+        : ` ${format(texts.more, String(command.moreResources))}`;
+    return (
+      <CommandWarning id="chat.permission-command-missing">
+        <WithCodes
+          text={`${format(texts.commandMissing, PLACEHOLDER)}${more}`}
+          codes={command.resources ?? []}
+          id="chat.permission-command-resource"
+        />
+      </CommandWarning>
+    );
+  }
+  const also = parts.filter((part) => part.kind === 'also').map((part) => part.text);
+  return (
+    <>
+      {command.workdir !== undefined && (
+        <p {...elementProps('chat.permission-command-workdir')} class="oc-card-label">
+          <WithCodes
+            text={format(texts.workdir, PLACEHOLDER)}
+            codes={[command.workdir]}
+            id="chat.permission-command-workdir-path"
+          />
+        </p>
+      )}
+      {also.length > 0 && (
+        <CommandWarning id="chat.permission-command-also">
+          <WithCodes
+            text={format(texts.alsoRuns, PLACEHOLDER)}
+            codes={also}
+            id="chat.permission-command-also-part"
+          />
+        </CommandWarning>
+      )}
+      <code {...elementProps('chat.permission-command-text')} class="oc-card-code oc-card-command">
+        {parts.map((part, index) =>
+          part.kind === 'asked' && also.length > 0 ? (
+            <mark
+              key={index}
+              {...elementProps('chat.permission-command-asked')}
+              class="oc-card-asked"
+            >
+              <Visible text={part.text} />
+            </mark>
+          ) : (
+            <Visible key={index} text={part.text} />
+          ),
+        )}
+      </code>
+      {command.more !== undefined && (
+        <p {...elementProps('chat.permission-command-cut')} class="oc-card-label">
+          {format(texts.commandCut, String(command.more))}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The whole commands of a shell card, one per request (issue 138); scrolls as the targets do. */
+function CommandList({
+  commands,
+  texts,
+  labelledBy,
+  more,
+}: {
+  commands: readonly ViewCommand[];
+  texts: PermissionStrings;
+  labelledBy: string;
+  more?: string;
+}) {
+  return (
+    <ScrollList id="chat.permission-commands" labelledBy={labelledBy} more={more}>
+      {commands.map((command, index) => (
+        <li key={index} {...elementProps('chat.permission-command')} class="oc-card-command-item">
+          <CommandItem command={command} texts={texts} />
+        </li>
+      ))}
+    </ScrollList>
   );
 }
 
@@ -200,6 +363,9 @@ export function PermissionCard({
   const hintID = `oc-deny-hint-${item.id}`;
   const confirmID = `oc-confirm-${item.id}`;
   const targetsID = `oc-targets-${item.id}`;
+  const commandsID = `oc-commands-${item.id}`;
+  /** A shell card's whole commands (issue 138), in place of its targets. */
+  const commands = item.commands ?? [];
   const patternsID = `oc-patterns-${item.id}`;
   const broadID = `oc-broad-${item.id}`;
   const sessionHintID = `oc-session-hint-${item.id}`;
@@ -307,7 +473,39 @@ export function PermissionCard({
           </span>
         )}
       </p>
-      {(item.targets?.length ?? 0) > 0 && (
+      {commands.length > 0 && (
+        <>
+          <p
+            {...elementProps('chat.permission-commands-label')}
+            class="oc-card-label"
+            id={commandsID}
+          >
+            {texts.commands}
+          </p>
+          <CommandList
+            commands={commands}
+            texts={texts}
+            labelledBy={commandsID}
+            more={moreText(item.moreCommands)}
+          />
+          {several && (item.commandsAlso !== undefined || item.commandsMissing !== undefined) && (
+            // The commands of a card of several requests scroll: the card says what is in them.
+            <CommandWarning id="chat.permission-commands-summary">
+              {[
+                item.commandsAlso === undefined
+                  ? ''
+                  : format(texts.commandsAlso, String(item.commandsAlso)),
+                item.commandsMissing === undefined
+                  ? ''
+                  : format(texts.commandsMissing, String(item.commandsMissing)),
+              ]
+                .filter((line) => line !== '')
+                .join(' ')}
+            </CommandWarning>
+          )}
+        </>
+      )}
+      {commands.length === 0 && (item.targets?.length ?? 0) > 0 && (
         <>
           <p
             {...elementProps('chat.permission-targets-label')}
@@ -353,13 +551,14 @@ export function PermissionCard({
         <p {...elementProps('chat.permission-broad')} class="oc-card-warning" id={broadID}>
           <Codicon id="chat.permission-broad-icon" name="warning" />
           <span {...elementProps('chat.permission-broad-text')} class="oc-card-warning-text">
-            <WithPatterns
+            <WithCodes
               text={format(
                 broad.length > 1 ? texts.broadSeveral : texts.broad,
                 PLACEHOLDER,
                 item.action ?? '',
               )}
-              patterns={broad}
+              codes={broad}
+              id="chat.permission-broad-pattern"
             />
           </span>
         </p>

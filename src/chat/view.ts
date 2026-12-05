@@ -13,6 +13,7 @@ import type {
   PermissionRequest,
   RetryInfo,
   ServerStatus,
+  ToolPart,
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
@@ -20,6 +21,8 @@ import { statusBarView } from '../ui/statusBarText';
 import type {
   PatchMessage,
   ViewApprovalMode,
+  ViewCommand,
+  ViewCommandPart,
   ViewConnection,
   ViewHistory,
   ViewMessage,
@@ -28,6 +31,12 @@ import type {
   ViewSession,
 } from './protocol';
 import { PROTOCOL } from './protocol';
+import {
+  type CommandPart,
+  commandParts,
+  type ShellInput,
+  shellInputOfCall,
+} from '../permissions/command';
 import { canSave, groupKeyOf, groupsOf } from '../permissions/broker';
 import { cardGrantPatterns } from '../permissions/grants';
 import { isBroad } from '../permissions/wildcard';
@@ -95,21 +104,137 @@ function* resourcesOf(requests: readonly PermissionRequest[]): Generator<string>
 const cutTo = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
 
+/** What a request is about in its card's name: its resources, or a shell request's command. */
+type Described = (request: PermissionRequest) => readonly string[];
+
 /**
- * "read .env, a.ts": the action and the resources of the requests (of one card), cut to `length`.
+ * "read .env, a.ts": the action and what the requests (of one card) are about, cut to `length`.
  * Stops reading once it is long enough, so a card of 1000 requests costs no more than one.
  */
-function requestText(requests: readonly PermissionRequest[], length = PENDING_TEXT_LENGTH): string {
+function requestText(
+  requests: readonly PermissionRequest[],
+  described: Described,
+  length = PENDING_TEXT_LENGTH,
+): string {
   const action = requests[0]?.action ?? '';
   let text = '';
   for (const request of requests) {
-    for (const resource of request.resources) {
+    for (const resource of described(request)) {
       text = text === '' ? resource : `${text}, ${resource}`;
       if (text.length >= length) break;
     }
     if (text.length >= length) break;
   }
   return cutTo([action, text].filter((s) => s !== '').join(' '), length);
+}
+
+/** The action of a shell request. */
+const SHELL = 'shell';
+
+/**
+ * The shell input of a request (`shellInputOf`), with the tool calls of a session looked up once
+ * for all its requests: a card of 1000 requests in a step of 1000 calls costs no more than a
+ * walk over the session's messages.
+ */
+function shellInputs(source: ViewSource): (request: PermissionRequest) => ShellInput | undefined {
+  const sessions = new Map<string, Map<string, Map<string, ToolPart>>>();
+  const callsOf = (sessionID: string) => {
+    let messages = sessions.get(sessionID);
+    if (messages) return messages;
+    messages = new Map();
+    // The first message and the first call of an ID, as `toolCallOf` finds them.
+    for (const message of source.messages(sessionID)) {
+      if (message.kind !== 'assistant' || messages.has(message.id)) continue;
+      const calls = new Map<string, ToolPart>();
+      for (const part of message.parts) {
+        if (part.kind === 'tool' && !calls.has(part.id)) calls.set(part.id, part);
+      }
+      messages.set(message.id, calls);
+    }
+    sessions.set(sessionID, messages);
+    return messages;
+  };
+  return (request) => {
+    const call = request.source;
+    if (!call || call.messageID === '' || call.toolID === '') return undefined;
+    return shellInputOfCall(callsOf(request.sessionID).get(call.messageID)?.get(call.toolID));
+  };
+}
+
+/** The parts of a command cut after `length` characters, and how many are cut off. */
+function cutParts(
+  parts: readonly CommandPart[],
+  length: number,
+): { parts: ViewCommandPart[]; more: number } {
+  const cut: ViewCommandPart[] = [];
+  let left = length;
+  let more = 0;
+  for (const part of parts) {
+    const text = left >= part.text.length ? part.text : part.text.slice(0, left);
+    more += part.text.length - text.length;
+    left -= text.length;
+    if (text !== '') cut.push(part.kind ? { text, kind: part.kind } : { text });
+  }
+  return { parts: cut, more };
+}
+
+/**
+ * What a shell card shows of one request (#138): its whole command, or its resources, of which the
+ * card shows `PENDING_LIST_LENGTH` in all (`budget`, what is left), as it does targets.
+ */
+function viewCommand(
+  request: PermissionRequest,
+  input: ShellInput | undefined,
+  parts: readonly CommandPart[] | undefined,
+  budget: { left: number },
+): ViewCommand {
+  if (input === undefined || parts === undefined) {
+    const list = request.resources
+      .slice(0, budget.left)
+      .map((resource) => cutTo(resource, PENDING_TARGET_LENGTH));
+    budget.left -= list.length;
+    const view: ViewCommand = {};
+    if (list.length > 0) view.resources = list;
+    const more = request.resources.length - list.length;
+    if (more > 0) view.moreResources = more;
+    return view;
+  }
+  const cut = cutParts(parts, PENDING_TARGET_LENGTH);
+  const view: ViewCommand = { parts: cut.parts };
+  if (cut.more > 0) view.more = cut.more;
+  if (input.workdir !== undefined) {
+    view.workdir = cutTo(displayJson(input.workdir), PENDING_TARGET_LENGTH);
+  }
+  return view;
+}
+
+/**
+ * The whole commands of a shell card (#138): the first `PENDING_LIST_LENGTH`, and of all of them
+ * how many run more than OpenCode asks about and how many are not available.
+ */
+function addCommands(
+  card: ViewPending,
+  group: readonly PermissionRequest[],
+  shellInput: (request: PermissionRequest) => ShellInput | undefined,
+): void {
+  const commands: ViewCommand[] = [];
+  let more = 0;
+  let also = 0;
+  let missing = 0;
+  const budget = { left: PENDING_LIST_LENGTH };
+  for (const request of group) {
+    const input = shellInput(request);
+    const parts = input && commandParts(input.command, request.resources);
+    if (parts === undefined) missing++;
+    else if (parts.some((part) => part.kind === 'also')) also++;
+    if (commands.length < PENDING_LIST_LENGTH) {
+      commands.push(viewCommand(request, input, parts, budget));
+    } else more++;
+  }
+  card.commands = commands;
+  if (more > 0) card.moreCommands = more;
+  if (also > 0) card.commandsAlso = also;
+  if (missing > 0) card.commandsMissing = missing;
 }
 
 /** The key of a step: the requests of one session and one assistant message (`stepOf`). */
@@ -120,7 +245,8 @@ const stepKey = (request: PermissionRequest) =>
  * The permission requests and questions the session or one of its subagents waits for, in arrival
  * order (SPEC-PERM-02, -08, SPEC-SUB-03). The permission requests of one session, step and action
  * are one card (#98; `groupsOf`), at most `MAX_STEP` requests; a request alone is a card of its own.
- * A card has the tool or action, the targets, the patterns "Allow for this session" would grant
+ * A card has the tool or action, the targets (of a shell card also the whole command of each request,
+ * #138), the patterns "Allow for this session" would grant
  * (#86) and "Save for this project" would save (only where every request of it offers it; a grant
  * only where the card lists all its patterns, with a warning for those of wildcards only), the
  * subagent that asks, the other pending requests
@@ -146,6 +272,12 @@ export function viewPending(
     if (step) step.push(request);
     else steps.set(key, [request]);
   }
+  const shellInput = shellInputs(source);
+  /** A shell request's whole command (#138), else its resources: what the card's name says. */
+  const described: Described = (request) => {
+    const command = request.action === SHELL ? shellInput(request)?.command : undefined;
+    return command === undefined ? request.resources : [command];
+  };
   /** How many cards a group key has had, for the key of the next (a group over `MAX_STEP`). */
   const parts = new Map<string, number>();
   for (const group of groupsOf(requests)) {
@@ -155,11 +287,12 @@ export function viewPending(
     const card: ViewPending = {
       id: request.id,
       kind: 'permission',
-      text: requestText(group),
+      text: requestText(group, described),
       action: request.action,
       targets: targets.list,
     };
     if (targets.more > 0) card.moreTargets = targets.more;
+    if (request.action === SHELL) addCommands(card, group, shellInput);
     const groupKey = groupKeyOf(request);
     if (groupKey !== undefined) {
       const part = parts.get(groupKey) ?? 0;
@@ -189,7 +322,7 @@ export function viewPending(
       card.step = others.map((other) => ({
         id: other.id,
         action: other.action,
-        text: requestText([other]),
+        text: requestText([other], described),
       }));
     }
     if (group.some((one) => replying(one.id))) card.sending = true;

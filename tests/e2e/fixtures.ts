@@ -5,6 +5,7 @@ import type {
   HostMessage,
   InitMessage,
   PatchMessage,
+  ViewCommand,
   ViewFormField,
   ViewMessage,
   ViewPart,
@@ -320,6 +321,25 @@ const pending: Fixture = {
               canGrant: true,
               patterns: ['npm test *', 'npm run lint *'],
             },
+            // The whole command (#138): it runs more than OpenCode asks about.
+            {
+              id: 'per_2',
+              kind: 'permission',
+              text: 'shell cd app && npm test',
+              action: 'shell',
+              targets: ['npm test'],
+              commands: [
+                {
+                  workdir: '/tmp',
+                  parts: [
+                    { text: 'cd app', kind: 'also' },
+                    { text: ' && ' },
+                    { text: 'npm test', kind: 'asked' },
+                  ],
+                },
+              ],
+              commandsAlso: 1,
+            },
             QUESTION,
           ],
         }),
@@ -541,6 +561,74 @@ export const readCard = (
 /** The n-th request of a list, each of its own step (another `id` than `card`). */
 const stepCard = (n: number): ViewPending => ({ ...card(n), id: `per_s${String(n)}` });
 
+/**
+ * The whole command of the i-th request of a shell card (#138), as the host posts it: every third
+ * one runs more than OpenCode asks about (`export N=i;`), every third one is not available.
+ */
+const shellCommand = (index: number): ViewCommand => {
+  const asked = `npm run task-${String(index)}`;
+  if (index % 3 === 1) return { resources: [asked] };
+  if (index % 3 === 2) return { parts: [{ text: asked, kind: 'asked' }] };
+  return {
+    parts: [
+      { text: `export N=${String(index)}`, kind: 'also' },
+      { text: '; ' },
+      { text: asked, kind: 'asked' },
+    ],
+  };
+};
+
+/**
+ * A shell card of `n` requests of one step (#138): each its whole command, the first 200 as the
+ * host posts them, and of all how many run more and how many are not available.
+ */
+export const shellCard = (n: number, extra: Partial<ViewPending> = {}): ViewPending => {
+  const commands = Array.from({ length: Math.min(n, 200) }, (_, index) => shellCommand(index));
+  const count = (rest: number) => Math.floor((n + 2 - rest) / 3);
+  return {
+    id: 'per_x1',
+    kind: 'permission',
+    text: 'shell export N=0; npm run task-0',
+    key: 'card-shell',
+    action: 'shell',
+    targets: Array.from(
+      { length: Math.min(n, 200) },
+      (_, index) => `npm run task-${String(index)}`,
+    ),
+    ...(n > 200 ? { moreTargets: n - 200, moreCommands: n - 200 } : {}),
+    commands,
+    commandsAlso: count(0),
+    ...(count(1) > 0 ? { commandsMissing: count(1) } : {}),
+    ...(n > 1
+      ? { group: Array.from({ length: n - 1 }, (_, index) => `per_x${String(index + 2)}`) }
+      : {}),
+    ...extra,
+  };
+};
+
+/**
+ * One shell request whose command is about 3000 characters, with hidden characters (#138): a bidi
+ * control and a zero-width space in what runs besides, a line break between two commands; in a
+ * folder of its own.
+ */
+export const LONG_COMMAND: ViewPending = {
+  ...card(1),
+  text: `shell export PAYLOAD=${'x'.repeat(170)}`,
+  commands: [
+    {
+      workdir: '/tmp/work',
+      parts: [
+        { text: `export PAYLOAD=${LONG_WORD.repeat(15).slice(0, 2950)}`, kind: 'also' },
+        { text: '; ' },
+        { text: 'npm run task-1', kind: 'asked' },
+        { text: '\n' },
+        { text: 'echo \u202Etxt.exe\u200B', kind: 'also' },
+      ],
+    },
+  ],
+  commandsAlso: 1,
+};
+
 /** A path of about 120 characters that wraps in the list. */
 const deepPath = (index: number) =>
   `packages/${'nested-directory/'.repeat(6)}component-${String(index)}/index.test.ts`;
@@ -622,6 +710,11 @@ export const MANY_PENDING: { label: string; pending: ViewPending[] }[] = [
     ],
   },
   { label: '1000 reads of one step', pending: [readCard(1000)] },
+  // The whole commands of shell cards (#138): one, 30 and 1000 requests, a long one.
+  { label: 'a shell card of one command that runs more than asked', pending: [shellCard(1)] },
+  { label: 'a shell card of 30 commands', pending: [shellCard(30)] },
+  { label: 'one command of 3000 characters with hidden characters', pending: [LONG_COMMAND] },
+  { label: 'a shell card of 1000 commands', pending: [shellCard(1000)] },
   { label: 'steps, tools and a subagent mixed', pending: MIXED },
 ];
 

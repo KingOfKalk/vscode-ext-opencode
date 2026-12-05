@@ -793,8 +793,200 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
         expect(card?.canSave).toBe(true);
         expect(card?.patterns).toHaveLength(200);
         expect(card?.morePatterns).toBe(50 * 1000 - 200);
-        // Small to post: far less than the 50 000 targets and patterns would be.
-        expect(JSON.stringify(card).length).toBeLessThan(20_000);
+        // Small to post: far less than the 50 000 targets and patterns would be; the commands are
+        // not available here (no tool calls), and their resources share one list of 200 (#138).
+        expect(JSON.stringify(card).length).toBeLessThan(25_000);
+      });
+    });
+
+    describe('the whole command of a shell card (#138)', () => {
+      /**
+       * A shell request of `ses_a` and its tool call: `input` decoded (`session.tool.called`),
+       * `undefined` while it streams; `name` the tool's.
+       */
+      const shellAsked = (
+        store: SessionStore,
+        id: string,
+        resources: string[],
+        input: Json | undefined,
+        { name = 'shell', step }: { name?: string; step?: string } = {},
+      ) => {
+        const messageID = step ?? `msg_${id}`;
+        const base = { sessionID: 'ses_a', assistantMessageID: messageID };
+        const toolID = `call_${id}`;
+        store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
+        store.applyEvent(ev('session.tool.input.started', { ...base, id: toolID, name }));
+        if (input !== undefined) {
+          store.applyEvent(ev('session.tool.called', { ...base, id: toolID, input }));
+        }
+        store.applyEvent(
+          asked(id, { action: 'shell', resources, source: source(messageID, toolID) }),
+        );
+      };
+      const cardOf = (store: SessionStore, id: string) =>
+        (viewSession(store, input).pending ?? []).find((card) => card.id === id);
+
+      it('one command: the whole command, nothing besides; its name is the command', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['npm test'], { command: 'npm test' });
+        const card = cardOf(store, 'per_1');
+        expect(card?.commands).toEqual([{ parts: [{ text: 'npm test', kind: 'asked' }] }]);
+        expect(card?.commandsAlso).toBeUndefined();
+        expect(card?.commandsMissing).toBeUndefined();
+        expect(card?.text).toBe('shell npm test');
+        // The targets stay: what OpenCode asks about.
+        expect(card?.targets).toEqual(['npm test']);
+      });
+
+      it('what OpenCode leaves out (`export X=1;`, `cd sub &&`) runs besides; the name says the whole command', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['npm test'], { command: 'export X=1; npm test' });
+        shellAsked(store, 'per_2', ['ls'], { command: 'cd sub && ls' });
+        expect(cardOf(store, 'per_1')).toMatchObject({
+          text: 'shell export X=1; npm test',
+          targets: ['npm test'],
+          commands: [
+            {
+              parts: [
+                { text: 'export X=1', kind: 'also' },
+                { text: '; ' },
+                { text: 'npm test', kind: 'asked' },
+              ],
+            },
+          ],
+          commandsAlso: 1,
+        });
+        expect(cardOf(store, 'per_2')?.commands?.[0]?.parts).toEqual([
+          { text: 'cd sub', kind: 'also' },
+          { text: ' && ' },
+          { text: 'ls', kind: 'asked' },
+        ]);
+      });
+
+      it('a chain of 30 commands, every other one left out by OpenCode', () => {
+        const store = storeWith('T');
+        const commands = Array.from({ length: 30 }, (_, index) =>
+          index % 2 === 0 ? `export A${String(index)}=1` : `task-${String(index)}`,
+        );
+        const asked30 = commands.filter((_, index) => index % 2 === 1);
+        shellAsked(store, 'per_1', asked30, { command: commands.join(' && ') });
+        const [command] = cardOf(store, 'per_1')?.commands ?? [];
+        expect(command?.parts?.filter((part) => part.kind === 'also')).toHaveLength(15);
+        expect(command?.parts?.filter((part) => part.kind === 'asked')).toHaveLength(15);
+        expect(command?.parts?.map((part) => part.text).join('')).toBe(commands.join(' && '));
+      });
+
+      it('a command of 3000 characters is whole; one of 5000 is cut after 4000 and says how much more', () => {
+        const store = storeWith('T');
+        const long = `npm run ${'x'.repeat(2992)}`;
+        const longer = `export Y=${'y'.repeat(4991)}; npm test`;
+        shellAsked(store, 'per_1', [long], { command: long });
+        shellAsked(store, 'per_2', ['npm test'], { command: longer });
+        expect(cardOf(store, 'per_1')?.commands).toEqual([
+          { parts: [{ text: long, kind: 'asked' }] },
+        ]);
+        const [cut] = cardOf(store, 'per_2')?.commands ?? [];
+        expect(cut?.parts?.map((part) => part.text).join('')).toBe(longer.slice(0, 4000));
+        expect(cut?.more).toBe(longer.length - 4000);
+        // What is cut off still counts: the card says that more runs.
+        expect(cardOf(store, 'per_2')?.commandsAlso).toBe(1);
+      });
+
+      it('hidden characters are sent as they are, and a bidi control or a line break makes more run', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['npm test'], { command: 'npm test\u202E' });
+        shellAsked(store, 'per_2', ['npm test'], { command: 'npm test\nrm -rf x' });
+        // To the shell `test\u202E` is one word: not the `npm test` OpenCode asks about.
+        expect(cardOf(store, 'per_1')?.commands?.[0]?.parts).toEqual([
+          { text: 'npm test\u202E', kind: 'also' },
+        ]);
+        expect(cardOf(store, 'per_2')?.commands?.[0]?.parts).toEqual([
+          { text: 'npm test', kind: 'asked' },
+          { text: '\n' },
+          { text: 'rm -rf x', kind: 'also' },
+        ]);
+      });
+
+      it('the working directory of the call, as text', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['ls'], { command: 'ls', workdir: '/tmp' });
+        shellAsked(store, 'per_2', ['ls'], { command: 'ls', cwd: { path: 'x' } });
+        shellAsked(store, 'per_3', ['ls'], { command: 'ls', workdir: 'w'.repeat(5000) });
+        expect(cardOf(store, 'per_1')?.commands?.[0]?.workdir).toBe('/tmp');
+        expect(cardOf(store, 'per_2')?.commands?.[0]?.workdir).toBe('{\n  "path": "x"\n}');
+        expect(cardOf(store, 'per_3')?.commands?.[0]?.workdir).toHaveLength(4000);
+      });
+
+      it('not available: the input still streams, no tool call, another tool, `command` and `cmd` differ; the card shows the resources', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['npm test'], undefined);
+        store.applyEvent(asked('per_2', { action: 'shell', resources: ['ls'] }));
+        shellAsked(store, 'per_3', ['cat x'], { command: 'cat x' }, { name: 'custom' });
+        shellAsked(store, 'per_4', ['a'], { command: 'a', cmd: 'b' });
+        for (const [id, resource] of [
+          ['per_1', 'npm test'],
+          ['per_2', 'ls'],
+          ['per_3', 'cat x'],
+          ['per_4', 'a'],
+        ] as const) {
+          const card = cardOf(store, id);
+          expect(card?.commands, id).toEqual([{ resources: [resource] }]);
+          expect(card?.commandsMissing, id).toBe(1);
+          expect(card?.text, id).toBe(`shell ${resource}`);
+        }
+        // The input arrives: the card shows the command.
+        store.applyEvent(
+          ev('session.tool.called', {
+            sessionID: 'ses_a',
+            assistantMessageID: 'msg_per_1',
+            id: 'call_per_1',
+            input: { command: 'export X=1; npm test' },
+          }),
+        );
+        expect(cardOf(store, 'per_1')?.commands?.[0]?.parts).toHaveLength(3);
+        expect(cardOf(store, 'per_1')?.commandsMissing).toBeUndefined();
+      });
+
+      it('a card of several shows each request its own command; 0 resources; other tools have none', () => {
+        const store = storeWith('T');
+        shellAsked(store, 'per_1', ['npm test'], { command: 'npm test' }, { step: 'msg_g' });
+        shellAsked(store, 'per_2', ['ls'], { command: 'cd sub && ls' }, { step: 'msg_g' });
+        shellAsked(store, 'per_3', [], { command: 'cd sub' }, { step: 'msg_g' });
+        shellAsked(store, 'per_4', ['git status'], undefined, { step: 'msg_g' });
+        const card = cardOf(store, 'per_1');
+        expect(card?.group).toEqual(['per_2', 'per_3', 'per_4']);
+        expect(card?.commands).toEqual([
+          { parts: [{ text: 'npm test', kind: 'asked' }] },
+          {
+            parts: [
+              { text: 'cd sub', kind: 'also' },
+              { text: ' && ' },
+              { text: 'ls', kind: 'asked' },
+            ],
+          },
+          { parts: [{ text: 'cd sub', kind: 'also' }] },
+          { resources: ['git status'] },
+        ]);
+        expect(card).toMatchObject({ commandsAlso: 2, commandsMissing: 1 });
+        store.applyEvent(asked('per_r', { action: 'read', resources: ['.env'] }));
+        expect(cardOf(store, 'per_r')?.commands).toBeUndefined();
+      });
+
+      it('very large: a card of 1000 commands posts the first 200, counts all, and stays fast and small', () => {
+        const store = storeWith('T');
+        for (let index = 0; index < 1000; index++) {
+          const n = String(index);
+          const command = index % 2 === 0 ? `npm run t${n}` : `export N=${n}; npm run t${n}`;
+          shellAsked(store, `per_${n}`, [`npm run t${n}`], { command }, { step: 'msg_big' });
+        }
+        const started = performance.now();
+        const card = cardOf(store, 'per_0');
+        expect(performance.now() - started).toBeLessThan(500);
+        expect(card?.commands).toHaveLength(200);
+        expect(card?.moreCommands).toBe(800);
+        expect(card?.commandsAlso).toBe(500);
+        expect(card?.commands?.[1]?.parts?.[0]).toEqual({ text: 'export N=1', kind: 'also' });
+        expect(JSON.stringify(card).length).toBeLessThan(50_000);
       });
     });
 

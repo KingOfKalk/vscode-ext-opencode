@@ -213,6 +213,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.disclosure-icon',
     'chat.form-icon',
     'chat.permission-broad-icon',
+    'chat.permission-command-icon',
     'chat.permission-icon',
     'chat.status-icon',
     'chat.stop-icon',
