@@ -36,6 +36,7 @@ interface Manifest {
   displayName: string;
   description: string;
   publisher: string;
+  icon: string;
   version: string;
   license: string;
   main: string;
@@ -109,6 +110,7 @@ describe('package.json manifest', () => {
       '!package.nls.de.json',
       '!l10n/bundle.l10n.json',
       '!l10n/bundle.l10n.de.json',
+      '!media/icon.png',
       '!media/opencode.svg',
       '!docs/user-guide.md',
       '!README.md',
@@ -270,6 +272,25 @@ describe('Sessions view (SPEC-SES-01)', () => {
     expect(svg).toContain('currentColor');
     // One colour, no embedded images, scripts or outside references.
     expect(svg).not.toMatch(/<image|<script|href=|#[0-9a-f]{3,6}\b|rgb\(/i);
+    // The letters "OC" are drawn as shapes: no text, no font to depend on.
+    expect(svg).not.toMatch(/<text|font/i);
+    expect(svg).toMatch(/viewBox="0 0 24 24"/);
+  });
+
+  it('has an extension icon: a 128x128 PNG that is in the .vsix, drawn from media/icon.svg', () => {
+    expect(pkg.icon).toBe('media/icon.png');
+    const png = readFileSync(new URL('../../media/icon.png', import.meta.url));
+    // PNG signature, then the IHDR chunk: width and height as 32-bit big-endian numbers.
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(128);
+    expect(png.readUInt32BE(20)).toBe(128);
+    const source = readFileSync(new URL('../../media/icon.svg', import.meta.url), 'utf8');
+    expect(source).toMatch(/viewBox="0 0 24 24"/);
+    // Shapes only, no text and no outside references; the source stays out of the .vsix.
+    expect(source).not.toMatch(/<text|<image|<script|href=|font/i);
+    const ignore = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8');
+    expect(ignore).toContain('!media/icon.png');
+    expect(ignore).not.toContain('icon.svg');
   });
 
   it('has the view `opencode.sessions` named "Sessions" in the container', () => {

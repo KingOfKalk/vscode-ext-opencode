@@ -24,7 +24,7 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 
 **Traces:** FR-UI-06, FR-SES-08, FR-SES-01, FR-SUB-05
 
-- `contributes.viewsContainers.activitybar`: id `opencode`, title "OpenCode", icon `media/opencode.svg` (monochrome, theme-able). It opens in the Primary Sidebar.
+- `contributes.viewsContainers.activitybar`: id `opencode`, title "OpenCode", icon `media/opencode.svg` (monochrome, theme-able): the letters "OC" drawn as stroked shapes (no text, no font) on the 24x24 grid of the codicons, 1.5 px stroke, `currentColor`, without a box so the letters stay legible at 16 px. It opens in the Primary Sidebar. The extension's own icon (`icon` in `package.json`, shown in the Extensions view) is `media/icon.png`, 128x128, the same letters in white on a rounded square in a mid-tone slate blue (`#4a5a78`) that reads on light and dark backgrounds; `media/icon.svg` is its source and `scripts/render-icons.sh` renders the PNG with the Chromium of the Playwright container (`--preview <out.png>` draws both icons at several sizes on light and dark backgrounds).
 - `contributes.views.opencode`: `opencode.sessions` "Sessions" (`TreeView`).
 - **Content:** root sessions of the workspace folder in use (SPEC-INST-12), sorted: working and waiting sessions first, then all others by last activity (`time.updated`) descending. Child sessions appear as children of their parent (FR-SUB-05, SPEC-SUB-02), sorted by start time.
 - **Row:** label = title; description = relative time of last activity ("5 min ago", localized); icon = display status (SPEC-API-06) with a distinct codicon and color per status; tooltip (Markdown) = title, status, last activity (absolute), model, agent, modes, folder.
