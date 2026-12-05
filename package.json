@@ -213,6 +213,15 @@
         }
       }
     },
+    "icons": {
+      "opencode-icon": {
+        "description": "OpenCode",
+        "default": {
+          "fontPath": "./media/opencode.woff",
+          "fontCharacter": "\\E001"
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {

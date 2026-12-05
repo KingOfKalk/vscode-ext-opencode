@@ -55,6 +55,7 @@ export const REQUIRED_FILES = [
   'extension/l10n/bundle.l10n.json',
   'extension/l10n/bundle.l10n.de.json',
   'extension/media/icon.png',
+  'extension/media/opencode.woff',
   'extension/media/opencode.svg',
   'extension/docs/user-guide.md',
   'extension/dist/extension.js',

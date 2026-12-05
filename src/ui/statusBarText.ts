@@ -10,8 +10,8 @@ import {
   untrustedMessage,
 } from '../instance/messages';
 
-/** The codicon in front of the text; the product icon `opencode-icon` of SPEC-SES-03 comes with the icon assets. */
-export const ICON = '$(hubot)';
+/** The product icon in front of the text: the "OC" glyph of `contributes.icons` (`media/opencode.woff`, SPEC-SES-03). */
+export const ICON = '$(opencode-icon)';
 
 /** One row of the tooltip's table (SPEC-SES-03, FR-UI-11). */
 export interface SummaryLine {

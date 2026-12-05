@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { minimumVersion } from '../../scripts/vscode.mjs';
 import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEW_TYPES, VIEWS } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
+import { ICON } from '../../src/ui/statusBarText';
 
 interface Command {
   command: string;
@@ -49,6 +50,10 @@ interface Manifest {
   contributes: {
     commands: Command[];
     configuration: { title: string; properties: Record<string, Setting> };
+    icons: Record<
+      string,
+      { description: string; default: { fontPath: string; fontCharacter: string } }
+    >;
     viewsContainers: { activitybar: { id: string; title: string; icon: string }[] };
     views: Record<string, { id: string; name: string }[]>;
     viewsWelcome: WelcomeEntry[];
@@ -111,6 +116,7 @@ describe('package.json manifest', () => {
       '!l10n/bundle.l10n.json',
       '!l10n/bundle.l10n.de.json',
       '!media/icon.png',
+      '!media/opencode.woff',
       '!media/opencode.svg',
       '!docs/user-guide.md',
       '!README.md',
@@ -291,6 +297,32 @@ describe('Sessions view (SPEC-SES-01)', () => {
     const ignore = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8');
     expect(ignore).toContain('!media/icon.png');
     expect(ignore).not.toContain('icon.svg');
+  });
+
+  it('contributes the product icon `opencode-icon` of the Status Bar item from a woff that is in the .vsix', () => {
+    // `contributes.icons` exists since VS Code 1.54.
+    const [major, minor] = minimumVersion(pkg.engines.vscode).split('.').map(Number);
+    expect(major === 1 && (minor ?? 0) >= 54).toBe(true);
+    expect(pkg.contributes.icons).toEqual({
+      'opencode-icon': {
+        description: 'OpenCode',
+        default: { fontPath: './media/opencode.woff', fontCharacter: '\\E001' },
+      },
+    });
+    // The font file: a WOFF (signature "wOFF"), packaged; its glyph source is not.
+    const woff = readFileSync(new URL('../../media/opencode.woff', import.meta.url));
+    expect(woff.subarray(0, 4).toString('latin1')).toBe('wOFF');
+    const ignore = readFileSync(new URL('../../.vscodeignore', import.meta.url), 'utf8');
+    expect(ignore).toContain('!media/opencode.woff');
+    expect(ignore).not.toContain('glyphs');
+    // The item uses it by that ID, in every state.
+    expect(ICON).toBe('$(opencode-icon)');
+    // The glyph is a filled outline (a font glyph cannot be a stroke), no text or reference.
+    const glyph = readFileSync(
+      new URL('../../media/glyphs/opencode-icon.svg', import.meta.url),
+      'utf8',
+    );
+    expect(glyph).not.toMatch(/<text|<image|<script|href=|font|stroke/i);
   });
 
   it('has the view `opencode.sessions` named "Sessions" in the container', () => {
