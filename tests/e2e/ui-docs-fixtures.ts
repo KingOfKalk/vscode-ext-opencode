@@ -627,8 +627,9 @@ export const PERMISSION_DENY_STEP: Step[] = [
           action: 'read',
           targets: ['.env', '.env.local'],
           canSave: undefined,
-          canGrant: undefined,
-          patterns: undefined,
+          // "Allow for this session" of `*`, with its warning (#86).
+          patterns: ['*'],
+          broad: ['*'],
           step: [{ id: 'per_4', action: 'shell', text: 'shell cat .env.test' }],
         }),
       ]),

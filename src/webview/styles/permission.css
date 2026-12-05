@@ -226,12 +226,15 @@
   overflow-wrap: anywhere;
 }
 
-/* While a step is open, what the card asks for stays in view, greyed (#135). */
+/*
+ * While a step is open, what the card asks for stays in view, greyed (#135). A warning keeps its
+ * icon in the warning colour; its text greys with the rest.
+ */
 .oc-card-content[aria-disabled='true'] {
   color: var(--vscode-descriptionForeground);
 
   & .oc-card-warning-text {
-    color: inherit;
+    color: var(--vscode-descriptionForeground);
   }
 }
 
