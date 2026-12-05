@@ -2,7 +2,7 @@
 // VS Code made (kept in the workspace state, read back as untrusted: validated and capped), the
 // broker's `allowForSession`, and the automatic `once` replies of the requests a grant covers, with
 // a real session store, the real broker, modes, grants and responder, and a fake client.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionReplyBody, UpdateSessionBody } from '../../src/api/client';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
@@ -798,6 +798,70 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     expect(replies()).toEqual([]);
     const ids = Array.from({ length: 1001 }, (_, i) => `per_x${String(i)}`);
     expect((await broker.allowForSession('ses_a', ids)).ok).toBe(false);
+  });
+
+  describe('a card that does not list every request it answers (issue 135)', () => {
+    const notOffered = {
+      ok: false,
+      error: 'Allow for this session is not offered for this request.',
+    };
+    const ids = (count: number) => Array.from({ length: count }, (_, i) => `per_${String(i + 1)}`);
+
+    it('0, 1 and n: up to 200 requests on the card, it goes', async () => {
+      snapshot(sessions());
+      startAll();
+      // 0: nothing pending.
+      expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual({ ok: true });
+      expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+      // 1, then 200 on one card: all of them listed.
+      ask('per_0');
+      expect(await broker.allowForSession('ses_a', ['per_0'])).toEqual({ ok: true });
+      expect(grants.count('ses_a')).toEqual({ actions: 1, patterns: 1 });
+      const lint = { resources: ['npm run lint'], save: ['npm run lint *'], step: 'msg_s' };
+      for (const id of ids(200)) ask(id, lint);
+      expect(await broker.allowForSession('ses_a', ids(200))).toEqual({ ok: true });
+      await flush();
+      expect(grants.count('ses_a')).toEqual({ actions: 1, patterns: 2 });
+      expect(replies()).toEqual(['per_0 once', ...ids(200).map((id) => `${id} once`)]);
+    });
+
+    it('more than 200: refused, whichever of its requests it names; nothing sent, no grant', async () => {
+      snapshot(sessions());
+      startAll();
+      auto = false;
+      for (const id of ids(201)) ask(id, { step: 'msg_s' });
+      for (const named of [ids(201), ['per_1'], ['per_201'], ids(200)]) {
+        expect(await broker.allowForSession('ses_a', named)).toEqual(notOffered);
+      }
+      expect(sent).toEqual([]);
+      expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+      expect(pendingIDs()).toEqual(ids(201));
+    });
+
+    it('249 times `npm run lint` and, not shown, `export X=1; npm run lint`: no grant allows it', async () => {
+      snapshot(sessions());
+      startAll();
+      auto = false;
+      const lint = { resources: ['npm run lint'], save: ['npm run lint *'], step: 'msg_s' };
+      for (const id of ids(249)) ask(id, lint);
+      ask('per_250', { ...lint, input: { command: 'export X=1; npm run lint' } });
+      expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual(notOffered);
+      expect(await broker.allowForSession('ses_a', [...ids(249), 'per_250'])).toEqual(notOffered);
+      expect(sent).toEqual([]);
+      expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+    });
+
+    it('a reply refused before any goes makes no grant', async () => {
+      snapshot(sessions());
+      startAll();
+      ask('per_1');
+      const refusal = { ok: false as const, error: 'refused' };
+      const replyAll = vi.spyOn(broker, 'replyAll').mockResolvedValue(refusal);
+      expect(await broker.allowForSession('ses_a', ['per_1'])).toEqual(refusal);
+      expect(replyAll).toHaveBeenCalledWith('ses_a', ['per_1'], 'once');
+      expect(grants.count('ses_a')).toEqual({ actions: 0, patterns: 0 });
+      expect(sent).toEqual([]);
+    });
   });
 
   it('sessions: the 51st session with a grant makes the one granted to longest ago go; the workspace state stays capped', () => {

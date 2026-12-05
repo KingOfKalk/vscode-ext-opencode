@@ -22,6 +22,7 @@ import {
   LONG_TAIL_COMMAND,
   QUESTION,
   readCard,
+  savingCard,
   type Step,
 } from './fixtures';
 
@@ -612,8 +613,11 @@ export const PERMISSION_GROUP: Step[] = [
   },
 ];
 
-/** Deny of a card whose step has other requests: the confirmation. */
-export const PERMISSION_CONFIRM: Step[] = [
+/**
+ * The deny step of a card whose step has other requests (#135): in place of the buttons, the
+ * requests it denies, the feedback typed, "Deny" and Cancel; what the card asks for greyed.
+ */
+export const PERMISSION_DENY_STEP: Step[] = [
   send(
     'a card and another request of its step',
     init({
@@ -637,12 +641,87 @@ export const PERMISSION_CONFIRM: Step[] = [
     }),
   ),
   {
-    label: 'Deny was clicked',
+    label: 'Deny... was clicked and feedback typed',
     act: async (page) => {
       const first = page.locator('[data-oc-id="chat.permission-card"]').first();
+      await first.getByRole('button', { name: 'Deny...' }).click();
       await first.getByRole('textbox').fill('Not these files.');
-      await first.getByRole('button', { name: /^Deny/ }).click();
-      await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
+      await expect(page.locator('[data-oc-id="chat.permission-deny-send"]')).toHaveText('Deny');
+      // The whole step in view, its buttons too.
+      await page.locator('[data-oc-id="chat.permission-deny-actions"]').scrollIntoViewIfNeeded();
+      // The mouse away from the step: nothing in it hovered.
+      await page.mouse.move(0, 0);
+    },
+  },
+];
+
+/**
+ * "Allow all" of a shell card of 203 requests, which lists 200 commands (#135): its confirmation in
+ * place of the buttons.
+ */
+export const PERMISSION_ALLOW_CONFIRM: Step[] = [
+  send(
+    'a shell card of 203 requests',
+    init({
+      session: waiting([
+        card(1, {
+          text: 'shell npm run task-0',
+          key: 'card-shell',
+          group: Array.from({ length: 202 }, (_, index) => `per_${String(index + 2)}`),
+          targets: Array.from({ length: 200 }, (_, index) => `npm run task-${String(index)}`),
+          moreTargets: 3,
+          unlisted: 3,
+          patterns: undefined,
+          canGrant: undefined,
+          canSave: undefined,
+          commands: Array.from({ length: 200 }, (_, index) =>
+            hostCommand([`npm run task-${String(index)}`], {
+              command: `npm run task-${String(index)}`,
+            }),
+          ),
+          moreCommands: 3,
+        }),
+      ]),
+      messages: [
+        user('msg_1', 'Run all tasks'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Allow all was clicked',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.permission-allow-all"]').click();
+      await expect(page.locator('[data-oc-id="chat.permission-allow-confirm"]')).toBeVisible();
+      // The mouse away from the confirmation: its Allow all is at rest.
+      await page.mouse.move(0, 0);
+    },
+  },
+];
+
+/**
+ * Save of a card of 205 reads with a pattern each, which lists 200 patterns and 200 targets (issue
+ * 135): its confirmation in place of the buttons.
+ */
+export const PERMISSION_SAVE_CONFIRM: Step[] = [
+  send(
+    'a card of 205 reads that saves 205 patterns',
+    init({
+      session: waiting([savingCard(205)]),
+      messages: [
+        user('msg_1', 'Read the sources'),
+        assistant('msg_2', [bashWaiting], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Save was clicked',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.permission-save"]').click();
+      await expect(page.locator('[data-oc-id="chat.permission-save-confirm"]')).toBeVisible();
+      await page.locator('[data-oc-id="chat.permission-save-confirm"]').scrollIntoViewIfNeeded();
+      // The mouse away from the confirmation: its Save all is at rest.
+      await page.mouse.move(0, 0);
     },
   },
 ];
@@ -749,6 +828,33 @@ export const FORM_CARD: Step[] = [
     act: async (page) => {
       await page.locator('[data-oc-id="chat.form-submit"]').click();
       await expect(page.locator('[data-oc-id="chat.form-field-error"]')).toBeVisible();
+    },
+  },
+];
+
+/**
+ * The dismiss step of the questions (#135): in place of Submit, the reason field, its hint,
+ * "Dismiss and stop" and Cancel; the questions greyed and not editable.
+ */
+export const FORM_DISMISS_STEP: Step[] = [
+  send(
+    'questions wait',
+    init({
+      session: session({ ...WORKING, pending: [QUESTION] }),
+      messages: [
+        user('msg_1', 'Fix it'),
+        assistant('msg_2', [text('Working on it.')], { streaming: true }),
+      ],
+    }),
+  ),
+  {
+    label: 'Dismiss... was clicked',
+    act: async (page) => {
+      await page.getByRole('button', { name: 'Dismiss...' }).click();
+      await expect(page.locator('[data-oc-id="chat.form-reason"]')).toBeFocused();
+      // The whole step in view, its buttons too; the questions above it scroll.
+      await page.locator('[data-oc-id="chat.form-dismiss-actions"]').scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
     },
   },
 ];

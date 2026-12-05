@@ -278,7 +278,7 @@ The count and the cards of the requests that wait (30 here: the cards scroll).
 
 ### Permission cards
 
-One card with every part, the whole command of a shell request, a long one, one card for several shell commands, one card for several requests, the deny confirmation and a reply on its way.
+One card with every part, the whole command of a shell request, a long one, one card for several shell commands, one card for several requests, the deny step, the confirmations of "Allow all" and Save, and a reply on its way.
 
 ![A permission card with every part, asked by a subagent: its command not available, no Save](ui/permission-card.png)
 
@@ -290,18 +290,23 @@ One card with every part, the whole command of a shell request, a long one, one 
 
 ![One card for 203 requests, with Allow all and the targets cut after 200](ui/permission-group.png)
 
-![The deny confirmation](ui/permission-confirm.png)
+![The deny step of a card whose step has another request, feedback typed](ui/permission-deny-step.png)
+
+![The confirmation of "Allow all" on a shell card of 203 requests that lists 200 commands](ui/permission-allow-confirm.png)
+
+![The confirmation of Save on a card of 205 patterns that lists 200](ui/permission-save-confirm.png)
 
 ![A card whose reply is on its way](ui/permission-sending.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (on a shell card with ", runs more than OpenCode asks about" or ", full command not available" where that is so, #138; with ", from subagent X" for a subagent's request; hidden characters as escapes), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. States: a deny of its step waits for the confirmation, or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `confirming` |
+| `chat.permission-card` | Permission card | pending cards, one per permission request of the session or a subagent, in arrival order; the requests of one session, step and tool share one card, up to 1000 (#98) | a group named "Permission needed: …" (on a shell card with ", runs more than OpenCode asks about" or ", full command not available" where that is so, #138; with ", from subagent X" for a subagent's request; hidden characters as escapes), for a card of several requests "Permission needed: N requests: tool"; `opencode.pending.focusNext` moves the focus to it; inert while not connected. A card of several stays while its requests settle one by one. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. Escape in the card never denies. States: its deny step is open (`denying`), a confirmation of "Allow all" or Save is open (`confirming`, #135), or an answer to one of its requests is on its way or waits for its turn (until OpenCode says it is settled) | `sending`, `denying`, `confirming` |
 | `chat.permission-heading` | Card heading | permission card | the tool, the count of a card of several, and who asks | – |
 | `chat.permission-icon` | Card icon | card heading | a shield, in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
 | `chat.permission-action` | Card tool | card heading | the tool that asks (shell, edit, read, ...); hidden characters as escapes | – |
 | `chat.permission-count` | Card count | card heading, on a card of several requests | "N requests" (#98) | – |
 | `chat.permission-subagent` | Card subagent | card heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03); hidden characters of its name as escapes | – |
+| `chat.permission-content` | Card content | permission card, below the heading | what the card asks for: the commands or targets, the patterns and the broad pattern warning. While a step of the card is open, it stays in view, greyed, and is still read and scrolled (#135) | `greyed` |
 | `chat.permission-targets-label` | Targets label | permission card, not on a shell card (it has the commands label) | "Asks for"; names the targets | – |
 | `chat.permission-targets` | Targets | permission card, not on a shell card (it has the commands) | what the requests of the card ask for: commands, files, URLs, in order, the first 200 (then "and N more"); after 5 lines it scrolls, and is then one tab stop (#98) | – |
 | `chat.permission-target` | Target | targets | one target, as OpenCode sent it; a long one wraps anywhere, hidden characters show as escapes | – |
@@ -332,42 +337,55 @@ One card with every part, the whole command of a shell request, a long one, one 
 | `chat.permission-broad-icon` | Warning icon | broad pattern warning | a warning sign in the list warning colour (`--vscode-list-warningForeground`, else `--vscode-editorWarning-foreground`), 3:1 on the pending area | – |
 | `chat.permission-broad-text` | Warning text | broad pattern warning | the text of the warning, in the foreground colour | – |
 | `chat.permission-broad-pattern` | Broad pattern | broad pattern warning text | a pattern as inline code, isolated from the text direction around it (`unicode-bidi: isolate`), several separated by commas | – |
-| `chat.permission-actions` | Card actions | permission card | the answers | – |
-| `chat.permission-allow-once` | Allow once | card actions, on a card of one request | allows this request only: runs `opencode.pending.allowOnce` | – |
-| `chat.permission-allow-all` | Allow all | card actions, on a card of several requests, in place of Allow once | "Allow all (N)": allows each request of the card once (never "always"); those settled meanwhile are skipped, a partial failure names how many were not answered: runs `opencode.pending.allowOnce` with the card's requests (#98) | – |
-| `chat.permission-allow-session` | Allow for this session | card actions, where every request of the card offers it: it has patterns (`save`, else its targets if they have no wildcard), at most 200 on the card, none longer than 4000 characters; for shell only exact commands or literal words and a trailing ` *` (`npm test *`); never for `external_directory` | "Allow for this session", with more than one pattern "Allow for this session (3 patterns)"; allows the requests of the card once and from then on, without a card, every request of the same session and tool whose targets the listed patterns all cover (a shell request only if it is its whole command), each with the note "Allowed for this session: <target>"; never "always", never in other sessions, subagents included; described by the session hint and the broad pattern warning; inert for 0.75 s after the card appeared or its requests or patterns changed: runs `opencode.pending.allowForSession` (#86) | `settling` |
-| `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*`, not on a shell card whose command runs more than OpenCode asks about or is not available (#138; the host refuses it too), on a card of several only if every request offers it | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave` | – |
-| `chat.permission-feedback` | Feedback | card actions | optional feedback for the agent, sent with Deny; Enter denies with it, Shift+Enter is a new line | – |
-| `chat.permission-deny` | Deny | card actions | "Deny and stop" without feedback (the turn ends), "Deny with feedback" with it (the agent goes on): runs `opencode.pending.deny`; denies every request of the card, and asks first when its step has pending requests of another tool too; a step of more than 1000 requests cannot be denied at once, and the action error says so (#98) | – |
-| `chat.permission-deny-hint` | Deny hint | card actions | what Deny does with and without feedback (on a subagent's card: the subagent's turn); describes Deny | – |
+| `chat.permission-actions` | Card actions | permission card, while no step is open | the answers, the main one first: Allow once (or Allow all), the only primary button, then Allow for this session and Save for this project, and Deny... last, at the row's end (#135) | – |
+| `chat.permission-allow-once` | Allow once | card actions, on a card of one request | allows this request only: runs `opencode.pending.allowOnce`. Where the card does not show all its targets (more than 200), it opens the confirmation of "Allow all" first (#135) | – |
+| `chat.permission-allow-all` | Allow all | card actions, on a card of several requests, in place of Allow once | "Allow all (N)": allows each request of the card once (never "always"); those settled meanwhile are skipped, a partial failure names how many were not answered: runs `opencode.pending.allowOnce` with the card's requests (#98). On a card that does not show every request it allows (a shell card of more than 200 requests lists 200 commands, another card 200 targets) it opens the confirmation of "Allow all" first; the host refuses such an "Allow all" without it, from every path (#135) | – |
+| `chat.permission-allow-session` | Allow for this session | card actions, where every request of the card offers it: it has patterns (`save`, else its targets if they have no wildcard), at most 200 on the card, none longer than 4000 characters; only on a card that shows every request it answers (at most 200 commands or targets, #135); for shell only exact commands or literal words and a trailing ` *` (`npm test *`); never for `external_directory` | "Allow for this session", with more than one pattern "Allow for this session (3 patterns)"; allows the requests of the card once and from then on, without a card, every request of the same session and tool whose targets the listed patterns all cover (a shell request only if it is its whole command), each with the note "Allowed for this session: <target>"; never "always", never in other sessions, subagents included; described by the session hint and the broad pattern warning; inert for 0.75 s after the card appeared or its requests or patterns changed: runs `opencode.pending.allowForSession` (#86) | `settling` |
+| `chat.permission-save` | Save for this project | card actions; not for edits nor when a pattern is `*`, not on a shell card whose command runs more than OpenCode asks about or is not available (#138; the host refuses it too), on a card of several only if every request offers it | allows it and saves the patterns in OpenCode for the whole project (its tooltip says so): runs `opencode.pending.allowAndSave`. On a card whose patterns end in "and N more", or that does not show every request it answers, it opens the confirmation of Save first; the host refuses such a Save without it, from every path (#135) | – |
+| `chat.permission-deny` | Deny... | card actions, last | opens the deny step in place of the card actions (#135); sends nothing. A step of more than 1000 requests cannot be denied at once: the step does not open, and the action error says so (#98) | – |
 | `chat.permission-session-hint` | Session hint | card actions, where "Allow for this session" is offered | "For this session until it ends: other sessions, its subagents included, still ask.", for a shell pattern that ends in ` *` also "A pattern that ends in * allows the command with any arguments."; describes "Allow for this session" (#86) | – |
-| `chat.permission-confirm` | Deny confirmation | permission card, in place of the actions | a group named "Deny all N requests of this step?"; Escape or Cancel closes it, the focus back on Deny | – |
-| `chat.permission-confirm-text` | Confirmation text | deny confirmation | "Deny all N requests of this step?" | – |
-| `chat.permission-step` | Step | deny confirmation | the requests a deny settles: the card ("N requests: tool" for a card of several), then the other requests of the step; scrolls as the targets do | – |
+| `chat.permission-deny-step` | Deny step | permission card, in place of the card actions, after Deny... | a group named by its heading; the feedback field takes the focus when it opens; Cancel or Escape closes it, the focus back on Deny..., the feedback kept until the card goes (also while the chat editor is hidden). One `reject` denies every pending request of the step (SPEC-PERM-08), so this is the one place to deny them: where the step has requests on other cards too, it lists them (#135) | – |
+| `chat.permission-deny-heading` | Deny heading | deny step | "Deny this request", "Deny these N requests" on a card of several, "Deny all N requests of this step" where the step has requests on other cards too; names the step | – |
+| `chat.permission-step` | Step | deny step, where the step has pending requests on other cards | the requests a deny settles: the card ("N requests: tool" for a card of several), then the other requests of the step; scrolls as the targets do | – |
 | `chat.permission-step-item` | Step request | step | the card, then the other requests of the step per tool: one request by its text, several as "N requests: tool" (#98) | – |
-| `chat.permission-confirm-actions` | Confirmation actions | deny confirmation | Deny all and Cancel | – |
-| `chat.permission-deny-all` | Deny all | confirmation actions | denies the request and so the others of its step: runs `opencode.pending.deny` with the confirmed count | – |
-| `chat.permission-confirm-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Deny; nothing goes to the host | – |
+| `chat.permission-feedback-label` | Feedback label | deny step | "Feedback for the agent (optional)"; names the feedback field | – |
+| `chat.permission-feedback` | Feedback | deny step | optional feedback for the agent, sent with Deny, at most 10,000 characters; Enter denies with it, Shift+Enter is a new line; read-only while the answer is on its way | – |
+| `chat.permission-deny-hint` | Deny hint | deny step, below the feedback | "Without feedback the turn stops." or, with feedback typed, "The agent gets your feedback and goes on." (on a subagent's card: the subagent's turn); describes the feedback field and Deny | – |
+| `chat.permission-deny-actions` | Deny step actions | deny step | Deny and Cancel | – |
+| `chat.permission-deny-send` | Deny | deny step actions | "Deny and stop" without feedback (the turn ends), "Deny" with it (the agent goes on): runs `opencode.pending.deny` with the requests of the step the user saw; the host refuses it if they are no longer the step. Inert for 0.75 s after the step opened or its requests changed (#135) | `settling` |
+| `chat.permission-deny-cancel` | Cancel | deny step actions | closes the deny step, the focus back on Deny...; nothing goes to the host | – |
+| `chat.permission-allow-confirm` | Allow all confirmation | permission card, in place of the card actions, after Allow all (or Allow once) on a card that does not show every request it allows | a group named by its text; Cancel takes the focus when it opens (Enter there allows nothing); Cancel or Escape closes it, the focus back on Allow all; it closes by itself when the card shows every request again, the focus then on the card, never on an answer (#135) | – |
+| `chat.permission-allow-confirm-text` | Confirmation text | Allow all confirmation | "N commands are not shown. Allow all anyway?" on a shell card, "N requests are not shown. Allow all anyway?" on another ("1 command is not shown. …", "1 request is not shown. …"); on a card of one request "N targets are not shown. Allow anyway?" ("1 target is not shown. …"), N the targets it does not show; else N the requests the card does not show when the confirmation opened or its requests last changed | – |
+| `chat.permission-allow-confirm-actions` | Confirmation actions | Allow all confirmation | Allow all and Cancel | – |
+| `chat.permission-allow-confirmed` | Allow all | confirmation actions | "Allow all N" ("Allow once" on a card of one request): allows once each request the confirmation shows, N of them, never one that came later: runs `opencode.pending.allowOnce` with those requests and the confirmation (#135). Inert for 0.75 s after the confirmation opened or its requests changed | `settling` |
+| `chat.permission-allow-cancel` | Cancel | confirmation actions | closes the confirmation, the focus back on Allow all; nothing goes to the host | – |
+| `chat.permission-save-confirm` | Save confirmation | permission card, in place of the card actions, after Save for this project on a card whose patterns end in "and N more" or that does not show every request it answers | a group named by its text; Cancel takes the focus when it opens (Enter there saves nothing); Cancel or Escape closes it, the focus back on Save for this project; it closes by itself when the card shows all again, the focus then on the card (#135) | – |
+| `chat.permission-save-confirm-text` | Save confirmation text | Save confirmation | "N patterns are not shown." where the patterns end in "and N more", "N commands are not shown." or "N requests are not shown." where requests are not shown ("N targets are not shown." on a card of one request), then "Save anyway?" ("1 pattern is not shown. …" for one), as when the confirmation opened or its requests last changed | – |
+| `chat.permission-save-confirm-actions` | Save confirmation actions | Save confirmation | Save all and Cancel | – |
+| `chat.permission-save-confirmed` | Save all | Save confirmation actions | "Save all N" ("Save for this project" on a card of one request): allows and saves each request the confirmation shows, N of them, never one that came later: runs `opencode.pending.allowAndSave` with those requests and the confirmation (#135). Inert for 0.75 s after the confirmation opened or its requests changed | `settling` |
+| `chat.permission-save-cancel` | Cancel | Save confirmation actions | closes the confirmation, the focus back on Save for this project; nothing goes to the host | – |
 | `chat.permission-sending` | Sending | permission card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 
 ### Form cards
 
-The questions of the `question` tool while OpenCode retries by itself, a form of a subagent with every type of field and an error at a field, and answers on their way (SPEC-PERM-05).
+The questions of the `question` tool while OpenCode retries by itself, a form of a subagent with every type of field and an error at a field, the dismiss step, and answers on their way (SPEC-PERM-05).
 
 ![Questions waiting, with the retry countdown](ui/form-questions.png)
 
 ![A form card with every type of field and an error](ui/form-card.png)
 
+![The dismiss step of the questions, no reason typed](ui/form-dismiss-step.png)
+
 ![Questions whose answers are on their way](ui/form-sending.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.form-card` | Form card | pending cards, one per form (the questions of a `question` call, or a form an MCP server asks for) of the session or a subagent, in arrival order with the permission cards | a group named "Question waiting: …" (with ", from subagent X" for a subagent's form); `opencode.pending.focusNext` moves the focus to it; Submit and Dismiss inert while not connected. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. Escape never dismisses it. State: its answer is on its way, or waits until OpenCode says it is settled | `sending` |
+| `chat.form-card` | Form card | pending cards, one per form (the questions of a `question` call, or a form an MCP server asks for) of the session or a subagent, in arrival order with the permission cards | a group named "Question waiting: …" (with ", from subagent X" for a subagent's form); `opencode.pending.focusNext` moves the focus to it; Submit, Dismiss... and the dismiss step's Dismiss inert while not connected. When it goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. Escape in the card never dismisses it. States: its dismiss step is open (`dismissing`, #135), or its answer is on its way, or waits until OpenCode says it is settled | `sending`, `dismissing` |
 | `chat.form-heading` | Form heading | form card | the title and who asks | – |
 | `chat.form-icon` | Form icon | form heading | a speech bubble, in the colour of the permission card's shield | – |
 | `chat.form-title` | Form title | form heading | "Questions" for the `question` tool, else the form's title | – |
 | `chat.form-subagent` | Form subagent | form heading | "from subagent X": a subagent asks, answered from its parent's card (SPEC-SUB-03) | – |
-| `chat.form-fields` | Fields | form card | the fields in order, the first 100 (then "and N more"); a field whose `when` does not hold is not shown, and shows as soon as it holds (AC-2) | – |
+| `chat.form-fields` | Fields | form card | a fieldset of the fields in order, the first 100 (then "and N more"); a field whose `when` does not hold is not shown, and shows as soon as it holds (AC-2). While the dismiss step is open it is disabled: the fields stay in view, greyed and not editable, their answers kept (#135) | – |
 | `chat.form-field` | Field | fields | one field: its label, description, control and error. State: the answer cannot go as it is (Submit checked it, or OpenCode refused it); it takes the focus, and its control is `aria-invalid` and described by the error | `invalid` |
 | `chat.form-label` | Field label | field, or the legend of a choice | the field's title (of a question, its header), else its key; names the control | – |
 | `chat.form-required` | Required | field label | "(required)"; the control is `aria-required` | – |
@@ -384,14 +402,20 @@ The questions of the `question` tool while OpenCode retries by itself, a form of
 | `chat.form-own-text` | Own answer | choices that take one (a question always does) | "Own answer": typed instead of a choice (one answer) or besides the choices (several); typing chooses it; Enter submits | – |
 | `chat.form-external` | External field | field of type `external` | answered outside the chat editor: its title, description and link | – |
 | `chat.form-external-note` | External note | external field | "Answered outside the chat editor." | – |
-| `chat.form-link` | External link | external field, if its URL is http(s) | opens the URL through VS Code, which asks first for a site the user has not trusted | – |
+| `chat.form-link` | External link | external field, if its URL is http(s) | opens the URL through VS Code, which asks first for a site the user has not trusted; while the dismiss step is open it is text and opens nothing (#135) | – |
 | `chat.form-field-error` | Field error | field, while invalid | why the answer cannot go: "Answer this field.", "Enter a number.", "At least 3." and so on, or OpenCode's refusal of the field; never the answer itself | – |
 | `chat.form-more` | More | fields, choices | "and N more": the last line of a list the host cut | – |
-| `chat.form-actions` | Form actions | form card | Submit, the reason and Dismiss | – |
+| `chat.form-actions` | Form actions | form card, while the dismiss step is not open | Submit, the only primary button, first; Dismiss... last, at the row's end (#135) | – |
 | `chat.form-submit` | Submit | form actions | checks the answers, then sends them: runs `opencode.pending.submitForm`; with an error, the first invalid field takes the focus and nothing is sent; answers longer than 262,144 characters in all are not sent, and the action error says so | – |
-| `chat.form-reason` | Reason | form actions | an optional reason for the agent, sent with Dismiss; Enter is a new line | – |
-| `chat.form-dismiss` | Dismiss | form actions | "Dismiss and stop" without a reason (the turn ends), "Dismiss" with one (the agent gets it and goes on): runs `opencode.pending.dismissForm` | – |
-| `chat.form-dismiss-hint` | Dismiss hint | form actions | what Dismiss does with and without a reason (on a subagent's card: the subagent's turn); describes Dismiss | – |
+| `chat.form-dismiss` | Dismiss... | form actions, last | opens the dismiss step in place of the form actions (#135); sends nothing | – |
+| `chat.form-dismiss-step` | Dismiss step | form card, in place of the form actions, after Dismiss... | a group named by its heading; the reason field takes the focus when it opens; Cancel or Escape closes it, the fields editable again with their answers, the focus back on Dismiss..., the reason kept until the card goes (also while the chat editor is hidden) (#135) | – |
+| `chat.form-dismiss-heading` | Dismiss heading | dismiss step | "Dismiss these questions" for the `question` tool, else "Dismiss this form"; names the step | – |
+| `chat.form-reason-label` | Reason label | dismiss step | "Reason for the agent (optional)"; names the reason field | – |
+| `chat.form-reason` | Reason | dismiss step | an optional reason for the agent, sent with Dismiss, at most 10,000 characters; Enter is a new line; read-only while the answer is on its way | – |
+| `chat.form-dismiss-hint` | Dismiss hint | dismiss step, below the reason | "Without a reason the turn stops." or, with a reason typed, "The agent gets your reason and goes on." (on a subagent's card: the subagent's turn); describes the reason field and Dismiss | – |
+| `chat.form-dismiss-actions` | Dismiss step actions | dismiss step | Dismiss and Cancel | – |
+| `chat.form-dismiss-send` | Dismiss | dismiss step actions | "Dismiss and stop" without a reason (the turn ends), "Dismiss" with one (the agent gets it and goes on): runs `opencode.pending.dismissForm`. Inert for 0.75 s after the step opened (#135) | `settling` |
+| `chat.form-dismiss-cancel` | Cancel | dismiss step actions | closes the dismiss step, the focus back on Dismiss...; nothing goes to the host | – |
 | `chat.form-sending` | Sending | form card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 
 ### Hints and errors above the input box

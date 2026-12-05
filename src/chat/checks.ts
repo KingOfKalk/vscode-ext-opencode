@@ -9,7 +9,8 @@
 //    the argument its action takes (`arg`), of the right type and size; a message to retry must
 //    be one of the session's in the store; a permission request to answer must be pending in the
 //    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
-//    requests of a card ("Allow all", #98) at least one, the broker answers those that are; an
+//    requests of a card ("Allow all", #98) at least one, the broker answers those that are, and
+//    the confirmation that the card does not list all its commands with "Allow all" only (#135); an
 //    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; a
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
@@ -222,6 +223,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isIdList(raw.requests)) return undefined;
         command.requests = [...raw.requests];
       }
+      if (raw.unlisted !== undefined) {
+        if (raw.unlisted !== true) return undefined;
+        command.unlisted = true;
+      }
       if (raw.step !== undefined) {
         if (!isIdList(raw.step)) return undefined;
         command.step = [...raw.step];
@@ -297,6 +302,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const request = message.request !== undefined;
         // The requests of a card go with Allow once and Save only, instead of one request (#98).
         const requests = message.requests !== undefined;
+        // The confirmation of what the card does not show goes with "Allow all" and Save of the
+        // requests it names only (issue 135).
+        const unlisted = message.unlisted !== undefined;
         // Feedback and the confirmed step go with a deny of a named request only.
         const denial = message.feedback !== undefined || message.step !== undefined;
         // The approval mode goes with the picker's option only.
@@ -311,6 +319,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (retried && action.arg !== 'message') ||
           (request && action.arg !== 'request' && action.arg !== 'denial') ||
           (requests && (action.arg !== 'request' || request)) ||
+          (unlisted &&
+            ((action !== WEBVIEW_ACTIONS.allowOnce && action !== WEBVIEW_ACTIONS.allowAndSave) ||
+              !requests)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
           (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||

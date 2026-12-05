@@ -329,51 +329,62 @@ stateDiagram-v2
 
 ### A permission card
 
-`src/permissions/broker.ts`, `src/webview/permission.tsx` (SPEC-PERM-02, -08, SPEC-SUB-03; v0.3.0). Each pending permission request of the session or one of its subagents has a card in the pending area, in arrival order; from four requests on, the area says "N requests are waiting" and scrolls. The card has no state value of its own: the diagram names the steps, and the element state (`data-oc-state`) is `confirming` or `sending`.
+`src/permissions/broker.ts`, `src/webview/permission.tsx` (SPEC-PERM-02, -08, SPEC-SUB-03; v0.3.0). Each pending permission request of the session or one of its subagents has a card in the pending area, in arrival order; from four requests on, the area says "N requests are waiting" and scrolls. The card has no state value of its own: the diagram names the steps, and the element state (`data-oc-state`) is `denying`, `confirming` or `sending`.
 
 ```mermaid
 stateDiagram-v2
   state "asking" as asking
+  state "denying" as denying
   state "confirming" as confirming
   state "sending" as sending
   [*] --> asking: permission asked
-  asking --> sending: Allow once, Allow for this session, Save for this project, Deny (no other request in the step)
-  asking --> confirming: Deny, other requests of the step wait
-  confirming --> asking: Cancel
-  confirming --> sending: Deny all N
+  asking --> sending: Allow once, Allow all or Save (all shown), Allow for this session
+  asking --> denying: Deny...
+  denying --> asking: Cancel, Escape
+  denying --> sending: Deny and stop, Deny
+  asking --> confirming: Allow all or Save, not all shown
+  confirming --> confirming: requests changed, shown first, the button waits again
+  confirming --> asking: Cancel, Escape, all shown again
+  confirming --> sending: Allow all N, Save all N
   sending --> [*]: permission replied
   sending --> [*]: 404, "Answered in another client"
   sending --> asking: refused or failed, the error below the input box
   asking --> [*]: replied elsewhere, a cascade or withdrawn, with a note
 ```
 
-- `asking`: "Permission needed: …" for a screen reader (assertive, SPEC-PLAT-03); the tool, its targets, "from subagent X" for a subagent's request, and the answers: **Allow once** (`once`), **Allow for this session** (`once`, and a grant of the listed patterns, kept by this VS Code only, that answers what they cover in the session that asked by itself; the pattern count when there are several, a visible hint on its scope, a warning that names a pattern covering every request of the action; inert for 0.75 s after the card's requests or patterns changed; for shell only exact commands or literal words with a trailing ` *`, never on `external_directory`; #86), **Save for this project** (`always`, with the exact patterns; not for edits, nor when a pattern is `*`), the feedback field and **Deny** ("Deny and stop" without feedback, "Deny with feedback" with it). All inert while not connected.
-- `confirming`: one `reject` settles every pending request of its step (the same assistant message of the same session), so Deny asks in place: "Deny all N requests of this step?" with the list. The host refuses the deny if the step no longer has N requests. A subagent's requests are a step of their own: the reject cascade does not cross sessions (pinned by the contract tests).
+- `asking`: "Permission needed: …" for a screen reader (assertive, SPEC-PLAT-03); the tool, its targets, "from subagent X" for a subagent's request, and the answers: **Allow once** (`once`), **Allow for this session** (`once`, and a grant of the listed patterns, kept by this VS Code only, that answers what they cover in the session that asked by itself; the pattern count when there are several, a visible hint on its scope, a warning that names a pattern covering every request of the action; inert for 0.75 s after the card's requests or patterns changed; for shell only exact commands or literal words with a trailing ` *`, never on `external_directory`; #86), **Save for this project** (`always`, with the exact patterns; not for edits, nor when a pattern is `*`) and **Deny...**, last. All inert while not connected.
+- `denying` (#135): the deny step in place of the buttons; what the card asks for stays, greyed. Its heading says what it denies: one `reject` settles every pending request of its step (the same assistant message of the same session), so with other requests of the step it reads "Deny all N requests of this step" with the list. The feedback field has the focus; **Deny and stop** without feedback, **Deny** with it, and **Cancel**. Escape anywhere in the card is Cancel. **Deny** waits 0.75 s after the step opened or the requests it denies changed (the heading and list change first); Enter in the field denies only when it went down there and not as a repeat. The feedback is kept until the card goes, across a hidden tab too. The host refuses the deny if the step no longer has the requests the step named.
+- `confirming` (#135): the user never allows or saves what the card did not show. "Allow all" (or Allow once of one request) of a card that does not show every request it answers (the commands of the first 200 shell requests; the first 200 targets of another tool's requests, and of shell requests whose command is not known, shared by all of them; `listingOf` of broker.ts, for the view and the broker alike): "N commands are not shown. Allow all anyway?" or "N requests are not shown. Allow all anyway?" with **Allow all N** and **Cancel**, which has the focus; on a card of one request "N targets are not shown. Allow anyway?" with **Allow once**. Save of a card whose patterns end in "and N more" or that does not show every request: "N patterns are not shown. Save anyway?" (with the requests not shown, if any) with **Save all N** and **Cancel**. Its answer names only the requests it shows (a snapshot); when they change, it shows them first and its button waits 0.75 s again, as after it opened. The host refuses such an Allow all or Save, and an Allow once or Save of one such request, without the confirmation, which only the webview's message carries (never a command's arguments); Allow for this session is not offered on such a card. A subagent's requests are a step of their own: the reject cascade does not cross sessions (pinned by the contract tests).
 - `sending`: "Sending...", `aria-busy`, every button inert; the broker sends the reply on the route of the session that asked (a subagent's own). It lasts from the click until OpenCode's `permission.replied` (or a withdrawal), not only until the 200, and covers the other requests of the step while a deny is on its way. A second answer meanwhile sends nothing. The deny sends the IDs of the requests the user confirmed; the host refuses it unless they are exactly the step.
-- When the card goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. When the confirmation closes with the focus in it (Cancel, Escape, Deny all, or the step shrank to this request), Deny takes it.
+- When the card goes with the focus in it, the card after it takes the focus, the first when it was the last, else the input box. When a step closes with the focus in it (Cancel, Escape), the button that opened it takes it; when it closes by itself (the card shows all again), the card takes it, never an answer.
 - The tool call of a request that settled without this window's answer keeps a note (client-only, it survives a resync): "Answered in another client" (another client replied, or the reply was 404), "Allowed by your saved approval" (an `always` cascade), "Withdrawn" (it went without a reply, e.g. after a Stop), "Allowed for this session: <target>" (a grant of the session answered it by itself, #86). The requests this window answered or denied by cascade get none, also when they are withdrawn before their event comes. A subagent's latest note also shows on its parent's `subagent` row; a new note is said in the polite live region.
-- Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowForSession`, `.allowAndSave` and `.deny` answer the focused card, or focus the first one when none has the focus.
+- Ctrl+Alt+P (Cmd+Alt+P on macOS, `opencode.pending.focusNext`) moves the focus to the next card and wraps; `opencode.pending.allowOnce`, `.allowForSession`, `.allowAndSave` and `.deny` answer the focused card as its button does (`.deny` opens the deny step, run again it denies; `.allowOnce` and `.allowAndSave` open the confirmation where the button does). A held key never answers: a run while the key of the last run, or of a step's opening, is still down (from its keydown, repeats included, to its keyup; a blur or a hidden tab lets go of all keys; modifiers do not count), or within 0.75 s of the last run, may open a step but answers neither from a card's row nor from a step (`held-keys.ts`), or focus the first one when none has the focus.
 
 ### A form card
 
-`src/permissions/forms.ts`, `src/webview/form.tsx` (SPEC-PERM-05, SPEC-SUB-03; v0.3.0, #84). Each pending form of the session or one of its subagents (the questions of the `question` tool, or a form of another source) has a card in the pending area, after the permission cards. The element state is `sending`; a field with an error has the state `invalid`.
+`src/permissions/forms.ts`, `src/webview/form.tsx` (SPEC-PERM-05, SPEC-SUB-03; v0.3.0, #84). Each pending form of the session or one of its subagents (the questions of the `question` tool, or a form of another source) has a card in the pending area, after the permission cards. The element state is `dismissing` or `sending`; a field with an error has the state `invalid`.
 
 ```mermaid
 stateDiagram-v2
   state "asking" as asking
+  state "dismissing" as dismissing
   state "sending" as sending
   [*] --> asking: form.created
   asking --> asking: Submit, a field has an error (shown at the field)
-  asking --> sending: Submit, Dismiss, Dismiss and stop
+  asking --> sending: Submit
+  asking --> dismissing: Dismiss...
+  dismissing --> asking: Cancel, Escape
+  dismissing --> sending: Dismiss, Dismiss and stop
   sending --> [*]: form.replied, form.cancelled
   sending --> [*]: 409 or 404, "Answered in another client"
   sending --> asking: 400 at a field, or refused or failed (the error below the input box)
   asking --> [*]: answered or dismissed elsewhere, withdrawn, with a note
 ```
 
-- `asking`: "Question waiting: …" for a screen reader (assertive); the fields, **Submit**, the reason field and **Dismiss and stop** (no reason: the turn ends) or **Dismiss** (a reason: the agent goes on). The fields follow `when` as the user changes them. Buttons inert while not connected.
+- `asking`: "Question waiting: …" for a screen reader (assertive); the fields, **Submit** and **Dismiss...**.
+- `dismissing` (#135): the dismiss step in place of the buttons; the fields stay, greyed and not editable. The reason field has the focus; **Dismiss and stop** (no reason: the turn ends) or **Dismiss** (a reason: the agent goes on), and **Cancel**; Escape anywhere in the card is Cancel. The dismiss button waits 0.75 s after the step opened; a link of an external field is no link while the step is open. The answers and the reason are kept until the card goes. The fields follow `when` as the user changes them. Buttons inert while not connected.
 - `sending`: "Sending...", `aria-busy`, fields and buttons inert, from the click until OpenCode's event, on the route of the session that asked. A second answer meanwhile sends nothing.
-- Focus, the next card and the notes on the `question` call are as for a permission card; `opencode.pending.submitForm` and `.dismissForm` answer the focused card.
+- Focus, the next card and the notes on the `question` call are as for a permission card; `opencode.pending.submitForm` and `.dismissForm` answer the focused card as its buttons do (`.dismissForm` opens the dismiss step, run again it dismisses).
 
 ## 9. Answer step
 

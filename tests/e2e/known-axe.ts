@@ -143,17 +143,12 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   },
   {
     theme: 'dark-modern',
-    ids: [
-      'chat.retry-message',
-      'chat.compact-and-retry',
-      'chat.permission-deny-all',
-      'chat.permission-confirm-cancel',
-    ],
+    ids: ['chat.retry-message', 'chat.compact-and-retry'],
     ring: '#0078d4',
     against: '#5a1d1d',
     reason:
-      'focusBorder next to inputValidation.errorBackground (an error block, the deny ' +
-      'confirmation), 2.85:1 (owner decision)',
+      'focusBorder next to inputValidation.errorBackground (an error block), 2.85:1 (owner ' +
+      'decision)',
   },
   {
     theme: 'dark-modern',

@@ -7,7 +7,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ChatStrings,
   HostMessage,
@@ -16,9 +16,15 @@ import type {
   ViewMessage,
   ViewPending,
 } from '../../src/chat/protocol';
-import { MAX_ANSWER_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import {
+  MAX_ANSWER_LENGTH,
+  MAX_FEEDBACK_LENGTH,
+  PROTOCOL,
+  WEBVIEW_ACTIONS,
+} from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
+import { GRANT_SETTLE_MS } from '../../src/webview/permission';
 
 const ROOT = join(import.meta.dirname, '..', '..');
 const DE = JSON.parse(readFileSync(join(ROOT, 'l10n', 'bundle.l10n.de.json'), 'utf8')) as Record<
@@ -113,7 +119,15 @@ describe('form cards (SPEC-PERM-05)', () => {
     );
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
+  /** Lets the 0.75 s pass in which a step that just opened sends nothing. */
+  const settle = () => {
+    void act(() => {
+      vi.advanceTimersByTime(GRANT_SETTLE_MS);
+    });
+  };
+
   beforeEach(() => {
+    vi.useFakeTimers();
     kept = undefined;
     posted = [];
     root = document.createElement('div');
@@ -124,6 +138,7 @@ describe('form cards (SPEC-PERM-05)', () => {
     stop?.();
     stop = undefined;
     root.remove();
+    vi.useRealTimers();
   });
 
   describe('questions of the `question` tool', () => {
@@ -440,34 +455,62 @@ describe('form cards (SPEC-PERM-05)', () => {
         within(card())
           .getAllByRole('textbox')
           .map((box) => box.getAttribute('aria-label') ?? box.id),
-      ).toHaveLength(2);
+      ).toHaveLength(1);
       expect(screen.getByRole('textbox', { name: 'E' })).toBeTruthy();
-      // The reason field of the card is the other textbox.
-      expect(screen.getByRole('textbox', { name: 'Reason for the agent (optional)' })).toBeTruthy();
+      // The reason field is in the dismiss step only (#135).
+      expect(screen.queryByRole('textbox', { name: 'Reason for the agent (optional)' })).toBeNull();
     });
   });
 
-  describe('Dismiss', () => {
-    it('without a reason it is "Dismiss and stop" and sends none; with one "Dismiss" and sends it', async () => {
+  describe('Dismiss (#135: a step of its own in the card)', () => {
+    const REASON = 'Reason for the agent (optional)';
+    const fields = () => root.querySelector<HTMLFieldSetElement>('[data-oc-id="chat.form-fields"]');
+    const step = () => screen.queryByRole('group', { name: 'Dismiss these questions' });
+    const openStep = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      settle();
+    };
+
+    it('the row: Submit first, the only primary button; "Dismiss..." last; no reason field next to Submit', async () => {
       await show([QUESTION]);
-      const dismiss = screen.getByRole('button', { name: 'Dismiss and stop' });
-      expect(dismiss.getAttribute('aria-describedby')).toBeTruthy();
-      expect(
-        document.getElementById(dismiss.getAttribute('aria-describedby') ?? '')?.textContent,
-      ).toMatch(/^Without a reason, Dismiss stops the turn/);
-      fireEvent.click(dismiss);
-      const reason = screen.getByRole('textbox', { name: 'Reason for the agent (optional)' });
+      const actions = root.querySelector('[data-oc-id="chat.form-actions"]');
+      const buttons = within(actions as HTMLElement).getAllByRole('button');
+      expect(buttons.map((button) => button.textContent)).toEqual(['Submit', 'Dismiss...']);
+      expect(buttons.map((button) => button.className)).toEqual([
+        'oc-button',
+        'oc-button oc-secondary-button oc-card-last',
+      ]);
+      expect(screen.queryByRole('textbox', { name: REASON })).toBeNull();
+      expect(step()).toBeNull();
+    });
+
+    it('opens in place of the buttons: the fields greyed and not editable, the focus in the reason, the hint describes both', async () => {
+      await show([QUESTION]);
+      fireEvent.click(screen.getByRole('radio', { name: 'B' }));
+      openStep();
+      await act(() => undefined);
+      const group = step();
+      expect(group).toBeTruthy();
+      expect(card('Question waiting: Which one?').getAttribute('data-oc-state')).toBe('dismissing');
+      expect(root.querySelector('[data-oc-id="chat.form-actions"]')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull();
+      // The questions stay, but cannot be changed.
+      expect(fields()?.disabled).toBe(true);
+      expect(screen.getByRole<HTMLInputElement>('radio', { name: 'B' }).checked).toBe(true);
+      const reason = within(group as HTMLElement).getByRole('textbox', { name: REASON });
+      expect(document.activeElement).toBe(reason);
+      const hint = document.getElementById(reason.getAttribute('aria-describedby') ?? '');
+      expect(hint?.textContent).toBe('Without a reason the turn stops.');
+      const send = within(group as HTMLElement).getByRole('button', { name: 'Dismiss and stop' });
+      expect(send.getAttribute('aria-describedby')).toBe(hint?.id);
+      expect(send.className).toBe('oc-button');
       fireEvent.input(reason, { target: { value: 'Not now' } });
+      expect(hint?.textContent).toBe('The agent gets your reason and goes on.');
       // Enter in the reason is a new line: it never dismisses.
       fireEvent.keyDown(reason, { key: 'Enter' });
-      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(commands()).toEqual([]);
+      fireEvent.click(within(group as HTMLElement).getByRole('button', { name: 'Dismiss' }));
       expect(commands()).toEqual([
-        {
-          type: 'command',
-          command: WEBVIEW_ACTIONS.dismissForm.command,
-          sessionID: 'ses_a',
-          form: 'que_1',
-        },
         {
           type: 'command',
           command: WEBVIEW_ACTIONS.dismissForm.command,
@@ -478,23 +521,194 @@ describe('form cards (SPEC-PERM-05)', () => {
       ]);
     });
 
-    it('Escape never dismisses', async () => {
+    it('without a reason "Dismiss and stop" sends none; white space only is no reason', async () => {
+      await show([QUESTION]);
+      openStep();
+      fireEvent.input(screen.getByRole('textbox', { name: REASON }), { target: { value: '  ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss and stop' }));
+      expect(commands()).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.dismissForm.command,
+          sessionID: 'ses_a',
+          form: 'que_1',
+        },
+      ]);
+    });
+
+    it('Cancel and Escape close it: the answers editable and kept, the reason kept, the focus back on "Dismiss..."', async () => {
+      await show([QUESTION]);
+      fireEvent.click(screen.getByRole('radio', { name: 'C' }));
+      for (const close of ['cancel', 'escape'] as const) {
+        openStep();
+        await act(() => undefined);
+        const reason = screen.getByRole<HTMLTextAreaElement>('textbox', { name: REASON });
+        if (close === 'cancel') {
+          fireEvent.input(reason, { target: { value: 'later' } });
+          screen.getByRole('button', { name: 'Cancel' }).focus();
+          fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        } else {
+          expect(reason.value).toBe('later');
+          fireEvent.keyDown(reason, { key: 'Escape' });
+        }
+        await act(() => undefined);
+        expect(step()).toBeNull();
+        expect(fields()?.disabled).toBe(false);
+        expect(screen.getByRole<HTMLInputElement>('radio', { name: 'C' }).checked).toBe(true);
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Dismiss...' }));
+        expect(card('Question waiting: Which one?').hasAttribute('data-oc-state')).toBe(false);
+      }
+      expect(commands()).toEqual([]);
+      // Submit goes with the kept answers.
+      submit();
+      expect(commands()).toEqual([expect.objectContaining({ answer: { q0: 'C' } })]);
+    });
+
+    it('Escape elsewhere in the card never dismisses, nor does it open the step', async () => {
       await show([QUESTION]);
       for (const element of [
         card('Question waiting: Which one?'),
         ...screen.getAllByRole('textbox'),
+        ...screen.getAllByRole('button'),
       ]) {
         fireEvent.keyDown(element, { key: 'Escape' });
       }
       expect(commands()).toEqual([]);
+      expect(step()).toBeNull();
       expect(screen.getByRole('group', { name: 'Question waiting: Which one?' })).toBeTruthy();
     });
 
-    it("a subagent's card names it, and its hint says its turn ends (SPEC-SUB-03)", async () => {
+    it('just opened, it sends nothing for 0.75 s: a second click of "Dismiss..." cannot dismiss', async () => {
+      await show([QUESTION]);
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      const send = screen.getByRole('button', { name: 'Dismiss and stop' });
+      expect(send.getAttribute('data-oc-state')).toBe('settling');
+      expect(send.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(send);
+      fireEvent.keyDown(screen.getByRole('textbox', { name: REASON }), { key: 'Escape' });
+      expect(step()).toBeNull();
+      // Opened again, it waits again.
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      void act(() => {
+        vi.advanceTimersByTime(GRANT_SETTLE_MS - 1);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss and stop' }));
+      expect(commands()).toEqual([]);
+      settle();
+      const ready = screen.getByRole('button', { name: 'Dismiss and stop' });
+      expect(ready.getAttribute('data-oc-state')).toBeNull();
+      expect(ready.getAttribute('aria-disabled')).toBeNull();
+      fireEvent.click(ready);
+      expect(commands()).toEqual([expect.objectContaining({ form: 'que_1' })]);
+    });
+
+    it('Escape anywhere in the card cancels it, also in the greyed fields', async () => {
+      await show([QUESTION]);
+      openStep();
+      fireEvent.keyDown(screen.getByRole('radio', { name: 'B' }), { key: 'Escape' });
+      expect(step()).toBeNull();
+      openStep();
+      fireEvent.keyDown(card('Question waiting: Which one?'), { key: 'Escape' });
+      expect(step()).toBeNull();
+      expect(commands()).toEqual([]);
+    });
+
+    it('a link of an external field is no link while the step is open, and is one again after', async () => {
+      await show([
+        form([{ type: 'external', key: 'web', title: 'Sign in', url: 'https://example.com/a' }]),
+      ]);
+      const link = () => root.querySelector('[data-oc-id="chat.form-link"]');
+      openStep();
+      expect(link()?.textContent).toBe('https://example.com/a');
+      expect(link()?.hasAttribute('href')).toBe(false);
+      expect(screen.queryByRole('link')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(screen.getByRole('link', { name: 'https://example.com/a' }).getAttribute('href')).toBe(
+        'https://example.com/a',
+      );
+    });
+
+    it('a form of an MCP server: "Dismiss this form"', async () => {
+      await show([form([{ type: 'string', key: 'x', title: 'X' }])]);
+      openStep();
+      expect(screen.getByRole('group', { name: 'Dismiss this form' })).toBeTruthy();
+    });
+
+    it("a subagent's card names it, and its hints say the subagent's turn (SPEC-SUB-03)", async () => {
       await show([{ ...QUESTION, subagent: 'explore' }]);
       const group = card('Question waiting: Which one?, from subagent explore');
       expect(within(group).getByText('from subagent explore')).toBeTruthy();
-      expect(within(group).getByText(/stops the turn of the subagent/)).toBeTruthy();
+      openStep();
+      expect(
+        within(group).getByText('Without a reason the turn of the subagent stops.'),
+      ).toBeTruthy();
+      fireEvent.input(screen.getByRole('textbox', { name: REASON }), { target: { value: 'x' } });
+      expect(within(group).getByText('The subagent gets your reason and goes on.')).toBeTruthy();
+    });
+
+    it('sending: "Sending...", the step stays with its buttons inert and the reason read-only', async () => {
+      await show([QUESTION]);
+      openStep();
+      fireEvent.input(screen.getByRole('textbox', { name: REASON }), { target: { value: 'x' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, pending: [{ ...QUESTION, sending: true }] },
+      });
+      const group = card('Question waiting: Which one?');
+      expect(group.getAttribute('data-oc-state')).toBe('sending');
+      expect(within(group).getByText('Sending...')).toBeTruthy();
+      expect(screen.getByRole('textbox', { name: REASON }).hasAttribute('readonly')).toBe(true);
+      posted = [];
+      for (const button of [screen.getByRole('button', { name: 'Dismiss' })]) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
+      }
+      expect(commands()).toEqual([]);
+    });
+
+    it('a card that goes while its step is open (answered elsewhere): the focus moves on, nothing throws', async () => {
+      const other = form([{ type: 'string', key: 'x', title: 'X' }], {
+        id: 'frm_9',
+        text: 'Other',
+      });
+      await show([QUESTION, other]);
+      fireEvent.click(
+        within(root.querySelector<HTMLElement>('[data-request="que_1"]') ?? root).getByRole(
+          'button',
+          { name: 'Dismiss...' },
+        ),
+      );
+      await act(() => undefined);
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: REASON }));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, pending: [other] },
+      });
+      expect(document.activeElement).toBe(root.querySelector('[data-request="frm_9"]'));
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, pending: [] },
+      });
+      await act(() => undefined);
+      expect(document.activeElement).toBe(
+        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+      );
+    });
+
+    it('very long: a reason of 10,000 characters goes whole; the field takes no more', async () => {
+      await show([QUESTION]);
+      openStep();
+      const reason = screen.getByRole<HTMLTextAreaElement>('textbox', { name: REASON });
+      expect(reason.maxLength).toBe(MAX_FEEDBACK_LENGTH);
+      const long = `${'word '.repeat(1999)}last.`;
+      expect(long).toHaveLength(MAX_FEEDBACK_LENGTH);
+      fireEvent.input(reason, { target: { value: long } });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(commands()).toEqual([expect.objectContaining({ reason: long })]);
     });
   });
 
@@ -599,12 +813,40 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(commands()).toEqual([]);
       expect(document.activeElement).toBe(card('Question waiting: Which one?'));
       fireEvent.click(screen.getByRole('radio', { name: 'C' }));
+      // The next run comes later than a held keybinding's repeat would (issue 135).
+      settle();
       await run('submitForm');
       expect(commands()).toEqual([expect.objectContaining({ form: 'que_1', answer: { q0: 'C' } })]);
       posted = [];
+      // Dismiss never skips its step (#135): the first run opens it, the reason takes the focus.
+      await run('dismissForm');
+      await act(() => undefined);
+      expect(commands()).toEqual([]);
+      expect(document.activeElement).toBe(
+        screen.getByRole('textbox', { name: 'Reason for the agent (optional)' }),
+      );
+      // A held keybinding runs it again at once: it never sends from the step it just opened.
+      await run('dismissForm');
+      expect(commands()).toEqual([]);
+      expect(screen.getByRole('group', { name: 'Dismiss these questions' })).toBeTruthy();
+      settle();
+      // Submit is not in the step: the action error says so, nothing goes.
+      await run('submitForm');
+      expect(commands()).toEqual([]);
+      expect(root.querySelector('[data-oc-id="chat.action-error"]')?.textContent).toBe(
+        'Finish or cancel the open step of this card first.',
+      );
+      // A second run in the step, once the key was let go, sends as its button does: "Dismiss and
+      // stop" without a reason.
+      settle();
       await run('dismissForm');
       expect(commands()).toEqual([
-        expect.objectContaining({ command: WEBVIEW_ACTIONS.dismissForm.command, form: 'que_1' }),
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.dismissForm.command,
+          sessionID: 'ses_a',
+          form: 'que_1',
+        },
       ]);
     });
 
@@ -638,10 +880,17 @@ describe('form cards (SPEC-PERM-05)', () => {
       const group = card('Offene Frage: Which one?');
       expect(within(group).getByText('Fragen')).toBeTruthy();
       expect(within(group).getByRole('radio', { name: 'Eigene Antwort' })).toBeTruthy();
-      expect(within(group).getByRole('button', { name: 'Verwerfen und stoppen' })).toBeTruthy();
       fireEvent.click(within(group).getByRole('button', { name: 'Senden' }));
       expect(within(group).getByText('Beantworten Sie dieses Feld.')).toBeTruthy();
       expect(within(group).getByText('(erforderlich)', { exact: false })).toBeTruthy();
+      fireEvent.click(within(group).getByRole('button', { name: 'Verwerfen...' }));
+      const step = within(group).getByRole('group', { name: 'Diese Fragen verwerfen' });
+      expect(
+        within(step).getByRole('textbox', { name: 'Begründung für den Agenten (optional)' }),
+      ).toBeTruthy();
+      expect(within(step).getByText('Ohne Begründung endet die Antwort.')).toBeTruthy();
+      expect(within(step).getByRole('button', { name: 'Verwerfen und stoppen' })).toBeTruthy();
+      expect(within(step).getByRole('button', { name: 'Abbrechen' })).toBeTruthy();
     });
   });
 
@@ -673,6 +922,23 @@ describe('form cards (SPEC-PERM-05)', () => {
       });
       submit();
       expect(commands()).toEqual([expect.objectContaining({ answer: { f29: 'z' } })]);
+    });
+
+    it('60 fields: the Dismiss step greys all of them at once, and Cancel gives them back (#135)', async () => {
+      await show([form(Array.from({ length: 60 }, (_, index) => text(index)))]);
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
+      const fields = root.querySelector<HTMLFieldSetElement>('[data-oc-id="chat.form-fields"]');
+      expect(fields?.disabled).toBe(true);
+      expect(screen.getAllByRole('textbox').filter((box) => box.closest('fieldset'))).toHaveLength(
+        60,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(fields?.disabled).toBe(false);
+      fireEvent.input(screen.getByRole('textbox', { name: 'Field 59' }), {
+        target: { value: 'z' },
+      });
+      submit();
+      expect(commands()).toEqual([expect.objectContaining({ answer: { f59: 'z' } })]);
     });
 
     it('a choice of no options is a text; of one; of 200, and "and N more"', async () => {
@@ -755,6 +1021,18 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(root.querySelectorAll('[data-oc-id="chat.form-card"]')).toHaveLength(30);
       expect(root.querySelectorAll('[data-oc-id="chat.permission-card"]')).toHaveLength(30);
       expect(screen.getByText('60 requests are waiting')).toBeTruthy();
+      // A step in each of them: every card its own, the others keep their row.
+      for (const button of screen.getAllByRole('button', { name: /^(Deny|Dismiss)\.\.\.$/ })) {
+        fireEvent.click(button);
+      }
+      expect(root.querySelectorAll('[data-step]')).toHaveLength(60);
+      expect(root.querySelectorAll('[data-oc-id="chat.form-dismiss-step"]')).toHaveLength(30);
+      expect(root.querySelectorAll('[data-oc-id="chat.permission-deny-step"]')).toHaveLength(30);
+      fireEvent.click(
+        within(card('Question waiting: Form 29')).getByRole('button', { name: 'Cancel' }),
+      );
+      expect(root.querySelectorAll('[data-step]')).toHaveLength(59);
+      expect(commands()).toEqual([]);
     });
   });
 
@@ -764,6 +1042,7 @@ describe('form cards (SPEC-PERM-05)', () => {
       fireEvent.input(screen.getByRole('textbox', { name: 'Own answer' }), {
         target: { value: 'my branch' },
       });
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
       fireEvent.input(screen.getByRole('textbox', { name: 'Reason for the agent (optional)' }), {
         target: { value: 'not now' },
       });
@@ -777,6 +1056,9 @@ describe('form cards (SPEC-PERM-05)', () => {
       expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Own answer' }).checked).toBe(
         true,
       );
+      // The step opens closed again; the reason typed in it is there (#135).
+      expect(screen.queryByRole('group', { name: 'Dismiss these questions' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss...' }));
       expect(
         screen.getByRole<HTMLTextAreaElement>('textbox', {
           name: 'Reason for the agent (optional)',
@@ -796,6 +1078,62 @@ describe('form cards (SPEC-PERM-05)', () => {
       root.replaceChildren();
       await show([QUESTION]);
       expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Own answer' }).value).toBe('');
+    });
+
+    it('a hidden chat editor shows the feedback typed in a deny step again; a card that went takes it with it (#135)', async () => {
+      const permission: ViewPending = {
+        id: 'per_1',
+        kind: 'permission',
+        text: 'read .env',
+        action: 'read',
+      };
+      await show([permission]);
+      fireEvent.click(screen.getByRole('button', { name: 'Deny...' }));
+      fireEvent.input(screen.getByRole('textbox', { name: 'Feedback for the agent (optional)' }), {
+        target: { value: 'not the secrets' },
+      });
+      stop?.();
+      root.replaceChildren();
+      await show([permission]);
+      // The step opens closed again; the feedback typed in it is there.
+      expect(root.querySelector('[data-step]')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Deny...' }));
+      expect(
+        screen.getByRole<HTMLTextAreaElement>('textbox', {
+          name: 'Feedback for the agent (optional)',
+        }).value,
+      ).toBe('not the secrets');
+      expect(JSON.stringify(posted)).not.toContain('not the secrets');
+      // Very long: kept whole, up to what the host takes.
+      const long = 'x'.repeat(MAX_FEEDBACK_LENGTH);
+      fireEvent.input(screen.getByRole('textbox', { name: 'Feedback for the agent (optional)' }), {
+        target: { value: long },
+      });
+      stop?.();
+      root.replaceChildren();
+      await show([permission]);
+      fireEvent.click(screen.getByRole('button', { name: 'Deny...' }));
+      expect(
+        screen.getByRole<HTMLTextAreaElement>('textbox', {
+          name: 'Feedback for the agent (optional)',
+        }).value,
+      ).toBe(long);
+      // The card went: its feedback goes, also from what `setState` keeps.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init([]).session, pending: [] },
+      });
+      expect(JSON.stringify(kept)).not.toContain('x'.repeat(100));
+      stop?.();
+      root.replaceChildren();
+      await show([permission]);
+      fireEvent.click(screen.getByRole('button', { name: 'Deny...' }));
+      expect(
+        screen.getByRole<HTMLTextAreaElement>('textbox', {
+          name: 'Feedback for the agent (optional)',
+        }).value,
+      ).toBe('');
     });
 
     it('a draft stays while not connected, even if the list of what waits is empty then', async () => {
@@ -932,7 +1270,7 @@ describe('form cards (SPEC-PERM-05)', () => {
       }
     });
 
-    it('while the answer is on its way, text, number and reason fields are read-only', async () => {
+    it('while the answer is on its way, text and number fields are read-only; the reason is in the dismiss step', async () => {
       await show([
         form(
           [
@@ -942,7 +1280,7 @@ describe('form cards (SPEC-PERM-05)', () => {
           { sending: true },
         ),
       ]);
-      for (const name of ['T', 'N', 'Reason for the agent (optional)']) {
+      for (const name of ['T', 'N']) {
         expect(screen.getByRole('textbox', { name }).hasAttribute('readonly'), name).toBe(true);
       }
     });

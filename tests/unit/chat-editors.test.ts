@@ -1353,6 +1353,78 @@ describe('ChatEditors', () => {
       expect(replies).toEqual([]);
     });
 
+    it('#135: the confirmation of what the card does not show goes to the broker from the webview only', async () => {
+      const calls: unknown[] = [];
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        permissions: {
+          pendingIn: (rootID, requestID) => broker.pendingIn(rootID, requestID),
+          reply: (...args) => broker.reply(...args),
+          replyAll: (...args) => {
+            calls.push(args);
+            return Promise.resolve({ ok: true });
+          },
+          replying: (requestID) => broker.replying(requestID),
+          onDidChangeReplying: (listener) => broker.onDidChangeReplying(listener),
+        },
+      });
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      chat.receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowOnce,
+        requests: ['per_1', 'per_2'],
+        unlisted: true,
+      });
+      await settle();
+      // Straight to the broker, not through the command: a command anyone may run with any
+      // arguments (a keybinding's `args`, another extension) never confirms.
+      expect(mock.executed.some(([command]) => command === COMMANDS.pendingAllowOnce)).toBe(false);
+      // The confirmation of Save, from the webview: the same, as `always`.
+      chat.receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.pendingAllowAndSave,
+        requests: ['per_2'],
+        unlisted: true,
+      });
+      await settle();
+      expect(mock.executed.some(([command]) => command === COMMANDS.pendingAllowAndSave)).toBe(
+        false,
+      );
+      // The command with `unlisted: true`, without it, with anything but `true`, and with Save:
+      // not confirmed.
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1', 'per_2'],
+        unlisted: true,
+      });
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', { requests: ['per_1'] });
+      await mock.commands.get(COMMANDS.pendingAllowOnce)?.('ses_a', {
+        requests: ['per_1'],
+        unlisted: 'yes',
+      });
+      await mock.commands.get(COMMANDS.pendingAllowAndSave)?.('ses_a', {
+        requests: ['per_1'],
+        unlisted: true,
+      });
+      expect(calls).toEqual([
+        ['ses_a', ['per_1', 'per_2'], 'once', { unlisted: true }],
+        ['ses_a', ['per_2'], 'always', { unlisted: true }],
+        ['ses_a', ['per_1', 'per_2'], 'once', {}],
+        ['ses_a', ['per_1'], 'once', {}],
+        ['ses_a', ['per_1'], 'once', {}],
+        ['ses_a', ['per_1'], 'always', {}],
+      ]);
+    });
+
     it('a deny of a step with two pending requests needs the confirmed requests', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

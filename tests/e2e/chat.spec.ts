@@ -30,6 +30,7 @@ import {
 } from './colors';
 import { type HostMessage, PROTOCOL, type ViewPending } from '../../src/chat/protocol';
 import {
+  type CardStepOpen,
   expandTools,
   FIXTURES,
   FOCUS_RING_STATES,
@@ -37,6 +38,7 @@ import {
   LONG_TAIL_COMMAND,
   longLine,
   MANY_PENDING,
+  openCardStep,
   SHELL_PENDING,
   pendingMessage,
   SQUEEZED,
@@ -1446,8 +1448,9 @@ function pendingLayoutProblems(index: number): string[] {
     'chat.permission-allow-once',
     'chat.permission-allow-all',
     'chat.permission-deny',
-    'chat.permission-deny-all',
-    'chat.permission-confirm-cancel',
+    'chat.permission-feedback',
+    'chat.permission-deny-send',
+    'chat.permission-deny-cancel',
   ]) {
     const button = at(id, card);
     if (!button) continue;
@@ -1528,17 +1531,17 @@ test.describe('pending area layout (#98)', () => {
           });
         });
       }
-      // The deny confirmation of the first card of the mixed step: its buttons too.
+      // The deny step of the first card of the mixed step (#135): its field and buttons too.
       await page
         .locator('[data-oc-id="chat.permission-card"]')
         .first()
-        .getByRole('button', { name: /^Deny/ })
+        .getByRole('button', { name: 'Deny...' })
         .click();
-      // The confirmation takes the focus (an effect after the render); then the card gets it.
-      await expect(page.locator('[data-oc-id="chat.permission-deny-all"]')).toBeFocused();
+      // The step takes the focus in its field (an effect after the render); then the card gets it.
+      await expect(page.locator('[data-oc-id="chat.permission-feedback"]')).toBeFocused();
       await chat.send({ type: 'run', protocol: PROTOCOL, action: 'focusNext', first: true });
       await settle(page);
-      expect(await page.evaluate(pendingLayoutProblems, 0), 'deny confirmation').toEqual([]);
+      expect(await page.evaluate(pendingLayoutProblems, 0), 'deny step').toEqual([]);
       await expectClean(chat);
     });
   }
@@ -1550,7 +1553,7 @@ test.describe('pending area layout (#98)', () => {
  * count, and every button, feedback and reason field of every card (a question's too). Also the
  * area itself: above the input box, not empty, and the input box inside the window.
  */
-function squeezedProblems(): string[] {
+function squeezedProblems(steps: boolean): string[] {
   const problems: string[] = [];
   const area = document.querySelector<HTMLElement>('[data-oc-id="chat.pending-area"]');
   const input = document.querySelector<HTMLElement>('[data-oc-id="chat.input-row"]');
@@ -1560,17 +1563,25 @@ function squeezedProblems(): string[] {
   if (box.bottom > window.innerHeight + 0.5) problems.push('the input box leaves the window');
   if (bounds.bottom > box.top + 0.5) problems.push('the pending area reaches under the input box');
   if (bounds.height < 1) problems.push('the pending area has no height');
-  for (const [id, expected] of [
-    ['chat.pending-count', 1],
-    ['chat.form-submit', 1],
-    ['chat.form-reason', 1],
-    ['chat.form-dismiss', 1],
-    ['chat.permission-allow-once', 1],
-    ['chat.permission-allow-all', 1],
-    ['chat.permission-save', 1],
-    ['chat.permission-feedback', 2],
-    ['chat.permission-deny', 2],
-  ] as const) {
+  // The buttons of the cards' rows, or with `steps` those of their open steps (#135).
+  const controls: [string, number][] = steps
+    ? [
+        ['chat.form-reason', 1],
+        ['chat.form-dismiss-send', 1],
+        ['chat.form-dismiss-cancel', 1],
+        ['chat.permission-feedback', 2],
+        ['chat.permission-deny-send', 2],
+        ['chat.permission-deny-cancel', 2],
+      ]
+    : [
+        ['chat.form-submit', 1],
+        ['chat.form-dismiss', 1],
+        ['chat.permission-allow-once', 1],
+        ['chat.permission-allow-all', 1],
+        ['chat.permission-save', 1],
+        ['chat.permission-deny', 2],
+      ];
+  for (const [id, expected] of [['chat.pending-count', 1] as [string, number], ...controls]) {
     const all = [...area.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)];
     if (all.length !== expected) problems.push(`${String(all.length)} of ${id}`);
     for (const [index, element] of all.entries()) {
@@ -1629,7 +1640,16 @@ test.describe('pending area in a short window (#98)', () => {
       ).join('\n');
       await page.locator('[data-oc-id="chat.input"]').fill(draft);
       await settle(page);
-      expect(await page.evaluate(squeezedProblems)).toEqual([]);
+      expect(await page.evaluate(squeezedProblems, false)).toEqual([]);
+      // The steps open in place of the rows (#135): their fields and buttons as well.
+      // Each click takes its button away: the first one left, until none is.
+      const openers = page.getByRole('button', { name: /^(Deny|Dismiss)\.\.\.$/ });
+      while ((await openers.count()) > 0) await openers.first().click();
+      await settle(page);
+      expect(await page.evaluate(squeezedProblems, true), 'steps open').toEqual([]);
+      const cancels = page.getByRole('button', { name: 'Cancel' });
+      while ((await cancels.count()) > 0) await cancels.first().click();
+      await settle(page);
       // Focus Next from the input box: each card scrolls into view.
       await page.locator('[data-oc-id="chat.input"]').focus();
       const cards = await page
@@ -1740,14 +1760,15 @@ async function focusAndMeasure(page: Page, handle: ElementHandle<HTMLElement>) {
  * (`focusCard`: from the input box, card by card). The focus ring must be drawn whole, cut by none
  * of the ancestors that clip their overflow (WCAG 2.4.7, 2.4.11, issue #117). A control taller than
  * its list cannot show both ends of its ring: it shows its start, the bottom is not asked for. No
- * exception for any control.
+ * exception for any control; a disabled one (the fields of an open dismiss step, #135) takes no
+ * focus and has no ring.
  */
 async function focusRingsOfPending(page: Page, chat: Chat): Promise<RingRun> {
   const run: RingRun = { controls: 0, atTop: 0, atBottom: 0, problems: [] };
   const area = '[data-oc-id="chat.pending-area"]';
   const handles = (await page
     .locator(
-      `${area} :is(button, input, textarea, select, a[href], [tabindex]):not([data-request])`,
+      `${area} :is(button, input, textarea, select, a[href], [tabindex]):not([data-request], :disabled)`,
     )
     .elementHandles()) as ElementHandle<HTMLElement>[];
   const nameOf = (handle: ElementHandle<HTMLElement>) =>
@@ -1806,7 +1827,7 @@ async function focusRingsOfPending(page: Page, chat: Chat): Promise<RingRun> {
 }
 
 test.describe('focus rings in the pending list (issue #117)', () => {
-  const STATES: { label: string; pending: ViewPending[]; deny?: true }[] = [
+  const STATES: { label: string; pending: ViewPending[]; step?: CardStepOpen }[] = [
     ...MANY_PENDING,
     ...SHELL_PENDING,
     ...FOCUS_RING_STATES,
@@ -1817,15 +1838,7 @@ test.describe('focus rings in the pending list (issue #117)', () => {
         const chat = await openChat(page, theme);
         await chat.send(pendingMessage(state.pending, true));
         await settle(page);
-        if (state.deny) {
-          await page
-            .locator('[data-oc-id="chat.permission-card"]')
-            .first()
-            .getByRole('button', { name: /^Deny/ })
-            .click();
-          await expect(page.locator('[data-oc-id="chat.permission-confirm"]')).toBeVisible();
-          await settle(page);
-        }
+        if (state.step) await openCardStep(page, state.step);
         const run = await focusRingsOfPending(page, chat);
         expect(run.problems, `${state.label} (${String(index)})`).toEqual([]);
         // 0: nothing waits, no list, no control. Otherwise controls were found, and where the list

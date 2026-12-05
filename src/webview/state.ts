@@ -5,6 +5,7 @@ import { batch, signal } from '@preact/signals';
 import {
   type ChatStrings,
   type HostMessage,
+  MAX_FEEDBACK_LENGTH,
   PROTOCOL,
   type SavedState,
   type ScrollAnchor,
@@ -54,15 +55,34 @@ export function restoredState(value: unknown): Partial<KeptState> {
     }
     restored.forms = forms;
   }
+  if (isRecord(value.feedback)) {
+    const feedback: Record<string, string> = {};
+    for (const [key, text] of Object.entries(value.feedback)) {
+      // A card's key is a request ID or the JSON of its session, step and tool (`cardKey`).
+      if (typeof text === 'string' && text.length <= MAX_FEEDBACK_LENGTH && key.length <= 1024) {
+        Object.defineProperty(feedback, key, {
+          value: text,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    restored.feedback = feedback;
+  }
   return restored;
 }
 
 /**
- * What `setState` keeps: the state the host hears of (`stateSaved`), and what the user did on the
- * form cards that wait, by form ID. The forms stay in the webview: answers never go to the host
- * before Submit, nor into its log (SPEC-PLAT-04).
+ * What `setState` keeps: the state the host hears of (`stateSaved`), what the user did on the form
+ * cards that wait, by form ID, and the feedback typed on the permission cards that wait, by card
+ * key (issue 135). They stay in the webview: answers and feedback never go to the host before Submit,
+ * Dismiss or Deny, nor into its log (SPEC-PLAT-04).
  */
-export type KeptState = SavedState & { forms?: Record<string, FormDraft> };
+export type KeptState = SavedState & {
+  forms?: Record<string, FormDraft>;
+  feedback?: Record<string, string>;
+};
 
 /** OpenCode refused the answer to a field of a form (`result` of `form` with `field`). */
 export interface FormError {
@@ -104,6 +124,11 @@ export class ChatState {
    * the focus.
    */
   focusLost = false;
+  /**
+   * When the last answer command came from the Command Palette or a keybinding (`Date.now()`): one
+   * that comes again before `GRANT_SETTLE_MS` (a held key) does not act from a step (issue 135).
+   */
+  lastAnswerRun = Number.NEGATIVE_INFINITY;
   /** A `send` is on its way to the host; its `result` ends it (SPEC-CHAT-05). */
   readonly sending = signal(false);
   /**
@@ -129,12 +154,18 @@ export class ChatState {
    * so a hidden chat editor shows it again; a form that went takes its draft with it.
    */
   readonly formDrafts = signal<ReadonlyMap<string, FormDraft>>(new Map());
+  /**
+   * The feedback typed on the permission cards that wait, by card key (issue 135): kept by `setState`
+   * as the form drafts are; a card that went takes its feedback with it.
+   */
+  readonly feedbackDrafts = signal<ReadonlyMap<string, string>>(new Map());
 
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
     this.contextItems.value = saved.contextItems ?? [];
     this.scrollAnchor.value = saved.scrollAnchor;
     this.formDrafts.value = new Map(Object.entries(saved.forms ?? {}));
+    this.feedbackDrafts.value = new Map(Object.entries(saved.feedback ?? {}));
   }
 
   /**
@@ -154,6 +185,9 @@ export class ChatState {
     if (forms && this.formDrafts.value.size > 0) {
       state.forms = Object.fromEntries(this.formDrafts.value);
     }
+    if (forms && this.feedbackDrafts.value.size > 0) {
+      state.feedback = Object.fromEntries(this.feedbackDrafts.value);
+    }
     return state;
   }
 
@@ -162,18 +196,38 @@ export class ChatState {
     this.formDrafts.value = new Map(this.formDrafts.value).set(id, draft);
   }
 
-  /** Drops the drafts of forms that no longer wait (answered, dismissed or gone), once connected. */
+  /** Keeps the feedback typed on the permission card `key` (issue 135); an empty one is dropped. */
+  setFeedbackDraft(key: string, feedback: string): void {
+    const drafts = new Map(this.feedbackDrafts.value);
+    if (feedback === '') drafts.delete(key);
+    else drafts.set(key, feedback);
+    this.feedbackDrafts.value = drafts;
+  }
+
+  /**
+   * Drops the drafts of forms and permission cards that no longer wait (answered, dismissed, denied
+   * or gone), once connected.
+   */
   private pruneFormDrafts(): void {
-    const drafts = this.formDrafts.peek();
     // While not connected the list of what waits may be stale: nothing is dropped.
-    if (drafts.size === 0 || this.connection.peek()?.state !== 'connected') return;
-    const waiting = new Set(
-      (this.session.peek()?.pending ?? [])
-        .filter((item) => item.kind === 'question')
-        .map((item) => item.id),
+    if (this.connection.peek()?.state !== 'connected') return;
+    const pending = this.session.peek()?.pending ?? [];
+    const prune = <T>(drafts: ReadonlyMap<string, T>, waiting: ReadonlySet<string>) =>
+      drafts.size === 0 || [...drafts.keys()].every((id) => waiting.has(id))
+        ? drafts
+        : new Map([...drafts].filter(([id]) => waiting.has(id)));
+    const forms = prune(
+      this.formDrafts.peek(),
+      new Set(pending.filter((item) => item.kind === 'question').map((item) => item.id)),
     );
-    if ([...drafts.keys()].every((id) => waiting.has(id))) return;
-    this.formDrafts.value = new Map([...drafts].filter(([id]) => waiting.has(id)));
+    if (forms !== this.formDrafts.peek()) this.formDrafts.value = forms;
+    const feedback = prune(
+      this.feedbackDrafts.peek(),
+      new Set(
+        pending.filter((item) => item.kind === 'permission').map((item) => item.key ?? item.id),
+      ),
+    );
+    if (feedback !== this.feedbackDrafts.peek()) this.feedbackDrafts.value = feedback;
   }
 
   /** Expands or collapses a block: the user's choice, which wins over the default. */
@@ -204,6 +258,7 @@ export class ChatState {
             this.expanded.value = new Map();
             this.showAll.value = new Set();
             this.formDrafts.value = new Map();
+            this.feedbackDrafts.value = new Map();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;

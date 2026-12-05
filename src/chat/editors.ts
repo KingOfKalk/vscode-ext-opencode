@@ -14,7 +14,7 @@ import type { SessionStore, StoreChange } from '../store/store';
 import { signalLabel } from '../notify/signals';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
-import type { Decision, ReplyOptions } from '../permissions/broker';
+import type { Decision, ReplyAllOptions, ReplyOptions } from '../permissions/broker';
 import type { FormOutcome } from '../permissions/forms';
 import type { ActionOutcome } from './actions';
 import {
@@ -85,11 +85,15 @@ export interface PermissionReplies {
     decision: Decision,
     options?: ReplyOptions,
   ): Promise<ActionOutcome>;
-  /** "Allow all" and Save of a card of several requests: each that is still pending (#98). */
+  /**
+   * "Allow all" and Save of a card of several requests: each that is still pending (#98).
+   * `unlisted`: the user confirmed an "Allow all" of more commands than the card lists (#135).
+   */
   replyAll(
     rootID: string,
     requestIDs: readonly string[],
     decision: Exclude<Decision, 'reject'>,
+    options?: ReplyAllOptions,
   ): Promise<ActionOutcome>;
   /**
    * "Allow for this session" of a card (#86): `once` to each request that is still pending, and a
@@ -685,9 +689,16 @@ export class ChatEditors implements vscode.Disposable {
    * card of several (#98) allows or saves each that is still pending, never denies. "Allow for this
    * session" (#86) takes `{request}` or `{requests}` and grants only what the card offers. Without a
    * request (the Command Palette, a keybinding), the chat editor answers with the card that has the
-   * focus.
+   * focus. `confirmed`: the user confirmed in the card an "Allow all" or Save of what it does not show
+   * (issue 135); only the webview's message passes it, never the arguments of the command, so a
+   * keybinding or another extension cannot.
    */
-  private async answer(decision: CardDecision, sessionID: unknown, args: unknown): Promise<void> {
+  private async answer(
+    decision: CardDecision,
+    sessionID: unknown,
+    args: unknown,
+    confirmed: ReplyAllOptions = {},
+  ): Promise<void> {
     const chat = this.target(sessionID);
     if (!chat) return;
     const request = isRecord(args) && typeof args.request === 'string' ? args.request : undefined;
@@ -730,10 +741,16 @@ export class ChatEditors implements vscode.Disposable {
     }
     if (request === undefined) {
       if (requests === undefined || decision === 'reject') return;
+      // "Allow all" or Save of what the card does not show: only as the user confirmed it (issue 135).
       this.postResult(
         chat,
         'reply',
-        await permissions.replyAll(chat.sessionID, requests, decision),
+        await permissions.replyAll(
+          chat.sessionID,
+          requests,
+          decision,
+          confirmed.unlisted === true ? { unlisted: true } : {},
+        ),
       );
       return;
     }
@@ -1175,9 +1192,22 @@ export class ChatEditors implements vscode.Disposable {
             ...(feedback === undefined ? {} : { feedback }),
             ...(step === undefined ? {} : { step }),
           });
-        } else if (message.requests !== undefined)
+        } else if (
+          message.unlisted === true &&
+          message.requests !== undefined &&
+          (command === COMMANDS.pendingAllowOnce || command === COMMANDS.pendingAllowAndSave)
+        ) {
+          // The confirmed "Allow all" or Save of the card (issue 135; checks.ts: those two only): not
+          // through the command, whose arguments anyone can pass.
+          await this.answer(
+            command === COMMANDS.pendingAllowOnce ? 'once' : 'always',
+            sessionID,
+            { requests: message.requests },
+            { unlisted: true },
+          );
+        } else if (message.requests !== undefined) {
           await vscode.commands.executeCommand(command, sessionID, { requests: message.requests });
-        else if (message.form !== undefined) {
+        } else if (message.form !== undefined) {
           // SPEC-PERM-05: the answer and the reason go on as they are; never logged.
           const { form, answer, reason } = message;
           await vscode.commands.executeCommand(command, sessionID, {

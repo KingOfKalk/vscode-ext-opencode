@@ -284,24 +284,63 @@ export interface PermissionStrings {
   allowAndSave: string;
   /** The tooltip of "Save for this project": OpenCode saves the patterns for the whole project. */
   saveTooltip: string;
-  /** The label of the feedback field of Deny. */
+  /** "Deny...": the last button of the card's row; it opens the deny step in the card (#135). */
+  deny: string;
+  /** The heading of the deny step of a card of one request: "Deny this request". */
+  denyHeading: string;
+  /** The same of a card of several requests: "Deny these {0} requests". */
+  denyHeadingCard: string;
+  /**
+   * The same where the step has pending requests on other cards too, which one `reject` denies
+   * with it (SPEC-PERM-08): "Deny all {0} requests of this step", above their list.
+   */
+  denyHeadingStep: string;
+  /** The label of the feedback field of the deny step. */
   feedback: string;
   /** Deny without feedback: the turn stops (decision 18). */
   denyAndStop: string;
   /** Deny with feedback: the agent gets it and goes on. */
-  denyWithFeedback: string;
-  /** What the two Deny buttons do, below the feedback field. */
-  denyHint: string;
-  /** The same on the card of a subagent's request: it stops the subagent's turn. */
-  denyHintSubagent: string;
+  denySend: string;
+  /** The hint below the feedback field while it is empty: "Without feedback the turn stops." */
+  denyHintStop: string;
+  /** The hint once feedback is typed: "The agent gets your feedback and goes on." */
+  denyHintGoOn: string;
+  /** The same two on the card of a subagent's request: the subagent's turn. */
+  denyHintStopSubagent: string;
+  denyHintGoOnSubagent: string;
   /** Allow and save from the Command Palette on a card that offers no Save. */
   saveNotOffered: string;
-  /** "Deny all {0} requests of this step?": the cascade confirmation. */
-  confirmDeny: string;
-  /** "Deny all {0}". */
-  denyAll: string;
-  /** Cancel of the cascade confirmation. */
+  /**
+   * The confirmations of "Allow all" and Save on a card that does not show all it answers (issue
+   * 135): "{0} commands are not shown." (a shell card), "{0} requests are not shown." (another
+   * card), "{0} patterns are not shown." (Save), and on a card of one request "{0} targets are not
+   * shown.", each with its form for one; then "Allow all anyway?" ("Allow anyway?" on a card of one
+   * request) or "Save anyway?". Whole sentences, joined with a space.
+   */
+  unlistedCommands: string;
+  unlistedCommandsOne: string;
+  unlistedRequests: string;
+  unlistedRequestsOne: string;
+  unlistedPatterns: string;
+  unlistedPatternsOne: string;
+  unlistedTargets: string;
+  unlistedTargetsOne: string;
+  allowAnyway: string;
+  allowOneAnyway: string;
+  saveAnyway: string;
+  /**
+   * "Allow all {0}", "Save all {0}": the buttons of those confirmations on a card of several, with
+   * the number of requests they answer.
+   */
+  allowAllConfirmed: string;
+  saveAllConfirmed: string;
+  /** Cancel of a step in the card: the deny step, the confirmations of "Allow all" and Save. */
   cancel: string;
+  /**
+   * An answer of the Command Palette (or a keybinding) on a card whose step is open, which the step
+   * does not offer: "Finish or cancel the open step of this card first." (#135).
+   */
+  stepOpen: string;
   /** "Sending...": a reply is on its way. */
   sending: string;
   /** "{0}: {1}": a note said in the polite live region, {1} the tool call it is about. */
@@ -314,16 +353,25 @@ export interface FormStrings {
   questions: string;
   /** "Submit": sends the answers. */
   submit: string;
+  /** "Dismiss...": the last button of the card's row; it opens the dismiss step in the card (#135). */
+  dismissOpen: string;
+  /** The heading of the dismiss step of the `question` tool's card: "Dismiss these questions". */
+  dismissHeading: string;
+  /** The same of a form an MCP server asks for: "Dismiss this form". */
+  dismissHeadingForm: string;
   /** Dismiss with a reason: the agent gets it and goes on. */
   dismiss: string;
   /** Dismiss without a reason: the turn stops (decision 19). */
   dismissAndStop: string;
-  /** The label of the reason field of Dismiss. */
+  /** The label of the reason field of the dismiss step. */
   reason: string;
-  /** What the two Dismiss buttons do, below the reason field. */
-  dismissHint: string;
-  /** The same on the card of a subagent's form: it stops the subagent's turn. */
-  dismissHintSubagent: string;
+  /** The hint below the reason field while it is empty: "Without a reason the turn stops." */
+  dismissHintStop: string;
+  /** The hint once a reason is typed: "The agent gets your reason and goes on." */
+  dismissHintGoOn: string;
+  /** The same two on the card of a subagent's form: the subagent's turn. */
+  dismissHintStopSubagent: string;
+  dismissHintGoOnSubagent: string;
   /** "Own answer": the choice and the text field of a field that takes one (`custom`). */
   ownAnswer: string;
   /** "(required)" after the title of a required field. */
@@ -477,6 +525,13 @@ export interface ViewPending {
   commandsAlso?: number;
   commandsMissing?: number;
   /**
+   * How many requests of the card it does not show in full (issue 135): of a shell card those after
+   * the first 200 commands, of another card those with a target after the first 200 targets.
+   * "Allow all" and Save confirm them in the card first; "Allow for this session" is not offered.
+   * Never set means none.
+   */
+  unlisted?: number;
+  /**
    * "Save for this project" is offered (not for edits, not for `*`, SPEC-PERM-02; on a shell card
    * not when a command runs more than OpenCode asks about or is not available, #138): on a card of
    * several requests only if every one of them offers it.
@@ -484,7 +539,8 @@ export interface ViewPending {
   canSave?: true;
   /**
    * "Allow for this session" is offered (SPEC-PERM-02, #86): on a card of several requests only if
-   * every one of them offers it, and only where `patterns` lists every pattern it grants, in full.
+   * every one of them offers it, and only where `patterns` lists every pattern it grants, in full,
+   * and the card shows every request (no `unlisted`, issue 135).
    */
   canGrant?: true;
   /**
@@ -971,6 +1027,12 @@ export interface CommandMessage {
    * tree of the chat editor; the host answers those that still are.
    */
   requests?: string[];
+  /**
+   * "Allow all" or Save of `requests` of a card that does not show all it answers (`ViewPending`
+   * `unlisted`, `morePatterns`): the user confirmed it in the card (issue 135). Without it the
+   * broker refuses such an answer.
+   */
+  unlisted?: true;
   /** Deny: feedback for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   feedback?: string;
   /**
@@ -1172,7 +1234,11 @@ export const WEBVIEW_ACTIONS = {
    */
   allowOnce: {
     command: COMMANDS.pendingAllowOnce,
-    elements: ['chat.permission-allow-once', 'chat.permission-allow-all'],
+    elements: [
+      'chat.permission-allow-once',
+      'chat.permission-allow-all',
+      'chat.permission-allow-confirmed',
+    ],
     needsSession: true,
     arg: 'request',
     run: 'allowOnce',
@@ -1201,12 +1267,13 @@ export const WEBVIEW_ACTIONS = {
     run: 'allowAndSave',
   },
   /**
-   * Deny: reply `reject`, with the feedback if there is one (SPEC-PERM-02); with other pending
-   * requests in the step only after the confirmation, which denies them all (SPEC-PERM-08).
+   * Deny: reply `reject`, with the feedback if there is one (SPEC-PERM-02), from the deny step of
+   * the card (#135), which names the other pending requests of the step that it denies too
+   * (SPEC-PERM-08).
    */
   deny: {
     command: COMMANDS.pendingDeny,
-    elements: ['chat.permission-deny', 'chat.permission-deny-all'],
+    elements: ['chat.permission-deny-send'],
     needsSession: true,
     arg: 'denial',
     run: 'deny',
@@ -1220,12 +1287,12 @@ export const WEBVIEW_ACTIONS = {
     run: 'submitForm',
   },
   /**
-   * Dismiss of a form card: "Dismiss and stop" without a reason (the turn ends), "Dismiss" with one
-   * (the agent gets it and goes on; SPEC-PERM-05, decision 19).
+   * Dismiss of a form card, from its dismiss step (#135): "Dismiss and stop" without a reason (the
+   * turn ends), "Dismiss" with one (the agent gets it and goes on; SPEC-PERM-05, decision 19).
    */
   dismissForm: {
     command: COMMANDS.pendingDismissForm,
-    elements: ['chat.form-dismiss'],
+    elements: ['chat.form-dismiss-send'],
     needsSession: true,
     arg: 'dismissal',
     run: 'dismissForm',
@@ -1254,6 +1321,13 @@ export const MAX_TEXT_LENGTH = 1_048_576;
  * The webview says so and keeps a longer draft; the host drops a longer `send`.
  */
 export const MAX_PROMPT_LENGTH = 262_144;
+
+/**
+ * A card lists this many targets, patterns and commands at most, then "and 4800 more" (#98): a card
+ * of 1000 requests with many resources each stays small to post and to draw. "Allow all" of a shell
+ * card of more requests asks first (#135).
+ */
+export const PENDING_LIST_LENGTH = 200;
 
 /** Feedback for the agent with a deny is at most this long (in UTF-16 units). */
 export const MAX_FEEDBACK_LENGTH = 10_000;

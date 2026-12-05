@@ -754,7 +754,10 @@ describe('PermissionBroker', () => {
             source: { type: 'tool', messageID, id: `call_${id}` },
           });
         }
-        expect(await broker.replyAll('ses_a', ids(from, 1000), 'always')).toEqual({ ok: true });
+        // A card of 1000 shows 200 commands: Save as confirmed in the card (issue 135).
+        expect(
+          await broker.replyAll('ses_a', ids(from, 1000), 'always', { unlisted: true }),
+        ).toEqual({ ok: true });
       }
       expect(sent).toHaveLength(2001);
       // The events come only now: none of them gets a note.
@@ -768,9 +771,266 @@ describe('PermissionBroker', () => {
     it('1000 requests of one card: each answered once, in order', async () => {
       respond = (reply) => reply.resolve();
       for (const id of ids(1, 1000)) ask(id);
-      expect(await broker.replyAll('ses_a', ids(1, 1000), 'once')).toEqual({ ok: true });
+      // A shell card of more than 200 requests lists 200 commands: confirmed in the card (#135).
+      expect(await broker.replyAll('ses_a', ids(1, 1000), 'once', { unlisted: true })).toEqual({
+        ok: true,
+      });
       expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 1000));
       expect(new Set(sent.map((reply) => reply.body.decision))).toEqual(new Set(['once']));
+    });
+
+    describe('a shell card that lists fewer commands than it allows (#135)', () => {
+      const unlisted = {
+        ok: false,
+        error:
+          'This card does not show all of its commands. Allow all on the card and confirm there.',
+      };
+      const saveRefused = {
+        ok: false,
+        error: 'This card does not show all it would save. Save on the card and confirm there.',
+      };
+
+      it('refuses "Allow all" of more than 200 shell requests without the confirmation, and sends nothing', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 201)) ask(id);
+        expect(await broker.replyAll('ses_a', ids(1, 201), 'once')).toEqual(unlisted);
+        // Naming only those the card does not list is no way round.
+        expect(await broker.replyAll('ses_a', ids(201, 1), 'once')).toEqual(unlisted);
+        expect(sent).toEqual([]);
+        expect(ids(1, 201).some((id) => broker.replying(id))).toBe(false);
+        // Confirmed: each goes.
+        expect(await broker.replyAll('ses_a', ids(1, 201), 'once', { unlisted: true })).toEqual({
+          ok: true,
+        });
+        expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 201));
+      });
+
+      it('Allow once of one request the card does not list is refused too; a listed one goes', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 201)) ask(id);
+        expect(await broker.reply('ses_a', 'per_201', 'once')).toEqual(unlisted);
+        expect(sent).toEqual([]);
+        expect(await broker.reply('ses_a', 'per_200', 'once')).toEqual({ ok: true });
+        expect(sent.map((reply) => reply.requestID)).toEqual(['per_200']);
+      });
+
+      it('the confirmation answers only the requests it names; unknown ones are not answered', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 203)) ask(id);
+        // The webview confirmed 201 of them; two more came after: they wait for their own answer.
+        expect(
+          await broker.replyAll('ses_a', [...ids(1, 201), 'per_x', 'per_999'], 'once', {
+            unlisted: true,
+          }),
+        ).toEqual({ ok: true });
+        expect(sent.map((reply) => reply.requestID)).toEqual(ids(1, 201));
+        expect(ids(202, 2).some((id) => broker.replying(id))).toBe(false);
+      });
+
+      it('0, 1 and n: a card that lists all its commands (up to 200) needs no confirmation', async () => {
+        respond = (reply) => reply.resolve();
+        // 0: no request pending, nothing to refuse.
+        expect(await broker.replyAll('ses_a', ids(1, 201), 'once')).toEqual({ ok: true });
+        // 1, then 200 on one card (per_1 is on it until it settles, as on the card).
+        ask('per_1');
+        expect(await broker.replyAll('ses_a', ['per_1'], 'once')).toEqual({ ok: true });
+        for (const id of ids(2, 199)) ask(id);
+        expect(await broker.replyAll('ses_a', ids(2, 199), 'once')).toEqual({ ok: true });
+        expect(sent).toHaveLength(200);
+        // One more joins the card: it is not listed.
+        ask('per_201');
+        expect(await broker.replyAll('ses_a', ['per_201'], 'once')).toEqual(unlisted);
+      });
+
+      it('the first 200 of a larger card are listed: they go without it', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 250)) ask(id);
+        expect(await broker.replyAll('ses_a', ids(1, 200), 'once')).toEqual({ ok: true });
+        expect(sent).toHaveLength(200);
+      });
+
+      describe('a shell card without the commands: as the view shows their resources (one budget of 200)', () => {
+        const bare = (id: string, resources: string[]) =>
+          ask(id, { resources, save: [] }, { call: false });
+
+        it('101 requests of 2 resources: the 101st is not shown; Allow all, its Allow once and the grant are refused without the confirmation', async () => {
+          respond = (reply) => reply.resolve();
+          for (const id of ids(1, 101)) bare(id, [`a ${id}`, `b ${id}`]);
+          expect(await broker.replyAll('ses_a', ids(1, 101), 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_101', 'once')).toEqual(unlisted);
+          expect(sent).toEqual([]);
+          // The first 100 are shown.
+          expect(await broker.reply('ses_a', 'per_100', 'once')).toEqual({ ok: true });
+          expect(await broker.replyAll('ses_a', ids(1, 101), 'once', { unlisted: true })).toEqual({
+            ok: true,
+          });
+          expect(sent).toHaveLength(101);
+        });
+
+        it('1 request of 200 resources is shown; of 201 it is not', async () => {
+          respond = (reply) => reply.resolve();
+          const resources = (n: number) => Array.from({ length: n }, (_, i) => `r ${String(i)}`);
+          bare('per_1', resources(200));
+          expect(await broker.reply('ses_a', 'per_1', 'once')).toEqual({ ok: true });
+          ask('per_2', { resources: resources(201), save: [], source: undefined }, { call: false });
+          expect(await broker.reply('ses_a', 'per_2', 'once')).toEqual(unlisted);
+        });
+
+        it('mixed: those with their command take none of the budget', async () => {
+          respond = (reply) => reply.resolve();
+          // Odd ones with their command, even ones without it and with 3 resources each: the
+          // 67th of those (per_134) shows 2 of its 3, it and those after it are not shown.
+          for (const [index, id] of ids(1, 200).entries()) {
+            if (index % 2 === 0) ask(id);
+            else bare(id, [`x ${id}`, `y ${id}`, `z ${id}`]);
+          }
+          expect(await broker.reply('ses_a', 'per_132', 'once')).toEqual({ ok: true });
+          expect(await broker.reply('ses_a', 'per_134', 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_200', 'once')).toEqual(unlisted);
+          expect(await broker.reply('ses_a', 'per_199', 'once')).toEqual({ ok: true });
+        });
+      });
+
+      describe('another tool: its card shows the first 200 targets of its requests', () => {
+        const requests = {
+          ok: false,
+          error:
+            'This card does not show all of its requests. Allow all on the card and confirm there.',
+        };
+        const read = (id: string, resources = [`f_${id}.ts`]) =>
+          ask(id, {
+            action: 'read',
+            resources,
+            save: ['src/*'],
+            source: { type: 'tool', messageID: 'msg_2', id: `call_${id}` },
+          });
+
+        it('0, 1 and 200 targets: no confirmation; 201: Allow all, Allow once of the 201st and Save are refused without it', async () => {
+          respond = (reply) => reply.resolve();
+          // 0 targets: nothing to hide.
+          read('per_0', []);
+          expect(await broker.reply('ses_a', 'per_0', 'once')).toEqual({ ok: true });
+          for (const id of ids(1, 200)) read(id);
+          expect(await broker.replyAll('ses_a', ['per_1'], 'once')).toEqual({ ok: true });
+          read('per_201');
+          expect(await broker.replyAll('ses_a', ids(2, 200), 'once')).toEqual(requests);
+          expect(await broker.reply('ses_a', 'per_201', 'once')).toEqual(requests);
+          expect(await broker.replyAll('ses_a', ids(2, 200), 'always')).toEqual(saveRefused);
+          expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual({ ok: true });
+          expect(sent.map((reply) => reply.requestID)).toEqual(['per_0', 'per_1', 'per_2']);
+          // Confirmed: all of them.
+          expect(await broker.replyAll('ses_a', ids(3, 199), 'once', { unlisted: true })).toEqual({
+            ok: true,
+          });
+          expect(sent).toHaveLength(202);
+        });
+
+        it('a request of two targets, one of them after the 200th, is not shown in full', async () => {
+          respond = (reply) => reply.resolve();
+          for (const id of ids(1, 199)) read(id);
+          read('per_200', ['a.ts', 'b.ts']);
+          expect(await broker.reply('ses_a', 'per_200', 'once')).toEqual(requests);
+          expect(await broker.replyAll('ses_a', ids(1, 199), 'once')).toEqual({ ok: true });
+        });
+
+        it('very large: 1000 requests, 800 not shown, refused without the confirmation, all with it', async () => {
+          respond = (reply) => reply.resolve();
+          for (const id of ids(1, 1000)) read(id);
+          expect(await broker.replyAll('ses_a', ids(1, 1000), 'once')).toEqual(requests);
+          expect(sent).toEqual([]);
+          expect(await broker.replyAll('ses_a', ids(1, 1000), 'once', { unlisted: true })).toEqual({
+            ok: true,
+          });
+          expect(sent).toHaveLength(1000);
+        });
+      });
+
+      describe('Save: the card shows the first 200 of its patterns', () => {
+        const pattern = (n: number) => `tool-${String(n)} *`;
+        /** A request of its own pattern, all of one card. */
+        const saving = (from: number, count: number) => {
+          for (const id of ids(from, count)) {
+            ask(id, {
+              resources: [`tool-${id.slice(4)}`],
+              save: [pattern(Number(id.slice(4)))],
+            });
+          }
+        };
+
+        it('0, 1 and 200 patterns: Save without a confirmation', async () => {
+          respond = (reply) => reply.resolve();
+          expect(await broker.replyAll('ses_a', ['per_1'], 'always')).toEqual({ ok: true });
+          saving(1, 1);
+          expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual({ ok: true });
+          saving(2, 199);
+          expect(await broker.replyAll('ses_a', ids(2, 199), 'always')).toEqual({ ok: true });
+          expect(sent).toHaveLength(200);
+          expect(new Set(sent.map((reply) => reply.body.decision))).toEqual(new Set(['always']));
+        });
+
+        it('201 patterns of 201 requests: Save of the card, or of the request of the 201st pattern alone, refused without it; Allow once of the shown ones goes', async () => {
+          respond = (reply) => reply.resolve();
+          saving(1, 201);
+          expect(await broker.replyAll('ses_a', ids(1, 201), 'always')).toEqual(saveRefused);
+          expect(await broker.reply('ses_a', 'per_201', 'always')).toEqual(saveRefused);
+          expect(sent).toEqual([]);
+          // A shown request with a shown pattern: Save goes.
+          expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual({ ok: true });
+          expect(await broker.replyAll('ses_a', ids(2, 200), 'always', { unlisted: true })).toEqual(
+            { ok: true },
+          );
+          expect(sent).toHaveLength(201);
+        });
+
+        it('201 patterns of one request: its Save is refused without it, Allow once goes', async () => {
+          respond = (reply) => reply.resolve();
+          ask('per_1', {
+            resources: ['tool-1'],
+            save: Array.from({ length: 201 }, (_, index) => pattern(index)),
+          });
+          expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual(saveRefused);
+          expect(await broker.reply('ses_a', 'per_1', 'once')).toEqual({ ok: true });
+        });
+
+        it('very large: 1000 patterns of 1000 requests: refused without the confirmation, all with it', async () => {
+          respond = (reply) => reply.resolve();
+          saving(1, 1000);
+          expect(await broker.replyAll('ses_a', ids(1, 1000), 'always')).toEqual(saveRefused);
+          expect(sent).toEqual([]);
+          expect(
+            await broker.replyAll('ses_a', ids(1, 1000), 'always', { unlisted: true }),
+          ).toEqual({ ok: true });
+          expect(sent).toHaveLength(1000);
+        });
+      });
+
+      it('very large: a group of more than 1000 is two cards; the second lists its own commands', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 1005)) ask(id);
+        // The second card has 5 requests, all listed.
+        expect(await broker.replyAll('ses_a', ids(1001, 5), 'once')).toEqual({ ok: true });
+        expect(await broker.replyAll('ses_a', ids(1, 1000), 'once')).toEqual(unlisted);
+        expect(sent).toHaveLength(5);
+      });
+
+      it('very large: the cards split anew as the first request settles; an answer that now spans two cards says the card changed', async () => {
+        respond = (reply) => reply.resolve();
+        for (const id of ids(1, 1005)) ask(id);
+        replied('per_1', 'once');
+        // per_1001 moved onto the first card; the second card's answer names it.
+        expect(await broker.replyAll('ses_a', ids(1001, 5), 'once')).toEqual({
+          ok: false,
+          error: 'The requests of this card changed. Check them and answer again.',
+        });
+        // Confirmed or not: the confirmation named another card.
+        expect(await broker.replyAll('ses_a', ids(1001, 5), 'once', { unlisted: true })).toEqual({
+          ok: false,
+          error: 'The requests of this card changed. Check them and answer again.',
+        });
+        expect(sent).toEqual([]);
+        // The second card as it is now: its 4 go.
+        expect(await broker.replyAll('ses_a', ids(1002, 4), 'once')).toEqual({ ok: true });
+      });
     });
   });
 

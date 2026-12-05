@@ -1,7 +1,8 @@
 /*
  * The permission cards of the pending area (SPEC-PERM-02, -08): the tool and its targets, the
- * patterns "Save for this project" saves, and the answers; the deny confirmation of a step; and the
- * note a tool call keeps in the history when its request went without an answer from here.
+ * patterns "Save for this project" saves, and the answers; the deny step and the confirmations of
+ * "Allow all" and Save in a card (#135); and the note a tool call keeps in the history when its
+ * request went without an answer from here.
  */
 
 /*
@@ -170,30 +171,6 @@
   }
 }
 
-.oc-card-feedback {
-  box-sizing: border-box;
-  flex: 1 1 var(--oc-note-min-width);
-  min-height: var(--oc-row-height);
-  padding: var(--oc-space-half) var(--oc-space-2);
-  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
-  border-radius: var(--oc-radius-small);
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
-  font-family: var(--oc-font-family);
-  font-size: var(--oc-font-size);
-  line-height: inherit;
-  resize: vertical;
-
-  &::placeholder {
-    color: var(--vscode-input-placeholderForeground);
-  }
-
-  &:focus {
-    outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: -1px;
-  }
-}
-
 /*
  * A pattern of "Allow for this session" that covers every request of the tool (`*`, #86): a line
  * with a warning sign in the list warning colour (3:1 on the pending area, as the shield), the
@@ -211,14 +188,61 @@
   color: var(--vscode-foreground);
 }
 
-.oc-card-confirm {
-  padding: var(--oc-space-1) var(--oc-space-2);
-  border-left: var(--oc-bar) solid var(--vscode-errorForeground);
-  background: var(--vscode-inputValidation-errorBackground, transparent);
+/*
+ * The last button of a card's row ("Deny...", "Dismiss..."): at its end, apart from the main answer
+ * on the left (#135).
+ */
+.oc-card-last {
+  margin-inline-start: auto;
 }
 
-/* The other answers next to the main one: VS Code's secondary button colours. */
-.oc-secondary-button {
+/*
+ * A step of a card in place of its buttons (#135): the deny or dismiss step and the confirmations of
+ * "Allow all" and Save, set off by a bar on the left, red for a deny or dismiss, the warning colour
+ * for a confirmation. No background of its own: its controls keep the focus ring of the pending area.
+ */
+.oc-card-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-space-1);
+  margin-top: var(--oc-space-1);
+  padding: var(--oc-space-1) var(--oc-space-2);
+  border-left: var(--oc-bar) solid var(--vscode-errorForeground);
+
+  & .oc-card-actions,
+  & .oc-card-list,
+  & .oc-form-label {
+    margin: 0;
+  }
+}
+
+.oc-card-step-confirm {
+  border-left-color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
+}
+
+.oc-card-step-heading {
+  margin: 0;
+  font-weight: var(--oc-font-weight-strong);
+  overflow-wrap: anywhere;
+}
+
+/*
+ * While a step is open, what the card asks for stays in view, greyed (#135). A warning keeps its
+ * icon in the warning colour; its text greys with the rest.
+ */
+.oc-card-content[data-oc-state='greyed'] {
+  color: var(--vscode-descriptionForeground);
+
+  & .oc-card-warning-text {
+    color: var(--vscode-descriptionForeground);
+  }
+}
+
+/*
+ * The other answers next to the main one: VS Code's secondary button colours. `.oc-button` comes
+ * later (button.css): the two classes together win over it, at rest and hovered (issue 135).
+ */
+.oc-button.oc-secondary-button {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
 
