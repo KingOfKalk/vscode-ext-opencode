@@ -1666,6 +1666,55 @@ describe('chat editor webview', () => {
         }
       });
 
+      it('a field or button that gets the focus scrolls into view whole, with the room for its ring (issue 117)', async () => {
+        const scrolled: { element: Element; options: unknown }[] = [];
+        // jsdom has no `scrollIntoView`.
+        const proto = Element.prototype as { scrollIntoView?: unknown };
+        const before = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView');
+        Object.defineProperty(proto, 'scrollIntoView', {
+          configurable: true,
+          writable: true,
+          value(this: Element, options: unknown) {
+            scrolled.push({ element: this, options });
+          },
+        });
+        try {
+          await run(init({ messages: [] }));
+          await pending(card('per_a'));
+          const feedback = within(named('Permission needed: npm test per_a')).getByRole('textbox');
+          const allow = within(named('Permission needed: npm test per_a')).getByRole('button', {
+            name: 'Allow once',
+          });
+          await act(() => {
+            feedback.focus();
+          });
+          expect(scrolled.at(-1)).toEqual({
+            element: feedback,
+            options: { block: 'nearest', inline: 'nearest' },
+          });
+          // Taller than the list: its start.
+          const list = root.querySelector('[data-oc-id="chat.pending-cards"]');
+          Object.defineProperty(list, 'clientHeight', { configurable: true, value: 40 });
+          Object.defineProperty(allow, 'offsetHeight', { configurable: true, value: 100 });
+          await act(() => {
+            allow.focus();
+          });
+          expect(scrolled.at(-1)).toEqual({
+            element: allow,
+            options: { block: 'start', inline: 'nearest' },
+          });
+          // A card is brought into view by `focusCard`, not twice.
+          scrolled.length = 0;
+          await act(() => {
+            named('Permission needed: npm test per_a').focus();
+          });
+          expect(scrolled).toEqual([]);
+        } finally {
+          if (before) Object.defineProperty(proto, 'scrollIntoView', before);
+          else Reflect.deleteProperty(proto, 'scrollIntoView');
+        }
+      });
+
       it('very large: 1000 cards, and a card of 500 requests whose Allow all posts all 500', async () => {
         await run(init({ messages: [] }));
         await pending(...Array.from({ length: 1000 }, (_, index) => card(`per_${String(index)}`)));

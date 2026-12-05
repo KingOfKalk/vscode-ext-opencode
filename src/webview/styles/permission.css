@@ -19,17 +19,27 @@
   max-height: calc(var(--oc-pending-max-lines) * 1lh);
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding: var(--oc-focus-scroll-room);
 
   &:has(> .oc-pending-cards) {
     min-height: calc(var(--oc-pending-min-lines) * 1lh);
   }
 }
 
+/*
+ * The cards scroll (and clip) at the list's edge, and the focus ring of a button sits outside its
+ * button, so the list keeps room for the ring inside its edge, on all four sides (WCAG 2.4.7,
+ * 2.4.11, #117): `padding` where the list is not scrolled, `scroll-padding` where focus scrolls a
+ * control to the edge (`revealFocus` in permission.tsx sees to it for what the browser leaves). One
+ * rule for the list, none per button, for permission and form cards.
+ */
 .oc-pending-cards {
   flex: 0 1 auto;
   min-height: 0;
+  padding: var(--oc-focus-room);
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding: var(--oc-focus-scroll-room);
 
   &:has(> .oc-card) {
     min-height: calc(var(--oc-pending-cards-min-lines) * 1lh);

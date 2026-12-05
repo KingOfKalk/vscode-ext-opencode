@@ -5,6 +5,7 @@ import type {
   HostMessage,
   InitMessage,
   PatchMessage,
+  ViewFormField,
   ViewMessage,
   ViewPart,
   ViewPending,
@@ -1400,6 +1401,69 @@ export const FORM: ViewPending = {
   ],
   moreFields: 3,
 };
+
+/** A form card of `n` fields of every kind, each with a title; the multiselect has 30 options. */
+const formOf = (id: string, n: number): ViewPending => ({
+  id,
+  kind: 'question',
+  text: `Form ${id}`,
+  fields: Array.from({ length: n }, (_, index): ViewFormField => {
+    const key = `f${String(index)}`;
+    const title = `Field ${String(index + 1)}`;
+    switch (index % 5) {
+      case 0:
+        return { type: 'string', key, title, placeholder: 'text' };
+      case 1:
+        return { type: 'boolean', key, title, description: 'Yes or no' };
+      case 2:
+        return {
+          type: 'string',
+          key,
+          title,
+          options: [
+            { value: 'a', label: 'Option A', description: 'The first' },
+            { value: 'b', label: 'Option B' },
+          ],
+          custom: true,
+        };
+      case 3:
+        return {
+          type: 'multiselect',
+          key,
+          title,
+          options: Array.from({ length: 30 }, (_, option) => ({
+            value: `o${String(option)}`,
+            label: `Choice ${String(option + 1)}`,
+          })),
+        };
+      default:
+        return {
+          type: 'external',
+          key,
+          title,
+          description: 'Done elsewhere.',
+          url: 'https://example.com/done',
+        };
+    }
+  }),
+});
+
+/**
+ * The states of the pending list for the focus ring check (#117), on top of `MANY_PENDING`: every
+ * control of every card is focused at the list's top and bottom edge (chat.spec.ts). `deny` opens
+ * the deny confirmation of the first card, whose step has other requests.
+ */
+export const FOCUS_RING_STATES: { label: string; pending: ViewPending[]; deny?: true }[] = [
+  { label: 'a form with every type of field and a question', pending: [FORM, QUESTION] },
+  { label: 'a form card of 60 fields', pending: [formOf('frm_60', 60)] },
+  {
+    label: '30 cards, permission cards and forms alternating',
+    pending: Array.from({ length: 30 }, (_, index) =>
+      index % 2 === 0 ? stepCard(index + 1) : formOf(`frm_${String(index)}`, 3),
+    ),
+  },
+  { label: 'the deny confirmation of a step of several requests', pending: MIXED, deny: true },
+];
 
 const answeredQuestions = tool({
   id: 'call_q',
