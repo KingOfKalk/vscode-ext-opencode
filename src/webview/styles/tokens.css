@@ -32,6 +32,14 @@
   --oc-tool-gap: var(--oc-space-2);
 
   /*
+   * The space in a form card (#130): one empty line between two questions (also in the answered
+   * list of a `question` call), and one before the action row. The options of one question keep
+   * their tight spacing.
+   */
+  --oc-form-field-gap: 1lh;
+  --oc-form-actions-gap: 1lh;
+
+  /*
    * The room a focus ring needs outside its control: the ring's 1px line and the --oc-space-half
    * offset of the buttons (button.css), the widest ring outside a control. A list that scrolls
    * keeps this much inside its edge, so its edge never cuts a ring (#117).
