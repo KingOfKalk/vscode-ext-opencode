@@ -6,18 +6,22 @@
 // 1. A (node) starts O (`ping -n 3600`, detached, so it outlives A) and exits: O keeps A's PID as
 //    its parent PID.
 // 2. New `cmd.exe /k` processes are started (and killed by handle) until one, P, gets A's PID.
-// 3. In "control" rounds P starts a real child Q (`start /b ping`), created after P.
-// 4. Safety gate: every process naming P's PID as parent is O, or created after P. Otherwise the
-//    round is skipped (a runner process with a stale parent PID must never be put at risk).
-// 5. `taskkill /PID P /T /F`, then the process list again: is O alive? Are P and Q gone?
+//    "deep" rounds: a root P (node) starts the candidates itself, so the reused PID belongs to P's
+//    real child Q (detached: not in P's job object, only taskkill can end it), with O below Q.
+// 3. "control" rounds: P starts a real child (`start /b ping`), created after P.
+// 4. Safety gate: every process naming P's (or Q's) PID as parent is O, Q, or created after its
+//    parent. Otherwise the round is skipped: a runner process with a stale parent PID must never
+//    be put at risk.
+// 5. `taskkill /PID P /T /F`, then the process list again: is O alive? Are P, Q and the real
+//    children gone?
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
 import { once } from 'node:events';
+import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 if (process.platform !== 'win32') throw new Error('Windows only');
 
-const ROUNDS = Number(process.env.PROBE_ROUNDS ?? 6);
+const ROUNDS = Number(process.env.PROBE_ROUNDS ?? 12);
 const MAX_SPAWNS = 30_000;
 const deadline = Date.now() + 14 * 60_000;
 
@@ -44,7 +48,7 @@ function processes() {
 
 const fmt = (p) =>
   p ? `${p.pid} ${p.name} (parent ${p.ppid}, created ${String(p.created)})` : '(not found)';
-const same = (list, p) => list.find((e) => e.pid === p.pid && e.created === p.created);
+const same = (list, p) => p && list.find((e) => e.pid === p.pid && e.created === p.created);
 
 const results = [];
 const log = (line) => {
@@ -81,13 +85,41 @@ async function candidate(aPid) {
   return { p: undefined, spawns: MAX_SPAWNS };
 }
 
+const HELPER =
+  "const { spawn } = require('node:child_process'); const { once } = require('node:events');" +
+  'const t = Number(process.argv[1]); (async () => { for (let n = 1; n <= 30000; n++) {' +
+  "const c = spawn('cmd.exe', ['/d', '/q', '/k'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, detached: true });" +
+  "c.on('error', () => {}); c.stdin.on('error', () => {});" +
+  "if (c.pid === t) { console.log('hit ' + c.pid + ' ' + n); setInterval(() => {}, 1e9); return; }" +
+  "c.kill(); if (c.exitCode === null && c.signalCode === null) await once(c, 'exit'); }" +
+  "console.log('miss'); process.exit(0); })();";
+
+async function deepCandidate(aPid) {
+  const r = spawn(process.execPath, ['-e', HELPER, String(aPid)], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
+  r.on('error', () => undefined);
+  const line = await Promise.race([
+    once(r.stdout, 'data').then(([d]) => String(d).trim()),
+    sleep(Math.max(0, deadline - Date.now())).then(() => 'miss'),
+  ]);
+  const match = /^hit (\d+) (\d+)/.exec(line);
+  if (!match) {
+    r.kill();
+    return { p: undefined, spawns: MAX_SPAWNS };
+  }
+  return { p: r, q: Number(match[1]), spawns: Number(match[2]) };
+}
+
+const MODES = ['control', 'none', 'deep'];
 const orphans = [];
 try {
   for (let round = 0; round < ROUNDS && Date.now() < deadline; round++) {
-    const mode = round % 2 === 0 ? 'control' : 'none';
+    const mode = MODES[round % MODES.length];
     const { aPid, oPid } = await startOrphan();
     const started = Date.now();
-    const { p, spawns } = await candidate(aPid);
+    const { p, q, spawns } = mode === 'deep' ? await deepCandidate(aPid) : await candidate(aPid);
     const ms = Date.now() - started;
     let list = processes();
     const o = list.find((e) => e.pid === oPid);
@@ -102,20 +134,32 @@ try {
       list = processes();
     }
     const pInfo = list.find((e) => e.pid === p.pid);
-    const below = list.filter((e) => e.ppid === p.pid && e.pid !== p.pid);
-    const realChildren = below.filter(
-      (e) => e.pid !== oPid && pInfo?.created !== undefined && e.created >= pInfo.created,
-    );
-    const foreign = below.filter((e) => e.pid !== oPid && !realChildren.includes(e));
+    const qInfo = q === undefined ? undefined : list.find((e) => e.pid === q);
+    const realChildren = [];
+    const foreign = [];
+    for (const parent of [pInfo, qInfo].filter(Boolean)) {
+      for (const e of list.filter((x) => x.ppid === parent.pid && x.pid !== parent.pid)) {
+        if (e.pid === oPid || e === qInfo) continue;
+        if (parent.created !== undefined && e.created >= parent.created) realChildren.push(e);
+        else foreign.push(e);
+      }
+    }
     const oInfo = list.find((e) => e.pid === oPid);
+    const reused = qInfo ?? pInfo;
     const shapeOk =
-      pInfo && oInfo && oInfo.ppid === p.pid && oInfo.created < pInfo.created && foreign.length === 0;
+      pInfo &&
+      (mode !== 'deep' || (qInfo && qInfo.ppid === pInfo.pid && qInfo.created >= pInfo.created)) &&
+      oInfo &&
+      oInfo.ppid === reused.pid &&
+      oInfo.created < reused.created &&
+      foreign.length === 0;
     if (!shapeOk) {
       log(
-        `- round ${round} (${mode}): skipped, shape not as planned. P ${fmt(pInfo)}; O ${fmt(oInfo)}; ` +
-          `foreign below P: ${foreign.map(fmt).join('; ') || 'none'}`,
+        `- round ${round} (${mode}): skipped, shape not as planned. P ${fmt(pInfo)}; Q ${fmt(qInfo)}; ` +
+          `O ${fmt(oInfo)}; foreign: ${foreign.map(fmt).join('; ') || 'none'}`,
       );
       p.kill();
+      if (qInfo) execFileSync('taskkill', ['/PID', String(qInfo.pid), '/F']);
       continue;
     }
     let taskkill;
@@ -129,22 +173,24 @@ try {
     }
     await sleep(1000);
     const after = processes();
+    const tree = [...(qInfo ? [qInfo] : []), ...realChildren];
     const result = {
       round,
       mode,
       spawnsUntilReuse: spawns,
       msUntilReuse: ms,
       p: fmt(pInfo),
+      ...(qInfo ? { q: fmt(qInfo) } : {}),
       o: fmt(oInfo),
       realChildren: realChildren.map(fmt),
       taskkill: taskkill.replaceAll(/\s+/g, ' '),
       pAlive: Boolean(same(after, pInfo)),
       oAlive: Boolean(same(after, oInfo)),
-      realChildrenAlive: realChildren.filter((e) => same(after, e)).map(fmt),
+      treeAlive: tree.filter((e) => same(after, e)).map(fmt),
     };
     results.push(result);
     log(`- round ${round} (${mode}): \`${JSON.stringify(result)}\``);
-    for (const e of realChildren) if (same(after, e)) execFileSync('taskkill', ['/PID', String(e.pid), '/F']);
+    for (const e of tree) if (same(after, e)) execFileSync('taskkill', ['/PID', String(e.pid), '/F']);
   }
 } finally {
   // O processes, by PID only while the list shows the same process.
@@ -160,10 +206,9 @@ try {
   }
 }
 
-const conclusive = results.length;
-const spared = results.filter((r) => r.oAlive && !r.pAlive && r.realChildrenAlive.length === 0);
+const spared = results.filter((r) => r.oAlive && !r.pAlive && r.treeAlive.length === 0);
 log(
-  `\n**${String(spared.length)} of ${String(conclusive)} conclusive rounds: taskkill /T ended P and ` +
-    'its real children and left the older process O alive.**',
+  `\n**${String(spared.length)} of ${String(results.length)} conclusive rounds: taskkill /T ended ` +
+    'P and its real tree and left the older process O alive.**',
 );
-if (conclusive === 0) process.exit(1);
+if (results.length === 0) process.exit(1);
