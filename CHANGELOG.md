@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.3.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* **chat:** a green check mark after Copy ([#112](https://github.com/KingOfKalk/vscode-ext-opencode/issues/112)) ([0684972](https://github.com/KingOfKalk/vscode-ext-opencode/commit/0684972ae8e643a829fac7669e48b475c270759c))
+* **chat:** answer questions and forms in the chat editor ([#126](https://github.com/KingOfKalk/vscode-ext-opencode/issues/126)) ([935aa58](https://github.com/KingOfKalk/vscode-ext-opencode/commit/935aa58b6cef82b5803c30d13f581419f2ff0b54))
+* **chat:** line numbers in code blocks, never copied ([#75](https://github.com/KingOfKalk/vscode-ext-opencode/issues/75)) ([4555a2a](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4555a2aefd6f0d5c0800e8714dcd9b0d0849bcd2))
+* **instance:** mark interrupted sessions, continue them, and stop or restart the server ([#122](https://github.com/KingOfKalk/vscode-ext-opencode/issues/122)) ([298585f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/298585fc2e786e5bcfcd32ccc6a638356b04f65b))
+* **permissions:** allow a request for the rest of the session ([#136](https://github.com/KingOfKalk/vscode-ext-opencode/issues/136)) ([7b0c49c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7b0c49cf7a02d2175b84f282e88b957b76bf2802))
+* **permissions:** answer permission requests in the chat editor ([#93](https://github.com/KingOfKalk/vscode-ext-opencode/issues/93)) ([58b847c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/58b847c969593561bfcf5a0006e8886ff3d33032))
+* **permissions:** group many pending requests, Allow all, never hide a card ([#101](https://github.com/KingOfKalk/vscode-ext-opencode/issues/101)) ([0b5030c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/0b5030cbe00bb68140fa493cb5979fd8f1f3b588))
+* **permissions:** unattended approval mode per session ([#118](https://github.com/KingOfKalk/vscode-ext-opencode/issues/118)) ([27116a2](https://github.com/KingOfKalk/vscode-ext-opencode/commit/27116a2ed783a0de16f973f9f6efc7b35d33a439))
+* **statusbar:** show who is waiting: counts, badge, Quick Pick and notifications ([#92](https://github.com/KingOfKalk/vscode-ext-opencode/issues/92)) ([3852c8d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3852c8d116da5cbc12a6b00ec94b81d4202bc7f3))
+* **webview:** one line between answer steps ([#116](https://github.com/KingOfKalk/vscode-ext-opencode/issues/116)) ([ff839a3](https://github.com/KingOfKalk/vscode-ext-opencode/commit/ff839a34fd1b505a542e37b25f57b605e872130b))
+
+
+### Bug Fixes
+
+* an "OC" icon for the extension instead of the terminal prompt ([#134](https://github.com/KingOfKalk/vscode-ext-opencode/issues/134)) ([17c6b91](https://github.com/KingOfKalk/vscode-ext-opencode/commit/17c6b91d8de598a702daa048760612f9e173c314))
+* **chat:** align the chat editor on one layout grid of half a line ([#149](https://github.com/KingOfKalk/vscode-ext-opencode/issues/149)) ([80517e4](https://github.com/KingOfKalk/vscode-ext-opencode/commit/80517e4c640812cc11dedbf233bc92c0dc05f89c))
+* **chat:** Dismiss and Deny open a step of their own inside the card ([#147](https://github.com/KingOfKalk/vscode-ext-opencode/issues/147)) ([1901676](https://github.com/KingOfKalk/vscode-ext-opencode/commit/19016761c1fb702c3e15f04468f032f59f566c85))
+* **chat:** equal space above and below the text of a quote ([#100](https://github.com/KingOfKalk/vscode-ext-opencode/issues/100)) ([ae0f265](https://github.com/KingOfKalk/vscode-ext-opencode/commit/ae0f265fd3b574a4f9e44d1d4da83a142e162d24))
+* **chat:** history content ends on the same right edge as the input area ([#151](https://github.com/KingOfKalk/vscode-ext-opencode/issues/151)) ([16bde37](https://github.com/KingOfKalk/vscode-ext-opencode/commit/16bde37e2dd3b245b58be19c2c24aef424a96efe))
+* **chat:** keep focus rings whole in the pending card list ([#129](https://github.com/KingOfKalk/vscode-ext-opencode/issues/129)) ([656642f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/656642fd6c601730a2b4a0d3c33af5f868999e75))
+* **chat:** more space between the questions of a form card and before its actions ([#131](https://github.com/KingOfKalk/vscode-ext-opencode/issues/131)) ([2730bb5](https://github.com/KingOfKalk/vscode-ext-opencode/commit/2730bb5210fb73931f56bbbd6d5ba73af832e0b0))
+* **chat:** outline the history only on keyboard focus ([#91](https://github.com/KingOfKalk/vscode-ext-opencode/issues/91)) ([5370816](https://github.com/KingOfKalk/vscode-ext-opencode/commit/5370816932cbcccf9bffe01cec52ffde95c7fd1d))
+* **chat:** the history no longer renders without end and hangs the page ([#139](https://github.com/KingOfKalk/vscode-ext-opencode/issues/139)) ([53906e1](https://github.com/KingOfKalk/vscode-ext-opencode/commit/53906e10761dd801b1df8bd56da676d877ae8bf0))
+* **chat:** tool row says "Waiting for you" while it waits for a permission ([#96](https://github.com/KingOfKalk/vscode-ext-opencode/issues/96)) ([ff4be63](https://github.com/KingOfKalk/vscode-ext-opencode/commit/ff4be6334071f935a90c9b6500a9be30c05f8728))
+* **instance:** lifecycle tests on Windows and macOS ([#123](https://github.com/KingOfKalk/vscode-ext-opencode/issues/123)) ([b25c2e9](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b25c2e9399b6e4f06848c999271690b30f7baf8d))
+* **permissions:** the permission card shows the whole shell command ([#143](https://github.com/KingOfKalk/vscode-ext-opencode/issues/143)) ([f813fb1](https://github.com/KingOfKalk/vscode-ext-opencode/commit/f813fb1cb4784581d0c625a5ea69bd7c4d17acf8))
+* **sessions:** the Sessions view jumps to a session chosen from the Status Bar list ([#121](https://github.com/KingOfKalk/vscode-ext-opencode/issues/121)) ([7b3dc01](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7b3dc01c89f3f80c32c88b31c2c27a4aa68d18a1))
+* **statusbar:** more space between the parts of the Status Bar item ([#148](https://github.com/KingOfKalk/vscode-ext-opencode/issues/148)) ([4b91a94](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4b91a94a1d221789c27176264438c9138a8edb1d))
+* **webview:** readable contrast in every theme, high-contrast themes in the E2E tests ([#105](https://github.com/KingOfKalk/vscode-ext-opencode/issues/105)) ([d69bf54](https://github.com/KingOfKalk/vscode-ext-opencode/commit/d69bf548289ed0c34e0dbd22b6f0759279ae8fad))
+* **webview:** visible hover on every button in high-contrast themes, icon contrast checked ([#114](https://github.com/KingOfKalk/vscode-ext-opencode/issues/114)) ([39da075](https://github.com/KingOfKalk/vscode-ext-opencode/commit/39da07508faab2e26c79a84397b8c9871715afc6))
+
+
+### Documentation
+
+* **ui:** labelled screenshots of every chat editor element ([#113](https://github.com/KingOfKalk/vscode-ext-opencode/issues/113)) ([c5e845b](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c5e845bbd7d78afda30213459993a2aa72aad12d))
+
+
+### Tests
+
+* **contract:** anchor negative checks on events, not on stream marks taken after API calls ([#111](https://github.com/KingOfKalk/vscode-ext-opencode/issues/111)) ([14fcee0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/14fcee018634fb050448851c82a9f51749114dcc))
+* **contract:** count the queue probe from the turn's started event, not the stream position ([#104](https://github.com/KingOfKalk/vscode-ext-opencode/issues/104)) ([9982677](https://github.com/KingOfKalk/vscode-ext-opencode/commit/998267707b83cec981d51f0e1d473b80edd8d027))
+* **contract:** probe the permission, form, metadata and restart behaviour v0.3.0 builds on ([#88](https://github.com/KingOfKalk/vscode-ext-opencode/issues/88)) ([3d91eea](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3d91eeaae3387cd697ed92f5c308c3aca175d84e))
+* **contract:** wait for the model of a config provider ([#74](https://github.com/KingOfKalk/vscode-ext-opencode/issues/74)) ([9bf00d3](https://github.com/KingOfKalk/vscode-ext-opencode/commit/9bf00d39c1dce4294691ded641d48a48626de1b0))
+* **instance:** make Lifecycle (windows) reliable ([#142](https://github.com/KingOfKalk/vscode-ext-opencode/issues/142)) ([a5d62ee](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a5d62ee2333d5c49c0cb5add2e23acc00fcc0a04))
+
+
+### Build System
+
+* **deps:** override minimatch for @vscode/vsce to 11.0.10 ([#103](https://github.com/KingOfKalk/vscode-ext-opencode/issues/103)) ([7ba459f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7ba459fe1b6a0df3b1a27ee77fb9c1b2ec4cb8b0))
+* dev build with dev-only commands, leak guard in check-vsix ([#119](https://github.com/KingOfKalk/vscode-ext-opencode/issues/119)) ([350a5c0](https://github.com/KingOfKalk/vscode-ext-opencode/commit/350a5c0d31a0ed63160c6508506234224d247d23))
+
+
+### Continuous Integration
+
+* E2E job with Playwright: CSP, axe and screenshots with a loud test palette ([#95](https://github.com/KingOfKalk/vscode-ext-opencode/issues/95)) ([6283a06](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6283a06d6c3d2e97d765b4d329b59831f767675f))
+* **instance:** lifecycle tests on Linux ([#128](https://github.com/KingOfKalk/vscode-ext-opencode/issues/128)) ([4e9e12d](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4e9e12d846079f6b61d729ca7b6e7d69e09dbc67))
+* Integration job in a real VS Code with OpenCode and the mock LLM ([#89](https://github.com/KingOfKalk/vscode-ext-opencode/issues/89)) ([9a9bc15](https://github.com/KingOfKalk/vscode-ext-opencode/commit/9a9bc1588b101b096268c061aa230d61d7e934c2))
+
 ## [0.2.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
