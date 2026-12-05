@@ -561,6 +561,39 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
   });
 
   describe.runIf(WINDOWS)('SPEC-INST-01: a .cmd shim (Windows)', () => {
+    // Issue #125: the shim starts through `cmd.exe /d /s /v:off /c "..."`, not `shell: true` plus
+    // args. Node emits DEP0190 once per process, at the first such spawn.
+    const deprecations: string[] = [];
+    const onWarning = (warning: Error & { code?: string }) => {
+      if (warning.code === 'DEP0190') deprecations.push(`${warning.code}: ${warning.message}`);
+    };
+    beforeAll(() => {
+      process.on('warning', onWarning);
+    });
+    afterAll(() => {
+      process.off('warning', onWarning);
+    });
+
+    it('no DEP0190 warning, and a path full of cmd.exe syntax and spaces works', async () => {
+      const { mock, sandbox } = await prepare();
+      // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      const shim = writeShim(dir);
+      const manager = managerFor(sandbox, shim);
+      const instance = await manager.start();
+      if (!instance?.pid) throw new Error('no instance');
+      expect(manager.checkedBinary).toMatchObject({ path: shim, shell: true, version });
+      expect((await api(instance, 'GET', '/api/info')).status).toBe(200);
+      const shell = sleeper();
+      await runShell(instance, mock, sandbox.work, shell, 1);
+      const processes = await tree(instance.pid);
+      await manager.stop();
+      await expectGone(processes, 'Stop');
+      // Give the warning (emitted on the next tick of the spawn) every chance to show.
+      await sleep(500);
+      expect(deprecations).toEqual([]);
+    });
+
     it('is found on PATH, checked, started, stopped and restarted through cmd.exe', async () => {
       const { mock, sandbox } = await prepare();
       const dir = join(sandbox.root, 'npm global – Größe 日本語');

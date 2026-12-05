@@ -1,0 +1,200 @@
+// SPEC-INST-01: a Windows `.cmd` shim starts through `cmd.exe /d /s /v:off /c "..."` with every
+// word quoted, not through `shell: true` plus args (Node's DEP0190). cmd.exe itself runs only in
+// the `Lifecycle (windows)` job; here the command line is checked as text.
+import { describe, expect, it } from 'vitest';
+import {
+  CMD_LINE_LIMIT,
+  type Command,
+  cmdQuote,
+  launchCommand,
+  runVersion,
+  windowsShell,
+} from '../../src/instance/binary';
+import { SERVE_ARGS } from '../../src/instance/process';
+
+const ENV = { ComSpec: 'C:\\Windows\\System32\\cmd.exe' };
+const shim = (path: string): Command => ({ path, shell: true });
+
+/** The command line `cmd.exe` is given (the last argument), checked to be one quoted line. */
+function line(path: string, args: readonly string[]): string {
+  const launch = launchCommand(shim(path), args, ENV);
+  expect(launch.file).toBe(ENV.ComSpec);
+  expect(launch.windowsVerbatimArguments).toBe(true);
+  expect(launch.args.slice(0, 4)).toEqual(['/d', '/s', '/v:off', '/c']);
+  expect(launch.args).toHaveLength(5);
+  return launch.args[4] ?? '';
+}
+
+/** What is left of a command line when everything inside double quotes is removed. */
+function outsideQuotes(text: string): string {
+  return text.replace(/"[^"]*"/g, '');
+}
+
+/** What `cmd.exe` would read as syntax outside quotes. */
+const SYNTAX = /[&|<>^()!%"]/;
+
+describe('cmdQuote', () => {
+  it('leaves a plain word as it is, and quotes anything else', () => {
+    expect(cmdQuote('--stdio')).toBe('--stdio');
+    expect(cmdQuote('http://127.0.0.1:1234')).toBe('http://127.0.0.1:1234');
+    expect(cmdQuote('0')).toBe('0');
+    expect(cmdQuote('')).toBe('""');
+    expect(cmdQuote('a b')).toBe('"a b"');
+    expect(cmdQuote('a=b')).toBe('"a=b"');
+    expect(cmdQuote('--stdio', true)).toBe('"--stdio"');
+  });
+
+  it.each(['&', '|', '<', '>', '^', '(', ')', '!', ';', ',', '=', "'", '`', '{', '}', '[', ']'])(
+    'quotes %s so cmd.exe reads it as text',
+    (char) => {
+      expect(cmdQuote(`a${char}b`)).toBe(`"a${char}b"`);
+      expect(cmdQuote(char)).toBe(`"${char}"`);
+    },
+  );
+
+  it.each([
+    ['percent sign', 'C:\\%PATH%\\x'],
+    ['lone percent sign', '100%'],
+    ['double quote', 'a"b'],
+    ['line feed', 'a\nb'],
+    ['carriage return', 'a\rb'],
+    ['NUL', 'a\0b'],
+    ['trailing backslash', 'C:\\dir\\'],
+  ])('rejects a word with a %s', (_name, word) => {
+    expect(() => cmdQuote(word)).toThrow(/cannot be quoted/);
+    expect(() => cmdQuote(word, true)).toThrow(/cannot be quoted/);
+  });
+});
+
+describe('launchCommand', () => {
+  it('starts a native binary directly, with its arguments, without cmd.exe', () => {
+    expect(launchCommand({ path: '/opt/oc/opencode', shell: false }, SERVE_ARGS, ENV)).toEqual({
+      file: '/opt/oc/opencode',
+      args: ['serve', '--stdio', '--port', '0', '--print-logs'],
+      windowsVerbatimArguments: false,
+    });
+    expect(launchCommand({ path: 'C:\\oc dir\\opencode.exe', shell: false }, [], ENV)).toEqual({
+      file: 'C:\\oc dir\\opencode.exe',
+      args: [],
+      windowsVerbatimArguments: false,
+    });
+  });
+
+  it('runs a .cmd with 0 arguments', () => {
+    expect(line('C:\\npm\\opencode.cmd', [])).toBe('""C:\\npm\\opencode.cmd""');
+  });
+
+  it('runs a .cmd with 1 argument', () => {
+    expect(line('C:\\npm\\opencode.cmd', ['--version'])).toBe(
+      '""C:\\npm\\opencode.cmd" --version"',
+    );
+  });
+
+  it('runs a .cmd with the serve arguments (n)', () => {
+    expect(line('C:\\npm\\opencode.cmd', SERVE_ARGS)).toBe(
+      '""C:\\npm\\opencode.cmd" serve --stdio --port 0 --print-logs"',
+    );
+  });
+
+  it('quotes a path with spaces and non-ASCII characters', () => {
+    expect(line('C:\\npm global – Größe 日本語\\opencode.cmd', ['--version'])).toBe(
+      '""C:\\npm global – Größe 日本語\\opencode.cmd" --version"',
+    );
+  });
+
+  it('quotes an argument with spaces and non-ASCII characters', () => {
+    expect(line('C:\\a\\x.cmd', ['--dir', 'C:\\Mein Ordner\\Größe 日本語'])).toBe(
+      '""C:\\a\\x.cmd" --dir "C:\\Mein Ordner\\Größe 日本語""',
+    );
+  });
+
+  it('quotes an empty argument', () => {
+    expect(line('C:\\a\\x.cmd', [''])).toBe('""C:\\a\\x.cmd" """');
+  });
+
+  it.each(['&', '|', '<', '>', '^', '(', ')', '!', ';', ',', '=', "'"])(
+    'keeps %s in a path and in an argument inside quotes',
+    (char) => {
+      const text = line(`C:\\a${char}b\\x.cmd`, [`one${char}two`, `${char}${char}`]);
+      expect(text).toBe(`""C:\\a${char}b\\x.cmd" "one${char}two" "${char}${char}""`);
+      // Only the quoting and plain words are outside quotes: nothing cmd.exe could run.
+      expect(outsideQuotes(text.slice(1, -1))).not.toMatch(SYNTAX);
+    },
+  );
+
+  it('never leaves syntax outside quotes, for any combination of metacharacters', () => {
+    const odd = '&|<>^()!;,= a';
+    const text = line(`C:\\${odd}\\x.cmd`, [odd, `--x=${odd}`, `${odd}${odd}`]);
+    expect(outsideQuotes(text.slice(1, -1))).not.toMatch(SYNTAX);
+    expect(text.startsWith('""C:\\')).toBe(true);
+    expect(text.endsWith('"')).toBe(true);
+  });
+
+  it.each([
+    ['percent sign in the path', 'C:\\%PATH%\\x.cmd', []],
+    ['double quote in the path', 'C:\\a"b\\x.cmd', []],
+    ['percent sign in an argument', 'C:\\a\\x.cmd', ['%COMSPEC%']],
+    ['double quote in an argument', 'C:\\a\\x.cmd', ['a" & calc & "b']],
+    ['line feed in an argument', 'C:\\a\\x.cmd', ['a\n& calc']],
+  ])('throws for a %s', (_name, path, args) => {
+    expect(() => launchCommand(shim(path), args, ENV)).toThrow(/cannot be quoted/);
+  });
+
+  it('takes a very long path, up to the cmd.exe limit, and throws beyond it', () => {
+    // The line is the path in quotes, ` --version` and the outer quotes: 14 more than the path.
+    const ok = `C:\\${'d'.repeat(CMD_LINE_LIMIT - 23)}\\x.cmd`;
+    expect(line(ok, ['--version'])).toHaveLength(CMD_LINE_LIMIT);
+    const tooLong = `C:\\${'d'.repeat(CMD_LINE_LIMIT - 22)}\\x.cmd`;
+    expect(() => launchCommand(shim(tooLong), ['--version'], ENV)).toThrow(/longer than 8191/);
+  });
+
+  it('takes 30 arguments, and throws for 1000 that exceed the cmd.exe limit', () => {
+    const thirty = Array.from({ length: 30 }, (_, index) => `--arg${String(index)}`);
+    expect(line('C:\\a\\x.cmd', thirty)).toBe(`""C:\\a\\x.cmd" ${thirty.join(' ')}"`);
+    const thousand = Array.from(
+      { length: 1000 },
+      (_, index) => `--argument-number-${String(index)}`,
+    );
+    expect(() => launchCommand(shim('C:\\a\\x.cmd'), thousand, ENV)).toThrow(/longer than 8191/);
+  });
+
+  it('takes a very long argument within the limit', () => {
+    const long = 'x y'.repeat(2000);
+    expect(line('C:\\a\\x.cmd', [long])).toBe(`""C:\\a\\x.cmd" "${long}""`);
+  });
+});
+
+describe('windowsShell', () => {
+  it('uses an absolute ComSpec', () => {
+    expect(windowsShell({ ComSpec: 'D:\\Win\\System32\\cmd.exe' })).toBe(
+      'D:\\Win\\System32\\cmd.exe',
+    );
+    expect(windowsShell({ COMSPEC: 'D:\\Win\\System32\\cmd.exe' })).toBe(
+      'D:\\Win\\System32\\cmd.exe',
+    );
+  });
+
+  it('falls back to SystemRoot, then to C:\\Windows, never to a bare cmd.exe', () => {
+    expect(windowsShell({ SystemRoot: 'D:\\Win' })).toBe('D:\\Win\\System32\\cmd.exe');
+    expect(windowsShell({ windir: 'E:\\W' })).toBe('E:\\W\\System32\\cmd.exe');
+    expect(windowsShell({})).toBe('C:\\Windows\\System32\\cmd.exe');
+  });
+
+  it('ignores a relative ComSpec or SystemRoot (it would be searched in the workspace)', () => {
+    expect(windowsShell({ ComSpec: 'cmd.exe' })).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(windowsShell({ ComSpec: '.\\cmd.exe', SystemRoot: 'rel' })).toBe(
+      'C:\\Windows\\System32\\cmd.exe',
+    );
+  });
+});
+
+describe('runVersion with a .cmd', () => {
+  it('reports a command line that cannot be built as a failed run, not as an exception', async () => {
+    const run = await runVersion(shim(`C:\\${'d'.repeat(CMD_LINE_LIMIT)}\\x.cmd`), {});
+    expect(run).toEqual({
+      ok: false,
+      timeout: false,
+      detail: expect.stringMatching(/longer than 8191/) as unknown,
+    });
+  });
+});

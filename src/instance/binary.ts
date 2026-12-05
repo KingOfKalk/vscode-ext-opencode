@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, win32 } from 'node:path';
 import {
   MIN_SUPPORTED,
   parseVersion,
@@ -14,7 +14,7 @@ import {
 /** How long `opencode --version` may take. */
 export const VERSION_TIMEOUT_MS = 10_000;
 
-/** A binary to run: `shell` is set for a Windows `.cmd`, which Node runs only through a shell. */
+/** A binary to run: `shell` is set for a Windows `.cmd`, which Windows runs only through `cmd.exe`. */
 export interface Command {
   path: string;
   shell: boolean;
@@ -99,9 +99,79 @@ export function shellPathProblem(binary: Command): string | undefined {
     : undefined;
 }
 
-/** Quotes a path for a Windows shell; only used for `.cmd` files, checked by shellPathProblem. */
-function shellPath(binary: Command): string {
-  return binary.shell ? `"${binary.path}"` : binary.path;
+/** The longest command line `cmd.exe` takes, in characters (Microsoft documents 8191). */
+export const CMD_LINE_LIMIT = 8191;
+
+/** What `cmd.exe` interprets even inside quotes (`%`, `"`), or cannot carry at all. */
+const CMD_UNQUOTABLE = /[%"\0\r\n]/;
+
+/** A word that `cmd.exe` and a batch file's `%*` pass on unchanged without quotes. */
+const CMD_PLAIN = /^[\w\-.:/+@\\]+$/;
+
+/**
+ * Quotes one word for a `cmd.exe /s /c "..."` command line, or throws if it cannot be quoted
+ * safely. Inside double quotes `& | < > ^ ( ) ! ; , =` and spaces are literal (`/v:off` keeps
+ * delayed expansion off). `%` expands variables and `"` ends the quoting: both are rejected, not
+ * escaped, because no escape works everywhere in a batch file's argument list. A trailing
+ * backslash is rejected too: a program that reads its command line like the C runtime would take
+ * it and the closing quote for an escaped quote. A word of plain characters (`--stdio`) stays as it
+ * is, unless `always` is set (the path is always quoted).
+ */
+export function cmdQuote(word: string, always = false): string {
+  if (CMD_UNQUOTABLE.test(word) || word.endsWith('\\')) {
+    throw new Error(`${JSON.stringify(word)} cannot be quoted for the Windows shell`);
+  }
+  return !always && CMD_PLAIN.test(word) ? word : `"${word}"`;
+}
+
+/** How to start a command, as `execFile` and `spawn` take it. */
+export interface Launch {
+  file: string;
+  args: string[];
+  /** Set for `cmd.exe`: the command line is quoted already and Node must not quote it again. */
+  windowsVerbatimArguments: boolean;
+}
+
+/**
+ * `cmd.exe` as Node finds it for `shell: true` (`ComSpec`), but only as an absolute path, else
+ * below `SystemRoot`: a bare `cmd.exe` is searched in the working directory first, which is a
+ * workspace folder.
+ */
+export function windowsShell(env: NodeJS.ProcessEnv = process.env): string {
+  const comSpec = env['ComSpec'] ?? env['COMSPEC'];
+  if (comSpec && win32.isAbsolute(comSpec)) return comSpec;
+  const root = env['SystemRoot'] ?? env['SYSTEMROOT'] ?? env['windir'] ?? '';
+  return win32.join(win32.isAbsolute(root) ? root : 'C:\\Windows', 'System32', 'cmd.exe');
+}
+
+/**
+ * How to run `<binary> <args>`. A native binary is started directly. A Windows `.cmd` or `.bat`
+ * cannot be: Windows runs it only through `cmd.exe`, so it runs as
+ * `cmd.exe /d /s /v:off /c ""<path>" "<arg>" ..."` with every word quoted by cmdQuote, and
+ * nothing in the path or an argument reaches the shell as syntax. That is `shell: true` without
+ * the `args` array that Node deprecates (DEP0190: the values are not escaped). Throws if a word
+ * cannot be quoted or the command line is longer than `cmd.exe` takes.
+ */
+export function launchCommand(
+  binary: Command,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Launch {
+  if (!binary.shell) {
+    return { file: binary.path, args: [...args], windowsVerbatimArguments: false };
+  }
+  // The outer quotes are the ones `/s` strips.
+  const quoted = [cmdQuote(binary.path, true), ...args.map((arg) => cmdQuote(arg))];
+  const line = `"${quoted.join(' ')}"`;
+  if (line.length > CMD_LINE_LIMIT) {
+    throw new Error(`The command line is longer than ${String(CMD_LINE_LIMIT)} characters`);
+  }
+  return {
+    file: windowsShell(env),
+    // `/d` skips the AutoRun commands of the registry, `/v:off` delayed expansion (`!`).
+    args: ['/d', '/s', '/v:off', '/c', line],
+    windowsVerbatimArguments: true,
+  };
 }
 
 export type VersionRun =
@@ -116,16 +186,23 @@ export function runVersion(
   timeoutMs = VERSION_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<VersionRun> {
+  let launch: Launch;
+  try {
+    launch = launchCommand(binary, ['--version']);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return Promise.resolve({ ok: false, timeout: false, detail });
+  }
   return new Promise((done) => {
     execFile(
-      shellPath(binary),
-      ['--version'],
+      launch.file,
+      launch.args,
       {
         env,
         timeout: timeoutMs,
         killSignal: 'SIGKILL',
         windowsHide: true,
-        shell: binary.shell,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
         signal,
       },
       (error, stdout, stderr) => {
