@@ -929,4 +929,129 @@ describe('Allow for this session: the broker, the grants and the automatic repli
     expect(responder.granted('per_1')).toBe(true);
     expect(responder.granted('per_2')).toBe(false);
   });
+
+  describe('list and revoke (SPEC-PERM-09, #137)', () => {
+    it('lists a session with 0 grants as empty, and revoking there changes nothing', () => {
+      snapshot(sessions());
+      startAll();
+      expect(grants.list('ses_a')).toEqual([]);
+      expect(grants.sessionIDs).toEqual([]);
+      expect(grants.revoke('ses_a', [{ action: 'shell', patterns: ['npm test *'] }])).toBe(0);
+      expect(saves).toBe(0);
+    });
+
+    it('revokes one pattern: the next request it covered shows its card again, the others are still answered; the workspace state follows; the log names counts and the session, never a pattern', async () => {
+      snapshot(sessions());
+      saved = [
+        grant('ses_a', 'shell', ['npm test *', 'ls *']),
+        grant('ses_b', 'shell', ['npm test *']),
+      ];
+      startAll();
+      const changed: string[] = [];
+      grants.onDidChange((id) => changed.push(id));
+      expect(grants.sessionIDs).toEqual(['ses_b', 'ses_a']);
+      expect(grants.list('ses_a')).toEqual([
+        { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *', 'ls *'] },
+      ]);
+      ask('per_1');
+      await flush();
+      expect(replies()).toEqual(['per_1 once']);
+
+      expect(grants.revoke('ses_a', [{ action: 'shell', patterns: ['npm test *'] }])).toBe(1);
+      expect(changed).toEqual(['ses_a']);
+      expect(saved).toEqual([
+        grant('ses_a', 'shell', ['ls *']),
+        grant('ses_b', 'shell', ['npm test *']),
+      ]);
+      ask('per_2');
+      ask('per_3', { resources: ['ls'], save: ['ls *'] });
+      ask('per_4', { sessionID: 'ses_b' });
+      await flush();
+      expect(replies()).toEqual(['per_1 once', 'per_3 once', 'per_4 once']);
+      expect(pendingIDs()).toEqual(['per_2']);
+      expect(lines).toContain('info Revoked 1 session grant patterns of session ses_a');
+      expect(lines.join('\n')).not.toMatch(/npm|ls \*/);
+      // Again, or a pattern or action the session does not hold: nothing.
+      expect(grants.revoke('ses_a', [{ action: 'shell', patterns: ['npm test *'] }])).toBe(0);
+      expect(grants.revoke('ses_a', [{ action: 'read', patterns: ['ls *'] }])).toBe(0);
+      expect(grants.revoke('ses_x', [{ action: 'shell', patterns: ['ls *'] }])).toBe(0);
+      expect(changed).toEqual(['ses_a']);
+    });
+
+    it('revokes all of a session: it has no grants left and keeps no place among the sessions', async () => {
+      snapshot(sessions());
+      saved = [grant('ses_a', 'shell', ['npm test *']), grant('ses_a', 'read', ['src/*'])];
+      startAll();
+      expect(
+        grants.revoke('ses_a', [
+          { action: 'shell', patterns: ['npm test *'] },
+          { action: 'read', patterns: ['src/*'] },
+        ]),
+      ).toBe(2);
+      expect(grants.list('ses_a')).toEqual([]);
+      expect(grants.sessions).toBe(0);
+      expect(saved).toBeUndefined();
+      ask('per_1');
+      await flush();
+      expect(replies()).toEqual([]);
+      expect(pendingIDs()).toEqual(['per_1']);
+    });
+
+    it('lists and revokes 50 actions with 200 patterns each', () => {
+      snapshot(sessions());
+      startAll();
+      const patterns = Array.from({ length: MAX_GRANT_PATTERNS }, (_, p) => `x${String(p)}`);
+      for (let a = 0; a < MAX_GRANTS; a++) {
+        expect(grants.grant('ses_a', `tool${String(a)}`, patterns)).toEqual({ ok: true });
+      }
+      expect(grants.list('ses_a')).toHaveLength(MAX_GRANTS);
+      expect(grants.count('ses_a')).toEqual({ actions: 50, patterns: 10_000 });
+      // The selected ones: every other pattern of every action.
+      const half = patterns.filter((_, p) => p % 2 === 0);
+      expect(
+        grants.revoke(
+          'ses_a',
+          grants.list('ses_a').map((each) => ({ action: each.action, patterns: half })),
+        ),
+      ).toBe(5_000);
+      expect(grants.count('ses_a')).toEqual({ actions: 50, patterns: 5_000 });
+      expect(parseGrants(saved)).toHaveLength(50);
+    });
+
+    it('a revoke keeps the order of eviction: the session granted to longest ago still goes first', () => {
+      const many = Array.from({ length: MAX_GRANT_SESSIONS + 1 }, (_, i) =>
+        session(`ses_${String(i)}`),
+      );
+      snapshot(many);
+      saved = Array.from({ length: MAX_GRANT_SESSIONS }, (_, i) =>
+        grant(`ses_${String(i)}`, 'shell', ['ls *', 'pwd']),
+      );
+      startAll();
+      // Revoking a pattern of the oldest is no new grant: it does not move to the end.
+      expect(grants.revoke('ses_0', [{ action: 'shell', patterns: ['pwd'] }])).toBe(1);
+      expect(grants.sessionIDs.at(-1)).toBe('ses_0');
+      expect(grants.grant(`ses_${String(MAX_GRANT_SESSIONS)}`, 'shell', ['ls *'])).toEqual({
+        ok: true,
+      });
+      expect(grants.count('ses_0')).toEqual({ actions: 0, patterns: 0 });
+      expect(grants.count('ses_1')).toEqual({ actions: 1, patterns: 2 });
+    });
+
+    it('tells its listeners of a session that ended, so an open list drops its group', () => {
+      snapshot(sessions());
+      saved = [grant('ses_a', 'shell', ['ls *']), grant('ses_b', 'shell', ['ls *'])];
+      startAll();
+      const changed: string[] = [];
+      grants.onDidChange((id) => changed.push(id));
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+      expect(changed).toEqual(['ses_a']);
+      expect(grants.sessionIDs).toEqual(['ses_b']);
+      // A resync without ses_b: it goes too.
+      snapshot([session('ses_c')]);
+      expect(changed).toEqual(['ses_a', 'ses_b']);
+      // Nothing dropped: no call.
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+      expect(changed).toEqual(['ses_a', 'ses_b']);
+    });
+  });
 });

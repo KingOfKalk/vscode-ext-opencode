@@ -186,6 +186,7 @@ describe('commands', () => {
       ['opencode.pending.dismissForm', 'Dismiss Question', 'OpenCode'],
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
+      ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
     ]);
   });
 

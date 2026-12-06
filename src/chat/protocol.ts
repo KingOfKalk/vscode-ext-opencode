@@ -56,6 +56,10 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * misread. An older webview drops `paths` (an unknown type) and ignores `file`, so it shows plain
  * text as before; an older host drops `resolvePaths` and the command, so a newer webview links
  * nothing. The saved state is unchanged.
+ * Still 3 with the link to the saved approvals (`PermissionStrings.saveHint`, `manageSaved`, the
+ * action `manageApprovals`; SPEC-PERM-09, #173): both strings are optional, a webview shows the link
+ * only when its host sends them, so an older host never gets the command; an older webview ignores
+ * them.
  */
 export const PROTOCOL = 3;
 
@@ -361,6 +365,17 @@ export interface PermissionStrings {
   sending: string;
   /** "{0}: {1}": a note said in the polite live region, {1} the tool call it is about. */
   noteAnnouncement: string;
+  /**
+   * The hint under the buttons of a card that offers Save for this project (SPEC-PERM-09, #173):
+   * saved approvals apply to every session of the project. Optional, as `manageSaved`.
+   */
+  saveHint?: string;
+  /**
+   * "Manage saved approvals": the link in the save hint and in the confirmation of Save that opens
+   * the list of saved approvals (`opencode.approvals.show`, SPEC-PERM-09). Optional: a host that
+   * sends none has no such command, and the card shows neither the hint nor the link.
+   */
+  manageSaved?: string;
 }
 
 /** The texts of a form card (SPEC-PERM-05). `{0}` is filled in by the webview. */
@@ -1373,6 +1388,15 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     arg: 'path',
     run: 'openFile',
+  },
+  /**
+   * "Manage saved approvals" of a permission card (SPEC-PERM-09, #173): the list of the saved
+   * approvals of the project and the session grants, for the chat editor's session.
+   */
+  manageApprovals: {
+    command: COMMANDS.approvalsShow,
+    elements: ['chat.permission-manage-saved', 'chat.permission-save-confirm-manage'],
+    needsSession: true,
   },
 } as const satisfies Record<string, WebviewAction>;
 

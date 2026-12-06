@@ -29,6 +29,12 @@ export interface SessionRecord {
   id: string;
   /** Set for a child session (a subagent's), not for a fork. */
   parentID?: string;
+  /**
+   * The project OpenCode files the session under (`Session.Info.projectID`): its saved approvals
+   * are listed by it (SPEC-PERM-09, #173). One per location directory (2.4.1–2.4.3,
+   * `saved-approvals`).
+   */
+  projectID?: string;
   title?: string;
   /** `location.directory`. */
   directory?: string;
@@ -267,6 +273,8 @@ export function parseSession(raw: Json): SessionRecord | undefined {
   };
   const parentID = str(raw.parentID);
   if (parentID !== undefined) record.parentID = parentID;
+  const projectID = str(raw.projectID);
+  if (projectID !== undefined) record.projectID = projectID;
   const title = str(raw.title);
   if (title !== undefined) record.title = title;
   const directory = isRecord(raw.location) ? str(raw.location.directory) : undefined;

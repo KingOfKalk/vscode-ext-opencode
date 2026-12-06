@@ -454,6 +454,45 @@ function stepLines(others: readonly ViewStepRequest[], group: string): string[] 
   );
 }
 
+/**
+ * The save hint of a card that offers Save for this project, and of its Save confirmation
+ * (SPEC-PERM-09, decision 9.3 of #15): saved approvals apply to every session of the project, and
+ * a link-style button opens their list (a tooltip cannot hold a link). Nothing where the host sends
+ * no link text (an older host has no such command).
+ */
+function SaveHint({
+  id,
+  linkId,
+  texts,
+  disabled,
+  onManage,
+}: {
+  id: ElementId;
+  linkId: ElementId;
+  texts: PermissionStrings;
+  /** While the card waits or is not connected, as its buttons: the link keeps the focus. */
+  disabled: boolean;
+  onManage: () => void;
+}) {
+  if (texts.manageSaved === undefined) return null;
+  return (
+    <p {...elementProps(id)} class="oc-note">
+      {texts.saveHint !== undefined && `${texts.saveHint} `}
+      <button
+        {...elementProps(linkId)}
+        class="oc-link-button"
+        type="button"
+        aria-disabled={disabled ? 'true' : undefined}
+        onClick={() => {
+          if (!disabled) onManage();
+        }}
+      >
+        {texts.manageSaved}
+      </button>
+    </p>
+  );
+}
+
 export function PermissionCard({
   item,
   strings,
@@ -594,6 +633,13 @@ export function PermissionCard({
     if (inert) return;
     api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
   };
+  /** "Manage saved approvals" (SPEC-PERM-09): no answer; inert as the card's buttons are. */
+  const manage = () =>
+    api.postMessage({
+      type: 'command',
+      command: WEBVIEW_ACTIONS.manageApprovals.command,
+      sessionID,
+    });
   /** Allow once or Save: the request, or all the requests of a card of several (#98). */
   const allow = (action: WebviewAction, extra: Record<string, unknown> = {}) =>
     post(action, several ? { requests, ...extra } : { request: item.id });
@@ -981,6 +1027,15 @@ export function PermissionCard({
               {texts.cancel}
             </button>
           </div>
+          {step === 'save' && (
+            <SaveHint
+              id="chat.permission-save-confirm-hint"
+              linkId="chat.permission-save-confirm-manage"
+              texts={texts}
+              disabled={inert}
+              onManage={manage}
+            />
+          )}
         </div>
       ) : (
         <div {...elementProps('chat.permission-actions')} class="oc-card-actions">
@@ -1046,6 +1101,15 @@ export function PermissionCard({
                 ].join(' ')}
               />
             </p>
+          )}
+          {item.canSave && (
+            <SaveHint
+              id="chat.permission-save-hint"
+              linkId="chat.permission-manage-saved"
+              texts={texts}
+              disabled={inert}
+              onManage={manage}
+            />
           )}
         </div>
       )}

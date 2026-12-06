@@ -110,6 +110,24 @@ describe('docs/user-guide.md: recalling earlier messages (SPEC-CHAT-18)', () => 
     }
   });
 });
+
+describe('docs/user-guide.md: saved approvals and session grants (SPEC-PERM-09)', () => {
+  it('names the command and the link, and explains the groups, the removal and Cancel', () => {
+    expect(guide).toContain(`**OpenCode: ${nls['command.approvals.show.title'] ?? ''}**`);
+    for (const phrase of [
+      '**Manage saved approvals**',
+      'Saved for this project',
+      'Allowed for this session',
+      'trash button',
+      'a dialog names how many',
+      '**Cancel**',
+      'asks again',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+    expect(guide).not.toContain('cannot list or remove them yet');
+  });
+});
 describe('docs/user-guide.md', () => {
   it('has the sections the fix actions open', () => {
     // "Open install guide" opens #install, or #set-up-opencode for a version that is too old.

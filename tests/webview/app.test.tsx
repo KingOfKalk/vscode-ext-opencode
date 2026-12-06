@@ -1726,6 +1726,95 @@ describe('chat editor webview', () => {
       expect(posted).toEqual([]);
     });
 
+    describe('the link to the saved approvals (SPEC-PERM-09, #173)', () => {
+      const link = (scope: HTMLElement) =>
+        within(scope).queryByRole('button', { name: 'Manage saved approvals' });
+
+      it('shows on a card that offers Save, and posts only the command and the session', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          card('per_1', { canSave: true, patterns: ['npm test *'] }),
+          card('per_2', { canGrant: true, patterns: ['ls *'] }),
+        );
+        const one = group('per_1');
+        expect(one.querySelector('[data-oc-id="chat.permission-save-hint"]')?.textContent).toBe(
+          'Saved approvals apply to every session of the project. Manage saved approvals',
+        );
+        // No link where Save is not offered.
+        expect(link(group('per_2'))).toBeNull();
+        posted = [];
+        const manage = link(one);
+        if (!manage) throw new Error('no link');
+        expect(manage.getAttribute('data-oc-id')).toBe('chat.permission-manage-saved');
+        fireEvent.click(manage);
+        expect(posted).toEqual([
+          { type: 'command', command: WEBVIEW_ACTIONS.manageApprovals.command, sessionID: 'ses_a' },
+        ]);
+      });
+
+      it('shows in the confirmation of Save too', async () => {
+        await run(init({ messages: [] }));
+        await pending(
+          card('per_1', {
+            action: 'read',
+            targets: ['src/a.ts'],
+            moreTargets: 1,
+            unlisted: 1,
+            canSave: true,
+            patterns: ['src/*'],
+          }),
+        );
+        const one = group('per_1');
+        fireEvent.click(within(one).getByRole('button', { name: 'Save for this project' }));
+        const confirm = within(one).getByRole('group', {
+          name: '1 target is not shown. Save anyway?',
+        });
+        const manage = link(confirm);
+        expect(manage?.getAttribute('data-oc-id')).toBe('chat.permission-save-confirm-manage');
+        posted = [];
+        if (manage) fireEvent.click(manage);
+        expect(posted).toEqual([
+          { type: 'command', command: WEBVIEW_ACTIONS.manageApprovals.command, sessionID: 'ses_a' },
+        ]);
+      });
+
+      it('is inert while the card is sending', async () => {
+        await run(init({ messages: [] }));
+        await pending(card('per_1', { sending: true, canSave: true, patterns: ['npm test *'] }));
+        const manage = link(group('per_1'));
+        expect(manage?.getAttribute('aria-disabled')).toBe('true');
+        posted = [];
+        if (manage) fireEvent.click(manage);
+        expect(posted).toEqual([]);
+      });
+
+      it('is inert while not connected', async () => {
+        await run(
+          init({
+            messages: [],
+            connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true },
+          }),
+        );
+        await pending(card('per_2', { canSave: true, patterns: ['npm test *'] }));
+        const manage = link(group('per_2'));
+        expect(manage?.getAttribute('aria-disabled')).toBe('true');
+        posted = [];
+        if (manage) fireEvent.click(manage);
+        expect(posted).toEqual([]);
+      });
+
+      it('is not there when the host sends no text for it', async () => {
+        const all = strings(undefined);
+        const older = { ...all.permission };
+        delete older.manageSaved;
+        delete older.saveHint;
+        await run(init({ messages: [], strings: { ...all, permission: older } }));
+        await pending(card('per_1', { canSave: true, patterns: ['npm test *'] }));
+        expect(link(group('per_1'))).toBeNull();
+        expect(group('per_1').querySelector('[data-oc-id="chat.permission-save-hint"]')).toBeNull();
+      });
+    });
+
     it('says how many requests wait from four on, and the area scrolls', async () => {
       await run(init({ messages: [] }));
       await pending(card('per_1'), card('per_2'), card('per_3'));

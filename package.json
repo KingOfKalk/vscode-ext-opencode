@@ -192,6 +192,11 @@
         "title": "%command.chat.continueInterrupted.title%",
         "category": "OpenCode",
         "icon": "$(debug-continue)"
+      },
+      {
+        "command": "opencode.approvals.show",
+        "title": "%command.approvals.show.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [

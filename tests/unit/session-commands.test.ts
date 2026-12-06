@@ -148,6 +148,22 @@ describe('session commands', () => {
       );
     });
 
+    it('shows the server text with no link, no hidden character and at most 200 characters; the type plain (#173)', async () => {
+      createSession.mockRejectedValue(
+        new OpenCodeError(
+          500,
+          '[t](command:z)',
+          `[x](command:y)\n\u202E${'a'.repeat(10_000)}`,
+          undefined,
+        ),
+      );
+      await run('opencode.session.new');
+      expect(mock.notifications[0]?.message).toBe(
+        `The session could not be created: ［x］(command:y)\\n\\u{202E}${'a'.repeat(176)}… (Error)`,
+      );
+      expect(logger.warn).toHaveBeenCalledWith('Creating a session failed: Error');
+    });
+
     it('creates the session even before a chat editor can open it', async () => {
       mock.commands.clear();
       const openers = new SessionOpeners();

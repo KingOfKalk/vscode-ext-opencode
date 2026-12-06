@@ -19,7 +19,14 @@ import {
   startOpencode,
   typesOf,
 } from './harness';
-import { afterTool, both, fromUser, type MockLlm, notAfterTool } from './mock-llm';
+import {
+  afterTool,
+  both,
+  fromUser,
+  type LoggedRequest,
+  type MockLlm,
+  notAfterTool,
+} from './mock-llm';
 import { TARGETS } from './versions';
 
 afterEach(cleanUp);
@@ -40,6 +47,21 @@ const subagentCall = (prompt: string) => ({
   name: 'subagent',
   args: { agent: 'general', description: 'Child task', prompt },
 });
+
+/** A rule of the `permissions` list of the user config. */
+const rule = (action: string, resource: string, effect: 'allow' | 'ask' | 'deny') => ({
+  action,
+  resource,
+  effect,
+});
+
+/** The last user message of a model request as text (the parts of a message as JSON). */
+const lastUserText = (request: LoggedRequest): string => {
+  const content = request.body.messages
+    ?.filter((message) => message.role === 'user')
+    .at(-1)?.content;
+  return typeof content === 'string' ? content : JSON.stringify(content);
+};
 
 describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
   it('OS-1: a child session copies the metadata of its parent at creation and keeps its own copy', async () => {
@@ -365,6 +387,359 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       ).toHaveLength(1);
     },
   );
+
+  // v0.4.0 probes P1 to P3 (#163): "Send now", steering and removing held items.
+  /** The IDs of the held items in the inbox, oldest first. */
+  const inboxOf = async (instance: Instance, id: string) =>
+    (await instance.api('GET', `/api/session/${id}/inbox`)).body.data as any[];
+
+  const startedAfter = (stream: EventStream, id: string, index: number) =>
+    typesOf(stream, id, index).filter((type) => type === 'session.execution.started').length;
+
+  it.each([0, 1, 3, 30])(
+    'SPEC-CHAT-07 (P1): PATCH {delivery: "steer"} on the last of %i held items of an idle session starts one execution that delivers it first, then the others oldest first, one turn each',
+    async (count) => {
+      const { mock, instance, stream, id, held, texts, from } = await interruptWithQueued(count);
+      const end = await executionEnd(stream, id, { from });
+      await waitIdle(instance, id);
+      const after = stream.events.indexOf(end) + 1;
+      const target = held.at(-1);
+
+      if (target === undefined) {
+        // Nothing held, nothing to steer: an ID the inbox does not hold is a conflict (409), a
+        // malformed one a bad request (400); no execution starts.
+        const patch = (inboxID: string) =>
+          instance.api('PATCH', `/api/session/${id}/inbox/${inboxID}`, { delivery: 'steer' });
+        expect((await patch('msg_unknown')).status).toBe(409);
+        expect((await patch('unknown')).status).toBe(400);
+        await sleep(500);
+        expect(turnsAfterBusy(mock, texts)).toEqual([]);
+        expect(startedAfter(stream, id, after)).toBe(0);
+        return;
+      }
+      const patched = await instance.api('PATCH', `/api/session/${id}/inbox/${target}`, {
+        delivery: 'steer',
+      });
+      expect(patched.status).toBe(204);
+      const done = await executionEnd(stream, id, { from: after });
+      expect(done.type).toBe('session.execution.succeeded');
+      await waitIdle(instance, id);
+
+      // The steered item first, then the others in the order they were sent: one turn each.
+      expect(turnsAfterBusy(mock, texts)).toEqual([texts.at(-1), ...texts.slice(0, -1)]);
+      expect(await inboxOf(instance, id)).toEqual([]);
+      expect((await instance.api('GET', `/api/session/${id}`)).body.data.outcome).toBe('succeeded');
+      // One execution; its start is preceded by the change of delivery.
+      expect(startedAfter(stream, id, after)).toBe(1);
+      const types = typesOf(stream, id, after);
+      expect(types.indexOf('session.inbox.delivery.changed')).toBeLessThan(
+        types.indexOf('session.execution.started'),
+      );
+      expect(
+        eventsOf(stream, id, after).find((event) => event.type === 'session.inbox.delivery.changed')
+          ?.data,
+      ).toEqual({ sessionID: id, inboxID: target, delivery: 'steer' });
+      expect(types.filter((type) => type === 'session.inbox.delivered')).toHaveLength(count);
+    },
+  );
+
+  it.each([
+    [0, 'first'],
+    [1, 'middle'],
+  ])(
+    'SPEC-CHAT-07 (P1): steering the item at position %i (%s) of 3 held items delivers it first and the other two in order',
+    async (position) => {
+      const { mock, instance, stream, id, held, texts, from } = await interruptWithQueued(3);
+      const end = await executionEnd(stream, id, { from });
+      await waitIdle(instance, id);
+      expect(
+        (
+          await instance.api('PATCH', `/api/session/${id}/inbox/${held[position]!}`, {
+            delivery: 'steer',
+          })
+        ).status,
+      ).toBe(204);
+      await executionEnd(stream, id, { from: stream.events.indexOf(end) + 1 });
+      await waitIdle(instance, id);
+      expect(turnsAfterBusy(mock, texts)).toEqual([
+        texts[position],
+        ...texts.filter((_, index) => index !== position),
+      ]);
+      expect(await inboxOf(instance, id)).toEqual([]);
+    },
+  );
+
+  it.each(['queue', 'steer'] as const)(
+    'SPEC-CHAT-07 (P1): a held item patched to steer during a running turn joins that turn at its next step (delivery %s before the patch)',
+    async (before) => {
+      const { mock, sandbox } = await prepare();
+      writeFileSync(join(sandbox.work, 'a.txt'), 'hello\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      let release = () => {};
+      const stepMayEnd = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // Step one calls a tool once it may; step two (after the tool result) answers.
+      mock.script({
+        kind: 'tools',
+        when: both(fromUser('BUSY'), notAfterTool),
+        calls: [{ name: 'read', args: { path: 'a.txt' } }],
+        after: stepMayEnd,
+      });
+      await prompt(instance, id, { text: 'BUSY' });
+      await asked(mock, 'BUSY');
+      const item = await prompt(instance, id, { text: 'ITEM', delivery: before });
+      expect(item.delivery).toBe(before);
+      // An item that is steered already cannot be steered again (409); it joins the turn all the same.
+      const patched = await instance.api('PATCH', `/api/session/${id}/inbox/${item.id as string}`, {
+        delivery: 'steer',
+      });
+      expect(patched.status).toBe(before === 'queue' ? 204 : 409);
+      release();
+      await eventually('the turn ends', async () =>
+        (await inboxOf(instance, id)).length === 0 && mock.turns().length === 2 ? true : undefined,
+      );
+      await waitIdle(instance, id);
+      // The second request of the same turn has the tool result, then the item.
+      const roles = mock.turns().map((turn) => turn.body.messages?.map((m) => m.role).join(','));
+      expect(roles).toEqual(['system,user', 'system,user,assistant,tool,user']);
+      expect(fromUser('ITEM')(mock.turns()[1]!)).toBe(true);
+      await executionEnd(stream, id);
+      expect(startedAfter(stream, id, 0)).toBe(1);
+    },
+  );
+
+  it('SPEC-CHAT-07 (P1): a held item that is not patched waits for the end of the running turn, then runs as its own turn of the same execution', async () => {
+    const { mock, sandbox } = await prepare();
+    writeFileSync(join(sandbox.work, 'a.txt'), 'hello\n');
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    let release = () => {};
+    const stepMayEnd = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.script({
+      kind: 'tools',
+      when: both(fromUser('BUSY'), notAfterTool),
+      calls: [{ name: 'read', args: { path: 'a.txt' } }],
+      after: stepMayEnd,
+    });
+    await prompt(instance, id, { text: 'BUSY' });
+    await asked(mock, 'BUSY');
+    await prompt(instance, id, { text: 'ITEM', delivery: 'queue' });
+    release();
+    await eventually('the item was answered', () => (mock.turns().length === 3 ? true : undefined));
+    await waitIdle(instance, id);
+    const roles = mock.turns().map((turn) => turn.body.messages?.map((m) => m.role).join(','));
+    // BUSY's own two steps first (tool call, answer); the item only afterwards.
+    expect(roles).toEqual([
+      'system,user',
+      'system,user,assistant,tool',
+      'system,user,assistant,tool,assistant,user',
+    ]);
+    await executionEnd(stream, id);
+    expect(startedAfter(stream, id, 0)).toBe(1);
+  });
+
+  it('SPEC-CHAT-07 (P2): the result of a subagent that reaches a stopped parent starts one execution of the parent that delivers the result first, then the held items, one turn each', async () => {
+    const { mock, sandbox } = await prepare();
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const parent = await createSession(instance, sandbox.work);
+    let answerChild = () => {};
+    const childMayAnswer = new Promise<void>((resolve) => {
+      answerChild = resolve;
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('CHILD')],
+      },
+      // The parent's second step never ends: it is "busy" until it is stopped.
+      { kind: 'hang', when: both(fromUser('PARENT'), afterTool) },
+      { kind: 'text', when: fromUser('CHILD'), text: 'Child result.', after: childMayAnswer },
+    );
+    await prompt(instance, parent.id, { text: 'PARENT' });
+    const created = await stream.waitFor(
+      'child session.created',
+      (event) => event.type === 'session.created' && event.data.parentID === parent.id,
+    );
+    const child = created.data.sessionID as string;
+    await eventually('the parent step and the child ask the model', () =>
+      mock.turns().filter(fromUser('PARENT')).length >= 2 && mock.turns().some(fromUser('CHILD'))
+        ? true
+        : undefined,
+    );
+    for (const index of [0, 1]) {
+      await prompt(instance, parent.id, { text: `HELD-${String(index)}-END`, delivery: 'queue' });
+    }
+    // Stops the parent only: its child goes on.
+    await instance.api('POST', `/api/session/${parent.id as string}/interrupt`);
+    await stream.waitFor(
+      'the parent was interrupted',
+      (event) =>
+        event.type === 'session.execution.interrupted' && event.data.sessionID === parent.id,
+    );
+    await waitIdle(instance, parent.id as string);
+    expect((await instance.api('GET', '/api/session/active')).body.data).toEqual({
+      [child]: { type: 'running' },
+    });
+    expect(await inboxOf(instance, parent.id as string)).toHaveLength(2);
+
+    const answered = stream.mark();
+    const requests = mock.turns().length;
+    answerChild();
+    const result = await stream.waitFor(
+      'background result in the parent inbox',
+      (event) =>
+        event.type === 'session.inbox.enqueued' &&
+        event.data.sessionID === parent.id &&
+        event.data.item.type === 'synthetic',
+      { from: answered },
+    );
+    expect(result.data.item.delivery).toBe('steer');
+    expect((await executionEnd(stream, parent.id, { from: answered })).type).toBe(
+      'session.execution.succeeded',
+    );
+    await waitIdle(instance, parent.id as string);
+
+    // One execution: the result (steered), then the held items in their order.
+    const turns = mock.turns().slice(requests);
+    expect(turns).toHaveLength(3);
+    expect(lastUserText(turns[0]!)).toContain('<background-result kind="subagent"');
+    expect(fromUser('HELD-0-END')(turns[1]!)).toBe(true);
+    expect(fromUser('HELD-1-END')(turns[2]!)).toBe(true);
+    expect(startedAfter(stream, parent.id, answered)).toBe(1);
+    expect(await inboxOf(instance, parent.id as string)).toEqual([]);
+  });
+
+  it('SPEC-CHAT-05 (P3): DELETE removes a held item and says so with `session.inbox.cancelled`, which carries no payload; the item keeps its files, agents and mentions until then', async () => {
+    const { mock, sandbox } = await prepare();
+    writeFileSync(join(sandbox.work, 'a.txt'), 'hello a\n');
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    mock.script({ kind: 'hang', when: fromUser('BUSY') });
+    await prompt(instance, id, { text: 'BUSY' });
+    await asked(mock, 'BUSY');
+    const files = [
+      {
+        uri: `file://${join(sandbox.work, 'a.txt')}`,
+        mention: { start: 5, end: 11, text: '@a.txt' },
+      },
+    ];
+    const agents = [{ name: 'general', mention: { start: 0, end: 4, text: '@gen' } }];
+    const item = await prompt(instance, id, {
+      text: '@gen @a.txt',
+      delivery: 'queue',
+      files,
+      agents,
+    });
+    // The file is read at the send: the item carries its content (base64), its name and MIME type.
+    const kept = {
+      text: '@gen @a.txt',
+      files: [
+        {
+          data: Buffer.from('hello a\n').toString('base64'),
+          mime: 'text/plain',
+          name: 'a.txt',
+          source: { type: 'uri', uri: files[0]!.uri },
+          mention: files[0]!.mention,
+        },
+      ],
+      agents,
+    };
+    expect(item.payload).toEqual(kept);
+    expect((await inboxOf(instance, id))[0].payload).toEqual(kept);
+    const enqueued = await stream.waitFor(
+      'the item is enqueued',
+      (event) => event.type === 'session.inbox.enqueued' && event.data.inboxID === item.id,
+    );
+    expect(enqueued.data.item).toEqual({ type: 'user', payload: kept, delivery: 'queue' });
+
+    const from = stream.mark();
+    expect(
+      (await instance.api('DELETE', `/api/session/${id}/inbox/${item.id as string}`)).status,
+    ).toBe(204);
+    const cancelled = await stream.waitFor(
+      'the item is cancelled',
+      (event) => event.type === 'session.inbox.cancelled',
+      { from },
+    );
+    expect(cancelled.data).toEqual({ sessionID: id, inboxID: item.id });
+    expect(await inboxOf(instance, id)).toEqual([]);
+    await instance.api('POST', `/api/session/${id}/interrupt`);
+    await executionEnd(stream, id, { from });
+    await waitIdle(instance, id);
+    // Never delivered: no turn after BUSY, no `delivered` event, nothing in the history.
+    expect(turnsAfterBusy(mock, ['@gen'])).toEqual([]);
+    expect(typesOf(stream, id, from)).not.toContain('session.inbox.delivered');
+    const history = (await instance.api('GET', `/api/session/${id}/message`)).body.data as any[];
+    expect(history.filter((message) => message.type === 'user').map((m) => m.text)).toEqual([
+      'BUSY',
+    ]);
+  });
+
+  it('SPEC-CHAT-05 (P3): DELETE of an item that was already delivered, or that never existed, is a silent no-op (204, no event); the delivered message keeps its files and agents', async () => {
+    const { mock, sandbox } = await prepare();
+    writeFileSync(join(sandbox.work, 'a.txt'), 'hello a\n');
+    const instance = await startOpencode({ binary, sandbox });
+    const stream = await instance.events();
+    const id = (await createSession(instance, sandbox.work)).id as string;
+    let release = () => {};
+    const mayEnd = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mock.script({ kind: 'text', text: 'Done.', when: fromUser('BUSY'), after: mayEnd });
+    await prompt(instance, id, { text: 'BUSY' });
+    await asked(mock, 'BUSY');
+    const uri = `file://${join(sandbox.work, 'a.txt')}`;
+    const item = await prompt(instance, id, {
+      text: 'ITEM',
+      delivery: 'queue',
+      files: [{ uri }],
+      agents: [{ name: 'general' }],
+    });
+    release();
+    await stream.waitFor(
+      'the item is delivered',
+      (event) => event.type === 'session.inbox.delivered' && event.data.inboxID === item.id,
+    );
+    await eventually('the turn of the item ended', () =>
+      mock.turns().some(fromUser('ITEM')) ? true : undefined,
+    );
+    await waitIdle(instance, id);
+
+    await executionEnd(stream, id);
+    const from = stream.mark();
+    for (const inboxID of [item.id as string, 'msg_never_existed']) {
+      expect((await instance.api('DELETE', `/api/session/${id}/inbox/${inboxID}`)).status).toBe(
+        204,
+      );
+    }
+    // Malformed IDs are refused; PATCH on a delivered item is a conflict.
+    expect((await instance.api('DELETE', `/api/session/${id}/inbox/nope`)).status).toBe(400);
+    expect(
+      (
+        await instance.api('PATCH', `/api/session/${id}/inbox/${item.id as string}`, {
+          delivery: 'steer',
+        })
+      ).status,
+    ).toBe(409);
+    await sleep(500);
+    expect(typesOf(stream, id, from)).toEqual([]);
+    const history = (await instance.api('GET', `/api/session/${id}/message`)).body.data as any[];
+    const delivered = history.find((message) => message.type === 'user' && message.text === 'ITEM');
+    expect(delivered).toMatchObject({
+      id: item.id,
+      files: [{ mime: 'text/plain', name: 'a.txt', source: { type: 'uri', uri } }],
+      agents: [{ name: 'general' }],
+    });
+  });
 
   it('SPEC-SUB-05: a subagent result reaches the parent through its inbox and starts a parent turn', async () => {
     const { mock, sandbox } = await prepare();
@@ -731,5 +1106,592 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     );
     expect((await executionEnd(stream, session.id)).type).toBe('session.execution.succeeded');
     expect(stream.events.map((event) => event.type)).not.toContain('permission.rejected');
+  });
+
+  // v0.4.0 probe P4 (#163): the command catalog and `POST .../command`.
+  describe('SPEC-CHAT-08 (P4): commands', () => {
+    const at = (directory: string) => `?location[directory]=${encodeURIComponent(directory)}`;
+
+    /** An instance whose workspace has the project commands `files` (name -> Markdown). */
+    async function withCommands(
+      files: Record<string, string>,
+      config: Record<string, unknown> = {},
+    ) {
+      const { mock, sandbox } = await prepare({ config });
+      const dir = join(sandbox.work, '.opencode', 'commands');
+      mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(files))
+        writeFileSync(join(dir, `${name}.md`), text);
+      writeFileSync(join(sandbox.work, 'a.txt'), 'hello a\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      // The catalog of a location loads in the background on its first use.
+      const listed = await eventually('the project commands are listed', async () => {
+        const found = await instance.api('GET', `/api/command${at(sandbox.work)}`);
+        const names = (found.body.data as { name: string }[]).map((command) => command.name);
+        return Object.keys(files).every((name) => names.includes(name))
+          ? found.body.data
+          : undefined;
+      });
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      return { mock, sandbox, instance, stream, id, listed: listed as any[] };
+    }
+
+    const post = (instance: Instance, id: string, body: Record<string, unknown>) =>
+      instance.api('POST', `/api/session/${id}/command`, body);
+
+    it('GET /api/command gives `{name, description?}` and no source: the built-in commands first, then those of `.opencode/commands` (a project command of a built-in name replaces it); `command.updated` comes once the catalog has loaded; a catalog not loaded yet is empty', async () => {
+      const { sandbox } = await prepare();
+      const dir = join(sandbox.work, '.opencode', 'commands');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'ship.md'), '---\ndescription: Ship it\n---\nShip $ARGUMENTS\n');
+      writeFileSync(join(dir, 'bare.md'), 'No front matter\n');
+      writeFileSync(join(dir, 'review.md'), '---\ndescription: Project review\n---\nMine\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      // The first call finds an empty catalog or a loaded one; never an error.
+      const first = await instance.api('GET', `/api/command${at(sandbox.work)}`);
+      expect(first.status).toBe(200);
+      expect(first.body.location).toEqual({ directory: sandbox.work });
+      const catalog = await eventually('the project commands are listed', async () => {
+        const found = await instance.api('GET', `/api/command${at(sandbox.work)}`);
+        const names = (found.body.data as { name: string }[]).map((command) => command.name);
+        return names.includes('ship') && names.includes('bare') ? found.body.data : undefined;
+      });
+      await stream.waitFor('command.updated', (event) => event.type === 'command.updated');
+      for (const command of catalog) {
+        expect(
+          Object.keys(command).filter((key) => key !== 'name' && key !== 'description'),
+        ).toEqual([]);
+      }
+      const names = (catalog as { name: string }[]).map((command) => command.name);
+      expect(new Set(names).size).toBe(names.length);
+      expect(names).toEqual(
+        expect.arrayContaining(['init', 'review', 'goal', 'automation', 'ship', 'bare']),
+      );
+      const byName = new Map((catalog as any[]).map((command) => [command.name, command]));
+      expect(byName.get('ship')).toEqual({ name: 'ship', description: 'Ship it' });
+      expect(byName.get('bare')).toEqual({ name: 'bare' });
+      expect(byName.get('review')).toEqual({ name: 'review', description: 'Project review' });
+      // Without `location` the instance's directory is used.
+      expect((await instance.api('GET', '/api/command')).body.data).toEqual(catalog);
+    });
+
+    it('POST .../command {name, text}: `text` is the arguments; the template is rendered (`$ARGUMENTS`, `$1`, `$2`); the stored user message is the rendered text, without the name; the events are those of a prompt', async () => {
+      const { mock, instance, stream, id } = await withCommands({
+        all: 'Do $ARGUMENTS now.\n',
+        two: 'A=$1 B=$2\n',
+      });
+      const from = stream.mark();
+      expect((await post(instance, id, { name: 'all', text: 'src/a.ts "two words"' })).status).toBe(
+        204,
+      );
+      await executionEnd(stream, id, { from });
+      expect(lastUserText(mock.turns()[0]!)).toBe('Do src/a.ts "two words" now.');
+      // The last placeholder takes the rest of the arguments.
+      const second = stream.mark();
+      await post(instance, id, { name: 'two', text: 'one two three' });
+      await executionEnd(stream, id, { from: second });
+      expect(lastUserText(mock.turns()[1]!)).toBe('A=one B=two three');
+      // An empty `text` is fine; a missing one is not.
+      const third = stream.mark();
+      expect((await post(instance, id, { name: 'all', text: '' })).status).toBe(204);
+      await executionEnd(stream, id, { from: third });
+      expect(lastUserText(mock.turns()[2]!)).toBe('Do  now.');
+      expect((await post(instance, id, { name: 'all' })).status).toBe(400);
+
+      const history = (await instance.api('GET', `/api/session/${id}/message`)).body.data as any[];
+      expect(
+        history
+          .filter((message) => message.type === 'user')
+          .map((message) => message.text)
+          .reverse(),
+      ).toEqual(['Do src/a.ts "two words" now.', 'A=one B=two three', 'Do  now.']);
+      // The events of a command are those of a prompt (an `enqueued` and a `delivered` of the same
+      // item): nothing names the command.
+      const types = typesOf(stream, id, from).filter((type) => type.startsWith('session.inbox'));
+      expect(types.slice(0, 2)).toEqual(['session.inbox.enqueued', 'session.inbox.delivered']);
+      const enqueued = eventsOf(stream, id, from).find(
+        (event) => event.type === 'session.inbox.enqueued',
+      );
+      expect(enqueued?.data.item).toEqual({
+        type: 'user',
+        payload: { text: 'Do src/a.ts "two words" now.' },
+        delivery: 'steer',
+      });
+    });
+
+    it('POST .../command while the session works: `delivery: "queue"` holds the rendered text like a queued prompt, the default `steer` joins the turn; files and agents are kept in the item', async () => {
+      const { mock, sandbox, instance, stream, id } = await withCommands({
+        plain: 'Plain $ARGUMENTS\n',
+      });
+      mock.script({ kind: 'hang', when: fromUser('BUSY') });
+      await prompt(instance, id, { text: 'BUSY' });
+      await asked(mock, 'BUSY');
+      expect(
+        (await post(instance, id, { name: 'plain', text: 'one', delivery: 'queue' })).status,
+      ).toBe(204);
+      expect((await post(instance, id, { name: 'plain', text: 'two' })).status).toBe(204);
+      expect(
+        (
+          await post(instance, id, {
+            name: 'plain',
+            text: 'three',
+            delivery: 'queue',
+            files: [{ uri: `file://${join(sandbox.work, 'a.txt')}` }],
+            agents: [{ name: 'general' }],
+          })
+        ).status,
+      ).toBe(204);
+      const inbox = await inboxOf(instance, id);
+      expect(inbox.map((item) => [item.delivery, item.payload.text])).toEqual([
+        ['queue', 'Plain one'],
+        ['steer', 'Plain two'],
+        ['queue', 'Plain three'],
+      ]);
+      expect(inbox[2].payload.files).toEqual([expect.objectContaining({ name: 'a.txt' })]);
+      expect(inbox[2].payload.agents).toEqual([{ name: 'general' }]);
+      // A Stop leaves all of them held, the steered one too (SPEC-CHAT-07).
+      const from = stream.mark();
+      await instance.api('POST', `/api/session/${id}/interrupt`);
+      await executionEnd(stream, id, { from });
+      await waitIdle(instance, id);
+      expect((await inboxOf(instance, id)).map((item) => item.payload.text)).toEqual([
+        'Plain one',
+        'Plain two',
+        'Plain three',
+      ]);
+    });
+
+    it('POST .../command: an unknown name (also with a leading slash, or empty) is 404 CommandNotFoundError, a missing field 400; nothing is sent to the model', async () => {
+      const { mock, instance, id } = await withCommands({ plain: 'Plain\n' });
+      for (const name of ['nope', '/plain', '']) {
+        const refused = await post(instance, id, { name, text: 'x' });
+        expect(refused.status).toBe(404);
+        expect(refused.body).toEqual({
+          _tag: 'CommandNotFoundError',
+          command: name,
+          message: `Command not found: ${name}`,
+        });
+      }
+      expect((await post(instance, id, { text: 'x' })).status).toBe(400);
+      expect(
+        (await post(instance, id, { name: 'plain', text: 'x', delivery: 'later' })).status,
+      ).toBe(400);
+      expect((await post(instance, 'ses_unknown', { name: 'plain', text: 'x' })).status).toBe(404);
+      await sleep(300);
+      expect(mock.turns()).toEqual([]);
+    });
+
+    it.each([
+      ['ask', [rule('shell', '*', 'ask')]],
+      ['deny', [rule('shell', '*', 'deny')]],
+    ] as const)(
+      'POST .../command: a template that runs a shell command (!`cmd`) raises no permission request under `shell: %s`, where the same call of the model is held or refused; the output is part of the text',
+      async (effect, permissions) => {
+        const { mock, instance, stream, id } = await withCommands(
+          { sh: 'Output: !`echo SHELLOUT`\n' },
+          { permissions },
+        );
+        // Control: the rule acts on a shell call of the model.
+        mock.script(
+          {
+            kind: 'tools',
+            when: both(fromUser('CONTROL'), notAfterTool),
+            calls: [{ name: 'shell', args: { command: 'echo CONTROL' } }],
+          },
+          { kind: 'text', when: both(fromUser('CONTROL'), afterTool), text: 'Done.' },
+        );
+        const control = stream.mark();
+        await prompt(instance, id, { text: 'CONTROL' });
+        if (effect === 'ask') {
+          await stream.waitFor('the model call asks', (e) => e.type === 'permission.asked', {
+            from: control,
+          });
+          await instance.api('POST', `/api/session/${id}/interrupt`);
+        } else {
+          await stream.waitFor('the model call fails', (e) => e.type === 'session.tool.failed', {
+            from: control,
+          });
+          expect(typesOf(stream, id, control)).not.toContain('permission.asked');
+        }
+        await executionEnd(stream, id, { from: control });
+        await waitIdle(instance, id);
+
+        const from = stream.mark();
+        expect((await post(instance, id, { name: 'sh', text: '' })).status).toBe(204);
+        await executionEnd(stream, id, { from });
+        expect(lastUserText(mock.turns().at(-1)!)).toBe('Output: SHELLOUT\n');
+        expect(typesOf(stream, id, from).filter((type) => type.startsWith('permission'))).toEqual(
+          [],
+        );
+        expect((await instance.api('GET', '/api/permission/request')).body.data).toEqual([]);
+      },
+    );
+  });
+
+  // v0.4.0 probe P5 (#163): what `agents` and `files[].mention` do.
+  describe('SPEC-CHAT-09 (P5): mentions', () => {
+    /** Sends each body as a prompt to one session, one after the other; returns what the model got. */
+    async function send(bodies: Record<string, unknown>[]) {
+      const { mock, sandbox } = await prepare();
+      writeFileSync(join(sandbox.work, 'a.txt'), 'hello a\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      const uri = `file://${join(sandbox.work, 'a.txt')}`;
+      for (const body of bodies) {
+        const { text, ...rest } = body as { text: string };
+        const from = stream.mark();
+        const sent = await instance.api('POST', `/api/session/${id}/prompt`, {
+          text,
+          ...JSON.parse(JSON.stringify(rest).replaceAll('FILE_URI', uri)),
+        });
+        expect(sent.status).toBe(200);
+        await executionEnd(stream, id, { from });
+        await eventually(`${text} was answered`, () =>
+          mock.turns().some(fromUser(text)) && !mock.pending() ? true : undefined,
+        );
+        await waitIdle(instance, id);
+      }
+      const history = (await instance.api('GET', `/api/session/${id}/message`)).body.data as any[];
+      return { mock, stream, id, instance, history };
+    }
+
+    it('`agents: [{name}]`, with or without `mention`, is stored and shown in the history, but changes nothing for the model: no subagent is called, the request carries only the text; an unknown or primary agent name is accepted', async () => {
+      const text = (marker: string) => `${marker} @general do it`;
+      const { mock, stream, history } = await send([
+        { text: text('A1'), agents: [{ name: 'general' }] },
+        {
+          text: text('A2'),
+          agents: [{ name: 'general', mention: { start: 3, end: 11, text: '@general' } }],
+        },
+        { text: 'A3 without an at-sign', agents: [{ name: 'general' }] },
+        { text: 'A4 @nope', agents: [{ name: 'nope' }] },
+        { text: 'A5 @build', agents: [{ name: 'build' }] },
+        { text: 'A6 plain' },
+      ]);
+      const turns = mock.turns();
+      expect(turns).toHaveLength(6);
+      // Only the text: the same request shape as a prompt without `agents`.
+      // The first request is only the system prompt and the text: nothing about the agent.
+      expect(turns[0]!.body.messages?.map((message) => message.role)).toEqual(['system', 'user']);
+      for (const [index, marker] of ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'].entries()) {
+        expect(lastUserText(turns[index]!).startsWith(marker)).toBe(true);
+      }
+      expect(JSON.stringify(turns.map((turn) => turn.body.messages?.[0]))).not.toContain('general');
+      // No child session, no `subagent` call.
+      expect(stream.events.filter((event) => event.type === 'session.created')).toHaveLength(1);
+      expect(
+        stream.events.filter(
+          (event) => event.type === 'session.tool.called' && event.data.name === 'subagent',
+        ),
+      ).toEqual([]);
+      // The stored message keeps the agents, with the mention as sent.
+      const users: { text: string; agents?: unknown }[] = history.filter(
+        (message) => message.type === 'user',
+      );
+      const agentsOf = (marker: string) =>
+        users.find((message) => message.text.startsWith(marker))?.agents;
+      expect(agentsOf('A1')).toEqual([{ name: 'general' }]);
+      expect(agentsOf('A2')).toEqual([
+        { name: 'general', mention: { start: 3, end: 11, text: '@general' } },
+      ]);
+      expect(agentsOf('A3')).toEqual([{ name: 'general' }]);
+      expect(agentsOf('A4')).toEqual([{ name: 'nope' }]);
+      expect(agentsOf('A5')).toEqual([{ name: 'build' }]);
+      expect(agentsOf('A6')).toBeUndefined();
+    });
+
+    it('`files[].mention` offsets are not checked or used: the text goes to the model as sent, the file content follows it, and the stored message keeps the mention exactly as sent', async () => {
+      const mention = (start: number, end: number, text = '@a.txt') => ({ start, end, text });
+      const { mock, history } = await send([
+        { text: 'F1 @a.txt', files: [{ uri: 'FILE_URI' }] },
+        { text: 'F2 @a.txt', files: [{ uri: 'FILE_URI', mention: mention(3, 9) }] },
+        { text: 'F3 @a.txt', files: [{ uri: 'FILE_URI', mention: mention(500, 900, 'zzz') }] },
+        { text: 'F4 @a.txt', files: [{ uri: 'FILE_URI', mention: mention(9, 3) }] },
+        { text: 'F5 @a.txt', files: [{ uri: 'FILE_URI', mention: mention(-3, 9) }] },
+        {
+          text: 'F6 no mention in the text',
+          files: [{ uri: 'FILE_URI', mention: mention(0, 2, '@@') }],
+        },
+      ]);
+      for (const [index, marker] of ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].entries()) {
+        const sent = lastUserText(mock.turns()[index]!);
+        // The text unchanged, then the file as an attachment note.
+        expect(sent.startsWith(marker)).toBe(true);
+        expect(sent).toContain('Attached file: a.txt\n\nhello a\n');
+        expect(sent.replace(/\n\nAttached file: a\.txt\n\nhello a\n$/, '')).not.toContain(
+          'hello a',
+        );
+      }
+      const users: { text: string; files?: { mention?: unknown }[] }[] = history.filter(
+        (message) => message.type === 'user',
+      );
+      const mentionOf = (marker: string) =>
+        users.find((message) => message.text.startsWith(marker))?.files?.[0]?.mention;
+      expect(mentionOf('F1')).toBeUndefined();
+      expect(mentionOf('F2')).toEqual(mention(3, 9));
+      expect(mentionOf('F3')).toEqual(mention(500, 900, 'zzz'));
+      expect(mentionOf('F4')).toEqual(mention(9, 3));
+      expect(mentionOf('F5')).toEqual(mention(-3, 9));
+      expect(mentionOf('F6')).toEqual(mention(0, 2, '@@'));
+      // The file is stored whole with its content, name and type.
+      expect(users.find((message) => message.text.startsWith('F1'))?.files).toEqual([
+        expect.objectContaining({
+          name: 'a.txt',
+          mime: 'text/plain',
+          data: Buffer.from('hello a\n').toString('base64'),
+        }),
+      ]);
+    });
+  });
+
+  // v0.4.0 probe P7 (#163): rename, delete and compact.
+  describe('SPEC-SES-02 (P7): rename, delete and compact', () => {
+    it('PATCH {title}: any string is stored as sent and `session.renamed` carries it whole (10,000 characters, control characters, only spaces); an empty string and null change nothing and send no event; a number is 400', async () => {
+      const { sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const created = await createSession(instance, sandbox.work);
+      const id = created.id as string;
+      // A new session has no title until the first answer names it.
+      expect(created.title).toBeUndefined();
+      const path = `/api/session/${id}`;
+      const title = async () => (await instance.api('GET', path)).body.data.title;
+      const renamed = () =>
+        stream.events.filter((event) => event.type === 'session.renamed').map((e) => e.data.title);
+
+      const set = async (value: unknown) =>
+        (await instance.api('PATCH', path, { title: value })).status;
+      // 0: an empty string on a session without a title leaves it without one.
+      expect(await set('')).toBe(204);
+      expect(await title()).toBeUndefined();
+      // 1: one character.
+      expect(await set('x')).toBe(204);
+      expect(await title()).toBe('x');
+      // Empty and null keep the title.
+      expect(await set('')).toBe(204);
+      expect(await set(null)).toBe(204);
+      expect(await title()).toBe('x');
+      expect(await set(5)).toBe(400);
+      expect(await title()).toBe('x');
+      // n: only spaces, control characters (NUL, BEL, newline, tab, ESC) and astral characters.
+      for (const value of ['   ', 'a\u0000b\u0007c\nd\te\u001b[31mred', '\u{1F600}'.repeat(3)]) {
+        expect(await set(value)).toBe(204);
+        expect(await title()).toBe(value);
+      }
+      // Very large: 10,000 characters, stored whole and in the event, and in the list.
+      const long = 'y'.repeat(10_000);
+      expect(await set(long)).toBe(204);
+      expect(await title()).toBe(long);
+      await stream.waitFor(
+        'the long title',
+        (event) => event.type === 'session.renamed' && event.data.title === long,
+      );
+      const listed = (await instance.api('GET', `/api/session`)).body.data as any[];
+      expect(listed.find((session) => session.id === id)?.title).toBe(long);
+      // One event per change; none for the empty string and null.
+      expect(renamed()).toEqual([
+        'x',
+        '   ',
+        'a\u0000b\u0007c\nd\te\u001b[31mred',
+        '\u{1F600}'.repeat(3),
+        long,
+      ]);
+    });
+
+    it('DELETE while the session works interrupts it and its working children, then deletes all of them: `session.execution.interrupted` and `session.deleted` for each, the parent first; no error', async () => {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const parent = await createSession(instance, sandbox.work);
+      mock.script(
+        {
+          kind: 'tools',
+          when: both(fromUser('PARENT'), notAfterTool),
+          calls: [subagentCall('CHILD')],
+        },
+        { kind: 'hang', when: both(fromUser('PARENT'), afterTool) },
+        { kind: 'hang', when: fromUser('CHILD') },
+      );
+      await prompt(instance, parent.id, { text: 'PARENT' });
+      const created = await stream.waitFor(
+        'child session.created',
+        (event) => event.type === 'session.created' && event.data.parentID === parent.id,
+      );
+      const child = created.data.sessionID as string;
+      await eventually('both work', () =>
+        mock.turns().some(fromUser('CHILD')) && mock.turns().filter(fromUser('PARENT')).length >= 2
+          ? true
+          : undefined,
+      );
+      expect(
+        Object.keys((await instance.api('GET', '/api/session/active')).body.data).sort(),
+      ).toEqual([parent.id as string, child].sort());
+
+      const from = stream.mark();
+      const deleted = await instance.api('DELETE', `/api/session/${parent.id as string}`);
+      expect(deleted.status).toBe(204);
+      await stream.waitFor(
+        'the child is deleted',
+        (event) => event.type === 'session.deleted' && event.data.sessionID === child,
+        { from },
+      );
+      const order = (type: string, sessionID: string) =>
+        stream.events.findIndex(
+          (event, index) =>
+            index >= from && event.type === type && event.data?.sessionID === sessionID,
+        );
+      for (const id of [parent.id as string, child]) {
+        expect(order('session.execution.interrupted', id)).toBeGreaterThan(-1);
+        expect(order('session.execution.interrupted', id)).toBeLessThan(
+          order('session.deleted', id),
+        );
+      }
+      expect(order('session.deleted', parent.id as string)).toBeLessThan(
+        order('session.deleted', child),
+      );
+      for (const id of [parent.id as string, child]) {
+        expect((await instance.api('GET', `/api/session/${id}`)).status).toBe(404);
+      }
+      expect((await instance.api('GET', '/api/session/active')).body).toEqual({ data: {} });
+      // The model's requests were cut off.
+      await eventually('both requests were cut', () =>
+        mock.requests.filter((request) => !request.title && request.aborted).length >= 2
+          ? true
+          : undefined,
+      );
+      // Deleting it again, or one that never existed: 404.
+      expect((await instance.api('DELETE', `/api/session/${parent.id as string}`)).status).toBe(
+        404,
+      );
+      expect((await instance.api('DELETE', '/api/session/ses_unknown')).status).toBe(404);
+    });
+
+    // A summary in the template OpenCode asks for; any other answer fails the compaction.
+    const SUMMARY = [
+      '## Objective\n- test',
+      '## Requirements\n- (none)',
+      '## Decisions\n- (none)',
+      '## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)',
+      '## Next Move\n1. (none)',
+      '## Relevant Files\n- (none)',
+      '## Important Context\n- (none)',
+    ].join('\n\n');
+    const summarize = (mock: MockLlm) =>
+      mock.script({
+        kind: 'text',
+        when: (request) => lastUserText(request).includes('You MUST summarize the conversation'),
+        text: SUMMARY,
+      });
+
+    it('POST .../compact on a session with one turn starts a compaction in its own execution (`started`, `ended`); with an answer that does not follow the summary template it fails with `compaction.failed`; the request is 200 either way', async () => {
+      for (const answer of ['template', 'other'] as const) {
+        const { mock, sandbox } = await prepare();
+        const instance = await startOpencode({ binary, sandbox });
+        const stream = await instance.events();
+        const id = (await createSession(instance, sandbox.work)).id as string;
+        await runTurn(instance, stream, id, 'HELLO');
+        if (answer === 'template') summarize(mock);
+        const from = stream.mark();
+        const compact = await instance.api('POST', `/api/session/${id}/compact`, {});
+        expect(compact.status).toBe(200);
+        expect(compact.body.data).toMatchObject({
+          type: 'compaction',
+          delivery: 'steer',
+          payload: {},
+        });
+        const end = await executionEnd(stream, id, { from });
+        expect(end.type).toBe('session.execution.succeeded');
+        const events = eventsOf(stream, id, from).filter((event) =>
+          event.type.startsWith('session.compaction.'),
+        );
+        const types = events.map((event) => event.type);
+        expect(types[0]).toBe('session.compaction.started');
+        expect(events[0]!.data).toMatchObject({ reason: 'manual', inputID: compact.body.data.id });
+        if (answer === 'template') {
+          expect(types.at(-1)).toBe('session.compaction.ended');
+        } else {
+          expect(types.at(-1)).toBe('session.compaction.failed');
+          expect(events.at(-1)!.data.error).toEqual({
+            type: 'compaction.failed',
+            message: 'Compaction summary did not match the required template',
+          });
+        }
+        await cleanUp();
+      }
+    });
+
+    it('POST .../compact on a session without messages is accepted (200) and fails at once with `compaction.failed` (`compaction.unavailable`, "Nothing to compact yet"), without a model request', async () => {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      summarize(mock);
+      const from = stream.mark();
+      expect((await instance.api('POST', `/api/session/${id}/compact`, {})).status).toBe(200);
+      expect((await executionEnd(stream, id, { from })).type).toBe('session.execution.succeeded');
+      const types = typesOf(stream, id, from).filter((type) =>
+        type.startsWith('session.compaction.'),
+      );
+      expect(types).toEqual(['session.compaction.started', 'session.compaction.failed']);
+      const failed = eventsOf(stream, id, from).find(
+        (event) => event.type === 'session.compaction.failed',
+      );
+      expect(failed?.data.error).toEqual({
+        type: 'compaction.unavailable',
+        message: 'Nothing to compact yet',
+      });
+      // No model request.
+      expect(mock.turns()).toEqual([]);
+    });
+
+    it('POST .../compact while the session works is accepted (200, no SessionBusyError) and held: it runs after the running turn; a second one while the first is held returns the same item; a Stop leaves it held', async () => {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      let release = () => {};
+      const mayEnd = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mock.script({ kind: 'text', text: 'Done.', when: fromUser('BUSY'), after: mayEnd });
+      summarize(mock);
+      await prompt(instance, id, { text: 'BUSY' });
+      await asked(mock, 'BUSY');
+      const first = await instance.api('POST', `/api/session/${id}/compact`, { delivery: 'queue' });
+      expect(first.status).toBe(200);
+      expect(first.body.data).toMatchObject({ type: 'compaction', delivery: 'queue' });
+      const again = await instance.api('POST', `/api/session/${id}/compact`, {});
+      expect(again.status).toBe(200);
+      expect(again.body.data.id).toBe(first.body.data.id);
+      expect((await inboxOf(instance, id)).map((item) => item.type)).toEqual(['compaction']);
+
+      const started = await turnStarted(stream, id);
+      const from = stream.events.indexOf(started) + 1;
+      release();
+      expect((await executionEnd(stream, id, { from })).type).toBe('session.execution.succeeded');
+      await waitIdle(instance, id);
+      const types = typesOf(stream, id, from);
+      // One execution: the answer, then the compaction.
+      expect(types.filter((type) => type === 'session.execution.started')).toHaveLength(0);
+      expect(types.indexOf('session.step.ended')).toBeLessThan(
+        types.indexOf('session.compaction.started'),
+      );
+      expect(await inboxOf(instance, id)).toEqual([]);
+
+      // A Stop during a running turn leaves the compaction held, steered or not.
+      mock.script({ kind: 'hang', when: fromUser('BUSY2') });
+      await prompt(instance, id, { text: 'BUSY2' });
+      await asked(mock, 'BUSY2');
+      const held = await instance.api('POST', `/api/session/${id}/compact`, {});
+      expect(held.body.data.delivery).toBe('steer');
+      const stopped = stream.mark();
+      await instance.api('POST', `/api/session/${id}/interrupt`);
+      await executionEnd(stream, id, { from: stopped });
+      await waitIdle(instance, id);
+      expect((await inboxOf(instance, id)).map((item) => item.type)).toEqual(['compaction']);
+    });
   });
 });

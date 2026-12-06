@@ -40,5 +40,6 @@
   "command.session.setApprovalMode.title": "Set Approval Mode",
   "command.instance.stop.title": "Stop Server",
   "command.instance.restart.title": "Restart Server",
-  "command.chat.continueInterrupted.title": "Continue Interrupted Session"
+  "command.chat.continueInterrupted.title": "Continue Interrupted Session",
+  "command.approvals.show.title": "Show Saved Approvals and Session Grants"
 }
