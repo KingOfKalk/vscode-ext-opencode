@@ -2,7 +2,7 @@
 // SPEC-INST-13, SPEC-CFG-09, SPEC-PERM): logging, auto-update, default permissions, and where
 // credentials live, including what two instances on one database do.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -378,6 +378,337 @@ describe.each(TARGETS)('OpenCode $version', ({ binary, version }) => {
         'session.execution.succeeded',
       );
       mock.release();
+    });
+  });
+
+  // v0.4.0 probes P8 and P9 (#163): the model and agent switch, and the file finder.
+  describe('SPEC-CFG-07 (P8): switching the model and the agent', () => {
+    const at = (directory: string) => `?location[directory]=${encodeURIComponent(directory)}`;
+
+    /** An instance with a second model on the mock provider and the project agents `files`. */
+    async function withPickers(agentFiles: Record<string, string> = {}) {
+      const { mock, sandbox } = await prepare();
+      const configFile = join(sandbox.config, 'opencode', 'opencode.json');
+      const config = JSON.parse(readFileSync(configFile, 'utf8'));
+      config.providers.mock.models['mock-model-2'] = {
+        name: 'Second mock model',
+        limit: { context: 50_000, output: 2048 },
+      };
+      writeFileSync(configFile, JSON.stringify(config));
+      const dir = join(sandbox.work, '.opencode', 'agents');
+      mkdirSync(dir, { recursive: true });
+      for (const [name, text] of Object.entries(agentFiles))
+        writeFileSync(join(dir, `${name}.md`), text);
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const wanted = Object.keys(agentFiles);
+      const agents = await eventually('agents are listed', async () => {
+        const listed = await instance.api('GET', `/api/agent${at(sandbox.work)}`);
+        const ids = (listed.body.data as { id: string }[]).map((agent) => agent.id);
+        return wanted.every((name) => ids.includes(name)) && ids.includes('build')
+          ? (listed.body.data as any[])
+          : undefined;
+      });
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      return { mock, sandbox, instance, stream, id, agents };
+    }
+    const waitIdle = async (instance: Instance, id: string) =>
+      expect((await instance.api('POST', `/api/experimental/session/${id}/wait`)).status).toBe(204);
+
+    it('POST .../model takes any `{providerID, id}` (204, also one that is not listed); the record has it at once, `session.model.selected` follows with the new and the previous model; the next model request uses it; a model that is not available fails the turn with `provider.no-route` and no request', async () => {
+      const { mock, sandbox, instance, stream, id } = await withPickers();
+      // The catalog lists the models of providers that are set up only.
+      const models = await eventually('the mock models are listed', async () => {
+        const found = await instance.api('GET', `/api/model${at(sandbox.work)}`);
+        const listed = (found.body.data as any[]).filter((model) => model.providerID === 'mock');
+        return listed.length === 2 ? (found.body.data as any[]) : undefined;
+      });
+      expect(models.map((model) => model.providerID)).not.toContain('anthropic');
+      const record = async () => (await instance.api('GET', `/api/session/${id}`)).body.data.model;
+      expect(await record()).toBeUndefined();
+
+      const model = (providerID: string, modelID: string) => ({ providerID, id: modelID });
+      let from = stream.mark();
+      expect(
+        (
+          await instance.api('POST', `/api/session/${id}/model`, {
+            model: model('mock', 'mock-model-2'),
+          })
+        ).status,
+      ).toBe(204);
+      // Read-your-write; the event may come later (#41).
+      expect(await record()).toMatchObject({ providerID: 'mock', id: 'mock-model-2' });
+      const selected = await stream.waitFor(
+        'session.model.selected',
+        (event) => event.type === 'session.model.selected',
+        { from },
+      );
+      expect(selected.data).toEqual({ sessionID: id, model: model('mock', 'mock-model-2') });
+      await runTurn(instance, stream, id, 'TWO');
+      expect(mock.turns().find(fromUser('TWO'))?.body.model).toBe('mock-model-2');
+
+      // Back to the first one: the event names the one it replaces.
+      from = stream.mark();
+      await instance.api('POST', `/api/session/${id}/model`, {
+        model: model('mock', 'mock-model'),
+      });
+      const back = await stream.waitFor(
+        'the switch back',
+        (event) => event.type === 'session.model.selected',
+        {
+          from,
+        },
+      );
+      expect(back.data.model).toEqual(model('mock', 'mock-model'));
+      expect(back.data.previous).toMatchObject(model('mock', 'mock-model-2'));
+      await runTurn(instance, stream, id, 'ONE');
+      expect(mock.turns().find(fromUser('ONE'))?.body.model).toBe('mock-model');
+
+      // Not set up (a provider without a login), not in the catalog, or not there at all: the same
+      // 204, and the turn fails for it, without any request to the provider.
+      for (const [providerID, modelID] of [
+        ['anthropic', 'claude-not-logged-in'],
+        ['mock', 'no-such-model'],
+        ['no-such-provider', 'x'],
+      ] as const) {
+        const requests = mock.turns().length;
+        expect(
+          (
+            await instance.api('POST', `/api/session/${id}/model`, {
+              model: model(providerID, modelID),
+            })
+          ).status,
+        ).toBe(204);
+        const start = stream.mark();
+        await prompt(instance, id, { text: `NOROUTE ${providerID}` });
+        const end = await executionEnd(stream, id, { from: start });
+        expect(end.type).toBe('session.execution.failed');
+        expect(end.data.error).toEqual({
+          type: 'provider.no-route',
+          message: `Model unavailable: ${providerID}/${modelID}`,
+        });
+        expect(mock.turns().length).toBe(requests);
+      }
+    });
+
+    it('POST .../agent takes any name (204): a primary, a subagent-only, a hidden or an internal agent, even an unknown one; `session.agent.selected` follows in the order of the calls, after `session.model.selected` of an earlier model switch; only an unknown name fails the turn (`Agent not found`)', async () => {
+      const { mock, instance, stream, id } = await withPickers({
+        visible: '---\ndescription: Visible one\nmode: primary\n---\nYou are visible.\n',
+        hid: '---\ndescription: Hidden one\nmode: primary\nhidden: true\n---\nYou are hid.\n',
+        sub: '---\ndescription: Sub only\nmode: subagent\n---\nYou are sub.\n',
+        both: '---\ndescription: Both\nmode: all\n---\nYou are both.\n',
+      });
+      const from = stream.mark();
+      await instance.api('POST', `/api/session/${id}/model`, {
+        model: { providerID: 'mock', id: 'mock-model' },
+      });
+      const names = ['plan', 'sub', 'hid', 'both', 'compaction', 'nope'];
+      for (const agent of names) {
+        expect((await instance.api('POST', `/api/session/${id}/agent`, { agent })).status).toBe(
+          204,
+        );
+        expect((await instance.api('GET', `/api/session/${id}`)).body.data.agent).toBe(agent);
+      }
+      await stream.waitFor(
+        'the last agent switch',
+        (event) => event.type === 'session.agent.selected' && event.data.agent === 'nope',
+        { from },
+      );
+      const selected = eventsOf(stream, id, from)
+        .filter((event) => event.type.endsWith('.selected'))
+        .map((event) => [event.type, event.data.agent]);
+      expect(selected).toEqual([
+        ['session.model.selected', undefined],
+        ...names.map((agent) => ['session.agent.selected', agent]),
+      ]);
+      // Any of them but the unknown one runs a turn.
+      for (const agent of ['plan', 'sub', 'hid', 'both']) {
+        await instance.api('POST', `/api/session/${id}/agent`, { agent });
+        const end = await runTurn(instance, stream, id, `AS-${agent}`);
+        expect(end.type).toBe('session.execution.succeeded');
+        expect(mock.turns().some(fromUser(`AS-${agent}`))).toBe(true);
+      }
+      await instance.api('POST', `/api/session/${id}/agent`, { agent: 'nope' });
+      const requests = mock.turns().length;
+      const end = await runTurn(instance, stream, id, 'AS-nope');
+      expect(end.type).toBe('session.execution.failed');
+      expect(end.data.error).toEqual({ type: 'unknown', message: 'Agent not found: "nope"' });
+      expect(mock.turns().length).toBe(requests);
+      await waitIdle(instance, id);
+    });
+
+    it('GET /api/agent: `mode` and `hidden` tell the pickers apart: primary or all and not hidden for the agent picker, subagent or all and not hidden for @-mentions; the internal agents (compaction, title, summary) are hidden', async () => {
+      const { agents } = await withPickers({
+        visible: '---\ndescription: Visible one\nmode: primary\n---\nYou are visible.\n',
+        hid: '---\ndescription: Hidden one\nmode: primary\nhidden: true\n---\nYou are hid.\n',
+        sub: '---\ndescription: Sub only\nmode: subagent\n---\nYou are sub.\n',
+        both: '---\ndescription: Both\nmode: all\n---\nYou are both.\n',
+      });
+      const byId = new Map(agents.map((agent) => [agent.id as string, agent]));
+      for (const id of ['compaction', 'title', 'summary']) {
+        expect(byId.get(id)).toMatchObject({ mode: 'primary', hidden: true });
+      }
+      const picker = agents
+        .filter((agent) => (agent.mode === 'primary' || agent.mode === 'all') && !agent.hidden)
+        .map((agent) => agent.id as string)
+        .sort();
+      const mentions = agents
+        .filter((agent) => (agent.mode === 'subagent' || agent.mode === 'all') && !agent.hidden)
+        .map((agent) => agent.id as string)
+        .sort();
+      expect(picker).toEqual(['both', 'build', 'plan', 'visible']);
+      expect(mentions).toEqual(['both', 'explore', 'general', 'sub']);
+      expect(byId.get('visible')).toMatchObject({ description: 'Visible one', mode: 'primary' });
+      expect(byId.get('hid')).toMatchObject({ mode: 'primary', hidden: true });
+    });
+  });
+
+  describe('SPEC-CHAT-09 (P9): GET /api/fs/find', () => {
+    /** A workspace with files for the finder; `.gitignore` names `ignored.txt` and `build/`. */
+    async function withTree() {
+      const { sandbox } = await prepare();
+      const put = (path: string, content = 'x\n') => {
+        mkdirSync(join(sandbox.work, path, '..'), { recursive: true });
+        writeFileSync(join(sandbox.work, path), content);
+      };
+      for (const path of [
+        'src/app.ts',
+        'src/application.ts',
+        'src/Zapp.ts',
+        'src/main.ts',
+        'lib/app/main.ts',
+        'README.md',
+        'docs/App Guide.md',
+        'ignored.txt',
+        'build/out.js',
+        'node_modules/pkg/app.js',
+        '.hidden/app.txt',
+        '.env',
+        'a/b/c/d/e/deep-app.ts',
+      ]) {
+        put(path);
+      }
+      put('.gitignore', 'ignored.txt\nbuild/\n');
+      mkdirSync(join(sandbox.work, 'emptydir'));
+      mkdirSync(join(sandbox.work, 'appdir'));
+      const instance = await startOpencode({ binary, sandbox });
+      const find = async (query: string, extra = '') =>
+        instance.api('GET', `/api/fs/find?query=${encodeURIComponent(query)}${extra}`);
+      const paths = async (query: string, extra = '') =>
+        ((await find(query, extra)).body.data as { path: string; type: string }[]).map(
+          (entry) => entry.path,
+        );
+      return { sandbox, instance, find, paths, put };
+    }
+
+    it('finds by a case-insensitive fuzzy match on the path, best match first; entries are `{path, type}` with a trailing slash on directories, relative to the folder; no match, an empty query or a query that is only `../` give []', async () => {
+      const { sandbox, find, paths } = await withTree();
+      const found = await eventually('the finder answers', async () => {
+        const listed = await paths('app');
+        return listed.length > 0 ? listed : undefined;
+      });
+      const entries = (await find('app')).body.data as { path: string; type: string }[];
+      expect((await find('app')).body.location).toEqual({ directory: sandbox.work });
+      for (const entry of entries) {
+        expect(Object.keys(entry).sort()).toEqual(['path', 'type']);
+        expect(entry.type === 'directory').toBe(entry.path.endsWith('/'));
+        expect(entry.path.startsWith('/')).toBe(false);
+      }
+      // Ranking: the exact name before the prefix before a match inside a word.
+      expect(found).toEqual(
+        expect.arrayContaining(['src/app.ts', 'src/application.ts', 'src/Zapp.ts']),
+      );
+      expect(found.indexOf('src/app.ts')).toBeLessThan(found.indexOf('src/application.ts'));
+      expect(found.indexOf('src/application.ts')).toBeLessThan(found.indexOf('src/Zapp.ts'));
+      // Case-insensitive; a space and a path work; a glob does not.
+      expect(await paths('APP')).toEqual(found);
+      expect(await paths('App Guide')).toEqual(['docs/App Guide.md']);
+      expect((await paths('src/app')).slice(0, 2)).toEqual(['src/app.ts', 'src/application.ts']);
+      expect(await paths('*.md')).toEqual([]);
+      // A fuzzy match is a subsequence: "deep" also finds `node_modules/pkg/`.
+      expect(await paths('deep')).toEqual(
+        expect.arrayContaining(['a/b/c/d/e/deep-app.ts', 'node_modules/pkg/']),
+      );
+      // 0: nothing found, an empty query, a path that leaves the folder.
+      expect(await paths('zzzqqq')).toEqual([]);
+      expect(await paths('')).toEqual([]);
+      expect(await paths('../')).toEqual([]);
+    });
+
+    it('does not apply `.gitignore`, hidden or `node_modules`: ignored files, `build/`, dot folders, `.env` and `node_modules` are found like any other; a directory is found only while a file below it is (an empty folder is not)', async () => {
+      const { paths } = await withTree();
+      await eventually('the finder answers', async () =>
+        (await paths('app')).length > 0 ? true : undefined,
+      );
+      expect(await paths('ignored')).toEqual(['ignored.txt']);
+      expect(await paths('out')).toEqual(['build/out.js']);
+      expect(await paths('hidden')).toEqual(
+        expect.arrayContaining(['.hidden/', '.hidden/app.txt']),
+      );
+      expect(await paths('env')).toEqual(['.env']);
+      expect(await paths('pkg')).toEqual(
+        expect.arrayContaining(['node_modules/pkg/', 'node_modules/pkg/app.js']),
+      );
+      expect(await paths('emptydir')).toEqual([]);
+      expect(await paths('appdir')).toEqual([]);
+      expect(await paths('lib')).toEqual(expect.arrayContaining(['lib/', 'lib/app/']));
+    });
+
+    it('`type` keeps files or directories only; an unknown type, a missing `query` and a `limit` that is not a positive integer are 400; the default `limit` is 50 and nothing caps it; `location[directory]` moves the search, an unknown folder is 404', async () => {
+      const { sandbox, instance, find, paths, put } = await withTree();
+      await eventually('the finder answers', async () =>
+        (await paths('app')).length > 0 ? true : undefined,
+      );
+      expect(await paths('app', '&type=directory')).toEqual(['lib/app/']);
+      const files = await paths('app', '&type=file');
+      expect(files.every((path) => !path.endsWith('/'))).toBe(true);
+      expect(files).toEqual((await paths('app')).filter((path) => !path.endsWith('/')));
+
+      expect((await find('app', '&type=symlink')).status).toBe(400);
+      expect((await instance.api('GET', '/api/fs/find')).status).toBe(400);
+      for (const limit of ['0', '-1', 'abc', '1.5', '']) {
+        expect((await find('app', `&limit=${limit}`)).status).toBe(400);
+      }
+      expect(await paths('app', '&limit=1')).toHaveLength(1);
+      expect(await paths('app', '&limit=2')).toEqual((await paths('app')).slice(0, 2));
+      expect((await find('app', '&limit=1000000')).status).toBe(200);
+
+      // A very large folder: 1,200 files; 50 by default, as many as asked for up to all of them.
+      for (let index = 0; index < 1200; index += 1) put(`many/file-${String(index)}.txt`);
+      await eventually('the large folder is found', async () =>
+        (await paths('file-', '&limit=2000')).length === 1200 ? true : undefined,
+      );
+      expect(await paths('file-')).toHaveLength(50);
+      expect(await paths('file-', '&limit=1000')).toHaveLength(1000);
+      expect(await paths('file-', '&limit=5000')).toHaveLength(1200);
+
+      const other = join(sandbox.root, 'other');
+      mkdirSync(other);
+      writeFileSync(join(other, 'app-other.ts'), 'x');
+      const moved = await instance.api(
+        'GET',
+        `/api/fs/find?query=app&location[directory]=${encodeURIComponent(other)}`,
+      );
+      expect(moved.body.data).toEqual([{ path: 'app-other.ts', type: 'file' }]);
+      expect(
+        (
+          await instance.api(
+            'GET',
+            `/api/fs/find?query=app&location[directory]=${encodeURIComponent('/nonexistent-folder')}`,
+          )
+        ).status,
+      ).toBe(404);
+    });
+
+    it('a query of 1,000 characters is answered (200, nothing found); one of 100,000 is refused by the server with 431 before it is handled', async () => {
+      const { find, paths } = await withTree();
+      await eventually('the finder answers', async () =>
+        (await paths('app')).length > 0 ? true : undefined,
+      );
+      const long = await find('a'.repeat(1000));
+      expect(long.status).toBe(200);
+      expect(long.body.data).toEqual([]);
+      expect((await find('a'.repeat(100_000))).status).toBe(431);
     });
   });
 });

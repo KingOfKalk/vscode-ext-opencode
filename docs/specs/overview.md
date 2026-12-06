@@ -146,10 +146,10 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `GET /api/session/active` | Running sessions | API, SES | `{data: {<sessionID>: {type: "running"}}}`; only executions of this process (`probes-instance` "do not see, stop or resume each other's turns, and both can run the same session") |
 | `GET /api/session/{sessionID}/message` | History, paged | API, CHAT | |
 | `POST /api/session/{sessionID}/prompt` | Send, queue (`delivery`) | CHAT | |
-| `GET/PATCH/DELETE /api/session/{sessionID}/inbox[/{inboxID}]` | Queued messages | CHAT | |
+| `GET/PATCH/DELETE /api/session/{sessionID}/inbox[/{inboxID}]` | Queued messages | CHAT | `PATCH` takes only `{delivery}`; steering one held item of an idle session sends all of them (SPEC-CHAT-05, -07) |
 | `POST /api/session/{sessionID}/interrupt` | Cancel | CHAT, SUB | Does not stop children |
-| `POST /api/session/{sessionID}/command` | Custom slash commands | CHAT | |
-| `GET /api/command` | Slash command list | CHAT | |
+| `POST /api/session/{sessionID}/command` | Slash commands | CHAT | `{name, text, files?, agents?, skills?, delivery?}` (SPEC-CHAT-08) |
+| `GET /api/command` | Slash command list | CHAT | `{name, description?}` only (SPEC-CHAT-08) |
 | `POST /api/session/{sessionID}/compact` | Compaction | CHAT, SES | |
 | `POST /api/session/{sessionID}/agent`, `/model` | Switch agent and model | CFG | Effective from next model step |
 | `GET /api/session/{sessionID}/diff` | Turn diffs, `context=3` | CHG | |
@@ -157,12 +157,12 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `POST /api/session/{sessionID}/synthetic` | Tell the agent about a discard | CHG | |
 | `GET /api/permission/request` | All pending permissions (resync) | API | `{location, data: [<request as in permission.asked>]}`; per session `GET /api/session/{sessionID}/permission` gives `{data: [...]}` (2.4.1–2.4.3, `baseline` "asks for permissions and takes replies (SPEC-PERM)") |
 | `GET /api/session/{sessionID}/permission`, `POST .../permission/{requestID}/reply` | Permission prompts | PERM | Reply body `{decision: "once" \| "always" \| "reject", message?}`. The assistant message ID is `source.messageID` in `permission.asked`. There is no `permission.rejected` event: a reject is `permission.replied` with `reply: "reject"` (2.4.1–2.4.3, `probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected") |
-| `GET /api/permission/saved?projectID=`, `DELETE /api/permission/saved/{id}`, `GET /api/location` | List and remove saved approvals; the project of a folder | PERM | One project per list, all in one response; no bulk delete; DELETE answers 204 also for an ID that is gone; no events (2.4.1–2.4.3, `saved-approvals` "SPEC-PERM-09 (P6): …") |
+| `GET /api/permission/saved?projectID=`, `DELETE /api/permission/saved/{id}`, `GET /api/location` | Detect, list and remove saved approvals; the project of a folder | PERM | One project per list (without `projectID` that of the request's location), all in one response; no bulk delete; DELETE answers 204 also for an ID that is gone; no events (SPEC-PERM-09; 2.4.1–2.4.3, `probes-permissions` and `saved-approvals` "SPEC-PERM-09 (P6): …") |
 | `GET /api/form`, `/api/session/{sessionID}/form[/{formID}[/reply]]` | Questions and forms | PERM | |
 | `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | |
 | `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | |
-| `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles` |
+| `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles`; ignores `.gitignore` (SPEC-CHAT-09) |
 | SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database |
 | `[EXPERIMENTAL]` `experimental.todo` config key | Todo tool | CHAT, CFG | Set via `OPENCODE_CONFIG_CONTENT` |
 | `[EXPERIMENTAL]` `/api/experimental/session/stats`, `/export`, `/import` | Could requirements only | | Not used in v1 |
