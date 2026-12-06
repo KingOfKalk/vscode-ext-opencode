@@ -651,7 +651,11 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
       const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
       mkdirSync(dir, { recursive: true });
-      const script = join(dir, 'args.cjs');
+      // The body of a .cmd is read in the OEM code page: it names only ASCII paths (the shim's own
+      // folder, which is the point of the test, is in its file name).
+      const plain = join(sandbox.root, 'login-args');
+      mkdirSync(plain, { recursive: true });
+      const script = join(plain, 'args.cjs');
       writeFileSync(
         script,
         "require('node:fs').writeFileSync(process.env.ARGS_OUT, JSON.stringify(process.argv.slice(2)));\n",
@@ -671,7 +675,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         // run in this job.)
         expect(launch.shellPath).toMatch(/\\System32\\cmd\.exe$/i);
         expect(typeof launch.shellArgs).toBe('string');
-        const out = join(dir, `args-${String(args.length)}.json`);
+        const out = join(plain, `args-${String(args.length)}.json`);
         const exit = await new Promise<number | null>((resolve, reject) => {
           const child = spawn(launch.shellPath, [launch.shellArgs as string], {
             cwd: dir,
@@ -683,7 +687,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
           child.once('error', reject);
           child.once('exit', resolve);
         });
-        expect(exit).toBe(0);
+        expect(exit, `exit code for ${String(args.length)} arguments`).toBe(0);
         expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(args);
       }
     });
