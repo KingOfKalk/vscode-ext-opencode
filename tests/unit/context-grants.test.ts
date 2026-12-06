@@ -132,7 +132,10 @@ describe('ContextGrants (SPEC-CHAT-09)', () => {
       file(1),
       { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
     ]);
-    before.listed('ses_a', [file(1)]);
+    before.listed('ses_a', [
+      file(1),
+      { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
+    ]);
     const after = new ContextGrants(state);
     expect(
       after.check('ses_a', [
@@ -141,7 +144,9 @@ describe('ContextGrants (SPEC-CHAT-09)', () => {
       ]).ok,
     ).toBe(true);
     // Listed before the reload: a restored state without it takes it out.
-    after.listed('ses_a', []);
+    after.listed('ses_a', [
+      { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
+    ]);
     expect(after.check('ses_a', [file(1)]).ok).toBe(false);
     expect(
       after.check('ses_a', [
@@ -151,25 +156,43 @@ describe('ContextGrants (SPEC-CHAT-09)', () => {
   });
 
   it('reads only what it wrote from the workspace state; anything else is dropped', () => {
-    for (const value of [undefined, null, 'x', 5, {}, [null, 'x', { sessionID: 1 }]]) {
+    for (const value of [
+      undefined,
+      null,
+      'x',
+      5,
+      {},
+      [null, 'x', { sessionID: 1 }],
+      { seq: 5 },
+      { seq: 5, sessions: 'x' },
+      { seq: 5, sessions: { sessionID: 'ses_a', items: [{ item: file(1) }] } },
+      [[{ sessionID: 'ses_a', items: [{ item: file(1) }] }]],
+    ]) {
       expect(new ContextGrants(memory(value)).size('ses_a'), JSON.stringify(value)).toBe(0);
     }
-    const grants = new ContextGrants(
-      memory([
-        {
-          sessionID: 'ses_a',
-          items: [
-            { item: file(1), listed: true },
-            { item: { kind: 'file', uri: 'https://x/a.ts', label: 'a' }, listed: false },
-            { item: agent, listed: false },
-            'x',
-          ],
-        },
-        { sessionID: 'x'.repeat(300), items: [{ item: file(2), listed: false }] },
-      ]),
-    );
-    expect(grants.size('ses_a')).toBe(1);
-    expect(grants.check('ses_a', [file(1)]).ok).toBe(true);
+    const sessions = [
+      {
+        sessionID: 'ses_a',
+        items: [
+          { item: file(1), listed: true },
+          { item: { kind: 'file', uri: 'https://x/a.ts', label: 'a' }, listed: false },
+          { item: agent, listed: false },
+          'x',
+        ],
+      },
+      { sessionID: 'x'.repeat(300), items: [{ item: file(2), listed: false }] },
+    ];
+    // As this build keeps it (with the counter, also a broken one), and as a build before #197 did.
+    for (const value of [
+      { seq: 7, sessions },
+      { seq: -1, sessions },
+      { seq: 'x', sessions },
+      sessions,
+    ]) {
+      const grants = new ContextGrants(memory(value));
+      expect(grants.size('ses_a'), JSON.stringify(value).slice(0, 20)).toBe(1);
+      expect(grants.check('ses_a', [file(1)]).ok).toBe(true);
+    }
     const throwing = new ContextGrants({
       load: () => {
         throw new Error('broken');
@@ -187,7 +210,7 @@ describe('ContextGrants (SPEC-CHAT-09)', () => {
     }
     expect(grants.size('ses_0')).toBe(0);
     expect(grants.size(`ses_${String(MAX_GRANT_SESSIONS)}`)).toBe(1);
-    expect(state.value).toHaveLength(MAX_GRANT_SESSIONS);
+    expect((state.value as { sessions: unknown[] }).sessions).toHaveLength(MAX_GRANT_SESSIONS);
     expect(new ContextGrants(state).size('ses_1')).toBe(1);
   });
 
@@ -315,25 +338,39 @@ describe('ContextGrants: numbered adds (SPEC-CHAT-09, verification review)', () 
     expect(grants.size('ses_a')).toBe(1);
   });
 
-  it('a chat editor closed: the items it never listed go, the listed ones stay; 0 and 1000 items', () => {
+  it('a chat editor closed: all its items go, listed or not, also from the workspace state (#197)', () => {
     const state = memory();
     const grants = new ContextGrants(state, clock());
-    // 0: nothing to do, nothing saved.
+    // 0 items: nothing to do, nothing saved.
     grants.closed('ses_a');
     expect(state.saves).toBe(0);
-    const seq = grants.add('ses_a', files(2));
-    grants.listed('ses_a', files(2), seq);
-    // Waiting for `init`, or added in the last 300 ms.
-    grants.add('ses_a', files(1000, 100));
-    grants.closed('ses_a');
-    expect(grants.size('ses_a')).toBe(2);
-    expect(grants.check('ses_a', files(2)).ok).toBe(true);
-    expect(grants.check('ses_a', [file(1099)]).ok).toBe(false);
-    // All unlisted: the session goes.
+    // Another session stays as it is.
+    grants.add('ses_other', [file(9)]);
+    grants.listed('ses_other', [file(9)]);
+    // 1, 100 and 100 listed with 1000 more waiting for `init` (or of the last 300 ms).
+    for (const [listed, waiting] of [
+      [1, 0],
+      [MAX_CONTEXT_ITEMS, 0],
+      [MAX_CONTEXT_ITEMS, 1000],
+    ] as const) {
+      const seq = grants.add('ses_a', files(listed));
+      grants.listed('ses_a', files(listed), seq);
+      if (waiting > 0) grants.add('ses_a', files(waiting, 1000));
+      const saves = state.saves;
+      grants.closed('ses_a');
+      expect(state.saves, `${String(listed)}+${String(waiting)}`).toBe(saves + 1);
+      expect(grants.size('ses_a')).toBe(0);
+      expect(grants.check('ses_a', [file(0)]).ok).toBe(false);
+      // The paths are gone from the workspace state, and a reload brings none back.
+      expect(JSON.stringify(state.value)).not.toContain('/work/f0.ts');
+      expect(new ContextGrants(state).size('ses_a')).toBe(0);
+    }
+    // All unlisted: the session goes too.
     grants.add('ses_b', [file(1)]);
     grants.closed('ses_b');
     expect(grants.size('ses_b')).toBe(0);
-    expect(new ContextGrants(state).size('ses_a')).toBe(2);
+    expect(grants.check('ses_other', [file(9)]).ok).toBe(true);
+    expect(new ContextGrants(state).size('ses_other')).toBe(1);
   });
 
   it('trimming never drops an item the row lists: 100 listed and 1000 more in 10 adds', () => {
@@ -346,6 +383,121 @@ describe('ContextGrants: numbered adds (SPEC-CHAT-09, verification review)', () 
     // The newest of the rest stay.
     expect(grants.check('ses_a', [file(1999)]).ok).toBe(true);
     expect(grants.check('ses_a', [file(1000)]).ok).toBe(false);
+  });
+});
+
+describe('ContextGrants: across a reload (SPEC-CHAT-09, #197)', () => {
+  const clock = (start = 1000) => {
+    let now = start;
+    return Object.assign(() => now, {
+      set: (value: number) => {
+        now = value;
+      },
+    });
+  };
+
+  /**
+   * Before the reload: chip 0 applied and listed, then `pending` adds of one file each the webview
+   * never applied (waiting for `init`, or posted just before the reload). Returns the number the
+   * restored webview echoes.
+   */
+  const beforeReload = (state: GrantPersistence, pending: number, sessionID = 'ses_a') => {
+    const before = new ContextGrants(state, clock());
+    const applied = before.add(sessionID, [file(0)]);
+    before.listed(sessionID, [file(0)], applied);
+    for (let index = 1; index <= pending; index++) before.add(sessionID, [file(index)]);
+    return applied;
+  };
+
+  for (const pending of [0, 1, 3, 1000]) {
+    it(`${String(pending)} adds lost with a reload: the first saved state after it takes them out`, () => {
+      const state = memory();
+      const applied = beforeReload(state, pending);
+      const lost = files(Math.min(pending, 5), 1);
+      const after = new ContextGrants(state, clock());
+      // The restored chip still goes; until the tab's first saved state, the host knows no better.
+      expect(after.check('ses_a', [file(0)]).ok).toBe(true);
+      if (pending > 0) expect(after.check('ses_a', [file(pending)]).ok).toBe(true);
+      // The restored webview's first saved state lists its chips and echoes the add it applied.
+      after.listed('ses_a', [file(0)], applied);
+      expect(after.size('ses_a')).toBe(1);
+      expect(after.check('ses_a', [file(0)]).ok).toBe(true);
+      for (const item of lost) {
+        expect(after.check('ses_a', [item]), item.label).toEqual({ ok: false, item });
+      }
+      if (pending > 0) expect(after.check('ses_a', [file(pending)]).ok).toBe(false);
+      // Gone from the workspace state too.
+      expect(new ContextGrants(state, clock()).size('ses_a')).toBe(1);
+    });
+  }
+
+  it('a saved state without a number after a reload takes them out too (the tab never applied an add)', () => {
+    const state = memory();
+    const before = new ContextGrants(state, clock());
+    // Added while the tab waited for its `init`; then the window reloaded.
+    before.add('ses_a', files(3));
+    const after = new ContextGrants(state, clock());
+    after.listed('ses_a', []);
+    expect(after.size('ses_a')).toBe(0);
+    expect(after.check('ses_a', [file(1)]).ok).toBe(false);
+  });
+
+  it('an add after the reload, waiting for the restored tab’s `init`, stays with its saved state', () => {
+    const state = memory();
+    const applied = beforeReload(state, 3);
+    const after = new ContextGrants(state, clock());
+    const seq = after.add('ses_a', [file(500)]);
+    expect(seq).toBeGreaterThan(applied);
+    // The init's saved state: from before the add, which is on its way.
+    after.listed('ses_a', [file(0)], applied);
+    after.listed('ses_a', [file(0)]);
+    expect(after.check('ses_a', [file(0), file(500)]).ok).toBe(true);
+    expect(after.check('ses_a', [file(1)]).ok).toBe(false);
+    // Applied and listed: it stays; the later saved states change nothing for it.
+    after.listed('ses_a', [file(0), file(500)], seq);
+    after.listed('ses_a', [file(0), file(500)], applied);
+    expect(after.check('ses_a', [file(0), file(500)]).ok).toBe(true);
+  });
+
+  it('n sessions: each loses its own lost adds with its own first saved state, not before', () => {
+    const state = memory();
+    const applied = ['ses_a', 'ses_b', 'ses_c'].map((id) => beforeReload(state, 2, id));
+    const after = new ContextGrants(state, clock());
+    after.listed('ses_b', [file(0)], applied[1]);
+    expect(after.size('ses_b')).toBe(1);
+    // Not restored yet (a background tab): its items wait for its saved state.
+    expect(after.size('ses_a')).toBe(3);
+    expect(after.size('ses_c')).toBe(3);
+    after.listed('ses_a', [file(0)], applied[0]);
+    after.listed('ses_c', [file(0)]);
+    expect([after.size('ses_a'), after.size('ses_c')]).toEqual([1, 1]);
+  });
+
+  it('a clock set back after all items were sent: new adds still number above every echo', () => {
+    const state = memory();
+    const time = clock(5000);
+    const before = new ContextGrants(state, time);
+    before.add('ses_a', [file(1)]);
+    const last = before.add('ses_a', [file(2)]);
+    before.listed('ses_a', files(2, 1), last);
+    before.sent('ses_a', files(2, 1));
+    // No item is kept, the counter is.
+    expect(state.value).toEqual({ seq: last, sessions: [] });
+    time.set(10);
+    const after = new ContextGrants(state, time);
+    // Added while the restored tab waits for its `init`, whose saved state echoes `last`.
+    const seq = after.add('ses_a', [file(3)]);
+    expect(seq).toBe(last + 1);
+    after.listed('ses_a', [], last);
+    expect(after.check('ses_a', [file(3)]).ok).toBe(true);
+    // A counter kept by a build before #197 (items only): the items still raise it.
+    const old = new ContextGrants(
+      memory([{ sessionID: 'ses_a', items: [{ item: file(1), listed: true, seq: 7000 }] }]),
+      time,
+    );
+    expect(old.add('ses_a', [file(2)])).toBe(7001);
+    // 0 adds ever: the clock alone.
+    expect(new ContextGrants(memory(), clock(10)).add('ses_a', [file(1)])).toBe(10);
   });
 });
 
