@@ -210,14 +210,15 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   if (problem) throw new StartError({ kind: 'spawnFailed', detail: problem });
   let child: ChildProcessWithoutNullStreams;
   try {
-    const launch = launchCommand(options.binary, SERVE_ARGS);
+    const env = instanceEnvironment(options.env, {
+      password,
+      db: options.db,
+      logLevel: options.logLevel,
+    });
+    const launch = launchCommand(options.binary, SERVE_ARGS, env);
     child = spawn(launch.file, launch.args, {
       cwd: options.cwd,
-      env: instanceEnvironment(options.env, {
-        password,
-        db: options.db,
-        logLevel: options.logLevel,
-      }),
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
