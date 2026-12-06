@@ -726,9 +726,10 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
     );
 
     // Windows starts no process in a folder past MAX_PATH (CreateProcess): the start fails as
-    // spawnFailed, without an uncaught error and without a process left (issue #85).
+    // pathTooLong (not as "spawn … ENOENT", issue #124), without an uncaught error and without a
+    // process left (issue #85).
     it.runIf(WINDOWS)(
-      'fails to start as spawnFailed in a path of 400 characters (Windows, MAX_PATH)',
+      'fails to start as pathTooLong in a path of 400 characters (Windows, MAX_PATH)',
       async () => {
         const { sandbox } = await prepare();
         const work = deepFolder(sandbox.root, 400);
@@ -742,7 +743,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         console.log(
           `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
         );
-        expect(failure.kind).toBe('spawnFailed');
+        expect(failure).toEqual({ kind: 'pathTooLong', length: 400, limit: 259 });
         // The earlier tests ended their instances in afterEach: no OpenCode of this binary runs.
         expect(await processesWith(binary)).toEqual([]);
       },

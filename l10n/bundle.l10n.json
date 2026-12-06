@@ -8,6 +8,7 @@
   "{0} --version printed no version: {1}": "{0} --version printed no version: {1}",
   "OpenCode {0} is older than the supported minimum {1}.": "OpenCode {0} is older than the supported minimum {1}.",
   "OpenCode could not be started: {0}": "OpenCode could not be started: {0}",
+  "The workspace path is {0} characters long, but Windows starts OpenCode in a folder of at most {1} characters (MAX_PATH). Move the workspace to a shorter path.": "The workspace path is {0} characters long, but Windows starts OpenCode in a folder of at most {1} characters (MAX_PATH). Move the workspace to a shorter path.",
   "OpenCode did not start within 15 s.": "OpenCode did not start within 15 s.",
   "OpenCode exited while starting ({0}).": "OpenCode exited while starting ({0}).",
   "OpenCode did not report its address.": "OpenCode did not report its address.",
