@@ -240,10 +240,32 @@ const EMPTY: PickerState = {
   loaded: false,
 };
 
+/** How one read of the lists ended. */
+type Outcome =
+  /** Both lists are there. */
+  | 'full'
+  /** Read, but a list is empty: the catalog may still be loading. */
+  | 'partial'
+  /** It failed (kept what was there) or there is no client. */
+  | 'failed'
+  /** A newer run (a connection change, a catalog event) or `dispose` made it obsolete. */
+  | 'stale';
+
+interface Reading {
+  run: number;
+  done: Promise<Outcome>;
+}
+
+/** The read after the one in flight; `started` once the first one is over. */
+interface Following extends Reading {
+  started: boolean;
+}
+
 /**
  * The catalog of the pickers. It reads on connect and, once per burst, on every catalog event; an
  * empty answer (the catalog has not loaded yet) is read again after 1, 2 and 4 s. A failed read
- * keeps what was there. `refresh` reads now, for a picker that opens.
+ * keeps what was there. `refresh` reads now, for a picker that opens: it never cancels those
+ * re-reads, and callers that overlap share one read that starts after the last of them asked.
  */
 export class PickerCatalog {
   private current: PickerState = EMPTY;
@@ -251,6 +273,9 @@ export class PickerCatalog {
   private run = 0;
   private abort = new AbortController();
   private debounce: ReturnType<typeof setTimeout> | undefined;
+  /** The read in flight, and the one that follows it for the callers that came after it began. */
+  private reading: Reading | undefined;
+  private following: Following | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
@@ -276,11 +301,25 @@ export class PickerCatalog {
     return { dispose: () => this.listeners.delete(listener) };
   }
 
-  /** Reads the lists now (one try, no re-reads); resolves when it is done, also when it failed. */
+  /**
+   * Reads the lists now (one try); resolves when a read that began after this call is done, also
+   * when it failed. A read in flight is not cancelled: the re-reads of an empty catalog go on, and
+   * callers that overlap share one read, so each of them sees data at least as new as its call.
+   */
   async refresh(): Promise<void> {
-    if (this.disposed || this.options.connection.status.state !== 'connected') return;
-    this.cancel();
-    await this.read(this.run, this.abort.signal, false);
+    for (;;) {
+      if (this.disposed || this.options.connection.status.state !== 'connected') return;
+      const run = this.run;
+      let outcome = await this.readAfterNow(run, this.abort.signal);
+      // Calls that came while it was in flight asked for a newer read: wait for the last of them,
+      // so that no caller returns before the newest data is in.
+      for (let seen = this.following; outcome !== 'stale' && seen?.run === run;) {
+        outcome = await seen.done;
+        seen = this.following === seen ? undefined : this.following;
+      }
+      // `stale`: a catalog event or a connection change cut the read; the new run is read next.
+      if (outcome !== 'stale') return;
+    }
   }
 
   dispose(): void {
@@ -294,7 +333,7 @@ export class PickerCatalog {
     if (this.disposed) return;
     this.cancel();
     if (status.state === 'connected') {
-      void this.read(this.run, this.abort.signal, true);
+      void this.read(this.run, this.abort.signal);
     } else {
       // Not connected: what was read stays until the next connection reads it again.
       this.set({ ...this.current, loaded: false });
@@ -314,38 +353,90 @@ export class PickerCatalog {
     this.debounce = setTimeout(() => {
       this.debounce = undefined;
       this.cancel();
-      void this.read(this.run, this.abort.signal, true);
+      void this.read(this.run, this.abort.signal);
     }, this.options.debounceMs ?? PICKER_DEBOUNCE_MS);
   }
 
-  private async read(run: number, signal: AbortSignal, again: boolean): Promise<void> {
-    const delays = again ? (this.options.retryDelaysMs ?? RETRY_DELAYS_MS) : [];
+  /** The reads of one run: the first now, then after each delay while a list is empty. */
+  private async read(run: number, signal: AbortSignal): Promise<void> {
+    const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
-      const client = this.options.connection.client;
-      if (!client) return;
-      try {
-        const directory = this.options.directory();
-        const [catalog, listed] = await Promise.all([
-          client.catalog(directory, signal),
-          client.agents(directory, signal),
-        ]);
-        if (run !== this.run) return;
-        const { agents, more } = agentsOf(listed);
-        const models = modelsOf(catalog);
-        this.set({ agents, moreAgents: more, models, loaded: true });
-        // Both lists there: done. One empty: the catalog may still be loading.
-        if (agents.length > 0 && models.models.length > 0) return;
-      } catch (error) {
-        if (run !== this.run) return;
-        this.options.log.warn(
-          `Reading the model and agent lists failed: ${error instanceof OpenCodeError ? `${error.type} (${String(error.status)})` : String(error)}`,
-        );
-        return;
-      }
+      const outcome = await this.readJoining(run, signal);
+      if (outcome !== 'partial') return;
       const delay = delays[attempt];
       if (delay === undefined) return;
       await abortableSleep(delay, signal);
       if (run !== this.run) return;
+      // A `refresh` filled both lists while this one slept.
+      const { loaded, agents, models } = this.current;
+      if (loaded && agents.length > 0 && models.models.length > 0) return;
+    }
+  }
+
+  /** The read in flight of this run, else a new one: for a read that wants data, not a fresh one. */
+  private readJoining(run: number, signal: AbortSignal): Promise<Outcome> {
+    return this.reading?.run === run ? this.reading.done : this.start(run, signal);
+  }
+
+  /**
+   * A read that begins after this call: a new one when none is in flight, else the one after the
+   * read in flight (it may have asked OpenCode before the caller's change). All callers that come
+   * while it is in flight share that one follow-up read.
+   */
+  private readAfterNow(run: number, signal: AbortSignal): Promise<Outcome> {
+    const reading = this.reading;
+    if (reading?.run !== run) return this.start(run, signal);
+    const waiting = this.following;
+    if (waiting?.run === run && !waiting.started) return waiting.done;
+    const following: Following = {
+      run,
+      started: false,
+      done: reading.done
+        .then((): Outcome | Promise<Outcome> => {
+          following.started = true;
+          // A cancelled or disposed run starts nothing: its callers go round again.
+          return run === this.run ? this.start(run, signal) : 'stale';
+        })
+        .finally(() => {
+          if (this.following === following) this.following = undefined;
+        }),
+    };
+    this.following = following;
+    return following.done;
+  }
+
+  private start(run: number, signal: AbortSignal): Promise<Outcome> {
+    const reading: Reading = {
+      run,
+      done: this.fetch(run, signal).finally(() => {
+        if (this.reading === reading) this.reading = undefined;
+      }),
+    };
+    this.reading = reading;
+    return reading.done;
+  }
+
+  /** One read of both lists. Never rejects. */
+  private async fetch(run: number, signal: AbortSignal): Promise<Outcome> {
+    const client = this.options.connection.client;
+    if (!client) return 'failed';
+    try {
+      const directory = this.options.directory();
+      const [catalog, listed] = await Promise.all([
+        client.catalog(directory, signal),
+        client.agents(directory, signal),
+      ]);
+      if (run !== this.run) return 'stale';
+      const { agents, more } = agentsOf(listed);
+      const models = modelsOf(catalog);
+      this.set({ agents, moreAgents: more, models, loaded: true });
+      return agents.length > 0 && models.models.length > 0 ? 'full' : 'partial';
+    } catch (error) {
+      if (run !== this.run) return 'stale';
+      this.options.log.warn(
+        `Reading the model and agent lists failed: ${error instanceof OpenCodeError ? `${error.type} (${String(error.status)})` : String(error)}`,
+      );
+      return 'failed';
     }
   }
 
