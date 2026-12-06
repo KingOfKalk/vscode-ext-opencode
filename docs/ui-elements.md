@@ -486,12 +486,12 @@ What goes with the next message (SPEC-CHAT-09, FR-CTX-05, #168): files, folders 
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.context-chips` | Context chips | input row, above the input box, while there are chips | a list named "Context" of at most 100 chips, wrapping onto more rows | – |
+| `chat.context-chips` | Context chips | input row, above the input box, while there are chips | a list named "Context" of at most 100 chips, wrapping onto more rows; its remove buttons are one tab stop: the arrow keys move between them, Home and End go to the first and last, Delete or Backspace removes the chip | – |
 | `chat.context-chip` | Context chip | context chips, one per item | one item: its icon (its kind), its label, its badges and its remove button; the whole label as its tooltip | – |
 | `chat.context-chip-icon` | Chip icon | context chip, first | the kind: `file`, `folder`, `list-selection` (lines) or `hubot` (a subagent); hidden from screen readers | – |
 | `chat.context-chip-label` | Chip label | context chip | the path relative to its workspace folder (a folder ends with `/`, lines follow as `:3-10`), `@name` for a subagent; cut with "…" where the row is too narrow | – |
 | `chat.context-chip-badge` | Chip badge | context chip, after the label | "ignored": the ignore rules of the repository match it, it is sent because you added it (FR-CTX-07); "unsaved": its editor had unsaved changes, the text of the editor is sent. The meaning as its tooltip | `ignored`, `unsaved` |
-| `chat.context-chip-remove` | Remove chip | context chip, last | "Remove src/a.ts, lines 3 to 10": runs `opencode.chat.removeContext`; the focus goes to the next chip's remove button, else the one before, else the input box | – |
+| `chat.context-chip-remove` | Remove chip | context chip, last | "Remove src/a.ts, lines 3 to 10", with the badges ("Remove .env, ignored"): runs `opencode.chat.removeContext`; the focus goes to the next chip's remove button, else the one before, else the input box | – |
 | `chat.context-chip-remove-icon` | Remove icon | remove chip | the cross (`close`), hidden from screen readers | – |
 | `chat.context-add` | Add context | input controls, first, of a known session | "Add Context...": runs `opencode.chat.addContext`, a Quick Pick of "Files and Folders...", "Selection" and "Open Editors..." | – |
 | `chat.context-add-icon` | Add context icon | add context | the plus (`add`), hidden from screen readers | – |

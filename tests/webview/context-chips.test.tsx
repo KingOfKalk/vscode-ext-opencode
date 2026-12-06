@@ -149,9 +149,9 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
       ['unsaved', 'unsaved'],
     ]);
     expect(removeButtons().map((button) => button.getAttribute('aria-label'))).toEqual([
-      'Remove f1.ts',
+      'Remove f1.ts, ignored',
       'Remove src/',
-      'Remove a.ts, lines 3 to 10',
+      'Remove a.ts, lines 3 to 10, unsaved',
       'Remove a.ts, line 7',
       'Remove subagent explore',
     ]);
@@ -164,7 +164,7 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
   it('announces up to three by name, more by count; the text of Fix goes into the draft', async () => {
     await host(addContext(files(2), 'Fix: x'));
     expect(field().value).toBe('Fix: x');
-    expect(await said()).toContain('Context added: f0.ts, f1.ts');
+    expect(await said()).toContain('Context added: f0.ts; f1.ts');
     await host(addContext(files(20, 2)));
     expect(chips()).toHaveLength(22);
     expect(await said()).toContain('20 context items added');
@@ -247,6 +247,86 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
   it('keeps the chips in the saved state', async () => {
     await host(addContext(files(2)));
     expect(saved).toMatchObject({ contextItems: files(2) });
+  });
+
+  it('says the badges in the announcement: "Context added: .env, ignored; a.ts, lines 3 to 10, unsaved"', async () => {
+    await host(
+      addContext([
+        { kind: 'file', uri: 'file:///work/.env', label: '.env', ignored: true },
+        {
+          kind: 'selection',
+          uri: 'file:///work/a.ts',
+          label: 'a.ts',
+          start: 3,
+          end: 10,
+          unsaved: true,
+        },
+      ]),
+    );
+    expect(await said()).toContain('Context added: .env, ignored; a.ts, lines 3 to 10, unsaved');
+  });
+
+  it('is one tab stop: the arrow keys, Home and End move between the chips, Delete and Backspace remove one', async () => {
+    // 1 chip: its remove button is the tab stop.
+    await host(addContext(files(1)));
+    expect(removeButtons().map((button) => button.tabIndex)).toEqual([0]);
+    // n chips: still one tab stop, the first.
+    await host(addContext(files(4, 1)));
+    expect(removeButtons().map((button) => button.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    removeButtons()[0]?.focus();
+    const key = (name: string) =>
+      act(() => {
+        fireEvent.keyDown(document.activeElement as HTMLElement, { key: name });
+      });
+    await key('ArrowRight');
+    expect(document.activeElement).toBe(removeButtons()[1]);
+    // The tab stop follows the focus.
+    expect(removeButtons().map((button) => button.tabIndex)).toEqual([-1, 0, -1, -1, -1]);
+    await key('ArrowDown');
+    await key('ArrowLeft');
+    expect(document.activeElement).toBe(removeButtons()[1]);
+    await key('End');
+    expect(document.activeElement).toBe(removeButtons()[4]);
+    // Past the last: it stays.
+    await key('ArrowRight');
+    expect(document.activeElement).toBe(removeButtons()[4]);
+    await key('Home');
+    await key('ArrowUp');
+    expect(document.activeElement).toBe(removeButtons()[0]);
+    // Delete and Backspace run the remove command of the focused chip.
+    await key('ArrowRight');
+    await key('Delete');
+    await key('Backspace');
+    const removes = posted.filter((message) => message.command === COMMANDS.chatRemoveContext);
+    expect(removes.map((message) => message.block)).toEqual(['1', '1']);
+    // The host's run removes it; the focus goes to the next chip, which is the tab stop.
+    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '1' });
+    expect(labels()).toEqual(['f0.ts', 'f2.ts', 'f3.ts', 'f4.ts']);
+    expect(document.activeElement).toBe(removeButtons()[1]);
+    expect(removeButtons().filter((button) => button.tabIndex === 0)).toEqual([removeButtons()[1]]);
+    // Other keys and modified keys do nothing.
+    await key('a');
+    await act(() => {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Delete', ctrlKey: true });
+    });
+    expect(posted.filter((message) => message.command === COMMANDS.chatRemoveContext)).toHaveLength(
+      2,
+    );
+  });
+
+  it('100 chips: one tab stop; the last removed moves the tab stop to the one before', async () => {
+    await host(addContext(files(MAX_CONTEXT_ITEMS)));
+    expect(removeButtons().filter((button) => button.tabIndex === 0)).toHaveLength(1);
+    removeButtons()[MAX_CONTEXT_ITEMS - 1]?.focus();
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: String(MAX_CONTEXT_ITEMS - 1),
+    });
+    expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS - 1);
+    expect(document.activeElement).toBe(removeButtons()[MAX_CONTEXT_ITEMS - 2]);
+    expect(removeButtons()[MAX_CONTEXT_ITEMS - 2]?.tabIndex).toBe(0);
   });
 
   it('a very long label is cut by the row, the whole label as the tooltip', async () => {

@@ -5,6 +5,7 @@ import { batch, signal } from '@preact/signals';
 import {
   type ChatStrings,
   type ContextItem,
+  type ContextStrings,
   type HostMessage,
   MAX_CONTEXT_ITEMS,
   MAX_FEEDBACK_LENGTH,
@@ -415,7 +416,10 @@ export class ChatState {
             // Up to three by name; more by count, so 100 chips are no long announcement.
             const text =
               shown.length <= 3
-                ? format(strings.added, shown.map((item) => chipText(item)).join(', '))
+                ? format(
+                    strings.added,
+                    shown.map((item) => chipSpoken(item, strings, this.language.peek())).join('; '),
+                  )
                 : format(strings.addedCount, shown.length.toLocaleString(this.language.peek()));
             this.inputSaid.value = { text, count: this.inputSaid.peek().count + 1 };
           }
@@ -570,6 +574,27 @@ export function chipText(item: ContextItem): string {
   return item.start === item.end
     ? `${item.label}:${String(item.start)}`
     : `${item.label}:${String(item.start)}-${String(item.end)}`;
+}
+
+/**
+ * What a chip names in words: the accessible name of its remove button ("Remove {0}") and the
+ * announcement when it is added. A selection by its lines, an agent as a subagent, then its badges,
+ * so a screen reader hears them too: ".env, ignored", "a.ts, lines 3 to 10, unsaved".
+ */
+export function chipSpoken(item: ContextItem, strings: ContextStrings, language: string): string {
+  if (item.kind === 'agent') return format(strings.agent, item.label);
+  const number = (value: number) => value.toLocaleString(language);
+  const named =
+    item.kind !== 'selection'
+      ? item.label
+      : item.start === item.end
+        ? format(strings.line, item.label, number(item.start))
+        : format(strings.lines, item.label, number(item.start), number(item.end));
+  const badges = [
+    ...(item.ignored === true ? [strings.ignored] : []),
+    ...(item.unsaved === true ? [strings.unsaved] : []),
+  ];
+  return [named, ...badges].join(', ');
 }
 
 /**
