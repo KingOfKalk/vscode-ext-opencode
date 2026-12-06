@@ -44,7 +44,14 @@ export type EditOutcome =
 /** What the actions need of the API client. */
 export type ActionClient = Pick<
   ApiClient,
-  'prompt' | 'interrupt' | 'compact' | 'permissionRequests' | 'cancelInbox' | 'steerInbox' | 'inbox'
+  | 'prompt'
+  | 'interrupt'
+  | 'compact'
+  | 'permissionRequests'
+  | 'cancelInbox'
+  | 'steerInbox'
+  | 'inbox'
+  | 'command'
 >;
 
 /** What the actions need of the session store (`SessionStore` has all of it). */
@@ -233,8 +240,47 @@ export class ChatActionRunner {
     items: readonly ContextItem[] = [],
     held?: HeldChoice,
   ): Promise<SendOutcome> {
-    const { t, store } = this.deps;
+    const { t } = this.deps;
     if (text.trim() === '') return { ok: false, error: t('The message is empty.') };
+    return this.deliver(sessionID, text, items, held, (client, parts, queued) =>
+      this.prompt(client, sessionID, queued ? { ...parts, delivery: 'queue' } : parts, queued),
+    );
+  }
+
+  /**
+   * SPEC-CHAT-08: `POST /api/session/{sessionID}/command` with OpenCode's command `name`, `text` as
+   * its argument (may be empty: `$ARGUMENTS` is empty, probe P4), and the files and agents of the
+   * context items, checked again as a send's are (SPEC-CHAT-09). It goes as a send does: queued
+   * (`delivery: "queue"`) while the session itself works or messages are held, which OpenCode keeps
+   * as a queued item of the rendered text (probe P4; without `delivery` it would join the running
+   * turn), and with the user's choice about held messages (SPEC-CHAT-07). The name and the text are
+   * never logged.
+   */
+  async command(
+    sessionID: string,
+    name: string,
+    text: string,
+    items: readonly ContextItem[] = [],
+    held?: HeldChoice,
+  ): Promise<SendOutcome> {
+    return this.deliver(sessionID, text, items, held, (client, parts, queued) =>
+      this.runCommand(client, sessionID, { name, ...parts }, queued),
+    );
+  }
+
+  /**
+   * What a send and a command share (SPEC-CHAT-05, -07): the length, one at a time per session,
+   * the connection, the context items, and the held messages; `post` sends it, `queued` while the
+   * session itself works or held messages go first.
+   */
+  private async deliver(
+    sessionID: string,
+    text: string,
+    items: readonly ContextItem[],
+    held: HeldChoice | undefined,
+    post: (client: ActionClient, parts: PromptParts, queued: boolean) => Promise<SendOutcome>,
+  ): Promise<SendOutcome> {
+    const { t, store } = this.deps;
     if (text.length > MAX_PROMPT_LENGTH) {
       return {
         ok: false,
@@ -275,17 +321,36 @@ export class ChatActionRunner {
             ),
           };
         }
-        return busy
-          ? this.prompt(client, sessionID, { ...parts, delivery: 'queue' }, true)
-          : this.prompt(client, sessionID, parts);
+        return post(client, parts, busy);
       }
       // Held messages go first: a queued prompt delivers them, oldest first, then itself (probe
       // "a queued prompt after an interrupt"); a steered one would go before them.
-      if (waiting.length > 0 || busy) {
-        return this.prompt(client, sessionID, { ...parts, delivery: 'queue' }, true);
-      }
-      return this.prompt(client, sessionID, parts);
+      return post(client, parts, waiting.length > 0 || busy);
     });
+  }
+
+  /** SPEC-CHAT-08: runs OpenCode's command; `queued`: with `delivery: "queue"`. */
+  private async runCommand(
+    client: ActionClient,
+    sessionID: string,
+    body: PromptParts & { name: string },
+    queued: boolean,
+  ): Promise<SendOutcome> {
+    const { t } = this.deps;
+    // A command the user runs is wanted: a cancel still watching the session lets it run.
+    this.cascade.endWatch(sessionID);
+    try {
+      await client.command(sessionID, queued ? { ...body, delivery: 'queue' } : body);
+      this.deps.store.clearInterrupted(sessionID);
+      return queued ? { ok: true, queued: true } : OK;
+    } catch (error) {
+      const { type, message } = describe(error);
+      this.deps.log.warn(`Running a command failed: ${safeType(type)}`);
+      return {
+        ok: false,
+        error: t('The command was not run. OpenCode reported: {0}', notifyText(message)),
+      };
+    }
   }
 
   /**

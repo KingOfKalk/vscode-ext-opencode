@@ -62,3 +62,11 @@
 .oc-toolbar-icon-button {
   flex: none;
 }
+
+/*
+ * The `/` of the slash commands (SPEC-CHAT-08) comes after the `+`: only the first control reaches
+ * out to the text column, as the pickers do (picker.css).
+ */
+.oc-input-slot > .oc-toolbar-icon-button:not(:first-child) {
+  margin-left: 0;
+}

@@ -80,7 +80,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-04 | Must | SPEC-CHAT-04 | specified |
 | FR-CHAT-05 | Must | SPEC-CHAT-07 | specified |
 | FR-CHAT-06 | Must | SPEC-CHAT-05 | specified |
-| FR-CHAT-07 | Must | SPEC-CHAT-08 (FR-CHAT-07.1), SPEC-CHAT-08 (FR-CHAT-07.2) | specified |
+| FR-CHAT-07 | Must | SPEC-CHAT-08 (FR-CHAT-07.1), SPEC-CHAT-08 (FR-CHAT-07.2) | specified; `/undo` and `/redo` planned for v0.5.0 (#170) |
 | FR-CHAT-08 | Must | SPEC-CHAT-02, SPEC-CHAT-14 | specified |
 | FR-CHAT-09 | Could | - | extension point (chat-editor) |
 | FR-CHAT-10 | Must | SPEC-CHAT-02 | specified |

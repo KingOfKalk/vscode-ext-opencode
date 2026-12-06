@@ -253,6 +253,42 @@ describe('requests (SPEC-API-01)', () => {
     });
   });
 
+  it('reads the commands of a location, an answer of another shape is an empty list (SPEC-CHAT-08)', async () => {
+    const { api, calls } = client([
+      json(200, {
+        data: [{ name: 'init', description: 'Create AGENTS.md' }, 'junk', { name: 'review' }],
+      }),
+      json(200, { unexpected: true }),
+    ]);
+    expect(await api.commands('/work/a b')).toEqual([
+      { name: 'init', description: 'Create AGENTS.md' },
+      { name: 'review' },
+    ]);
+    expect(calls[0]?.url).toBe(
+      'http://127.0.0.1:4000/api/command?location%5Bdirectory%5D=%2Fwork%2Fa+b',
+    );
+    expect(await api.commands('/work')).toEqual([]);
+  });
+
+  it('runs a command in a session once, without a retry; a 404 is an error (SPEC-CHAT-08)', async () => {
+    const { api, calls } = client([
+      json(204, null),
+      json(404, { _tag: 'CommandNotFoundError', data: { message: 'Command not found: x' } }),
+    ]);
+    await api.command('ses_1/x', { name: 'review', text: 'src', agents: [{ name: 'explore' }] });
+    expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
+      [
+        'POST',
+        'http://127.0.0.1:4000/api/session/ses_1%2Fx/command',
+        JSON.stringify({ name: 'review', text: 'src', agents: [{ name: 'explore' }] }),
+      ],
+    ]);
+    await expect(api.command('ses_1', { name: 'x', text: '' })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   it('follows the cursor through all pages of the session list', async () => {
     const { api, calls } = client([
       json(200, { data: [{ id: 'a' }], cursor: { next: 'c1' } }),

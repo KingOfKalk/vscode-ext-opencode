@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { OpenCodeError } from '../api/errors';
 import { isRecord } from '../api/json';
+import type { CommandCatalog, CommandState } from '../api/commands';
 import type { PickerCatalog } from '../api/pickers';
 import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
@@ -45,10 +46,12 @@ import {
   type RunMessage,
   type ThemeKind,
   type ViewApprovalMode,
+  type ViewSlashCommand,
   type WebviewMessage,
   type WebviewRunAction,
 } from './protocol';
 import { queuedItems } from './queue';
+import { type ClientCommand, slashCall, viewCommands } from './slash';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
@@ -87,6 +90,17 @@ export interface ChatActions {
   compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
   /** "Continue" of an interrupted session (SPEC-INST-07). */
   continueInterrupted(sessionID: string): Promise<ActionOutcome>;
+  /**
+   * One of OpenCode's commands with its argument and the context items (SPEC-CHAT-08), queued as a
+   * send is (SPEC-CHAT-05, -07).
+   */
+  command?(
+    sessionID: string,
+    name: string,
+    text: string,
+    items?: readonly ContextItem[],
+    held?: HeldChoice,
+  ): Promise<SendOutcome>;
   /** A Stop of the session is under way: its Stop buttons say "Stopping..." (SPEC-CHAT-07). */
   stopping?(sessionID: string): boolean;
   onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
@@ -222,6 +236,20 @@ export interface ChatEditorDeps {
    * workspace state. Without it, in memory.
    */
   contextGrants?: GrantPersistence;
+  /** The slash commands (SPEC-CHAT-08): without them, none are offered or run. */
+  commands?: SlashCommands;
+}
+
+/** What the chat editors need for the slash commands (SPEC-CHAT-08). */
+export interface SlashCommands {
+  /** OpenCode's commands (`CommandCatalog`). */
+  catalog: Pick<CommandCatalog, 'state' | 'has' | 'onDidChange'>;
+  /**
+   * Whether OpenCode's command `name` may run now: the user allowed it in this workspace before,
+   * or allows it in the modal now (#170: a command's template can run shell commands without a
+   * permission request). False: it does not run.
+   */
+  confirm(name: string): Promise<boolean>;
 }
 
 /**
@@ -344,6 +372,11 @@ class ChatPanel {
 export class ChatEditors implements vscode.Disposable {
   private readonly panels = new Map<string, ChatPanel>();
   private readonly disposables: { dispose(): void }[] = [];
+  /**
+   * The list of slash commands the chat editors got, and the catalog state it was made from: made
+   * again only when that changes, so a patch sends it only then (compared by identity).
+   */
+  private commandList: { from: CommandState; list: ViewSlashCommand[] } | undefined;
   /** The value of the context key `opencode.chat.inputFocused` last set. */
   private inputContext = false;
   private readonly activeEmitter = new vscode.EventEmitter<string | undefined>();
@@ -395,6 +428,10 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.chatRemoveContext,
         (sessionID?: unknown, args?: unknown) => this.run('removeContext', sessionID, args),
+      ),
+      // SPEC-CHAT-08: the chat editor puts `/` at the start of its text and opens the list.
+      vscode.commands.registerCommand(COMMANDS.chatSlashCommands, (sessionID?: unknown) =>
+        this.run('slashCommands', sessionID, undefined),
       ),
       // SPEC-CHAT-12: any caller's path is checked again (files.ts); without one, the focused link.
       vscode.commands.registerCommand(
@@ -502,6 +539,8 @@ export class ChatEditors implements vscode.Disposable {
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       // The agent list and the model names of the pickers and the header (SPEC-CFG-07).
       ...(deps.pickers ? [deps.pickers.onDidChange(() => this.refreshAll())] : []),
+      // OpenCode's commands of the slash command list (SPEC-CHAT-08).
+      ...(deps.commands ? [deps.commands.catalog.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
       vscode.window.onDidChangeActiveColorTheme((theme) => {
         for (const chat of this.panels.values()) {
@@ -911,6 +950,75 @@ export class ChatEditors implements vscode.Disposable {
         ? { type: 'run', protocol: PROTOCOL, action }
         : { type: 'run', protocol: PROTOCOL, action, block },
     );
+  }
+
+  /**
+   * SPEC-CHAT-08 (FR-CHAT-07.2): one of the extension's own commands, sent from the input box.
+   * `/new` opens a new session in a new chat editor, the text after it its draft; `/compact`
+   * compacts the session (refused while it or a subagent works); `/models` and `/agents` open the
+   * pickers. The others take no text after them. The command leaves the draft once it ran; the
+   * chips stay, for the next message.
+   */
+  private async clientCommand(
+    chat: ChatPanel,
+    name: ClientCommand,
+    rest: string,
+    text: string,
+  ): Promise<void> {
+    const done = (outcome: ActionOutcome) =>
+      this.postResult(
+        chat,
+        'send',
+        outcome,
+        outcome.ok ? text : undefined,
+        undefined,
+        undefined,
+        [],
+      );
+    if (name !== 'new' && rest !== '') {
+      done({
+        ok: false,
+        error: t(
+          '/{0} takes no text after it. To send the text as a message, start it with a space.',
+          name,
+        ),
+      });
+      return;
+    }
+    const { sessionID } = chat;
+    switch (name) {
+      case 'new': {
+        const created: unknown = await vscode.commands.executeCommand(COMMANDS.sessionNew);
+        if (typeof created !== 'string') {
+          done({ ok: false, error: t('No new session was created.') });
+          return;
+        }
+        const opened = this.panels.get(created);
+        if (rest !== '' && opened) this.addDraft(opened, rest);
+        done({ ok: true });
+        return;
+      }
+      case 'compact':
+        if (this.deps.store.treeBusy(sessionID)) {
+          done({
+            ok: false,
+            error: t('OpenCode is still working on this session. Wait for it or stop it.'),
+          });
+          return;
+        }
+        done({ ok: true });
+        // Its progress Notification and the chat editor's "Compacting..." say how it goes.
+        void vscode.commands.executeCommand(COMMANDS.sessionCompact, sessionID);
+        return;
+      case 'models':
+        done({ ok: true });
+        void vscode.commands.executeCommand(COMMANDS.sessionSelectModel, sessionID);
+        return;
+      case 'agents':
+        done({ ok: true });
+        this.run('selectAgent', sessionID, undefined);
+        return;
+    }
   }
 
   /** SPEC-CHAT-07: Stop, from the button, Escape or the Command Palette. */
@@ -1340,8 +1448,9 @@ export class ChatEditors implements vscode.Disposable {
       ? { type: 'result', protocol: PROTOCOL, action, ok: true }
       : { type: 'result', protocol: PROTOCOL, action, ok: false, error: outcome.error };
     if (text !== undefined) result.text = text;
-    // SPEC-CHAT-09: the chips that went with the send leave the chips row with its text.
-    if (contextItems !== undefined && contextItems.length > 0) result.contextItems = contextItems;
+    // SPEC-CHAT-09: the chips that went with the send leave the chips row with its text. An empty
+    // list says none went (one of the extension's own slash commands, SPEC-CHAT-08): the row stays.
+    if (contextItems !== undefined) result.contextItems = contextItems;
     // SPEC-PERM-05: the card of the form shows OpenCode's error at the field it named.
     if (form !== undefined) result.form = form;
     if (!outcome.ok && 'field' in outcome && outcome.field !== undefined) {
@@ -1489,7 +1598,17 @@ export class ChatEditors implements vscode.Disposable {
       }),
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
+      ...(this.deps.commands ? { commands: this.slashList(this.deps.commands) } : {}),
     };
+  }
+
+  /** The list of slash commands (SPEC-CHAT-08): made again only when the catalog changed. */
+  private slashList(commands: SlashCommands): ViewSlashCommand[] {
+    const from = commands.catalog.state;
+    if (this.commandList?.from !== from) {
+      this.commandList = { from, list: viewCommands(from.commands, t) };
+    }
+    return this.commandList.list;
   }
 
   private viewState(chat: ChatPanel): ViewState {
@@ -1549,6 +1668,15 @@ export class ChatEditors implements vscode.Disposable {
         return;
       case 'send': {
         const { sessionID, text, held, contextItems } = message;
+        // SPEC-CHAT-08: a text that starts with a command's `/name` runs it; any other is a message.
+        const { commands } = this.deps;
+        const call = commands
+          ? slashCall(text, (name) => commands.catalog.has(name), message.slash)
+          : undefined;
+        if (call?.kind === 'client') {
+          await this.clientCommand(chat, call.name, call.text, text);
+          return;
+        }
         // SPEC-CHAT-09: only items the host added to this chat editor go, by the host's copy; any
         // other refuses the send (the webview renders model output and cannot pick paths).
         const granted = this.grants.check(sessionID, contextItems ?? []);
@@ -1564,11 +1692,26 @@ export class ChatEditors implements vscode.Disposable {
         // A queued send (SPEC-CHAT-05) carries its items too: OpenCode keeps them with the inbox item
         // and delivers them with it, so they count as sent once it is queued.
         const { actions } = this.deps;
-        const outcome: SendOutcome = !actions
-          ? { ok: false, error: t('Not connected to OpenCode.') }
-          : held === undefined
-            ? await actions.send(sessionID, text, granted.items)
-            : await actions.send(sessionID, text, granted.items, held);
+        let outcome: SendOutcome;
+        if (call?.kind === 'opencode' && commands) {
+          // #170: a custom command may run shell commands without a permission request; the user
+          // allows each once per workspace. A no runs nothing, and the draft stays.
+          if (!(await commands.confirm(call.name))) {
+            this.postResult(chat, 'send', { ok: false, error: t('The command was not run.') });
+            return;
+          }
+          outcome = !actions?.command
+            ? { ok: false, error: t('Not connected to OpenCode.') }
+            : held === undefined
+              ? await actions.command(sessionID, call.name, call.text, granted.items)
+              : await actions.command(sessionID, call.name, call.text, granted.items, held);
+        } else {
+          outcome = !actions
+            ? { ok: false, error: t('Not connected to OpenCode.') }
+            : held === undefined
+              ? await actions.send(sessionID, text, granted.items)
+              : await actions.send(sessionID, text, granted.items, held);
+        }
         if (outcome.ok) this.grants.sent(sessionID, granted.items);
         this.postResult(chat, 'send', outcome, text, undefined, undefined, contextItems);
         return;

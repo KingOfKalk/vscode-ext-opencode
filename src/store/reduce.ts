@@ -464,6 +464,11 @@ const REDUCERS: Record<string, Reducer> = {
   'models-dev.refreshed': catalogChanged,
   // The agents change too (SPEC-CFG-07): the pickers read the list again.
   'agent.updated': catalogChanged,
+  // The command catalog loaded or changed (SPEC-CHAT-08, F5; `data: {}`): the slash commands read
+  // it again. Not a `catalog` change: the pickers and the provider check need not read theirs.
+  'command.updated': (context) => {
+    context.state.touch('commands');
+  },
   'form.created': (context) => {
     const form = need(
       context,

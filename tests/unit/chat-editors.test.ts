@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import type { CommandState } from '../../src/api/commands';
 import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
@@ -3189,6 +3190,317 @@ describe('ChatEditors', () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       expect(inits(panel())).toHaveLength(1);
+    });
+  });
+
+  describe('slash commands (SPEC-CHAT-08, #170)', () => {
+    let send: Mock<ChatActions['send']>;
+    let command: Mock<NonNullable<ChatActions['command']>>;
+    let confirm: Mock<(name: string) => Promise<boolean>>;
+    let catalogState: CommandState;
+    let catalogChanged: (() => void) | undefined;
+    let executed: unknown[][];
+    let spy: { mockRestore(): void } | undefined;
+    const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
+
+    const make = (withCommands = true) => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        actions: {
+          send,
+          command,
+          cancel: () => Promise.resolve({ ok: true }),
+          retry: () => Promise.resolve({ ok: true }),
+          compactAndRetry: () => Promise.resolve({ ok: true }),
+          continueInterrupted: () => Promise.resolve({ ok: true }),
+        },
+        ...(withCommands
+          ? {
+              commands: {
+                catalog: {
+                  get state() {
+                    return catalogState;
+                  },
+                  has: (name: string) => catalogState.commands.some((one) => one.name === name),
+                  onDidChange: (listener: () => void) => {
+                    catalogChanged = listener;
+                    return { dispose: () => (catalogChanged = undefined) };
+                  },
+                },
+                confirm,
+              },
+            }
+          : {}),
+      });
+    };
+    const ready = async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await settle();
+    };
+    const sendText = async (text: string, extra: Record<string, unknown> = {}) => {
+      panel().receive({ type: 'send', sessionID: 'ses_a', text, ...extra });
+      await settle();
+    };
+    const lastResult = () => results(panel()).at(-1);
+
+    beforeEach(() => {
+      send = vi.fn<ChatActions['send']>(() => Promise.resolve({ ok: true }));
+      command = vi.fn<NonNullable<ChatActions['command']>>(() => Promise.resolve({ ok: true }));
+      confirm = vi.fn<(name: string) => Promise<boolean>>(() => Promise.resolve(true));
+      catalogState = {
+        commands: [{ name: 'init', description: 'Create AGENTS.md' }, { name: 'review' }],
+        more: 0,
+        loaded: true,
+      };
+      catalogChanged = undefined;
+      executed = [];
+      spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation((...args: unknown[]) => {
+        executed.push(args);
+        if (args[0] === COMMANDS.sessionNew) {
+          // The mock's type says undefined; the real command answers the new session's ID.
+          return openers.open('ses_b').then(() => 'ses_b') as unknown as Promise<undefined>;
+        }
+        return Promise.resolve(undefined);
+      });
+      make();
+    });
+
+    afterEach(() => {
+      spy?.mockRestore();
+    });
+
+    it("sends the list in `init`: the extension's own first, then OpenCode's", async () => {
+      await ready();
+      expect(inits(panel())[0]?.commands?.map((one) => `${one.source}:${one.name}`)).toEqual([
+        'client:new',
+        'client:compact',
+        'client:models',
+        'client:agents',
+        'opencode:init',
+        'opencode:review',
+      ]);
+    });
+
+    it('sends the list in a patch only when the catalog changed, not with every patch', async () => {
+      await ready();
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title: 'Renamed' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).every((patch) => patch.commands === undefined)).toBe(true);
+      catalogState = { ...catalogState, commands: [...catalogState.commands, { name: 'ship' }] };
+      catalogChanged?.();
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(
+        patches(panel())
+          .at(-1)
+          ?.commands?.map((one) => one.name),
+      ).toContain('ship');
+      const count = patches(panel()).length;
+      catalogChanged?.();
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel())).toHaveLength(count);
+    });
+
+    it("runs OpenCode's command after the check, with its argument and the chips; never logs its name", async () => {
+      await ready();
+      editors.addContext('ses_a', [chip]);
+      await sendText('/review src/a.ts and more', { contextItems: [chip] });
+      expect(confirm.mock.calls).toEqual([['review']]);
+      expect(command.mock.calls).toEqual([['ses_a', 'review', 'src/a.ts and more', [chip]]]);
+      expect(send).not.toHaveBeenCalled();
+      expect(lastResult()).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: true,
+        text: '/review src/a.ts and more',
+        contextItems: [chip],
+      });
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('review');
+    });
+
+    it('runs nothing when the user does not allow it: the draft and the chips stay', async () => {
+      confirm.mockResolvedValue(false);
+      await ready();
+      await sendText('/review');
+      expect(command).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(lastResult()).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: 'The command was not run.',
+      });
+    });
+
+    it('refuses a chip the host did not add before it asks', async () => {
+      await ready();
+      await sendText('/review', { contextItems: [chip] });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(command).not.toHaveBeenCalled();
+      expect(lastResult()?.ok).toBe(false);
+    });
+
+    it('sends an unknown `/xyz`, `/` in the middle and a leading space as a message', async () => {
+      await ready();
+      for (const text of ['/xyz do it', 'see /review', ' /review', '/usr/lib/x']) {
+        await sendText(text);
+      }
+      expect(send.mock.calls.map((call) => call[1])).toEqual([
+        '/xyz do it',
+        'see /review',
+        ' /review',
+        '/usr/lib/x',
+      ]);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it('runs a name of 10,000 characters, which the list does not show, after the check', async () => {
+      const long = 'x'.repeat(10_000);
+      catalogState = { commands: [{ name: long }], more: 0, loaded: true };
+      await ready();
+      expect(inits(panel())[0]?.commands?.some((one) => one.name === long)).toBe(false);
+      await sendText(`/${long} go`);
+      expect(confirm.mock.calls).toEqual([[long]]);
+      expect(command.mock.calls).toEqual([['ses_a', long, 'go', []]]);
+    });
+
+    it('with 0 commands of OpenCode, `/review` is a message', async () => {
+      catalogState = { commands: [], more: 0, loaded: true };
+      await ready();
+      await sendText('/review');
+      expect(send.mock.calls.map((call) => call[1])).toEqual(['/review']);
+    });
+
+    it('/models and /agents open the pickers; the command leaves the draft, the chips stay', async () => {
+      await ready();
+      editors.addContext('ses_a', [chip]);
+      await sendText('/models', { contextItems: [chip] });
+      expect(executed).toContainEqual([COMMANDS.sessionSelectModel, 'ses_a']);
+      expect(lastResult()).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: true,
+        text: '/models',
+        contextItems: [],
+      });
+      await sendText('/agents');
+      expect(posted(panel())).toContainEqual({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'selectAgent',
+      });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(command).not.toHaveBeenCalled();
+    });
+
+    it('/compact compacts the idle session; while it works it is refused and the draft stays', async () => {
+      await ready();
+      await sendText('/compact');
+      expect(executed).toContainEqual([COMMANDS.sessionCompact, 'ses_a']);
+      expect(lastResult()?.ok).toBe(true);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      executed.length = 0;
+      await sendText('/compact');
+      expect(executed).toEqual([]);
+      expect(lastResult()).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: 'OpenCode is still working on this session. Wait for it or stop it.',
+        contextItems: [],
+      });
+    });
+
+    it('refuses text after /compact, /models and /agents, with a hint', async () => {
+      await ready();
+      for (const name of ['compact', 'models', 'agents']) {
+        await sendText(`/${name} please`);
+        expect(lastResult()?.error).toBe(
+          `/${name} takes no text after it. To send the text as a message, start it with a space.`,
+        );
+      }
+      expect(executed).toEqual([]);
+    });
+
+    it('/new opens a new session; the text after it becomes its draft', async () => {
+      await ready();
+      await sendText('/new Fix the build');
+      expect(executed).toContainEqual([COMMANDS.sessionNew]);
+      expect(lastResult()).toMatchObject({ ok: true, text: '/new Fix the build' });
+      panel(1).receive({ type: 'ready' });
+      await settle();
+      expect(posted(panel(1))).toContainEqual({
+        type: 'addDraft',
+        protocol: PROTOCOL,
+        text: 'Fix the build',
+      });
+    });
+
+    it('/new says so when no session was created, and keeps the draft', async () => {
+      spy?.mockRestore();
+      spy = vi.spyOn(vscodeCommands, 'executeCommand').mockResolvedValue(undefined);
+      await ready();
+      await sendText('/new');
+      expect(lastResult()).toMatchObject({ ok: false, error: 'No new session was created.' });
+    });
+
+    it("a clash: `/new` is the extension's, OpenCode's `new` only when chosen from the list", async () => {
+      catalogState = {
+        commands: [{ name: 'new', description: 'Project new' }],
+        more: 0,
+        loaded: true,
+      };
+      await ready();
+      await sendText('/new');
+      expect(command).not.toHaveBeenCalled();
+      expect(executed).toContainEqual([COMMANDS.sessionNew]);
+      await sendText('/new x', { slash: 'opencode' });
+      expect(confirm.mock.calls).toEqual([['new']]);
+      expect(command.mock.calls).toEqual([['ses_a', 'new', 'x', []]]);
+      // Any other value is no send of the protocol.
+      await sendText('/new', { slash: 'client' });
+      expect(lastResult()).toMatchObject({ ok: false, error: 'The message could not be sent.' });
+    });
+
+    it("passes the choice about held messages on, and the command's queued result (SPEC-CHAT-07)", async () => {
+      command.mockResolvedValueOnce({ ok: false, error: 'Held.', held: 2 });
+      command.mockResolvedValueOnce({ ok: true, queued: true });
+      await ready();
+      await sendText('/review');
+      expect(lastResult()).toMatchObject({ ok: false, held: 2 });
+      await sendText('/review', { held: 'send' });
+      expect(command.mock.calls).toEqual([
+        ['ses_a', 'review', '', []],
+        ['ses_a', 'review', '', [], 'send'],
+      ]);
+      expect(lastResult()).toMatchObject({ ok: true, queued: true, text: '/review' });
+    });
+
+    it('without slash commands (no catalog), a `/name` is a message and no list is sent', async () => {
+      make(false);
+      await ready();
+      expect(inits(panel())[0]?.commands).toBeUndefined();
+      await sendText('/review');
+      await sendText('/models');
+      expect(send.mock.calls.map((call) => call[1])).toEqual(['/review', '/models']);
+    });
+
+    it('the `/` button and the Command Palette ask the chat editor to open the list', async () => {
+      await ready();
+      await mock.commands.get(COMMANDS.chatSlashCommands)?.('ses_a');
+      expect(last(panel())).toEqual({ type: 'run', protocol: PROTOCOL, action: 'slashCommands' });
     });
   });
 });

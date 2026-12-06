@@ -512,5 +512,19 @@
   "The workspace has no files to add.": "The workspace has no files to add.",
   "Arrow keys move between the items; Delete removes one.": "Arrow keys move between the items; Delete removes one.",
   "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.",
-  "The model and the agent cannot be changed in the chat of a subagent.": "The model and the agent cannot be changed in the chat of a subagent."
+  "The model and the agent cannot be changed in the chat of a subagent.": "The model and the agent cannot be changed in the chat of a subagent.",
+  "The command was not run. OpenCode reported: {0}": "The command was not run. OpenCode reported: {0}",
+  "The command was not run.": "The command was not run.",
+  "/{0} takes no text after it. To send the text as a message, start it with a space.": "/{0} takes no text after it. To send the text as a message, start it with a space.",
+  "No new session was created.": "No new session was created.",
+  "Start a new session in a new chat editor": "Start a new session in a new chat editor",
+  "Compact this session to free up its context": "Compact this session to free up its context",
+  "Select the model of this session": "Select the model of this session",
+  "Select the agent of this session": "Select the agent of this session",
+  "Run": "Run",
+  "Run the command /{0}?": "Run the command /{0}?",
+  "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command while it prepares the message, without a permission request, even when shell commands are set to ask or deny. OpenCode does not say whether a command is its own or one of this project, its configuration or a plugin. Run it only if you trust where it comes from. You are asked once per command in this workspace.": "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command while it prepares the message, without a permission request, even when shell commands are set to ask or deny. OpenCode does not say whether a command is its own or one of this project, its configuration or a plugin. Run it only if you trust where it comes from. You are asked once per command in this workspace.",
+  "Commands": "Commands",
+  "Slash Commands": "Slash Commands",
+  "Chat": "Chat"
 }

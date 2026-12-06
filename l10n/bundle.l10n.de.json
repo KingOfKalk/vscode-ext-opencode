@@ -512,5 +512,19 @@
   "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen.",
   "Arrow keys move between the items; Delete removes one.": "Pfeiltasten wechseln zwischen den Elementen; Entf entfernt eines.",
   "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} ist größer als {1} MB und in keinem Editor geöffnet. Öffnen Sie die Datei, um Zeilen daraus zu senden.",
-  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden."
+  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden.",
+  "The command was not run. OpenCode reported: {0}": "Der Befehl wurde nicht ausgeführt. OpenCode meldet: {0}",
+  "The command was not run.": "Der Befehl wurde nicht ausgeführt.",
+  "/{0} takes no text after it. To send the text as a message, start it with a space.": "Nach /{0} darf kein Text stehen. Um den Text als Nachricht zu senden, beginnen Sie ihn mit einem Leerzeichen.",
+  "No new session was created.": "Es wurde keine neue Sitzung erstellt.",
+  "Start a new session in a new chat editor": "Eine neue Sitzung in einem neuen Chat-Editor beginnen",
+  "Compact this session to free up its context": "Diese Sitzung komprimieren, um Kontext freizugeben",
+  "Select the model of this session": "Das Modell dieser Sitzung auswählen",
+  "Select the agent of this session": "Den Agenten dieser Sitzung auswählen",
+  "Run": "Ausführen",
+  "Run the command /{0}?": "Den Befehl /{0} ausführen?",
+  "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command while it prepares the message, without a permission request, even when shell commands are set to ask or deny. OpenCode does not say whether a command is its own or one of this project, its configuration or a plugin. Run it only if you trust where it comes from. You are asked once per command in this workspace.": "Benutzerdefinierte Befehle können Shell-Befehle ohne Nachfrage ausführen: OpenCode führt die Shell-Befehle eines Befehls aus, während es die Nachricht vorbereitet, ohne Berechtigungsanfrage, auch wenn Shell-Befehle auf Nachfragen oder Ablehnen eingestellt sind. OpenCode gibt nicht an, ob ein Befehl ein eigener ist oder einer dieses Projekts, seiner Konfiguration oder eines Plug-ins. Führen Sie ihn nur aus, wenn Sie seiner Herkunft vertrauen. Sie werden in diesem Arbeitsbereich einmal pro Befehl gefragt.",
+  "Commands": "Befehle",
+  "Slash Commands": "Slash-Befehle",
+  "Chat": "Chat"
 }

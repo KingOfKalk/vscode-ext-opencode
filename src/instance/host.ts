@@ -5,6 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
+import { CommandCatalog } from '../api/commands';
 import { Connection } from '../api/connection';
 import { PickerCatalog } from '../api/pickers';
 import { ProviderCheck } from '../api/providers';
@@ -65,6 +66,8 @@ export class InstanceHost implements vscode.Disposable {
    * date from its catalog events; the chat editors show and switch from it.
    */
   readonly pickers: PickerCatalog;
+  /** The commands of OpenCode the slash commands offer (SPEC-CHAT-08), kept up to date. */
+  readonly commands: CommandCatalog;
   /** The seam to the chat editor: it registers how a session opens (SPEC-SES-02 "Open"). */
   readonly openers = new SessionOpeners();
   /** The Status Bar item (SPEC-SES-03): connection and session counts, from the start of the window. */
@@ -136,6 +139,12 @@ export class InstanceHost implements vscode.Disposable {
       directory: () => this.rootFolder(),
       log: this.logger,
     });
+    this.commands = new CommandCatalog({
+      connection: this.connection,
+      store: this.store,
+      directory: () => this.rootFolder(),
+      log: this.logger,
+    });
     this.statusBar = new StatusBar({
       connection: this.connection,
       store: this.store,
@@ -146,6 +155,7 @@ export class InstanceHost implements vscode.Disposable {
       this.connection,
       this.providers,
       this.pickers,
+      this.commands,
       this.statusBar,
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
