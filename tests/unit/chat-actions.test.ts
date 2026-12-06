@@ -1042,17 +1042,203 @@ describe('ChatActionRunner', () => {
           });
         });
 
-        it('closed and opened again meanwhile: the fresh state decides, the text comes back without a warning', async () => {
-          working();
-          enqueue('msg_q1', 'one');
-          onCancel = (sessionID, inboxID) => {
-            // Closed and opened again (its history is fetched again) before the event.
-            store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+        describe('closed and opened again before the DELETE response', () => {
+          /** The `DELETE` waits until `respond()`: the test closes and reopens meanwhile. */
+          const deferDelete = () => {
+            let respond: () => void = () => undefined;
+            if (!client) throw new Error('no client');
+            client.cancelInbox = (sessionID, inboxID) => {
+              calls.push(['cancelInbox', sessionID, inboxID]);
+              return new Promise<void>((resolve) => {
+                respond = resolve;
+              });
+            };
+            return () => respond();
           };
-          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
-            ok: true,
-            text: 'one',
-            item: 'msg_q1',
+          const delivered = (inboxID: string) =>
+            store.applyEvent(ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID }));
+          const cancelled = (inboxID: string) =>
+            store.applyEvent(ev('session.inbox.cancelled', { sessionID: 'ses_a', inboxID }));
+
+          it('delivered while closed, its history not fetched yet: the text comes back with the warning, never silently', async () => {
+            working();
+            history();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            open = [];
+            delivered('msg_q1');
+            open = ['ses_a'];
+            // The reopened editor still shows the history from before the close: no msg_q1.
+            expect(store.messages('ses_a').some((message) => message.id === 'msg_q1')).toBe(false);
+            respond();
+            expect(await outcome).toEqual({
+              ok: true,
+              text: 'one',
+              item: 'msg_q1',
+              warning: uncertain,
+            });
+            // The list decides, not the stale history.
+            expect(calls).toEqual([
+              ['cancelInbox', 'ses_a', 'msg_q1'],
+              ['inbox', 'ses_a'],
+            ]);
+            expect(store.inbox('ses_a')).toEqual([]);
+          });
+
+          it('delivered while closed, the history of the reopened editor landed with it: it was sent, no text', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            open = [];
+            delivered('msg_q1');
+            open = ['ses_a'];
+            store.applyHistory(
+              'ses_a',
+              [{ id: 'msg_q1', type: 'user', text: 'one', time: { created: 9 } }],
+              [],
+            );
+            respond();
+            expect(await outcome).toEqual({
+              ok: false,
+              error: 'The message was sent before it could be edited.',
+              item: 'msg_q1',
+            });
+          });
+
+          it('delivered while closed, not opened again: the warning', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            open = [];
+            delivered('msg_q1');
+            respond();
+            expect(await outcome).toEqual({
+              ok: true,
+              text: 'one',
+              item: 'msg_q1',
+              warning: uncertain,
+            });
+          });
+
+          it('delivered while open, then closed, a resync and opened again: the warning (the history went)', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            delivered('msg_q1');
+            expect(store.messages('ses_a').some((message) => message.id === 'msg_q1')).toBe(true);
+            open = [];
+            // A resync while closed: no history is fetched for the session, so it loses its own.
+            store.applySnapshot({
+              sessions: [{ id: 'ses_a', time: { created: 1, updated: 1 } }],
+              active: {},
+              permissions: [],
+              forms: [],
+              messages: new Map(),
+              inbox: new Map(),
+            });
+            open = ['ses_a'];
+            respond();
+            expect(await outcome).toEqual({
+              ok: true,
+              text: 'one',
+              item: 'msg_q1',
+              warning: uncertain,
+            });
+          });
+
+          it('delivered while open (unchanged): it was sent, no list', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            delivered('msg_q1');
+            respond();
+            expect(await outcome).toEqual({
+              ok: false,
+              error: 'The message was sent before it could be edited.',
+              item: 'msg_q1',
+            });
+            expect(calls).toEqual([['cancelInbox', 'ses_a', 'msg_q1']]);
+          });
+
+          it('removed while open after a close and reopen: certain, no list, no warning', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            open = [];
+            // A store change while closed, before the item left, hides nothing.
+            stopped();
+            open = ['ses_a'];
+            cancelled('msg_q1');
+            respond();
+            expect(await outcome).toEqual({ ok: true, text: 'one', item: 'msg_q1' });
+            expect(calls).toEqual([['cancelInbox', 'ses_a', 'msg_q1']]);
+          });
+
+          it('removed while open, then closed and opened again with no store change: certain, no warning', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            cancelled('msg_q1');
+            open = [];
+            open = ['ses_a'];
+            respond();
+            expect(await outcome).toEqual({ ok: true, text: 'one', item: 'msg_q1' });
+          });
+
+          it('n queued, the edited one delivered while closed: the warning, the other rows stay', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            enqueue('msg_q2', 'two');
+            enqueue('msg_q3', 'three');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q2');
+            open = [];
+            delivered('msg_q2');
+            open = ['ses_a'];
+            respond();
+            expect(await outcome).toEqual({
+              ok: true,
+              text: 'two',
+              item: 'msg_q2',
+              warning: uncertain,
+            });
+            expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1', 'msg_q3']);
+          });
+
+          it('n queued, another one delivered while closed, the edited one removed once open again: certain', async () => {
+            working();
+            enqueue('msg_q1', 'one');
+            enqueue('msg_q2', 'two');
+            enqueue('msg_q3', 'three');
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q3');
+            open = [];
+            delivered('msg_q1');
+            open = ['ses_a'];
+            cancelled('msg_q3');
+            respond();
+            expect(await outcome).toEqual({ ok: true, text: 'three', item: 'msg_q3' });
+            expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q2']);
+          });
+
+          it('a very long text delivered while closed comes back whole, with the warning', async () => {
+            working();
+            const text = 'x'.repeat(100_000);
+            enqueue('msg_q1', text);
+            const respond = deferDelete();
+            const outcome = actions.editQueued('ses_a', 'msg_q1');
+            open = [];
+            delivered('msg_q1');
+            open = ['ses_a'];
+            respond();
+            expect(await outcome).toEqual({ ok: true, text, item: 'msg_q1', warning: uncertain });
           });
         });
       });

@@ -433,6 +433,18 @@ export class ChatActionRunner {
     const { t, store, log } = this.deps;
     // Watched from before the call: the event may come before its response.
     const watch = this.whenGone(sessionID, item.id, this.deps.editWaitMs ?? EDIT_WAIT_MS);
+    // While the chat editor is closed the store still applies the session's inbox events, but a
+    // delivered event adds no history entry (only an open session keeps messages), and a resync
+    // drops the history it had. So once the item has left the inbox, a store change seen while
+    // closed (its leaving, a later resync) can hide its delivery, also when the editor is open again
+    // by the end: its history may not have landed. Before it leaves, a closed editor hides nothing:
+    // a delivery while open again adds the history entry.
+    let left = false;
+    let blindChange = false;
+    const closedWatch = store.onDidChange(() => {
+      left ||= !store.inbox(sessionID).some((each) => each.id === item.id);
+      if (left && !store.isOpen(sessionID)) blindChange = true;
+    });
     let failure: string | undefined;
     try {
       await client.cancelInbox(sessionID, item.id);
@@ -443,13 +455,14 @@ export class ChatActionRunner {
       watch.cancel();
     }
     const waited = await watch.done;
-    // A closed chat editor reduces no event and drops the session's inbox and history, so its empty
-    // inbox says nothing: delivery cannot be seen (SPEC-CHAT-05). Only the list can tell, and what it
-    // cannot tell is told to the user.
-    const closed = !store.isOpen(sessionID);
-    let confirmed = !closed && waited && failure === undefined;
+    closedWatch.dispose();
+    // A closed editor, or one that was closed while the item left or after, cannot see a delivery
+    // (SPEC-CHAT-05): an empty inbox then says nothing. Only the list, and a history that shows the
+    // message, can tell; what they cannot tell is told to the user.
+    const blind = blindChange || !store.isOpen(sessionID);
+    let confirmed = !blind && waited && failure === undefined;
     // An event may have come meanwhile, also after a failed call or after the wait ended.
-    if (!confirmed && !closed) {
+    if (!confirmed && !blind) {
       confirmed = !store.inbox(sessionID).some((each) => each.id === item.id);
     }
     let warning: string | undefined;
