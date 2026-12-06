@@ -55,14 +55,14 @@ export const SCENES: Scene[] = [
   },
   {
     label: 'the confirmation of Allow all',
-    fixture: 'shell-pending',
+    fixture: 'shell-pending-1000',
     until: 'Allow all of 1000 commands',
     // The click that opened it leaves the mouse over its Allow all: away, so it is at rest.
     act: stepAtRest,
   },
   {
     label: 'the confirmation of Save',
-    fixture: 'shell-pending',
+    fixture: 'shell-pending-1000',
     until: 'Save of 1000 patterns',
     // The click that opened it leaves the mouse over its Save all: away, so it is at rest.
     act: stepAtRest,
