@@ -91,6 +91,25 @@ describe('docs/user-guide.md: chat editors (SPEC-CHAT-01, SPEC-INST-09)', () => 
   });
 });
 
+describe('docs/user-guide.md: recalling earlier messages (SPEC-CHAT-18)', () => {
+  it('explains the keys, the draft, the lines, the exceptions and the announcement', () => {
+    for (const phrase of [
+      '**Earlier messages:**',
+      'ArrowUp',
+      'ArrowDown',
+      'brings back what you had typed',
+      'first line',
+      'last line',
+      'becomes your draft',
+      'input method',
+      'Message 2 of 5',
+      'Ctrl+Z',
+      'recalled once',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+  });
+});
 describe('docs/user-guide.md', () => {
   it('has the sections the fix actions open', () => {
     // "Open install guide" opens #install, or #set-up-opencode for a version that is too old.

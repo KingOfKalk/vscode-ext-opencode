@@ -5,13 +5,13 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-03
+updated: 2026-12-06
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.7"
 coverage:
-  requirements: 162
+  requirements: 163
   must: 126
   must_without_spec: 0
 generated_by: "script over the specs' Traces lines and extension_points frontmatter"
@@ -97,6 +97,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-20 | Must | SPEC-CHAT-16 | specified |
 | FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
 | FR-CHAT-23 | Should | - | extension point (chat-editor), planned for v0.4.0 (#15) |
+| FR-CHAT-24 | Should | SPEC-CHAT-18 | specified |
 | FR-CTX-01 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-02 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-03 | Should | - | extension point (chat-editor) |

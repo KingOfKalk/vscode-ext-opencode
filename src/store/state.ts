@@ -131,6 +131,10 @@ export class MessageLog {
   }
 }
 
+/** The key of a message in the loaded tool calls (`StoreState.calls`, #145): its session and ID. */
+export const callKey = (sessionID: string, messageID: string): string =>
+  JSON.stringify([sessionID, messageID]);
+
 /** The key of a tool call in the permission notes: its message and its call ID. */
 export const noteKey = (messageID: string, toolID: string): string => `${messageID}/${toolID}`;
 
@@ -181,6 +185,13 @@ export class StoreState {
    * shows it, as the child's own history is not in the parent's chat editor (SPEC-SUB-03).
    */
   readonly childNotes = new Map<string, PermissionNote>();
+  /**
+   * The shell calls loaded for pending shell requests of sessions whose messages the store does
+   * not keep (#145, permissions/calls.ts): by message (`callKey`), then by call ID. Kept only while
+   * a request of that message is pending: a request that settles takes its call along (`settle`,
+   * `withdraw`), and a message no pending request names goes at the next change (`pruneCalls`).
+   */
+  readonly calls = new Map<string, Map<string, ToolPart>>();
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -235,6 +246,7 @@ export class StoreState {
     for (const id of permissions) {
       const request = this.permissions.get(id);
       if (!request) continue;
+      this.dropCall(request);
       this.settled.push({ request, how: 'withdrawn' });
       this.touchRequestRow(request);
     }
@@ -260,6 +272,7 @@ export class StoreState {
     const request = this.permissions.get(id);
     if (!request) return;
     this.permissions.delete(id);
+    this.dropCall(request);
     this.settled.push({ request, how });
     this.touchRequestRow(request);
   }
@@ -283,8 +296,33 @@ export class StoreState {
     this.touch('messages', request.sessionID);
   }
 
+  /** The loaded call of a request that settles goes with it (#145). */
+  private dropCall(request: PermissionRequest): void {
+    const { source } = request;
+    if (!source) return;
+    const key = callKey(request.sessionID, source.messageID);
+    const calls = this.calls.get(key);
+    if (!calls) return;
+    calls.delete(source.toolID);
+    if (calls.size === 0) this.calls.delete(key);
+  }
+
+  /**
+   * Forgets the loaded calls of messages no pending request names (#145): also those of requests
+   * that went with their session or a resync. Linear in the pending requests.
+   */
+  private pruneCalls(): void {
+    if (this.calls.size === 0) return;
+    const named = new Set<string>();
+    for (const request of this.permissions.values()) {
+      if (request.source) named.add(callKey(request.sessionID, request.source.messageID));
+    }
+    for (const key of this.calls.keys()) if (!named.has(key)) this.calls.delete(key);
+  }
+
   /** The changes since the last call, or undefined if there are none. */
   takeChange(): StoreChange | undefined {
+    this.pruneCalls();
     if (this.kinds.size === 0 && !this.reset) return undefined;
     const change: StoreChange = {
       kinds: this.kinds,

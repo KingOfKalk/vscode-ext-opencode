@@ -215,7 +215,9 @@ async function readInfo(
  * Ends the process and what it started. On Linux and macOS the instance leads its own process
  * group (`detached`), and the whole group gets the signal, so a wrapper (a launcher script) cannot
  * leave the real OpenCode behind. On Windows `taskkill /T /F` ends the tree, e.g. `cmd.exe` and
- * its child for a `.cmd`. Nothing left to signal is fine.
+ * its child for a `.cmd`; it leaves out a process created before the process its parent PID
+ * names, so a reused parent PID adds no unrelated process (SPEC-INST-05, issue #144). Nothing
+ * left to signal is fine.
  */
 function killTree(
   child: ChildProcessWithoutNullStreams,
@@ -225,6 +227,9 @@ function killTree(
   const { pid } = child;
   if (pid === undefined) return;
   if (platform === 'win32') {
+    // After the exit Node has closed its handle of the process, and Windows may already have given
+    // the PID to another process: `taskkill /PID` would end that one and its tree (issue #144).
+    if (child.exitCode !== null || child.signalCode !== null) return;
     execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined);
     return;
   }

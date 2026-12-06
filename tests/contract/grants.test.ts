@@ -11,6 +11,7 @@ import type { ViewTool } from '../../src/chat/protocol';
 import { viewMessages, viewPending } from '../../src/chat/view';
 import { Logger } from '../../src/log/logger';
 import { PermissionBroker } from '../../src/permissions/broker';
+import { CallLoader } from '../../src/permissions/calls';
 import { parseGrants, SessionGrants } from '../../src/permissions/grants';
 import { ApprovalModes, MetadataWriter } from '../../src/permissions/modes';
 import { UnattendedResponder } from '../../src/permissions/unattended';
@@ -83,11 +84,14 @@ function windowOf(
     },
   });
   const responder = new UnattendedResponder({ store, modes, broker, grants });
+  // The tool calls of subagents' shell requests (#145), as extension.ts wires them.
+  const calls = new CallLoader({ store, client, log, grants });
   return {
     actions,
     broker,
     grants,
     dispose: () => {
+      calls.dispose();
       responder.dispose();
       modes.dispose();
       broker.dispose();
@@ -199,6 +203,12 @@ describe.each(TARGETS)('OpenCode $version: Allow for this session', ({ binary, v
     });
     expect(store.descendants(id).map((session) => session.id)).toContain(childID);
     const child = await askedIn(store, childID);
+    // Its call is loaded (#145): the card shows its whole command, and the parent's grant of
+    // `echo *` still does not cover it.
+    await until("the child's call is loaded", () => store.loadedCall(child) !== undefined);
+    const childCard = viewPending(store, id).find((card) => card.id === child.id);
+    expect(childCard?.commands?.[0]?.parts?.map((part) => part.text).join('')).toBe('echo two');
+    expect(childCard?.commandsMissing).toBeUndefined();
     expect(window.grants.covers(child)).toBe(false);
     expect(await window.broker.reply(id, child.id, 'once')).toEqual({ ok: true });
     await until('the child ran its call', () =>
