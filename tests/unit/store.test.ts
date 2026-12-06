@@ -475,6 +475,65 @@ describe('sessions, children and deletion', () => {
     expect(store.permissions()).toEqual([]);
     expect(store.forms()).toEqual([]);
   });
+
+  it('SPEC-SES-02: a deleted session leaves its children to their own events, as OpenCode sends one session.deleted for each', () => {
+    apply(
+      create('ses_1'),
+      ev('session.created', { sessionID: 'ses_2', parentID: 'ses_1' }),
+      ev('session.created', { sessionID: 'ses_3', parentID: 'ses_2' }),
+      create('ses_4'),
+    );
+    expect(store.descendants('ses_1').map((child) => child.id)).toEqual(['ses_3', 'ses_2']);
+    // In no fixed order (probed): the parent may go first.
+    apply(
+      ev('session.deleted', { sessionID: 'ses_1' }),
+      ev('session.deleted', { sessionID: 'ses_3' }),
+      ev('session.deleted', { sessionID: 'ses_2' }),
+    );
+    expect(store.sessions().map((s) => s.id)).toEqual(['ses_4']);
+    expect(store.descendants('ses_1')).toEqual([]);
+  });
+
+  it('SPEC-SES-02: a rename from another client (the TUI) changes the title, also to one that is 10,000 characters long or has control characters', () => {
+    apply(create('ses_1'));
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'From the TUI' }));
+    expect(store.session('ses_1')?.title).toBe('From the TUI');
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'x'.repeat(10_000) }));
+    expect(store.session('ses_1')?.title).toHaveLength(10_000);
+    apply(ev('session.renamed', { sessionID: 'ses_1', title: 'a\u0000b\nc' }));
+    expect(store.session('ses_1')?.title).toBe('a\u0000b\nc');
+  });
+
+  it('SPEC-SES-02: compacting runs from session.compaction.started to its end, its failure, the end of the execution or the deletion', () => {
+    apply(create('ses_1'), create('ses_2'));
+    expect(store.compacting('ses_1')).toBe(false);
+    apply(ev('session.execution.started', { sessionID: 'ses_1' }));
+    apply(ev('session.compaction.started', { sessionID: 'ses_1', reason: 'manual' }));
+    expect(store.compacting('ses_1')).toBe(true);
+    expect(store.compacting('ses_2')).toBe(false);
+    const changes: string[] = [];
+    store.onDidChange((change) => changes.push([...change.kinds].join()));
+    apply(ev('session.compaction.ended', { sessionID: 'ses_1' }));
+    expect(store.compacting('ses_1')).toBe(false);
+    // The chat editor redraws: the status changed.
+    expect(changes.some((kinds) => kinds.includes('status'))).toBe(true);
+    apply(ev('session.compaction.started', { sessionID: 'ses_1', reason: 'auto' }));
+    apply(
+      ev('session.compaction.failed', { sessionID: 'ses_1', error: { type: 'x', message: 'y' } }),
+    );
+    expect(store.compacting('ses_1')).toBe(false);
+    // An execution that ends without a compaction event (an interrupt) ends it too.
+    apply(ev('session.compaction.started', { sessionID: 'ses_1', reason: 'manual' }));
+    apply(ev('session.execution.interrupted', { sessionID: 'ses_1', reason: 'user' }));
+    expect(store.compacting('ses_1')).toBe(false);
+    apply(ev('session.execution.started', { sessionID: 'ses_1' }));
+    apply(ev('session.compaction.started', { sessionID: 'ses_1', reason: 'manual' }));
+    apply(ev('session.deleted', { sessionID: 'ses_1' }));
+    expect(store.compacting('ses_1')).toBe(false);
+    // An event of a session the store does not know changes nothing.
+    apply(ev('session.compaction.started', { sessionID: 'ses_9' }));
+    expect(store.compacting('ses_9')).toBe(false);
+  });
 });
 
 describe('the inbox, permissions and forms', () => {

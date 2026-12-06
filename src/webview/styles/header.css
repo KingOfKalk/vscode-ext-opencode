@@ -51,6 +51,11 @@
   flex: none;
 }
 
+/* The `...` button (SPEC-SES-02): at the right edge of the line, as large as a row. */
+.oc-session-actions {
+  flex: none;
+}
+
 /* At most 40 % of the line: on a narrow editor it is cut before the title is. */
 .oc-header-meta {
   flex: 0 1 auto;

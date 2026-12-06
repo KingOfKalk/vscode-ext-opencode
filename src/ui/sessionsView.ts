@@ -104,6 +104,11 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     return this.current;
   }
 
+  /** The selected row, for F2 and Delete in the view (SPEC-SES-02). */
+  get selectedID(): string | undefined {
+    return this.view.selection[0]?.id;
+  }
+
   getChildren(): SessionRow[] {
     return this.current;
   }

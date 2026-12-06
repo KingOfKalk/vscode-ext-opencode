@@ -31,6 +31,8 @@ export const ELEMENT_STATES = {
   'chat.model-label': [],
   'chat.agent': [],
   'chat.agent-label': [],
+  'chat.session-actions': [],
+  'chat.session-actions-icon': [],
   'chat.folder': [],
   'chat.connection': ['connecting', 'disconnected', 'error', 'restricted'],
   'chat.connection-text': [],

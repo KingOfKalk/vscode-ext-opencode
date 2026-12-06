@@ -209,6 +209,29 @@
         "icon": "$(debug-continue)"
       },
       {
+        "command": "opencode.session.rename",
+        "title": "%command.session.rename.title%",
+        "category": "OpenCode",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "opencode.session.delete",
+        "title": "%command.session.delete.title%",
+        "category": "OpenCode",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "opencode.session.compact",
+        "title": "%command.session.compact.title%",
+        "category": "OpenCode",
+        "icon": "$(fold)"
+      },
+      {
+        "command": "opencode.session.actions",
+        "title": "%command.session.actions.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.approvals.show",
         "title": "%command.approvals.show.title%",
         "category": "OpenCode"
@@ -236,6 +259,23 @@
         "key": "ctrl+.",
         "mac": "cmd+.",
         "when": "activeWebviewPanelId == 'opencode.chat'"
+      },
+      {
+        "command": "opencode.session.rename",
+        "key": "f2",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
+        "args": {
+          "selected": true
+        }
+      },
+      {
+        "command": "opencode.session.delete",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
+        "args": {
+          "selected": true
+        }
       }
     ],
     "configuration": {
@@ -421,6 +461,10 @@
         {
           "command": "opencode.chat.continueInterrupted",
           "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.actions",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ],
       "view/item/context": [
@@ -428,6 +472,21 @@
           "command": "opencode.chat.continueInterrupted",
           "when": "view == opencode.sessions && viewItem == session.interrupted",
           "group": "inline"
+        },
+        {
+          "command": "opencode.session.rename",
+          "when": "view == opencode.sessions && viewItem =~ /^session/",
+          "group": "1_modification@1"
+        },
+        {
+          "command": "opencode.session.compact",
+          "when": "view == opencode.sessions && viewItem =~ /^session/",
+          "group": "1_modification@2"
+        },
+        {
+          "command": "opencode.session.delete",
+          "when": "view == opencode.sessions && viewItem =~ /^session/",
+          "group": "1_modification@3"
         }
       ]
     }

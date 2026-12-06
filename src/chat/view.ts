@@ -70,6 +70,10 @@ export interface ViewSource {
   messages(sessionID: string): readonly Message[];
   serverStatus(id: string): ServerStatus;
   retryOf(sessionID: string): RetryInfo | undefined;
+  /** The session compacts now (SPEC-SES-02). */
+  compacting?(sessionID: string): boolean;
+  /** How the compactions of the session went (`SessionStore.compactionOf`). */
+  compactionOf?(sessionID: string): 'ended' | 'failed' | undefined;
   descendants(id: string): { id: string }[];
   permissions(sessionID?: string): readonly PermissionRequest[];
   forms(sessionID?: string): readonly FormRequest[];
@@ -496,6 +500,11 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // starts a parent turn during the watch): "Stopping..." is said once. No Stop shows while
     // nothing works.
     if (input.stopping) view.stopping = true;
+    if (source.compacting?.(sessionID)) view.compacting = true;
+    else {
+      const compaction = source.compactionOf?.(sessionID);
+      if (compaction !== undefined) view.compaction = compaction;
+    }
     const retry = source.retryOf(sessionID);
     if (retry) {
       const now = input.now ?? Date.now();

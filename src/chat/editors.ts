@@ -656,6 +656,14 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
+   * Closes the chat editors of these sessions (SPEC-SES-02: a Delete closes those of the session
+   * and of every session below it); sessions without a chat editor are skipped.
+   */
+  closeSessions(sessionIDs: readonly string[]): void {
+    for (const sessionID of sessionIDs) this.panels.get(sessionID)?.panel.dispose();
+  }
+
+  /**
    * `opencode.chat.copyCode` (SPEC-CHAT-03 AC-1): the code the Copy button sends goes to the
    * clipboard. From the Command Palette or a keybinding, the chat editor copies the code block
    * that has the focus (it sends the code back with this command).

@@ -144,6 +144,28 @@ export const COMMANDS = {
    */
   pendingDismissForm: 'opencode.pending.dismissForm',
   /**
+   * SPEC-SES-02, SPEC-SES-06: renames a session with an input box (argument: a session ID, a row of
+   * the Sessions view, or `{selected: true}` for the selected row; without one, the session of the
+   * active chat editor, else a Quick Pick of the sessions). F2 in the Sessions view.
+   */
+  sessionRename: 'opencode.session.rename',
+  /**
+   * SPEC-SES-02, SPEC-SES-06: deletes a session and the sessions below it after a modal; one that
+   * works is stopped first. Arguments as `sessionRename`. Delete in the Sessions view.
+   */
+  sessionDelete: 'opencode.session.delete',
+  /**
+   * SPEC-SES-02, SPEC-SES-06: compacts a session; refused while it works. Arguments as
+   * `sessionRename`.
+   */
+  sessionCompact: 'opencode.session.compact',
+  /**
+   * SPEC-SES-02, SPEC-CHAT-02: the `...` button of the chat editor's header: a Quick Pick of the
+   * session actions (Rename, Compact, Delete) for the session of a chat editor (argument: its ID),
+   * else the active one.
+   */
+  sessionActions: 'opencode.session.actions',
+  /**
    * SPEC-PERM-09, FR-PERM-13: the saved approvals of the project and the session grants, in a Quick
    * Pick where they are removed (argument: the session ID of a chat editor, for its link; without
    * it, the active chat editor's session, else the workspace). A modal names the count first.

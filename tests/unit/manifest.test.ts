@@ -58,7 +58,7 @@ interface Manifest {
     views: Record<string, { id: string; name: string }[]>;
     viewsWelcome: WelcomeEntry[];
     menus: Record<string, MenuEntry[]>;
-    keybindings?: { command: string; key: string; when?: string; mac?: string }[];
+    keybindings?: { command: string; key: string; when?: string; mac?: string; args?: unknown }[];
   };
 }
 
@@ -189,6 +189,10 @@ describe('commands', () => {
       ['opencode.session.selectAgent', 'Select Agent', 'OpenCode'],
       ['opencode.session.cycleAgent', 'Switch to Next Agent', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
+      ['opencode.session.rename', 'Rename Session', 'OpenCode'],
+      ['opencode.session.delete', 'Delete Session', 'OpenCode'],
+      ['opencode.session.compact', 'Compact Session', 'OpenCode'],
+      ['opencode.session.actions', 'Show Session Actions', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
     ]);
   });
@@ -220,16 +224,21 @@ describe('commands', () => {
       { command: COMMANDS.sessionSelectAgent, when: inChat },
       { command: COMMANDS.sessionCycleAgent, when: inChat },
       { command: COMMANDS.chatContinueInterrupted, when: inChat },
+      { command: COMMANDS.sessionActions, when: inChat },
     ]);
   });
 
-  it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07)', () => {
+  it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07), and Rename, Compact and Delete in the menu of every row (SPEC-SES-02)', () => {
+    const row = `view == ${VIEWS.sessions} && viewItem =~ /^session/`;
     expect(pkg.contributes.menus['view/item/context']).toEqual([
       {
         command: COMMANDS.chatContinueInterrupted,
         when: `view == ${VIEWS.sessions} && viewItem == session.interrupted`,
         group: 'inline',
       },
+      { command: COMMANDS.sessionRename, when: row, group: '1_modification@1' },
+      { command: COMMANDS.sessionCompact, when: row, group: '1_modification@2' },
+      { command: COMMANDS.sessionDelete, when: row, group: '1_modification@3' },
     ]);
     const continueCommand = commands.find((c) => c.command === COMMANDS.chatContinueInterrupted);
     expect(continueCommand?.icon).toBe('$(debug-continue)');
@@ -243,6 +252,20 @@ describe('commands', () => {
       { command: COMMANDS.chatCancel, key: 'escape', when },
       { command: COMMANDS.pendingFocusNext, key: 'ctrl+alt+p', mac: 'cmd+alt+p', when: inChat },
       { command: COMMANDS.sessionCycleAgent, key: 'ctrl+.', mac: 'cmd+.', when: inChat },
+      // SPEC-SES-02: F2 and Delete in the Sessions view act on the selected row.
+      {
+        command: COMMANDS.sessionRename,
+        key: 'f2',
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
+        args: { selected: true },
+      },
+      {
+        command: COMMANDS.sessionDelete,
+        key: 'delete',
+        mac: 'cmd+backspace',
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
+        args: { selected: true },
+      },
     ]);
   });
 

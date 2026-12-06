@@ -54,6 +54,8 @@ Session title, status, model, agent, folder (multi-root workspaces) and the conn
 | `chat.model-label` | Model label | model, for screen readers only | "Model" | – |
 | `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) as it is, also one the lists do not show (another client switched to it). A button that opens the agent picker of the toolbar (`aria-haspopup="listbox"`) when the host sends the pickers, else plain text | – |
 | `chat.agent-label` | Agent label | agent, for screen readers only | "Agent" | – |
+| `chat.session-actions` | Session actions | header line, at the right edge, while the session is known | the `...` button (decision 7.1): runs `opencode.session.actions`, a Quick Pick of Rename, Compact and Delete for this session (SPEC-SES-02); named "Session actions" | – |
+| `chat.session-actions-icon` | Session actions icon | session actions | the ellipsis (`ellipsis`), hidden from screen readers | – |
 | `chat.folder` | Folder | header, multi-root workspaces only | the folder in use (SPEC-INST-12) | – |
 | `chat.connection` | Connection state | header, when not connected | the connection state (SPEC-API-04) | `connecting`, `disconnected`, `error`, `restricted` |
 | `chat.connection-text` | Connection text | connection state | the state in words | – |
@@ -262,9 +264,11 @@ While the session or a subagent works.
 
 ![The input area while two subagents work, with the activity row and its Stop](ui/activity.png)
 
+![The input area while the session compacts: the activity row says "Compacting..."](ui/compacting.png)
+
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work, else "OpenCode is answering"; no live region (the announcers speak) | – |
+| `chat.activity` | Activity row | input area, top, while the session or a subagent works | "Working: read src/a.ts" while a tool call runs, the waiting status while the session waits, "N subagents are working" while only subagents work, "Compacting..." while the session compacts (SPEC-SES-02), else "OpenCode is answering"; no live region (the announcers speak) | – |
 | `chat.activity-dot` | Activity dot | activity row | the running dot, hidden from screen readers | – |
 | `chat.activity-text` | Activity text | activity row | what happens, in words | – |
 | `chat.activity-stop` | Stop (activity) | activity row, at its end, while only subagents work (Send stays) | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected | `stopping` |
@@ -650,6 +654,10 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.pending.deny` | OpenCode: Deny Permission Request | Command Palette in a chat editor, Deny and Deny all of a permission card | denies the request; from the Command Palette the one of the focused card, as its Deny does | – |
 | `command.opencode.pending.submitForm` | OpenCode: Submit Answers | Command Palette in a chat editor, Submit of a form card | sends the answers of the form, as its Submit does (checked first); from the Command Palette those of the focused card, else it focuses the first card (SPEC-PERM-05) | – |
 | `command.opencode.pending.dismissForm` | OpenCode: Dismiss Question | Command Palette in a chat editor, Dismiss of a form card | dismisses the form with the reason typed, if any, as its Dismiss does; from the Command Palette the focused card's, else it focuses the first card (SPEC-PERM-05) | – |
+| `command.opencode.session.rename` | OpenCode: Rename Session | Command Palette, Sessions view row menu, F2 in the Sessions view, the `...` menu of a chat editor | an input box with the title (cleaned: one line, no control or bidi characters; empty and over 200 characters refused as typed); from the Command Palette the active chat editor's session, else a Quick Pick of the sessions (SPEC-SES-02) | – |
+| `command.opencode.session.delete` | OpenCode: Delete Session | Command Palette, Sessions view row menu, Delete in the Sessions view, the `...` menu of a chat editor | a modal that names the title and the number of child sessions; "Stop and Delete" while the session works; closes the chat editors of the session and its children (SPEC-SES-02, FR-SES-11) | – |
+| `command.opencode.session.compact` | OpenCode: Compact Session | Command Palette, Sessions view row menu, the `...` menu of a chat editor | compacts the session; refused while it works; "Compacting..." in the chat editor and a progress Notification until it ended (SPEC-SES-02, FR-SES-06) | – |
+| `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact and Delete for the session of a chat editor (SPEC-SES-02) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
 | `command.opencode.session.selectModel` | OpenCode: Select Model | Command Palette in a chat editor, the model picker | a Quick Pick of the usable models grouped by provider (name, context limit, price per million tokens; the current one marked), then switches the model of the session; applies from the next model step (SPEC-CFG-07) | – |
 | `command.opencode.session.selectAgent` | OpenCode: Select Agent | Command Palette in a chat editor, the agent picker | opens the agent picker of the chat editor; with `{agent}` (the picker's option) switches the session to that agent of the list; applies from the next model step (SPEC-CFG-07) | – |
