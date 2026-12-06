@@ -547,6 +547,41 @@ describe('untrusted sender (overview §3.4)', () => {
     }
   });
 
+  it('SPEC-SES-02: the `...` button of the header is a command of its session and takes no argument', () => {
+    const command = (extra: object = {}) =>
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionActions,
+        ...extra,
+      });
+    expect(WEBVIEW_ACTIONS.sessionActions.needsSession).toBe(true);
+    expect(command()).toMatchObject({ ok: true });
+    for (const extra of [{ text: 'x' }, { block: 'b' }, { mode: 'unattended' }, { request: 'r' }]) {
+      expect(command(extra), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    // Its own session only, one the store has.
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_gone', command: COMMANDS.sessionActions },
+        { sessionID: 'ses_gone', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+    expect(
+      check({ type: 'command', sessionID: 'ses_b', command: COMMANDS.sessionActions }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+    // Rename, Delete and Compact are no webview actions: only the menu runs them.
+    for (const id of [COMMANDS.sessionRename, COMMANDS.sessionDelete, COMMANDS.sessionCompact]) {
+      expect(check({ type: 'command', sessionID: 'ses_a', command: id })).toEqual({
+        ok: false,
+        reason: 'command-not-allowed',
+      });
+    }
+  });
+
   it('approval mode (SPEC-PERM-04): `asConfigured` or `unattended`, with the picker only, for its own known session', () => {
     const mode = (value: unknown, command: string = COMMANDS.sessionSetApprovalMode) =>
       check({ type: 'command', sessionID: 'ses_a', command, mode: value, extra: 1 });

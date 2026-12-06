@@ -213,6 +213,34 @@ describe('ChatEditors', () => {
       expect(patches(panel()).at(-1)?.session).toMatchObject({ presence: 'known', title: 'New' });
     });
 
+    it('SPEC-SES-02: closeSessions closes the chat editors of the sessions named, and only those', async () => {
+      await openers.open('ses_a');
+      await openers.open('ses_b');
+      editors.closeSessions([]);
+      expect(panel(0).disposed).toBe(false);
+      expect(panel(1).disposed).toBe(false);
+      // 1, and one without a chat editor.
+      editors.closeSessions(['ses_a', 'ses_without_editor']);
+      expect(panel(0).disposed).toBe(true);
+      expect(panel(1).disposed).toBe(false);
+      expect(editors.sessionIDs).toEqual(['ses_b']);
+      editors.closeSessions(['ses_a', 'ses_b']);
+      expect(panel(1).disposed).toBe(true);
+      expect(editors.sessionIDs).toEqual([]);
+    });
+
+    it('SPEC-SES-02: the `...` button runs the session actions command with the session ID', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({
+        type: 'command',
+        command: COMMANDS.sessionActions,
+        sessionID: 'ses_a',
+      });
+      await settle();
+      expect(mock.executed).toContainEqual([COMMANDS.sessionActions, 'ses_a']);
+    });
+
     it('Close from the Command Palette closes the active chat editor', async () => {
       await openers.open('ses_a');
       await openers.open('ses_b');

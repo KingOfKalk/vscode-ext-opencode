@@ -39,5 +39,9 @@
   "command.session.setApprovalMode.title": "Set Approval Mode",
   "command.instance.stop.title": "Stop Server",
   "command.instance.restart.title": "Restart Server",
-  "command.chat.continueInterrupted.title": "Continue Interrupted Session"
+  "command.chat.continueInterrupted.title": "Continue Interrupted Session",
+  "command.session.rename.title": "Rename Session",
+  "command.session.delete.title": "Delete Session",
+  "command.session.compact.title": "Compact Session",
+  "command.session.actions.title": "Show Session Actions"
 }

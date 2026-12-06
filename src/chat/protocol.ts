@@ -51,8 +51,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * without it.
  * Still 3 with the whole command of a shell card (`ViewPending.commands`, `ViewCommand`, the
  * strings of `PermissionStrings` for it; SPEC-PERM-02, #138): no release had 3 without it.
+ * 4: the `...` button of the header (`WEBVIEW_ACTIONS.sessionActions`, `ChatStrings.sessionActions`)
+ * and "Compacting..." (`ViewSession.compacting`, `ChatStrings.compacting`; SPEC-SES-02): a webview of
+ * 3 has no button, and a host of 3 drops its command and sends no strings for it.
  */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 /** The approval mode of a session (SPEC-PERM-04): `ApprovalMode` of permissions/modes.ts. */
 export type ViewApprovalMode = 'asConfigured' | 'unattended';
@@ -157,6 +160,10 @@ export interface ChatStrings {
   stop: string;
   /** A Stop is under way: the label of the Stop buttons, and its announcement (SPEC-CHAT-07). */
   stopping: string;
+  /** "Compacting...": the activity row while the session compacts (SPEC-SES-02). */
+  compacting: string;
+  /** The accessible name and the tooltip of the `...` button of the header (SPEC-SES-02). */
+  sessionActions: string;
   /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
   subagentWorking: string;
   subagentsWorking: string;
@@ -462,6 +469,11 @@ export interface ViewSession {
    * does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
    */
   stopping?: true;
+  /**
+   * The session compacts (`session.compaction.started` until it ends, by Compact, the TUI or
+   * OpenCode itself): the activity row says "Compacting..." (SPEC-SES-02). Never set means no.
+   */
+  compacting?: true;
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
   retry?: ViewRetry;
   /**
@@ -1315,6 +1327,15 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.approval-option'],
     needsSession: true,
     arg: 'mode',
+  },
+  /**
+   * The `...` button of the header (SPEC-SES-02, decision 7.1): a Quick Pick of the session
+   * actions, which runs the commands Rename, Compact and Delete.
+   */
+  sessionActions: {
+    command: COMMANDS.sessionActions,
+    elements: ['chat.session-actions'],
+    needsSession: true,
   },
 } as const satisfies Record<string, WebviewAction>;
 

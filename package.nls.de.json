@@ -39,5 +39,9 @@
   "command.session.setApprovalMode.title": "Freigabemodus festlegen",
   "command.instance.stop.title": "Server beenden",
   "command.instance.restart.title": "Server neu starten",
-  "command.chat.continueInterrupted.title": "Unterbrochene Sitzung fortsetzen"
+  "command.chat.continueInterrupted.title": "Unterbrochene Sitzung fortsetzen",
+  "command.session.rename.title": "Sitzung umbenennen",
+  "command.session.delete.title": "Sitzung löschen",
+  "command.session.compact.title": "Sitzung komprimieren",
+  "command.session.actions.title": "Sitzungsaktionen anzeigen"
 }

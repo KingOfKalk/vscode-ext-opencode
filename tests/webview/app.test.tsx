@@ -170,8 +170,10 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
-    // Retry, the history, the Thinking and the tool block in it, the input box, Send.
+    // The `...` button of the header (SPEC-SES-02), Retry, the history, the Thinking and the tool
+    // block in it, the input box, Send.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
+      'BUTTON',
       'BUTTON',
       'log',
       'BUTTON',
@@ -180,7 +182,8 @@ describe('chat editor webview', () => {
       'BUTTON',
     ]);
     expect(focusable.every((element) => element.tabIndex === 0)).toBe(true);
-    expect(focusable[0]?.textContent).toBe('Retry');
+    expect(focusable[0]?.getAttribute('aria-label')).toBe('Session actions');
+    expect(focusable[1]?.textContent).toBe('Retry');
   });
 
   it('runs a contributed command for every button (FR-UI-01)', async () => {
@@ -486,6 +489,45 @@ describe('chat editor webview', () => {
     );
   });
 
+  it('SPEC-SES-02: the header has a `...` button that runs the session actions command; the activity row says "Compacting..."', async () => {
+    await run(init({ messages: [] }));
+    const button = screen.getByRole('button', { name: 'Session actions' });
+    expect(button.getAttribute('data-oc-id')).toBe('chat.session-actions');
+    expect(button.getAttribute('title')).toBe('Session actions');
+    // The icon is decoration: the name comes from the label.
+    expect(button.textContent).toBe('');
+    expect(button.closest('[data-oc-id="chat.header-line"]')).not.toBeNull();
+    posted = [];
+    fireEvent.click(button);
+    expect(posted).toEqual([
+      { type: 'command', command: WEBVIEW_ACTIONS.sessionActions.command, sessionID: 'ses_a' },
+    ]);
+    // Working on something else: the usual text.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true, compacting: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'Compacting...',
+    );
+    // 0: a session that is not known yet has no actions.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, presence: 'loading' },
+    });
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
+  });
+
   it('shows the connection state when not connected, and "This session was deleted." with Close', async () => {
     await run(
       init({
@@ -498,12 +540,17 @@ describe('chat editor webview', () => {
       'OpenCode connecting',
       'Not connected to OpenCode. Your message is kept.',
     ]);
-    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual(['Send']);
+    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual([
+      '',
+      'Send',
+    ]);
     await host({
       type: 'patch',
       protocol: PROTOCOL,
       session: { ...init().session, presence: 'deleted' },
     });
+    // A deleted session has no actions any more.
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('This session was deleted.');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('log')).toBeNull();

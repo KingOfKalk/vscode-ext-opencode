@@ -62,12 +62,12 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 | --- | --- | --- |
 | New session | Sessions view title bar (`view/title`, `+` icon), command `opencode.session.new`, `/new` | `POST /api/session` `{location: {directory}, agent?, model?}` then open the chat editor |
 | Open | row click, command `opencode.session.open` (Quick Pick) | none |
-| Rename | row context menu, F2 in the view, chat editor title click | `PATCH /api/session/{sessionID}` `{title}` |
-| Delete | row context menu, Delete key in the view | `DELETE /api/session/{sessionID}` after confirmation |
-| Compact | row context menu, chat editor header menu, `/compact` | `POST /api/session/{sessionID}/compact` |
+| Rename | row context menu, F2 in the view, the `...` menu of the chat editor, `opencode.session.rename` | `PATCH /api/session/{sessionID}` `{title}` |
+| Delete | row context menu, Delete key in the view, the `...` menu of the chat editor, `opencode.session.delete` | `DELETE /api/session/{sessionID}` after confirmation |
+| Compact | row context menu, the `...` menu of the chat editor, `opencode.session.compact`, `/compact` | `POST /api/session/{sessionID}/compact` |
 
 - **Delete confirmation (FR-SES-11):** a modal warning "Delete session "<title>"? Its messages and child sessions are deleted too. Files are not changed." with "Delete" and "Cancel". Open chat editors of the session and its children close after deletion.
-- Delete and compact are disabled while the session works (OpenCode rejects with `SessionBusyError` otherwise).
+- **While the session works (probed, P7):** OpenCode does not reject a Delete (no `SessionBusyError`, no 409): it interrupts the turn (`session.execution.interrupted`, reason `user`) and deletes the session. The extension therefore asks "Stop and Delete" and stops the session and its subagents first (SPEC-SUB-05), so the stop is the extension's own, visible and complete. A Compact of a working session only queues in OpenCode's inbox, so the extension refuses it ("OpenCode is still working on this session. Wait for it or stop it.") and the menu entry carries the hint "Not while the session works".
 - Extension points: FR-SES-03 fork (Should) adds "Fork from here" on user messages (`POST .../fork {before}`); FR-SES-07 export/import (Could) uses the experimental routes.
 
 **Acceptance criteria**
@@ -75,6 +75,21 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 - AC-1 Given the user clicks `+` in the Sessions view title bar, then a new session is created and its chat editor opens with focus in the input.
 - AC-2 Given the user deletes a session, then a modal asks first; "Cancel" keeps it.
 - AC-3 Given a long session, when the user runs Compact, then the chat editor shows compaction progress and the context fill drops afterwards.
+- AC-4 Given the user runs Rename, then an input box shows the current title selected; Enter sends the cleaned title, Escape changes nothing. An empty title (also one of only spaces or control characters) and one over 200 characters are refused as typed, with the reason under the input.
+- AC-5 Given a session with 0, 1 or n child sessions, when the user deletes it, then the modal names its title and the number of child sessions, and after "Delete" the session, its children and the chat editors of all of them are gone.
+- AC-6 Given a session that works, when the user chooses Delete, then the modal says it is stopped first and offers "Stop and Delete"; the session is stopped with its subagents, then deleted.
+- AC-7 Given a session that works, when the user runs Compact, then nothing is sent and a warning says to wait or stop.
+- AC-8 Given a session with a 10,000-character title (set in the TUI), then Rename shows it as one line, and the modal and the Notification show it cut after 80 characters.
+
+**How v0.4.0 builds it** (`src/sessions/manage.ts`, `manageCommands.ts`, `src/chat/actions.ts`):
+
+- **Commands:** `opencode.session.rename`, `.delete`, `.compact` (SPEC-SES-06) take a session ID (the chat editor), a row of the Sessions view (its context menu), `{selected: true}` (F2 and Delete in the view, mac: Cmd+Backspace) or nothing: then the active chat editor's session, else a Quick Pick of the sessions ("There are no sessions yet." for none). A session that is gone says "This session was deleted."
+- **The `...` button:** the header of the chat editor has a button `chat.session-actions` ("Session actions") at its right edge, while the session is known. It posts the webview action `sessionActions` (protocol 4), which runs `opencode.session.actions`: a Quick Pick of the entries of `SESSION_ACTIONS` (Rename, Compact, Delete), each a command that takes the session ID. Another feature adds its entry to that array. Decision 7.1 asked for a menu at the button; a webview cannot draw above its own bounds and the extension keeps its pickers in the host, so the menu is a Quick Pick (no new focus trap, themed and accessible by default).
+- **Rename:** `SessionManager.rename` cleans the title (one line: control characters, bidi marks and other format characters out, runs of white space one space, lone surrogates replaced), refuses an empty or over-200-character result, sends nothing for an unchanged title, and `PATCH`es otherwise. OpenCode answers 204 and changes nothing for `""` and `null` (probed), which would look like a success, so the check is the extension's. A title longer than 200 is possible in OpenCode (probed with 10,000 and 2,000,000 characters); the limit is a label's, not the API's. The store takes the new title from `session.updated`, also when the TUI renames.
+- **Delete:** `SessionManager.delete` reads the session and its descendants first, stops a working tree (`ChatActionRunner.cancel`, which also stops the subagents), then `DELETE`s. OpenCode deletes the children too and publishes one `session.deleted` for each (probed: a tree of 30 children and a grandchild); a 404 (deleted in the TUI meanwhile) counts as done. The chat editors of the session and its children close (`ChatEditors.closeSessions`). One Delete per session at a time. `ApiClient.deleteSession` is never retried.
+- **Compact:** `ChatActionRunner.compact` shares its compaction wait with "Compact and retry" (SPEC-CHAT-16). The command shows a progress Notification "Compacting "<title>"..." until the compaction ended; the store records `session.compaction.started` in `compacting(sessionID)` (cleared by `.ended`, `.failed`, the end of the execution and a deleted session), and the chat editor's activity row reads "Compacting..." (`ViewSession.compacting`). A failure says "The session was not compacted." with OpenCode's message.
+- **Log:** the actions log their kind and an error's type, never a title (SPEC-PLAT-04).
+- **Tests:** `tests/contract/probes-session-manage.test.ts` (the probes above, on every tested OpenCode), `tests/contract/session-manage.test.ts` (the actions on a real instance: 0, 1 and 30 children, a working session, a TUI rename, a failing and a working compaction), `tests/unit/session-manage*.test.ts` (cleaning, 500 sessions in the Quick Pick, 10,000-character titles), `tests/webview/app.test.tsx` (the button, "Compacting...").
 
 ## SPEC-SES-03 Status Bar item
 

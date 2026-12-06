@@ -385,6 +385,17 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     expect(deleted).not.toHaveProperty('stopping');
   });
 
+  it('SPEC-SES-02: says the session compacts while its compaction runs, not for a deleted session', () => {
+    const store = storeWith('T');
+    expect(viewSession(store, input)).not.toHaveProperty('compacting');
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+    store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'manual' }));
+    expect(viewSession(store, input)).toMatchObject({ busy: true, compacting: true });
+    expect(viewSession(store, { ...input, deleted: true })).not.toHaveProperty('compacting');
+    store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+    expect(viewSession(store, input)).not.toHaveProperty('compacting');
+  });
+
   it('SPEC-CHAT-07: passes on the host flag while a Stop is under way, also while the tree is idle for a moment', () => {
     const store = storeWith('T');
     store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));

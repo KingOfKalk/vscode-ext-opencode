@@ -66,6 +66,8 @@ export function chatStrings(t: Translate): ChatStrings {
     send: t('Send'),
     stop: t('Stop'),
     stopping: t('Stopping...'),
+    compacting: t('Compacting...'),
+    sessionActions: t('Session actions'),
     subagentWorking: t('1 subagent is working'),
     subagentsWorking: t('{0} subagents are working', '{0}'),
     sendBlocked: t('Not connected to OpenCode. Your message is kept.'),

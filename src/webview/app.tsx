@@ -147,6 +147,19 @@ function Header({ state, api }: Props) {
             )}
           </span>
         )}
+        {/* SPEC-SES-02, decision 7.1: Rename, Compact and Delete; the host shows the menu. */}
+        {session.presence === 'known' && (
+          <button
+            {...elementProps('chat.session-actions')}
+            class="oc-icon-button oc-session-actions"
+            type="button"
+            aria-label={strings.sessionActions}
+            title={strings.sessionActions}
+            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.sessionActions)}
+          >
+            <Codicon id="chat.session-actions-icon" name="ellipsis" />
+          </button>
+        )}
       </div>
       {session.folder !== undefined && (
         <div {...elementProps('chat.folder')} class="oc-folder">
@@ -674,7 +687,9 @@ function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
   const subagents = session?.subagents ?? 0;
   if (!session || !strings || (!session.busy && subagents === 0)) return null;
   let text = strings.answering;
-  if (!session.busy) {
+  if (session.compacting) {
+    text = strings.compacting;
+  } else if (!session.busy) {
     text =
       subagents === 1
         ? strings.subagentWorking

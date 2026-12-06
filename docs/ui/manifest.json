@@ -36,6 +36,8 @@
         "chat.model-agent",
         "chat.model-label",
         "chat.retry",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
@@ -96,6 +98,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
@@ -763,6 +767,23 @@
         "chat.stop-icon"
       ]
     },
+    "compacting.png": {
+      "state": "the session compacts",
+      "ids": [
+        "chat.activity",
+        "chat.activity-dot",
+        "chat.activity-text",
+        "chat.input",
+        "chat.input-area",
+        "chat.input-controls",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar",
+        "chat.key-hint",
+        "chat.stop",
+        "chat.stop-icon"
+      ]
+    },
     "input-bar.png": {
       "state": "an idle session with a draft",
       "ids": [
@@ -860,6 +881,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.permission-note",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
@@ -947,6 +970,8 @@
         "chat.model-agent",
         "chat.model-label",
         "chat.pending-announcer",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
@@ -1021,6 +1046,8 @@
         "chat.permission-patterns-label",
         "chat.permission-save",
         "chat.permission-session-hint",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",

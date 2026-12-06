@@ -140,6 +140,14 @@ export interface FakeStatusBarItem {
   dispose(): void;
 }
 
+export interface InputBoxOptions {
+  title?: string;
+  prompt?: string;
+  value?: string;
+  valueSelection?: [number, number];
+  validateInput?: (value: string) => string | undefined | Promise<string | undefined>;
+}
+
 export const mock = {
   logLevel: 3,
   trusted: true,
@@ -162,6 +170,12 @@ export const mock = {
   pick: undefined as ((items: unknown[]) => unknown) | undefined,
   /** The options and items of every `showQuickPick`. */
   quickPicks: [] as { items: unknown[]; options: unknown }[],
+  /** What the user types in `showInputBox`: given its options, the text, or undefined for Escape. */
+  input: undefined as ((options: InputBoxOptions) => string | undefined) | undefined,
+  /** The options of every `showInputBox`. */
+  inputBoxes: [] as InputBoxOptions[],
+  /** The options of every `withProgress`. */
+  progresses: [] as unknown[],
   notifications: [] as { kind: 'error' | 'warning' | 'info'; message: string; items: string[] }[],
   terminals: [] as FakeTerminal[],
   /** Listeners of `workspace.onDidChangeWorkspaceFolders`. */
@@ -228,6 +242,9 @@ export const mock = {
     mock.pick = undefined;
     mock.answer = undefined;
     mock.quickPicks.length = 0;
+    mock.input = undefined;
+    mock.inputBoxes.length = 0;
+    mock.progresses.length = 0;
     mock.notifications.length = 0;
     mock.terminals.length = 0;
     mock.terminalClosed.dispose();
@@ -317,6 +334,14 @@ export const window = {
   showQuickPick: (items: unknown[], options: unknown) => {
     mock.quickPicks.push({ items, options });
     return Promise.resolve(mock.pick?.(items));
+  },
+  showInputBox: (options: InputBoxOptions) => {
+    mock.inputBoxes.push(options);
+    return Promise.resolve(mock.input?.(options));
+  },
+  withProgress: <T>(options: unknown, task: () => Promise<T>): Promise<T> => {
+    mock.progresses.push(options);
+    return task();
   },
   showTextDocument: (document: { language?: string; content?: string }) => {
     mock.shownDocuments.push(document);
@@ -436,6 +461,8 @@ export class Uri {
     return this.fsPath;
   }
 }
+
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
 
 export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2 } as const;
 

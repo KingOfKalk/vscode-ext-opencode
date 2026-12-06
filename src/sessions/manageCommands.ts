@@ -1,0 +1,243 @@
+// The commands Rename, Delete and Compact (SPEC-SES-02, SPEC-SES-06) and the menu of the chat
+// editor's `...` button. What they do is in manage.ts and chat/actions.ts; this file connects it to
+// the VS Code API: the input box, the modal, the progress Notification and the Quick Picks.
+import * as vscode from 'vscode';
+import { isRecord } from '../api/json';
+import type { ActionOutcome } from '../chat/actions';
+import { COMMANDS } from '../ids';
+import type { Logger } from '../log/logger';
+import type { SessionRow } from '../ui/sessionRows';
+import { escapeCodicons } from './commands';
+import { checkTitle, MAX_TITLE_LENGTH, type SessionManager, type SessionPlan } from './manage';
+
+const t = vscode.l10n.t;
+
+export interface ManageCommandDeps {
+  manager: SessionManager;
+  /** `ChatActionRunner.compact`. */
+  compact(sessionID: string): Promise<ActionOutcome>;
+  logger: Logger;
+  /** The rows of the Sessions view, in its order. */
+  rows(): readonly SessionRow[];
+  /** The session of the active chat editor. */
+  activeSessionID(): string | undefined;
+  /** The selected row of the Sessions view. */
+  selectedSessionID(): string | undefined;
+  /** Closes the chat editors of these sessions. */
+  closeChats(sessionIDs: readonly string[]): void;
+}
+
+/** One entry of the menu of the chat editor's `...` button. */
+export interface SessionAction {
+  /** The command it runs, with the session ID. */
+  command: string;
+  /** The codicon in front of the label. */
+  icon: string;
+  /** The label, localized. */
+  label(): string;
+  /** A hint right of the label while the action is not offered now; the entry is still listed. */
+  unavailable?(plan: SessionPlan): string | undefined;
+}
+
+/**
+ * The entries of the `...` menu, in order (decision 7.1). Another feature adds its entry here: a
+ * command that takes the session ID, and a label.
+ */
+export const SESSION_ACTIONS: readonly SessionAction[] = [
+  { command: COMMANDS.sessionRename, icon: 'edit', label: () => t('Rename...') },
+  {
+    command: COMMANDS.sessionCompact,
+    icon: 'fold',
+    label: () => t('Compact'),
+    unavailable: (plan) => (plan.busy ? t('Not while the session works') : undefined),
+  },
+  { command: COMMANDS.sessionDelete, icon: 'trash', label: () => t('Delete...') },
+];
+
+export function registerManageCommands(deps: ManageCommandDeps): vscode.Disposable[] {
+  return [
+    vscode.commands.registerCommand(COMMANDS.sessionRename, (target?: unknown) =>
+      rename(deps, target),
+    ),
+    vscode.commands.registerCommand(COMMANDS.sessionDelete, (target?: unknown) =>
+      remove(deps, target),
+    ),
+    vscode.commands.registerCommand(COMMANDS.sessionCompact, (target?: unknown) =>
+      compact(deps, target),
+    ),
+    vscode.commands.registerCommand(COMMANDS.sessionActions, (sessionID?: unknown) =>
+      showActions(deps, sessionID),
+    ),
+  ];
+}
+
+/**
+ * The session a command acts on, by what it was given: a session ID (the chat editor's button), a
+ * row of the Sessions view (its context menu: `{id}`), `{selected: true}` (F2 and Delete in the
+ * view: the selected row); nothing (the Command Palette): the active chat editor's session, else a
+ * Quick Pick of the sessions. Anything else, an empty ID included, acts on nothing.
+ */
+async function targetOf(
+  deps: ManageCommandDeps,
+  target: unknown,
+  placeholder: string,
+): Promise<string | undefined> {
+  if (typeof target === 'string') return target === '' ? undefined : target;
+  if (isRecord(target)) {
+    if (typeof target.id === 'string' && target.id !== '') return target.id;
+    return target.selected === true ? deps.selectedSessionID() : undefined;
+  }
+  if (target !== undefined) return undefined;
+  const active = deps.activeSessionID();
+  if (active !== undefined) return active;
+  const rows = deps.rows();
+  if (rows.length === 0) {
+    void vscode.window.showInformationMessage(t('There are no sessions yet.'));
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(
+    rows.map((row) => ({
+      // A title like "$(rocket) x" would draw an icon: escape the codicon syntax.
+      label: `$(${row.icon}) ${escapeCodicons(row.label)}`,
+      description: row.description,
+      detail: row.statusText,
+      id: row.id,
+    })),
+    { placeHolder: placeholder, matchOnDescription: true },
+  );
+  return picked?.id;
+}
+
+function gone(): void {
+  void vscode.window.showInformationMessage(t('This session was deleted.'));
+}
+
+/** SPEC-SES-02 Rename: an input box with the title; an empty or too long title is refused as typed. */
+async function rename(deps: ManageCommandDeps, target: unknown): Promise<void> {
+  const id = await targetOf(deps, target, t('Select a session to rename'));
+  if (id === undefined) return;
+  if (deps.manager.plan(id) === undefined) {
+    gone();
+    return;
+  }
+  const value = deps.manager.titleOf(id);
+  const input = await vscode.window.showInputBox({
+    title: t('Rename Session'),
+    prompt: t('Enter a new title for the session.'),
+    value,
+    valueSelection: [0, value.length],
+    validateInput: (text) => {
+      const checked = checkTitle(text);
+      if (checked.ok) return undefined;
+      return checked.problem === 'empty'
+        ? t('The title must not be empty.')
+        : t(
+            'The title is too long: {0} characters, {1} at most.',
+            checked.length,
+            MAX_TITLE_LENGTH,
+          );
+    },
+  });
+  // Escape: nothing changes.
+  if (input === undefined) return;
+  const outcome = await deps.manager.rename(id, input);
+  if (outcome.ok) deps.logger.info('Renamed a session');
+  else void vscode.window.showErrorMessage(outcome.error);
+}
+
+/** The text of the delete modal under its question (FR-SES-11). */
+function deleteDetail(plan: SessionPlan): string {
+  const detail =
+    plan.children === 0
+      ? t('Its messages are deleted too. Files are not changed.')
+      : plan.children === 1
+        ? t('Its messages and its 1 child session are deleted too. Files are not changed.')
+        : t(
+            'Its messages and its {0} child sessions are deleted too. Files are not changed.',
+            plan.children,
+          );
+  return plan.busy ? `${detail}\n\n${t('The session is working. It is stopped first.')}` : detail;
+}
+
+/**
+ * SPEC-SES-02 Delete (FR-SES-11): a modal that names the title and the number of child sessions;
+ * "Stop and Delete" while the session works (decision 7.2). The chat editors of the session and of
+ * its children close afterwards.
+ */
+async function remove(deps: ManageCommandDeps, target: unknown): Promise<void> {
+  const id = await targetOf(deps, target, t('Select a session to delete'));
+  if (id === undefined) return;
+  const plan = deps.manager.plan(id);
+  if (plan === undefined) {
+    gone();
+    return;
+  }
+  const label = plan.busy ? t('Stop and Delete') : t('Delete');
+  const answer = await vscode.window.showWarningMessage(
+    t('Delete the session "{0}"?', plan.title),
+    { modal: true, detail: deleteDetail(plan) },
+    label,
+  );
+  if (answer !== label) return;
+  const outcome = await deps.manager.delete(id);
+  if (!outcome.ok) {
+    void vscode.window.showErrorMessage(outcome.error);
+    return;
+  }
+  deps.logger.info(
+    outcome.ids.length === 1
+      ? 'Deleted a session'
+      : `Deleted a session and ${outcome.ids.length - 1} below it`,
+  );
+  deps.closeChats(outcome.ids);
+}
+
+/**
+ * SPEC-SES-02 Compact (FR-SES-06): refused while the session works; else a progress Notification
+ * "Compacting..." until the compaction ended (the chat editor says so too), and an error if it failed.
+ */
+async function compact(deps: ManageCommandDeps, target: unknown): Promise<void> {
+  const id = await targetOf(deps, target, t('Select a session to compact'));
+  if (id === undefined) return;
+  const plan = deps.manager.plan(id);
+  if (plan === undefined) {
+    gone();
+    return;
+  }
+  if (plan.busy) {
+    void vscode.window.showWarningMessage(
+      t('OpenCode is still working on this session. Wait for it or stop it.'),
+    );
+    return;
+  }
+  const outcome = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: t('Compacting "{0}"...', plan.title),
+    },
+    () => deps.compact(id),
+  );
+  if (outcome.ok) deps.logger.info('Compacted a session');
+  else void vscode.window.showErrorMessage(outcome.error);
+}
+
+/** The menu of the chat editor's `...` button (decision 7.1): a Quick Pick of {@link SESSION_ACTIONS}. */
+async function showActions(deps: ManageCommandDeps, sessionID: unknown): Promise<void> {
+  const id = typeof sessionID === 'string' ? sessionID : deps.activeSessionID();
+  const plan = id === undefined ? undefined : deps.manager.plan(id);
+  if (id === undefined || plan === undefined) {
+    void vscode.window.showInformationMessage(
+      t('Open the chat editor of a session to use its actions.'),
+    );
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(
+    SESSION_ACTIONS.map((action) => ({
+      label: `$(${action.icon}) ${action.label()}`,
+      description: action.unavailable?.(plan),
+      command: action.command,
+    })),
+    { placeHolder: t('Session actions') },
+  );
+  if (picked) await vscode.commands.executeCommand(picked.command, id);
+}
