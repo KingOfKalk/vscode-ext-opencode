@@ -1,0 +1,387 @@
+// Context items on the host (SPEC-CHAT-09, FR-CTX-01, -05, -07; #168): the chips Send to OpenCode,
+// the `+` of the input box and Fix with OpenCode add, and the check before a message with chips is
+// sent. No VS Code API: the glue is chat/contextCommands.ts, the tests drive this with fakes.
+//
+// An item names a file, a folder or lines of a file by its `file:` URI, or a subagent by name. The
+// host checks an item when it adds it and again when the message is sent: the webview renders model
+// output, so the items it sends back are untrusted (overview §3.4), and a file may have changed
+// since. A file, folder or lines go to OpenCode only if all of this holds:
+// 1. Its URI is a `file:` URI of this computer (`fileURLToPath`: no host, no other scheme).
+// 2. The resolver of the clickable file paths (chat/files.ts, SPEC-CHAT-12) finds it in a workspace
+//    folder: walked one segment at a time from the folder's real path, a link followed only to a
+//    target in a workspace folder, no UNC or device path, no Windows device name; a file must be a
+//    file, a folder a folder. A workspace folder itself is a folder of the workspace. Nothing here
+//    calls `realpath` on the path.
+// 3. A file is at most `MAX_CONTEXT_FILE_BYTES` on disk and the files of one message at most
+//    `MAX_CONTEXT_BYTES` together; a folder has at most `MAX_FOLDER_ENTRIES` entries. OpenCode caps
+//    neither: it attaches a file whole (its content in the inbox event and the stored message, which
+//    a file past 24 MB makes larger than the event stream takes, api/sse.ts) and a folder as the list
+//    of all its entries (contract probes "SPEC-CHAT-09 (#168)").
+// 4. A file or lines whose editor has unsaved changes are sent as text in the prompt, after the
+//    user's text, in a fenced block naming the path and lines (OpenCode reads the file on disk); the
+//    size cap counts that text. Retry sends the files of the message again by URI (`inline: false`).
+// What is sent is the checked path, as `pathToFileURL` writes it, with `?start=&end=` for lines (the
+// probes pin that OpenCode reads such URIs with spaces, non-ASCII, `#`, `%` and `?` in names). An
+// error names the item by its label, cut and with hidden characters escaped (ui/safeText.ts).
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { Translate } from '../instance/messages';
+import type { UserFile } from '../store/model';
+import { notifyText } from '../ui/safeText';
+import { type ContextItem, MAX_PROMPT_LENGTH } from './protocol';
+
+/** A file sent as context is at most this large on disk, or as unsaved text (1 MiB). */
+export const MAX_CONTEXT_FILE_BYTES = 1024 * 1024;
+
+/** The files of one message are at most this large together (4 MiB). */
+export const MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
+
+/** A folder sent as context has at most this many entries (OpenCode lists every one). */
+export const MAX_FOLDER_ENTRIES = 10_000;
+
+/** OpenCode's type of a folder attachment (contract probe "SPEC-CHAT-09: attaches folders"). */
+export const FOLDER_MIME = 'application/x-directory';
+
+/** What the checks need of the file system: the resolver of chat/files.ts, `stat`, `opendir`. */
+export interface ContextFileSystem {
+  /**
+   * The checked path of `path` if it is a file (or a folder) in a workspace folder (rule 2), else
+   * undefined. Never throws.
+   */
+  check(path: string, kind: 'file' | 'folder'): Promise<string | undefined>;
+  /** The size of a file in bytes. */
+  size(path: string): Promise<number>;
+  /** The number of entries of a folder, counted up to `max + 1` at most. */
+  entries(path: string, max: number): Promise<number>;
+}
+
+/** What the checks need of VS Code. */
+export interface ContextHost extends ContextFileSystem {
+  /** The text of the editor of the file at `path` if it has unsaved changes, else undefined. */
+  unsaved(path: string): string | undefined;
+  /** The path as the user knows it: relative to its workspace folder (with its name in a multi-root). */
+  relative(path: string): string;
+  t: Translate;
+}
+
+/** What is added as a chip, before it is checked. */
+export interface ContextCandidate {
+  kind: 'file' | 'folder' | 'selection';
+  /** The file system path (VS Code's `fsPath`). */
+  path: string;
+  /** Of a selection: the first and last line, from 1. */
+  start?: number;
+  end?: number;
+}
+
+/** A checked item: the chip, or why it is none. */
+export type ContextCheck = { ok: true; item: ContextItem } | { ok: false; error: string };
+
+/** What a message with chips sends: the text with unsaved files appended, the files, the agents. */
+export type PreparedContext =
+  | { ok: true; text: string; files: { uri: string }[]; agents: { name: string }[] }
+  | { ok: false; error: string };
+
+/** The path of a `file:` URI on this computer; undefined for anything else (rule 1). */
+export function pathOfFileUri(uri: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'file:') return undefined;
+  url.search = '';
+  url.hash = '';
+  try {
+    return fileURLToPath(url);
+  } catch {
+    // A host on POSIX, an encoded `/`, a relative path on Windows.
+    return undefined;
+  }
+}
+
+/** The URI OpenCode gets for a checked path, with the lines of a selection. */
+export function contextUri(path: string, lines?: { start: number; end: number }): string {
+  const uri = pathToFileURL(path).href;
+  return lines ? `${uri}?start=${String(lines.start)}&end=${String(lines.end)}` : uri;
+}
+
+/** How an item is named in an error: its label, cut and with hidden characters escaped. */
+const named = (item: { label: string }) => notifyText(item.label);
+
+/** Megabytes in an error. */
+const megabytes = (bytes: number) => String(bytes / (1024 * 1024));
+
+/** The checked path of an item's file or folder, or why there is none (rules 1 and 2). */
+async function checkedPath(
+  item: { kind: 'file' | 'folder' | 'selection'; uri: string; label: string },
+  host: ContextHost,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const { t } = host;
+  const path = pathOfFileUri(item.uri);
+  const checked =
+    path === undefined
+      ? undefined
+      : await host.check(path, item.kind === 'folder' ? 'folder' : 'file').catch(() => undefined);
+  if (checked === undefined) {
+    return {
+      ok: false,
+      error: t(
+        '{0} is no file or folder in the workspace. Only those can be sent to OpenCode.',
+        named(item),
+      ),
+    };
+  }
+  return { ok: true, path: checked };
+}
+
+/** Rule 3 for a file: its size, or why it is too large. */
+async function fileSize(
+  path: string,
+  item: { label: string },
+  host: ContextHost,
+): Promise<{ ok: true; bytes: number } | { ok: false; error: string }> {
+  const { t } = host;
+  let bytes: number;
+  try {
+    bytes = await host.size(path);
+  } catch {
+    return {
+      ok: false,
+      error: t(
+        '{0} is no file or folder in the workspace. Only those can be sent to OpenCode.',
+        named(item),
+      ),
+    };
+  }
+  if (bytes > MAX_CONTEXT_FILE_BYTES) {
+    return {
+      ok: false,
+      error: t(
+        '{0} is larger than {1} MB. Send some lines of it instead.',
+        named(item),
+        megabytes(MAX_CONTEXT_FILE_BYTES),
+      ),
+    };
+  }
+  return { ok: true, bytes };
+}
+
+/** Rule 3 for a folder: at most `MAX_FOLDER_ENTRIES` entries. */
+async function folderFits(
+  path: string,
+  item: { label: string },
+  host: ContextHost,
+): Promise<string | undefined> {
+  const { t } = host;
+  let count: number;
+  try {
+    count = await host.entries(path, MAX_FOLDER_ENTRIES);
+  } catch {
+    return t(
+      '{0} is no file or folder in the workspace. Only those can be sent to OpenCode.',
+      named(item),
+    );
+  }
+  return count > MAX_FOLDER_ENTRIES
+    ? t(
+        '{0} has more than {1} entries. Send a folder inside it instead.',
+        named(item),
+        MAX_FOLDER_ENTRIES.toLocaleString('en'),
+      )
+    : undefined;
+}
+
+/**
+ * The chip of a file, folder or selection being added (rules 1 to 3): its label is the path
+ * relative to its workspace folder (a folder's ends with `/`), `unsaved` set while its editor has
+ * unsaved changes. A selection of a file with unsaved changes is not refused for the size of the file
+ * on disk: its text is what is sent.
+ */
+export async function contextItemFor(
+  candidate: ContextCandidate,
+  host: ContextHost,
+): Promise<ContextCheck> {
+  const { kind } = candidate;
+  const shown = host.relative(candidate.path);
+  const probe = {
+    kind,
+    uri: contextUri(candidate.path),
+    label: kind === 'folder' ? `${shown}/` : shown,
+  };
+  const found = await checkedPath(probe, host);
+  if (!found.ok) return found;
+  const label = host.relative(found.path);
+  const uri = contextUri(found.path);
+  if (kind === 'folder') {
+    const error = await folderFits(found.path, probe, host);
+    if (error !== undefined) return { ok: false, error };
+    return { ok: true, item: { kind, uri, label: label.endsWith('/') ? label : `${label}/` } };
+  }
+  const unsaved = host.unsaved(found.path);
+  const size =
+    unsaved === undefined
+      ? await fileSize(found.path, probe, host)
+      : unsavedSize(unsaved, candidate, probe, host);
+  if (!size.ok) return size;
+  const badge = unsaved === undefined ? {} : { unsaved: true as const };
+  if (kind === 'file') return { ok: true, item: { kind, uri, label, ...badge } };
+  const start = Math.max(1, candidate.start ?? 1);
+  const end = Math.max(start, candidate.end ?? start);
+  return { ok: true, item: { kind, uri, label, start, end, ...badge } };
+}
+
+/** The lines `start` to `end` (from 1) of a text; the whole text without them. */
+function linesOf(text: string, lines?: { start: number; end: number }): string {
+  if (!lines) return text;
+  return text
+    .split('\n')
+    .slice(lines.start - 1, lines.end)
+    .join('\n');
+}
+
+/** Rule 3 for unsaved text: its UTF-8 size. */
+function unsavedSize(
+  text: string,
+  lines: { start?: number; end?: number },
+  item: { label: string },
+  host: ContextHost,
+): { ok: true; bytes: number } | { ok: false; error: string } {
+  const range =
+    lines.start === undefined ? undefined : { start: lines.start, end: lines.end ?? lines.start };
+  const bytes = Buffer.byteLength(linesOf(text, range), 'utf8');
+  if (bytes > MAX_CONTEXT_FILE_BYTES) {
+    return {
+      ok: false,
+      error: host.t(
+        '{0} is larger than {1} MB. Send some lines of it instead.',
+        named(item),
+        megabytes(MAX_CONTEXT_FILE_BYTES),
+      ),
+    };
+  }
+  return { ok: true, bytes };
+}
+
+/** A fence one backtick longer than the longest run of backticks in `text`, at least three. */
+function fenceFor(text: string): string {
+  let longest = 0;
+  for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+/** The block of an unsaved file or lines in the prompt: its path and lines, then a fenced block. */
+export function unsavedBlock(
+  path: string,
+  text: string,
+  lines?: { start: number; end: number },
+): string {
+  const where = lines
+    ? `${path}:${String(lines.start)}-${String(lines.end)} (unsaved)`
+    : `${path} (unsaved)`;
+  const fence = fenceFor(text);
+  return `${where}\n${fence}\n${text}\n${fence}`;
+}
+
+/**
+ * The prompt of a message with context items (rules 1 to 4): every item checked again, the files by
+ * their checked URIs, the agents by name, and with `inline` the files and lines with unsaved changes
+ * as text after `text`. The first item that fails ends it: nothing is sent, the error says why.
+ */
+export async function prepareContext(
+  text: string,
+  items: readonly ContextItem[],
+  host: ContextHost,
+  options: { inline: boolean },
+): Promise<PreparedContext> {
+  const { t } = host;
+  const files: { uri: string }[] = [];
+  const agents: { name: string }[] = [];
+  const blocks: string[] = [];
+  let total = 0;
+  for (const item of items) {
+    if (item.kind === 'agent') {
+      agents.push({ name: item.name });
+      continue;
+    }
+    const found = await checkedPath(item, host);
+    if (!found.ok) return found;
+    if (item.kind === 'folder') {
+      const error = await folderFits(found.path, item, host);
+      if (error !== undefined) return { ok: false, error };
+      files.push({ uri: contextUri(found.path) });
+      continue;
+    }
+    const lines = item.kind === 'selection' ? { start: item.start, end: item.end } : undefined;
+    const unsaved = options.inline ? host.unsaved(found.path) : undefined;
+    const size =
+      unsaved === undefined
+        ? await fileSize(found.path, item, host)
+        : unsavedSize(unsaved, lines ?? {}, item, host);
+    if (!size.ok) return size;
+    total += size.bytes;
+    if (total > MAX_CONTEXT_BYTES) {
+      return {
+        ok: false,
+        error: t(
+          'The files of this message are larger than {0} MB together. Remove some of them.',
+          megabytes(MAX_CONTEXT_BYTES),
+        ),
+      };
+    }
+    if (unsaved === undefined) files.push({ uri: contextUri(found.path, lines) });
+    else blocks.push(unsavedBlock(host.relative(found.path), linesOf(unsaved, lines), lines));
+  }
+  const sent = blocks.length === 0 ? text : `${text}\n\n${blocks.join('\n\n')}`;
+  if (sent.length > MAX_PROMPT_LENGTH) {
+    return {
+      ok: false,
+      error: t(
+        'The message with the unsaved files as text is too long: {0} characters at most.',
+        MAX_PROMPT_LENGTH,
+      ),
+    };
+  }
+  return { ok: true, text: sent, files, agents };
+}
+
+/** A line of a stored URI's `start` or `end`, if it is one. */
+function lineParam(value: string | null): number | undefined {
+  if (value === null || !/^[1-9][0-9]{0,8}$/.test(value)) return undefined;
+  return Number(value);
+}
+
+/**
+ * The context items of a stored user message (F11), for Retry (SPEC-CHAT-16): each file by its URI
+ * (a folder by its type, lines by `?start=&end=`), each agent by name. A URI that is no `file:` URI
+ * stays one that the check refuses, so Retry says why instead of sending less.
+ */
+export function storedContextItems(
+  files: readonly UserFile[] = [],
+  agents: readonly string[] = [],
+): ContextItem[] {
+  const items: ContextItem[] = [];
+  for (const file of files) {
+    let url: URL | undefined;
+    try {
+      url = new URL(file.uri);
+    } catch {
+      url = undefined;
+    }
+    const start = lineParam(url?.searchParams.get('start') ?? null);
+    const end = lineParam(url?.searchParams.get('end') ?? null);
+    let uri = file.uri;
+    if (url) {
+      url.search = '';
+      url.hash = '';
+      uri = url.href;
+    }
+    const label = file.name ?? file.uri;
+    if (file.mime === FOLDER_MIME) items.push({ kind: 'folder', uri, label });
+    else if (start !== undefined && end !== undefined && end >= start) {
+      items.push({ kind: 'selection', uri, label, start, end });
+    } else items.push({ kind: 'file', uri, label });
+  }
+  for (const name of agents) items.push({ kind: 'agent', name, label: name });
+  return items;
+}

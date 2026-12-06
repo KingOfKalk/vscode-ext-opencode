@@ -27,6 +27,8 @@ import {
 } from './checks';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import {
+  type AddContextMessage,
+  type ContextItem,
   type FormValue,
   type HostMessage,
   PROTOCOL,
@@ -61,7 +63,8 @@ export const PATCH_INTERVAL_MS = 50;
  * host answers each with a failed `result`.
  */
 export interface ChatActions {
-  send(sessionID: string, text: string): Promise<ActionOutcome>;
+  /** With the context items of the chips row (SPEC-CHAT-09), checked again before they go. */
+  send(sessionID: string, text: string, items?: readonly ContextItem[]): Promise<ActionOutcome>;
   cancel(sessionID: string): Promise<ActionOutcome>;
   retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
   compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome>;
@@ -221,6 +224,8 @@ class ChatPanel {
   cardFocusPending: 'next' | 'first' | undefined = undefined;
   /** Drafts of merged chat editors, for the webview once it is ready. */
   readonly draftsPending: string[] = [];
+  /** Chips of Send to OpenCode (SPEC-CHAT-09), for the webview once it is ready. */
+  readonly contextPending: AddContextMessage[] = [];
   /** The panel was closed: nothing is posted to it any more. */
   disposed = false;
   /** Results that came while the webview was hidden: it gets them after its next `init`. */
@@ -286,6 +291,11 @@ export class ChatEditors implements vscode.Disposable {
   private inputContext = false;
   private readonly activeEmitter = new vscode.EventEmitter<string | undefined>();
   private active: string | undefined;
+  /**
+   * The sessions of the open chat editors, the most recently active first (SPEC-CHAT-09): where Send
+   * to OpenCode adds its chips.
+   */
+  private readonly recent: string[] = [];
   /** The session of the active chat editor changed (undefined: no chat editor is active). */
   readonly onDidChangeActiveSession = this.activeEmitter.event;
   private readonly openEmitter = new vscode.EventEmitter<void>();
@@ -318,6 +328,11 @@ export class ChatEditors implements vscode.Disposable {
       ),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
+      ),
+      // SPEC-CHAT-09: the chat editor drops the chip named in `{block}`, else the focused or last one.
+      vscode.commands.registerCommand(
+        COMMANDS.chatRemoveContext,
+        (sessionID?: unknown, args?: unknown) => this.run('removeContext', sessionID, args),
       ),
       // SPEC-CHAT-05: the chat editor posts its draft (`send`), unless it cannot be sent now.
       vscode.commands.registerCommand(COMMANDS.chatSend, (sessionID?: unknown) =>
@@ -459,6 +474,35 @@ export class ChatEditors implements vscode.Disposable {
   /** The session of the active chat editor, if one is active. */
   get activeSessionID(): string | undefined {
     return this.active;
+  }
+
+  /**
+   * The session of the most recently active chat editor that is still open (SPEC-CHAT-09 AC-1); of
+   * one never active (restored in the background), the one opened last; undefined without one.
+   */
+  get recentSessionID(): string | undefined {
+    return this.recent.find((id) => this.panels.has(id)) ?? [...this.panels.keys()].at(-1);
+  }
+
+  /**
+   * Send to OpenCode (SPEC-CHAT-09): adds checked context items, and for Fix with OpenCode a text,
+   * to the input box of the chat editor of `sessionID`, brings it to the front and focuses its input
+   * box. A chat editor that is not ready gets them after its `init`. False if it is not open.
+   */
+  addContext(sessionID: string, items: readonly ContextItem[], text?: string): boolean {
+    const chat = this.panels.get(sessionID);
+    if (!chat) return false;
+    const message: AddContextMessage = {
+      type: 'addContext',
+      protocol: PROTOCOL,
+      items: [...items],
+      ...(text === undefined ? {} : { text }),
+    };
+    if (chat.ready) chat.post(message);
+    else chat.contextPending.push(message);
+    chat.panel.reveal(undefined, false);
+    this.focusInput(chat);
+    return true;
   }
 
   private webviewOptions(): vscode.WebviewOptions {
@@ -986,12 +1030,15 @@ export class ChatEditors implements vscode.Disposable {
     outcome: ActionOutcome | FormOutcome,
     text?: string,
     form?: string,
+    contextItems?: ContextItem[],
   ): void {
     if (chat.disposed) return;
     const result: ResultMessage = outcome.ok
       ? { type: 'result', protocol: PROTOCOL, action, ok: true }
       : { type: 'result', protocol: PROTOCOL, action, ok: false, error: outcome.error };
     if (text !== undefined) result.text = text;
+    // SPEC-CHAT-09: the chips that went with the send leave the chips row with its text.
+    if (contextItems !== undefined && contextItems.length > 0) result.contextItems = contextItems;
     // SPEC-PERM-05: the card of the form shows OpenCode's error at the field it named.
     if (form !== undefined) result.form = form;
     if (!outcome.ok && 'field' in outcome && outcome.field !== undefined) {
@@ -1032,6 +1079,14 @@ export class ChatEditors implements vscode.Disposable {
   private activeChanged(): void {
     const active = [...this.panels.values()].find((chat) => chat.panel.active);
     this.deps.store.setActiveSession(active?.sessionID);
+    // The most recently active first; a closed one leaves the list (SPEC-CHAT-09).
+    for (let index = this.recent.length - 1; index >= 0; index--) {
+      const id = this.recent[index];
+      if (id === undefined || !this.panels.has(id) || id === active?.sessionID) {
+        this.recent.splice(index, 1);
+      }
+    }
+    if (active) this.recent.unshift(active.sessionID);
     this.updateInputContext();
     if (active?.sessionID !== this.active) {
       this.active = active?.sessionID;
@@ -1163,8 +1218,9 @@ export class ChatEditors implements vscode.Disposable {
         this.init(chat);
         return;
       case 'send': {
-        const { sessionID, text } = message;
-        this.postResult(chat, 'send', await this.act((a) => a.send(sessionID, text)), text);
+        const { sessionID, text, contextItems } = message;
+        const outcome = await this.act((a) => a.send(sessionID, text, contextItems ?? []));
+        this.postResult(chat, 'send', outcome, text, undefined, contextItems);
         return;
       }
       case 'cancel':
@@ -1233,8 +1289,8 @@ export class ChatEditors implements vscode.Disposable {
         return;
       }
       case 'stateSaved':
-        // Checked, not kept: nothing on the host reads the view state yet (VS Code keeps it for
-        // the serializer). Context chips (a later sub-issue) are the first to need it.
+        // Checked, not kept: nothing on the host reads the view state (VS Code keeps it for the
+        // serializer). The chips come with the send that carries them (SPEC-CHAT-09).
         return;
     }
   }
@@ -1256,6 +1312,7 @@ export class ChatEditors implements vscode.Disposable {
     for (const text of chat.draftsPending.splice(0)) {
       chat.post({ type: 'addDraft', protocol: PROTOCOL, text });
     }
+    for (const context of chat.contextPending.splice(0)) chat.post(context);
     for (const result of chat.resultsPending.splice(0)) chat.post(result);
     if (chat.focusPending) {
       chat.focusPending = false;

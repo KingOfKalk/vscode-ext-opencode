@@ -1,0 +1,58 @@
+/*
+ * The context chips of the input box (SPEC-CHAT-09, #168): a row above the text inside the box, one
+ * unit in from its border (its content on the text column), the chips wrapping onto more rows. A
+ * chip is a control a list row high, outlined like the box, with its icon, its label (cut with "…"
+ * when the row is too narrow; the tooltip has all of it), its badges and its remove button.
+ */
+.oc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--oc-control-gap);
+  min-width: 0;
+  margin: 0;
+  padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) 0;
+  list-style: none;
+}
+
+.oc-chip {
+  display: inline-flex;
+  gap: var(--oc-control-gap);
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--oc-row-height);
+  /* Its icon one gap in from its border; the remove button closes it on the right. */
+  padding: 0 0 0 calc(var(--oc-control-gap) - var(--oc-line));
+  border: 1px solid var(--vscode-input-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius-small);
+  color: var(--vscode-input-foreground);
+  font-size: var(--oc-font-size-small);
+  line-height: var(--oc-line-height);
+}
+
+.oc-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* "ignored" and "unsaved": muted words after the label. */
+.oc-chip-badge {
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+/* A list row high, as the other buttons; the border of the chip is its own. */
+.oc-chip-remove {
+  flex: none;
+  align-self: stretch;
+  min-height: var(--oc-row-height);
+  margin: calc(-1 * var(--oc-line)) calc(-1 * var(--oc-line)) calc(-1 * var(--oc-line)) 0;
+}
+
+/* The `+` of the toolbar: a toolbar button with an icon only. */
+.oc-toolbar-icon-button {
+  flex: none;
+}

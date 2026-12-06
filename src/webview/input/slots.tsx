@@ -5,6 +5,7 @@
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { AddContextButton, ContextChips } from './chips';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 
@@ -48,14 +49,22 @@ export interface InputSlots {
 /** Fills the slots of the input box; `start` takes another for the tests. */
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
-/** The slots of the input box as this version fills them: the approval mode picker only. */
-export const inputSlots: SlotsFactory = ({ session, strings, api }) => ({
+/**
+ * The slots of the input box as this version fills them: the `+` and the chips of the context
+ * (SPEC-CHAT-09), when the host sends their strings, and the approval mode picker.
+ */
+export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
   toolbar: {
+    // SPEC-CHAT-09: the Quick Pick of what to add, for a known session.
+    context: session?.presence === 'known' && strings.context && (
+      <AddContextButton state={state} api={api} strings={strings.context} />
+    ),
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />
     ),
   },
+  chips: strings.context && <ContextChips state={state} api={api} strings={strings.context} />,
 });
 
 /** Makes the completion sources of a chat editor; `start` takes another for the tests. */

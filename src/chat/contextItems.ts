@@ -1,8 +1,10 @@
 // The context items of the input box (SPEC-CHAT-09): the typed chips the chips row shows and a
 // message carries. Both sides read them with these functions: the host when the webview saves its
-// state (checks.ts, `parseSavedState`), the webview when it restores it (state.ts), so an item one
-// side keeps the other keeps too. An item that is none is dropped on its own; the rest stay, in
-// order, at most `MAX_CONTEXT_ITEMS`. No DOM and no VS Code API.
+// state or sends (checks.ts), the webview when it restores its state or the host adds chips
+// (state.ts), so an item one side keeps the other keeps too. In a saved state an item that is none
+// is dropped on its own; the rest stay, in order, at most `MAX_CONTEXT_ITEMS`. A send is stricter
+// (`sentContextItems`): one item that is none, or one too many, and the send is none. No DOM and no
+// VS Code API.
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
 /** A label, a URI or a name longer than this is no context item of ours. */
@@ -28,16 +30,24 @@ function isFileUri(value: string): boolean {
   }
 }
 
+/** The badges of a file, folder or selection item: only `true` counts. */
+function flags(value: Record<string, unknown>): { ignored?: true; unsaved?: true } {
+  return {
+    ...(value.ignored === true ? { ignored: true as const } : {}),
+    ...(value.unsaved === true ? { unsaved: true as const } : {}),
+  };
+}
+
 /** The item `value` stands for, a copy with its known fields only; undefined if it is none. */
 export function contextItemOf(value: unknown): ContextItem | undefined {
   if (!isRecord(value) || !isField(value.label)) return undefined;
   const { kind, label } = value;
   if (kind === 'agent') return isField(value.name) ? { kind, name: value.name, label } : undefined;
   if (!isField(value.uri) || !isFileUri(value.uri)) return undefined;
-  if (kind === 'file' || kind === 'folder') return { kind, uri: value.uri, label };
+  if (kind === 'file' || kind === 'folder') return { kind, uri: value.uri, label, ...flags(value) };
   if (kind !== 'selection' || !isLine(value.start) || !isLine(value.end)) return undefined;
   if (value.end < value.start) return undefined;
-  return { kind, uri: value.uri, label, start: value.start, end: value.end };
+  return { kind, uri: value.uri, label, start: value.start, end: value.end, ...flags(value) };
 }
 
 /**
@@ -53,4 +63,59 @@ export function contextItemsOf(value: unknown): ContextItem[] {
     if (item) items.push(item);
   }
   return items;
+}
+
+/**
+ * The context items of a send (SPEC-CHAT-09): a list of at most `MAX_CONTEXT_ITEMS` items, every
+ * one an item, copied; undefined (the send is dropped) for anything else. Without a list: none.
+ */
+export function sentContextItems(value: unknown): ContextItem[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_CONTEXT_ITEMS) return undefined;
+  const items: ContextItem[] = [];
+  for (const raw of value as unknown[]) {
+    const item = contextItemOf(raw);
+    if (!item) return undefined;
+    items.push(item);
+  }
+  return items;
+}
+
+/**
+ * What tells two items apart: the same file, folder, lines or agent is the same item, whatever its
+ * label or badges. The chips row holds each once.
+ */
+export function contextKey(item: ContextItem): string {
+  switch (item.kind) {
+    case 'agent':
+      return `agent\u0000${item.name}`;
+    case 'selection':
+      return `selection\u0000${item.uri}\u0000${String(item.start)}\u0000${String(item.end)}`;
+    default:
+      return `${item.kind}\u0000${item.uri}`;
+  }
+}
+
+/**
+ * `items` after `added`, each one not there yet, in order, as long as the row holds at most
+ * `MAX_CONTEXT_ITEMS`; `dropped` counts the new ones that did not fit.
+ */
+export function mergeContextItems(
+  items: readonly ContextItem[],
+  added: readonly ContextItem[],
+): { items: ContextItem[]; dropped: number } {
+  const keys = new Set(items.map(contextKey));
+  const merged = [...items];
+  let dropped = 0;
+  for (const item of added) {
+    const key = contextKey(item);
+    if (keys.has(key)) continue;
+    if (merged.length >= MAX_CONTEXT_ITEMS) {
+      dropped++;
+      continue;
+    }
+    keys.add(key);
+    merged.push(item);
+  }
+  return { items: merged, dropped };
 }
