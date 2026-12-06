@@ -1442,6 +1442,26 @@ describe('chat editor webview', () => {
       expect(posted).toEqual([command('allowForSession', { request: 'per_1' })]);
     });
 
+    it("a subagent's card names the subagent whose session the grant is of, its name escaped (#145)", async () => {
+      await run(init({ messages: [] }));
+      await pending(
+        card('per_1', {
+          canGrant: true,
+          patterns: ['npm test *'],
+          subagent: 'explore‮',
+        }),
+      );
+      const grant = within(
+        screen.getByRole('group', { name: /^Permission needed: npm test per_1/ }),
+      ).getByRole('button', { name: 'Allow for this session' });
+      const [hintID] = (grant.getAttribute('aria-describedby') ?? '').split(' ');
+      const hint = document.getElementById(hintID ?? '');
+      expect(hint?.textContent).toBe(
+        'For the session of subagent explore\\u{202E} until it ends: other sessions, its parent included, still ask. A pattern that ends in * allows the command with any arguments.',
+      );
+      expect(hint?.textContent).not.toContain('‮');
+    });
+
     it('Allow for this session warns about broad patterns and names them as code (#86)', async () => {
       await run(init({ messages: [] }));
       await pending(

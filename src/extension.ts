@@ -6,6 +6,7 @@ import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { PermissionBroker } from './permissions/broker';
+import { CallLoader } from './permissions/calls';
 import { FormBroker } from './permissions/forms';
 import { SessionGrants } from './permissions/grants';
 import { ApprovalModes, MetadataWriter } from './permissions/modes';
@@ -66,6 +67,14 @@ export function activate(context: vscode.ExtensionContext): void {
         void workspaceState.update(WORKSPACE_STATE.sessionGrants, all);
       },
     },
+  });
+  // Loads the tool call of a pending shell request whose chat editor is not open (a subagent's),
+  // so its card shows the whole command (SPEC-PERM-02, #145); never logs a command.
+  const calls = new CallLoader({
+    store: instance.store,
+    client: connectedClient,
+    log: instance.logger,
+    grants,
   });
   // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
   // feedback text.
@@ -174,9 +183,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     // The Status Bar counts the open chat editors (SPEC-SES-03).
     chats.onDidChangeOpenSessions(() => instance.statusBar.refresh()),
+    // A chat editor that opens or closes, or a shell grant: other sessions are loaded (#145).
+    chats.onDidChangeOpenSessions(() => calls.scan()),
+    grants.onDidChange(() => calls.scan()),
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
+    { dispose: () => calls.dispose() },
     { dispose: () => permissions.dispose() },
     { dispose: () => forms.dispose() },
     { dispose: () => unattended.dispose() },

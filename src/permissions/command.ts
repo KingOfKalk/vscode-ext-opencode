@@ -1,18 +1,25 @@
 // The tool call a permission request asks for (its `source`), and the whole command of a shell
 // request. OpenCode names in a shell request's `resources` only the commands it checks: it leaves
 // out a `cd` and declarations such as `export X=1;` (2.4.1–2.4.3, `probes-permissions`), and the
-// request carries no command of its own. The tool call's input has it, in the store while the
-// session has an open chat editor (store.ts keeps messages of those only). Used by the session
-// grants (#86) and by the permission card, which shows the whole command (#138).
+// request carries no command of its own. The tool call's input has it: in the store's messages
+// while the session has an open chat editor (store.ts keeps messages of those only), else loaded
+// for the pending request from its message (#145, calls.ts, `SessionStore.loadedCall`). Used by
+// the session grants (#86) and by the permission card, which shows the whole command (#138).
 import { isRecord } from '../api/json';
 import type { Message, PermissionRequest, ToolPart } from '../store/model';
 
-interface Messages {
+/** Where the tool call of a request is looked up (`SessionStore` has both). */
+export interface CallSource {
   messages(sessionID: string): readonly Message[];
+  /** The call loaded for a pending request whose session's messages are not kept (#145). */
+  loadedCall(request: PermissionRequest): ToolPart | undefined;
 }
 
-/** The tool call of the request, if the store has it. */
-export function toolCallOf(store: Messages, request: PermissionRequest): ToolPart | undefined {
+/** The tool call of the request in the store's messages of its session, if it is there. */
+export function ownCallOf(
+  store: Pick<CallSource, 'messages'>,
+  request: PermissionRequest,
+): ToolPart | undefined {
   const source = request.source;
   if (!source || source.messageID === '' || source.toolID === '') return undefined;
   const message = store.messages(request.sessionID).find((each) => each.id === source.messageID);
@@ -20,6 +27,17 @@ export function toolCallOf(store: Messages, request: PermissionRequest): ToolPar
   return message.parts.find(
     (part): part is ToolPart => part.kind === 'tool' && part.id === source.toolID,
   );
+}
+
+/**
+ * The tool call of the request: from the store's messages of its session, else the one loaded
+ * for it (#145). Loaded data is looked up the same way and goes through the same checks
+ * (`shellInputOfCall`), so the card, the broker and the grants see one call.
+ */
+export function toolCallOf(store: CallSource, request: PermissionRequest): ToolPart | undefined {
+  const source = request.source;
+  if (!source || source.messageID === '' || source.toolID === '') return undefined;
+  return ownCallOf(store, request) ?? store.loadedCall(request);
 }
 
 /** The input of a shell call: its command, and the working directory it names, if any. */
@@ -40,6 +58,9 @@ export interface ShellInput {
 /** The names a call of the shell tool has (`shell`, and `bash` the way models also call it). */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['shell', 'bash']);
 
+/** Whether a tool call is one of the shell tool, by its name (`SHELL_TOOLS`). */
+export const isShellTool = (name: string): boolean => SHELL_TOOLS.has(name);
+
 /**
  * The keys of the input of OpenCode 2.4's shell tool (2.4.1–2.4.3, `probes-permissions` "SPEC-PERM-02
  * (#138): the shell tool's input …"), and `description`, which models send with it; `cmd` where it
@@ -55,11 +76,14 @@ const SHELL_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * The whole command of a shell request, from its tool call's decoded input (`command`, or `cmd`
- * if there is no `command`). Undefined while the input streams, without a tool call in the store,
- * for a call of another tool, when `command` is there but no text, or when `command` and `cmd`
- * differ.
+ * if there is no `command`). Undefined while the input streams, without a tool call in the store
+ * (neither in its messages nor loaded, #145), for a call of another tool, when `command` is there
+ * but no text, or when `command` and `cmd` differ.
  */
-export function shellInputOf(store: Messages, request: PermissionRequest): ShellInput | undefined {
+export function shellInputOf(
+  store: CallSource,
+  request: PermissionRequest,
+): ShellInput | undefined {
   return shellInputOfCall(toolCallOf(store, request));
 }
 
@@ -169,7 +193,7 @@ export function asksAboutAll(input: ShellInput | undefined, resources: readonly 
  * a saved pattern would allow a command that also runs more, or one the card cannot show, without
  * asking again. Any other action: yes. `canSave` (broker.ts) has the other conditions.
  */
-export function canSaveCommand(store: Messages, request: PermissionRequest): boolean {
+export function canSaveCommand(store: CallSource, request: PermissionRequest): boolean {
   return (
     request.action !== SHELL_ACTION || asksAboutAll(shellInputOf(store, request), request.resources)
   );

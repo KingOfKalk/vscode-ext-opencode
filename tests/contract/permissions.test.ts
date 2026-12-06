@@ -9,6 +9,7 @@ import { ChatActionRunner } from '../../src/chat/actions';
 import type { ViewTool } from '../../src/chat/protocol';
 import { viewMessages, viewSession } from '../../src/chat/view';
 import { PermissionBroker } from '../../src/permissions/broker';
+import { CallLoader } from '../../src/permissions/calls';
 import type { PermissionRequest } from '../../src/store/model';
 import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
@@ -317,6 +318,73 @@ describe.each(TARGETS)('OpenCode $version: permission cards', ({ binary, version
     expect(store.permissions()).toEqual([]);
     dispose();
     // Two turns, a subagent and a resync of the request list: more than the default.
+  }, 120_000);
+
+  it("SPEC-PERM-02 (#145): a subagent's shell card in its parent's chat editor shows the whole command, loaded from its message; no Save where more runs, and Allow once runs it", async () => {
+    const setup = await connect(binary, version, { config: ASK_SHELL });
+    const { store, mock, connection, lines } = setup;
+    const parent = await newSession(setup);
+    store.registerOpenSessions(() => [parent]);
+    const { actions, broker, dispose } = editorOf(setup);
+    const loader = new CallLoader({
+      store,
+      client: () => (connection.state === 'connected' ? connection.client : undefined),
+      log: { debug: (message: string) => lines.push(`debug ${message}`) },
+    });
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [subagentCall('CHILD')],
+      },
+      { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started.' },
+      { kind: 'text', when: fromUser('background-result'), text: 'Noted.' },
+      {
+        kind: 'tools',
+        when: both(fromUser('CHILD'), notAfterTool),
+        calls: [shell('export X=1; npm test')],
+      },
+      { kind: 'text', when: both(fromUser('CHILD'), afterTool), text: 'Child done.' },
+    );
+    await actions.send(parent, 'PARENT');
+    const [request] = await asked(setup, 1);
+    if (!request) throw new Error('no request');
+    // The child's chat editor is not open: the store has none of its messages.
+    expect(request.sessionID).not.toBe(parent);
+    expect(store.messages(request.sessionID)).toEqual([]);
+    await until(
+      'the card has the command',
+      () => pendingOf(setup, broker, parent)[0]?.commandsMissing === undefined,
+    );
+    const [card, ...rest] = pendingOf(setup, broker, parent);
+    expect(rest).toEqual([]);
+    expect(card).toMatchObject({ id: request.id, action: 'shell', commandsAlso: 1 });
+    expect(card?.subagent).toBeTruthy();
+    expect(card?.commands?.map((command) => command.parts?.map((p) => p.text).join(''))).toEqual([
+      'export X=1; npm test',
+    ]);
+    expect(card?.commands?.[0]?.also).toEqual(['export X=1']);
+    // Loaded once, on the child's route; no line names the command.
+    expect(
+      lines.filter((line) => line.includes(`GET /api/session/${request.sessionID}/message/`)),
+    ).toHaveLength(1);
+    expect(lines.some((line) => line.includes('export X=1'))).toBe(false);
+    // No Save where more runs: refused by the host as well.
+    expect(card).not.toHaveProperty('canSave');
+    expect(await broker.reply(parent, request.id, 'always')).toEqual({
+      ok: false,
+      error: 'This request cannot be saved for the project.',
+    });
+    expect(await broker.reply(parent, request.id, 'once')).toEqual({ ok: true });
+    await until('the child ran its call', () =>
+      mock.turns().some(both(fromUser('CHILD'), afterTool)),
+    );
+    // Settled: its loaded call is gone.
+    expect(store.loadedCall(request)).toBeUndefined();
+    await until('the child is idle', () => store.serverStatus(request.sessionID) === 'idle');
+    loader.dispose();
+    dispose();
+    // Two turns and a subagent: more than the default.
   }, 120_000);
 
   it('SPEC-PERM-08: answered in another client: the card goes, the tool call says so, and a late answer from here is no error', async () => {

@@ -72,6 +72,8 @@ export interface ViewSource {
   descendants(id: string): { id: string }[];
   permissions(sessionID?: string): readonly PermissionRequest[];
   forms(sessionID?: string): readonly FormRequest[];
+  /** The tool call loaded for a pending shell request of a session not open here (#145). */
+  loadedCall(request: PermissionRequest): ToolPart | undefined;
 }
 
 /** The short text of a pending request (its accessible name, the announcement) is cut here. */
@@ -130,7 +132,8 @@ function requestText(
 /**
  * The shell input of a request (`shellInputOf`), with the tool calls of a session looked up once
  * for all its requests: a card of 1000 requests in a step of 1000 calls costs no more than a
- * walk over the session's messages.
+ * walk over the session's messages. A call the messages do not have is the one loaded for the
+ * request (#145), as `toolCallOf` looks it up.
  */
 function shellInputs(source: ViewSource): (request: PermissionRequest) => ShellInput | undefined {
   const sessions = new Map<string, Map<string, Map<string, ToolPart>>>();
@@ -153,7 +156,10 @@ function shellInputs(source: ViewSource): (request: PermissionRequest) => ShellI
   return (request) => {
     const call = request.source;
     if (!call || call.messageID === '' || call.toolID === '') return undefined;
-    return shellInputOfCall(callsOf(request.sessionID).get(call.messageID)?.get(call.toolID));
+    return shellInputOfCall(
+      callsOf(request.sessionID).get(call.messageID)?.get(call.toolID) ??
+        source.loadedCall(request),
+    );
   };
 }
 

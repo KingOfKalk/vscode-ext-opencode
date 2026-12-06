@@ -436,7 +436,7 @@ const pending: Fixture = {
               text: 'shell cat .env.test',
               action: 'shell',
               targets: ['cat .env.test'],
-              // A subagent's: its tool call is not in the store, so its command is not available.
+              // A subagent's whose tool call could not be loaded (#145): its command is not available.
               commands: [hostCommand(['cat .env.test'])],
               commandsMissing: 1,
               subagent: 'Explore the config',
@@ -478,6 +478,24 @@ const pending: Fixture = {
             },
           ],
         }),
+      }),
+    },
+    {
+      // Its chat editor is not open: the host loaded the call from its message (#145).
+      label: "a subagent's shell command, loaded from its message",
+      message: patch({
+        session: waiting([
+          {
+            id: 'per_5',
+            kind: 'permission',
+            text: 'shell export CI=1; npm test',
+            action: 'shell',
+            targets: ['npm test'],
+            commands: [hostCommand(['npm test'], { command: 'export CI=1; npm test' })],
+            commandsAlso: 1,
+            subagent: 'Explore the config',
+          },
+        ]),
       }),
     },
     {
