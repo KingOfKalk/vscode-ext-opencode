@@ -186,17 +186,34 @@ type Callback = (entries: unknown[], observer: unknown) => void;
  * Stubs the global `ResizeObserver`: call it before the app starts.
  */
 export function browser(page: Page): Browser {
+  // Attributes are read by name: `dataset` and `style` in jsdom walk and parse all the attributes
+  // on every access, and the layout is read thousands of times (issue #174).
   const isHistory = (element: Element): boolean =>
-    element instanceof HTMLElement && element.dataset.ocId === 'chat.history';
+    element instanceof HTMLElement && element.getAttribute('data-oc-id') === 'chat.history';
+  /** The history, looked up again only when the one found has left the document. */
+  let found: HTMLElement | undefined;
+  const find = (): HTMLElement | undefined => {
+    if (!found?.isConnected) {
+      found = document.querySelector<HTMLElement>('[data-oc-id="chat.history"]') ?? undefined;
+    }
+    return found;
+  };
   const history = (): HTMLElement => {
-    const element = document.querySelector<HTMLElement>('[data-oc-id="chat.history"]');
+    const element = find();
     if (!element) throw new Error('no history');
     return element;
   };
+  /** Jump to latest is the history's sibling, in the same area. */
+  const jumpShown = (): boolean =>
+    [...(find()?.parentElement?.children ?? [])].some(
+      (child) => child.getAttribute('data-oc-id') === 'chat.jump-to-latest',
+    );
   const height = (element: HTMLElement): number => {
-    if (element.dataset.messageId !== undefined) return page.heightOf(element.dataset.messageId);
+    const id = element.getAttribute('data-message-id');
+    if (id !== null) return page.heightOf(id);
     if (element.getAttribute('aria-hidden') === 'true') {
-      return Number.parseFloat(element.style.height) || 0;
+      const inline = /height:\s*([^;]+)/.exec(element.getAttribute('style') ?? '');
+      return Number.parseFloat(inline?.[1] ?? '') || 0;
     }
     return 20;
   };
@@ -208,12 +225,7 @@ export function browser(page: Page): Browser {
     ) +
     PADDING.bottom;
   /** The viewport of the history: the area, less the row of Jump to latest while it shows. */
-  const clientHeight = () =>
-    Math.max(
-      0,
-      page.clientHeight -
-        (document.querySelector('[data-oc-id="chat.jump-to-latest"]') ? JUMP_ROW : 0),
-    );
+  const clientHeight = () => Math.max(0, page.clientHeight - (jumpShown() ? JUMP_ROW : 0));
   const scrollHeight = (element: HTMLElement) => Math.max(clientHeight(), content(element));
 
   /** The scroll position, within the content as it was last laid out. */
