@@ -7,6 +7,7 @@
 // latest" appears below it. At the top, the next older page is asked for. Page Up and Page Down
 // scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { sameMetrics, turnFooters, type TurnMetrics } from '../chat/metrics';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
 import { Codicon } from './codicon';
@@ -43,6 +44,22 @@ const OVERSCAN_PX = 600;
 const MESSAGES = '[data-message-id]';
 /** The keys that scroll the focused history up (FR-CHAT-22). */
 const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
+
+/**
+ * The footers of the answers (SPEC-CHAT-15): those of `next` that did not change keep the object
+ * they had in `previous`, so a message whose answer did not change is not rendered again.
+ */
+export function stableFooters(
+  previous: ReadonlyMap<string, TurnMetrics>,
+  next: ReadonlyMap<string, TurnMetrics>,
+): Map<string, TurnMetrics> {
+  const footers = new Map<string, TurnMetrics>();
+  for (const [id, metrics] of next) {
+    const before = previous.get(id);
+    footers.set(id, before && sameMetrics(before, metrics) ? before : metrics);
+  }
+  return footers;
+}
 
 /** What the app can do with the history. */
 export interface HistoryControls {
@@ -114,6 +131,16 @@ export function History({ state, api, changed, controls, context }: Props) {
   const history = state.history.value;
   const { strings } = context;
   const keys = useMemo(() => messages.map((message) => message.id), [messages]);
+  // The footer of an answer shows once the session is done with it (SPEC-CHAT-15).
+  const settled = !context.busy;
+  const footerCache = useRef<ReadonlyMap<string, TurnMetrics>>(new Map());
+  const footers = useMemo(() => {
+    const next = strings.metrics
+      ? stableFooters(footerCache.current, turnFooters(messages, settled))
+      : footerCache.current;
+    footerCache.current = next;
+    return next;
+  }, [messages, settled, strings.metrics]);
   const range =
     viewport.height > 0
       ? visibleRange(
@@ -499,6 +526,7 @@ export function History({ state, api, changed, controls, context }: Props) {
               key={message.id}
               message={message}
               next={messages[item + 1]}
+              footer={footers.get(message.id)}
               context={context}
             />
           ) : null;

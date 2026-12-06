@@ -100,6 +100,8 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
       input: '{\n  "path": "missing.txt"\n}',
       error: 'File not found: missing.txt',
       duration: 250,
+      // The clock time of the step (FR-CHAT-23): when the call began.
+      at: 1000,
     });
     // A call the instance never ended: interrupted (SPEC-API-09).
     expect(

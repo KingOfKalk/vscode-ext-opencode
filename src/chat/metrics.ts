@@ -1,0 +1,125 @@
+// The metrics of an answer (SPEC-CHAT-15): one answer is all assistant messages after one user
+// message, until the next user message; the footer under its last step sums up the model or models,
+// the tokens by kind, the cost and the two times. Pure, no VS Code API and no DOM: the webview
+// computes it from the messages it holds, so a step that changes never leaves a stale footer in
+// another message, and the unit tests drive it with plain messages.
+import type { ViewMessage, ViewTokens } from './protocol';
+
+/** What the footer of one answer shows. */
+export interface TurnMetrics {
+  /** The models of its steps, once each, in the order they answered (more than one: switched). */
+  models: string[];
+  /** The sums by kind; never set when no step reports tokens or they are all 0. */
+  tokens?: ViewTokens;
+  /** The sum in US dollars; never set when no step reports one. */
+  cost?: number;
+  /** The first output of any step, from the user's message (ms); unknown without its time. */
+  firstOutput?: number;
+  /** The end of the last step that ended, from the user's message (ms). */
+  total?: number;
+  /** How many steps the answer has. */
+  steps: number;
+}
+
+const NO_TOKENS: ViewTokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+
+/** The tokens of all kinds. */
+export const totalTokens = (tokens: ViewTokens): number =>
+  tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite;
+
+/** A finite number, else undefined: a time or a count the host sent that cannot be used. */
+const finite = (value: number | undefined): number | undefined =>
+  value !== undefined && Number.isFinite(value) ? value : undefined;
+
+/**
+ * The metrics of the answer `steps` to `user`; undefined when they know nothing the footer could
+ * show. Times are differences to the user's message, never negative (a clock that went back
+ * shows 0).
+ */
+export function turnMetrics(
+  user: ViewMessage | undefined,
+  steps: readonly ViewMessage[],
+): TurnMetrics | undefined {
+  if (steps.length === 0) return undefined;
+  const models: string[] = [];
+  let tokens: ViewTokens | undefined;
+  let cost: number | undefined;
+  let first: number | undefined;
+  let last: number | undefined;
+  for (const message of steps) {
+    const step = message.step;
+    if (!step) continue;
+    if (step.model !== undefined && !models.includes(step.model)) models.push(step.model);
+    if (step.tokens) {
+      const sum = tokens ?? NO_TOKENS;
+      tokens = {
+        input: sum.input + step.tokens.input,
+        output: sum.output + step.tokens.output,
+        reasoning: sum.reasoning + step.tokens.reasoning,
+        cacheRead: sum.cacheRead + step.tokens.cacheRead,
+        cacheWrite: sum.cacheWrite + step.tokens.cacheWrite,
+      };
+    }
+    const stepCost = finite(step.cost);
+    if (stepCost !== undefined) cost = (cost ?? 0) + stepCost;
+    const firstToken = finite(step.firstToken);
+    if (firstToken !== undefined)
+      first = first === undefined ? firstToken : Math.min(first, firstToken);
+    const completed = finite(step.completed);
+    if (completed !== undefined) last = last === undefined ? completed : Math.max(last, completed);
+  }
+  const metrics: TurnMetrics = { models, steps: steps.length };
+  const shown = tokens && totalTokens(tokens) > 0 ? tokens : undefined;
+  if (shown) metrics.tokens = shown;
+  // A cost of 0 is a fact beside tokens (a free model), and noise without any.
+  if (cost !== undefined && (shown !== undefined || cost > 0)) metrics.cost = cost;
+  const start = finite(user?.at);
+  if (start !== undefined) {
+    if (first !== undefined) metrics.firstOutput = Math.max(0, first - start);
+    if (last !== undefined) metrics.total = Math.max(0, last - start);
+  }
+  const known =
+    models.length > 0 ||
+    metrics.tokens !== undefined ||
+    metrics.cost !== undefined ||
+    metrics.firstOutput !== undefined ||
+    metrics.total !== undefined;
+  return known ? metrics : undefined;
+}
+
+/**
+ * The footers of a history: the metrics of each answer by the ID of its last step, where the
+ * footer goes. An answer still being written has none: the newest one only while `settled` (the
+ * session does not work), and none whose last step still streams. One pass over the messages.
+ */
+export function turnFooters(
+  messages: readonly ViewMessage[],
+  settled: boolean,
+): Map<string, TurnMetrics> {
+  const footers = new Map<string, TurnMetrics>();
+  let user: ViewMessage | undefined;
+  let steps: ViewMessage[] = [];
+  const end = (newest: boolean) => {
+    const last = steps.at(-1);
+    if (last && last.streaming !== true && (!newest || settled)) {
+      const metrics = turnMetrics(user, steps);
+      if (metrics) footers.set(last.id, metrics);
+    }
+    steps = [];
+  };
+  for (const message of messages) {
+    if (message.role === 'user') {
+      end(false);
+      user = message;
+    } else {
+      steps.push(message);
+    }
+  }
+  end(true);
+  return footers;
+}
+
+/** Whether two metrics are the same, so a footer that did not change keeps its object. */
+export function sameMetrics(a: TurnMetrics, b: TurnMetrics): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}

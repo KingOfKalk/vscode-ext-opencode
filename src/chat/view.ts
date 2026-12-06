@@ -6,6 +6,7 @@ import type { ConnectionStatus } from '../api/connection';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
 import type {
+  AssistantMessage,
   FormRequest,
   Message,
   ModelRef,
@@ -13,6 +14,7 @@ import type {
   PermissionRequest,
   RetryInfo,
   ServerStatus,
+  Tokens,
   ToolPart,
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
@@ -29,6 +31,9 @@ import type {
   ViewPart,
   ViewPending,
   ViewSession,
+  ViewStep,
+  ViewTokens,
+  ViewUsage,
 } from './protocol';
 import { PENDING_LIST_LENGTH, PROTOCOL } from './protocol';
 import {
@@ -62,9 +67,18 @@ export function tabTitle(title: string): string {
 
 /** What the view needs of the session store (`SessionStore` has all of it). */
 export interface ViewSource {
-  session(
-    id: string,
-  ): { title?: string; agent?: string; model?: ModelRef; parentID?: string } | undefined;
+  session(id: string):
+    | {
+        title?: string;
+        agent?: string;
+        model?: ModelRef;
+        parentID?: string;
+        tokens?: Tokens;
+        cost?: number;
+      }
+    | undefined;
+  /** The context window of a model (`SessionStore.modelLimit`, SPEC-CHAT-14). */
+  modelLimit?(model: ModelRef): number | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
   serverStatus(id: string): ServerStatus;
@@ -420,6 +434,57 @@ export interface SessionInput {
   approval?: (sessionID: string) => ViewApprovalMode;
 }
 
+/** The tokens of the store as the webview gets them: `cache` flattened. */
+export const viewTokens = (tokens: Tokens): ViewTokens => ({
+  input: tokens.input,
+  output: tokens.output,
+  reasoning: tokens.reasoning,
+  cacheRead: tokens.cache.read,
+  cacheWrite: tokens.cache.write,
+});
+
+/** All token kinds together; what the context window holds of an answer step. */
+export const tokenTotal = (tokens: ViewTokens | Tokens): number =>
+  'cache' in tokens
+    ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+    : tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite;
+
+/**
+ * What the session used (SPEC-CHAT-14): its own totals as OpenCode reports them, not re-summed
+ * from its messages, not including its subagents (decision 1b.1 of #166), and the context fill:
+ * the tokens of its latest answer step that has any, over the context window of that step's
+ * model. Undefined while there is nothing to show: no tokens, no cost.
+ */
+export function viewUsage(
+  source: ViewSource,
+  sessionID: string,
+  record: NonNullable<ReturnType<ViewSource['session']>>,
+): ViewUsage | undefined {
+  const tokens = record.tokens ? viewTokens(record.tokens) : undefined;
+  const cost = record.cost ?? 0;
+  const last = source
+    .messages(sessionID)
+    .findLast(
+      (message) =>
+        message.kind === 'assistant' &&
+        message.tokens !== undefined &&
+        tokenTotal(message.tokens) > 0,
+    );
+  const step = last?.kind === 'assistant' ? last : undefined;
+  const used = step?.tokens ? tokenTotal(step.tokens) : 0;
+  if ((tokens === undefined || tokenTotal(tokens) === 0) && cost <= 0 && used === 0)
+    return undefined;
+  const usage: ViewUsage = {
+    tokens: tokens ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+    cost,
+  };
+  if (step && used > 0) {
+    const limit = step.model ? source.modelLimit?.(step.model) : undefined;
+    usage.context = limit === undefined ? { used } : { used, limit };
+  }
+  return usage;
+}
+
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
   const { sessionID, t } = input;
   const record = source.session(sessionID);
@@ -468,6 +533,9 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (pending.length > 0) view.pending = pending;
     // SPEC-PERM-01, -04: the picker, and the badge while unattended.
     if (input.approval) view.approval = input.approval(sessionID);
+    // SPEC-CHAT-14: the usage indicator of the input toolbar.
+    const usage = viewUsage(source, sessionID, record);
+    if (usage) view.usage = usage;
   }
   return view;
 }
@@ -505,11 +573,14 @@ function viewPart(
     case 'reasoning': {
       const view: ViewPart = { kind: part.kind, text: part.text, state: part.state };
       if (part.gap) view.gap = true;
-      // "Thought for N s" (SPEC-CHAT-04): from the start to the end of the reasoning.
+      // "Thought for N s" (SPEC-CHAT-04): from the start to the end of the reasoning; the same
+      // for the duration of an answer text (SPEC-CHAT-15).
       const { created, completed } = part.time ?? {};
       if (part.state !== 'streaming' && created !== undefined && completed !== undefined) {
         view.duration = Math.max(0, completed - created);
       }
+      // FR-CHAT-23: the clock time of the step; 0 or none is unknown.
+      if (created !== undefined && created > 0) view.at = created;
       return view;
     }
     case 'tool':
@@ -517,6 +588,24 @@ function viewPart(
     case 'unknown':
       return { kind: 'unknown', type: part.type, json: displayJson(part.raw) };
   }
+}
+
+/**
+ * What a step used and took (SPEC-CHAT-15): its model, its start and, once it ended, its first
+ * output, its end, its tokens and its cost. Undefined when it knows none of them. What changes
+ * while the step streams (its first token) is held back, so that it costs no patch of its own.
+ */
+function viewStep(message: AssistantMessage): ViewStep | undefined {
+  const step: ViewStep = {};
+  if (message.model?.id) step.model = message.model.id;
+  if (message.time.created > 0) step.created = message.time.created;
+  if (message.complete) {
+    if (message.time.firstToken !== undefined) step.firstToken = message.time.firstToken;
+    if (message.time.completed !== undefined) step.completed = message.time.completed;
+  }
+  if (message.tokens) step.tokens = viewTokens(message.tokens);
+  if (message.cost !== undefined) step.cost = message.cost;
+  return Object.keys(step).length > 0 ? step : undefined;
 }
 
 /**
@@ -528,13 +617,20 @@ export function viewMessage(
   t: Translate,
   children?: SubagentSource,
 ): ViewMessage | undefined {
-  if (message.kind === 'user') return { id: message.id, role: 'user', text: message.text };
+  if (message.kind === 'user') {
+    const user: ViewMessage = { id: message.id, role: 'user', text: message.text };
+    // FR-CHAT-23: when it was sent; 0 is unknown.
+    if (message.time.created > 0) user.at = message.time.created;
+    return user;
+  }
   if (message.kind !== 'assistant') return undefined;
   const view: ViewMessage = {
     id: message.id,
     role: 'assistant',
     parts: message.parts.map((part) => viewPart(part, message.id, t, children)),
   };
+  const step = viewStep(message);
+  if (step) view.step = step;
   // An incomplete message streams no more (SPEC-API-09): no busy state, Thinking collapses.
   if (message.incomplete) view.incomplete = true;
   else if (!message.complete && !message.ended) view.streaming = true;

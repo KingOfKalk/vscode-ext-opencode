@@ -5,6 +5,7 @@
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { UsageIndicator } from '../metrics';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 
@@ -48,8 +49,14 @@ export interface InputSlots {
 /** Fills the slots of the input box; `start` takes another for the tests. */
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
-/** The slots of the input box as this version fills them: the approval mode picker only. */
-export const inputSlots: SlotsFactory = ({ session, strings, api }) => ({
+/**
+ * The slots of the input box as this version fills them: the approval mode picker, and the usage
+ * indicator (SPEC-CHAT-14) before Send.
+ */
+export const inputSlots: SlotsFactory = ({ session, strings, api, state }) => ({
+  status: session?.usage && strings.metrics && (
+    <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
+  ),
   toolbar: {
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (

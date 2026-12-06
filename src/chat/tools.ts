@@ -246,6 +246,9 @@ export function viewTool(
   ) {
     view.duration = Math.max(0, part.time.completed - start);
   }
+  // FR-CHAT-23: the clock time of the step is when the call began; 0 or none is unknown.
+  const at = part.time.created ?? part.time.ran;
+  if (at !== undefined && at > 0) view.at = at;
   if (part.gap) view.gap = true;
   // SPEC-PERM-05: the form block of a `question` call.
   const questions = viewQuestions(part);
