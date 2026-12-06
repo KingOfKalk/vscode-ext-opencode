@@ -135,6 +135,9 @@
   /* The key hint of the input toolbar; the narrow layout drops it first (below). */
   --oc-key-hint-display: block;
 
+  /* The usage indicator shows tokens and cost besides the context fill; the narrow layout keeps the fill. */
+  --oc-usage-extra-display: inline;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 
@@ -160,5 +163,6 @@
 @media (width <= 480px) {
   :root {
     --oc-key-hint-display: none;
+    --oc-usage-extra-display: none;
   }
 }

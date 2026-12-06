@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { ApiClient } from '../../src/api/client';
 import { Connection, type ConnectionState } from '../../src/api/connection';
 import { ProviderCheck } from '../../src/api/providers';
+import { modelLimits } from '../../src/store/model';
 import { ChatActionRunner } from '../../src/chat/actions';
 import { InstanceManager } from '../../src/instance/manager';
 import { spawnInstance } from '../../src/instance/process';
@@ -200,6 +201,8 @@ export async function connect(
     store,
     directory: () => sandbox.work,
     log: logger,
+    // As the instance host does: the context windows of the models, for the usage indicator.
+    onCatalog: (catalog) => store.setModelLimits(modelLimits(catalog.models)),
   });
   closers.push(async () => {
     providers.dispose();

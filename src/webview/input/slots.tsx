@@ -6,6 +6,8 @@
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { AgentPicker, ModelPicker } from '../pickers';
+import { UsageIndicator } from '../metrics';
 import { AddContextButton, ContextChips } from './chips';
 import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
@@ -60,14 +62,24 @@ export type SlotsFactory = (context: SlotContext) => InputSlots;
 
 /**
  * The slots of the input box as this version fills them: the `+` and the chips of the context
- * (SPEC-CHAT-09), when the host sends their strings, the approval mode picker and the session
- * grants button.
+ * (SPEC-CHAT-09), when the host sends their strings, the agent, model and approval pickers, the
+ * session grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
 export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
+  status: session?.usage && strings.metrics && (
+    <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
+  ),
   toolbar: {
     // SPEC-CHAT-09: the Quick Pick of what to add, for a known session.
     context: session?.presence === 'known' && strings.context && (
       <AddContextButton state={state} api={api} strings={strings.context} />
+    ),
+    // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
+    agent: session?.presence === 'known' && (
+      <AgentPicker state={state} session={session} strings={strings} api={api} />
+    ),
+    model: session?.presence === 'known' && (
+      <ModelPicker state={state} session={session} strings={strings} api={api} />
     ),
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (

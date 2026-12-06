@@ -107,6 +107,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.assistant-message',
   },
   {
+    name: 'metrics',
+    state: 'two answers with their times; the footer of the last one open',
+    steps: states.METRICS,
+    scope: 'chat.history',
+  },
+  {
     name: 'tools-open',
     state: 'three tool calls open, the output cut to 7 lines in the picture',
     steps: states.TOOLS_OPEN,
@@ -263,6 +269,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'usage',
+    state: 'the usage of the session in the input toolbar',
+    steps: states.USAGE,
+    scope: 'chat.input-area',
+  },
+  {
     name: 'input-area',
     state: 'not connected, no provider, a failed send, a draft that is too long',
     steps: states.INPUT_AREA,
@@ -304,6 +316,13 @@ export const IMAGES: Shot[] = [
       'chat.approval-option-label',
       'chat.approval-option-description',
     ],
+  },
+  {
+    name: 'pickers',
+    state: 'the model and agent pickers, the list of agents open',
+    steps: states.PICKERS,
+    scope: 'chat.app',
+    height: 560,
   },
   {
     name: 'completion',

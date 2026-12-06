@@ -41,7 +41,7 @@ export interface ListboxGroup<T> {
 /** The IDs of the list's elements (docs/ui-elements.md); the option's has the state `active`. */
 export interface ListboxIds {
   list: ElementId;
-  option: 'chat.approval-option' | 'chat.completion-option';
+  option: 'chat.approval-option' | 'chat.completion-option' | 'chat.agent-option';
   group?: ElementId;
   groupLabel?: ElementId;
   groupOptions?: ElementId;
@@ -81,6 +81,8 @@ interface ListboxProps<T> {
   };
   /** A press on an option leaves the focus where it is (in the combobox that controls the list). */
   keepFocus?: boolean;
+  /** A note after the last option, not an option itself (the agent picker's "N more not shown"); the list is `aria-describedby` it. */
+  footer?: { id: ElementId; children: ComponentChildren };
 }
 
 /** The ID of the option at `index`, or undefined for an empty list. */
@@ -148,9 +150,13 @@ export function Listbox<T>(props: ListboxProps<T>) {
       id={props.id}
       class={props.listClass}
       role="listbox"
-      tabIndex={props.focus ? -1 : undefined}
+      // 0, not -1: a list that scrolls (the agent list) must be reachable by keyboard (axe). It is
+      // mounted only while open, and takes the focus then.
+      tabIndex={props.focus ? 0 : undefined}
       aria-label={props.label}
       aria-activedescendant={props.focus ? activeId : undefined}
+      // A note inside the list is no option and not read as one: the list describes itself with it.
+      aria-describedby={props.footer !== undefined ? `${props.id}-note` : undefined}
       onKeyDown={props.focus?.onKeyDown}
       onBlur={props.focus?.onBlur}
     >
@@ -176,6 +182,16 @@ export function Listbox<T>(props: ListboxProps<T>) {
           </li>
         );
       })}
+      {props.footer !== undefined && (
+        <li
+          {...elementProps(props.footer.id)}
+          id={`${props.id}-note`}
+          role="presentation"
+          class="oc-listbox-note"
+        >
+          {props.footer.children}
+        </li>
+      )}
     </ul>
   );
 }

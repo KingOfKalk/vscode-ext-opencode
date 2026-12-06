@@ -19,9 +19,11 @@ import {
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
+import type { TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
+import { AnswerFooter, Stamp, stampDate, stampText, StepTime } from './metrics';
 import { format } from './state';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
@@ -250,6 +252,8 @@ function ToolBlock({
     part.target === undefined ? part.name : `${part.name} ${part.target}`,
     status,
     duration,
+    stampText(part.at, context.language, strings),
+    stampDate(part.at, context.language, strings),
   ]
     .filter((piece) => piece !== undefined)
     .join(', ');
@@ -288,6 +292,9 @@ function ToolBlock({
           {duration}
         </span>
       )}
+      {/* A space before the time: the visible text then holds "0.04 s 09:41 AM", as the name does. */}
+      {stampText(part.at, context.language, strings) !== undefined && ' '}
+      <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
     </Disclosure>
   );
   return (
@@ -416,6 +423,13 @@ function PartView({
             gap={part.gap ? strings.gap : undefined}
             links={links}
           />
+          <StepTime
+            // A text OpenCode saved without a time (2.4.x) shows the time of its step, no duration.
+            at={part.at ?? message.step?.created}
+            duration={part.duration}
+            language={context.language}
+            strings={strings}
+          />
         </div>
       );
     case 'reasoning': {
@@ -424,6 +438,11 @@ function PartView({
         part.duration === undefined
           ? strings.thought
           : format(strings.thoughtFor, seconds(part.duration, context));
+      // The time is read as it is written, after a space (the plain row below reads "at 09:41" too).
+      const date = stampDate(part.at, context.language, strings);
+      const stamp = stampText(part.at, context.language, strings);
+      const stamped = stamp !== undefined;
+      const head = part.state === 'streaming' ? strings.thinking : ended;
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
       if (!/\S/.test(part.text)) {
@@ -432,6 +451,8 @@ function PartView({
             <StepDot state={REASONING_DOTS[part.state]} />
             <p {...elementProps('chat.reasoning-row')} class="oc-part-label oc-reasoning-row">
               {part.state === 'streaming' ? strings.thinkingNow : ended}
+              {stamped && ' '}
+              <Stamp at={part.at} language={context.language} strings={strings} />
             </p>
           </div>
         );
@@ -448,8 +469,21 @@ function PartView({
         >
           <StepDot state={REASONING_DOTS[part.state]} />
           <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
-            <Disclosure id="chat.reasoning-toggle" open={open} block={block} context={context}>
-              {part.state === 'streaming' ? strings.thinking : ended}
+            <Disclosure
+              id="chat.reasoning-toggle"
+              open={open}
+              block={block}
+              context={context}
+              label={
+                stamp === undefined
+                  ? undefined
+                  : [`${head} ${stamp}`, date].filter((piece) => piece !== undefined).join(', ')
+              }
+            >
+              {head}
+              {stamped && ' '}
+              {/* No hidden "at 09:41" in the button: its name is the visible text as it is (Label in Name). */}
+              <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
             </Disclosure>
           </h3>
           {open && (
@@ -502,6 +536,12 @@ interface MessageViewProps extends MessageProps {
   next?: ViewMessage | undefined;
   /** Its candidates the host said are files: its file links (SPEC-CHAT-12). */
   links?: ReadonlySet<string> | undefined;
+  /**
+   * The footer of the answer this message ends (SPEC-CHAT-15), computed by the history from all
+   * its steps; its object stays the same while its figures do (`FooterMemo`), so a message
+   * renders again only when its own footer changed.
+   */
+  footer?: TurnMetrics | undefined;
 }
 
 /**
@@ -526,7 +566,8 @@ export class MessageView extends Component<MessageViewProps> {
       next.message !== this.props.message ||
       next.context !== this.props.context ||
       next.links !== this.props.links ||
-      continuedBy(next.next) !== continuedBy(this.props.next)
+      continuedBy(next.next) !== continuedBy(this.props.next) ||
+      next.footer !== this.props.footer
     );
   }
 
@@ -586,6 +627,9 @@ export class MessageView extends Component<MessageViewProps> {
             />
           ))
         )}
+        {message.role === 'user' && (
+          <Stamp at={message.at} language={context.language} strings={strings} />
+        )}
         {message.incomplete && (
           <p {...elementProps('chat.incomplete-note')} class="oc-step oc-note">
             <StepDot state="interrupted" />
@@ -599,6 +643,21 @@ export class MessageView extends Component<MessageViewProps> {
           </p>
         )}
         {message.error && <ErrorBlock message={message} context={context} />}
+        {this.props.footer && (
+          <AnswerFooter
+            metrics={this.props.footer}
+            strings={strings}
+            language={context.language}
+            open={context.expanded.get(blockKey(message.id, 'metrics', 0)) ?? false}
+            block={blockKey(message.id, 'metrics', 0)}
+            detailsID={domId(blockKey(message.id, 'metrics', 0))}
+            toggle={() =>
+              context.command(WEBVIEW_ACTIONS.toggleBlock, {
+                block: blockKey(message.id, 'metrics', 0),
+              })
+            }
+          />
+        )}
       </article>
     );
   }

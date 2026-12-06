@@ -188,6 +188,21 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.session.selectModel",
+        "title": "%command.session.selectModel.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.selectAgent",
+        "title": "%command.session.selectAgent.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.cycleAgent",
+        "title": "%command.session.cycleAgent.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.chat.continueInterrupted",
         "title": "%command.chat.continueInterrupted.title%",
         "category": "OpenCode",
@@ -262,6 +277,12 @@
         "command": "opencode.pending.focusNext",
         "key": "ctrl+alt+p",
         "mac": "cmd+alt+p",
+        "when": "activeWebviewPanelId == 'opencode.chat'"
+      },
+      {
+        "command": "opencode.session.cycleAgent",
+        "key": "ctrl+.",
+        "mac": "cmd+.",
         "when": "activeWebviewPanelId == 'opencode.chat'"
       },
       {
@@ -454,6 +475,18 @@
         },
         {
           "command": "opencode.session.setApprovalMode",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.selectModel",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.selectAgent",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.cycleAgent",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

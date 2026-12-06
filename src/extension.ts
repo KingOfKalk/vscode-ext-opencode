@@ -3,6 +3,7 @@ import { ChatActionRunner } from './chat/actions';
 import { prepareSend, registerContextCommands } from './chat/contextCommands';
 import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
+import { ModelAgentCommands } from './chat/pickerCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
@@ -175,9 +176,20 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
+    pickers: instance.pickers,
     grants,
     tap: protocolLog,
     contextGrants: workspacePersistence(workspaceState, WORKSPACE_STATE.contextGrants, host.logger),
+  });
+  // The model and agent of a session: the model picker, the agent key and the agent switch
+  // (SPEC-CFG-07); logs name session IDs only.
+  const pickerCommands = new ModelAgentCommands({
+    store: instance.store,
+    catalog: instance.pickers,
+    client: connectedClient,
+    chats,
+    log: instance.logger,
+    language: () => vscode.env.language,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();
@@ -232,6 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
+    { dispose: () => pickerCommands.dispose() },
     { dispose: () => calls.dispose() },
     { dispose: () => permissions.dispose() },
     { dispose: () => forms.dispose() },

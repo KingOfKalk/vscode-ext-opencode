@@ -34,6 +34,24 @@ export const COMMANDS = {
    * modes for the active chat editor. Unattended asks first while requests are pending.
    */
   sessionSetApprovalMode: 'opencode.session.setApprovalMode',
+  /**
+   * SPEC-CFG-07, FR-CFG-01: switches the model of a session from a Quick Pick (grouped by provider,
+   * with the context limit and the price); the argument is the session ID of a chat editor, else the
+   * active chat editor. Applies from the next model step.
+   */
+  sessionSelectModel: 'opencode.session.selectModel',
+  /**
+   * SPEC-CFG-07, FR-CFG-02: switches the agent of a session (arguments: the session ID of a chat
+   * editor and `{agent}`, the name of an agent the picker offers); without `{agent}`, the agent
+   * picker of the chat editor opens (the active one without a session ID).
+   */
+  sessionSelectAgent: 'opencode.session.selectAgent',
+  /**
+   * SPEC-CFG-07 decision 1a.2: the next agent of the picker's list, Build and Plan by default
+   * (argument: the session ID of a chat editor, else the active one). Default keybinding Ctrl+. or
+   * Cmd+. in a chat editor.
+   */
+  sessionCycleAgent: 'opencode.session.cycleAgent',
   /** Welcome content of the Sessions view: opens a section of the user guide (argument: its anchor). */
   guideOpen: 'opencode.guide.open',
   /**

@@ -28,7 +28,7 @@ import type { StoreChange } from '../store/store';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
 import { OpenCodeError } from './errors';
-import { isRecord, records, str } from './json';
+import { isRecord, type Json, records, str } from './json';
 
 /**
  * `unknown`: not connected, the last call failed, or the catalog stayed half loaded; `checking`:
@@ -60,19 +60,18 @@ function isUsable(connection: unknown): boolean {
 }
 
 /**
- * Whether a model of a provider that is set up exists (SPEC-CFG-09). Lenient (NFR-COMP-02): only
- * the fields named above are read, a model counts unless it says `enabled: false`.
+ * Whether a model can be used: it is not `enabled: false` and its provider is set up, by the rules
+ * of the header comment ((a) a login, (b) the free provider, (c) reported `enabled`). The model
+ * picker offers these only (SPEC-CFG-07, probe P8: OpenCode checks nothing itself).
  */
-export function judgeCatalog(catalog: Catalog): Verdict {
-  if (catalog.models.length === 0 && catalog.providers.length === 0) return 'empty';
-  if (catalog.models.length === 0 || catalog.providers.length === 0) return 'loading';
+export function modelUsable(catalog: Catalog): (model: Json) => boolean {
   const connected = new Set(
     catalog.integrations
       .filter((integration) => records(integration.connections).some(isUsable))
       .map((integration) => str(integration.id)),
   );
   const providers = new Map(catalog.providers.map((provider) => [str(provider.id), provider]));
-  const usable = catalog.models.some((model) => {
+  return (model) => {
     if (model.enabled === false) return false;
     const providerID = str(model.providerID);
     // (b) the free provider, (c) a provider OpenCode reports as enabled.
@@ -81,8 +80,17 @@ export function judgeCatalog(catalog: Catalog): Verdict {
     if (str(provider?.activation) === 'enabled') return true;
     // (a) a login: the integration of the provider has a connection.
     return connected.has(str(provider?.integrationID) ?? providerID);
-  });
-  return usable ? 'ok' : 'none';
+  };
+}
+
+/**
+ * Whether a model of a provider that is set up exists (SPEC-CFG-09). Lenient (NFR-COMP-02): only
+ * the fields named above are read, a model counts unless it says `enabled: false`.
+ */
+export function judgeCatalog(catalog: Catalog): Verdict {
+  if (catalog.models.length === 0 && catalog.providers.length === 0) return 'empty';
+  if (catalog.models.length === 0 || catalog.providers.length === 0) return 'loading';
+  return catalog.models.some(modelUsable(catalog)) ? 'ok' : 'none';
 }
 
 export interface ProviderCheckOptions {
@@ -95,6 +103,11 @@ export interface ProviderCheckOptions {
   /** The session root folder: the location whose catalog is read (SPEC-INST-12). */
   directory(): string;
   log: { debug(message: string): void; warn(message: string): void };
+  /**
+   * Called with every catalog the check reads, whatever its verdict: the store keeps the context
+   * limits of the models from it (SPEC-CHAT-14).
+   */
+  onCatalog?: (catalog: Catalog) => void;
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
   /** Catalog events come in bursts (a load sends several); they start one read after this. */
@@ -209,8 +222,10 @@ export class ProviderCheck {
       const client = this.options.connection.client;
       if (!client) return;
       try {
-        const verdict = judgeCatalog(await client.catalog(this.options.directory(), signal));
+        const catalog = await client.catalog(this.options.directory(), signal);
         if (run !== this.run) return;
+        this.options.onCatalog?.(catalog);
+        const verdict = judgeCatalog(catalog);
         if (verdict !== 'empty' && verdict !== 'loading') {
           if (verdict === 'none') {
             this.options.log.debug('No provider of OpenCode is set up');

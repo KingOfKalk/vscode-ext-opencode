@@ -7,6 +7,7 @@
 // latest" appears below it. At the top, the next older page is asked for. Page Up and Page Down
 // scroll it. Without layout (a hidden webview, jsdom) every message is rendered.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { FooterMemo, type TurnMetrics } from '../chat/metrics';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { elementProps } from './elements';
 import { Codicon } from './codicon';
@@ -43,6 +44,9 @@ const OVERSCAN_PX = 600;
 const MESSAGES = '[data-message-id]';
 /** The keys that scroll the focused history up (FR-CHAT-22). */
 const SCROLL_UP_KEYS = new Set(['ArrowUp', 'PageUp', 'Home']);
+
+/** The footers of a history without the strings of the host: none. */
+const NO_FOOTERS: ReadonlyMap<string, TurnMetrics> = new Map();
 
 /** What the app can do with the history. */
 export interface HistoryControls {
@@ -116,6 +120,14 @@ export function History({ state, api, changed, controls, context }: Props) {
   const fileLinks = state.fileLinks.value;
   const { strings } = context;
   const keys = useMemo(() => messages.map((message) => message.id), [messages]);
+  // The footer of an answer shows once the session is done with it (SPEC-CHAT-15).
+  const settled = !context.busy;
+  // Each answer's footer is kept by the identity of its messages: a patch computes the answers it changed.
+  const [footerMemo] = useState(() => new FooterMemo());
+  const footers = useMemo(
+    () => (strings.metrics ? footerMemo.update(messages, settled) : NO_FOOTERS),
+    [footerMemo, messages, settled, strings.metrics],
+  );
   const range =
     viewport.height > 0
       ? visibleRange(
@@ -501,6 +513,7 @@ export function History({ state, api, changed, controls, context }: Props) {
               key={message.id}
               message={message}
               next={messages[item + 1]}
+              footer={footers.get(message.id)}
               context={context}
               links={fileLinks.get(message.id)}
             />

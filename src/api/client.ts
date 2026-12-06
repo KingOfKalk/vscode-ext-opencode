@@ -432,6 +432,48 @@ export class ApiClient {
     return { models, providers, integrations };
   }
 
+  /**
+   * `GET /api/agent?location[directory]=…`: the agents of the location, with `mode` and `hidden`
+   * (SPEC-CFG-07, 2.4.1–2.4.3 `probes-instance` "SPEC-CFG-07 (P8)…"). Empty until the catalog of
+   * the location has loaded (`agent.updated` announces it).
+   */
+  async agents(directory: string, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      dataOf(
+        await this.request('GET', '/api/agent', {
+          query: { 'location[directory]': directory },
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/model` with `{model: {providerID, id, variant?}}` (SPEC-CFG-07):
+   * 204. OpenCode checks nothing, so the caller offers only models that are usable; the turn after
+   * a model that is not fails with `provider.no-route`. Applies from the next model step. Never
+   * retried.
+   */
+  async switchModel(
+    sessionID: string,
+    model: { providerID: string; id: string; variant?: string },
+  ): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/model`, {
+      body: { model },
+    });
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/agent` with `{agent}` (SPEC-CFG-07): 204, also for a name that
+   * does not exist (the next turn then fails with "Agent not found"), so the caller offers only
+   * the agents of the list. Applies from the next model step. Never retried.
+   */
+  async switchAgent(sessionID: string, agent: string): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/agent`, {
+      body: { agent },
+    });
+  }
+
   /** `POST /api/session`: the new session record. */
   async createSession(body: CreateSessionBody): Promise<Json | undefined> {
     const created = dataOf(await this.request('POST', '/api/session', { body }));

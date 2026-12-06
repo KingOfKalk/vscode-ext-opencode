@@ -49,10 +49,10 @@ Session title, status, model, agent, folder (multi-root workspaces) and the conn
 | `chat.status-text` | Status text | session status | the status in words | – |
 | `chat.unattended-badge` | Unattended badge | header line, after the status, while the session runs unattended | "Unattended" in the warning colour; its tooltip says that every permission request is approved once, automatically (SPEC-PERM-04, FR-PERM-07). Shown in [the approval mode picture](#approval-mode) | – |
 | `chat.unattended-icon` | Unattended icon | unattended badge | the closed eye (`eye-closed`), hidden from screen readers | – |
-| `chat.model-agent` | Model and agent | header line, right, when one of them is known | "model · agent" of the session, read-only until the pickers of v0.4.0: the session's selection, else what its latest answer used; shrinks before the title; the "·" is drawn by the style sheet, a screen reader reads "Model …, Agent …" | – |
-| `chat.model` | Model | model and agent | the model ID | – |
+| `chat.model-agent` | Model and agent | header line, right, when one of them is known | "model · agent" of the session (SPEC-CFG-07): the session's selection, else what its latest answer used; shrinks before the title; the "·" is drawn by the style sheet, a screen reader reads "Model …, Agent …"; buttons that open the pickers when the host sends them, else plain text | – |
+| `chat.model` | Model | model and agent | the model as it reads (`ViewSession.modelLabel`: the catalog's name, the variant in brackets unless it is `default`; the ID where the catalog does not know it). A button that runs `opencode.session.selectModel` (the Quick Pick) when the host sends the pickers, else plain text; the whole text is its tooltip | – |
 | `chat.model-label` | Model label | model, for screen readers only | "Model" | – |
-| `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) | – |
+| `chat.agent` | Agent | model and agent | the agent (`build`, `plan`, ...) as it is, also one the lists do not show (another client switched to it). A button that opens the agent picker of the toolbar (`aria-haspopup="listbox"`) when the host sends the pickers, else plain text | – |
 | `chat.agent-label` | Agent label | agent, for screen readers only | "Agent" | – |
 | `chat.session-actions` | Session actions | header line, at the right edge, while the session is known | the `...` button (decision 7.1): runs `opencode.session.actions`, a Quick Pick of Rename, Compact, Saved approvals... and Delete for this session; "Saved approvals..." runs `opencode.approvals.show` for it, with or without a connection (SPEC-SES-02, SPEC-PERM-09); named "Session actions" | – |
 | `chat.session-actions-icon` | Session actions icon | session actions | the ellipsis (`ellipsis`), hidden from screen readers | – |
@@ -205,6 +205,29 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.question-answer-label` | Answer label | answer | "Your answer:" | – |
 | `chat.question-answer-text` | Answer text | answer | the answer given, choices joined by commas, or "Unanswered" | – |
 | `chat.question-more` | More questions | questions | "and N more": the last line of a list the host cut | – |
+
+### Times and metrics
+
+The clock time of a step and the footer of an answer (FR-CHAT-23, SPEC-CHAT-15). A time is `HH:MM` in the display language of VS Code ("09:41", in English "09:41 AM"); the full date and time with seconds is its hover text, and a screen reader reads "at 09:41". A user message has its time in the empty line above its box; a tool call and Thinking at the end of their row; an answer text in a line of its own below it, next to how long the step took. Only a time the host sent shows: a text part OpenCode saved without one shows none (2.4.1 to 2.4.3 save no time with a text part), unless this window saw it stream. The footer sums up one answer (all its steps until the next user message) in one muted line under its last step, and expands to the models, the tokens by kind, the cost and the two times; it appears once the session is idle, and an older host that sends no strings shows none of these.
+
+![Two answers with their times and footers: one collapsed, one expanded after a switch of the model](ui/metrics.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.time` | Time | user message, tool button, Thinking button or row, step time | a `time` element: the clock time of a step, its full date and time with seconds as the hover text (on its text) | – |
+| `chat.time-text` | Time text | time | "09:41", hidden from screen readers | – |
+| `chat.time-spoken` | Time for screen readers | time | "at 09:41", with the date before it ("on Dec 5, 2026 at 09:41") when the time is not today; visually hidden | – |
+| `chat.step-time` | Step time | below an answer text | the time of the answer step and, if known, its duration | – |
+| `chat.step-duration` | Step duration | step time | how long the step took: "4 s", "2 min 5 s", "1 h 3 min" | – |
+| `chat.metrics` | Metrics | assistant message, the last step of an answer, once the session is idle | the footer of the answer (`role="group"`); none while the answer is written | – |
+| `chat.metrics-toggle` | Metrics button | metrics | the muted line: expands or collapses the details: runs `opencode.chat.toggleBlock`. Its name says the same in words, without "Answer metrics" (the group has that name) | `expanded` |
+| `chat.metrics-line` | Metrics line | metrics button | "mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s": the models, the tokens in and out, the cost (0 is shown beside tokens, an unknown cost is left out) and the time to the first output and to the end of the answer, from the user's message | – |
+| `chat.metrics-details` | Metrics details | metrics, expanded | the details of the answer | – |
+| `chat.metrics-list` | Metrics list | metrics details | a list of labels and values | – |
+| `chat.metrics-row` | Metrics row | metrics list | one label and its value | – |
+| `chat.metrics-label` | Metrics label | metrics row | "Model", "Models", "Input tokens", "Output tokens", "Reasoning tokens", "Cache read tokens", "Cache write tokens", "Cost", "Time to first output", "Total response time" | – |
+| `chat.metrics-value` | Metrics value | metrics row | the model or models, the token counts in full, the cost, the times | – |
+| `chat.metrics-steps` | Metrics steps | metrics details | how many steps the answer has: "1 answer step", "3 answer steps" | – |
 
 ### Unknown content and notes
 
@@ -471,9 +494,9 @@ The draft, the approval mode picker, the key hint and Send.
 | `chat.input-row` | Input row | input area, bottom | one box: the context chips, the input box, and the input toolbar below it | – |
 | `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint. While the completion popup is open it is the popup's combobox (`role="combobox"`, `aria-expanded`, `aria-controls`, `aria-activedescendant` naming the active entry) and keeps the focus; the keys follow the order of SPEC-CHAT-02 | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the controls, the key hint, the status slot, and Send or Stop at the right; one line, nothing wraps above 320 px | – |
-| `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the `+` and the approval mode picker of a known session only | – |
+| `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the `+` and the agent, model and approval mode pickers of a known session only | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound); the narrow layout (480 px and less) drops it first, it still describes the input box | – |
-| `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot, empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
+| `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot: the usage of the session once it has an answer (SPEC-CHAT-14), later the running subagents (v0.6.0); empty before | – |
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
@@ -497,6 +520,50 @@ What goes with the next message (SPEC-CHAT-09, FR-CTX-05, #168): files, folders 
 | `chat.context-chip-remove-icon` | Remove icon | remove chip | the cross (`close`), hidden from screen readers | – |
 | `chat.context-add` | Add context | input controls, first, of a known session | "Add Context...": runs `opencode.chat.addContext`, a Quick Pick of "Files and Folders...", "Selection" and "Open Editors..." | – |
 | `chat.context-add-icon` | Add context icon | add context | the plus (`add`), hidden from screen readers | – |
+
+### Model and agent
+
+The agent and model pickers of the input toolbar, and the header's "model · agent", which opens them (SPEC-CFG-07). The model picker is a button: the host shows a Quick Pick (VS Code's, with its own filter), so only the button is in the page. The agent list is the page's own.
+
+![The agent list open above the toolbar with its agent and model pickers, the header's model and agent as buttons](ui/pickers.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.agent-select` | Agent | input controls, of a known session whose host sends the pickers | the agent picker and its list | – |
+| `chat.agent-picker` | Agent picker | agent | none in the chat of a subagent session (SPEC-CFG-07); "Agent: build", "Agent: Default agent" while none is known, "Applies from the next model step." as its tooltip ("No agents available." when the list is empty, then `aria-disabled`); a button that opens the list of the agents (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too, and the header's agent and the Command Palette (`opencode.session.selectAgent`) open it. State: the list is open | `expanded` |
+| `chat.agent-picker-icon` | Agent icon | agent picker | the robot (`hubot`), hidden from screen readers | – |
+| `chat.agent-picker-text` | Agent text | agent picker | "Agent: " and the agent; cut with "…" before the toolbar overflows | – |
+| `chat.agent-picker-chevron-icon` | Agent chevron | agent picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
+| `chat.agent-list` | Agent list | above the toolbar, while open | a listbox of the agents the host sends (mode `primary` or `all`, not hidden; at most 200), named "Agent", with the focus while open: Up, Down, Home and End move, Enter and Space choose, Escape and Shift+Tab close it; Tab moves the focus on and the list closes as the focus leaves it, without choosing; a click outside closes it; it scrolls when it is taller than 40 % of the window. Choosing runs `opencode.session.selectAgent` with the agent; the picker shows the agent the host sends | – |
+| `chat.agent-option` | Agent option | agent list, one per agent | the agent, `aria-selected` for the current one. State: the keyboard or the mouse is on it | `active` |
+| `chat.agent-option-mark` | Option mark | agent option, first | the column of the check mark, so the texts line up | – |
+| `chat.agent-check-icon` | Check mark | option mark, of the current agent | the check mark (`check`), hidden from screen readers | – |
+| `chat.agent-option-text` | Option text | agent option | the name and the description of the agent | – |
+| `chat.agent-option-label` | Option name | option text | the agent's name; a long one breaks | – |
+| `chat.agent-option-description` | Option description | option text, if the agent has one | the description of the agent, cut to 300 characters | – |
+| `chat.agent-more` | More agents | after the last option of the agent list, when the list is cut | "{0} more agents are not shown." | – |
+| `chat.model-select` | Model | input controls, of a known session whose host sends the pickers | the model picker | – |
+| `chat.model-picker` | Model picker | model | none in the chat of a subagent session (SPEC-CFG-07); "Model: Claude Sonnet 4.5" (the model as the header reads it), "Model: Default model" while none is known; the model and "Applies from the next model step." as its tooltip. A button that runs `opencode.session.selectModel`: the host shows a Quick Pick of the usable models grouped by provider, with the context limit and the price, and the providers that are not set up last (picking one opens the login) | – |
+| `chat.model-picker-icon` | Model icon | model picker | the sparkle (`sparkle`), hidden from screen readers | – |
+| `chat.model-picker-text` | Model text | model picker | "Model: " and the model; cut with "…" first when the toolbar is narrow | – |
+| `chat.model-picker-chevron-icon` | Model chevron | model picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
+
+### Usage indicator
+
+What this session used (SPEC-CHAT-14): in the status slot of the input toolbar, "12.6k tokens · $0.0116 · context 34 %". It is the session itself, not its subagents. The context fill is the latest answer's tokens over the context window of its model; while the window is not known it says "context n/a". It shows after the first answer, and not at all on a host that sends no strings. The hover text and a description for screen readers give every token kind and the figures in full. In the narrow layout (480 px and less) the indicator keeps the fill only, or the tokens while the window is unknown.
+
+![The input toolbar with the usage of the session](ui/usage.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.usage` | Usage | input status slot | the usage of the session (`role="group"`) | – |
+| `chat.usage-tokens` | Usage tokens | usage | all tokens of the session as OpenCode counts them: "12.6k tokens" | – |
+| `chat.usage-cost` | Usage cost | usage | the cost of the session in US dollars: "$0.0116" | – |
+| `chat.usage-context` | Usage context | usage | the context fill: "context 34 %", or "context n/a" while the window of the model is unknown | – |
+| `chat.usage-context-label` | Usage context label | usage context | the words around the figure ("context"); the narrow layout drops them | – |
+| `chat.usage-context-value` | Usage context value | usage context | the fill as a whole percent, ">999 %" beyond | – |
+| `chat.usage-separator` | Usage separator | usage | " · ", hidden from screen readers | – |
+| `chat.usage-detail` | Usage detail | usage | every token kind and the figures in full, visually hidden, read once (no `aria-describedby`) | – |
 
 ### Approval mode
 
@@ -656,6 +723,9 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.compact` | OpenCode: Compact Session | Command Palette, Sessions view row menu, the `...` menu of a chat editor | compacts the session; refused while it works; "Compacting..." in the chat editor and a progress Notification until it ended (SPEC-SES-02, FR-SES-06) | – |
 | `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact, Saved approvals... and Delete for the session of a chat editor (SPEC-SES-02, SPEC-PERM-09) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
+| `command.opencode.session.selectModel` | OpenCode: Select Model | Command Palette in a chat editor, the model picker | a Quick Pick of the usable models grouped by provider (name, context limit, price per million tokens; the current one marked), then switches the model of the session; applies from the next model step (SPEC-CFG-07) | – |
+| `command.opencode.session.selectAgent` | OpenCode: Select Agent | Command Palette in a chat editor, the agent picker | opens the agent picker of the chat editor; with `{agent}` (the picker's option) switches the session to that agent of the list; applies from the next model step (SPEC-CFG-07) | – |
+| `command.opencode.session.cycleAgent` | OpenCode: Switch to Next Agent | Command Palette in a chat editor, Ctrl+. / Cmd+. | switches the session to the next agent of the picker's list, Build and Plan by default, wrapping round (SPEC-CFG-07) | – |
 | `command.opencode.approvals.show` | OpenCode: Show Saved Approvals and Session Grants | Command Palette, Manage saved approvals of a permission card, "Saved approvals..." in the `...` menu of the chat editor header | a Quick Pick of the saved approvals of the project and the session grants, in groups with their counts: each entry shows its pattern, its tool, a warning for a pattern that allows every request of its tool, and when it was saved; filter, select and press Enter, or the trash button of an entry, or Remove all in the title bar, remove them after a modal that names the count; saved approvals go with progress and Cancel, and the user is told "N removed, M failed" (SPEC-PERM-09) | – |
 | `command.opencode.sendSelection` | OpenCode: Send Selection to OpenCode | Command Palette in a text editor of a file, editor context menu with a selection, Ctrl+Alt+O (Cmd+Alt+O on macOS) | adds the selections of the active editor, else its file, as chips of the most recently active chat editor; without one a new session opens (SPEC-CHAT-09) | – |
 | `command.opencode.sendToOpenCode` | OpenCode: Send to OpenCode | Command Palette in a text editor of a file, Explorer context menu, editor tab context menu, editor context menu without a selection | adds the files and folders selected in the Explorer, or the file of the tab or editor, as chips (at most 100) | – |

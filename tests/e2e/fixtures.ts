@@ -6,6 +6,7 @@ import type {
   HostMessage,
   InitMessage,
   PatchMessage,
+  ViewAgent,
   ViewCommand,
   ViewFormField,
   ViewMessage,
@@ -1760,6 +1761,174 @@ const approval: Fixture = {
   ],
 };
 
+/** 09:41:03 UTC on 6 December 2026. */
+const METRICS_AT = Date.UTC(2026, 11, 6, 9, 41, 3);
+
+/** Opens the footer of the last answer, through the host, as a click does. */
+async function expandFooter(page: Page): Promise<void> {
+  const toggle = page.locator('[data-oc-id="chat.metrics-toggle"]').last();
+  const block = await toggle.getAttribute('data-block');
+  if (block === null) throw new Error('no footer');
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+  }
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+/** An answer step with its times and metrics (SPEC-CHAT-15, FR-CHAT-23). */
+const metricsStep = (
+  id: string,
+  at: number,
+  step: NonNullable<ViewMessage['step']>,
+  answer: string,
+): ViewMessage => ({
+  id,
+  role: 'assistant',
+  parts: [
+    { kind: 'reasoning', text: 'Look at the build.', state: 'done', at, duration: 900 },
+    tool({
+      id: `call_${id}`,
+      name: 'read',
+      status: 'completed',
+      icon: 'file',
+      at: at + 1000,
+      duration: 40,
+    }),
+    { kind: 'text', text: answer, state: 'done', at: at + 2000, duration: 3000 },
+  ],
+  step,
+});
+
+/**
+ * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+ * FR-CHAT-23): a footer collapsed and expanded, two models, a name and numbers that do not fit the
+ * line, the usage with and without the limit of the model, and an answer still being written.
+ */
+const metrics: Fixture = {
+  name: 'metrics',
+  steps: [
+    {
+      label: 'two answers, the footer collapsed',
+      message: init({
+        session: session({
+          usage: {
+            tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+            cost: 0.0116,
+            context: { used: 34_000, limit: 100_000 },
+          },
+        }),
+        messages: [
+          { id: 'msg_t1', role: 'user', text: 'Why does the build fail?', at: METRICS_AT },
+          metricsStep(
+            'msg_t2',
+            METRICS_AT + 500,
+            {
+              model: 'claude-sonnet-4',
+              created: METRICS_AT + 100,
+              firstToken: METRICS_AT + 1200,
+              completed: METRICS_AT + 9800,
+              tokens: { input: 2100, output: 380, reasoning: 20, cacheRead: 0, cacheWrite: 0 },
+              cost: 0.004,
+            },
+            'The bundle option is off.',
+          ),
+          { id: 'msg_t3', role: 'user', text: 'Fix it.', at: METRICS_AT + 60_000 },
+          metricsStep(
+            'msg_t4',
+            METRICS_AT + 60_500,
+            {
+              model: 'claude-sonnet-4',
+              created: METRICS_AT + 60_100,
+              firstToken: METRICS_AT + 61_000,
+              completed: METRICS_AT + 63_000,
+              tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 5, cacheWrite: 1 },
+              cost: 0,
+            },
+            'Fixed.',
+          ),
+        ],
+      }),
+    },
+    { label: 'the footer of the last answer open', act: expandFooter },
+    {
+      label: 'a model name and numbers too long for the line, a turn across midnight',
+      message: patch({
+        messages: [
+          { id: 'msg_t5', role: 'user', text: 'Once more.', at: Date.UTC(2026, 11, 6, 23, 59, 55) },
+          metricsStep(
+            'msg_t6',
+            Date.UTC(2026, 11, 7, 0, 0, 1),
+            {
+              model: 'a-provider-model-with-a-very-long-name-v2026-12-06-preview-high-effort',
+              created: Date.UTC(2026, 11, 6, 23, 59, 56),
+              firstToken: Date.UTC(2026, 11, 7, 0, 0, 1),
+              completed: Date.UTC(2026, 11, 7, 1, 3, 20),
+              tokens: {
+                input: 1_000_000_000,
+                output: 123_456_789,
+                reasoning: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              cost: 12_345.678,
+            },
+            'Done, a long time later.',
+          ),
+        ],
+        session: session({
+          usage: {
+            tokens: {
+              input: 1_000_002_300,
+              output: 123_457_179,
+              reasoning: 20,
+              cacheRead: 5,
+              cacheWrite: 1,
+            },
+            cost: 12_345.6896,
+            context: { used: 1_000_000_000, limit: 1_000_000 },
+          },
+        }),
+      }),
+      act: expandFooter,
+    },
+    {
+      label: 'the context limit of the model unknown',
+      message: patch({
+        session: session({
+          usage: {
+            tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+            cost: 0,
+            context: { used: 34_000 },
+          },
+        }),
+      }),
+    },
+    {
+      label: 'an answer still being written: no footer yet',
+      message: patch({
+        session: session({ ...WORKING }),
+        messages: [
+          { id: 'msg_t7', role: 'user', text: 'Go on.', at: Date.UTC(2026, 11, 7, 1, 5, 0) },
+          {
+            id: 'msg_t8',
+            role: 'assistant',
+            streaming: true,
+            parts: [
+              {
+                kind: 'text',
+                text: 'Working on it',
+                state: 'streaming',
+                at: Date.UTC(2026, 11, 7, 1, 5, 2),
+              },
+            ],
+            step: { model: 'claude-sonnet-4', created: Date.UTC(2026, 11, 7, 1, 5, 1) },
+          },
+        ],
+      }),
+    },
+  ],
+};
+
 /** Types `text` into the input box as the user would, and waits for the popup's `shows`. */
 const typeInto = (text: string) => async (page: Page) => {
   const input = page.locator('[data-oc-id="chat.input"]');
@@ -2058,6 +2227,100 @@ export const STOPPING: HostMessage = patch({
   }),
 });
 
+/** `count` agents, the first `build`: names `agent-2`, `agent-3`, ... with a description each. */
+const agentsOf = (count: number): ViewAgent[] =>
+  Array.from({ length: count }, (_, index) => ({
+    name: index === 0 ? 'build' : `agent-${String(index + 1)}`,
+    description: `The ${String(index + 1)}. agent of the project`,
+  }));
+
+/** Opens the list of the agent picker with a click, and waits for it. */
+export async function openAgentList(page: Page): Promise<void> {
+  await page.locator('[data-oc-id="chat.agent-picker"]').click();
+  await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
+}
+
+/** Closes the list of the agent picker with Escape, and waits for it to go. */
+async function closeAgentList(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox', { name: 'Agent' })).toHaveCount(0);
+}
+
+/**
+ * The model and agent pickers (SPEC-CFG-07, #165): the header's buttons, the toolbar's two pickers
+ * and the agent list with 2, 0, 1, 20 and 200 agents, a model of a very long name and an agent
+ * of 200 characters. The model picker is the host's Quick Pick: its button only.
+ */
+const pickers: Fixture = {
+  name: 'pickers',
+  steps: [
+    {
+      label: 'two agents, the model with its variant',
+      message: init({
+        session: session({
+          model: 'claude-sonnet-4',
+          modelLabel: 'Claude Sonnet 4 (high)',
+          agents: [
+            { name: 'build', description: 'The default agent: builds and changes files' },
+            { name: 'plan', description: 'Plans without changing files' },
+          ],
+        }),
+        messages: [
+          user('msg_1', 'Which agent are you?'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'Build.', state: 'done' }],
+          },
+        ],
+      }),
+    },
+    { label: 'the agent list open, the keyboard on the other agent', act: openAgentList },
+    {
+      label: 'no agents (the catalog has not loaded): the picker says so',
+      message: patch({ session: session({ agents: [] }) }),
+      act: closeAgentList,
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agent-picker"]')).toHaveAttribute(
+          'aria-disabled',
+          'true',
+        );
+      },
+    },
+    {
+      label: 'one agent',
+      message: patch({ session: session({ agents: agentsOf(1) }) }),
+      act: openAgentList,
+    },
+    {
+      label: '20 agents, the list scrolls',
+      message: patch({ session: session({ agents: agentsOf(20) }) }),
+      act: async (page) => {
+        await closeAgentList(page);
+        await openAgentList(page);
+        await page.keyboard.press('End');
+      },
+    },
+    {
+      label: 'very large: 200 agents and more not shown, a name of 200 characters',
+      message: patch({
+        session: session({
+          agent: 'a'.repeat(200),
+          model: 'm'.repeat(200),
+          modelLabel: `${'Very long model name '.repeat(10)} (variant)`,
+          agents: [{ name: 'b'.repeat(200), description: 'd'.repeat(300) }, ...agentsOf(199)],
+          moreAgents: 1000,
+        }),
+      }),
+      act: async (page) => {
+        await closeAgentList(page);
+        await openAgentList(page);
+        await page.keyboard.press('End');
+      },
+    },
+  ],
+};
+
 /** SPEC-CHAT-12: an answer naming files in text, inline code, a Markdown link and tool rows. */
 const LINKED_TEXT = [
   'I fixed the bundle option in src/build.ts:7 and `src/my file.ts`.',
@@ -2236,4 +2499,6 @@ export const FIXTURES: Fixture[] = [
   stepSpacing,
   approval,
   completion,
+  pickers,
+  metrics,
 ];

@@ -77,6 +77,17 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * earlier that the saved state does not list. An older webview ignores `seq` and echoes none: the host
  * keeps its rule of before (an item goes once a saved state no longer lists it). An older host sends
  * no number, so a newer webview echoes none and the host of before ignores the field.
+ * Still 3 with the model and agent pickers (`ViewSession.modelLabel`, `agents`, `moreAgents`, `ChatStrings.pickers`,
+ * `CommandMessage.agent`, the actions `selectModel` and `selectAgent`, the run action `selectAgent`, the
+ * results `model` and `agent`; SPEC-CFG-07, #165): all of them optional or new strings. A webview whose
+ * host sends no `agents` or no `pickers` strings shows no picker and keeps the read-only header; an
+ * older webview ignores the new fields and shows the model ID and the agent name as before; an older
+ * host drops the new command messages.
+ * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
+ * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
+ * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
+ * shows a time, a footer or the indicator only where its host sent the data and the strings, so an
+ * older host shows none; an older webview ignores them.
  * Still 3 with the session grants button (`ViewSession.grants`, `ChatStrings.grants`, the element
  * `chat.grants-button` of the action `manageApprovals`; SPEC-PERM-09, #177): the count and the
  * strings are optional, a webview shows the button only with both, so an older host never gets the
@@ -143,6 +154,27 @@ export interface ContextStrings {
   addedCount: string;
   /** "At most {0} context items go with one message; {1} were not added." */
   tooMany: string;
+}
+
+/**
+ * The texts of the model and agent pickers (SPEC-CFG-07). Optional: a host that sends none has no
+ * pickers, and the header stays read-only.
+ */
+export interface PickerStrings {
+  /** "Model: {0}": the toolbar button of the model picker, {0} the model. */
+  modelCurrent: string;
+  /** "Agent: {0}": the toolbar button of the agent picker, {0} the agent. */
+  agentCurrent: string;
+  /** "Default model": the session has no model yet, OpenCode uses its default. */
+  noModel: string;
+  /** "Default agent": the same for the agent. */
+  noAgent: string;
+  /** "Applies from the next model step.": the tooltip of both buttons, also while a turn runs. */
+  appliesLater: string;
+  /** "No agents available.": the open list has none. */
+  noAgents: string;
+  /** "{0} more agents are not shown.": the list is cut. */
+  moreAgents: string;
 }
 
 /** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
@@ -327,6 +359,8 @@ export interface ChatStrings {
    * shows neither.
    */
   context?: ContextStrings;
+  /** The model and agent pickers (SPEC-CFG-07); none: no pickers. */
+  pickers?: PickerStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -336,6 +370,56 @@ export interface ChatStrings {
   writing: string;
   /** "Open {0}": the accessible name of a tool row's file link, {0} the file (SPEC-CHAT-12). */
   openFile: string;
+  /**
+   * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, -15). Never
+   * set (an older host): the webview shows none of them.
+   */
+  metrics?: MetricsStrings;
+}
+
+/** The texts of the metrics (SPEC-CHAT-14, -15). `{0}` and on are filled in by the webview. */
+export interface MetricsStrings {
+  /** "at {0}": how a screen reader reads a clock time ("at 09:41"); the visible text is "09:41". */
+  at: string;
+  /** "on {0}": the date a screen reader reads before a time that is not today ("on Dec 5, 2026"); the visible text shows the time only. */
+  on: string;
+  /** "{0} min {1} s": a duration from one minute, and "{0} h {1} min": from one hour. */
+  minutesSeconds: string;
+  hoursMinutes: string;
+  /** "{0} %": a share of the context window. */
+  percent: string;
+  /** "{0} tokens": the tokens of the session, {0} the count ("12.6k"). */
+  tokens: string;
+  /** "context {0}": the context fill ("context 34 %"), and "context n/a" while the limit is unknown. */
+  context: string;
+  contextUnknown: string;
+  /** "Session usage": the accessible name of the usage indicator. */
+  usage: string;
+  /** "this session": the heading of its breakdown (the tree total comes with v0.6.0). */
+  thisSession: string;
+  /** The labels of the token kinds and of the cost in a breakdown. */
+  input: string;
+  output: string;
+  reasoning: string;
+  cacheRead: string;
+  cacheWrite: string;
+  cost: string;
+  /** "{0} of {1} tokens": the context used and the context window of the model. */
+  contextOf: string;
+  /** "{0} in" and "{0} out": the input and output tokens in the collapsed footer. */
+  tokensIn: string;
+  tokensOut: string;
+  /** "Answer metrics": the accessible name of the footer and its toggle. */
+  footer: string;
+  /** "Model" and "Models": the model or models of an answer (switched in the middle of a turn). */
+  model: string;
+  models: string;
+  /** "Time to first output" and "Total response time". */
+  firstOutput: string;
+  totalTime: string;
+  /** "{0} answer steps": how many steps the answer took, "1 answer step". */
+  steps: string;
+  stepsOne: string;
 }
 
 /** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
@@ -558,6 +642,17 @@ export interface FormStrings {
 export type ViewPermissionNote =
   'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
 
+/** An agent of the agent picker (SPEC-CFG-07). */
+export interface ViewAgent {
+  /** What `POST .../agent` takes: the agent's ID, at most `MAX_AGENT_NAME_LENGTH` characters. */
+  name: string;
+  /** Its description, cut to 300 characters. */
+  description?: string;
+}
+
+/** An agent name is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts); the switch refuses more. */
+export const MAX_AGENT_NAME_LENGTH = 256;
+
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
   id: string;
@@ -571,12 +666,26 @@ export interface ViewSession {
   /** The codicon of the status as in the Sessions view (SPEC-SES-01), with `~spin` while working. */
   icon: string;
   /**
-   * The model the session uses (its ID), shown read-only in the header until the pickers of
-   * v0.4.0: the session's selection, else the model of its latest answer. Never set means unknown.
+   * The model the session uses (its ID), shown in the header and switched by the model picker
+   * (SPEC-CFG-07): the session's selection, else the model of its latest answer. Never set means
+   * unknown.
    */
   model?: string;
   /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */
   agent?: string;
+  /**
+   * How the model reads (SPEC-CFG-07): the catalog's name of `model`, else its ID, and its variant in
+   * brackets unless it is `default`. Never set means `model` is shown as it is.
+   */
+  modelLabel?: string;
+  /**
+   * The agents the agent picker offers (primary or all, not hidden; SPEC-CFG-07), at most
+   * `MAX_AGENTS`. Never set (a host without the pickers) means no agent picker; an empty list is an
+   * empty picker (the catalog has not loaded, or OpenCode has no agent to offer).
+   */
+  agents?: ViewAgent[];
+  /** How many more agents there are than `agents` lists; never set means none. */
+  moreAgents?: number;
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**
@@ -628,6 +737,36 @@ export interface ViewSession {
    * Never set means 0: no button.
    */
   grants?: number;
+  /**
+   * What the session used so far, for the usage indicator in the input toolbar (SPEC-CHAT-14).
+   * Never set means nothing to show: no answer yet.
+   */
+  usage?: ViewUsage;
+}
+
+/** Tokens by kind (SPEC-CHAT-14, -15). */
+export interface ViewTokens {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/**
+ * The usage of the session itself, as OpenCode reports it (`Session.tokens`, `Session.cost`),
+ * without its subagents: the tree total comes with v0.6.0 (decision 1b.1 of #166).
+ */
+export interface ViewUsage {
+  tokens: ViewTokens;
+  /** In US dollars. */
+  cost: number;
+  /**
+   * The context fill: the tokens of the session's latest answer step that has any, and the
+   * context window of its model; `limit` unknown while the catalog does not list the model. Never
+   * set means no answer step with tokens yet.
+   */
+  context?: { used: number; limit?: number };
 }
 
 /** A retry OpenCode scheduled (`session.retry.scheduled`). */
@@ -948,6 +1087,8 @@ export interface ViewTool {
    * busy to its idle time, once the child ended.
    */
   duration?: number;
+  /** When the call began (epoch ms), for its clock time (FR-CHAT-23). Never set means unknown. */
+  at?: number;
   /** The streamed input lacks its beginning (SPEC-API-09). */
   gap?: true;
   /**
@@ -987,8 +1128,10 @@ export type ViewPart =
       state: 'streaming' | 'done' | 'incomplete';
       /** The text lacks its beginning (SPEC-API-09): it shows a leading "…". */
       gap?: true;
-      /** Reasoning only: milliseconds from its start to its end, once it ended and both are known. */
+      /** Milliseconds from its start to its end, once it ended and both are known. */
       duration?: number;
+      /** When it started (epoch ms), for its clock time (FR-CHAT-23). Never set means unknown. */
+      at?: number;
     }
   | ViewTool
   | { kind: 'unknown'; type: string; json: string };
@@ -1010,6 +1153,30 @@ export interface ViewMessage {
   error?: ViewError;
   /** The step was stopped (an interrupt, SPEC-CHAT-07): "Cancelled". Never with `error`. */
   cancelled?: true;
+  /**
+   * A user message: when it was sent (epoch ms), for its clock time (FR-CHAT-23) and as the start
+   * of the answer's times (SPEC-CHAT-15). Never set means unknown.
+   */
+  at?: number;
+  /** An assistant message: what its step used and took, which the footer of the answer sums up. */
+  step?: ViewStep;
+}
+
+/**
+ * What one step of an answer used and took (SPEC-CHAT-15): the data the footer of the answer sums
+ * up; the webview does it, so a step that changes never leaves a stale footer in another message.
+ */
+export interface ViewStep {
+  /** The ID of the model that answered. */
+  model?: string;
+  /** When the step began, when its first output came and when it ended (epoch ms). */
+  created?: number;
+  firstToken?: number;
+  completed?: number;
+  /** Known once the step ended. */
+  tokens?: ViewTokens;
+  /** In US dollars, known once the step ended. */
+  cost?: number;
 }
 
 /** The paging of the history (SPEC-API-10). */
@@ -1081,8 +1248,8 @@ export interface AddDraftMessage {
  * `submitForm`,
  * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
  * focused card, the first card gets the focus and nothing is answered. `removeContext`: the chip
- * `block` (its index) goes from the chips row; without it the chip that has the focus, else the last
- * one (SPEC-CHAT-09).
+ * `block` names (its `chipID`, a digest of its `contextKey`) goes from the chips row; without it the
+ * chip that has the focus, else the last one (SPEC-CHAT-09).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1098,6 +1265,7 @@ export type WebviewRunAction =
   | 'submitForm'
   | 'dismissForm'
   | 'removeContext'
+  | 'selectAgent'
   | 'openFile';
 
 /**
@@ -1119,7 +1287,16 @@ export interface RunMessage {
 
 /** What a `result` reports on. */
 export type ResultAction =
-  'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form' | 'openFile';
+  | 'send'
+  | 'cancel'
+  | 'retry'
+  | 'continue'
+  | 'reply'
+  | 'approval'
+  | 'form'
+  | 'model'
+  | 'agent'
+  | 'openFile';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -1252,6 +1429,11 @@ export interface CommandMessage {
   step?: string[];
   /** The approval mode the user chose in the picker (SPEC-PERM-04). */
   mode?: ViewApprovalMode;
+  /**
+   * The agent the user chose in the picker (SPEC-CFG-07): its name, at most `MAX_AGENT_NAME_LENGTH`
+   * characters; the host switches only to an agent of its list.
+   */
+  agent?: string;
   /** The form to answer or dismiss (SPEC-PERM-05); it must be pending in the session tree. */
   form?: string;
   /**
@@ -1389,7 +1571,16 @@ export interface WebviewAction {
    * and an optional `reason`), or the file link to open (`path`).
    */
   arg?:
-    'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal' | 'path';
+    | 'text'
+    | 'block'
+    | 'message'
+    | 'request'
+    | 'denial'
+    | 'mode'
+    | 'agent'
+    | 'answer'
+    | 'dismissal'
+    | 'path';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -1616,6 +1807,27 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     arg: 'block',
     run: 'removeContext',
+  },
+  /**
+   * The model picker (SPEC-CFG-07, decision 1a.1): the toolbar button and the model in the header
+   * open a Quick Pick of the usable models, grouped by provider; the host switches the model.
+   */
+  selectModel: {
+    command: COMMANDS.sessionSelectModel,
+    elements: ['chat.model-picker', 'chat.model'],
+    needsSession: true,
+  },
+  /**
+   * The agent picker (SPEC-CFG-07): an option of its list switches the agent (`agent`); the toolbar
+   * button and the agent in the header open the list in the webview (`run`: from the Command Palette
+   * the host asks the chat editor to open it).
+   */
+  selectAgent: {
+    command: COMMANDS.sessionSelectAgent,
+    elements: ['chat.agent-picker', 'chat.agent', 'chat.agent-option'],
+    needsSession: true,
+    arg: 'agent',
+    run: 'selectAgent',
   },
 } as const satisfies Record<string, WebviewAction>;
 

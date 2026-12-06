@@ -1,0 +1,559 @@
+// @vitest-environment jsdom
+// SPEC-CHAT-14, SPEC-CHAT-15, FR-CHAT-23: the clock times, the footer of an answer and the usage
+// indicator as a user and a screen reader get them, driven by host messages, queried by role first.
+import { act, fireEvent, screen, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  HostMessage,
+  InitMessage,
+  PatchMessage,
+  ViewMessage,
+  ViewPart,
+  ViewSession,
+  ViewTokens,
+  ViewUsage,
+} from '../../src/chat/protocol';
+import { PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { chatStrings } from '../../src/chat/strings';
+import { start } from '../../src/webview/app';
+import { MessageView } from '../../src/webview/parts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const DE = JSON.parse(
+  readFileSync(join(import.meta.dirname, '..', '..', 'l10n', 'bundle.l10n.de.json'), 'utf8'),
+) as Record<string, string>;
+
+// The webview shows the clock of the machine; the tests fix it.
+process.env.TZ = 'UTC';
+
+/** 09:41:03 UTC on 6 December 2026. */
+const AT = Date.UTC(2026, 11, 6, 9, 41, 3);
+const TOKENS: ViewTokens = { input: 2100, output: 380, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+
+const text = (value: string, extra: { at?: number; duration?: number } = {}): ViewPart => ({
+  kind: 'text',
+  text: value,
+  state: 'done',
+  ...extra,
+});
+const user = (id: string, at?: number): ViewMessage => ({
+  id,
+  role: 'user',
+  text: 'Hi',
+  ...(at === undefined ? {} : { at }),
+});
+const answer = (id: string, extra: Partial<ViewMessage> = {}): ViewMessage => ({
+  id,
+  role: 'assistant',
+  parts: [text('Done.')],
+  ...extra,
+});
+
+describe('metrics, clock times and the usage indicator', () => {
+  let posted: unknown[];
+  let stop: (() => void) | undefined;
+  let root: HTMLElement;
+  const api = {
+    postMessage: (message: unknown) => posted.push(message),
+    getState: () => undefined,
+    setState: () => undefined,
+  };
+  const host = (message: HostMessage) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: message }));
+    });
+  const strings = (language = 'en', metrics = true) => {
+    const made = chatStrings((key, ...args) =>
+      ((language === 'de' ? DE[key] : undefined) ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
+        String(args[Number(index)]),
+      ),
+    );
+    if (!metrics) delete made.metrics;
+    return made;
+  };
+  const session = (usage?: ViewUsage, busy = false): ViewSession => ({
+    id: 'ses_a',
+    title: 'Session',
+    status: busy ? 'working' : 'idle',
+    statusText: busy ? 'Working' : 'Idle',
+    icon: 'circle-outline',
+    presence: 'known',
+    ...(busy ? { busy: true } : {}),
+    ...(usage ? { usage } : {}),
+  });
+  const show = async (
+    messages: ViewMessage[],
+    extra: Omit<Partial<InitMessage>, 'type'> & { language?: string; metrics?: boolean } = {},
+  ) => {
+    const { language = 'en', metrics = true, ...rest } = extra;
+    stop = start(api, root);
+    await host({
+      type: 'init',
+      protocol: PROTOCOL,
+      sessionID: 'ses_a',
+      language,
+      strings: strings(language, metrics),
+      theme: 'dark',
+      session: session(),
+      connection: { state: 'connected', text: '', retry: false },
+      history: { older: false, loadingOlder: false },
+      messages,
+      ...rest,
+    });
+  };
+  const patch = (messages: ViewMessage[], extra: Omit<Partial<PatchMessage>, 'type'> = {}) =>
+    host({ type: 'patch', protocol: PROTOCOL, messages, ...extra });
+  const click = async (button: HTMLElement) => {
+    posted = [];
+    fireEvent.click(button);
+    const sent = posted.at(-1) as { command?: string; block?: string } | undefined;
+    const action = Object.values(WEBVIEW_ACTIONS).find((entry) => entry.command === sent?.command);
+    if (action && 'run' in action && action.run !== 'copyCode') {
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: action.run,
+        ...(sent?.block !== undefined ? { block: sent.block } : {}),
+      });
+    }
+  };
+  const byID = (id: string) => Array.from(root.querySelectorAll(`[data-oc-id="${id}"]`));
+
+  beforeEach(() => {
+    // "Today" is the day of the fixed times: a time of another day is read with its date.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(AT + 3_600_000);
+    posted = [];
+    root = document.createElement('div');
+    document.body.append(root);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    stop?.();
+    stop = undefined;
+    root.remove();
+    document.body.className = '';
+  });
+
+  describe('clock times (FR-CHAT-23)', () => {
+    it('shows "09:41 AM" right of a user message and answer step, read as "at 09:41 AM", with the full time on hover', async () => {
+      await show([
+        user('msg_u', AT),
+        answer('msg_a', {
+          step: { created: AT + 1000, completed: AT + 5000 },
+          parts: [text('Hello', { at: AT + 1000, duration: 4000 })],
+        }),
+      ]);
+      const stamps = byID('chat.time');
+      expect(stamps).toHaveLength(2);
+      for (const stamp of stamps) {
+        expect(stamp.tagName).toBe('TIME');
+        expect(stamp.getAttribute('datetime')).toMatch(/^2026-12-06T09:41:0[34]\.000Z$/);
+        expect(stamp.querySelector('[data-oc-id="chat.time-text"]')?.getAttribute('title')).toMatch(
+          /Dec 6, 2026.*9:41:0[34]\sAM/,
+        );
+        expect(stamp.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:41 AM');
+        expect(stamp.querySelector('[aria-hidden="true"]')).not.toBeNull();
+        expect(stamp.querySelector('[data-oc-id="chat.time-spoken"]')?.textContent).toBe(
+          'at 09:41 AM',
+        );
+      }
+      // The duration sits next to the time of the answer step.
+      const step = byID('chat.step-time')[0] as HTMLElement;
+      expect(within(step).getByText('4 s')).toBeTruthy();
+    });
+
+    it('writes the time as the display language does: 24 hours in German, read as "um 09:41 Uhr"', async () => {
+      await show([user('msg_u', AT)], { language: 'de' });
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('um 09:41 Uhr');
+      expect(byID('chat.time-text')[0]?.getAttribute('title')).toMatch(/06\.12\.2026, 09:41:03/);
+    });
+
+    it('a turn across midnight: each step shows its own clock time', async () => {
+      const before = Date.UTC(2026, 11, 6, 23, 59, 50);
+      const after = Date.UTC(2026, 11, 7, 0, 0, 10);
+      await show([
+        user('msg_u', before),
+        answer('msg_a', {
+          parts: [text('Late', { at: after, duration: 20_000 })],
+          step: { created: before, completed: after },
+        }),
+      ]);
+      expect(byID('chat.time-text').map((node) => node.textContent)).toEqual([
+        '11:59 PM',
+        '12:00 AM',
+      ]);
+      expect(byID('chat.time-text')[1]?.getAttribute('title')).toMatch(/Dec 7, 2026/);
+    });
+
+    it('0: shows no time without one, and none for a value that is no date', async () => {
+      await show([
+        user('msg_u'),
+        answer('msg_a', {
+          parts: [text('x', { at: Number.NaN }), text('y', { at: 8.64e15 + 1 })],
+        }),
+      ]);
+      expect(byID('chat.time')).toHaveLength(0);
+      expect(byID('chat.step-time')).toHaveLength(0);
+    });
+
+    it('an older host sends no strings: no time, no footer, no indicator', async () => {
+      await show(
+        [
+          user('msg_u', AT),
+          answer('msg_a', {
+            step: { model: 'm', created: AT, completed: AT + 100, tokens: TOKENS },
+          }),
+        ],
+        { metrics: false, session: session({ tokens: TOKENS, cost: 0.01 }) },
+      );
+      expect(byID('chat.time')).toHaveLength(0);
+      expect(byID('chat.metrics')).toHaveLength(0);
+      expect(byID('chat.usage')).toHaveLength(0);
+    });
+
+    it('the time of a tool call is part of its name, the stamp is inside when it is open', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [
+            {
+              kind: 'tool',
+              id: 'call_1',
+              name: 'read',
+              status: 'completed',
+              icon: 'file',
+              target: 'a.ts',
+              input: '{}',
+              output: 'x',
+              duration: 120,
+              at: AT,
+            },
+          ],
+        }),
+      ]);
+      const button = screen.getByRole('button', { name: /read.*09:41 AM/i });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      await click(button);
+      expect(byID('chat.time')).toHaveLength(1);
+    });
+
+    it('a thought with a time: the name of its button holds the visible text as it is (Label in Name)', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 900 }],
+        }),
+      ]);
+      const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
+      const visible = toggle.textContent;
+      expect(visible).toBe('Thought for 0.9 s 09:41 AM');
+      // No hidden "at 09:41 AM" in the button: the name would read "…0.9 s at 09:41 AM".
+      expect(toggle.querySelector('[data-oc-id="chat.time-spoken"]')).toBeNull();
+      expect(screen.getByRole('button', { name: visible })).toBe(toggle);
+    });
+
+    it('a thought of another day is read with its date, the visible text stays the time', async () => {
+      vi.setSystemTime(AT + 2 * 86_400_000);
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 900 }],
+        }),
+      ]);
+      const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
+      expect(toggle.textContent).toBe('Thought for 0.9 s 09:41 AM');
+      const name = screen.getByRole('button', { name: /^Thought for 0\.9 s 09:41 AM/ });
+      expect(name).toBe(toggle);
+      expect(toggle.getAttribute('aria-label')).toBe('Thought for 0.9 s 09:41 AM, on Dec 6, 2026');
+    });
+
+    it('the spoken time of another day has its date, in English and German; today it has none', async () => {
+      await show([user('msg_u', AT)]);
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('at 09:41 AM');
+      stop?.();
+      root.replaceChildren();
+      vi.setSystemTime(AT + 2 * 86_400_000);
+      await show([user('msg_u', AT)]);
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('on Dec 6, 2026 at 09:41 AM');
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:41 AM');
+      stop?.();
+      root.replaceChildren();
+      await show([user('msg_u', AT)], { language: 'de' });
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('am 06.12.2026 um 09:41 Uhr');
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
+    });
+
+    it('a text without a time (OpenCode 2.4.x saves none) shows the time of its step, no duration', async () => {
+      await show([
+        user('msg_u', AT),
+        answer('msg_a', { step: { created: AT + 60_000 }, parts: [text('Saved text')] }),
+      ]);
+      const line = byID('chat.step-time')[0] as HTMLElement;
+      expect(line.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:42 AM');
+      expect(byID('chat.step-duration')).toHaveLength(0);
+    });
+
+    it('a text without a time and a step without one: no time line', async () => {
+      await show([user('msg_u'), answer('msg_a', { parts: [text('Saved text')] })]);
+      expect(byID('chat.step-time')).toHaveLength(0);
+    });
+
+    it('a text with its own time keeps it, not the time of its step', async () => {
+      await show([
+        answer('msg_a', {
+          step: { created: AT },
+          parts: [text('Hello', { at: AT + 120_000, duration: 4000 })],
+        }),
+      ]);
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:43 AM');
+      expect(byID('chat.step-duration')[0]?.textContent).toBe('4 s');
+    });
+  });
+
+  describe('the footer of an answer (SPEC-CHAT-15)', () => {
+    const first = (extra: Partial<ViewMessage> = {}) =>
+      answer('msg_a', {
+        step: {
+          model: 'mistral-large',
+          created: AT,
+          firstToken: AT + 1200,
+          completed: AT + 9800,
+          tokens: TOKENS,
+          cost: 0.004,
+        },
+        ...extra,
+      });
+
+    it('shows a muted line under the answer and expands it to the figures (AC-1)', async () => {
+      await show([user('msg_u', AT), first()]);
+      const toggle = byID('chat.metrics-toggle')[0] as HTMLElement;
+      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
+        'mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s',
+      );
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(byID('chat.metrics-details')).toHaveLength(0);
+      await click(toggle);
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: 'opencode.chat.toggleBlock',
+          sessionID: 'ses_a',
+          block: 'msg_a/metrics/0',
+        },
+      ]);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      const labels = byID('chat.metrics-label').map((node) => node.textContent);
+      expect(labels).toEqual([
+        'Model',
+        'Input tokens',
+        'Output tokens',
+        'Reasoning tokens',
+        'Cache read tokens',
+        'Cache write tokens',
+        'Cost',
+        'Time to first output',
+        'Total response time',
+      ]);
+      expect(byID('chat.metrics-value').map((node) => node.textContent)).toEqual([
+        'mistral-large',
+        '2,100',
+        '380',
+        '0',
+        '0',
+        '0',
+        '$0.004',
+        '1.2 s',
+        '9.8 s',
+      ]);
+      expect(byID('chat.metrics-steps')[0]?.textContent).toBe('1 answer step');
+      await click(toggle);
+      expect(byID('chat.metrics-details')).toHaveLength(0);
+    });
+
+    it('is announced once: the group has the name, the button the figures, which hold its visible line (Label in Name)', async () => {
+      await show([user('msg_u', AT), first()]);
+      const group = screen.getByRole('group', { name: 'Answer metrics' });
+      const toggle = byID('chat.metrics-toggle')[0] as HTMLElement;
+      expect(group.contains(toggle)).toBe(true);
+      const visible = byID('chat.metrics-line')[0]?.textContent ?? '';
+      expect(toggle.getAttribute('aria-label')).toBe(
+        `${visible}. Time to first output 1.2 s, Total response time 9.8 s`,
+      );
+      expect(toggle.getAttribute('aria-label')).not.toContain('Answer metrics');
+      expect(within(group).getByRole('button', { name: (name) => name.startsWith(visible) })).toBe(
+        toggle,
+      );
+    });
+
+    it('the German footer reads in German, with decimal commas', async () => {
+      await show([user('msg_u', AT), first()], { language: 'de' });
+      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
+        'mistral-large · 2,1k Eingabe · 380 Ausgabe · 0,004\u00a0$ · 1,2 s / 9,8 s',
+      );
+    });
+
+    it('n: 50 steps, a switch of the model and the sums in one footer under the last step', async () => {
+      const steps = Array.from({ length: 50 }, (_, index) =>
+        answer(`s${String(index)}`, {
+          step: {
+            model: index < 25 ? 'small' : 'large',
+            created: AT + index,
+            tokens: { ...TOKENS, input: 1_000_000_000 },
+            cost: 1,
+            completed: AT + 60_000 + index,
+          },
+        }),
+      );
+      await show([user('msg_u', AT), ...steps]);
+      expect(byID('chat.metrics')).toHaveLength(1);
+      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
+        'small, large · 50B in · 19k out · $50.00 · 1 min 0 s',
+      );
+      await click(byID('chat.metrics-toggle')[0] as HTMLElement);
+      expect(byID('chat.metrics-label')[0]?.textContent).toBe('Models');
+      expect(byID('chat.metrics-steps')[0]?.textContent).toBe('50 answer steps');
+      expect(byID('chat.metrics-value')[1]?.textContent).toBe('50,000,000,000');
+    });
+
+    it('cost 0 is shown beside tokens, unknown cost is left out, and a step with nothing known has no footer', async () => {
+      await show([user('msg_u', AT), first({ step: { model: 'free', tokens: TOKENS, cost: 0 } })]);
+      expect(byID('chat.metrics-line')[0]?.textContent).toBe('free · 2.1k in · 380 out · $0.00');
+      await patch([first({ step: { model: 'free', tokens: TOKENS } })]);
+      expect(byID('chat.metrics-line')[0]?.textContent).toBe('free · 2.1k in · 380 out');
+      await patch([first({ step: {} })]);
+      expect(byID('chat.metrics')).toHaveLength(0);
+    });
+
+    it('waits while the session works, and appears when it is idle', async () => {
+      await show([user('msg_u', AT), first()], { session: session(undefined, true) });
+      expect(byID('chat.metrics')).toHaveLength(0);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: session(undefined),
+      });
+      expect(byID('chat.metrics')).toHaveLength(1);
+    });
+
+    it('no answer yet: a lone user message has no footer', async () => {
+      await show([user('msg_u', AT)]);
+      expect(byID('chat.metrics')).toHaveLength(0);
+    });
+  });
+
+  describe('the usage indicator (SPEC-CHAT-14)', () => {
+    const usage = (extra: Partial<ViewUsage> = {}): ViewUsage => ({
+      tokens: { input: 10_000, output: 2000, reasoning: 600, cacheRead: 0, cacheWrite: 0 },
+      cost: 0.0116,
+      context: { used: 34_000, limit: 100_000 },
+      ...extra,
+    });
+
+    it('shows tokens, cost and the context fill in the status slot of the toolbar (AC-3)', async () => {
+      await show([], { session: session(usage()) });
+      const indicator = screen.getByRole('group', { name: 'Session usage' });
+      expect(indicator.textContent).toContain('12.6k tokens · $0.0116 · context 34 %');
+      expect(indicator.getAttribute('title')).toContain('Input tokens: 10,000');
+      expect(indicator.getAttribute('title')).toContain('Cost: $0.0116');
+      expect(byID('chat.usage-detail')[0]?.textContent).toContain('Output tokens: 2,000');
+      // The narrow toolbar keeps the fill only: the other parts carry the class that hides them.
+      const hidden = Array.from(indicator.querySelectorAll('.oc-usage-extra')).map(
+        (node) => node.textContent,
+      );
+      expect(hidden).toEqual(expect.arrayContaining(['12.6k tokens', '$0.0116']));
+      expect(byID('chat.usage-context-value')[0]?.closest('.oc-usage-extra')).toBeNull();
+    });
+
+    it('context limit unknown: says so, and the narrow toolbar keeps the tokens', async () => {
+      await show([], { session: session(usage({ context: { used: 34_000 } })) });
+      const indicator = screen.getByRole('group', { name: 'Session usage' });
+      expect(indicator.textContent).toContain('12.6k tokens · $0.0116 · context n/a');
+      expect(byID('chat.usage-tokens')[0]?.classList.contains('oc-usage-extra')).toBe(false);
+    });
+
+    it('cost 0 reads $0.00, 10⁹ tokens read 1B, and a fill above 999 % is capped', async () => {
+      await show([], {
+        session: session(
+          usage({
+            cost: 0,
+            tokens: { input: 1_000_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            context: { used: 2_000_000, limit: 100 },
+          }),
+        ),
+      });
+      const text = screen.getByRole('group', { name: 'Session usage' }).textContent;
+      expect(text).toContain('1B tokens · $0.00 · context >999 %');
+    });
+
+    it('says its figures once: the hidden detail is content, the group has no description of it', async () => {
+      await show([], { session: session(usage()) });
+      const indicator = screen.getByRole('group', { name: 'Session usage' });
+      expect(indicator.hasAttribute('aria-describedby')).toBe(false);
+      expect(byID('chat.usage-detail')).toHaveLength(1);
+      expect(byID('chat.usage-detail')[0]?.hasAttribute('id')).toBe(false);
+      expect(indicator.contains(byID('chat.usage-detail')[0] ?? null)).toBe(true);
+    });
+
+    it('no usage before the first answer: the slot is empty', async () => {
+      await show([]);
+      expect(byID('chat.usage')).toHaveLength(0);
+    });
+
+    it('the German indicator reads "Kontext" and "Tokens"', async () => {
+      await show([], { language: 'de', session: session(usage()) });
+      const indicator = screen.getByRole('group', { name: 'Nutzung der Sitzung' });
+      expect(indicator.textContent).toContain('34 %');
+      expect(indicator.textContent).toContain('0,0116\u00a0$');
+    });
+  });
+
+  describe('live updates (SPEC-CHAT-15)', () => {
+    it('500 messages: a step that changes renders its message and no other', async () => {
+      const messages: ViewMessage[] = [];
+      for (let turn = 0; turn < 250; turn++) {
+        messages.push(user(`u${String(turn)}`, AT + turn * 100_000));
+        messages.push(
+          answer(`a${String(turn)}`, {
+            step: {
+              model: 'm',
+              created: AT + turn * 100_000,
+              completed: AT + turn * 100_000 + 500,
+              tokens: TOKENS,
+            },
+          }),
+        );
+      }
+      await show(messages);
+      expect(byID('chat.metrics').length).toBeGreaterThan(0);
+      const renders = vi.spyOn(MessageView.prototype, 'render');
+      // The footers are compared by their figures with `JSON.stringify`: only the answer that changed.
+      const stringified = vi.spyOn(JSON, 'stringify');
+      try {
+        renders.mockClear();
+        // The newest step gets more tokens: its footer changes, no other message does.
+        const last = messages.at(-1);
+        if (!last) throw new Error('no message');
+        await patch([{ ...last, step: { ...last.step, tokens: { ...TOKENS, input: 5000 } } }]);
+        // The usage of the session changes with it, as it does on every step.
+        await host({
+          type: 'patch',
+          protocol: PROTOCOL,
+          session: session({ tokens: TOKENS, cost: 1 }),
+        });
+        const rendered = renders.mock.contexts.map(
+          (view) => (view as MessageView).props.message.id,
+        );
+        expect(new Set(rendered)).toEqual(new Set(['a249']));
+        // Of the 250 answers one was computed again: its old and its new footer were compared, no other.
+        const compared = stringified.mock.calls.filter(
+          ([value]) =>
+            typeof value === 'object' && value !== null && 'models' in value && 'steps' in value,
+        );
+        expect(compared.length).toBeLessThanOrEqual(2);
+      } finally {
+        renders.mockRestore();
+        stringified.mockRestore();
+      }
+    });
+  });
+});

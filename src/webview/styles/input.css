@@ -157,18 +157,16 @@
 
 /* The toolbar: its controls one unit inside the box, below the text. */
 .oc-input-toolbar {
+  /* The lists of the pickers open above it (picker.css). */
+  position: relative;
   display: flex;
   gap: var(--oc-grid);
   align-items: center;
   padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
 }
 
-/*
- * The slots of later controls: empty, so they take no space. The lists of their pickers are placed
- * from the slot, whose content starts on the text column, whatever control comes first (#168).
- */
+/* The slots of later controls: empty, so they take no space. */
 .oc-input-slot {
-  position: relative;
   display: flex;
   gap: var(--oc-control-gap);
   align-items: center;
