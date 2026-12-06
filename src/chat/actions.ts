@@ -20,7 +20,7 @@ export type ActionOutcome = { ok: true } | { ok: false; error: string };
 /** What the actions need of the API client. */
 export type ActionClient = Pick<
   ApiClient,
-  'prompt' | 'interrupt' | 'compact' | 'permissionRequests'
+  'prompt' | 'interrupt' | 'compact' | 'permissionRequests' | 'command'
 >;
 
 /** What the actions need of the session store (`SessionStore` has all of it). */
@@ -173,6 +173,54 @@ export class ChatActionRunner {
       const parts = await this.withContext(text, items, true);
       if ('ok' in parts) return parts;
       return this.prompt(ready.client, sessionID, parts);
+    });
+  }
+
+  /**
+   * SPEC-CHAT-08: `POST /api/session/{sessionID}/command` with OpenCode's command `name`, `text` as
+   * its argument (may be empty), and the files and agents of the context items, checked again as a
+   * send's are (SPEC-CHAT-09). Only when connected and the session itself is idle: while it works,
+   * a command without `delivery` would join the running turn (probe P4), so it is refused with a
+   * hint, and the draft stays; the queue of v0.4.0 (#167) is to send it with `delivery: "queue"` as
+   * it does a message. The name and the text are never logged.
+   */
+  async command(
+    sessionID: string,
+    name: string,
+    text: string,
+    items: readonly ContextItem[] = [],
+  ): Promise<ActionOutcome> {
+    const { t } = this.deps;
+    if (text.length > MAX_PROMPT_LENGTH) {
+      return {
+        ok: false,
+        error: t('The message is too long: {0} characters at most.', MAX_PROMPT_LENGTH),
+      };
+    }
+    return this.exclusive(sessionID, 'message', async () => {
+      const ready = this.ready(
+        sessionID,
+        t('Not connected to OpenCode. Your message is kept.'),
+        false,
+        t('A command runs once OpenCode is done with this session. Wait for it or stop it.'),
+      );
+      if (!ready.ok) return ready.outcome;
+      // An empty argument is fine (probe P4: `$ARGUMENTS` is empty).
+      const parts = await this.withContext(text, items, true);
+      if ('ok' in parts) return parts;
+      this.cascade.endWatch(sessionID);
+      try {
+        await ready.client.command(sessionID, { name, ...parts });
+        this.deps.store.clearInterrupted(sessionID);
+        return OK;
+      } catch (error) {
+        const { type, message } = describe(error);
+        this.deps.log.warn(`Running a command failed: ${safeType(type)}`);
+        return {
+          ok: false,
+          error: t('The command was not run. OpenCode reported: {0}', notifyText(message)),
+        };
+      }
     });
   }
 
@@ -448,12 +496,13 @@ export class ChatActionRunner {
 
   /**
    * Whether the session can take a message now. `tree`: its subagents must be idle too (a
-   * compaction, SPEC-CHAT-16).
+   * compaction, SPEC-CHAT-16). `busy`: what a refusal while it works says.
    */
   private ready(
     sessionID: string,
     notConnected: string,
     tree = false,
+    busy?: string,
   ): { ok: true; client: ActionClient } | { ok: false; outcome: ActionOutcome } {
     const { t, store } = this.deps;
     const client = this.deps.client();
@@ -467,7 +516,7 @@ export class ChatActionRunner {
         ok: false,
         outcome: {
           ok: false,
-          error: t('OpenCode is still working on this session. Wait for it or stop it.'),
+          error: busy ?? t('OpenCode is still working on this session. Wait for it or stop it.'),
         },
       };
     }

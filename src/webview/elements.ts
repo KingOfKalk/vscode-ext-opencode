@@ -279,6 +279,8 @@ export const ELEMENT_STATES = {
   'chat.input-controls': [],
   'chat.context-add': [],
   'chat.context-add-icon': [],
+  'chat.commands-button': [],
+  'chat.commands-button-label': [],
   'chat.agent-select': [],
   'chat.agent-picker': ['expanded'],
   'chat.agent-picker-icon': [],

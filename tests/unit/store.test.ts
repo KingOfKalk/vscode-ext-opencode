@@ -464,6 +464,13 @@ describe('sessions, children and deletion', () => {
     expect(kinds.flat()).toContain('catalog');
   });
 
+  it('reports `command.updated` as a change of the commands, not of the catalog (SPEC-CHAT-08)', () => {
+    const kinds: string[][] = [];
+    store.onDidChange((change) => kinds.push([...change.kinds]));
+    apply(ev('command.updated', {}));
+    expect(kinds).toEqual([['commands']]);
+  });
+
   it('removes a deleted session with its messages, inbox, requests and forms', () => {
     apply(create('ses_1'), create('ses_2'), ...turn('ses_1', 'msg_a', 'Hi there'));
     apply(

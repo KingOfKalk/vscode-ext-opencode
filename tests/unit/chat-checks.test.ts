@@ -992,3 +992,34 @@ describe('send: the context items (SPEC-CHAT-09, #168)', () => {
     expect(send('file:///a.ts').ok).toBe(false);
   });
 });
+
+describe('send: the slash command chosen from the list (SPEC-CHAT-08, #170)', () => {
+  const send = (extra: Record<string, unknown>) =>
+    check({ type: 'send', sessionID: 'ses_a', text: '/new', ...extra });
+
+  it("keeps `slash: 'opencode'`, and a send without it has none", () => {
+    expect(send({ slash: 'opencode' })).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: '/new', slash: 'opencode' },
+    });
+    expect(send({})).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: '/new' },
+    });
+  });
+
+  it('drops a send with any other value', () => {
+    for (const slash of [
+      'client',
+      'OpenCode',
+      '',
+      1,
+      true,
+      null,
+      ['opencode'],
+      'x'.repeat(10_000),
+    ]) {
+      expect(send({ slash }).ok, String(slash)).toBe(false);
+    }
+  });
+});

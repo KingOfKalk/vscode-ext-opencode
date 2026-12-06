@@ -13,12 +13,15 @@ import {
   type ResolvePathsMessage,
   type SavedState,
   type ScrollAnchor,
+  type SendMessage,
   type ThemeKind,
   type ViewConnection,
   type ViewHistory,
   type ViewMessage,
   type ViewSession,
+  type ViewSlashCommand,
 } from '../chat/protocol';
+import { splitSlash } from '../chat/slashText';
 import { type FormDraft, restoredDraft } from './formModel';
 import {
   contextItemOf,
@@ -161,6 +164,20 @@ export class ChatState {
    * (SPEC-CFG-07); the picker opens it on every increase.
    */
   readonly agentPickerRequest = signal(0);
+  /**
+   * The slash commands of the host (SPEC-CHAT-08): undefined from a host that sends none, then the
+   * input box offers no command.
+   */
+  readonly commands = signal<readonly ViewSlashCommand[] | undefined>(undefined);
+  /** The `/` button or the Command Palette (`run` `slashCommands`) asks for the list (SPEC-CHAT-08). */
+  readonly slashRequest = signal(0);
+  /** The last `slashRequest` carried out: each one opens the list once, not on a remount. */
+  slashHandled = 0;
+  /**
+   * The name of OpenCode's command chosen from the list whose name the extension has too (a clash,
+   * SPEC-CHAT-08): a send of a draft that starts with it says so (`SendMessage.slash`).
+   */
+  slashPick: string | undefined = undefined;
   /**
    * The input box or the activity row's Stop had the focus when it went: what replaces it takes
    * the focus.
@@ -367,6 +384,7 @@ export class ChatState {
             this.feedbackDrafts.value = new Map();
             this.fileLinks.value = new Map();
             this.askedPaths.clear();
+            this.slashPick = undefined;
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -376,6 +394,8 @@ export class ChatState {
           this.connection.value = typed.connection;
           this.history.value = typed.history ?? { older: false, loadingOlder: false };
           this.messages.value = typed.messages;
+          // SPEC-CHAT-08: a host without slash commands sends none, and the list is gone.
+          this.commands.value = slashCommandsOf(typed.commands);
           this.pruneFormDrafts();
         });
         return true;
@@ -388,6 +408,7 @@ export class ChatState {
           if (typed.session) this.session.value = typed.session;
           if (typed.connection) this.connection.value = typed.connection;
           if (typed.history) this.history.value = typed.history;
+          if (typed.commands !== undefined) this.commands.value = slashCommandsOf(typed.commands);
           if (typed.messages || typed.order) {
             const byId = new Map(this.messages.value.map((item) => [item.id, item]));
             // Without an order the host added nothing; a new message goes last all the same.
@@ -477,6 +498,7 @@ export class ChatState {
             }
             this.sending.value = false;
             this.sentText = undefined;
+            if (typed.ok) this.slashPick = undefined;
           }
           if (typed.action === 'retry') this.retrying.value = false;
           if (typed.action === 'continue') this.continuing.value = false;
@@ -553,20 +575,22 @@ export class ChatState {
 
   /**
    * What `send` posts, if the draft can be sent now: not empty, not too long, connected, the
-   * session idle and no send on its way. Marks it as on its way.
+   * session idle (or the draft names a slash command of the list, which the host runs or refuses
+   * with a hint, SPEC-CHAT-08) and no send on its way. Marks it as on its way.
    */
-  takeSend(
-    maxLength: number,
-  ): { type: 'send'; sessionID: string; text: string; contextItems?: ContextItem[] } | undefined {
+  takeSend(maxLength: number): SendMessage | undefined {
     const sessionID = this.sessionID.peek();
     const text = this.draft.peek();
+    const command = splitSlash(text)?.name;
+    const listed =
+      command !== undefined && (this.commands.peek() ?? []).some((each) => each.name === command);
     if (
       sessionID === undefined ||
       this.sending.peek() ||
       this.retrying.peek() ||
       this.continuing.peek() ||
       this.session.peek()?.presence !== 'known' ||
-      this.session.peek()?.busy === true ||
+      (this.session.peek()?.busy === true && !listed) ||
       this.connection.peek()?.state !== 'connected' ||
       text.trim() === '' ||
       text.length > maxLength
@@ -581,10 +605,35 @@ export class ChatState {
     // SPEC-CHAT-09: the chips go with it; the host checks each again.
     const items = [...this.contextItems.peek()];
     this.sentItems = items;
-    return items.length > 0
-      ? { type: 'send', sessionID, text, contextItems: items }
-      : { type: 'send', sessionID, text };
+    const send: SendMessage = { type: 'send', sessionID, text };
+    if (items.length > 0) send.contextItems = items;
+    // SPEC-CHAT-08: OpenCode's command of a clashing name, if that is what the list gave.
+    if (command !== undefined && command === this.slashPick) send.slash = 'opencode';
+    return send;
   }
+}
+
+/**
+ * The slash commands of a host message (SPEC-CHAT-08): the entries that are commands, each name
+ * once per source; undefined if it sent no list.
+ */
+export function slashCommandsOf(value: unknown): ViewSlashCommand[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const commands: ViewSlashCommand[] = [];
+  for (const raw of value as unknown[]) {
+    if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') continue;
+    if (raw.source !== 'client' && raw.source !== 'opencode') continue;
+    const key = `${raw.source}:${raw.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    commands.push(
+      typeof raw.description === 'string'
+        ? { name: raw.name, description: raw.description, source: raw.source }
+        : { name: raw.name, source: raw.source },
+    );
+  }
+  return commands;
 }
 
 /**

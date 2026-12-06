@@ -408,6 +408,9 @@ describe('chat editor webview', () => {
     // Only subagents work: Send, and Stop in the activity row.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
+    // The `/` of the slash commands (SPEC-CHAT-08), from a host that sends them.
+    await host(init({ commands: [{ name: 'new', source: 'client' }], messages: [] }));
+    check();
     // Interrupted when OpenCode stopped (SPEC-INST-07): Continue, and Send.
     await host(
       init({

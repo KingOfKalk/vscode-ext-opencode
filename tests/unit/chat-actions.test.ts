@@ -98,7 +98,7 @@ describe('ChatActionRunner', () => {
   let store: SessionStore;
   let calls: [string, ...unknown[]][];
   let client: ActionClient | undefined;
-  let fail: Partial<Record<'prompt' | 'interrupt' | 'compact', Error>>;
+  let fail: Partial<Record<'prompt' | 'interrupt' | 'compact' | 'command', Error>>;
   let warn: ReturnType<typeof vi.fn<(message: string) => void>>;
   let actions: ChatActionRunner;
   /** While set, a prompt waits for it: the message is on its way. */
@@ -122,16 +122,19 @@ describe('ChatActionRunner', () => {
     calls = [];
     fail = {};
     gate = undefined;
-    const call = (name: 'prompt' | 'interrupt' | 'compact', ...args: unknown[]) => {
+    const call = (name: 'prompt' | 'interrupt' | 'compact' | 'command', ...args: unknown[]) => {
       calls.push([name, ...args]);
       const error = fail[name];
       if (error) return Promise.reject(error);
-      return name === 'prompt' && gate ? gate.then(() => undefined) : Promise.resolve(undefined);
+      return (name === 'prompt' || name === 'command') && gate
+        ? gate.then(() => undefined)
+        : Promise.resolve(undefined);
     };
     client = {
       prompt: (sessionID, body) => call('prompt', sessionID, body),
       interrupt: (sessionID) => call('interrupt', sessionID),
       compact: (sessionID) => call('compact', sessionID),
+      command: (sessionID, body) => call('command', sessionID, body).then(() => undefined),
       permissionRequests: () => {
         calls.push(['permissionRequests']);
         return Promise.resolve([]);
@@ -792,6 +795,134 @@ describe('ChatActionRunner', () => {
       });
       release();
       expect(await sending).toEqual({ ok: true });
+    });
+  });
+
+  describe('OpenCode commands (SPEC-CHAT-08, #170)', () => {
+    it('runs a command with POST /command: the name, the argument as `text`, no delivery', async () => {
+      expect(await actions.command('ses_a', 'review', 'src/a.ts')).toEqual({ ok: true });
+      expect(calls).toEqual([['command', 'ses_a', { name: 'review', text: 'src/a.ts' }]]);
+    });
+
+    it('runs one with an empty argument, one of many lines, and one of MAX_PROMPT_LENGTH; refuses a longer one', async () => {
+      expect(await actions.command('ses_a', 'init', '')).toEqual({ ok: true });
+      expect(await actions.command('ses_a', 'ship', 'one\ntwo\nthree')).toEqual({ ok: true });
+      expect(await actions.command('ses_a', 'ship', 'x'.repeat(MAX_PROMPT_LENGTH))).toEqual({
+        ok: true,
+      });
+      expect(await actions.command('ses_a', 'ship', 'x'.repeat(MAX_PROMPT_LENGTH + 1))).toEqual({
+        ok: false,
+        error: 'The message is too long: 262144 characters at most.',
+      });
+      expect(calls.map((call) => (call[2] as { text: string }).text.length)).toEqual([
+        0,
+        13,
+        MAX_PROMPT_LENGTH,
+      ]);
+    });
+
+    it('refuses while the session works, with a hint, and sends nothing (the queue of #167 is to queue it)', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      expect(await actions.command('ses_a', 'review', '')).toEqual({
+        ok: false,
+        error: 'A command runs once OpenCode is done with this session. Wait for it or stop it.',
+      });
+      expect(calls).toEqual([]);
+    });
+
+    it('runs while only a subagent works, as a message does', async () => {
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.command('ses_a', 'review', '')).toEqual({ ok: true });
+    });
+
+    it('refuses without a connection, and for a deleted session', async () => {
+      client = undefined;
+      expect(await actions.command('ses_a', 'review', '')).toEqual({
+        ok: false,
+        error: 'Not connected to OpenCode. Your message is kept.',
+      });
+      client = {
+        prompt: () => Promise.resolve(undefined),
+        interrupt: () => Promise.resolve(),
+        compact: () => Promise.resolve(),
+        command: () => Promise.resolve(),
+        permissionRequests: () => Promise.resolve([]),
+      };
+      expect(await actions.command('ses_gone', 'review', '')).toEqual({
+        ok: false,
+        error: 'This session was deleted.',
+      });
+    });
+
+    it("says OpenCode's error, escaped, and logs the type only, never the name or the text", async () => {
+      fail.command = new OpenCodeError(
+        404,
+        'CommandNotFoundError',
+        'Command not found: secret-name [x](command:y) $(zap) \u202e',
+        undefined,
+      );
+      expect(await actions.command('ses_a', 'secret-name', 'secret text')).toEqual({
+        ok: false,
+        error:
+          'The command was not run. OpenCode reported: Command not found: secret-name ［x］(command:y) \\$(zap) \\u{202E}',
+      });
+      expect(warn.mock.calls).toEqual([['Running a command failed: CommandNotFoundError']]);
+    });
+
+    it('one at a time with the messages: a command while a message is on its way is refused', async () => {
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const sending = actions.send('ses_a', 'First');
+      expect(await actions.command('ses_a', 'review', '')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      release();
+      expect(await sending).toEqual({ ok: true });
+    });
+
+    it('clears "Interrupted" once a command is sent (SPEC-INST-07)', async () => {
+      const cleared = vi.spyOn(store, 'clearInterrupted');
+      await actions.command('ses_a', 'review', '');
+      expect(cleared).toHaveBeenCalledWith('ses_a');
+    });
+
+    it('sends the files and agents of the chips, checked again, with the argument', async () => {
+      const a: ContextItem = { kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts' };
+      const runner = new ChatActionRunner({
+        store,
+        client: () => client,
+        log: { debug: () => undefined, warn },
+        t: format,
+        context: (text) =>
+          Promise.resolve({
+            ok: true,
+            text,
+            files: [{ uri: 'file:///work/a.ts' }],
+            agents: [{ name: 'explore' }],
+          }),
+      });
+      expect(await runner.command('ses_a', 'review', 'this', [a])).toEqual({ ok: true });
+      expect(calls).toEqual([
+        [
+          'command',
+          'ses_a',
+          {
+            name: 'review',
+            text: 'this',
+            files: [{ uri: 'file:///work/a.ts' }],
+            agents: [{ name: 'explore' }],
+          },
+        ],
+      ]);
+      // Without the check, items refuse the command, as they do a message.
+      expect(await actions.command('ses_a', 'review', 'this', [a])).toEqual({
+        ok: false,
+        error: 'Context items cannot be sent from here.',
+      });
+      runner.dispose();
     });
   });
 });

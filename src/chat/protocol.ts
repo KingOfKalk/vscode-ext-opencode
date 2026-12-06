@@ -98,6 +98,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * and shows no button, no "Compacting..." and no announcement; an older host sends no string, so
  * the button does not show and the webview never posts the action. A view without `compacting`
  * works as before. Saved state is unchanged.
+ * Still 3 with the slash commands (`InitMessage.commands`, `PatchMessage.commands`,
+ * `ViewSlashCommand`, `SendMessage.slash`, `ChatStrings.slash`, the action `slashCommands` and its
+ * run action; SPEC-CHAT-08, #170): all of them optional or new. The host reads a command from the
+ * text of a `send` it gets anyway, so an older webview's `/review src` runs the command too. An older
+ * webview ignores the list and the strings: no popup, no `/` button. An older host sends neither, so
+ * a newer webview offers no command, never sets `slash` (it comes only from an entry of the list)
+ * and never sends while the session works (only a draft that names a listed command may). Saved
+ * state is unchanged.
  */
 export const PROTOCOL = 3;
 
@@ -375,7 +383,41 @@ export interface ChatStrings {
    * set (an older host): the webview shows none of them.
    */
   metrics?: MetricsStrings;
+  /**
+   * The slash commands of the input box (SPEC-CHAT-08, #170). Never set (an older host): no `/`
+   * button and no list.
+   */
+  slash?: SlashStrings;
 }
+
+/** The texts of the slash commands (SPEC-CHAT-08). */
+export interface SlashStrings {
+  /** "Commands": the accessible name of the popup's list. */
+  list: string;
+  /** "Slash Commands": the `/` button's accessible name and tooltip. */
+  button: string;
+  /** "Chat": the heading of the extension's own commands (`/new`, `/compact`, `/models`, `/agents`). */
+  client: string;
+  /** "OpenCode": the heading of OpenCode's commands. */
+  opencode: string;
+}
+
+/** A command of the slash command list (SPEC-CHAT-08), as the host sends it. */
+export interface ViewSlashCommand {
+  /** Without the slash: one word without hidden characters, at most `MAX_LISTED_COMMAND_NAME`. */
+  name: string;
+  /** What it does; of OpenCode's commands their description, escaped and cut by the host. */
+  description?: string;
+  /** `client`: one of the extension's own; `opencode`: one of OpenCode's (`GET /api/command`). */
+  source: 'client' | 'opencode';
+}
+
+/**
+ * The list names OpenCode's commands up to this long: the token being typed is at most
+ * `MAX_QUERY_LENGTH` (256, webview/input/completion.ts), so a longer one is never completed. The host
+ * still runs one typed or pasted whole (SPEC-CHAT-08).
+ */
+export const MAX_LISTED_COMMAND_NAME = 256;
 
 /** The texts of the metrics (SPEC-CHAT-14, -15). `{0}` and on are filled in by the webview. */
 export interface MetricsStrings {
@@ -1205,6 +1247,8 @@ export interface InitMessage {
   history: ViewHistory;
   /** Oldest first. */
   messages: ViewMessage[];
+  /** The slash commands (SPEC-CHAT-08): the extension's first, then OpenCode's. None: no list. */
+  commands?: ViewSlashCommand[];
 }
 
 /** Store deltas, coalesced to at most one message every 50 ms (SPEC-API-10). */
@@ -1218,6 +1262,8 @@ export interface PatchMessage {
   messages?: ViewMessage[];
   /** The IDs of all messages, oldest first, when a message came, went or moved. */
   order?: string[];
+  /** The slash commands, whole, when they changed (SPEC-CHAT-08). */
+  commands?: ViewSlashCommand[];
 }
 
 export interface ThemeMessage {
@@ -1249,7 +1295,8 @@ export interface AddDraftMessage {
  * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
  * focused card, the first card gets the focus and nothing is answered. `removeContext`: the chip
  * `block` names (its `chipID`, a digest of its `contextKey`) goes from the chips row; without it the
- * chip that has the focus, else the last one (SPEC-CHAT-09).
+ * chip that has the focus, else the last one (SPEC-CHAT-09). `slashCommands`: `/` goes to the start
+ * of the text and the list of slash commands opens (SPEC-CHAT-08).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1266,7 +1313,8 @@ export type WebviewRunAction =
   | 'dismissForm'
   | 'removeContext'
   | 'selectAgent'
-  | 'openFile';
+  | 'openFile'
+  | 'slashCommands';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -1382,6 +1430,12 @@ export interface SendMessage {
   sessionID: string;
   text: string;
   contextItems?: ContextItem[];
+  /**
+   * The `/name` the text starts with is OpenCode's command of that name, chosen from the list, not
+   * the extension's own one of the same name (a clash, SPEC-CHAT-08). Optional: without it a name
+   * of the extension's own runs that.
+   */
+  slash?: 'opencode';
 }
 
 export interface CancelMessage {
@@ -1828,6 +1882,16 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'agent',
     run: 'selectAgent',
+  },
+  /**
+   * The `/` of the input toolbar (SPEC-CHAT-08): `/` goes to the start of the text and the list of
+   * slash commands opens (`run`).
+   */
+  slashCommands: {
+    command: COMMANDS.chatSlashCommands,
+    elements: ['chat.commands-button'],
+    needsSession: true,
+    run: 'slashCommands',
   },
 } as const satisfies Record<string, WebviewAction>;
 

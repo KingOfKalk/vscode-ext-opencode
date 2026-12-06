@@ -199,6 +199,7 @@ describe('commands', () => {
       ['opencode.fixWithOpenCode', 'Fix with OpenCode', 'OpenCode'],
       ['opencode.chat.addContext', 'Add Context to Message', 'OpenCode'],
       ['opencode.chat.removeContext', 'Remove Context Item', 'OpenCode'],
+      ['opencode.chat.slashCommands', 'Insert Slash Command', 'OpenCode'],
     ]);
   });
 
@@ -237,6 +238,7 @@ describe('commands', () => {
       { command: COMMANDS.fixWithOpenCode, when: inFile },
       { command: COMMANDS.chatAddContext, when: inChat },
       { command: COMMANDS.chatRemoveContext, when: inChat },
+      { command: COMMANDS.chatSlashCommands, when: inChat },
     ]);
   });
 

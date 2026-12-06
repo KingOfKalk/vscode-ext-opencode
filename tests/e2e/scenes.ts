@@ -100,6 +100,16 @@ export const SCENES: Scene[] = [
     until: 'unattended, three calls approved automatically',
   },
   {
+    // The `/` of the slash commands (SPEC-CHAT-08, #170), next to the `+`; the list closed again.
+    label: 'the slash commands',
+    fixture: 'slash-commands',
+    until: "0: only the extension's commands, the / in the toolbar",
+    act: async (page) => {
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[data-oc-id="chat.completion"]')).toHaveCount(0);
+    },
+  },
+  {
     label: 'scrolled up in 1000 messages',
     fixture: 'history',
     until: '1000 messages',

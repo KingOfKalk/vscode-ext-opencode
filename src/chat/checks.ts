@@ -45,6 +45,7 @@ import {
   MAX_TEXT_LENGTH,
   type SavedState,
   type ScrollAnchor,
+  type SendMessage,
   WEBVIEW_ACTIONS,
   type WebviewAction,
   type WebviewMessage,
@@ -204,9 +205,12 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
       const items = sentContextItems(raw.contextItems);
       if (!items) return undefined;
-      return items.length > 0
-        ? { type: 'send', sessionID: raw.sessionID, text: raw.text, contextItems: items }
-        : { type: 'send', sessionID: raw.sessionID, text: raw.text };
+      // SPEC-CHAT-08: OpenCode's command of a clashing name, chosen from the list; nothing else.
+      if (raw.slash !== undefined && raw.slash !== 'opencode') return undefined;
+      const send: SendMessage = { type: 'send', sessionID: raw.sessionID, text: raw.text };
+      if (items.length > 0) send.contextItems = items;
+      if (raw.slash === 'opencode') send.slash = 'opencode';
+      return send;
     }
     case 'inputFocus':
       return typeof raw.focused === 'boolean'

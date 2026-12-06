@@ -590,9 +590,20 @@ The approval mode picker of the input toolbar with its list open, in a session t
 | `chat.grants-icon` | Grants icon | session grants button | the checklist (`checklist`), hidden from screen readers | – |
 | `chat.grants-text` | Grants text | session grants button | the count in words; cut with "…" before the toolbar overflows on a narrow editor | – |
 
+### Slash commands
+
+The commands of the input box (SPEC-CHAT-08, #170): `/` at the very start of the text, or the `/` of the toolbar, opens the completion popup with the extension's own commands under "Chat" (`/new`, `/compact`, `/models`, `/agents`) and OpenCode's under "OpenCode", filtered as it is typed. The rest of the line is the command's argument, and the chips go with it. An unknown `/xyz`, a `/` after the start and a text that starts with a space are sent as a message. Before one of OpenCode's commands runs for the first time in a workspace, a modal asks: its template can run shell commands without a permission request.
+
+![The input box with the slash command list open: the extension's commands under Chat, OpenCode's under OpenCode](ui/slash-commands.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.commands-button` | Slash commands | input controls, after the `+`, of a known session of a host that sends the commands | "Slash Commands": runs `opencode.chat.slashCommands`, which puts `/` at the start of the draft (`/ ` before a text; a draft that starts with a command keeps it) and opens the list | – |
+| `chat.commands-button-label` | Slash commands label | slash commands | the `/`, hidden from screen readers | – |
+
 ### Completion popup
 
-The popup of the input box for a `/` command or an `@` mention being typed (SPEC-CHAT-02). No source fills it in this version; the slash commands (SPEC-CHAT-08) and the @-mentions (SPEC-CHAT-09) bring theirs. The pictures show the fake sources of the tests: entries in one list, in groups, and the status line.
+The popup of the input box for a `/` command or an `@` mention being typed (SPEC-CHAT-02). The slash commands (SPEC-CHAT-08) fill it in this version (see above); the @-mentions (SPEC-CHAT-09) bring theirs. The pictures below show the fake sources of the tests: entries in one list, in groups, and the status line.
 
 ![The completion popup with ten commands above the input box](ui/completion.png)
 
@@ -605,7 +616,7 @@ The popup of the input box for a `/` command or an `@` mention being typed (SPEC
 | `chat.completion` | Completion popup | above the input box, as wide as it, while a token is typed for which there is a source | the entries of the source for the text between the trigger and the caret, and the status line; a press in it leaves the focus in the input box. It opens as typing makes a token (`/` at the start, `@` at the start or after white space or `(`), and closes when the token ends, the caret leaves it, the focus leaves the input box, an entry is accepted, or on Escape | – |
 | `chat.completion-list` | Completion list | completion popup, with entries | a listbox named by the source ("Commands", "Mentions"), controlled by the input box: at most ten rows, then it scrolls, the active entry kept in view; at most 100 entries | – |
 | `chat.completion-group` | Entry group | completion list, when the source gives groups | entries under a heading (`role="group"`, named by it) | – |
-| `chat.completion-group-label` | Group heading | entry group, first | "Files and folders", "Subagents" | – |
+| `chat.completion-group-label` | Group heading | entry group, first | "Chat", "OpenCode" (slash commands), "Files and folders", "Subagents" | – |
 | `chat.completion-group-options` | Group entries | entry group | the entries of the group (`role="none"`) | – |
 | `chat.completion-option` | Entry | completion list or entry group | one entry, one line: Up, Down, Home, End, Page Up and Page Down move, Enter or Tab accept it, a click accepts it; `aria-selected` on the active one. State: the keyboard or the mouse is on it | `active` |
 | `chat.completion-option-mark` | Entry icon column | entry, first | the column of the icon, so the labels line up | – |
@@ -732,6 +743,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.fixWithOpenCode` | OpenCode: Fix with OpenCode | Command Palette in a text editor of a file, quick fix (light bulb) of a diagnostic | adds the lines of the diagnostics as a chip and puts "Fix: " and their messages into the draft; sends nothing (SPEC-CHAT-19) | – |
 | `command.opencode.chat.addContext` | OpenCode: Add Context to Message | Command Palette in a chat editor, `+` of the input box | a Quick Pick of "Files and Folders...", "Selection" (of the text editor last active) and "Open Editors..."; the chosen ones become chips of the chat editor | – |
 | `command.opencode.chat.removeContext` | OpenCode: Remove Context Item | Command Palette in a chat editor, remove button of a chip | removes a chip; from the Command Palette the one whose remove button has the focus, else the last | – |
+| `command.opencode.chat.slashCommands` | OpenCode: Insert Slash Command | Command Palette in a chat editor, `/` of the input box | puts `/` at the start of the draft of the chat editor and opens the list of slash commands (SPEC-CHAT-08); nothing runs until the message is sent | – |
 
 ## Settings
 
