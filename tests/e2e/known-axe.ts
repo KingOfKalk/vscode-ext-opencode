@@ -92,6 +92,16 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'the activity row under the open list of the approval mode picker: covered, not shown; ' +
       'the same row uncovered is checked in the step before',
   },
+  {
+    theme,
+    fixture: 'pickers',
+    reason: 'emptyValue',
+    id: 'chat.input',
+    decision:
+      'the empty input box under the open list of the agent picker (200 agents, the list covers ' +
+      'it): axe reads no text where the list covers it (an empty input box without the list over ' +
+      'it is no finding)',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -307,6 +317,15 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   ],
   // The queue (SPEC-CHAT-05, -07): the card's heading, each message's Edit and Remove.
   queue: ['chat.queue-edit-icon', 'chat.queue-icon', 'chat.queue-remove-icon', 'chat.status-icon'],
+  // The model and agent pickers (#165): both buttons' icons, the check mark of the agent list.
+  pickers: [
+    'chat.agent-check-icon',
+    'chat.agent-picker-chevron-icon',
+    'chat.agent-picker-icon',
+    'chat.model-picker-chevron-icon',
+    'chat.model-picker-icon',
+    'chat.status-icon',
+  ],
   metrics: [
     'chat.disclosure-icon',
     'chat.status-icon',

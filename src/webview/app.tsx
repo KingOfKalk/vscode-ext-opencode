@@ -30,6 +30,7 @@ import { CODE_OF, FILE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
+import { HeaderMeta } from './pickers';
 import { InputBox, reportFocus } from './input/inputBox';
 import type { CompletionSource } from './input/completion';
 import {
@@ -92,28 +93,8 @@ function Header({ state, api }: Props) {
         </span>
         {/* SPEC-PERM-04, FR-PERM-07: the session runs unattended, in the warning colour. */}
         <UnattendedBadge session={session} strings={strings} />
-        {(session.model !== undefined || session.agent !== undefined) && (
-          // Read-only until the pickers of v0.4.0 make them buttons. Each value has a label for
-          // screen readers; the "·" between them is the style sheet's, read as a comma.
-          <span {...elementProps('chat.model-agent')} class="oc-header-meta">
-            {session.model !== undefined && (
-              <span {...elementProps('chat.model')} class="oc-meta-item">
-                <span {...elementProps('chat.model-label')} class="oc-visually-hidden">
-                  {strings.model}{' '}
-                </span>
-                {session.model}
-              </span>
-            )}
-            {session.agent !== undefined && (
-              <span {...elementProps('chat.agent')} class="oc-meta-item">
-                <span {...elementProps('chat.agent-label')} class="oc-visually-hidden">
-                  {strings.agent}{' '}
-                </span>
-                {session.agent}
-              </span>
-            )}
-          </span>
-        )}
+        {/* SPEC-CHAT-02, SPEC-CFG-07: "model · agent", buttons that open the pickers. */}
+        <HeaderMeta state={state} session={session} strings={strings} api={api} />
         {/* SPEC-SES-02, decision 7.1: Rename, Compact, Saved approvals and Delete; the host shows the menu. */}
         {session.presence === 'known' && strings.sessionActions !== undefined && (
           <button
@@ -962,6 +943,10 @@ function run(
       return;
     case 'jumpToLatest':
       controls.jump();
+      return;
+    // SPEC-CFG-07: the Command Palette opens the agent picker of the toolbar.
+    case 'selectAgent':
+      state.agentPickerRequest.value++;
       return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':

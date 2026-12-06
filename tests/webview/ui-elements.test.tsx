@@ -495,6 +495,19 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   { type: 'run', protocol: PROTOCOL, action: 'send' },
   { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
   { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
+  // The model and agent pickers (SPEC-CFG-07, #165): the header's buttons, the toolbar's two
+  // pickers, and the agent list open with its description and its "more" note.
+  init({
+    messages: [],
+    session: session({
+      model: 'model-x',
+      modelLabel: 'Model X (high)',
+      agent: 'build',
+      agents: [{ name: 'build', description: 'Builds the project' }, { name: 'plan' }],
+      moreAgents: 3,
+    }),
+  }),
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.agent-picker"]')?.click(),
   // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode; with
   // three session grants (issue 177): their button.
   init({ messages: [], session: session({ approval: 'unattended', grants: 3 }) }),

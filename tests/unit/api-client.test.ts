@@ -211,6 +211,48 @@ describe('requests (SPEC-API-01)', () => {
     expect(await api.catalog('/work')).toEqual({ models: [], providers: [], integrations: [] });
   });
 
+  it('reads the agents of a location, an answer of another shape is an empty list (SPEC-CFG-07)', async () => {
+    const { api, calls } = client([
+      json(200, { data: [{ id: 'build', mode: 'primary' }, 'junk', { id: 'plan' }] }),
+      json(200, { unexpected: true }),
+      json(200, { data: [] }),
+    ]);
+    expect(await api.agents('/work/a b')).toEqual([
+      { id: 'build', mode: 'primary' },
+      { id: 'plan' },
+    ]);
+    expect(calls[0]?.url).toBe(
+      'http://127.0.0.1:4000/api/agent?location%5Bdirectory%5D=%2Fwork%2Fa+b',
+    );
+    expect(await api.agents('/work')).toEqual([]);
+    expect(await api.agents('/work')).toEqual([]);
+  });
+
+  it('switches the model and the agent of a session, once, without a retry (SPEC-CFG-07)', async () => {
+    const { api, calls } = client([json(204, null), json(204, null), json(503, { _tag: 'X' })]);
+    await api.switchModel('ses_1/x', { providerID: 'p', id: 'm' });
+    await api.switchModel('ses_1', { providerID: 'p', id: 'm', variant: 'high' });
+    expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
+      [
+        'POST',
+        'http://127.0.0.1:4000/api/session/ses_1%2Fx/model',
+        JSON.stringify({ model: { providerID: 'p', id: 'm' } }),
+      ],
+      [
+        'POST',
+        'http://127.0.0.1:4000/api/session/ses_1/model',
+        JSON.stringify({ model: { providerID: 'p', id: 'm', variant: 'high' } }),
+      ],
+    ]);
+    await expect(api.switchAgent('ses_1', 'plan')).rejects.toMatchObject({ status: 503 });
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toMatchObject({
+      method: 'POST',
+      url: 'http://127.0.0.1:4000/api/session/ses_1/agent',
+      body: JSON.stringify({ agent: 'plan' }),
+    });
+  });
+
   it('follows the cursor through all pages of the session list', async () => {
     const { api, calls } = client([
       json(200, { data: [{ id: 'a' }], cursor: { next: 'c1' } }),

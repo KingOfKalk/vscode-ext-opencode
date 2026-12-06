@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { OpenCodeError } from '../api/errors';
 import { isRecord } from '../api/json';
+import type { PickerCatalog } from '../api/pickers';
 import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
@@ -198,6 +199,8 @@ export interface ChatEditorDeps {
   forms?: FormReplies;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
+  /** The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. */
+  pickers?: Pick<PickerCatalog, 'state' | 'onDidChange'>;
   /** The session grants (SPEC-PERM-09, #177): the toolbar's button shows how many a chat has. */
   grants?: SessionGrantCounts;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
@@ -465,6 +468,8 @@ export class ChatEditors implements vscode.Disposable {
       ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
+      // The agent list and the model names of the pickers and the header (SPEC-CFG-07).
+      ...(deps.pickers ? [deps.pickers.onDidChange(() => this.refreshAll())] : []),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshAll()),
       vscode.window.onDidChangeActiveColorTheme((theme) => {
         for (const chat of this.panels.values()) {
@@ -672,6 +677,25 @@ export class ChatEditors implements vscode.Disposable {
     if (!chat?.ready) return false;
     chat.postRaw(message);
     return true;
+  }
+
+  /**
+   * The session of the chat editor a command's argument names, else of the active one (the
+   * model and agent commands, pickerCommands.ts).
+   */
+  chatSession(sessionID: unknown): string | undefined {
+    return this.target(sessionID)?.sessionID;
+  }
+
+  /** The chat editor of a session shows how a model or agent switch ended (SPEC-CFG-07). */
+  reportResult(sessionID: string, action: 'model' | 'agent', outcome: ActionOutcome): void {
+    const chat = this.panels.get(sessionID);
+    if (chat) this.postResult(chat, action, outcome);
+  }
+
+  /** The chat editor of a session opens its agent picker (`opencode.session.selectAgent`). */
+  openAgentPicker(sessionID: string): void {
+    this.run('selectAgent', sessionID, undefined);
   }
 
   private close(sessionID: unknown): void {
@@ -1368,6 +1392,15 @@ export class ChatEditors implements vscode.Disposable {
         ...(this.deps.approval
           ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
           : {}),
+        ...(this.deps.pickers
+          ? {
+              pickers: {
+                agents: this.deps.pickers.state.agents,
+                moreAgents: this.deps.pickers.state.moreAgents,
+                models: this.deps.pickers.state.models.models,
+              },
+            }
+          : {}),
         ...(this.deps.grants
           ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
           : {}),
@@ -1497,6 +1530,8 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { path: message.path });
         } else if (message.mode !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
+        else if (message.agent !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { agent: message.agent });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }

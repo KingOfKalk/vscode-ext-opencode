@@ -157,6 +157,8 @@
 
 /* The toolbar: its controls one unit inside the box, below the text. */
 .oc-input-toolbar {
+  /* The lists of the pickers open above it (picker.css). */
+  position: relative;
   display: flex;
   gap: var(--oc-grid);
   align-items: center;
