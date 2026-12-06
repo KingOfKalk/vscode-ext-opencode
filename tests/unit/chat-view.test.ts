@@ -169,6 +169,16 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     expect(
       viewSession(store, { ...base, pickers: { ...pickers, moreAgents: 1000 } }).moreAgents,
     ).toBe(1000);
+    // A subagent's session: model and agent show, but no pickers (no agents, not even 1000 more).
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_c', agent: 'explore' }));
+    const child = viewSession(store, {
+      ...base,
+      sessionID: 'ses_c',
+      pickers: { ...pickers, moreAgents: 1000 },
+    });
+    expect(child.agent).toBe('explore');
+    expect('agents' in child || 'moreAgents' in child).toBe(false);
   });
 
   it('sessionChoice: the selection of the session, else the latest answer, per field (SPEC-CFG-07)', () => {

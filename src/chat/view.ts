@@ -475,10 +475,11 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (model) view.model = model;
     if (agent) view.agent = agent;
     // The model as it reads (its catalog name, its variant unless `default`); the ID where that is
-    // all there is. The agents the picker offers, whatever the session uses now (SPEC-CFG-07).
+    // all there is. The agents the picker offers, whatever the session uses now (SPEC-CFG-07); none
+    // for a subagent's session, whose model and agent its parent chose: no pickers there.
     const label = modelLabel(choice.model, input.pickers?.models ?? []);
     if (label !== undefined && label !== model) view.modelLabel = label;
-    if (input.pickers) {
+    if (input.pickers && record.parentID === undefined) {
       view.agents = input.pickers.agents.map((one) =>
         one.description === undefined
           ? { name: one.name }

@@ -407,5 +407,6 @@
   "{0} more agents are not shown.": "{0} weitere Agenten werden nicht angezeigt.",
   "Compaction is taking long; it goes on in OpenCode.": "Das Komprimieren dauert lange; es läuft in OpenCode weiter.",
   "Compacted.": "Komprimiert.",
-  "Not compacted.": "Nicht komprimiert."
+  "Not compacted.": "Nicht komprimiert.",
+  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden."
 }

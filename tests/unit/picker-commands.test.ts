@@ -186,7 +186,7 @@ describe('modelItems (SPEC-CFG-07)', () => {
 
 describe('the model and agent commands (SPEC-CFG-07)', () => {
   let state: PickerState;
-  let record: { model?: ModelRef; agent?: string } | undefined;
+  let record: { model?: ModelRef; agent?: string; parentID?: string } | undefined;
   let messages: unknown[];
   let sessions: Set<string>;
   let chatOf: string | undefined;
@@ -277,6 +277,28 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     }
     commands.dispose();
     expect(mock.commands.size).toBe(0);
+  });
+
+  it("refuses all three in a subagent's chat: its parent chose model and agent", async () => {
+    record = { agent: 'explore', parentID: 'ses_parent' };
+    for (const [id, ...args] of [
+      [COMMANDS.sessionSelectModel],
+      [COMMANDS.sessionSelectAgent],
+      [COMMANDS.sessionSelectAgent, 'ses_1', { agent: 'plan' }],
+      [COMMANDS.sessionCycleAgent],
+    ] as const) {
+      mock.notifications.length = 0;
+      await run(id, ...args);
+      expect(mock.notifications[0]?.message).toBe(
+        'The model and the agent cannot be changed in the chat of a subagent.',
+      );
+    }
+    expect(refresh).not.toHaveBeenCalled();
+    expect(mock.quickPicks).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(switchModel).not.toHaveBeenCalled();
+    expect(switchAgent).not.toHaveBeenCalled();
+    expect(reported).toEqual([]);
   });
 
   describe('selectModel', () => {

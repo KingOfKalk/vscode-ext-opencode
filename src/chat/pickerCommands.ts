@@ -210,13 +210,23 @@ export class ModelAgentCommands implements vscode.Disposable {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** The chat editor's session, or a hint that there is none. */
+  /**
+   * The chat editor's session, or a hint that there is none. A subagent's session has no pickers:
+   * its parent chose its model and agent (SPEC-CFG-07).
+   */
   private session(sessionID: unknown, hint: string): string | undefined {
     const found = this.deps.chats.chatSession(sessionID);
-    if (found === undefined || this.deps.store.session(found) === undefined) {
+    const record = found === undefined ? undefined : this.deps.store.session(found);
+    if (found === undefined || record === undefined) {
       if (sessionID === undefined) {
         void vscode.window.showInformationMessage(hint);
       }
+      return undefined;
+    }
+    if (record.parentID !== undefined) {
+      void vscode.window.showInformationMessage(
+        t('The model and the agent cannot be changed in the chat of a subagent.'),
+      );
       return undefined;
     }
     return found;
