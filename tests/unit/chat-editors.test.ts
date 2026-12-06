@@ -1220,6 +1220,35 @@ describe('ChatEditors', () => {
         expect(results(reopened)).toEqual([refused('f5.ts')]);
       });
 
+      it('a chat editor closed with listed chips: they go from the grants; a reopened tab must add them again (#197)', async () => {
+        editors.addContext('ses_a', chips(2));
+        panel().receive({
+          type: 'stateSaved',
+          state: { protocol: PROTOCOL, sessionID: 'ses_a', draft: '', contextItems: chips(2) },
+        });
+        const closing = panel();
+        closing.dispose();
+        // Reopen Closed Editor: VS Code restores the tab with its chips.
+        const state = {
+          protocol: PROTOCOL,
+          sessionID: 'ses_a',
+          draft: 'Look',
+          contextItems: chips(2),
+        };
+        const reopened = await mock.restorePanel('opencode.chat', state);
+        reopened.receive({ type: 'ready' });
+        reopened.receive({ type: 'stateSaved', state });
+        reopened.receive({
+          type: 'send',
+          sessionID: 'ses_a',
+          text: 'Look',
+          contextItems: chips(2),
+        });
+        await settle();
+        expect(actions.send).not.toHaveBeenCalled();
+        expect(results(reopened)).toEqual([refused('f0.ts')]);
+      });
+
       it('sends the host’s copy, not the webview’s label or badges', async () => {
         editors.addContext('ses_a', [chip(1)]);
         send([{ ...chip(1), label: 'other', unsaved: true }]);
@@ -1382,6 +1411,70 @@ describe('ChatEditors', () => {
           text: 'Look',
           contextItems: [chip(9)],
         });
+        await settle();
+        expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', [chip(1)]]]);
+        expect(
+          (restored.webview.posted as ResultMessage[])
+            .filter((m) => m.type === 'result')
+            .map((m) => m.ok),
+        ).toEqual([false, true]);
+      });
+
+      it('an add lost with a reload no longer goes once the restored tab saved its state (#197)', async () => {
+        let kept: unknown;
+        const persist = {
+          load: () => kept,
+          save: (value: unknown) => {
+            kept = JSON.parse(JSON.stringify(value)) as unknown;
+          },
+        };
+        const make = () =>
+          new ChatEditors({
+            extensionUri: new Uri(EXT) as never,
+            store,
+            connection,
+            logger: { debug, info: () => undefined, warn: () => undefined },
+            openers,
+            start,
+            actions,
+            contextGrants: persist,
+          });
+        editors.dispose();
+        editors = make();
+        await openers.open('ses_b');
+        const before = mock.panels.at(-1) as FakeWebviewPanel;
+        before.receive({ type: 'ready' });
+        editors.addContext('ses_b', [chip(1)]);
+        const [applied] = posted(before)
+          .filter((message): message is AddContextMessage => message.type === 'addContext')
+          .map((message) => message.seq);
+        before.receive({
+          type: 'stateSaved',
+          state: {
+            protocol: PROTOCOL,
+            sessionID: 'ses_b',
+            draft: '',
+            contextItems: [chip(1)],
+            contextSeq: applied,
+          },
+        });
+        // Posted, but the window reloads before the webview applies it.
+        editors.addContext('ses_b', [chip(2)]);
+        editors.dispose();
+        editors = make();
+        const state = {
+          protocol: PROTOCOL,
+          sessionID: 'ses_b',
+          draft: 'Look',
+          contextItems: [chip(1)],
+          contextSeq: applied,
+        };
+        const restored = await mock.restorePanel('opencode.chat', state);
+        restored.receive({ type: 'ready' });
+        restored.receive({ type: 'stateSaved', state });
+        for (const contextItems of [[chip(2)], [chip(1)]]) {
+          restored.receive({ type: 'send', sessionID: 'ses_b', text: 'Look', contextItems });
+        }
         await settle();
         expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', [chip(1)]]]);
         expect(
