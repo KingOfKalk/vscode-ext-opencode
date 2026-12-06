@@ -14,6 +14,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The time for a screen reader ("at 09:41", with its date for another day): visually hidden, and
+ * left out of a copy (Chromium leaves out user-select: none), so a copy has the visible time only.
+ */
+.oc-time-spoken {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* A user message: its time in the empty line above the box, at the end of the text column. */
 .oc-message-user {
   position: relative;
@@ -76,15 +85,24 @@
   color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
-/* ⓘ: the icon button of the row. Its "·" sits in the gap before it, outside its hover and focus ring. */
+/*
+ * ⓘ: the icon button of the row. Its "·" is its ::before, but no part of it: it sits in the gap
+ * before the button, centred there (the margin makes the gap two units), outside the hover and
+ * focus ring, and a click on it does not reach the button.
+ */
 .oc-metrics-toggle {
   position: relative;
   flex: none;
+  margin-left: var(--oc-control-gap);
 
   &::before {
     position: absolute;
     right: 100%;
+    width: calc(2 * var(--oc-control-gap));
     margin-right: 0;
+    color: var(--vscode-descriptionForeground);
+    text-align: center;
+    pointer-events: none;
   }
 }
 

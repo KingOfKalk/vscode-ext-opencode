@@ -70,6 +70,14 @@ export function turnMetrics(
     const completed = finite(step.completed);
     if (completed !== undefined) last = last === undefined ? completed : Math.max(last, completed);
   }
+  // The last step was cut off and has no end (an older host sends none): it ends where it began, so
+  // the time of the answer is never that of an earlier step (issue 203).
+  const cut = steps.at(-1);
+  const lastStep = cut?.incomplete ? cut.step : undefined;
+  if (lastStep && finite(lastStep.completed) === undefined) {
+    const began = finite(lastStep.created);
+    if (began !== undefined && (last === undefined || began > last)) last = began;
+  }
   const metrics: TurnMetrics = { models, steps: steps.length };
   const shown = tokens && totalTokens(tokens) > 0 ? tokens : undefined;
   if (shown) metrics.tokens = shown;

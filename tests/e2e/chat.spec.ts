@@ -1819,7 +1819,7 @@ test.describe('the whole command of a shell card (#138)', () => {
 });
 
 test.describe('times and answer details (issue 203)', () => {
-  test('copying an answer copies the visible text only, and Enter on ⓘ asks for the details', async ({
+  test('copying copies the visible text only (no hidden headings or times), and Enter on ⓘ asks for the details', async ({
     page,
   }) => {
     const chat = await openChat(page, DARK_MODERN);
@@ -1836,9 +1836,27 @@ test.describe('times and answer details (issue 203)', () => {
       selection?.addRange(range);
       return selection?.toString() ?? '';
     });
-    // The time once, as written; no "at 09:41" of a screen reader behind it.
-    expect(copied).toMatch(/Done\s*9\.8 s\s*\d\d:\d\d [AP]M/);
+    // Each word apart (a gap between them, not glued), the time once as written, and no "at 09:41"
+    // of a screen reader: a status row and a tool row with a target.
+    expect(copied).toMatch(/Done\s+9\.8 s\s+\d\d:\d\d [AP]M/);
+    expect(copied).toMatch(/src\/a\.ts\s+Done\s+0\.04 s\s+\d\d:\d\d [AP]M/);
     expect(copied).not.toMatch(/\bat \d\d:\d\d/);
+    // The hidden headings "You" and "OpenCode" are there for a screen reader, and not copied.
+    const headings = page.locator('[data-oc-id="chat.message-heading"]');
+    await expect(headings.first()).toHaveText('You');
+    await expect(headings.nth(1)).toHaveText('OpenCode');
+    const everything = await page.locator('[data-oc-id="chat.history"]').evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      return selection?.toString() ?? '';
+    });
+    expect(everything).toContain('Why does the build fail?');
+    expect(everything).toContain('The bundle option is off.');
+    expect(everything).not.toMatch(/\bYou\b|OpenCode/);
+    expect(everything).not.toMatch(/\bat \d\d:\d\d/);
     const toggle = answer.locator('[data-oc-id="chat.metrics-toggle"]');
     await toggle.focus();
     await page.keyboard.press('Enter');

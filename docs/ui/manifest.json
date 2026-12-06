@@ -228,12 +228,13 @@
       ]
     },
     "metrics.png": {
-      "state": "two answers with their times and status rows; the details of the last one open",
+      "state": "two answers with their times and status rows, the last one stopped; its details open",
       "ids": [
         "chat.answer-status",
         "chat.answer-status-icon",
         "chat.answer-status-text",
         "chat.assistant-message",
+        "chat.cancelled-note",
         "chat.disclosure-icon",
         "chat.history",
         "chat.history-spacer-after",
@@ -257,6 +258,7 @@
         "chat.step-duration",
         "chat.text-part",
         "chat.time",
+        "chat.time-spoken",
         "chat.time-text",
         "chat.tool-duration",
         "chat.tool-icon",

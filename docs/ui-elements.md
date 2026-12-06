@@ -88,7 +88,7 @@ The messages. An empty session shows a notice; the history scrolls.
 | `chat.history-spacer-before` | Spacer above | history, before the rendered messages | stands in for the messages above that are not rendered (virtualizer) | – |
 | `chat.user-message` | User message | history | one message of the user (`article`), its text in a box | – |
 | `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline on the edge column, their text on the text column, one line (2u) apart, tool calls in a row one unit (u) apart (SPEC-CHAT-04, the layout grid of SPEC-CHAT-17) | `streaming`, `complete`, `incomplete` |
-| `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading) | – |
+| `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading); visually hidden and not copied (`user-select: none`) | – |
 | `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
 
@@ -186,7 +186,7 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.tool-status-icon` | Tool status icon | tool status | spinner, check, error or slashed circle; a bell while a subagent, or a call with a pending permission request, waits for you | – |
 | `chat.tool-duration` | Duration | end of the tool button row | how long the call took, once it ended; in a `subagent` row with its child's status, how long the child ran, once it ended | – |
 | `chat.tool-row` | Tool row with a file | tool call whose file is in a workspace folder | the tool button and the file link side by side (a link cannot be inside the button) | – |
-| `chat.tool-file-link` | Tool file link | end of the tool row | opens the file the call works on (`read`, `edit`, `write`, the first file of `patch`), named "Open <file>": runs `opencode.chat.openFile` (SPEC-CHAT-12) | – |
+| `chat.tool-file-link` | Tool file link | end of the tool row | opens the file the call works on (`read`, `edit`, `write`, the first file of `patch`), named "Open <file>": runs `opencode.chat.openFile` (SPEC-CHAT-12). It sits on the right text column, so the end of that row (`chat.row-meta`: status, duration, time) stops before it instead of on the column: the one exception to the common right edge of issue 203 (owner decision), pinned by the grid test | – |
 | `chat.tool-file-icon` | Tool file icon | tool file link | the codicon `go-to-file` | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |
 | `chat.tool-input-label` | Input label | tool details | "Input" | – |
@@ -214,12 +214,13 @@ The clock time of a step and the status row of an answer (FR-CHAT-23, SPEC-CHAT-
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.time` | Time | user message, end of a row | a `time` element: the clock time of a step, read as "at 09:41" (its name, except inside a button, whose name holds it) | – |
-| `chat.time-text` | Time text | time | "09:41", its full date and time with seconds as the hover text | – |
-| `chat.row-meta` | End of a row | tool button, Thinking button or row, answer status row | the pieces of the row's end, right-aligned: status, duration, ⓘ, time, the time last, a "·" between them (drawn by the style sheet, not text) | – |
+| `chat.time` | Time | user message, end of a row | a `time` element: the clock time of a step | – |
+| `chat.time-text` | Time text | time | "09:41", hidden from screen readers; its full date and time with seconds as the hover text | – |
+| `chat.time-spoken` | Time for screen readers | time | "at 09:41", with the date before it ("on Dec 5, 2026 at 09:41") when the time is not today; visually hidden and not copied (`user-select: none`); none inside a button, whose name holds the time | – |
+| `chat.row-meta` | End of a row | tool button, Thinking button or row, answer status row | the pieces of the row's end, right-aligned: status, duration, ⓘ, time, the time last, a "·" between them (drawn by the style sheet, not text); ends on the right text column, except in a tool row with a file link, where it ends before the link icon (`chat.tool-file-link`) | – |
 | `chat.step-duration` | Duration | end of a Thinking row or of an answer status row | how long it took: "4 s", "1 min 7 s", "1 h 3 min" | – |
 | `chat.metrics` | Answer end | assistant message, the last step of an answer, once the session is idle | the status row of the answer and its details; none while the answer is written | – |
-| `chat.answer-status` | Answer status | answer end | the row "✓ Done · 1 min 7 s · ⓘ · 09:42 AM" | `done`, `failed`, `interrupted` |
+| `chat.answer-status` | Answer status | answer end | the row "✓ Done · 1 min 7 s · ⓘ · 09:42 AM" | `done`, `failed`, `cancelled`, `interrupted` |
 | `chat.answer-status-text` | Answer status text | answer status | how the answer ended, in words, as a tool row says it | – |
 | `chat.answer-status-icon` | Answer status icon | answer status text | the check, error or circle-slash codicon | – |
 | `chat.metrics-toggle` | Details button | end of the answer status row | ⓘ: opens or closes the details: runs `opencode.chat.toggleBlock`. Its name is "Answer metrics" | `expanded` |

@@ -53,6 +53,13 @@ interface Place {
   right?: Edges;
   /** A dot of the timeline: its centre on the 1px line at the edge column. */
   dot?: true;
+  /**
+   * The end of a tool row with a file link (issue 203, owner decision): the exception to "every row
+   * ends on the right text column". It ends before the link icon, which is on that column: the
+   * row's end does not reach the link and stops no more than the link's width short of the column.
+   * Rows without a link are not checked by it.
+   */
+  beforeLink?: true;
 }
 
 /**
@@ -104,6 +111,8 @@ const PLACES: Place[] = [
   // A tool row with a file link (SPEC-CHAT-12): the row on the text column, the link at its end.
   { id: 'chat.tool-row', left: { box: 'text' }, right: { box: 'text' } },
   { id: 'chat.tool-file-link', right: { box: 'text' } },
+  // The end of such a row (status · duration · time) ends before the link, not on the column: pinned.
+  { id: 'chat.row-meta', parent: 'chat.tool-toggle', beforeLink: true },
   // Boxes in a step: on the text column, their content on the inside column.
   {
     id: 'chat.error-block',
@@ -390,6 +399,19 @@ function measureGrid(spec: {
       const box = element.getBoundingClientRect();
       const inner = content(element);
       const found: string[] = [];
+      if (rule.beforeLink) {
+        const link = element
+          .closest('[data-oc-id="chat.tool-row"]')
+          ?.querySelector('[data-oc-id="chat.tool-file-link"]');
+        if (!link) return;
+        const linkBox = link.getBoundingClientRect();
+        // The right text column, where the link ends: the row's end stops before the link.
+        const column = frame.right - UNITS.text * u;
+        if (box.right > linkBox.left + TOLERANCE) found.push('the end of the row reaches the link');
+        if (column - box.right < linkBox.width - TOLERANCE) {
+          found.push('the end of the row is not before the link icon');
+        }
+      }
       if (rule.dot) {
         const centre = (box.left + box.right) / 2;
         // The line is 1px wide: its centre is half a pixel right of the edge column.
@@ -613,6 +635,7 @@ const CASES: Case[] = [
     'chat.tool-file-link',
     'chat.tool-toggle',
     'chat.tool-toggle in chat.tool-part',
+    'chat.row-meta in chat.tool-toggle',
     'chat.text-part',
   ]),
   fixture('quotes', [

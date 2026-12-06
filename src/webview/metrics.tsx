@@ -17,8 +17,10 @@ import { format } from './state';
  * The clock time of a step: "09:41", its full date and time with seconds on hover, and read as "at
  * 09:41". A time that is none (not sent, or out of range) shows nothing.
  *
- * It is one text node: the spoken form ("at 09:41", with the date for another day) is the
- * `aria-label` of the `time`, not a hidden text, so copying the page copies what is visible (issue 203).
+ * The visible time is `aria-hidden`; a visually hidden text says it ("at 09:41", with the date for
+ * another day). It is not an `aria-label` of the `time`: browse mode of NVDA and JAWS often skips
+ * the label of an element that is not interactive, and the date would be lost. The hidden text has
+ * `user-select: none` (metrics.css), so copying the page copies what is visible (issue 203).
  */
 export function Stamp({
   at,
@@ -29,7 +31,7 @@ export function Stamp({
   at: number | undefined;
   language: string;
   strings: ChatStrings;
-  /** Without "at 09:41" for a screen reader: the name of the button that holds the time says it already. */
+  /** Without the hidden "at 09:41": the name of the button that holds the time says it already. */
   spoken?: boolean;
 }) {
   const metrics = strings.metrics;
@@ -41,16 +43,20 @@ export function Stamp({
     .filter((piece) => piece !== undefined)
     .join(' ');
   return (
-    <time
-      {...elementProps('chat.time')}
-      class="oc-time"
-      dateTime={fmt.isoTime(at)}
-      aria-label={spoken ? spokenText : undefined}
-    >
+    <time {...elementProps('chat.time')} class="oc-time" dateTime={fmt.isoTime(at)}>
       {/* The hover text is on the text, not on `time`: axe takes a `time` without a name from its title, which is not the visible text of the button that holds it (Label in Name). */}
-      <span {...elementProps('chat.time-text')} title={fmt.fullTime(at, language)}>
+      <span
+        {...elementProps('chat.time-text')}
+        aria-hidden="true"
+        title={fmt.fullTime(at, language)}
+      >
         {text}
       </span>
+      {spoken && (
+        <span {...elementProps('chat.time-spoken')} class="oc-visually-hidden oc-time-spoken">
+          {spokenText}
+        </span>
+      )}
     </time>
   );
 }
@@ -151,7 +157,7 @@ function detailRows(
 export interface AnswerStatus {
   icon: string;
   text: string;
-  state: 'done' | 'failed' | 'interrupted';
+  state: 'done' | 'failed' | 'cancelled' | 'interrupted';
 }
 
 /**

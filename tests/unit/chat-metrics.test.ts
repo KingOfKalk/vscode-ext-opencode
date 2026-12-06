@@ -364,6 +364,28 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     expect(turnMetrics(user(1000), [step('a', { firstToken: Number.NaN })])).toBeUndefined();
   });
 
+  it('an answer cut off ends where its last step began, never with an earlier step (issue 203)', () => {
+    const steps = [
+      step('a', { model: 'm', created: 2000, completed: 3000 }),
+      step('b', { model: 'm', created: 5000 }, { incomplete: true }),
+    ];
+    expect(turnMetrics(user(1000), steps)).toMatchObject({ endedAt: 5000, total: 4000, steps: 2 });
+    // An end the host did send wins; so does a later end of an earlier step.
+    const ended = [
+      step('a', { created: 2000, completed: 3000 }),
+      step('b', { created: 4000, completed: 4500 }, { incomplete: true }),
+    ];
+    expect(turnMetrics(user(1000), ended)).toMatchObject({ endedAt: 4500, total: 3500 });
+    expect(
+      turnMetrics(user(1000), [
+        step('a', { created: 2000, completed: 9000 }),
+        step('b', { created: 5000 }, { incomplete: true }),
+      ]),
+    ).toMatchObject({ endedAt: 9000 });
+    // Not cut off and without an end: the answer has none yet (the footer is not shown while it streams).
+    expect(turnMetrics(user(1000), [step('a', { created: 2000 })])).toBeUndefined();
+  });
+
   it('a turn across midnight: the times are differences, whatever the clock says', () => {
     const before = Date.UTC(2026, 11, 6, 23, 59, 50);
     const after = Date.UTC(2026, 11, 7, 0, 0, 10);

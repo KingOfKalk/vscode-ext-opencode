@@ -571,7 +571,15 @@ function answerStatus(message: ViewMessage, strings: ChatStrings): AnswerStatus 
   if (message.error) {
     return { icon: STATUS_ICONS.error, text: strings.toolStatus.error, state: 'failed' };
   }
-  if (message.cancelled || message.incomplete) {
+  // Cancelled: the user stopped it. Interrupted: the server ended it (as a subagent row says it).
+  if (message.cancelled) {
+    return {
+      icon: SUBAGENT_ICONS.cancelled,
+      text: strings.subagentStatus.cancelled,
+      state: 'cancelled',
+    };
+  }
+  if (message.incomplete) {
     return {
       icon: STATUS_ICONS.interrupted,
       text: strings.toolStatus.interrupted,
@@ -638,7 +646,11 @@ export class MessageView extends Component<MessageViewProps> {
         aria-labelledby={heading}
         aria-busy={message.streaming && !message.incomplete ? 'true' : undefined}
       >
-        <h2 {...elementProps('chat.message-heading')} class="oc-visually-hidden" id={heading}>
+        <h2
+          {...elementProps('chat.message-heading')}
+          class="oc-visually-hidden oc-message-heading"
+          id={heading}
+        >
           {message.role === 'user' ? strings.you : strings.assistant}
         </h2>
         {message.role === 'user' ? (

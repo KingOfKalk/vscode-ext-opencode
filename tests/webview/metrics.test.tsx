@@ -119,6 +119,15 @@ describe('metrics, clock times and the usage indicator', () => {
     }
   };
   const byID = (id: string) => Array.from(root.querySelectorAll(`[data-oc-id="${id}"]`));
+  /**
+   * What a copy of `node` holds: its text without the screen-reader time, which is
+   * `user-select: none` (metrics.css; jsdom does not apply it, `chat.spec.ts` checks it in Chromium).
+   */
+  const copyable = (node: Element) => {
+    const clone = node.cloneNode(true) as Element;
+    clone.querySelectorAll('.oc-time-spoken').forEach((spoken) => spoken.remove());
+    return (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+  };
 
   beforeEach(() => {
     // "Today" is the day of the fixed times: a time of another day is read with its date.
@@ -161,18 +170,25 @@ describe('metrics, clock times and the usage indicator', () => {
           /Dec 6, 2026.*9:41:0[38]\sAM/,
         );
         expect(stamp.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:41 AM');
-        // One text node, no hidden text: the spoken form is its name.
-        expect(stamp.textContent).toBe('09:41 AM');
-        expect(stamp.getAttribute('aria-label')).toBe('at 09:41 AM');
+        // Read as "at 09:41 AM" by a visually hidden text, not by an aria-label (browse mode of a
+        // screen reader skips it); the visible time is hidden from it; a copy has the visible time only.
+        expect(stamp.hasAttribute('aria-label')).toBe(false);
+        expect(
+          stamp.querySelector('[data-oc-id="chat.time-text"]')?.getAttribute('aria-hidden'),
+        ).toBe('true');
+        const spoken = stamp.querySelector('[data-oc-id="chat.time-spoken"]');
+        expect(spoken?.textContent).toBe('at 09:41 AM');
+        expect(spoken?.classList.contains('oc-visually-hidden')).toBe(true);
+        expect(spoken?.classList.contains('oc-time-spoken')).toBe(true);
+        expect(copyable(stamp)).toBe('09:41 AM');
       }
-      expect(byID('chat.time-spoken')).toHaveLength(0);
-      expect(byID('chat.step-time')).toHaveLength(0);
+      expect(copyable(root)).not.toMatch(/\bat \d\d:\d\d/);
     });
 
     it('writes the time as the display language does: 24 hours in German, read as "um 09:41 Uhr"', async () => {
       await show([user('msg_u', AT)], { language: 'de' });
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
-      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('um 09:41 Uhr');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('um 09:41 Uhr');
       expect(byID('chat.time-text')[0]?.getAttribute('title')).toMatch(/06\.12\.2026, 09:41:03/);
     });
 
@@ -247,7 +263,7 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(pieces(button)).toEqual(['chat.tool-status', 'chat.tool-duration', 'chat.time']);
       expect(byID('chat.time')).toHaveLength(1);
       // Inside the button its name says it: no extra "at 09:41 AM".
-      expect(byID('chat.time')[0]?.hasAttribute('aria-label')).toBe(false);
+      expect(byID('chat.time-spoken')).toHaveLength(0);
       await click(button);
       expect(byID('chat.time')).toHaveLength(1);
     });
@@ -316,23 +332,23 @@ describe('metrics, clock times and the usage indicator', () => {
         }),
       ]);
       const row = byID('chat.reasoning-row')[0] as HTMLElement;
-      expect(row.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thought 0.8 s 09:41 AM');
-      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('at 09:41 AM');
+      expect(copyable(row)).toBe('Thought 0.8 s 09:41 AM');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('at 09:41 AM');
     });
 
     it('the spoken time of another day has its date, in English and German; today it has none', async () => {
       await show([user('msg_u', AT)]);
-      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('at 09:41 AM');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('at 09:41 AM');
       stop?.();
       root.replaceChildren();
       vi.setSystemTime(AT + 2 * 86_400_000);
       await show([user('msg_u', AT)]);
-      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('on Dec 6, 2026 at 09:41 AM');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('on Dec 6, 2026 at 09:41 AM');
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41 AM');
       stop?.();
       root.replaceChildren();
       await show([user('msg_u', AT)], { language: 'de' });
-      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('am 06.12.2026 um 09:41 Uhr');
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('am 06.12.2026 um 09:41 Uhr');
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
     });
 
@@ -352,7 +368,7 @@ describe('metrics, clock times and the usage indicator', () => {
       }
       // The user message only; the answer has no known end, so no status row.
       expect(byID('chat.time')).toHaveLength(1);
-      expect(byID('chat.step-time')).toHaveLength(0);
+      expect(copyable(root)).not.toMatch(/\bat \d\d:\d\d/);
     });
 
     it('copying an answer copies what is visible: no screen-reader text of the times', async () => {
@@ -379,17 +395,31 @@ describe('metrics, clock times and the usage indicator', () => {
       ]);
       const article = root.querySelectorAll('article')[1];
       if (!article) throw new Error('no answer');
-      const range = document.createRange();
-      range.selectNodeContents(article);
-      const copied = range.toString().replace(/\s+/g, ' ');
+      const copied = copyable(article);
       expect(copied).toContain('Done 1 min 7 s');
 
       // "09:41 AMat 09:41 AM" was the sound of the time twice.
       expect(copied).not.toMatch(/\bat \d/);
       expect(copied.match(/09:41 AM/g)).toHaveLength(2);
       expect(copied).toContain('09:42 AM');
-      for (const stamp of byID('chat.time')) expect(stamp.textContent).toMatch(/^09:4[12] AM$/);
-      expect(root.querySelectorAll('time .oc-visually-hidden')).toHaveLength(0);
+      for (const stamp of byID('chat.time')) expect(copyable(stamp)).toMatch(/^09:4[12] AM$/);
+      // The hidden text is there for a screen reader, and `user-select: none` keeps it out of a copy.
+      expect(byID('chat.time-spoken').length).toBeGreaterThan(0);
+      const css = readFileSync(
+        join(import.meta.dirname, '..', '..', 'src', 'webview', 'styles', 'metrics.css'),
+        'utf8',
+      );
+      expect(css).toMatch(/\.oc-time-spoken\s*\{[^}]*user-select:\s*none/);
+      // The hidden headings "You" and "OpenCode" likewise (Chromium: chat.spec.ts).
+      for (const heading of byID('chat.message-heading')) {
+        expect(heading.classList.contains('oc-message-heading')).toBe(true);
+      }
+      expect(byID('chat.message-heading').length).toBeGreaterThan(0);
+      const message = readFileSync(
+        join(import.meta.dirname, '..', '..', 'src', 'webview', 'styles', 'message.css'),
+        'utf8',
+      );
+      expect(message).toMatch(/\.oc-message-heading\s*\{[^}]*user-select:\s*none/);
     });
   });
 
@@ -410,6 +440,7 @@ describe('metrics, clock times and the usage indicator', () => {
     const rowText = () => {
       const row = byID('chat.answer-status')[0]?.cloneNode(true) as HTMLElement | undefined;
       row?.querySelector('[data-oc-id="chat.metrics-toggle"]')?.replaceChildren('ⓘ');
+      row?.querySelectorAll('.oc-time-spoken').forEach((spoken) => spoken.remove());
       return row?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
     };
 
@@ -430,7 +461,8 @@ describe('metrics, clock times and the usage indicator', () => {
         'chat.time',
       ]);
       expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('done');
-      expect(byID('chat.metrics-line')).toHaveLength(0);
+      // A copy of the row has the words and the time once, no "at 09:41 AM" and no "·".
+      expect(copyable(byID('chat.answer-status')[0] as Element)).not.toMatch(/\bat \d\d:\d\d|·/);
       expect(toggle.tagName).toBe('BUTTON');
       expect(toggle.getAttribute('aria-label')).toBe('Answer metrics');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -547,10 +579,14 @@ describe('metrics, clock times and the usage indicator', () => {
       ]);
       expect(rowText()).toBe('Failed 9.8 s ⓘ 09:41 AM');
       expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('failed');
+      // Cancelled: the user stopped it (as the note below the answer and a subagent row say);
+      // Interrupted: the server ended it.
       await patch([first({ cancelled: true })]);
-      expect(rowText()).toBe('Interrupted 9.8 s ⓘ 09:41 AM');
-      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('interrupted');
+      expect(rowText()).toBe('Cancelled 9.8 s ⓘ 09:41 AM');
+      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('cancelled');
+      expect(byID('chat.cancelled-note')[0]?.textContent).toBe('Cancelled');
       await patch([first({ incomplete: true })]);
+      expect(rowText()).toBe('Interrupted 9.8 s ⓘ 09:41 AM');
       expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('interrupted');
     });
 

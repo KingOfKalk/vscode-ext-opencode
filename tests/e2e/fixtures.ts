@@ -1791,6 +1791,7 @@ const metricsStep = (
       name: 'read',
       status: 'completed',
       icon: 'file',
+      target: 'src/a.ts',
       at: at + 1000,
       duration: 40,
     }),
@@ -1850,7 +1851,7 @@ const metrics: Fixture = {
       }),
     },
     {
-      label: 'a failed answer and an interrupted one: the status row says so',
+      label: 'a failed answer, a stopped one and one the server ended: the status row says so',
       message: patch({
         messages: [
           { id: 'msg_f1', role: 'user', text: 'Try again.', at: METRICS_AT + 120_000 },
@@ -1886,6 +1887,17 @@ const metrics: Fixture = {
               'Stopped.',
             ),
             cancelled: true,
+          },
+          { id: 'msg_f5', role: 'user', text: 'Go on.', at: METRICS_AT + 200_000 },
+          // The server ended it: no end time saved, the time of the status row is the step's start.
+          {
+            ...metricsStep(
+              'msg_f6',
+              METRICS_AT + 200_500,
+              { model: 'claude-sonnet-4', created: METRICS_AT + 200_100 },
+              'Cut off.',
+            ),
+            incomplete: true,
           },
         ],
       }),
