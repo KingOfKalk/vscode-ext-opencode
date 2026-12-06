@@ -7,12 +7,13 @@ import type { Json } from '../../src/api/json';
 import {
   type ActionClient,
   ChatActionRunner,
+  type ContextPreparer,
   COMPACTION_TIMEOUT_MS,
   CONTINUE_PROMPT,
 } from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
-import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
+import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -171,6 +172,121 @@ describe('ChatActionRunner', () => {
   it('sends the text as it is with POST /prompt (SPEC-CHAT-05)', async () => {
     expect(await actions.send('ses_a', '  Fix the build\n')).toEqual({ ok: true });
     expect(calls).toEqual([['prompt', 'ses_a', { text: '  Fix the build\n' }]]);
+  });
+
+  describe('context items (SPEC-CHAT-09, #168)', () => {
+    const a: ContextItem = { kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts' };
+    const agent: ContextItem = { kind: 'agent', name: 'explore', label: 'explore' };
+    let asked: { text: string; items: readonly ContextItem[]; inline: boolean }[];
+    let answer: Awaited<ReturnType<ContextPreparer>>;
+    const withContext = () =>
+      new ChatActionRunner({
+        store,
+        client: () => client,
+        log: { debug: () => undefined, warn },
+        t: format,
+        context: (text, items, { inline }) => {
+          asked.push({ text, items, inline });
+          return Promise.resolve(answer);
+        },
+      });
+
+    beforeEach(() => {
+      asked = [];
+      answer = {
+        ok: true,
+        text: 'Look\n\nb.ts (unsaved)',
+        files: [{ uri: 'file:///work/a.ts' }],
+        agents: [{ name: 'explore' }],
+      };
+    });
+
+    it('sends the checked files and agents with the text, unsaved text inline', async () => {
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [a, agent])).toEqual({ ok: true });
+      expect(asked).toEqual([{ text: 'Look', items: [a, agent], inline: true }]);
+      expect(calls).toEqual([
+        [
+          'prompt',
+          'ses_a',
+          {
+            text: 'Look\n\nb.ts (unsaved)',
+            files: [{ uri: 'file:///work/a.ts' }],
+            agents: [{ name: 'explore' }],
+          },
+        ],
+      ]);
+      runner.dispose();
+    });
+
+    it('sends 0 items as the text alone, without asking the check', async () => {
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [])).toEqual({ ok: true });
+      expect(asked).toEqual([]);
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Look' }]]);
+      runner.dispose();
+    });
+
+    it('sends nothing when the check refuses an item, and says why; nothing without a check', async () => {
+      answer = { ok: false, error: 'a.ts is no file or folder in the workspace.' };
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [a])).toEqual({
+        ok: false,
+        error: 'a.ts is no file or folder in the workspace.',
+      });
+      expect(await actions.send('ses_a', 'Look', [a])).toEqual({
+        ok: false,
+        error: 'Context items cannot be sent from here.',
+      });
+      expect(calls).toEqual([]);
+      runner.dispose();
+    });
+
+    it('Retry sends the stored files and agents again, by URI, checked again (F11)', async () => {
+      store.applyHistory(
+        'ses_a',
+        [
+          {
+            id: 'msg_4',
+            type: 'assistant',
+            time: { created: 4, completed: 5 },
+            error: { type: 'provider.auth', message: 'Invalid API key' },
+          },
+          {
+            id: 'msg_3',
+            type: 'user',
+            text: 'Fix it',
+            time: { created: 3 },
+            files: [
+              {
+                data: 'QQ==',
+                mime: 'text/plain',
+                name: 'a.ts',
+                source: { type: 'uri', uri: 'file:///work/a.ts?start=2&end=4' },
+              },
+            ],
+            agents: [{ name: 'explore' }],
+          },
+        ],
+        [],
+      );
+      const runner = withContext();
+      expect(await runner.retry('ses_a', 'msg_4')).toEqual({ ok: true });
+      expect(asked).toEqual([
+        {
+          text: 'Fix it',
+          items: [
+            { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 2, end: 4 },
+            agent,
+          ],
+          inline: false,
+        },
+      ]);
+      answer = { ok: false, error: 'gone' };
+      expect(await runner.retry('ses_a', 'msg_4')).toEqual({ ok: false, error: 'gone' });
+      expect(calls.filter(([name]) => name === 'prompt')).toHaveLength(1);
+      runner.dispose();
+    });
   });
 
   it('refuses an empty or too long text, a deleted session and a working session; the draft stays', async () => {

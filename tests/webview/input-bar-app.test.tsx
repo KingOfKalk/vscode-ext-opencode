@@ -106,12 +106,12 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
   });
 
   describe('the toolbar', () => {
-    it('shows the approval mode only: the slots of `[+] [/] Agent Model` render nothing', async () => {
+    it('shows the `+` (#168) and the approval mode: the slots of `[/] Agent Model` render nothing', async () => {
       await open();
       const controls = root.querySelector('[data-oc-id="chat.input-controls"]');
       expect(
         [...(controls?.children ?? [])].map((each) => each.getAttribute('data-oc-id')),
-      ).toEqual(['chat.approval']);
+      ).toEqual(['chat.context-add', 'chat.approval']);
       // The status slot before Send is empty; the order: controls, key hint, status, Send.
       const toolbar = root.querySelector('[data-oc-id="chat.input-toolbar"]');
       expect([...(toolbar?.children ?? [])].map((each) => each.getAttribute('data-oc-id'))).toEqual(
@@ -120,10 +120,13 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(root.querySelector('[data-oc-id="chat.input-status"]')?.childElementCount).toBe(0);
     });
 
-    it('without an approval mode from the host, the controls slot is empty', async () => {
+    it('without an approval mode from the host, the controls slot holds the `+` only', async () => {
       stop = start(api, root);
       await host(init([], false));
-      expect(root.querySelector('[data-oc-id="chat.input-controls"]')?.childElementCount).toBe(0);
+      const controls = root.querySelector('[data-oc-id="chat.input-controls"]');
+      expect(
+        [...(controls?.children ?? [])].map((each) => each.getAttribute('data-oc-id')),
+      ).toEqual(['chat.context-add']);
     });
   });
 

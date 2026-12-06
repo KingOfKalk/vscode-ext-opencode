@@ -1,0 +1,627 @@
+// The commands, menus and quick fix that add context chips (SPEC-CHAT-09, SPEC-CHAT-19, FR-CTX-01,
+// FR-UI-03; #168): Send to OpenCode for the selection (Ctrl+Alt+O / Cmd+Alt+O) and for files and
+// folders (Explorer, editor tab), Fix with OpenCode on a diagnostic, and the `+` of the input box.
+// What is checked, and how, is chat/context.ts; this file is the VS Code glue.
+//
+// The chips go to the chat editor named (the `+`), else to the most recently active one; without one
+// a new session opens and gets them (SPEC-CHAT-09 AC-1, AC-2). That chat editor comes to the front
+// with the focus in its input box. Nothing is sent: the user sends. Fix with OpenCode puts "Fix: …"
+// with the diagnostics' messages into the draft (decision 3.2 of #15).
+//
+// File names shown in a Quick Pick or a notification go through ui/safeText.ts. Logs name counts,
+// never a path or a text.
+import { opendir, stat } from 'node:fs/promises';
+import * as nodePath from 'node:path';
+import * as vscode from 'vscode';
+import { COMMANDS } from '../ids';
+import type { Logger } from '../log/logger';
+import { pickText } from '../ui/safeText';
+import {
+  type ContextCandidate,
+  type ContextHost,
+  contextItemFor,
+  pathOfFileUri,
+  prepareContext,
+} from './context';
+import { FileResolver, isInside } from './files';
+import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
+
+const t = vscode.l10n.t;
+
+/** "Files and Folders..." lists at most this many files of the workspace (`findFiles`). */
+export const MAX_PICK_FILES = 10_000;
+
+/** Fix with OpenCode names at most this many diagnostics, each cut after this many characters. */
+export const MAX_FIX_DIAGNOSTICS = 20;
+export const MAX_FIX_MESSAGE_LENGTH = 1000;
+
+/** How long the ignore check of the Git extension may take before the chips go without it. */
+export const IGNORE_CHECK_TIMEOUT_MS = 3000;
+
+/** What the commands need of the chat editors (chat/editors.ts). */
+export interface ContextTargets {
+  /** The most recently active chat editor's session. */
+  readonly recentSessionID: string | undefined;
+  /** The active chat editor's session. */
+  readonly activeSessionID: string | undefined;
+  addContext(sessionID: string, items: readonly ContextItem[], text?: string): boolean;
+}
+
+export interface ContextCommandDeps {
+  chats: ContextTargets;
+  /** Creates a session and opens its chat editor (sessions/commands.ts `sessionCreator`). */
+  newSession(): Promise<string | undefined>;
+  logger: Pick<Logger, 'debug'>;
+}
+
+/** The workspace folders on this computer, as file system paths. */
+function workspaceFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? [])
+    .filter((folder) => folder.uri.scheme === 'file')
+    .map((folder) => folder.uri.fsPath);
+}
+
+/** Two file system paths name the same file (Windows ignores case). */
+function samePath(a: string, b: string): boolean {
+  const left = nodePath.resolve(a);
+  const right = nodePath.resolve(b);
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+/**
+ * The path as the user knows it: relative to its workspace folder with `/`, the folder's name before
+ * it in a multi-root workspace; a workspace folder by its name; anything else as it is.
+ */
+export function relativeLabel(path: string): string {
+  const folders = (vscode.workspace.workspaceFolders ?? []).filter(
+    (folder) => folder.uri.scheme === 'file',
+  );
+  for (const folder of folders) {
+    const relative = nodePath.relative(folder.uri.fsPath, path);
+    if (relative.startsWith('..') || nodePath.isAbsolute(relative)) continue;
+    const parts = relative === '' ? [] : relative.split(nodePath.sep);
+    if (folders.length > 1 || parts.length === 0) parts.unshift(folder.name);
+    return parts.join('/');
+  }
+  return path;
+}
+
+/**
+ * The checks of chat/context.ts on this computer: the resolver of the clickable file paths over the
+ * workspace folders (one per host, so its caches last one command or one send), `stat`, `opendir`,
+ * and the editors with unsaved changes.
+ */
+export function contextHost(): ContextHost {
+  let resolver: FileResolver | undefined;
+  return {
+    check: (path, kind) => {
+      resolver ??= new FileResolver({ folders: workspaceFolders() });
+      return resolver.check(path, kind);
+    },
+    size: async (path) => (await stat(path)).size,
+    entries: async (path, max) => {
+      let count = 0;
+      const dir = await opendir(path);
+      try {
+        for await (const entry of dir) {
+          void entry;
+          count++;
+          if (count > max) break;
+        }
+      } finally {
+        await dir.close().catch(() => undefined);
+      }
+      return count;
+    },
+    unsaved: (path) =>
+      vscode.workspace.textDocuments
+        .find(
+          (document) =>
+            document.isDirty &&
+            document.uri.scheme === 'file' &&
+            samePath(document.uri.fsPath, path),
+        )
+        ?.getText(),
+    relative: relativeLabel,
+    t,
+  };
+}
+
+/** The check of a send and a Retry (chat/actions.ts `ContextPreparer`). */
+export const prepareSend = (
+  text: string,
+  items: readonly ContextItem[],
+  options: { inline: boolean },
+) => prepareContext(text, items, contextHost(), options);
+
+/** The parts of the Git extension's API the ignore check uses. */
+interface GitRepository {
+  checkIgnore(paths: string[]): Promise<Set<string>>;
+}
+interface GitApi {
+  getRepository(uri: vscode.Uri): GitRepository | null;
+}
+interface GitExtension {
+  getAPI(version: 1): GitApi;
+}
+
+/**
+ * The paths the repository's ignore rules match (FR-CTX-07), asked of the built-in Git extension
+ * (`Repository.checkIgnore`). Without it, outside a repository, on an error or after
+ * `IGNORE_CHECK_TIMEOUT_MS`: none. No `git` process of our own: the Git extension honours Workspace
+ * Trust, and a `git` run in an untrusted repository can run its configured commands.
+ */
+async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  if (paths.length === 0) return found;
+  try {
+    const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+    if (!extension) return found;
+    const exports = extension.isActive ? extension.exports : await extension.activate();
+    const api = exports.getAPI(1);
+    const byRepository = new Map<GitRepository, string[]>();
+    for (const path of paths) {
+      const repository = api.getRepository(vscode.Uri.file(path));
+      if (repository) byRepository.set(repository, [...(byRepository.get(repository) ?? []), path]);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<Set<string>[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), IGNORE_CHECK_TIMEOUT_MS);
+    });
+    const answers = await Promise.race([
+      Promise.all(
+        [...byRepository].map(([repository, list]) =>
+          repository.checkIgnore(list).catch(() => new Set<string>()),
+        ),
+      ),
+      timeout,
+    ]);
+    clearTimeout(timer);
+    for (const answer of answers) {
+      for (const path of answer) {
+        const asked = paths.find((each) => samePath(each, path));
+        if (asked !== undefined) found.add(asked);
+      }
+    }
+  } catch {
+    // No ignore check: the chips go without the badge.
+  }
+  return found;
+}
+
+/** Sets `ignored` on the items whose file or folder the ignore rules match (FR-CTX-07). */
+async function markIgnored(items: ContextItem[]): Promise<ContextItem[]> {
+  const paths = items.map((item) => (item.kind === 'agent' ? undefined : pathOfFileUri(item.uri)));
+  const ignored = await ignoredPaths(paths.filter((path): path is string => path !== undefined));
+  if (ignored.size === 0) return items;
+  return items.map((item, index) => {
+    const path = paths[index];
+    return item.kind !== 'agent' && path !== undefined && ignored.has(path)
+      ? { ...item, ignored: true }
+      : item;
+  });
+}
+
+/**
+ * Checks the candidates and adds the chips (and `text`) to the chat editor of `target`, else the most
+ * recently active one, else a new session's. At most `MAX_CONTEXT_ITEMS` are checked; a refused one
+ * is named in a warning, the first of several with their number.
+ */
+async function deliver(
+  deps: ContextCommandDeps,
+  candidates: readonly ContextCandidate[],
+  options: { target?: string; text?: string } = {},
+): Promise<void> {
+  const host = contextHost();
+  const checked = await Promise.all(
+    candidates.slice(0, MAX_CONTEXT_ITEMS).map((candidate) => contextItemFor(candidate, host)),
+  );
+  const items = await markIgnored(checked.flatMap((result) => (result.ok ? [result.item] : [])));
+  const errors = checked.flatMap((result) => (result.ok ? [] : [result.error]));
+  const cut = Math.max(0, candidates.length - MAX_CONTEXT_ITEMS);
+  deps.logger.debug(
+    `Context: ${String(items.length)} added, ${String(errors.length)} refused, ${String(cut)} past the limit`,
+  );
+  const [first] = errors;
+  if (first !== undefined) {
+    void vscode.window.showWarningMessage(
+      errors.length === 1
+        ? first
+        : t('{0} items were not added. The first: {1}', errors.length.toLocaleString(), first),
+    );
+  }
+  if (cut > 0) {
+    void vscode.window.showWarningMessage(
+      t(
+        'At most {0} context items go with one message; {1} were not added.',
+        MAX_CONTEXT_ITEMS.toLocaleString(),
+        cut.toLocaleString(),
+      ),
+    );
+  }
+  if (items.length === 0 && options.text === undefined) return;
+  const { chats } = deps;
+  if (options.target !== undefined) {
+    chats.addContext(options.target, items, options.text);
+    return;
+  }
+  const recent = chats.recentSessionID;
+  if (recent !== undefined && chats.addContext(recent, items, options.text)) return;
+  const created = await deps.newSession();
+  if (created !== undefined) chats.addContext(created, items, options.text);
+}
+
+/** The lines of a selection, from 1; one that ends at the start of a line leaves that line out. */
+function selectionLines(selection: vscode.Selection): { start: number; end: number } {
+  const start = selection.start.line + 1;
+  let end = selection.end.line + 1;
+  if (end > start && selection.end.character === 0) end--;
+  return { start, end };
+}
+
+/** The non-empty selections of an editor as candidates; without one, its file. */
+function editorCandidates(editor: vscode.TextEditor): ContextCandidate[] {
+  const path = editor.document.uri.fsPath;
+  const selections = editor.selections.filter((selection) => !selection.isEmpty);
+  if (selections.length === 0) return [{ kind: 'file', path }];
+  return selections.map((selection) => ({ kind: 'selection', path, ...selectionLines(selection) }));
+}
+
+/** A file on this computer, or a warning that says it is none. */
+function isFileDocument(uri: vscode.Uri): boolean {
+  if (uri.scheme === 'file') return true;
+  void vscode.window.showWarningMessage(
+    t('Only files on disk can be sent to OpenCode. Save this one first.'),
+  );
+  return false;
+}
+
+/** SPEC-CHAT-09 (FR-CTX-01): the selections of the active text editor, else its file. */
+async function sendSelection(deps: ContextCommandDeps): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) {
+    void vscode.window.showInformationMessage(t('Open a file to send it to OpenCode.'));
+    return;
+  }
+  if (!isFileDocument(editor.document.uri)) return;
+  await deliver(deps, editorCandidates(editor));
+}
+
+/**
+ * SPEC-CHAT-19: the URIs of the Explorer (the clicked one and a multi-selection) or of an editor
+ * tab, as files and folders; without them, the active editor's file.
+ */
+async function sendResources(deps: ContextCommandDeps, uri: unknown, uris: unknown): Promise<void> {
+  const given = Array.isArray(uris)
+    ? (uris as unknown[]).filter((each): each is vscode.Uri => each instanceof vscode.Uri)
+    : [];
+  const chosen =
+    given.length > 0 ? given : uri instanceof vscode.Uri ? [uri] : activeDocumentUris();
+  if (chosen.length === 0) {
+    void vscode.window.showInformationMessage(t('Open a file to send it to OpenCode.'));
+    return;
+  }
+  const files = chosen.filter((each) => each.scheme === 'file');
+  if (files.length < chosen.length) {
+    void vscode.window.showWarningMessage(
+      t('Only files on disk can be sent to OpenCode. Save this one first.'),
+    );
+  }
+  if (files.length === 0) return;
+  const candidates = await Promise.all(
+    files.slice(0, MAX_CONTEXT_ITEMS).map(async (each): Promise<ContextCandidate> => {
+      const type = await Promise.resolve(vscode.workspace.fs.stat(each)).then(
+        (found) => found.type,
+        () => vscode.FileType.Unknown,
+      );
+      return {
+        kind: (type & vscode.FileType.Directory) !== 0 ? 'folder' : 'file',
+        path: each.fsPath,
+      };
+    }),
+  );
+  // Past the limit they are only counted (deliver says how many did not go).
+  const rest = files
+    .slice(MAX_CONTEXT_ITEMS)
+    .map((each) => ({ kind: 'file' as const, path: each.fsPath }));
+  await deliver(deps, [...candidates, ...rest]);
+}
+
+function activeDocumentUris(): vscode.Uri[] {
+  const editor = vscode.window.activeTextEditor;
+  return editor ? [editor.document.uri] : [];
+}
+
+/** A line number from 1 that a caller passed. */
+const isLine = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+/** One line of a message in the draft: cut after `MAX_FIX_MESSAGE_LENGTH` characters. */
+function fixMessage(message: string): string {
+  return message.length > MAX_FIX_MESSAGE_LENGTH
+    ? `${message.slice(0, MAX_FIX_MESSAGE_LENGTH)}…`
+    : message;
+}
+
+/**
+ * The draft of Fix with OpenCode: "Fix: <message>" for one diagnostic, a list for several (at most
+ * `MAX_FIX_DIAGNOSTICS`, then how many more), "Fix: " without one. English, as the prompt goes to
+ * the model (as "Continue where you left off.", SPEC-INST-07); the user edits it before sending.
+ */
+export function fixText(messages: readonly string[]): string {
+  if (messages.length === 0) return 'Fix: ';
+  if (messages.length === 1) return `Fix: ${fixMessage(messages[0] ?? '')}`;
+  const shown = messages.slice(0, MAX_FIX_DIAGNOSTICS).map((message) => `- ${fixMessage(message)}`);
+  const more = messages.length - MAX_FIX_DIAGNOSTICS;
+  if (more > 0) shown.push(`- and ${String(more)} more`);
+  return `Fix:\n${shown.join('\n')}`;
+}
+
+/**
+ * SPEC-CHAT-19 "Fix with OpenCode": the lines as a chip and "Fix: …" in the draft, not sent (decision
+ * 3.2). The quick fix passes the file's URI, the lines and the messages; any other caller's
+ * arguments are checked the same way. Without them, the active editor's selection (or the line of
+ * the cursor) and the diagnostics on it.
+ */
+async function fixWithOpenCode(
+  deps: ContextCommandDeps,
+  uri: unknown,
+  start: unknown,
+  end: unknown,
+  messages: unknown,
+): Promise<void> {
+  if (typeof uri === 'string' && isLine(start) && isLine(end) && end >= start) {
+    let parsed: vscode.Uri;
+    try {
+      parsed = vscode.Uri.parse(uri, true);
+    } catch {
+      return;
+    }
+    if (!isFileDocument(parsed)) return;
+    const list = Array.isArray(messages)
+      ? (messages as unknown[]).filter((each): each is string => typeof each === 'string')
+      : [];
+    await deliver(deps, [{ kind: 'selection', path: parsed.fsPath, start, end }], {
+      text: fixText(list),
+    });
+    return;
+  }
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) {
+    void vscode.window.showInformationMessage(t('Open a file to send it to OpenCode.'));
+    return;
+  }
+  if (!isFileDocument(editor.document.uri)) return;
+  const selection = selectionLines(editor.selection);
+  // The diagnostics on the lines of the selection (lines from 0 in VS Code).
+  const diagnostics = vscode.languages
+    .getDiagnostics(editor.document.uri)
+    .filter(
+      (diagnostic) =>
+        diagnostic.range.start.line <= selection.end - 1 &&
+        diagnostic.range.end.line >= selection.start - 1,
+    );
+  const lines = diagnostics.length > 0 ? diagnosticLines(diagnostics) : selection;
+  await deliver(deps, [{ kind: 'selection', path: editor.document.uri.fsPath, ...lines }], {
+    text: fixText(diagnostics.map((diagnostic) => diagnostic.message)),
+  });
+}
+
+/** The lines the diagnostics cover, from 1. */
+function diagnosticLines(diagnostics: readonly vscode.Diagnostic[]): {
+  start: number;
+  end: number;
+} {
+  const start = Math.min(...diagnostics.map((diagnostic) => diagnostic.range.start.line)) + 1;
+  const end = Math.max(...diagnostics.map((diagnostic) => diagnostic.range.end.line)) + 1;
+  return { start, end };
+}
+
+/** SPEC-CHAT-19: "Fix with OpenCode" on the diagnostics under the cursor or the selection. */
+export class FixWithOpenCodeProvider implements vscode.CodeActionProvider {
+  static readonly kinds = [vscode.CodeActionKind.QuickFix];
+
+  provideCodeActions(
+    document: vscode.TextDocument,
+    _range: vscode.Range | vscode.Selection,
+    context: vscode.CodeActionContext,
+  ): vscode.CodeAction[] {
+    if (document.uri.scheme !== 'file' || context.diagnostics.length === 0) return [];
+    const title = t('Fix with OpenCode');
+    const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+    action.diagnostics = [...context.diagnostics];
+    const { start, end } = diagnosticLines(context.diagnostics);
+    action.command = {
+      command: COMMANDS.fixWithOpenCode,
+      title,
+      arguments: [
+        document.uri.toString(),
+        start,
+        end,
+        context.diagnostics.map((diagnostic) => diagnostic.message),
+      ],
+    };
+    return [action];
+  }
+}
+
+/** The text editor last active, for "Selection" of the `+` (a chat editor is active then). */
+class LastEditor {
+  private editor: vscode.TextEditor | undefined = vscode.window.activeTextEditor;
+
+  seen(editor: vscode.TextEditor | undefined): void {
+    if (editor) this.editor = editor;
+  }
+
+  /** The editor, if it is still shown, with its selections. */
+  get current(): vscode.TextEditor | undefined {
+    const editor = this.editor;
+    if (!editor || editor.document.isClosed) return undefined;
+    return vscode.window.visibleTextEditors.includes(editor) ? editor : undefined;
+  }
+}
+
+interface PickEntry extends vscode.QuickPickItem {
+  id: 'files' | 'selection' | 'editors';
+}
+
+/** How a selection is named in the Quick Pick: `src/a.ts:3-10`, and how many more. */
+function selectionLabel(editor: vscode.TextEditor): string | undefined {
+  const selections = editor.selections.filter((selection) => !selection.isEmpty);
+  const [first] = selections;
+  if (!first) return undefined;
+  const { start, end } = selectionLines(first);
+  const lines = start === end ? String(start) : `${String(start)}-${String(end)}`;
+  const label = `${relativeLabel(editor.document.uri.fsPath)}:${lines}`;
+  return selections.length > 1
+    ? t('{0} and {1} more', label, (selections.length - 1).toLocaleString())
+    : label;
+}
+
+/**
+ * The `+` of a chat editor's input box (SPEC-CHAT-09, decision 3.1 of #15): a Quick Pick of "Files
+ * and Folders...", "Selection" (of the text editor last active, when it has one) and "Open
+ * Editors...". The chips go to that chat editor.
+ */
+async function addFromPick(
+  deps: ContextCommandDeps,
+  last: LastEditor,
+  sessionID: unknown,
+): Promise<void> {
+  const target = typeof sessionID === 'string' ? sessionID : deps.chats.activeSessionID;
+  if (target === undefined) {
+    void vscode.window.showInformationMessage(t('Open a chat editor to add context to it.'));
+    return;
+  }
+  const editor = last.current;
+  const selection =
+    editor && editor.document.uri.scheme === 'file' ? selectionLabel(editor) : undefined;
+  const entries: PickEntry[] = [
+    { id: 'files', label: `$(files) ${t('Files and Folders...')}` },
+    ...(selection === undefined || !editor
+      ? []
+      : [
+          {
+            id: 'selection' as const,
+            label: `$(list-selection) ${t('Selection')}`,
+            description: pickText(selection, 200).text,
+          },
+        ]),
+    { id: 'editors', label: `$(multiple-windows) ${t('Open Editors...')}` },
+  ];
+  const picked = await vscode.window.showQuickPick(entries, {
+    placeHolder: t('Add context to the message'),
+  });
+  if (!picked) return;
+  const candidates =
+    picked.id === 'files'
+      ? await pickFiles()
+      : picked.id === 'editors'
+        ? await pickEditors()
+        : editor
+          ? editorCandidates(editor)
+          : [];
+  if (candidates.length > 0) await deliver(deps, candidates, { target });
+}
+
+interface PathEntry extends vscode.QuickPickItem {
+  candidate: ContextCandidate;
+}
+
+/** An entry of a file or folder: its path relative to the workspace, as text. */
+function pathEntry(candidate: ContextCandidate): PathEntry {
+  const label = relativeLabel(candidate.path);
+  const icon = candidate.kind === 'folder' ? 'folder' : 'file';
+  return {
+    label: `$(${icon}) ${pickText(candidate.kind === 'folder' ? `${label}/` : label, 500).text}`,
+    candidate,
+  };
+}
+
+/**
+ * "Files and Folders...": the files of the workspace that `files.exclude` does not hide (at most
+ * `MAX_PICK_FILES`), and the folders they are in, in one list with several picks.
+ */
+async function pickFiles(): Promise<ContextCandidate[]> {
+  const found = await vscode.workspace.findFiles('**/*', undefined, MAX_PICK_FILES + 1);
+  const files = found.filter((uri) => uri.scheme === 'file').slice(0, MAX_PICK_FILES);
+  const roots = workspaceFolders();
+  const folders = new Set<string>();
+  for (const file of files) {
+    let dir = nodePath.dirname(file.fsPath);
+    while (!folders.has(dir)) {
+      const root = roots.some((each) => samePath(each, dir));
+      if (!root && !roots.some((each) => isInside(nodePath, each, dir))) break;
+      folders.add(dir);
+      if (root) break;
+      dir = nodePath.dirname(dir);
+    }
+  }
+  const entries = [
+    ...[...folders].map((path) => pathEntry({ kind: 'folder', path })),
+    ...files.map((uri) => pathEntry({ kind: 'file', path: uri.fsPath })),
+  ].sort((a, b) => a.label.localeCompare(b.label));
+  const picked = await vscode.window.showQuickPick(entries, {
+    canPickMany: true,
+    placeHolder:
+      found.length > MAX_PICK_FILES
+        ? t(
+            'The first {0} files of the workspace. Send others from the Explorer.',
+            MAX_PICK_FILES.toLocaleString(),
+          )
+        : t('Select files and folders to add'),
+  });
+  return (picked ?? []).map((entry) => entry.candidate);
+}
+
+/** "Open Editors...": the files open in an editor tab, in one list with several picks. */
+async function pickEditors(): Promise<ContextCandidate[]> {
+  const seen = new Set<string>();
+  const entries: PathEntry[] = [];
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      const input = tab.input;
+      if (!(input instanceof vscode.TabInputText) || input.uri.scheme !== 'file') continue;
+      const key = input.uri.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push(pathEntry({ kind: 'file', path: input.uri.fsPath }));
+    }
+  }
+  if (entries.length === 0) {
+    void vscode.window.showInformationMessage(t('No file is open in an editor.'));
+    return [];
+  }
+  const picked = await vscode.window.showQuickPick(entries, {
+    canPickMany: true,
+    placeHolder: t('Select open editors to add'),
+  });
+  return (picked ?? []).map((entry) => entry.candidate);
+}
+
+/** Registers the commands and the quick fix. */
+export function registerContextCommands(deps: ContextCommandDeps): vscode.Disposable[] {
+  const last = new LastEditor();
+  return [
+    vscode.window.onDidChangeActiveTextEditor((editor) => last.seen(editor)),
+    vscode.commands.registerCommand(COMMANDS.sendSelection, () => sendSelection(deps)),
+    vscode.commands.registerCommand(COMMANDS.sendToOpenCode, (uri?: unknown, uris?: unknown) =>
+      sendResources(deps, uri, uris),
+    ),
+    vscode.commands.registerCommand(
+      COMMANDS.fixWithOpenCode,
+      (uri?: unknown, start?: unknown, end?: unknown, messages?: unknown) =>
+        fixWithOpenCode(deps, uri, start, end, messages),
+    ),
+    vscode.commands.registerCommand(COMMANDS.chatAddContext, (sessionID?: unknown) =>
+      addFromPick(deps, last, sessionID),
+    ),
+    vscode.languages.registerCodeActionsProvider(
+      { scheme: 'file' },
+      new FixWithOpenCodeProvider(),
+      {
+        providedCodeActionKinds: FixWithOpenCodeProvider.kinds,
+      },
+    ),
+  ];
+}

@@ -46,6 +46,26 @@ export function capText(
   return { text: shown, cut: 0 };
 }
 
+/**
+ * The codicon syntax VS Code draws as an icon in a Quick Pick (`$(name)`, `$(name~spin)`), or one
+ * code point: the parts `pickText` shows one by one.
+ */
+const PICK_TOKEN = /\$\([A-Za-z0-9-]+(?:~[A-Za-z]+)?\)|[\s\S]/gu;
+
+/**
+ * Untrusted text for a Quick Pick label, description, detail or separator (the saved approvals,
+ * SPEC-PERM-09; file names of Send to OpenCode, SPEC-CHAT-09): hidden characters as escapes
+ * (`escapeHidden`), codicons as text (a backslash before one makes it text, and a backslash already
+ * there stays one), cut once the shown text would pass `max` UTF-16 units (never inside a surrogate
+ * pair), so 500 hidden characters do not become a label of 4,500. `cut` is the number of code
+ * points not shown.
+ */
+export function pickText(text: string, max: number): { text: string; cut: number } {
+  return capText(text, max, PICK_TOKEN, (part) =>
+    part.length > 2 && part.startsWith('$(') ? `\\${part}` : escapeHidden(part),
+  );
+}
+
 /** A notification shows at most this many characters of a text from outside. */
 export const NOTIFY_LENGTH = 200;
 

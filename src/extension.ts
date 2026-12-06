@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
+import { prepareSend, registerContextCommands } from './chat/contextCommands';
 import { ChatEditors } from './chat/editors';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
@@ -13,7 +14,11 @@ import { SessionGrants } from './permissions/grants';
 import { ApprovalModes, MetadataWriter } from './permissions/modes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
-import { registerSessionCommands } from './sessions/commands';
+import {
+  registerSessionCommands,
+  type SessionCommandDeps,
+  sessionCreator,
+} from './sessions/commands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { Throttle } from './ui/throttle';
@@ -50,6 +55,8 @@ export function activate(context: vscode.ExtensionContext): void {
       instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
     log: instance.logger,
     t: vscode.l10n.t,
+    // The chips of a message, checked again before it is sent (SPEC-CHAT-09, #168).
+    context: prepareSend,
   });
   const connectedClient = () =>
     instance.connection.status.state === 'connected' ? instance.connection.client : undefined;
@@ -173,6 +180,28 @@ export function activate(context: vscode.ExtensionContext): void {
     logger: instance.logger,
     refused: unattended,
   });
+  const sessionDeps: SessionCommandDeps = {
+    connection: host.connection,
+    openers: host.openers,
+    logger: host.logger,
+    rootFolder: () => host?.rootFolder() ?? '',
+    ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
+    rows: () => sessions.rows,
+    reveal: (sessionID) => sessions.reveal(sessionID),
+    pickEntries: () => {
+      waitsThrottle.flush();
+      return pickEntries(instance.store, {
+        root: instance.rootFolder(),
+        now: Date.now(),
+        language: vscode.env.language,
+        t,
+        waits,
+      });
+    },
+    openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
+  };
+  // One session at a time: a second New Session or Send to OpenCode joins the first (SPEC-SES-02).
+  const newSession = sessionCreator(sessionDeps);
   context.subscriptions.push(
     sessions,
     chats,
@@ -196,26 +225,9 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
     { dispose: () => grants.dispose() },
-    ...registerSessionCommands({
-      connection: host.connection,
-      openers: host.openers,
-      logger: host.logger,
-      rootFolder: () => host?.rootFolder() ?? '',
-      ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
-      rows: () => sessions.rows,
-      reveal: (sessionID) => sessions.reveal(sessionID),
-      pickEntries: () => {
-        waitsThrottle.flush();
-        return pickEntries(instance.store, {
-          root: instance.rootFolder(),
-          now: Date.now(),
-          language: vscode.env.language,
-          t,
-          waits,
-        });
-      },
-      openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
-    }),
+    ...registerSessionCommands(sessionDeps, newSession),
+    // Send to OpenCode, Fix with OpenCode and the `+` of the input box (SPEC-CHAT-09, -19; #168).
+    ...registerContextCommands({ chats, newSession, logger: instance.logger }),
     // The saved approvals of the project and the session grants, listed and removed
     // (SPEC-PERM-09, #173); logs name IDs and counts, never a pattern.
     ...registerApprovalsCommand({

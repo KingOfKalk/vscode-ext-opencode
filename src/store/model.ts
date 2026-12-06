@@ -170,7 +170,9 @@ const MAX_ATTACHMENT_FIELD = 4096;
 
 const field = (value: unknown): string | undefined => {
   const text = str(value);
-  return text !== undefined && text !== '' && text.length <= MAX_ATTACHMENT_FIELD ? text : undefined;
+  return text !== undefined && text !== '' && text.length <= MAX_ATTACHMENT_FIELD
+    ? text
+    : undefined;
 };
 
 /**
@@ -361,7 +363,13 @@ export function parseMessage(raw: Json): Message | undefined {
   const created = num(time.created) ?? 0;
   switch (str(raw.type)) {
     case 'user':
-      return { kind: 'user', id, text: str(raw.text) ?? '', time: { created }, ...attachmentsOf(raw) };
+      return {
+        kind: 'user',
+        id,
+        text: str(raw.text) ?? '',
+        time: { created },
+        ...attachmentsOf(raw),
+      };
     case 'assistant':
       return parseAssistant(id, raw, time);
     default:

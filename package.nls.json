@@ -41,5 +41,10 @@
   "command.instance.stop.title": "Stop Server",
   "command.instance.restart.title": "Restart Server",
   "command.chat.continueInterrupted.title": "Continue Interrupted Session",
-  "command.approvals.show.title": "Show Saved Approvals and Session Grants"
+  "command.approvals.show.title": "Show Saved Approvals and Session Grants",
+  "command.sendSelection.title": "Send Selection to OpenCode",
+  "command.sendToOpenCode.title": "Send to OpenCode",
+  "command.fixWithOpenCode.title": "Fix with OpenCode",
+  "command.chat.addContext.title": "Add Context to Message",
+  "command.chat.removeContext.title": "Remove Context Item"
 }

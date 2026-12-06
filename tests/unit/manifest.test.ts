@@ -187,11 +187,17 @@ describe('commands', () => {
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
+      ['opencode.sendSelection', 'Send Selection to OpenCode', 'OpenCode'],
+      ['opencode.sendToOpenCode', 'Send to OpenCode', 'OpenCode'],
+      ['opencode.fixWithOpenCode', 'Fix with OpenCode', 'OpenCode'],
+      ['opencode.chat.addContext', 'Add Context to Message', 'OpenCode'],
+      ['opencode.chat.removeContext', 'Remove Context Item', 'OpenCode'],
     ]);
   });
 
   it('keeps the command that opens a guide section out of the Command Palette, and offers the chat editor commands only in a chat editor', () => {
     const inChat = `activeWebviewPanelId == '${VIEW_TYPES.chat}'`;
+    const inFile = 'editorIsOpen && resourceScheme == file';
     expect(pkg.contributes.menus.commandPalette).toEqual([
       { command: COMMANDS.guideOpen, when: 'false' },
       { command: COMMANDS.chatClose, when: inChat },
@@ -214,7 +220,34 @@ describe('commands', () => {
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
       { command: COMMANDS.chatContinueInterrupted, when: inChat },
+      // Send to OpenCode (#168): in a text editor of a file; the chips' commands in a chat editor.
+      { command: COMMANDS.sendSelection, when: inFile },
+      { command: COMMANDS.sendToOpenCode, when: inFile },
+      { command: COMMANDS.fixWithOpenCode, when: inFile },
+      { command: COMMANDS.chatAddContext, when: inChat },
+      { command: COMMANDS.chatRemoveContext, when: inChat },
     ]);
+  });
+
+  it('offers Send to OpenCode in the editor, Explorer and editor tab context menus, for files on disk only (SPEC-CHAT-19)', () => {
+    const { menus } = pkg.contributes;
+    expect(menus['editor/context']).toEqual([
+      {
+        command: COMMANDS.sendSelection,
+        when: 'editorHasSelection && resourceScheme == file',
+        group: 'opencode@1',
+      },
+      {
+        command: COMMANDS.sendToOpenCode,
+        when: '!editorHasSelection && resourceScheme == file',
+        group: 'opencode@1',
+      },
+    ]);
+    for (const menu of ['explorer/context', 'editor/title/context'] as const) {
+      expect(menus[menu], menu).toEqual([
+        { command: COMMANDS.sendToOpenCode, when: 'resourceScheme == file', group: 'opencode@1' },
+      ]);
+    }
   });
 
   it('offers Continue as an inline action of an interrupted row of the Sessions view only (SPEC-INST-07)', () => {
@@ -236,6 +269,13 @@ describe('commands', () => {
       { command: COMMANDS.chatSend, key: 'enter', when },
       { command: COMMANDS.chatCancel, key: 'escape', when },
       { command: COMMANDS.pendingFocusNext, key: 'ctrl+alt+p', mac: 'cmd+alt+p', when: inChat },
+      // SPEC-CHAT-19: Send Selection to OpenCode in a text editor of a file.
+      {
+        command: COMMANDS.sendSelection,
+        key: 'ctrl+alt+o',
+        mac: 'cmd+alt+o',
+        when: 'editorTextFocus && resourceScheme == file',
+      },
     ]);
   });
 

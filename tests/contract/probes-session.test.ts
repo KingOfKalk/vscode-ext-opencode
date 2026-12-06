@@ -1459,7 +1459,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       mkdirSync(dir);
       const names = ['a b.txt', 'äö ü.txt', 'x#y.txt', 'p%41.txt', 'q?.txt'];
       for (const [index, name] of names.entries()) {
-        writeFileSync(join(dir, name), `line one ${index}\nline two ${index}\nline three ${index}\n`);
+        writeFileSync(
+          join(dir, name),
+          `line one ${index}\nline two ${index}\nline three ${index}\n`,
+        );
       }
       const session = await createSession(instance, sandbox.work);
       const sent: { uri: string; name: string }[] = [];
@@ -1483,7 +1486,10 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       const byUri = (a: { uri: string }, b: { uri: string }) => (a.uri < b.uri ? -1 : 1);
       const stored = history
         .filter((message) => message.type === 'user')
-        .map((message) => ({ uri: message.files?.[0]?.source?.uri, name: message.files?.[0]?.name }))
+        .map((message) => ({
+          uri: message.files?.[0]?.source?.uri,
+          name: message.files?.[0]?.name,
+        }))
         .sort(byUri);
       expect(stored).toEqual([...sent].sort(byUri));
       expect(

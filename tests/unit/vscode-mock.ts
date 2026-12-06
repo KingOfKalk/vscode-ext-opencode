@@ -214,6 +214,20 @@ export const mock = {
   },
   /** The view columns of the editor groups (`window.tabGroups.all`). */
   groups: [1] as number[],
+  /** Send to OpenCode (#168): the text editors, documents, diagnostics, tabs and files. */
+  activeTextEditor: undefined as FakeTextEditor | undefined,
+  visibleTextEditors: [] as FakeTextEditor[],
+  textDocuments: [] as FakeTextDocument[],
+  diagnostics: new Map<string, FakeDiagnostic[]>(),
+  /** The URIs of the text tabs, all in the first group. */
+  tabs: [] as Uri[],
+  /** What `workspace.findFiles` finds. */
+  files: [] as Uri[],
+  /** The folders `workspace.fs.stat` knows by their path; anything else is a file. */
+  directories: new Set<string>(),
+  /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
+  gitIgnored: undefined as Set<string> | undefined,
+  codeActionProviders: [] as { selector: unknown; provider: unknown; metadata: unknown }[],
   /** Listeners of `window.onDidChangeActiveTextEditor`. */
   activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
   /** A text editor in this column becomes the active one (undefined: none is). */
@@ -221,6 +235,15 @@ export const mock = {
     mock.activeEditorChanged.fire(viewColumn === undefined ? undefined : { viewColumn });
   },
   reset(): void {
+    mock.activeTextEditor = undefined;
+    mock.visibleTextEditors = [];
+    mock.textDocuments = [];
+    mock.diagnostics.clear();
+    mock.tabs = [];
+    mock.files = [];
+    mock.directories.clear();
+    mock.gitIgnored = undefined;
+    mock.codeActionProviders.length = 0;
     mock.groups = [1];
     mock.activeEditorChanged.dispose();
     mock.panels.length = 0;
@@ -391,8 +414,17 @@ export const window = {
   /** The editor groups, by their view columns (`mock.groups`). */
   tabGroups: {
     get all() {
-      return mock.groups.map((viewColumn) => ({ viewColumn }));
+      return mock.groups.map((viewColumn, index) => ({
+        viewColumn,
+        tabs: index === 0 ? mock.tabs.map((uri) => ({ input: new TabInputText(uri) })) : [],
+      }));
     },
+  },
+  get activeTextEditor() {
+    return mock.activeTextEditor;
+  },
+  get visibleTextEditors() {
+    return mock.visibleTextEditors;
   },
   onDidChangeActiveTextEditor: (listener: (editor: { viewColumn?: number } | undefined) => void) =>
     mock.activeEditorChanged.event(listener),
@@ -418,7 +450,87 @@ export const workspace = {
   },
   onDidGrantWorkspaceTrust: () => disposable,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
+  get textDocuments() {
+    return mock.textDocuments;
+  },
+  findFiles: (_include: string, _exclude: unknown, max?: number) =>
+    Promise.resolve(mock.files.slice(0, max)),
+  fs: {
+    stat: (uri: Uri) =>
+      Promise.resolve({
+        type: mock.directories.has(uri.fsPath) ? FileType.Directory : FileType.File,
+      }),
+  },
 };
+
+export const languages = {
+  getDiagnostics: (uri: Uri) => mock.diagnostics.get(uri.fsPath) ?? [],
+  registerCodeActionsProvider: (selector: unknown, provider: unknown, metadata: unknown) => {
+    const entry = { selector, provider, metadata };
+    mock.codeActionProviders.push(entry);
+    return {
+      dispose: () => mock.codeActionProviders.splice(mock.codeActionProviders.indexOf(entry), 1),
+    };
+  },
+};
+
+export const extensions = {
+  getExtension: (id: string) => {
+    const ignored = mock.gitIgnored;
+    if (id !== 'vscode.git' || !ignored) return undefined;
+    const repository = {
+      checkIgnore: (paths: string[]) =>
+        Promise.resolve(new Set(paths.filter((path) => ignored.has(path)))),
+    };
+    return {
+      isActive: true,
+      exports: { getAPI: () => ({ getRepository: () => repository }) },
+      activate: () => Promise.resolve(undefined),
+    };
+  },
+};
+
+export const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 } as const;
+
+export class TabInputText {
+  constructor(readonly uri: Uri) {}
+}
+
+export const CodeActionKind = { QuickFix: 'quickfix' } as const;
+
+export class CodeAction {
+  diagnostics: unknown[] | undefined;
+  command: { command: string; title: string; arguments?: unknown[] } | undefined;
+  constructor(
+    readonly title: string,
+    readonly kind: string,
+  ) {}
+}
+
+export interface FakeTextDocument {
+  uri: Uri;
+  isDirty: boolean;
+  isClosed: boolean;
+  getText(): string;
+}
+
+export interface FakeSelection {
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+  isEmpty: boolean;
+}
+
+export interface FakeTextEditor {
+  document: FakeTextDocument;
+  selection: FakeSelection;
+  selections: FakeSelection[];
+  viewColumn?: number;
+}
+
+export interface FakeDiagnostic {
+  range: { start: { line: number }; end: { line: number } };
+  message: string;
+}
 
 export const commands = {
   registerCommand: (id: string, handler: (...args: unknown[]) => unknown) => {

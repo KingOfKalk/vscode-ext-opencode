@@ -197,6 +197,13 @@ export const KNOWN_ICONS: KnownIcon[] = [];
  * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {
+  // The context chips (SPEC-CHAT-09, #168): the `+`, the icon of each kind and the remove buttons.
+  'context-chips': [
+    'chat.context-add-icon',
+    'chat.context-chip-icon',
+    'chat.context-chip-remove-icon',
+    'chat.status-icon',
+  ],
   'file-links': [
     'chat.disclosure-icon',
     'chat.status-icon',

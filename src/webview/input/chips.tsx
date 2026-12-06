@@ -1,4 +1,4 @@
-// The context chips of the input box and its `+` button (SPEC-CHAT-09, FR-CTX-05; #168): what goes
+// The context chips of the input box and its `+` button (SPEC-CHAT-09, FR-CTX-05; issue 168): what goes
 // with the next message, visible before it is sent.
 //
 // The chips row is a list above the text, inside the box. A chip shows an icon for its kind, its
@@ -69,7 +69,7 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
         const unsaved = item.kind !== 'agent' && item.unsaved === true;
         return (
           <li
-            {...elementProps('chat.context-chip', item.kind)}
+            {...elementProps('chat.context-chip')}
             key={`${String(index)}\u0000${text}`}
             class="oc-chip"
             title={text}
@@ -156,10 +156,11 @@ export function removeChip(state: ChatState, root: HTMLElement, block: string | 
   const active = document.activeElement;
   const focusedChip =
     active instanceof HTMLElement && root.contains(active) ? active.dataset.chip : undefined;
-  const named = block ?? focusedChip;
-  const index =
-    named !== undefined && /^\d{1,3}$/.test(named)
-      ? Number(named)
-      : state.contextItems.peek().length - 1;
+  const chip = /^\d{1,3}$/;
+  // A chip the host names that is no index of this row: nothing is removed.
+  if (block !== undefined && !chip.test(block)) return;
+  const named =
+    block ?? (focusedChip !== undefined && chip.test(focusedChip) ? focusedChip : undefined);
+  const index = named !== undefined ? Number(named) : state.contextItems.peek().length - 1;
   state.removeContextAt(index, focusedChip !== undefined && String(index) === focusedChip);
 }

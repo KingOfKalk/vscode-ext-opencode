@@ -257,11 +257,7 @@ export class ChatActionRunner {
    * checked again as a send's are, but by URI: OpenCode reads the files as they are now.
    */
   private resent(message: UserMessage): Promise<PromptParts | ActionOutcome> {
-    return this.withContext(
-      message.text,
-      storedContextItems(message.files, message.agents),
-      false,
-    );
+    return this.withContext(message.text, storedContextItems(message.files, message.agents), false);
   }
 
   /**

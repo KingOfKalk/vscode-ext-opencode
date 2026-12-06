@@ -248,6 +248,45 @@ describe('ChatEditors', () => {
       expect(store.displayStatus('ses_a')).toBe('idle');
     });
 
+    it('adds chips to the chat editor of a session: after its init, or at once; false when it is not open (SPEC-CHAT-09)', async () => {
+      const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
+      expect(editors.addContext('ses_a', [chip])).toBe(false);
+      await openers.open('ses_a');
+      expect(editors.addContext('ses_a', [chip], 'Fix: x')).toBe(true);
+      expect(posted(panel())).toEqual([]);
+      panel().receive({ type: 'ready' });
+      const added = { type: 'addContext', protocol: PROTOCOL, items: [chip], text: 'Fix: x' };
+      expect(posted(panel())).toContainEqual(added);
+      const types = posted(panel()).map((message) => message.type);
+      expect(types.indexOf('addContext')).toBeGreaterThan(types.indexOf('init'));
+      // Ready: at once, the chat editor in front with the focus in its input box.
+      expect(editors.addContext('ses_a', [])).toBe(true);
+      expect(posted(panel()).slice(-2)).toEqual([
+        { type: 'addContext', protocol: PROTOCOL, items: [] },
+        { type: 'focusInput', protocol: PROTOCOL },
+      ]);
+      expect(panel().revealed.length).toBeGreaterThan(0);
+    });
+
+    it('names the most recently active chat editor that is still open (SPEC-CHAT-09 AC-1)', async () => {
+      expect(editors.recentSessionID).toBeUndefined();
+      await openers.open('ses_a');
+      expect(editors.recentSessionID).toBe('ses_a');
+      await openers.open('ses_b');
+      panel(0).setState({ active: false });
+      panel(1).setState({ active: true });
+      expect(editors.recentSessionID).toBe('ses_b');
+      // Another kind of editor becomes active: the last chat editor stays the most recent.
+      panel(1).setState({ active: false });
+      expect(editors.recentSessionID).toBe('ses_b');
+      panel(0).setState({ active: true });
+      expect(editors.recentSessionID).toBe('ses_a');
+      panel(0).dispose();
+      expect(editors.recentSessionID).toBe('ses_b');
+      panel(1).dispose();
+      expect(editors.recentSessionID).toBeUndefined();
+    });
+
     it('reports the session of the active chat editor, once per change (the Sessions view follows it, SPEC-SES-01)', async () => {
       const changes: (string | undefined)[] = [];
       editors.onDidChangeActiveSession((id) => changes.push(id));
@@ -578,7 +617,7 @@ describe('ChatEditors', () => {
       });
       panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
       await settle();
-      expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan']]);
+      expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan', []]]);
       // Each dropped send gets a failed result at once, so the webview does not wait for it.
       const dropped = {
         type: 'result',
@@ -594,6 +633,40 @@ describe('ChatEditors', () => {
         { type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'secret plan' },
       ]);
       expect(JSON.stringify(debug.mock.calls)).not.toContain('secret');
+    });
+
+    it('passes the chips of a send to the actions, and they leave the chips row with its result (SPEC-CHAT-09)', async () => {
+      const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'Look', contextItems: [chip] });
+      // 101 chips, or one that is none: the send is dropped.
+      panel().receive({
+        type: 'send',
+        sessionID: 'ses_a',
+        text: 'Look',
+        contextItems: Array.from({ length: 101 }, () => chip),
+      });
+      await settle();
+      expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip]]]);
+      expect(results(panel())).toEqual([
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: false,
+          error: 'The message could not be sent.',
+        },
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: true,
+          text: 'Look',
+          contextItems: [chip],
+        },
+      ]);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('a.ts');
     });
 
     it('Send from the button, Enter or the Command Palette has the chat editor post its draft', async () => {

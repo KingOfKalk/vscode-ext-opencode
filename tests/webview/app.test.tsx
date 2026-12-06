@@ -170,13 +170,15 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
-    // Retry, the history, the Thinking and the tool block in it, the input box, Send.
+    // Retry, the history, the Thinking and the tool block in it, the input box, the `+` (#168),
+    // Send.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
       'BUTTON',
       'log',
       'BUTTON',
       'BUTTON',
       'TEXTAREA',
+      'BUTTON',
       'BUTTON',
     ]);
     expect(focusable.every((element) => element.tabIndex === 0)).toBe(true);
@@ -457,6 +459,13 @@ describe('chat editor webview', () => {
       ]);
     }
     seen.add(WEBVIEW_ACTIONS.openFile.command);
+    // The context chips (SPEC-CHAT-09): the remove button of a chip.
+    await host({
+      type: 'addContext',
+      protocol: PROTOCOL,
+      items: [{ kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts' }],
+    });
+    check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
@@ -531,7 +540,12 @@ describe('chat editor webview', () => {
       'OpenCode connecting',
       'Not connected to OpenCode. Your message is kept.',
     ]);
-    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual(['Send']);
+    // The `+` of the chips (#168), an icon named by its label, and Send.
+    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual([
+      '',
+      'Send',
+    ]);
+    expect(screen.getAllByRole('button')[0]?.getAttribute('aria-label')).toBe('Add Context...');
     await host({
       type: 'patch',
       protocol: PROTOCOL,
@@ -3284,7 +3298,12 @@ describe('chat editor webview', () => {
         'chat.input-status',
         'chat.send',
       ]);
-      expect(byId('chat.input-controls')[0]?.childNodes).toHaveLength(0);
+      // The `+` of the context chips (#168) only: the other slots are empty.
+      expect(
+        [...(byId('chat.input-controls')[0]?.children ?? [])].map((child) =>
+          child.getAttribute('data-oc-id'),
+        ),
+      ).toEqual(['chat.context-add']);
       expect(byId('chat.input-status')[0]?.childNodes).toHaveLength(0);
       const hint = byId('chat.key-hint')[0] as HTMLElement;
       expect(hint.textContent).toBe('Enter to send · Shift+Enter for a new line');

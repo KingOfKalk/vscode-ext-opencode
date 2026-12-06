@@ -830,3 +830,46 @@ describe('parseSavedState: the context items (SPEC-CHAT-09, #164)', () => {
     expect(saved(undefined)).toBeUndefined();
   });
 });
+
+describe('send: the context items (SPEC-CHAT-09, #168)', () => {
+  const file = (index: number) => ({
+    kind: 'file' as const,
+    uri: `file:///work/src/f${String(index)}.ts`,
+    label: `f${String(index)}.ts`,
+  });
+  const items = (count: number) => Array.from({ length: count }, (_, index) => file(index));
+  const send = (contextItems: unknown) =>
+    check({ type: 'send', sessionID: 'ses_a', text: 'hi', contextItems });
+
+  it('0 items: the send has none; 1, 20 and 100 go with it, copied', () => {
+    expect(send(undefined)).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: 'hi' },
+    });
+    expect(send([])).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: 'hi' },
+    });
+    for (const count of [1, 20, 100]) {
+      expect(send(items(count))).toEqual({
+        ok: true,
+        message: { type: 'send', sessionID: 'ses_a', text: 'hi', contextItems: items(count) },
+      });
+    }
+    const flagged = { ...file(1), ignored: true, unsaved: true, extra: '<b>' };
+    expect(send([flagged])).toMatchObject({
+      ok: true,
+      message: { contextItems: [{ ...file(1), ignored: true, unsaved: true }] },
+    });
+  });
+
+  it('101 items, one that is none, or no list: the send is dropped', () => {
+    expect(send(items(101)).ok).toBe(false);
+    expect(send([file(1), { kind: 'file', uri: 'https://a.test/a.ts', label: 'a' }]).ok).toBe(
+      false,
+    );
+    expect(send([{ kind: 'file', uri: 'file:///a.ts', label: 'x'.repeat(4097) }]).ok).toBe(false);
+    expect(send({}).ok).toBe(false);
+    expect(send('file:///a.ts').ok).toBe(false);
+  });
+});

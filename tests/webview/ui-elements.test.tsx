@@ -456,6 +456,17 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   typeInInput('Look at @'),
   typeInInput('/zzz'),
   typeInInput('/loading'),
+  // Context chips of every kind, with both badges (SPEC-CHAT-09, #168).
+  {
+    type: 'addContext',
+    protocol: PROTOCOL,
+    items: [
+      { kind: 'file', uri: 'file:///w/a.ts', label: 'a.ts', ignored: true },
+      { kind: 'folder', uri: 'file:///w/src', label: 'src/' },
+      { kind: 'selection', uri: 'file:///w/b.ts', label: 'b.ts', start: 3, end: 10, unsaved: true },
+      { kind: 'agent', name: 'explore', label: 'explore' },
+    ],
+  },
   init({ messages: [] }),
   init({ messages: [], session: session({ presence: 'loading' }) }),
   init({ session: session({ presence: 'deleted' }) }),

@@ -19,12 +19,7 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
-import {
-  contextItemOf,
-  contextItemsOf,
-  contextKey,
-  mergeContextItems,
-} from '../chat/contextItems';
+import { contextItemOf, contextItemsOf, contextKey, mergeContextItems } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 import { fingerprint, messageCandidates } from './paths';
 
@@ -535,9 +530,7 @@ export class ChatState {
    */
   takeSend(
     maxLength: number,
-  ):
-    | { type: 'send'; sessionID: string; text: string; contextItems?: ContextItem[] }
-    | undefined {
+  ): { type: 'send'; sessionID: string; text: string; contextItems?: ContextItem[] } | undefined {
     const sessionID = this.sessionID.peek();
     const text = this.draft.peek();
     if (

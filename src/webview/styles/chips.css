@@ -47,9 +47,9 @@
 /* A list row high, as the other buttons; the border of the chip is its own. */
 .oc-chip-remove {
   flex: none;
-  align-self: stretch;
   min-height: var(--oc-row-height);
   margin: calc(-1 * var(--oc-line)) calc(-1 * var(--oc-line)) calc(-1 * var(--oc-line)) 0;
+  align-self: stretch;
 }
 
 /* The `+` of the toolbar: a toolbar button with an icon only. */

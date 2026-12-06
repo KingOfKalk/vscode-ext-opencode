@@ -251,6 +251,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'context-chips',
+    state: 'chips of every kind, two with a badge, and the text of Fix with OpenCode',
+    steps: states.CONTEXT,
+    scope: 'chat.input-area',
+  },
+  {
     name: 'input-area',
     state: 'not connected, no provider, a failed send, a draft that is too long',
     steps: states.INPUT_AREA,
