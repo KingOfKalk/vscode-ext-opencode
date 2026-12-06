@@ -287,7 +287,8 @@
 }
 
 /* Buttons that wait (a reply on its way, no connection) keep the focus but do nothing. */
-.oc-card .oc-button[aria-disabled='true'] {
+.oc-card .oc-button[aria-disabled='true'],
+.oc-card .oc-link-button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }

@@ -361,6 +361,49 @@ export class SessionGrants {
     return this.grants.size;
   }
 
+  /** The sessions with grants, the one granted to most recently first (SPEC-PERM-09). */
+  get sessionIDs(): string[] {
+    return [...this.grants.keys()].reverse();
+  }
+
+  /** The grants of a session, by action in the order granted (SPEC-PERM-09): copies. */
+  list(sessionID: string): SessionGrant[] {
+    return this.grants.get(sessionID)?.grants ?? [];
+  }
+
+  /**
+   * Revokes patterns of a session's grants (SPEC-PERM-09, #137): `removals` names an action and the
+   * patterns of it to take back; an action left without patterns goes. Patterns the session does
+   * not hold (revoked meanwhile, the session ended) are skipped. Says how many patterns went. The
+   * next request they covered shows its card again: the kept checks are dropped. Logs name the
+   * session and counts, never a pattern.
+   */
+  revoke(
+    sessionID: string,
+    removals: readonly { action: string; patterns: readonly string[] }[],
+  ): number {
+    const set = this.grants.get(sessionID);
+    if (!set) return 0;
+    const next = new GrantSet(sessionID);
+    let revoked = 0;
+    for (const [action, patterns] of set.byAction) {
+      const gone = new Set(
+        removals.filter((removal) => removal.action === action).flatMap((r) => r.patterns),
+      );
+      const kept = patterns.filter((pattern) => !gone.has(pattern));
+      revoked += patterns.length - kept.length;
+      if (kept.length > 0) next.add(action, kept);
+    }
+    if (revoked === 0) return 0;
+    // The session keeps its place in the order of eviction: revoking is no new grant.
+    if (next.byAction.size > 0) this.grants.set(sessionID, next);
+    else this.grants.delete(sessionID);
+    this.changed();
+    this.deps.log.info(`Revoked ${String(revoked)} session grant patterns of session ${sessionID}`);
+    for (const listener of [...this.listeners]) listener(sessionID);
+    return revoked;
+  }
+
   /** Whether the grant fits within the caps of the session, with what it has. */
   fits(sessionID: string, action: string, patterns: readonly string[]): boolean {
     const set = this.grants.get(sessionID)?.copy() ?? new GrantSet(sessionID);
@@ -407,16 +450,18 @@ export class SessionGrants {
     // A resync: what is kept for a session missing from OpenCode's list is over. An event: a
     // session that is gone (deleted).
     const ids = change.reset ? [...this.grants.keys()] : [...change.sessionIDs];
-    let gone = 0;
+    const gone: string[] = [];
     for (const id of ids) {
       if (this.grants.has(id) && !store.session(id)) {
         this.grants.delete(id);
-        gone++;
+        gone.push(id);
       }
     }
-    if (gone === 0) return;
-    this.deps.log.debug(`Dropped the session grants of ${String(gone)} sessions that ended`);
+    if (gone.length === 0) return;
+    this.deps.log.debug(`Dropped the session grants of ${String(gone.length)} sessions that ended`);
     this.changed();
+    // An open list of the grants (SPEC-PERM-09) shows them no longer.
+    for (const id of gone) for (const listener of [...this.listeners]) listener(id);
   }
 
   /** A new version for the kept checks, and the workspace state. */

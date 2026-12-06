@@ -5,6 +5,7 @@ import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
+import { registerApprovalsCommand } from './permissions/approvalsCommand';
 import { PermissionBroker } from './permissions/broker';
 import { CallLoader } from './permissions/calls';
 import { FormBroker } from './permissions/forms';
@@ -214,6 +215,17 @@ export function activate(context: vscode.ExtensionContext): void {
         });
       },
       openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
+    }),
+    // The saved approvals of the project and the session grants, listed and removed
+    // (SPEC-PERM-09, #173); logs name IDs and counts, never a pattern.
+    ...registerApprovalsCommand({
+      store: instance.store,
+      grants,
+      client: connectedClient,
+      activeSessionID: () => chats.activeSessionID,
+      rootFolder: () => instance.rootFolder(),
+      log: instance.logger,
+      language: () => vscode.env.language,
     }),
     vscode.commands.registerCommand(COMMANDS.showVersion, () => {
       const message = versionMessage(
