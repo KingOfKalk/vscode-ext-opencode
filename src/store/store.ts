@@ -644,6 +644,26 @@ export class SessionStore {
   }
 
   /**
+   * After an Edit whose event never came (SPEC-CHAT-05): of the inbox items in `candidates`, those
+   * `GET .../inbox` (`rawListed`) no longer lists go now, so the queue's row disappears. Nothing is
+   * added and no other item is touched: the list may be older than the events that came meanwhile.
+   */
+  withdrawInbox(sessionID: string, candidates: readonly string[], rawListed: Json[]): void {
+    this.batch(() => {
+      const { state } = this;
+      const items = state.inbox.get(sessionID);
+      if (!items) return;
+      const listed = new Set(
+        rawListed.flatMap((raw) => (isRecord(raw) && typeof raw.id === 'string' ? [raw.id] : [])),
+      );
+      const gone = candidates.filter((id) => items.has(id) && !listed.has(id));
+      if (gone.length === 0) return;
+      for (const id of gone) items.delete(id);
+      state.touch('inbox', sessionID);
+    });
+  }
+
+  /**
    * The history of one session, fetched when its chat editor opens or after a missed message.
    * No event was missed: the caller replays the session's events from the time of the request.
    */

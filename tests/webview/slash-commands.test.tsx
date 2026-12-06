@@ -222,16 +222,11 @@ describe('the slash commands of the input box (SPEC-CHAT-08, #170)', () => {
     expect(sends()[1]).toEqual({ type: 'send', sessionID: 'ses_a', text: '/new ' });
   });
 
-  it('while the session works: a listed command is sent (the host runs or refuses it), any other text waits', async () => {
+  it('while the session works a command goes as a message does: the host queues it (SPEC-CHAT-05)', async () => {
     await open([...CLIENT, ...opencode('review')], true);
-    await type('hello');
+    await type('/review src');
     await runSend();
-    await type('/xyz');
-    await runSend();
-    expect(sends()).toEqual([]);
-    await type('/compact');
-    await runSend();
-    expect(sends()).toEqual([{ type: 'send', sessionID: 'ses_a', text: '/compact' }]);
+    expect(sends()).toEqual([{ type: 'send', sessionID: 'ses_a', text: '/review src' }]);
   });
 
   it('the Command Palette opens the list: `/` in an empty draft, `/ ` before a text, the command kept', async () => {

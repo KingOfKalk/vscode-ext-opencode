@@ -172,6 +172,29 @@ export const COMMANDS = {
    */
   approvalsShow: 'opencode.approvals.show',
   /**
+   * SPEC-CHAT-05: removes a queued or held message and puts its text back in the draft (a message
+   * with attachments is refused and can be removed only); arguments: the session ID of the chat
+   * editor and `{item}`, its inbox ID; without
+   * them, the newest queued message of the active chat editor.
+   */
+  queueEdit: 'opencode.queue.edit',
+  /** SPEC-CHAT-05: removes a queued or held message; arguments as `queueEdit`. */
+  queueRemove: 'opencode.queue.remove',
+  /** SPEC-CHAT-05: removes every queued or held message of a chat editor (argument: the session ID). */
+  queueRemoveAll: 'opencode.queue.removeAll',
+  /**
+   * SPEC-CHAT-07: "Send queue now": OpenCode delivers the held messages, oldest first, one turn each
+   * (argument: the session ID), else those of the active chat editor.
+   */
+  queueSendNow: 'opencode.queue.sendNow',
+  /**
+   * SPEC-CHAT-05, -07: sends the draft after the held messages, which go first (argument: the
+   * session ID); the chat editor posts its draft.
+   */
+  queueSendAll: 'opencode.queue.sendAll',
+  /** SPEC-CHAT-05, -07: removes the held messages, then sends the draft; arguments as `queueSendAll`. */
+  queueRemoveHeldAndSend: 'opencode.queue.removeHeldAndSend',
+  /**
    * SPEC-CHAT-09 (FR-CTX-01), SPEC-CHAT-19: the selections of the active text editor as chips of the
    * most recently active chat editor (a new session's without one); without a selection, the file.
    * Default keybinding Ctrl+Alt+O / Cmd+Alt+O in a text editor.

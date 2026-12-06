@@ -9,6 +9,7 @@ import type { Translate } from '../instance/messages';
 import type {
   AssistantMessage,
   FormRequest,
+  InboxItem,
   Message,
   ModelRef,
   Part,
@@ -31,13 +32,15 @@ import type {
   ViewMessage,
   ViewPart,
   ViewPending,
+  ViewQueued,
   ViewSession,
   ViewSlashCommand,
   ViewStep,
   ViewTokens,
   ViewUsage,
 } from './protocol';
-import { PENDING_LIST_LENGTH, PROTOCOL } from './protocol';
+import { PENDING_LIST_LENGTH, PROTOCOL, QUEUE_LIST_LENGTH, QUEUE_TEXT_LENGTH } from './protocol';
+import { attachmentCount, cutText, queuedItems } from './queue';
 import {
   asksAboutAll,
   type CommandPart,
@@ -94,6 +97,34 @@ export interface ViewSource {
   forms(sessionID?: string): readonly FormRequest[];
   /** The tool call loaded for a pending shell request of a session not open here (#145). */
   loadedCall(request: PermissionRequest): ToolPart | undefined;
+  /** The undelivered inbox items of a session, oldest first: the queue (SPEC-CHAT-05). */
+  inbox(sessionID: string): readonly InboxItem[];
+}
+
+/**
+ * The queue of the pending area (SPEC-CHAT-05, -07): the user messages of the session's inbox,
+ * oldest first, the first `QUEUE_LIST_LENGTH` with their text cut to `QUEUE_TEXT_LENGTH`, and how
+ * many more there are. Held while the session itself is idle or a Stop is under way (`stopping`).
+ */
+export function viewQueue(
+  source: Pick<ViewSource, 'inbox' | 'serverStatus'>,
+  sessionID: string,
+  stopping: boolean,
+): Pick<ViewSession, 'queue' | 'moreQueued' | 'held'> {
+  const items = queuedItems(source.inbox(sessionID));
+  if (items.length === 0) return {};
+  const queue: ViewQueued[] = items.slice(0, QUEUE_LIST_LENGTH).map((item) => {
+    const text = item.text ?? '';
+    const view: ViewQueued = { id: item.id, text: cutText(text, QUEUE_TEXT_LENGTH) };
+    if (text.length > QUEUE_TEXT_LENGTH) view.length = text.length;
+    const attachments = attachmentCount(item);
+    if (attachments > 0) view.attachments = attachments;
+    return view;
+  });
+  const view: Pick<ViewSession, 'queue' | 'moreQueued' | 'held'> = { queue };
+  if (items.length > queue.length) view.moreQueued = items.length - queue.length;
+  if (stopping || source.serverStatus(sessionID) === 'idle') view.held = true;
+  return view;
 }
 
 /** The short text of a pending request (its accessible name, the announcement) is cut here. */
@@ -584,6 +615,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     }
     const pending = viewPending(source, sessionID, input.replying);
     if (pending.length > 0) view.pending = pending;
+    // SPEC-CHAT-05, -07: the queued and held messages.
+    Object.assign(view, viewQueue(source, sessionID, input.stopping === true));
     // SPEC-PERM-01, -04: the picker, and the badge while unattended.
     if (input.approval) view.approval = input.approval(sessionID);
     // SPEC-CHAT-14: the usage indicator of the input toolbar.

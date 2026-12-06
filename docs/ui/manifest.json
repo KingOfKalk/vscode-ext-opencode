@@ -1377,6 +1377,57 @@
         "chat.user-text"
       ]
     },
+    "queue-held.png": {
+      "state": "three of five messages held after a Stop, one with attachments",
+      "ids": [
+        "chat.pending-area",
+        "chat.pending-cards",
+        "chat.queue",
+        "chat.queue-actions",
+        "chat.queue-attachments",
+        "chat.queue-edit",
+        "chat.queue-edit-icon",
+        "chat.queue-heading",
+        "chat.queue-hint",
+        "chat.queue-icon",
+        "chat.queue-item",
+        "chat.queue-list",
+        "chat.queue-more",
+        "chat.queue-remove",
+        "chat.queue-remove-all",
+        "chat.queue-remove-icon",
+        "chat.queue-send-now",
+        "chat.queue-text",
+        "chat.queue-title"
+      ]
+    },
+    "queue-question.png": {
+      "state": "a send while messages are held: the question whether they go first",
+      "ids": [
+        "chat.pending-area",
+        "chat.pending-cards",
+        "chat.queue",
+        "chat.queue-attachments",
+        "chat.queue-edit",
+        "chat.queue-edit-icon",
+        "chat.queue-heading",
+        "chat.queue-held-actions",
+        "chat.queue-held-cancel",
+        "chat.queue-held-heading",
+        "chat.queue-held-step",
+        "chat.queue-hint",
+        "chat.queue-icon",
+        "chat.queue-item",
+        "chat.queue-list",
+        "chat.queue-more",
+        "chat.queue-remove",
+        "chat.queue-remove-held",
+        "chat.queue-remove-icon",
+        "chat.queue-send-all",
+        "chat.queue-text",
+        "chat.queue-title"
+      ]
+    },
     "screen-reader.png": {
       "state": "what only screen readers get, made visible",
       "ids": [

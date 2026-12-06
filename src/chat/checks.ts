@@ -17,11 +17,13 @@
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
-//    types against the form, permissions/forms.ts).
-// A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
-// passed to OpenCode as it is and never logged; so are a form's answer and a dismiss reason. Its
-// context items (SPEC-CHAT-09) are at most `MAX_CONTEXT_ITEMS`, each a context item, or the send is
-// dropped; what they name is checked again before it is sent (chat/context.ts).
+//    types against the form, permissions/forms.ts); a message to edit or remove must be queued in
+//    the chat editor's session (SPEC-CHAT-05).
+// A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
+// held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
+// logged; so are a form's answer and a dismiss reason. Its context items (SPEC-CHAT-09) are at most
+// `MAX_CONTEXT_ITEMS`, each a context item, or the send is dropped; what they name is checked again
+// before it is sent (chat/context.ts), also when it is queued.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11). A file link (`openFile` with `path`) and
 //    the candidates of a message (`resolvePaths`: 1 to `MAX_PATH_CANDIDATES` of at most
 //    `MAX_PATH_LENGTH` characters, for a message of the chat editor's session) are only checked for
@@ -45,7 +47,6 @@ import {
   MAX_TEXT_LENGTH,
   type SavedState,
   type ScrollAnchor,
-  type SendMessage,
   WEBVIEW_ACTIONS,
   type WebviewAction,
   type WebviewMessage,
@@ -73,6 +74,7 @@ export type DropReason =
   | 'unknown-session'
   | 'unknown-message'
   | 'unknown-request'
+  | 'unknown-item'
   | 'command-not-allowed'
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
@@ -94,9 +96,12 @@ export interface SenderContext {
   hasRequest?(sessionID: string, requestID: string): boolean;
   /** Whether the form is pending in the session tree of the chat editor (SPEC-PERM-05). */
   hasForm?(sessionID: string, formID: string): boolean;
+  /** Whether the message is queued in the chat editor's session (SPEC-CHAT-05). */
+  hasQueued?(sessionID: string, inboxID: string): boolean;
 }
 
-const isId = (value: unknown): value is string =>
+/** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
+export const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 
 /** The requests of a step or a card: 1 to `MAX_STEP` IDs. */
@@ -201,16 +206,23 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       ) {
         return undefined;
       }
+      // The choice for held messages (SPEC-CHAT-07, decision 2.1): `send` or `remove` only.
+      const held = raw.held === 'send' || raw.held === 'remove' ? raw.held : undefined;
+      if (raw.held !== undefined && held === undefined) return undefined;
       // SPEC-CHAT-09: all of them items, or the send is none. Their shape only: the host sends only
       // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
       const items = sentContextItems(raw.contextItems);
       if (!items) return undefined;
       // SPEC-CHAT-08: OpenCode's command of a clashing name, chosen from the list; nothing else.
       if (raw.slash !== undefined && raw.slash !== 'opencode') return undefined;
-      const send: SendMessage = { type: 'send', sessionID: raw.sessionID, text: raw.text };
-      if (items.length > 0) send.contextItems = items;
-      if (raw.slash === 'opencode') send.slash = 'opencode';
-      return send;
+      return {
+        type: 'send',
+        sessionID: raw.sessionID,
+        text: raw.text,
+        ...(held === undefined ? {} : { held }),
+        ...(items.length > 0 ? { contextItems: items } : {}),
+        ...(raw.slash === 'opencode' ? { slash: 'opencode' as const } : {}),
+      };
     }
     case 'inputFocus':
       return typeof raw.focused === 'boolean'
@@ -295,6 +307,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         }
         command.reason = raw.reason;
       }
+      if (raw.item !== undefined) {
+        if (!isId(raw.item)) return undefined;
+        command.item = raw.item;
+      }
       if (raw.path !== undefined) {
         if (!isPath(raw.path)) return undefined;
         command.path = raw.path;
@@ -378,9 +394,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const form = message.form !== undefined;
         const answer = message.answer !== undefined;
         const reason = message.reason !== undefined;
+        // A queued message goes with its Edit and Remove only.
+        const item = message.item !== undefined;
         // A path goes with the file link's command only (SPEC-CHAT-12).
         const path = message.path !== undefined;
         if (
+          (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
@@ -425,6 +444,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         !(sender.hasForm?.(message.sessionID, message.form) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
+      }
+      if (
+        message.type === 'command' &&
+        message.item !== undefined &&
+        !(sender.hasQueued?.(message.sessionID, message.item) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-item' };
       }
       // Of a card's requests, those settled meanwhile are skipped (the broker), but one must wait.
       if (

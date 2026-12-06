@@ -491,6 +491,32 @@ export class ApiClient {
   }
 
   /**
+   * `DELETE /api/session/{sessionID}/inbox/{inboxID}` (SPEC-CHAT-05): removes a queued or held
+   * message. Never retried. 204 also for an item that was delivered already or never existed, then
+   * without an event (2.4.1–2.4.3, probe P3): only `session.inbox.cancelled` says it was removed.
+   */
+  async cancelInbox(sessionID: string, inboxID: string): Promise<void> {
+    await this.request(
+      'DELETE',
+      `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`,
+    );
+  }
+
+  /**
+   * `PATCH /api/session/{sessionID}/inbox/{inboxID}` `{delivery: "steer"}` (SPEC-CHAT-07, "Send
+   * queue now"): on an idle session it starts one execution that delivers this item first, then
+   * every other held item, oldest first (probe P1). Never retried; 409 for an item that is not held
+   * (delivered, never existed) or is steered already.
+   */
+  async steerInbox(sessionID: string, inboxID: string): Promise<void> {
+    await this.request(
+      'PATCH',
+      `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`,
+      { body: { delivery: 'steer' } },
+    );
+  }
+
+  /**
    * `GET /api/command?location[directory]=…` (SPEC-CHAT-08, F5): the commands of the location as
    * `{name, description?}`, nothing else (no source, no template). Empty until the catalog of the
    * location has loaded (the first call starts that; `command.updated` announces it).
