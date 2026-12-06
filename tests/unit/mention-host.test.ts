@@ -188,7 +188,9 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(await search('a.ts')).toEqual([]);
       expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
       expect(mock.gitAsked).toEqual([]);
-      expect(gitStateListenerCount()).toBe(0);
+      // The call's deadline and the wait for Git's first look end at the same time, in either
+      // order: the listener goes with the latter, a moment after the answer.
+      await vi.waitFor(() => expect(gitStateListenerCount()).toBe(0), { timeout: 500 });
       // Done while a query waits: it gets the answer.
       setTimeout(gitInitialized, 50);
       expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
