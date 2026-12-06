@@ -984,6 +984,8 @@
         "chat.model-select",
         "chat.pending-announcer",
         "chat.send",
+        "chat.session-actions",
+        "chat.session-actions-icon",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
