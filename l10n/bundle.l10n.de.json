@@ -408,6 +408,7 @@
   "Total response time": "Gesamte Antwortzeit",
   "{0} answer steps": "{0} Antwortschritte",
   "1 answer step": "1 Antwortschritt",
+  "Show the session grants of this chat and its subagents, and the saved approvals": "Sitzungsfreigaben dieses Chats und seiner Subagenten sowie die gespeicherten Freigaben anzeigen",
   "Compaction is taking long; it goes on in OpenCode.": "Das Komprimieren dauert lange; es läuft in OpenCode weiter.",
   "Compacted.": "Komprimiert.",
   "Not compacted.": "Nicht komprimiert."

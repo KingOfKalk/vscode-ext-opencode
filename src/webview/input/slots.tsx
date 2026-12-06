@@ -1,11 +1,13 @@
 // What the input box holds besides the text (SPEC-CHAT-02): the toolbar's controls, in the order
-// `[+] [/] Agent Model Approval` (decision B.2), the status before Send (usage, running subagents),
-// the chips row above the text, and the completion sources of the text. Each feature of v0.4.0
-// fills its own slot here, not the input box: an empty slot renders nothing.
+// `[+] [/] Agent Model Approval Grants` (decision B.2; the grants button is issue 177), the status before
+// Send (usage, running subagents), the chips row above the text, and the completion sources of the
+// text. Each feature of v0.4.0 fills its own slot here, not the input box: an empty slot renders
+// nothing.
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
 import { UsageIndicator } from '../metrics';
+import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 
@@ -33,7 +35,14 @@ export interface SlotContext {
 }
 
 /** The controls of the toolbar, left to right. */
-export const TOOLBAR_SLOTS = ['context', 'commands', 'agent', 'model', 'approval'] as const;
+export const TOOLBAR_SLOTS = [
+  'context',
+  'commands',
+  'agent',
+  'model',
+  'approval',
+  'grants',
+] as const;
 
 export type ToolbarSlot = (typeof TOOLBAR_SLOTS)[number];
 
@@ -50,8 +59,8 @@ export interface InputSlots {
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
 /**
- * The slots of the input box as this version fills them: the approval mode picker, and the usage
- * indicator (SPEC-CHAT-14) before Send.
+ * The slots of the input box as this version fills them: the approval mode picker, the session
+ * grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
 export const inputSlots: SlotsFactory = ({ session, strings, api, state }) => ({
   status: session?.usage && strings.metrics && (
@@ -61,6 +70,10 @@ export const inputSlots: SlotsFactory = ({ session, strings, api, state }) => ({
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />
+    ),
+    // SPEC-PERM-09 (issue 177): "N session grants", next to it; nothing at 0.
+    grants: session?.presence === 'known' && (
+      <GrantsButton session={session} strings={strings} api={api} />
     ),
   },
 });

@@ -408,6 +408,7 @@
   "Total response time": "Total response time",
   "{0} answer steps": "{0} answer steps",
   "1 answer step": "1 answer step",
+  "Show the session grants of this chat and its subagents, and the saved approvals": "Show the session grants of this chat and its subagents, and the saved approvals",
   "Compaction is taking long; it goes on in OpenCode.": "Compaction is taking long; it goes on in OpenCode.",
   "Compacted.": "Compacted.",
   "Not compacted.": "Not compacted."

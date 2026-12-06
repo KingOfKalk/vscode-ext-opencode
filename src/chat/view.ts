@@ -436,6 +436,11 @@ export interface SessionInput {
   replying?: (requestID: string) => boolean;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;
+  /**
+   * How many session grants (patterns) one session has (`SessionGrants.count`); the view adds up
+   * the session and its subagent sessions. None: no button (SPEC-PERM-09, #177).
+   */
+  grants?: (sessionID: string) => number;
 }
 
 /** The tokens of the store as the webview gets them: `cache` flattened. */
@@ -545,6 +550,14 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // SPEC-CHAT-14: the usage indicator of the input toolbar.
     const usage = viewUsage(source, sessionID, record);
     if (usage) view.usage = usage;
+    // SPEC-PERM-09 (#177): the grants of the session and of its subagents, as the list counts them.
+    const grants = input.grants;
+    if (grants) {
+      const count = source
+        .descendants(sessionID)
+        .reduce((sum, descendant) => sum + grants(descendant.id), grants(sessionID));
+      if (count > 0) view.grants = count;
+    }
   }
   return view;
 }
