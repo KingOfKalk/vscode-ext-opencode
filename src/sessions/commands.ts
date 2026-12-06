@@ -7,6 +7,7 @@ import type { Connection } from '../api/connection';
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
+import { notifyText, safeType } from '../ui/safeText';
 import type { PickEntry } from '../ui/sessionOverview';
 import type { SessionRow } from '../ui/sessionRows';
 import { type CreateOutcome, createSession, type OpenTarget, type SessionOpeners } from './actions';
@@ -71,9 +72,11 @@ async function newSession(deps: SessionCommandDeps, creating: { active: boolean 
     creating.active = false;
   }
   if (!created.ok) {
-    deps.logger.warn(`Creating a session failed: ${created.type}`);
+    const type = safeType(created.type);
+    deps.logger.warn(`Creating a session failed: ${type}`);
+    // The server's text: no link, no icon, at most 200 characters (SPEC-API-01, #173).
     void vscode.window.showErrorMessage(
-      t('The session could not be created: {0} ({1})', created.message, created.type),
+      t('The session could not be created: {0} ({1})', notifyText(created.message), type),
     );
     return;
   }

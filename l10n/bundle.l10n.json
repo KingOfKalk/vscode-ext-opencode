@@ -345,5 +345,8 @@
   "Removing saved approvals": "Removing saved approvals",
   "{0} of {1}": "{0} of {1}",
   "Saved approvals apply to every session of the project.": "Saved approvals apply to every session of the project.",
-  "Manage saved approvals": "Manage saved approvals"
+  "Manage saved approvals": "Manage saved approvals",
+  "Revoke the grant of {0}": "Revoke the grant of {0}",
+  "Revoke all {0} grants of {1}": "Revoke all {0} grants of {1}",
+  "Remove all listed entries, also those the filter hides: {0}?": "Remove all listed entries, also those the filter hides: {0}?"
 }

@@ -8,15 +8,17 @@
 // a non-empty resource; only the first `MAX_SAVED` are read. There is no bulk delete: each goes by
 // its own `DELETE /api/permission/saved/{id}`, at most `REMOVE_CONCURRENCY` at a time, and only
 // the IDs the user saw are removed. OpenCode answers 204 also for an ID another client removed
-// meanwhile (2.4.1–2.4.3, `saved-approvals`), so that counts as removed.
+// meanwhile (2.4.1–2.4.3, `saved-approvals`), so any other answer, a 404 too (a route that is not
+// there, a proxy), is a failure.
 //
 // Every text from outside (patterns, titles) shows with its hidden characters as escapes, as on the
 // permission card (`\n`, `\u{202E}`), with the codicon syntax `$(name)` escaped, and cut after
-// `DISPLAY_LENGTH` characters with a note of what is not shown. Logs name IDs and counts, never a
-// pattern.
+// `DISPLAY_LENGTH` characters of the escaped text, with a note of what is not shown. Logs name IDs
+// and counts, never a pattern.
 import { OpenCodeError } from '../api/errors';
 import { isRecord, type Json, num, str } from '../api/json';
 import type { Translate } from '../instance/messages';
+import { capText, escapeHidden, safeType } from '../ui/safeText';
 import { isGrantAction, type SessionGrant } from './grants';
 import { isBroad } from './wildcard';
 
@@ -26,7 +28,10 @@ export const MAX_SAVED = 10_000;
 /** At most this many `DELETE`s are on their way at a time. */
 export const REMOVE_CONCURRENCY = 4;
 
-/** A pattern or title shows at most this many characters (UTF-16 units), then "…". */
+/**
+ * A pattern or title shows at most this many characters (UTF-16 units, escapes included), then
+ * "…".
+ */
 export const DISPLAY_LENGTH = 500;
 
 /** A saved approval of OpenCode (`PermissionSaved.Info`), as far as the list needs it. */
@@ -34,12 +39,15 @@ export interface SavedApproval {
   id: string;
   action: string;
   resource: string;
-  /** `time.created`, ms since the epoch; unknown if OpenCode gave none. */
+  /** `time.created`, ms since the epoch; unknown if OpenCode gave none or no valid date. */
   created?: number;
 }
 
-/** A saved approval ID as OpenCode makes them (`psv_…`). */
-const SAVED_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/**
+ * A saved approval or project ID as OpenCode makes them (`psv_…`, a hash): a path or a log line is
+ * built from no other.
+ */
+export const PLAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
  * The saved approvals of `projectID` in the response, newest first. An entry of another project, a
@@ -58,7 +66,7 @@ export function parseSaved(
     const resource = str(entry.resource);
     if (
       id === undefined ||
-      !SAVED_ID.test(id) ||
+      !PLAIN_ID.test(id) ||
       seen.has(id) ||
       str(entry.projectID) !== projectID ||
       !isGrantAction(entry.action) ||
@@ -69,7 +77,7 @@ export function parseSaved(
       continue;
     }
     seen.add(id);
-    const created = isRecord(entry.time) ? num(entry.time.created) : undefined;
+    const created = validTime(isRecord(entry.time) ? num(entry.time.created) : undefined);
     approvals.push({
       id,
       action: entry.action,
@@ -85,6 +93,13 @@ export function parseSaved(
       compare(a.id, b.id),
   );
   return { approvals, ignored, unread: Math.max(0, raw.length - MAX_SAVED) };
+}
+
+/** The latest a `Date` takes: a time beyond it would show as "Invalid Date". */
+const MAX_TIME = 8.64e15;
+
+function validTime(ms: number | undefined): number | undefined {
+  return ms !== undefined && Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME ? ms : undefined;
 }
 
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -121,40 +136,22 @@ export function grantEntries(grants: readonly SessionGrant[]): Listed[] {
 }
 
 /**
- * Control (C0, DEL, C1), format (bidi, zero-width, BOM), lone surrogates, line and paragraph
- * separators and the other default-ignorable characters: `HIDDEN` of webview/permission.tsx.
+ * The codicon syntax VS Code draws as an icon in a Quick Pick (`$(name)`, `$(name~spin)`), or one
+ * code point: the parts `pickText` shows one by one.
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
-
-const ESCAPES: Readonly<Record<string, string>> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
-
-/** How a hidden character shows: `\n`, `\r`, `\t`, else `\u{202E}` (as on the permission card). */
-function escapeOf(char: string): string {
-  const code = char.codePointAt(0) ?? 0;
-  return ESCAPES[char] ?? `\\u{${code.toString(16).toUpperCase().padStart(4, '0')}}`;
-}
+const PICK_TOKEN = /\$\([A-Za-z0-9-]+(?:~[A-Za-z]+)?\)|[\s\S]/gu;
 
 /**
- * The codicon syntax VS Code draws as an icon in a Quick Pick (`$(name)`, `$(name~spin)`): a
- * backslash before it makes it text, and a backslash already there stays one.
- */
-const CODICON = /\$\([A-Za-z0-9-]+(?:~[A-Za-z]+)?\)/g;
-
-/**
- * Untrusted text for a Quick Pick label, description, detail or separator: cut after `max` UTF-16
- * units (never inside a surrogate pair), hidden characters as escapes, codicons as text. `cut` is
- * the number of characters not shown.
+ * Untrusted text for a Quick Pick label, description, detail or separator: hidden characters as
+ * escapes (`escapeHidden`), codicons as text (a backslash before one makes it text, and a backslash
+ * already there stays one), cut once the shown text would pass `max` UTF-16 units (never inside a
+ * surrogate pair), so 500 hidden characters do not become a label of 4,500. `cut` is the number of
+ * code points not shown.
  */
 export function pickText(text: string, max = DISPLAY_LENGTH): { text: string; cut: number } {
-  let end = Math.min(text.length, max);
-  // A high surrogate at the end would be cut from its pair.
-  if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
-  const shown = text
-    .slice(0, end)
-    .replace(HIDDEN, escapeOf)
-    .replace(CODICON, (icon) => `\\${icon}`);
-  const cut = text.length - end;
-  return { text: cut > 0 ? `${shown}…` : shown, cut };
+  return capText(text, max, PICK_TOKEN, (part) =>
+    part.length > 2 && part.startsWith('$(') ? `\\${part}` : escapeHidden(part),
+  );
 }
 
 /** What an entry of the Quick Pick shows. */
@@ -252,7 +249,8 @@ export interface RemoveOptions {
 
 /**
  * Removes the saved approvals one `DELETE` each, at most `REMOVE_CONCURRENCY` at a time, in the
- * order given. A failure does not stop the others; a 404 counts as removed (gone meanwhile).
+ * order given. A failure does not stop the others; a 404 is one too: OpenCode answers 204 for an ID
+ * that is gone, so a 404 comes from elsewhere (a missing route, a proxy).
  * After Cancel the ones not started are `cancelled`; the ones on their way end first, so the
  * outcome says what OpenCode did.
  */
@@ -271,8 +269,7 @@ export async function removeSaved(
         await options.remove(id);
         outcome.removed.push(id);
       } catch (error) {
-        if (error instanceof OpenCodeError && error.status === 404) outcome.removed.push(id);
-        else outcome.failed.push({ id, type: errorTypeOf(error) });
+        outcome.failed.push({ id, type: errorTypeOf(error) });
       }
       options.progress?.(++done);
     }
@@ -283,9 +280,10 @@ export async function removeSaved(
   return outcome;
 }
 
-function errorTypeOf(error: unknown): string {
-  if (error instanceof OpenCodeError) return error.type;
-  return error instanceof Error ? error.name : 'Error';
+/** The type of an error, plain (`safeType`): it goes into logs. */
+export function errorTypeOf(error: unknown): string {
+  if (error instanceof OpenCodeError) return safeType(error.type);
+  return error instanceof Error ? safeType(error.name) : 'Error';
 }
 
 /**

@@ -82,6 +82,16 @@ describe('parseSaved', () => {
     const { approvals } = parseSaved([raw(1, { time: undefined }), raw(2)], PROJECT);
     expect(approvals.map((approval) => approval.created)).toEqual([1_002, undefined]);
   });
+
+  it('keeps no time that is not a valid date (1e300, -Infinity): it shows none, not "Invalid Date"', () => {
+    const { approvals } = parseSaved(
+      [raw(1, { time: { created: 1e300 } }), raw(2, { time: { created: -8.65e15 } })],
+      PROJECT,
+    );
+    expect(approvals.map((approval) => approval.created)).toEqual([undefined, undefined]);
+    const [entry] = savedEntries(approvals);
+    expect(entryText(entry as Listed, format, () => 'T').detail).toBeUndefined();
+  });
 });
 
 describe('pickText', () => {
@@ -110,7 +120,26 @@ describe('pickText', () => {
 
   it('never cuts a surrogate pair', () => {
     const text = `${'a'.repeat(DISPLAY_LENGTH - 1)}😀b`;
-    expect(pickText(text)).toEqual({ text: `${'a'.repeat(DISPLAY_LENGTH - 1)}…`, cut: 3 });
+    expect(pickText(text)).toEqual({ text: `${'a'.repeat(DISPLAY_LENGTH - 1)}…`, cut: 2 });
+  });
+
+  it('shows lone surrogates, C1 controls, U+2028 and tag characters as escapes', () => {
+    expect(pickText('a\uD800b\uDC00c').text).toBe('a\\u{D800}b\\u{DC00}c');
+    expect(pickText('a\u0085b\u009Bc\u0080').text).toBe('a\\u{0085}b\\u{009B}c\\u{0080}');
+    expect(pickText('a\u2028b\u2029c').text).toBe('a\\u{2028}b\\u{2029}c');
+    expect(pickText('ok\u{E0001}\u{E0041}\u{E007F}').text).toBe('ok\\u{E0001}\\u{E0041}\\u{E007F}');
+  });
+
+  it('caps the escaped text: 500 hidden characters stay within the length, counted in code points', () => {
+    const { text, cut } = pickText('\u202E'.repeat(DISPLAY_LENGTH));
+    // Each shows as 8 characters: 62 fit into 500.
+    expect(text).toBe(`${'\\u{202E}'.repeat(62)}…`);
+    expect(text.length).toBeLessThanOrEqual(DISPLAY_LENGTH + 1);
+    expect(cut).toBe(DISPLAY_LENGTH - 62);
+    const tags = pickText('\u{E0041}'.repeat(1000));
+    expect(tags.text.length).toBeLessThanOrEqual(DISPLAY_LENGTH + 1);
+    // Each shows as 9 characters: 55 fit.
+    expect(tags.cut).toBe(1000 - 55);
   });
 });
 
@@ -258,7 +287,7 @@ describe('removeSaved', () => {
     expect(done).toEqual(Array.from({ length: n }, (_, i) => i + 1));
   });
 
-  it('goes on after a failure halfway and names the failed ones; a 404 counts as removed', async () => {
+  it('goes on after a failure halfway and names the failed ones; a 404 is a failure too', async () => {
     const fake = server((id) => {
       const i = Number(id.slice(4));
       if (i >= 15 && i < 18) return new OpenCodeError(500, 'UnknownError', 'boom', undefined);
@@ -267,15 +296,16 @@ describe('removeSaved', () => {
       return undefined;
     });
     const outcome = await removeSaved(ids(30), { remove: fake.remove, cancelled: () => false });
-    expect(outcome.removed).toHaveLength(26);
-    expect(outcome.removed).toContain('psv_21');
+    expect(outcome.removed).toHaveLength(25);
+    expect(outcome.removed).not.toContain('psv_21');
     expect(outcome.failed.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
       { id: 'psv_15', type: 'UnknownError' },
       { id: 'psv_16', type: 'UnknownError' },
       { id: 'psv_17', type: 'UnknownError' },
       { id: 'psv_20', type: 'NetworkError' },
+      { id: 'psv_21', type: 'PermissionSavedNotFoundError' },
     ]);
-    expect(outcomeText(outcome, 0, format)).toBe('26 removed, 4 failed.');
+    expect(outcomeText(outcome, 0, format)).toBe('25 removed, 5 failed.');
   });
 
   it('starts no further DELETE after Cancel; those on their way end', async () => {
@@ -296,6 +326,16 @@ describe('removeSaved', () => {
     expect(outcomeText(outcome, 2, format)).toBe(
       `${String(outcome.removed.length + 2)} removed, 0 failed, ${String(outcome.cancelled.length)} not removed (cancelled).`,
     );
+  });
+
+  it('names a failure only by a plain type: what the server sends as a type goes into logs', async () => {
+    const fake = server((id) =>
+      id === 'psv_0'
+        ? new OpenCodeError(500, '[x](command:y)\nnpm test *', 'boom', undefined)
+        : new OpenCodeError(500, 'x'.repeat(200), 'boom', undefined),
+    );
+    const outcome = await removeSaved(ids(2), { remove: fake.remove, cancelled: () => false });
+    expect(outcome.failed.map((failure) => failure.type)).toEqual(['Error', 'Error']);
   });
 
   it('says what went', () => {

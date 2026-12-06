@@ -1,27 +1,33 @@
 // `opencode.approvals.show` (SPEC-PERM-09, FR-PERM-13; #173, #137): a Quick Pick of the saved
 // approvals of the project and the session grants, grouped, where the user removes one entry (its
-// trash button), the selected ones (Enter) or all of them (the title button), after a modal that
-// names the count. Saved approvals go one `DELETE` each, at most 4 at a time, with progress and
-// Cancel; the user is told "N removed, M failed". Session grants are this window's own and go at
-// once. What can be decided without VS Code is in approvals.ts.
+// trash button), the selected ones (Enter), all grants of a session (its "Revoke all" item) or all
+// of them (the title button), after a modal that names the count. Saved approvals go one `DELETE`
+// each, at most 4 at a time, with progress and Cancel; the user is told "N removed, M failed".
+// Session grants are this window's own and go at once. What can be decided without VS Code is in
+// approvals.ts.
 //
 // The project is the one of the session the list is for (its `projectID`), else the one OpenCode
-// files the workspace folder under (`GET /api/location`). The list is for the session of the chat
-// editor that runs it (its link, or the active one): its grants and those of its subagents' sessions;
-// without one, the grants of every session that has some. It is loaded when it opens, after a
-// removal, and while open after an `always` reply (OpenCode has no events for saved approvals) and
-// when the grants change. Logs name IDs and counts, never a pattern.
+// files the workspace folder under (`GET /api/location`); either is used only if it is a plain ID.
+// The list is for the session of the chat editor that runs it (its link, or the active one): its
+// grants and those of its subagents' sessions; without one, the grants of every session that has
+// some. It is loaded when it opens, after a removal, and while open after an `always` reply
+// (OpenCode has no events for saved approvals) and when the grants change. Only one removal runs at
+// a time, from its modal on. Logs name IDs and counts, never a pattern; a text of the server in a
+// notification goes through `notifyText` (no link, no icon, at most 200 characters).
 import * as vscode from 'vscode';
 import { COMMANDS } from '../ids';
 import type { SessionRecord } from '../store/model';
 import type { StoreChange } from '../store/state';
+import { notifyText } from '../ui/safeText';
 import {
   entryText,
+  errorTypeOf,
   grantEntries,
   type Listed,
   outcomeText,
   parseSaved,
   pickText,
+  PLAIN_ID,
   removalOf,
   removalPhrase,
   type RemoveOutcome,
@@ -79,7 +85,20 @@ interface Saved {
 }
 
 interface Item extends vscode.QuickPickItem {
+  /** What keeps the selection when the list shows again. */
+  key?: string;
+  /** The entry of the list the item shows. */
   entry?: Listed;
+  /** What the item removes: its entry, or all grants of a session ("Revoke all"). */
+  entries?: Listed[];
+}
+
+/** The grants of a session, with the separator of its group and its title. */
+interface GrantGroup {
+  sessionID: string;
+  label: string;
+  title: string;
+  entries: Listed[];
 }
 
 /** A session ID as the grants and OpenCode make them. */
@@ -87,7 +106,7 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export class ApprovalsList implements vscode.Disposable {
   private shown: { pick: vscode.QuickPick<Item>; dispose(): void } | undefined;
-  /** A removal of saved approvals is under way: no second one starts. */
+  /** A removal is under way, from its modal on: no second one starts, and no list opens. */
   private removing = false;
 
   constructor(private readonly deps: ApprovalsDeps) {}
@@ -102,17 +121,14 @@ export class ApprovalsList implements vscode.Disposable {
    * chat editor's, else for the workspace. Anything but a known session ID is ignored.
    */
   async show(sessionID?: unknown, options: { quietIfEmpty?: boolean } = {}): Promise<void> {
-    if (this.removing) {
-      void vscode.window.showInformationMessage(
-        t('Saved approvals are being removed. Open the list again when that is done.'),
-      );
-      return;
-    }
+    if (this.busy()) return;
     const target = this.target(sessionID);
     const saved = await this.loadSaved(target);
+    // A removal may have started while the list loaded.
+    if (this.busy()) return;
     const groups = this.grantGroups(target);
     if (saved.problem !== undefined) void vscode.window.showWarningMessage(saved.problem);
-    if (saved.entries.length === 0 && groups.every((group) => group.entries.length === 0)) {
+    if (saved.entries.length === 0 && groups.length === 0) {
       if (saved.problem === undefined && options.quietIfEmpty !== true) {
         void vscode.window.showInformationMessage(
           t('There are no saved approvals for this project and no session grants.'),
@@ -121,6 +137,15 @@ export class ApprovalsList implements vscode.Disposable {
       return;
     }
     this.present(target, saved, groups);
+  }
+
+  /** Whether a removal runs; if so, the user is told. */
+  private busy(): boolean {
+    if (!this.removing) return false;
+    void vscode.window.showInformationMessage(
+      t('Saved approvals are being removed. Open the list again when that is done.'),
+    );
+    return true;
   }
 
   private target(sessionID: unknown): string | undefined {
@@ -146,7 +171,8 @@ export class ApprovalsList implements vscode.Disposable {
       const projectID =
         session?.projectID ??
         (await client.projectOf(session?.directory ?? this.deps.rootFolder()));
-      if (projectID === undefined) {
+      // Only a plain ID goes into the query and the log.
+      if (projectID === undefined || !PLAIN_ID.test(projectID)) {
         return {
           entries: [],
           unread: 0,
@@ -164,21 +190,22 @@ export class ApprovalsList implements vscode.Disposable {
       );
       return { projectID, entries: savedEntries(approvals), unread };
     } catch (error) {
-      log.warn(`Could not list the saved approvals: ${errorName(error)}`);
+      const type = errorTypeOf(error);
+      log.warn(`Could not list the saved approvals: ${type}`);
       return {
         entries: [],
         unread: 0,
         problem: t(
           'The saved approvals of the project could not be loaded: {0} ({1})',
-          error instanceof Error ? error.message : String(error),
-          errorName(error),
+          notifyText(error instanceof Error ? error.message : String(error)),
+          type,
         ),
       };
     }
   }
 
-  /** The sessions whose grants are listed, each with its separator, the target first. */
-  private grantGroups(target: string | undefined): { label: string; entries: Listed[] }[] {
+  /** The sessions with grants that are listed, each with its separator, the target first. */
+  private grantGroups(target: string | undefined): GrantGroup[] {
     const { store, grants } = this.deps;
     const ids =
       target === undefined
@@ -207,7 +234,7 @@ export class ApprovalsList implements vscode.Disposable {
                 count,
               )
             : t('Allowed for session: {0} ({1})', title, count);
-      return [{ label, entries }];
+      return [{ sessionID: id, label, title, entries }];
     });
   }
 
@@ -222,11 +249,13 @@ export class ApprovalsList implements vscode.Disposable {
     }
   }
 
-  private items(saved: Saved, groups: { label: string; entries: Listed[] }[]): Item[] {
+  private items(saved: Saved, groups: GrantGroup[]): Item[] {
     const remove = { iconPath: new vscode.ThemeIcon('trash'), tooltip: t('Remove') };
     const entry = (listed: Listed): Item => ({
       ...entryText(listed, t, (ms) => this.time(ms)),
+      key: listed.key,
       entry: listed,
+      entries: [listed],
       buttons: [remove],
     });
     const items: Item[] = [];
@@ -243,16 +272,24 @@ export class ApprovalsList implements vscode.Disposable {
     }
     for (const group of groups) {
       items.push({ kind: vscode.QuickPickItemKind.Separator, label: group.label });
+      // #137: all grants of the session at once, behind the same modal.
+      items.push({
+        label: `$(close-all) ${
+          group.entries.length === 1
+            ? t('Revoke the grant of {0}', group.title)
+            : t('Revoke all {0} grants of {1}', group.entries.length, group.title)
+        }`,
+        key: `all\u0000${group.sessionID}`,
+        entries: group.entries,
+        alwaysShow: true,
+        buttons: [remove],
+      });
       items.push(...group.entries.map(entry));
     }
     return items;
   }
 
-  private present(
-    target: string | undefined,
-    first: Saved,
-    firstGroups: { label: string; entries: Listed[] }[],
-  ): void {
+  private present(target: string | undefined, first: Saved, firstGroups: GrantGroup[]): void {
     this.shown?.dispose();
     const pick = vscode.window.createQuickPick<Item>();
     const removeAll = { iconPath: new vscode.ThemeIcon('clear-all'), tooltip: t('Remove all') };
@@ -267,12 +304,10 @@ export class ApprovalsList implements vscode.Disposable {
     const entries = () => [...saved.entries, ...groups.flatMap((group) => group.entries)];
     /** Shows the entries again, keeping the selection of those still listed. */
     const render = () => {
-      const selected = new Set(pick.selectedItems.map((item) => item.entry?.key));
+      const selected = new Set(pick.selectedItems.map((item) => item.key));
       const items = this.items(saved, groups);
       pick.items = items;
-      pick.selectedItems = items.filter(
-        (item) => item.entry !== undefined && selected.has(item.entry.key),
-      );
+      pick.selectedItems = items.filter((item) => item.key !== undefined && selected.has(item.key));
     };
     render();
     let generation = 0;
@@ -283,7 +318,8 @@ export class ApprovalsList implements vscode.Disposable {
         timer = undefined;
         const mine = ++generation;
         void this.loadSaved(target).then((next) => {
-          if (mine !== generation || this.shown?.pick !== pick) return;
+          // A later reload, a closed list or a removal that started meanwhile: this one is stale.
+          if (mine !== generation || this.shown?.pick !== pick || this.removing) return;
           // A failed reload keeps what is listed: nothing listed is removed unseen.
           if (next.problem === undefined) {
             saved = next;
@@ -292,20 +328,20 @@ export class ApprovalsList implements vscode.Disposable {
         });
       }, RELOAD_DELAY_MS);
     };
-    const run = (listed: readonly Listed[]) => {
+    const run = (listed: readonly Listed[], all = false) => {
       if (listed.length === 0) return;
       pick.hide();
-      void this.remove(target, saved.projectID, listed);
+      void this.remove(target, saved.projectID, listed, all);
     };
     const subscriptions = [
       pick.onDidTriggerItemButton((event) => {
-        if (event.item.entry) run([event.item.entry]);
+        run(event.item.entries ?? []);
       }),
       pick.onDidTriggerButton((button) => {
-        if (button === removeAll) run(entries());
+        if (button === removeAll) run(entries(), true);
       }),
       pick.onDidAccept(() => {
-        run(pick.selectedItems.flatMap((item) => (item.entry ? [item.entry] : [])));
+        run(pick.selectedItems.flatMap((item) => item.entries ?? []));
       }),
       this.deps.grants.onDidChange(() => {
         groups = this.grantGroups(target);
@@ -334,19 +370,39 @@ export class ApprovalsList implements vscode.Disposable {
 
   /**
    * Removes the entries after a modal naming the count: the grants at once, the saved approvals
-   * with progress and Cancel. Then the outcome, and the list again.
+   * with progress and Cancel. Then the outcome, and the list again. `all`: the title button, which
+   * takes the entries the filter hides too.
    */
   private async remove(
     target: string | undefined,
     projectID: string | undefined,
     listed: readonly Listed[],
+    all: boolean,
+  ): Promise<void> {
+    if (this.busy()) return;
+    this.removing = true;
+    try {
+      await this.removeConfirmed(projectID, listed, all);
+    } finally {
+      this.removing = false;
+    }
+    await this.show(target, { quietIfEmpty: true });
+  }
+
+  private async removeConfirmed(
+    projectID: string | undefined,
+    listed: readonly Listed[],
+    all: boolean,
   ): Promise<void> {
     const { log, grants } = this.deps;
     const removal = removalOf(listed);
     const total = removal.saved.length + removal.grantCount;
     const confirm = t('Remove');
+    const phrase = removalPhrase(removal, t);
     const answer = await vscode.window.showWarningMessage(
-      t('Remove {0}?', removalPhrase(removal, t)),
+      all
+        ? t('Remove all listed entries, also those the filter hides: {0}?', phrase)
+        : t('Remove {0}?', phrase),
       {
         modal: true,
         detail: t(
@@ -355,22 +411,14 @@ export class ApprovalsList implements vscode.Disposable {
       },
       confirm,
     );
-    if (answer !== confirm) {
-      await this.show(target, { quietIfEmpty: true });
-      return;
-    }
+    if (answer !== confirm) return;
     let revoked = 0;
     for (const [sessionID, removals] of removal.grants) {
       revoked += grants.revoke(sessionID, removals);
     }
     let outcome: RemoveOutcome = { removed: [], failed: [], cancelled: [] };
     if (removal.saved.length > 0) {
-      this.removing = true;
-      try {
-        outcome = await this.removeSaved(removal.saved);
-      } finally {
-        this.removing = false;
-      }
+      outcome = await this.removeSaved(removal.saved);
       const failed = outcome.failed.slice(0, 20).map((failure) => `${failure.id} ${failure.type}`);
       log.info(
         `Removed ${String(outcome.removed.length)} of ${String(removal.saved.length)} saved approvals of project ${projectID ?? '?'}; ${String(outcome.failed.length)} failed, ${String(outcome.cancelled.length)} cancelled${failed.length > 0 ? ` (${failed.join(', ')})` : ''}`,
@@ -383,7 +431,6 @@ export class ApprovalsList implements vscode.Disposable {
     } else {
       void vscode.window.showInformationMessage(text);
     }
-    await this.show(target, { quietIfEmpty: true });
   }
 
   private removeSaved(ids: readonly string[]): Promise<RemoveOutcome> {
@@ -412,11 +459,6 @@ export class ApprovalsList implements vscode.Disposable {
       ),
     );
   }
-}
-
-function errorName(error: unknown): string {
-  if (error instanceof Error) return (error as Error & { type?: string }).type ?? error.name;
-  return 'Error';
 }
 
 /** Registers `opencode.approvals.show`. */

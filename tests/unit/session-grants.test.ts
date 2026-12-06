@@ -1017,5 +1017,41 @@ describe('Allow for this session: the broker, the grants and the automatic repli
       expect(grants.count('ses_a')).toEqual({ actions: 50, patterns: 5_000 });
       expect(parseGrants(saved)).toHaveLength(50);
     });
+
+    it('a revoke keeps the order of eviction: the session granted to longest ago still goes first', () => {
+      const many = Array.from({ length: MAX_GRANT_SESSIONS + 1 }, (_, i) =>
+        session(`ses_${String(i)}`),
+      );
+      snapshot(many);
+      saved = Array.from({ length: MAX_GRANT_SESSIONS }, (_, i) =>
+        grant(`ses_${String(i)}`, 'shell', ['ls *', 'pwd']),
+      );
+      startAll();
+      // Revoking a pattern of the oldest is no new grant: it does not move to the end.
+      expect(grants.revoke('ses_0', [{ action: 'shell', patterns: ['pwd'] }])).toBe(1);
+      expect(grants.sessionIDs.at(-1)).toBe('ses_0');
+      expect(grants.grant(`ses_${String(MAX_GRANT_SESSIONS)}`, 'shell', ['ls *'])).toEqual({
+        ok: true,
+      });
+      expect(grants.count('ses_0')).toEqual({ actions: 0, patterns: 0 });
+      expect(grants.count('ses_1')).toEqual({ actions: 1, patterns: 2 });
+    });
+
+    it('tells its listeners of a session that ended, so an open list drops its group', () => {
+      snapshot(sessions());
+      saved = [grant('ses_a', 'shell', ['ls *']), grant('ses_b', 'shell', ['ls *'])];
+      startAll();
+      const changed: string[] = [];
+      grants.onDidChange((id) => changed.push(id));
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+      expect(changed).toEqual(['ses_a']);
+      expect(grants.sessionIDs).toEqual(['ses_b']);
+      // A resync without ses_b: it goes too.
+      snapshot([session('ses_c')]);
+      expect(changed).toEqual(['ses_a', 'ses_b']);
+      // Nothing dropped: no call.
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+      expect(changed).toEqual(['ses_a', 'ses_b']);
+    });
   });
 });

@@ -19,6 +19,9 @@ interface Item {
   kind?: number;
   buttons?: unknown[];
   entry?: { kind: string; key: string };
+  entries?: unknown[];
+  key?: string;
+  alwaysShow?: boolean;
 }
 
 const flush = async (times = 20) => {
@@ -33,6 +36,27 @@ const saved = (i: number, project = 'prj_a', resource = `cmd${String(i)} *`): Js
   time: { created: Date.UTC(2026, 11, 6, 9, 41) + i, updated: 0 },
 });
 
+const SESSIONS: Json[] = [
+  { id: 'ses_a', projectID: 'prj_a', title: 'Alpha', time: { created: 1, updated: 1 } },
+  {
+    id: 'ses_c',
+    projectID: 'prj_a',
+    parentID: 'ses_a',
+    agent: 'explore',
+    title: 'Child',
+    time: { created: 2, updated: 2 },
+  },
+  { id: 'ses_b', title: '$(zap) Beta ‮', time: { created: 3, updated: 3 } },
+];
+
+const ev = (type: string, data: Json) => ({
+  type,
+  id: `evt_${type}`,
+  created: 5,
+  data,
+  raw: {},
+});
+
 describe('opencode.approvals.show (SPEC-PERM-09)', () => {
   let store: SessionStore;
   let grants: SessionGrants;
@@ -44,6 +68,17 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
   let fail: (id: string) => Error | undefined;
   let active: string | undefined;
   let disposables: { dispose(): void }[];
+
+  /** A snapshot of the sessions: at the start, and a resync. */
+  const resync = () =>
+    store.applySnapshot({
+      sessions: SESSIONS,
+      active: {},
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
 
   const log = {
     debug: (message: string) => lines.push(`debug ${message}`),
@@ -100,25 +135,7 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
     fail = () => undefined;
     active = undefined;
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
-    store.applySnapshot({
-      sessions: [
-        { id: 'ses_a', projectID: 'prj_a', title: 'Alpha', time: { created: 1, updated: 1 } },
-        {
-          id: 'ses_c',
-          projectID: 'prj_a',
-          parentID: 'ses_a',
-          agent: 'explore',
-          title: 'Child',
-          time: { created: 2, updated: 2 },
-        },
-        { id: 'ses_b', title: '$(zap) Beta ‮', time: { created: 3, updated: 3 } },
-      ],
-      active: {},
-      permissions: [],
-      forms: [],
-      messages: new Map(),
-      inbox: new Map(),
-    });
+    resync();
     let state: unknown = [
       { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *'] },
       { sessionID: 'ses_c', action: 'read', patterns: ['*'] },
@@ -174,8 +191,10 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
       'cmd2 *',
       'cmd1 *',
       '-- Allowed for this session: Alpha (1)',
+      '$(close-all) Revoke the grant of Alpha',
       'npm test *',
       '-- Allowed for subagent explore: Child (1)',
+      '$(close-all) Revoke the grant of Child',
       '$(warning) *',
     ]);
     const [first] = entries(pick);
@@ -197,10 +216,13 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
       'cmd2 *',
       'cmd1 *',
       '-- Allowed for session: \\$(zap) Beta \\u{202E} (1)',
+      '$(close-all) Revoke the grant of \\$(zap) Beta \\u{202E}',
       '\\$(x) ls *',
       '-- Allowed for session: Child (1)',
+      '$(close-all) Revoke the grant of Child',
       '$(warning) *',
       '-- Allowed for session: Alpha (1)',
+      '$(close-all) Revoke the grant of Alpha',
       'npm test *',
     ]);
   });
@@ -293,7 +315,9 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
     await run('ses_a');
     lastPick().triggerButton(lastPick().buttons[0]);
     await flush();
-    expect(mock.notifications[0]?.message).toBe('Remove 2 saved approvals and 2 session grants?');
+    expect(mock.notifications[0]?.message).toBe(
+      'Remove all listed entries, also those the filter hides: 2 saved approvals and 2 session grants?',
+    );
     expect(client?.removed).toEqual([]);
     expect(grants.list('ses_a')).toHaveLength(1);
     expect(picks()).toHaveLength(2);
@@ -324,7 +348,7 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
       { timeout: 5000 },
     );
     expect(mock.notifications[0]?.message).toBe(
-      'Remove 2000 saved approvals and 2 session grants?',
+      'Remove all listed entries, also those the filter hides: 2000 saved approvals and 2 session grants?',
     );
     const progress = mock.progress[0];
     expect(progress?.options).toMatchObject({
@@ -423,5 +447,154 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
     await run('ses_a');
     expect(picks()[0]?.disposed).toBe(true);
     expect(picks()[1]?.visible).toBe(true);
+  });
+
+  it('revokes all grants of a session (#137): no item for 0 grants, one for 1, and 10,000 at once behind the modal', async () => {
+    modal('Remove');
+    grants.revoke('ses_c', grants.list('ses_c'));
+    await run('ses_a');
+    let pick = lastPick();
+    const revokeItems = () => pick.items.filter((item) => item.label.includes('Revoke'));
+    expect(revokeItems().map((item) => item.label)).toEqual([
+      '$(close-all) Revoke the grant of Alpha',
+    ]);
+    expect(revokeItems()[0]?.alwaysShow).toBe(true);
+    // 1: selected and Enter.
+    pick.selectedItems = revokeItems();
+    pick.accept();
+    await flush();
+    expect(mock.notifications[0]?.message).toBe('Remove 1 session grant?');
+    expect(grants.list('ses_a')).toEqual([]);
+    expect(client?.removed).toEqual([]);
+    expect(mock.notifications.at(-1)?.message).toBe('1 removed.');
+    // 10,000: 50 actions of 200 patterns, with the item's button.
+    const patterns = Array.from({ length: 200 }, (_, p) => `p${String(p)}`);
+    for (let a = 0; a < 50; a++) {
+      expect(grants.grant('ses_a', `tool${String(a)}`, patterns)).toEqual({ ok: true });
+    }
+    await run('ses_a');
+    pick = lastPick();
+    expect(labels(pick)).toContain('-- Allowed for this session: Alpha (10000)');
+    const [all] = revokeItems();
+    if (!all) throw new Error('no item');
+    expect(all.label).toBe('$(close-all) Revoke all 10000 grants of Alpha');
+    pick.triggerItemButton(all, all.buttons?.[0]);
+    await flush();
+    expect(mock.notifications.at(-2)?.message).toBe('Remove 10000 session grants?');
+    expect(mock.notifications.at(-1)?.message).toBe('10000 removed.');
+    expect(grants.list('ses_a')).toEqual([]);
+    expect(client?.removed).toEqual([]);
+  });
+
+  it('an unknown project, or one that is no plain ID: says so, asks for nothing, lists the grants', async () => {
+    projectOf.mockResolvedValueOnce(undefined);
+    await run();
+    expect(savedApprovals).not.toHaveBeenCalled();
+    expect(mock.notifications.at(-1)).toMatchObject({
+      kind: 'warning',
+      message: 'The project of this workspace is not known: its saved approvals are not listed.',
+    });
+    expect(labels(lastPick())[0]).toBe('-- Allowed for session: \\$(zap) Beta \\u{202E} (1)');
+    projectOf.mockResolvedValueOnce('../prj a');
+    await run();
+    expect(savedApprovals).not.toHaveBeenCalled();
+    expect(mock.notifications.at(-1)?.message).toBe(
+      'The project of this workspace is not known: its saved approvals are not listed.',
+    );
+    expect(lines.join('\n')).not.toContain('../prj');
+  });
+
+  it('a server error in the warning: no link, no hidden character, at most 200 characters, a plain type', async () => {
+    savedApprovals.mockRejectedValueOnce(
+      new OpenCodeError(500, 'Bad\nType', `[x](command:y)\n\u202E${'a'.repeat(10_000)}`, undefined),
+    );
+    await run('ses_a');
+    expect(mock.notifications.at(-1)?.message).toBe(
+      `The saved approvals of the project could not be loaded: ［x］(command:y)\\n\\u{202E}${'a'.repeat(176)}… (Error)`,
+    );
+    expect(lines).toContain('warn Could not list the saved approvals: Error');
+  });
+
+  it('while a removal runs, from its modal on: no list opens, also one that was loading', async () => {
+    let answer: (value: string | undefined) => void = () => undefined;
+    mock.answer = (message, items) =>
+      items.includes('Remove')
+        ? new Promise<string | undefined>((resolve) => {
+            answer = resolve;
+          })
+        : undefined;
+    await run('ses_a');
+    const first = lastPick();
+    // A second list is loading when the removal starts.
+    let loaded: (value: Json[]) => void = () => undefined;
+    savedApprovals.mockImplementationOnce(
+      () =>
+        new Promise<Json[]>((resolve) => {
+          loaded = resolve;
+        }),
+    );
+    const loading = run('ses_a');
+    first.triggerButton(first.buttons[0]);
+    await flush();
+    loaded([]);
+    await loading;
+    await run('ses_a');
+    const busy = 'Saved approvals are being removed. Open the list again when that is done.';
+    expect(mock.notifications.filter((note) => note.message === busy)).toHaveLength(2);
+    expect(picks()).toHaveLength(1);
+    answer('Remove');
+    await vi.waitFor(
+      () => {
+        expect(mock.notifications.at(-1)?.message).toBe('4 removed.');
+      },
+      { timeout: 5000 },
+    );
+    await flush();
+    await run('ses_a');
+    expect(mock.notifications.at(-1)?.message).toBe(
+      'There are no saved approvals for this project and no session grants.',
+    );
+  });
+
+  it('while open: a resync reloads, a failed reload keeps the list, a stale reload is dropped', async () => {
+    vi.useFakeTimers();
+    await run('ses_a');
+    const pick = lastPick();
+    list = [...list, saved(7)];
+    resync();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(labels(pick)[0]).toBe('-- Saved for this project (3)');
+    // A failed reload: what is listed stays, nothing is said.
+    savedApprovals.mockRejectedValueOnce(new Error('down'));
+    list = [saved(8)];
+    resync();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(labels(pick)[0]).toBe('-- Saved for this project (3)');
+    expect(mock.notifications).toEqual([]);
+    // A reload that ends after a later one is dropped.
+    let late: (value: Json[]) => void = () => undefined;
+    savedApprovals.mockImplementationOnce(
+      () =>
+        new Promise<Json[]>((resolve) => {
+          late = resolve;
+        }),
+    );
+    resync();
+    await vi.advanceTimersByTimeAsync(1100);
+    list = [saved(1), saved(2), saved(5), saved(6)];
+    resync();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(labels(pick)[0]).toBe('-- Saved for this project (4)');
+    late([saved(1)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(labels(pick)[0]).toBe('-- Saved for this project (4)');
+  });
+
+  it('a session that ends while the list is open loses its group', async () => {
+    await run('ses_a');
+    expect(labels(lastPick())).toContain('-- Allowed for subagent explore: Child (1)');
+    store.applyEvent(ev('session.deleted', { sessionID: 'ses_c' }));
+    expect(labels(lastPick()).some((label) => label.includes('Child'))).toBe(false);
+    expect(labels(lastPick())).toContain('-- Allowed for this session: Alpha (1)');
   });
 });

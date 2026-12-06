@@ -450,16 +450,18 @@ export class SessionGrants {
     // A resync: what is kept for a session missing from OpenCode's list is over. An event: a
     // session that is gone (deleted).
     const ids = change.reset ? [...this.grants.keys()] : [...change.sessionIDs];
-    let gone = 0;
+    const gone: string[] = [];
     for (const id of ids) {
       if (this.grants.has(id) && !store.session(id)) {
         this.grants.delete(id);
-        gone++;
+        gone.push(id);
       }
     }
-    if (gone === 0) return;
-    this.deps.log.debug(`Dropped the session grants of ${String(gone)} sessions that ended`);
+    if (gone.length === 0) return;
+    this.deps.log.debug(`Dropped the session grants of ${String(gone.length)} sessions that ended`);
     this.changed();
+    // An open list of the grants (SPEC-PERM-09) shows them no longer.
+    for (const id of gone) for (const listener of [...this.listeners]) listener(id);
   }
 
   /** A new version for the kept checks, and the workspace state. */
