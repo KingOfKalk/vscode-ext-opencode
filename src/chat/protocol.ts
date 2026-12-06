@@ -1615,7 +1615,8 @@ export const WEBVIEW_ACTIONS = {
   },
   /**
    * The `...` button of the header (SPEC-SES-02, decision 7.1): a Quick Pick of the session
-   * actions, which runs the commands Rename, Compact and Delete.
+   * actions, which runs the commands Rename, Compact, Delete and Saved approvals
+   * (`opencode.approvals.show`, SPEC-PERM-09).
    */
   sessionActions: {
     command: COMMANDS.sessionActions,

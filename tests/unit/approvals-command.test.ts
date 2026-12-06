@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { OpenCodeError } from '../../src/api/errors';
 import type { Json } from '../../src/api/json';
 import { COMMANDS } from '../../src/ids';
+import type { Logger } from '../../src/log/logger';
 import { registerApprovalsCommand } from '../../src/permissions/approvalsCommand';
 import { SessionGrants } from '../../src/permissions/grants';
+import type { SessionManager } from '../../src/sessions/manage';
+import { registerManageCommands } from '../../src/sessions/manageCommands';
 import { SessionStore } from '../../src/store/store';
 import { type FakeQuickPick, mock, QuickPickItemKind } from './vscode-mock';
 
@@ -235,6 +238,106 @@ describe('opencode.approvals.show (SPEC-PERM-09)', () => {
     );
     await run('ses_unknown');
     expect(picks()).toHaveLength(2);
+  });
+
+  describe('the entry "Saved approvals..." of the chat header menu (#178)', () => {
+    /** The menu of the `...` button with its entry chosen: the command and ID it runs. */
+    async function chooseInMenu(sessionID: string): Promise<void> {
+      const manage = registerManageCommands({
+        manager: {
+          plan: (id: string) =>
+            store.session(id) ? { title: id, children: 0, busy: false } : undefined,
+        } as unknown as SessionManager,
+        compact: () => Promise.resolve({ ok: true }),
+        logger: log as unknown as Logger,
+        rows: () => [],
+        activeSessionID: () => undefined,
+        selectedSessionID: () => undefined,
+        closeChats: () => undefined,
+      });
+      disposables.push(...manage);
+      mock.pick = (items) =>
+        (items as { label: string }[]).find((item) => item.label.includes('Saved approvals...'));
+      mock.executed.length = 0;
+      await mock.commands.get(COMMANDS.sessionActions)?.(sessionID);
+      // What VS Code does with the picked entry: runs its command with the session ID.
+      expect(mock.executed).toEqual([[COMMANDS.approvalsShow, sessionID]]);
+      await run(...(mock.executed[0]?.slice(1) ?? []));
+    }
+
+    it('opens the list for the session of the chat: its grants and the saved approvals of its project', async () => {
+      await chooseInMenu('ses_a');
+      expect(labels(lastPick())).toEqual([
+        '-- Saved for this project (2)',
+        'cmd2 *',
+        'cmd1 *',
+        '-- Allowed for this session: Alpha (1)',
+        '$(close-all) Revoke the grant of Alpha',
+        'npm test *',
+        '-- Allowed for subagent explore: Child (1)',
+        '$(close-all) Revoke the grant of Child',
+        '$(warning) *',
+      ]);
+    });
+
+    it('0, 1 and many grants, 0, 1 and many saved approvals: each group counted, no empty group', async () => {
+      const cases = [0, 1, 30, 1000];
+      for (const grantCount of cases) {
+        for (const savedCount of cases) {
+          for (const id of ['ses_a', 'ses_b', 'ses_c']) grants.revoke(id, grants.list(id));
+          // At most 200 patterns per action: 1000 grants are five actions.
+          for (let i = 0; i < grantCount; i += 200) {
+            const batch = Array.from(
+              { length: Math.min(200, grantCount - i) },
+              (_, p) => `g${String(i + p)} *`,
+            );
+            expect(grants.grant('ses_a', `tool${String(i)}`, batch)).toEqual({ ok: true });
+          }
+          list = Array.from({ length: savedCount }, (_, i) => saved(i + 1));
+          mock.notifications.length = 0;
+          picks().length = 0;
+          await chooseInMenu('ses_a');
+          const name = `${String(grantCount)} grants, ${String(savedCount)} saved`;
+          if (grantCount === 0 && savedCount === 0) {
+            expect(picks(), name).toEqual([]);
+            expect(mock.notifications.at(-1)?.message, name).toBe(
+              'There are no saved approvals for this project and no session grants.',
+            );
+            continue;
+          }
+          const shown = labels(lastPick());
+          expect(
+            shown.filter((label) => label.startsWith('-- Saved')),
+            name,
+          ).toEqual(savedCount === 0 ? [] : [`-- Saved for this project (${String(savedCount)})`]);
+          expect(
+            shown.filter((label) => label.startsWith('-- Allowed')),
+            name,
+          ).toEqual(
+            grantCount === 0 ? [] : [`-- Allowed for this session: Alpha (${String(grantCount)})`],
+          );
+          expect(entries(lastPick()), name).toHaveLength(savedCount + grantCount);
+        }
+      }
+    });
+
+    it('works without a connection: the warning, and the grants are still listed', async () => {
+      client = undefined;
+      await chooseInMenu('ses_a');
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'warning',
+        message: 'OpenCode is not connected: the saved approvals of the project are not listed.',
+      });
+      expect(labels(lastPick())).toEqual([
+        '-- Allowed for this session: Alpha (1)',
+        '$(close-all) Revoke the grant of Alpha',
+        'npm test *',
+        '-- Allowed for subagent explore: Child (1)',
+        '$(close-all) Revoke the grant of Child',
+        '$(warning) *',
+      ]);
+      expect(savedApprovals).not.toHaveBeenCalled();
+    });
   });
 
   it('0 entries: says so and opens nothing; not connected: says that', async () => {
