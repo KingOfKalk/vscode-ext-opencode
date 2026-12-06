@@ -115,11 +115,10 @@ describe('the slash commands of the input box (SPEC-CHAT-08, #170)', () => {
       'chat.approval',
     ]);
     expect(button()?.getAttribute('aria-label')).toBe('Slash Commands');
-    expect(
-      button()
-        ?.querySelector('[data-oc-id="chat.commands-button-label"]')
-        ?.getAttribute('aria-hidden'),
-    ).toBe('true');
+    // The `/` is the text it shows (axe checks its contrast); the name is the label's.
+    expect(button()?.querySelector('[data-oc-id="chat.commands-button-label"]')?.textContent).toBe(
+      '/',
+    );
     await act(() => {
       button()?.click();
     });

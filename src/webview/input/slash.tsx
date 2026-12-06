@@ -137,7 +137,7 @@ export function SlashButton({
         if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.slashCommands);
       }}
     >
-      <span {...elementProps('chat.commands-button-label')} aria-hidden="true">
+      <span {...elementProps('chat.commands-button-label')}>
         /
       </span>
     </button>

@@ -599,7 +599,7 @@ The commands of the input box (SPEC-CHAT-08, #170): `/` at the very start of the
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.commands-button` | Slash commands | input controls, after the `+`, of a known session of a host that sends the commands | "Slash Commands": runs `opencode.chat.slashCommands`, which puts `/` at the start of the draft (`/ ` before a text; a draft that starts with a command keeps it) and opens the list | – |
-| `chat.commands-button-label` | Slash commands label | slash commands | the `/`, hidden from screen readers | – |
+| `chat.commands-button-label` | Slash commands label | slash commands | the `/` it shows; screen readers hear the name of the button, "Slash Commands" | – |
 
 ### Completion popup
 
