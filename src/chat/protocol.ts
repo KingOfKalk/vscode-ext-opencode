@@ -319,7 +319,7 @@ export interface ChatStrings {
   thinkingNow: string;
   /** "Thought": a reasoning part that ended, its duration unknown. */
   thought: string;
-  /** "Thought for {0}": a reasoning part that ended, {0} its duration ("4.2 s"). */
+  /** "Thought for {0}": no longer shown since issue 203 (the duration is at the right end of the row); still sent for an older webview. */
   thoughtFor: string;
   /** A part of a type the chat editor does not know: "Unknown content: {0}" (SPEC-API-08). */
   unknownPart: string;
@@ -545,7 +545,7 @@ export interface MetricsStrings {
   cost: string;
   /** "{0} of {1} tokens": the context used and the context window of the model. */
   contextOf: string;
-  /** "{0} in" and "{0} out": the input and output tokens in the collapsed footer. */
+  /** "{0} in" and "{0} out": no longer shown since issue 203 (the details panel lists the token kinds); still sent for an older webview. */
   tokensIn: string;
   tokensOut: string;
   /** "Answer metrics": the accessible name of the footer and its toggle. */

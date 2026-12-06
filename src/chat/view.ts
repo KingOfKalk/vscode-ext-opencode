@@ -697,6 +697,21 @@ function viewPart(
   }
 }
 
+/** The latest time any part of the message started, ran or ended; none if no part has one. */
+function lastPartTime(message: AssistantMessage): number | undefined {
+  let latest: number | undefined;
+  const see = (at: number | undefined) => {
+    if (at !== undefined && at > 0 && (latest === undefined || at > latest)) latest = at;
+  };
+  for (const part of message.parts) {
+    if (part.kind === 'unknown') continue;
+    see(part.time?.created);
+    see(part.time?.completed);
+    if (part.kind === 'tool') see(part.time.ran);
+  }
+  return latest;
+}
+
 /**
  * What a step used and took (SPEC-CHAT-15): its model, its start and, once it ended, its first
  * output, its end, its tokens and its cost. Undefined when it knows none of them. What changes
@@ -709,6 +724,12 @@ function viewStep(message: AssistantMessage): ViewStep | undefined {
   if (message.complete) {
     if (message.time.firstToken !== undefined) step.firstToken = message.time.firstToken;
     if (message.time.completed !== undefined) step.completed = message.time.completed;
+  } else if (message.incomplete) {
+    // The instance ended first (SPEC-API-09): no end was saved, so the answer ends with its last
+    // part, else with the step's start (issue 203): its time is always the last of the answer.
+    const ended =
+      lastPartTime(message) ?? (message.time.created > 0 ? message.time.created : undefined);
+    if (ended !== undefined) step.completed = ended;
   }
   if (message.tokens) step.tokens = viewTokens(message.tokens);
   if (message.cost !== undefined) step.cost = message.cost;

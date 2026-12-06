@@ -108,7 +108,7 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'metrics',
-    state: 'two answers with their times; the footer of the last one open',
+    state: 'two answers with their times and status rows, the last one stopped; its details open',
     steps: states.METRICS,
     scope: 'chat.history',
   },
