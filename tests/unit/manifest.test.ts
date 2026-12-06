@@ -184,6 +184,9 @@ describe('commands', () => {
       ['opencode.pending.submitForm', 'Submit Answers', 'OpenCode'],
       ['opencode.pending.dismissForm', 'Dismiss Question', 'OpenCode'],
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
+      ['opencode.session.selectModel', 'Select Model', 'OpenCode'],
+      ['opencode.session.selectAgent', 'Select Agent', 'OpenCode'],
+      ['opencode.session.cycleAgent', 'Switch to Next Agent', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
     ]);
@@ -211,6 +214,9 @@ describe('commands', () => {
       { command: COMMANDS.pendingSubmitForm, when: inChat },
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
+      { command: COMMANDS.sessionSelectModel, when: inChat },
+      { command: COMMANDS.sessionSelectAgent, when: inChat },
+      { command: COMMANDS.sessionCycleAgent, when: inChat },
       { command: COMMANDS.chatContinueInterrupted, when: inChat },
     ]);
   });
@@ -227,13 +233,14 @@ describe('commands', () => {
     expect(continueCommand?.icon).toBe('$(debug-continue)');
   });
 
-  it('binds Enter to Send and Escape to Stop in the input box of a chat editor, and Ctrl/Cmd+Alt+P to the next pending card in a chat editor, rebindable (SPEC-SES-06)', () => {
+  it('binds Enter to Send and Escape to Stop in the input box of a chat editor, Ctrl/Cmd+Alt+P to the next pending card and Ctrl/Cmd+. to the next agent in a chat editor, rebindable (SPEC-SES-06, SPEC-CFG-07)', () => {
     const inChat = `activeWebviewPanelId == '${VIEW_TYPES.chat}'`;
     const when = `${inChat} && ${CONTEXT.chatInputFocused}`;
     expect(pkg.contributes.keybindings).toEqual([
       { command: COMMANDS.chatSend, key: 'enter', when },
       { command: COMMANDS.chatCancel, key: 'escape', when },
       { command: COMMANDS.pendingFocusNext, key: 'ctrl+alt+p', mac: 'cmd+alt+p', when: inChat },
+      { command: COMMANDS.sessionCycleAgent, key: 'ctrl+.', mac: 'cmd+.', when: inChat },
     ]);
   });
 

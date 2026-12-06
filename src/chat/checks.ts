@@ -11,7 +11,9 @@
 //    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
 //    requests of a card ("Allow all", #98) at least one, the broker answers those that are, and
 //    the confirmation that the card does not list all its commands with "Allow all" only (#135); an
-//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; a
+//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; an
+//    agent (SPEC-CFG-07) a name of at most `MAX_AGENT_NAME_LENGTH` characters, only with the agent
+//    picker's action (the host checks it against the list the picker offers); a
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
@@ -27,6 +29,7 @@ import {
   type CommandMessage,
   type FormValue,
   MAX_ANSWER_LENGTH,
+  MAX_AGENT_NAME_LENGTH,
   MAX_BLOCK_LENGTH,
   MAX_FEEDBACK_LENGTH,
   MAX_FORM_FIELDS,
@@ -237,6 +240,17 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (raw.mode !== 'asConfigured' && raw.mode !== 'unattended') return undefined;
         command.mode = raw.mode;
       }
+      if (raw.agent !== undefined) {
+        // SPEC-CFG-07: the name of an agent, at most `MAX_AGENT_NAME_LENGTH` characters.
+        if (
+          typeof raw.agent !== 'string' ||
+          raw.agent === '' ||
+          raw.agent.length > MAX_AGENT_NAME_LENGTH
+        ) {
+          return undefined;
+        }
+        command.agent = raw.agent;
+      }
       if (raw.form !== undefined) {
         if (!isId(raw.form)) return undefined;
         command.form = raw.form;
@@ -311,6 +325,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const denial = message.feedback !== undefined || message.step !== undefined;
         // The approval mode goes with the picker's option only.
         const mode = message.mode !== undefined;
+        // The agent goes with the agent picker's option only (SPEC-CFG-07).
+        const agent = message.agent !== undefined;
         // A form goes with Submit (and its answer, always) and Dismiss (and its reason, if any).
         const form = message.form !== undefined;
         const answer = message.answer !== undefined;
@@ -326,6 +342,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
               !requests)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
+          (agent && action.arg !== 'agent') ||
           (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||
           (action.arg === 'answer' && (form !== answer || reason)) ||
           (answer && action.arg !== 'answer') ||

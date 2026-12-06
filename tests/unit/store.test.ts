@@ -426,6 +426,38 @@ describe('sessions, children and deletion', () => {
     expect(store.session('ses_1')?.archived).toBe(false);
   });
 
+  it('keeps the variant of a selected model, and none for an empty one (SPEC-CFG-07)', () => {
+    apply(
+      create('ses_1'),
+      ev('session.model.selected', {
+        sessionID: 'ses_1',
+        model: { id: 'm', providerID: 'p', variant: 'high' },
+      }),
+    );
+    expect(store.session('ses_1')?.model).toEqual({ id: 'm', providerID: 'p', variant: 'high' });
+    apply(
+      ev('session.model.selected', {
+        sessionID: 'ses_1',
+        model: { id: 'm', providerID: 'p', variant: '' },
+      }),
+    );
+    expect(store.session('ses_1')?.model).toEqual({ id: 'm', providerID: 'p' });
+    apply(
+      ev('session.model.selected', {
+        sessionID: 'ses_1',
+        model: { id: 'n', providerID: 'p', variant: 7 },
+      }),
+    );
+    expect(store.session('ses_1')?.model).toEqual({ id: 'n', providerID: 'p' });
+  });
+
+  it('reports `agent.updated` as a catalog change (SPEC-CFG-07)', () => {
+    const kinds: string[][] = [];
+    store.onDidChange((change) => kinds.push([...change.kinds]));
+    apply(ev('agent.updated', {}));
+    expect(kinds.flat()).toContain('catalog');
+  });
+
   it('removes a deleted session with its messages, inbox, requests and forms', () => {
     apply(create('ses_1'), create('ses_2'), ...turn('ses_1', 'msg_a', 'Hi there'));
     apply(

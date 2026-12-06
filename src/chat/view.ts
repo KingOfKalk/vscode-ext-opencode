@@ -3,6 +3,7 @@
 // history, and the patch with what changed since the last one. No VS Code API here: the unit
 // tests drive it with a real store.
 import type { ConnectionStatus } from '../api/connection';
+import { modelLabel, type PickAgent, type PickModel } from '../api/pickers';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
 import type {
@@ -400,6 +401,27 @@ function subagentName(source: ViewSource, sessionID: string): string {
   return child?.agent || child?.title?.trim() || sessionID;
 }
 
+/**
+ * The model and the agent a session uses (SPEC-CHAT-02, SPEC-CFG-07): its own selection, else what
+ * its latest answer used; each is undefined while unknown.
+ */
+export function sessionChoice(
+  source: Pick<ViewSource, 'session' | 'messages'>,
+  sessionID: string,
+): { model?: ModelRef; agent?: string } {
+  const record = source.session(sessionID);
+  const answer = source
+    .messages(sessionID)
+    .findLast((message) => message.kind === 'assistant' && (message.model || message.agent));
+  const used = answer?.kind === 'assistant' ? answer : undefined;
+  const choice: { model?: ModelRef; agent?: string } = {};
+  const model = record?.model?.id ? record.model : used?.model?.id ? used.model : undefined;
+  if (model) choice.model = model;
+  const agent = record?.agent || used?.agent;
+  if (agent) choice.agent = agent;
+  return choice;
+}
+
 export interface SessionInput {
   sessionID: string;
   /** The session was in the store and is gone, or the instance says it does not exist. */
@@ -418,6 +440,12 @@ export interface SessionInput {
   replying?: (requestID: string) => boolean;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;
+  /** The lists of the model and agent pickers (`PickerCatalog.state`); none: no pickers (SPEC-CFG-07). */
+  pickers?: {
+    agents: readonly PickAgent[];
+    moreAgents: number;
+    models: readonly PickModel[];
+  };
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -435,16 +463,25 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
   };
   if (input.folder !== undefined) view.folder = input.folder;
   if (record && !input.deleted) {
-    // The header's "model · agent" (SPEC-CHAT-02), read-only until the pickers of v0.4.0: the
-    // session's selection, else what its latest answer used.
-    const answer = source
-      .messages(sessionID)
-      .findLast((message) => message.kind === 'assistant' && (message.model || message.agent));
-    const used = answer?.kind === 'assistant' ? answer : undefined;
-    const model = record.model?.id || used?.model?.id;
-    const agent = record.agent || used?.agent;
+    // The header's "model · agent" (SPEC-CHAT-02, SPEC-CFG-07): the session's selection, else what
+    // its latest answer used.
+    const choice = sessionChoice(source, sessionID);
+    const model = choice.model?.id;
+    const agent = choice.agent;
     if (model) view.model = model;
     if (agent) view.agent = agent;
+    // The model as it reads (its catalog name, its variant unless `default`); the ID where that is
+    // all there is. The agents the picker offers, whatever the session uses now (SPEC-CFG-07).
+    const label = modelLabel(choice.model, input.pickers?.models ?? []);
+    if (label !== undefined && label !== model) view.modelLabel = label;
+    if (input.pickers) {
+      view.agents = input.pickers.agents.map((one) =>
+        one.description === undefined
+          ? { name: one.name }
+          : { name: one.name, description: one.description },
+      );
+      if (input.pickers.moreAgents > 0) view.moreAgents = input.pickers.moreAgents;
+    }
     // SPEC-CHAT-05, -07: Send waits for the session itself only; Stop is offered while anything
     // of the tree works.
     const busy = source.serverStatus(sessionID) !== 'idle';

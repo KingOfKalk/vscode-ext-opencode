@@ -109,3 +109,20 @@
 .oc-mode-badge {
   color: var(--vscode-list-warningForeground, var(--vscode-editorWarning-foreground));
 }
+
+/*
+ * The model and the agent of the header are buttons that open the pickers (SPEC-CFG-07): the same
+ * text as before, no box, underlined on hover as a link is.
+ */
+.oc-meta-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}

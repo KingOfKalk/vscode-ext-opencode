@@ -5,6 +5,7 @@
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { AgentPicker, ModelPicker } from '../pickers';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 
@@ -48,9 +49,16 @@ export interface InputSlots {
 /** Fills the slots of the input box; `start` takes another for the tests. */
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
-/** The slots of the input box as this version fills them: the approval mode picker only. */
-export const inputSlots: SlotsFactory = ({ session, strings, api }) => ({
+/** The slots of the input box as this version fills them: the agent, model and approval pickers. */
+export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
   toolbar: {
+    // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
+    agent: session?.presence === 'known' && (
+      <AgentPicker state={state} session={session} strings={strings} api={api} />
+    ),
+    model: session?.presence === 'known' && (
+      <ModelPicker state={state} session={session} strings={strings} api={api} />
+    ),
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />

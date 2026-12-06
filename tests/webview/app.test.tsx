@@ -319,6 +319,10 @@ describe('chat editor webview', () => {
         done.add(name(button));
         // The approval mode picker only opens its list; its options run the command, below.
         if (button.getAttribute('data-oc-id') === 'chat.approval-picker') continue;
+        // So do the agent picker and the header's agent: the option of the list runs the command.
+        if (['chat.agent-picker', 'chat.agent'].includes(button.getAttribute('data-oc-id') ?? '')) {
+          continue;
+        }
         verify(button);
       }
     };
@@ -424,6 +428,37 @@ describe('chat editor webview', () => {
       },
     ]);
     seen.add(WEBVIEW_ACTIONS.setApprovalMode.command);
+    // The model and agent pickers (SPEC-CFG-07): the model button runs the host's Quick Pick, an
+    // option of the agent list runs the command with the agent, its only argument.
+    await host(
+      init({
+        session: {
+          ...init().session,
+          agent: 'build',
+          agents: [{ name: 'build' }, { name: 'plan', description: 'Plans' }],
+        },
+        messages: [],
+      }),
+    );
+    check();
+    posted = [];
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }));
+    expect(posted).toEqual([
+      { type: 'command', command: WEBVIEW_ACTIONS.selectModel.command, sessionID: 'ses_a' },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.selectModel.command);
+    posted = [];
+    fireEvent.click(screen.getByRole('button', { name: /^Agent: / }));
+    fireEvent.click(screen.getByRole('option', { name: /plan/ }));
+    expect(posted).toEqual([
+      {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.selectAgent.command,
+        sessionID: 'ses_a',
+        agent: 'plan',
+      },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.selectAgent.command);
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());
@@ -2939,6 +2974,167 @@ describe('chat editor webview', () => {
         ],
       });
       expect(polite()).toBe('Permission request for subagent src/a.ts: Withdrawn');
+    });
+  });
+
+  describe('model and agent pickers (SPEC-CFG-07, FR-CFG-01, FR-CFG-02)', () => {
+    const agentsOf = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ name: `agent-${String(index)}` }));
+    const known = (extra: Record<string, unknown> = {}) =>
+      init({
+        session: {
+          ...init().session,
+          agent: 'build',
+          model: 'm1',
+          agents: [{ name: 'build', description: 'Builds' }, { name: 'plan' }],
+          ...extra,
+        },
+        messages: [],
+      });
+    const agentPicker = () => screen.getByRole('button', { name: /^Agent: / });
+    const modelPicker = () => screen.getByRole('button', { name: /^Model: / });
+    const keys = (...names: string[]) => {
+      for (const key of names) fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    };
+    const command = (agent: string) => ({
+      type: 'command',
+      command: WEBVIEW_ACTIONS.selectAgent.command,
+      sessionID: 'ses_a',
+      agent,
+    });
+
+    it('no picker without the agent list of the host: the header stays plain text', async () => {
+      await run(
+        init({ session: { ...init().session, agent: 'build', model: 'm1' }, messages: [] }),
+      );
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Model: / })).toBeNull();
+      expect(root.querySelector('button[data-oc-id="chat.agent"]')).toBeNull();
+      expect(root.querySelector('button[data-oc-id="chat.model"]')).toBeNull();
+    });
+
+    it('two buttons that say the agent and the model as the host sends them, and that a switch applies later', async () => {
+      await run(known({ modelLabel: 'Model One (high)' }));
+      expect(agentPicker().textContent).toBe('Agent: build');
+      expect(agentPicker().getAttribute('aria-haspopup')).toBe('listbox');
+      expect(agentPicker().getAttribute('aria-expanded')).toBe('false');
+      expect(agentPicker().title).toBe('Applies from the next model step.');
+      expect(modelPicker().textContent).toBe('Model: Model One (high)');
+      expect(modelPicker().title).toContain('Applies from the next model step.');
+      // A session without a model or an agent yet: the default.
+      await host(known({ agent: undefined, model: undefined }));
+      expect(agentPicker().textContent).toBe('Agent: Default agent');
+      expect(modelPicker().textContent).toBe('Model: Default model');
+    });
+
+    it('the model button, and the header model, run the host Quick Pick with the session', async () => {
+      await run(known());
+      posted = [];
+      fireEvent.click(modelPicker());
+      fireEvent.click(root.querySelector('button[data-oc-id="chat.model"]') as HTMLElement);
+      const expected = {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.selectModel.command,
+        sessionID: 'ses_a',
+      };
+      expect(posted).toEqual([expected, expected]);
+    });
+
+    it('the keyboard: Down opens the list on the current agent, Down and Enter choose the other; the focus returns', async () => {
+      await run(known());
+      agentPicker().focus();
+      keys('ArrowDown');
+      await act(() => undefined);
+      const list = screen.getByRole('listbox', { name: 'Agent' });
+      expect(document.activeElement).toBe(list);
+      const options = within(list).getAllByRole('option');
+      expect(options.map((option) => option.getAttribute('aria-selected'))).toEqual([
+        'true',
+        'false',
+      ]);
+      expect(options[0]?.textContent).toContain('Builds');
+      keys('ArrowDown');
+      await act(() => undefined);
+      posted = [];
+      keys('Enter');
+      await act(() => undefined);
+      expect(posted).toEqual([command('plan')]);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(document.activeElement).toBe(agentPicker());
+      // The picker shows the agent the host sends, not the one chosen.
+      expect(agentPicker().textContent).toBe('Agent: build');
+    });
+
+    it('Escape closes without choosing; a click on an option chooses it; the header agent opens the list', async () => {
+      await run(known());
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      keys('Escape');
+      await act(() => undefined);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      posted = [];
+      fireEvent.click(root.querySelector('button[data-oc-id="chat.agent"]') as HTMLElement);
+      await act(() => undefined);
+      expect(screen.getByRole('listbox', { name: 'Agent' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('option', { name: /plan/ }));
+      await act(() => undefined);
+      expect(posted).toEqual([command('plan')]);
+    });
+
+    it('with no agents (0) the picker says so and does not open; with one (1) it lists it', async () => {
+      await run(known({ agents: [] }));
+      expect(agentPicker().getAttribute('aria-disabled')).toBe('true');
+      expect(agentPicker().title).toBe('No agents available.');
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      expect(screen.queryByRole('listbox')).toBeNull();
+      await host(known({ agents: agentsOf(1) }));
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1);
+    });
+
+    it('lists 200 agents and says how many more are not shown; a name of 200 characters stays one option', async () => {
+      const long = 'n'.repeat(200);
+      await run(
+        known({ agent: long, agents: [{ name: long }, ...agentsOf(199)], moreAgents: 1000 }),
+      );
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      const list = screen.getByRole('listbox');
+      const options = within(list).getAllByRole('option');
+      expect(options).toHaveLength(200);
+      expect(options[0]?.getAttribute('aria-selected')).toBe('true');
+      expect(list.textContent).toContain('1000 more agents are not shown.');
+      keys('End');
+      await act(() => undefined);
+      expect(list.getAttribute('aria-activedescendant')).toBe(options[199]?.id);
+    });
+
+    it('closes the list when the host sends no agents any more, while it is open', async () => {
+      await run(known());
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...known().session, agents: [] },
+      });
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    it('works while a turn runs: the buttons stay enabled', async () => {
+      await run(known({ busy: true, status: 'working' }));
+      expect(agentPicker().getAttribute('aria-disabled')).toBeNull();
+      expect((agentPicker() as HTMLButtonElement).disabled).toBe(false);
+      expect((modelPicker() as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('in German', async () => {
+      const de = read('l10n/bundle.l10n.de.json');
+      await run(init({ ...known(), strings: strings(de), language: 'de' }));
+      expect(screen.getByRole('button', { name: /^Agent: / }).textContent).toBe('Agent: build');
+      expect(screen.getByRole('button', { name: /^Modell: / }).textContent).toBe('Modell: m1');
     });
   });
 

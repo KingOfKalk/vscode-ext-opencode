@@ -1,0 +1,338 @@
+// The model and agent pickers (SPEC-CFG-07, FR-CFG-01, FR-CFG-02): two buttons in the toolbar of the
+// input box, `Agent` and `Model`, and the "model · agent" of the header, which open the same pickers.
+//
+// - The agent picker is a button that opens a list of the agents above it, as the approval mode
+//   picker does (approval.tsx): `aria-haspopup="listbox"`, `aria-expanded`, a `listbox` with one
+//   `option` per agent, the current one `aria-selected`; Enter, Space, Down and Up open it, Up, Down,
+//   Home and End move, Enter and Space choose, Escape and Shift+Tab close it, Tab moves on and the
+//   list closes as the focus leaves it, a click outside closes it. Choosing runs
+//   `opencode.session.selectAgent` with the agent through the host (FR-UI-01). The list is the one
+//   the host sends (`ViewSession.agents`: primary or all, not hidden; OpenCode checks nothing, so
+//   the list is the filter). The picker shows the agent the host sends, so one that was not
+//   switched never shows as switched. It opens from the header's agent, and from the Command
+//   Palette (`run` `selectAgent`), through `ChatState.agentPickerRequest`.
+// - The model picker is a button that runs `opencode.session.selectModel`: the host shows a Quick
+//   Pick (decision 1a.1: native filter, fine with 500 models). Its text is the model as it reads
+//   (`modelLabel`: the catalog's name, the variant unless `default`).
+// A name or label from OpenCode is a text node cut by the style sheet ("…") with the whole text in
+// its tooltip: a 200 character name breaks no layout. Both buttons say that a switch applies from the
+// next model step, also while a turn runs.
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import {
+  type ChatStrings,
+  type ViewAgent,
+  type ViewSession,
+  WEBVIEW_ACTIONS,
+} from '../chat/protocol';
+import { Codicon } from './codicon';
+import { elementProps } from './elements';
+import { type ListMove, moved } from './input/keys';
+import { Listbox } from './listbox';
+import { type ChatState, format, type WebviewApi } from './state';
+
+const LIST_ID = 'oc-agent-list';
+
+/** The keys that move in the list (the shared key table of the input box, without the pages). */
+const LIST_MOVES: Record<string, ListMove> = {
+  ArrowDown: 'next',
+  ArrowUp: 'previous',
+  Home: 'first',
+  End: 'last',
+};
+
+/** The DOM `id` of an option: the agent names are no `id`s, so the position stands for one. */
+const optionId = (agent: ViewAgent, agents: readonly ViewAgent[]) =>
+  `oc-agent-option-${String(agents.indexOf(agent))}`;
+
+interface PickerProps {
+  state: ChatState;
+  session: ViewSession;
+  strings: ChatStrings;
+  api: WebviewApi;
+}
+
+/** The agent picker of the input toolbar; nothing while the host sends no agents or no strings. */
+export function AgentPicker({ state, session, strings, api }: PickerProps) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const agents = session.agents;
+  const request = state.agentPickerRequest.value;
+  const seen = useRef(request);
+  const strs = strings.pickers;
+  const current = session.agent;
+  const none = agents !== undefined && agents.length === 0;
+  // The list takes the focus when it opens.
+  useLayoutEffect(() => {
+    if (open) list.current?.focus();
+  }, [open]);
+  // A click outside the picker closes the list.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && root.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, [open]);
+  // The header's agent or the Command Palette asks for the list (not on the first render).
+  useEffect(() => {
+    if (request === seen.current) return;
+    seen.current = request;
+    if (agents === undefined || none) {
+      button.current?.focus();
+      return;
+    }
+    setActive(
+      Math.max(
+        0,
+        agents.findIndex((agent) => agent.name === current),
+      ),
+    );
+    setOpen(true);
+  }, [request, agents, none, current]);
+  // The list went (an update without agents) while open: closed.
+  useEffect(() => {
+    if (open && (agents === undefined || none)) setOpen(false);
+  }, [open, agents, none]);
+  if (agents === undefined || strs === undefined) return null;
+  const show = () => {
+    if (none) return;
+    setActive(
+      Math.max(
+        0,
+        agents.findIndex((agent) => agent.name === current),
+      ),
+    );
+    setOpen(true);
+  };
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  const choose = (agent: ViewAgent | undefined) => {
+    close();
+    if (agent === undefined) return;
+    // Also the agent it shows: the host compares nothing, a switch to the same agent is a switch.
+    api.postMessage({
+      type: 'command',
+      command: WEBVIEW_ACTIONS.selectAgent.command,
+      sessionID: session.id,
+      agent: agent.name,
+    });
+  };
+  const label = current ?? strs.noAgent;
+  const hint = none ? strs.noAgents : strs.appliesLater;
+  return (
+    <div {...elementProps('chat.agent-select')} ref={root} class="oc-picker">
+      <button
+        {...elementProps('chat.agent-picker', open ? 'expanded' : undefined)}
+        ref={button}
+        class="oc-picker-button"
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open ? 'true' : 'false'}
+        aria-controls={open ? LIST_ID : undefined}
+        aria-disabled={none ? 'true' : undefined}
+        title={hint}
+        onClick={() => (open ? close() : show())}
+        onKeyDown={(event) => {
+          if (open) return;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            show();
+          }
+        }}
+      >
+        <Codicon id="chat.agent-picker-icon" name="hubot" />
+        <span {...elementProps('chat.agent-picker-text')} class="oc-picker-text">
+          {format(strs.agentCurrent, label)}
+        </span>
+        <Codicon id="chat.agent-picker-chevron-icon" name="chevron-down" />
+      </button>
+      {open && (
+        <Listbox
+          ids={{ list: 'chat.agent-list', option: 'chat.agent-option' }}
+          id={LIST_ID}
+          label={strings.agent}
+          listClass="oc-dropdown oc-listbox oc-picker-list"
+          optionClass="oc-listbox-option oc-picker-option"
+          groups={[{ key: 'agents', options: agents }]}
+          active={active}
+          optionId={(agent) => optionId(agent, agents)}
+          keyOf={(agent) => agent.name}
+          selected={(agent) => agent.name === current}
+          onHover={setActive}
+          onChoose={(index) => choose(agents[index])}
+          footer={
+            session.moreAgents !== undefined && session.moreAgents > 0
+              ? {
+                  id: 'chat.agent-more',
+                  children: format(strs.moreAgents, String(session.moreAgents)),
+                }
+              : undefined
+          }
+          focus={{
+            ref: list,
+            onKeyDown: (event) => {
+              switch (event.key) {
+                case 'ArrowDown':
+                case 'ArrowUp':
+                case 'Home':
+                case 'End':
+                  setActive((index) =>
+                    moved(LIST_MOVES[event.key] ?? 'next', index, agents.length),
+                  );
+                  break;
+                case 'Enter':
+                case ' ':
+                  choose(agents[active]);
+                  break;
+                case 'Escape':
+                  close();
+                  break;
+                case 'Tab':
+                  // As the approval mode picker: Shift+Tab goes back to the button, Tab moves on
+                  // and the list closes as the focus leaves it (onBlur), without choosing.
+                  if (event.shiftKey) {
+                    close();
+                    break;
+                  }
+                  return;
+                default:
+                  return;
+              }
+              event.preventDefault();
+              event.stopPropagation();
+            },
+            onBlur: (event) => {
+              const next = event.relatedTarget;
+              if (next instanceof Node && root.current?.contains(next)) return;
+              setOpen(false);
+            },
+          }}
+          render={(agent) => (
+            <>
+              <span {...elementProps('chat.agent-option-mark')} class="oc-listbox-mark">
+                {agent.name === current && <Codicon id="chat.agent-check-icon" name="check" />}
+              </span>
+              <span {...elementProps('chat.agent-option-text')} class="oc-picker-option-text">
+                <span {...elementProps('chat.agent-option-label')} class="oc-picker-wrap">
+                  {agent.name}
+                </span>
+                {agent.description !== undefined && (
+                  <span
+                    {...elementProps('chat.agent-option-description')}
+                    class="oc-picker-description"
+                  >
+                    {agent.description}
+                  </span>
+                )}
+              </span>
+            </>
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
+/** The model picker of the input toolbar: a button that opens the host's Quick Pick. */
+export function ModelPicker({ session, strings, api }: PickerProps) {
+  const strs = strings.pickers;
+  // The host sends the agent list with the pickers; without it there is nothing to switch.
+  if (strs === undefined || session.agents === undefined) return null;
+  const label = session.modelLabel ?? session.model ?? strs.noModel;
+  return (
+    <div {...elementProps('chat.model-select')} class="oc-picker oc-picker-model">
+      <button
+        {...elementProps('chat.model-picker')}
+        class="oc-picker-button"
+        type="button"
+        aria-haspopup="dialog"
+        title={`${label}\n${strs.appliesLater}`}
+        onClick={() =>
+          api.postMessage({
+            type: 'command',
+            command: WEBVIEW_ACTIONS.selectModel.command,
+            sessionID: session.id,
+          })
+        }
+      >
+        <Codicon id="chat.model-picker-icon" name="sparkle" />
+        <span {...elementProps('chat.model-picker-text')} class="oc-picker-text">
+          {format(strs.modelCurrent, label)}
+        </span>
+        <Codicon id="chat.model-picker-chevron-icon" name="chevron-down" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The model and the agent of the header (SPEC-CHAT-02, SPEC-CFG-07): buttons that open the pickers
+ * of the toolbar, each with a label for screen readers; the "·" between them is the style sheet's,
+ * read as a comma. Without the pickers' strings they are plain text, as before.
+ */
+export function HeaderMeta({ state, session, strings, api }: PickerProps) {
+  if (session.model === undefined && session.agent === undefined) return null;
+  // Buttons only where the host has the pickers: its strings and its agent list.
+  const pickers = strings.pickers !== undefined && session.agents !== undefined;
+  const model = session.modelLabel ?? session.model;
+  const text = (id: 'chat.model-label' | 'chat.agent-label', label: string) => (
+    <span {...elementProps(id)} class="oc-visually-hidden">
+      {label}{' '}
+    </span>
+  );
+  return (
+    <span {...elementProps('chat.model-agent')} class="oc-header-meta">
+      {model !== undefined &&
+        (pickers ? (
+          <button
+            {...elementProps('chat.model')}
+            class="oc-meta-item oc-meta-button"
+            type="button"
+            aria-haspopup="dialog"
+            title={model}
+            onClick={() =>
+              api.postMessage({
+                type: 'command',
+                command: WEBVIEW_ACTIONS.selectModel.command,
+                sessionID: session.id,
+              })
+            }
+          >
+            {text('chat.model-label', strings.model)}
+            {model}
+          </button>
+        ) : (
+          <span {...elementProps('chat.model')} class="oc-meta-item">
+            {text('chat.model-label', strings.model)}
+            {model}
+          </span>
+        ))}
+      {session.agent !== undefined &&
+        (pickers ? (
+          <button
+            {...elementProps('chat.agent')}
+            class="oc-meta-item oc-meta-button"
+            type="button"
+            aria-haspopup="listbox"
+            title={session.agent}
+            onClick={() => state.agentPickerRequest.value++}
+          >
+            {text('chat.agent-label', strings.agent)}
+            {session.agent}
+          </button>
+        ) : (
+          <span {...elementProps('chat.agent')} class="oc-meta-item">
+            {text('chat.agent-label', strings.agent)}
+            {session.agent}
+          </span>
+        ))}
+    </span>
+  );
+}

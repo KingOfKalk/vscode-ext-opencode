@@ -50,7 +50,6 @@ const DEFERRED = new Set([
   'session.compaction.delta',
   'mcp.status.changed',
   'filesystem.changed',
-  'agent.updated',
 ]);
 
 function need<T>({ event }: Context, name: string, value: T | undefined): T {
@@ -443,7 +442,8 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.touch('permissions', str(context.data.sessionID));
   },
   // The catalog itself is not kept in the store, only its changes are reported: the provider check
-  // reads it again after every credential or provider change (SPEC-CFG-09).
+  // (SPEC-CFG-09) and the pickers (SPEC-CFG-07) read it again after every credential, provider,
+  // model or agent change.
   'model.updated': catalogChanged,
   'provider.updated': catalogChanged,
   'integration.updated': catalogChanged,
@@ -451,6 +451,8 @@ const REDUCERS: Record<string, Reducer> = {
   'credential.switched': catalogChanged,
   // The model catalog (models.dev) was refreshed: a catalog that was empty may be loaded now.
   'models-dev.refreshed': catalogChanged,
+  // The agents change too (SPEC-CFG-07): the pickers read the list again.
+  'agent.updated': catalogChanged,
   'form.created': (context) => {
     const form = need(
       context,

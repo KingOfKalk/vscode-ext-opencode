@@ -229,6 +229,16 @@ export function chatStrings(t: Translate): ChatStrings {
       one: t('1 suggestion'),
       count: t('{0} suggestions', '{0}'),
     },
+    // The model and agent pickers (SPEC-CFG-07).
+    pickers: {
+      modelCurrent: t('Model: {0}', '{0}'),
+      agentCurrent: t('Agent: {0}', '{0}'),
+      noModel: t('Default model'),
+      noAgent: t('Default agent'),
+      appliesLater: t('Applies from the next model step.'),
+      noAgents: t('No agents available.'),
+      moreAgents: t('{0} more agents are not shown.', '{0}'),
+    },
     workingOn: t('Working: {0}', '{0}'),
     model: t('Model'),
     agent: t('Agent'),

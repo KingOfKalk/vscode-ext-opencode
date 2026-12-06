@@ -23,6 +23,11 @@ export type TurnOutcome = 'succeeded' | 'failed' | 'interrupted';
 export interface ModelRef {
   id: string;
   providerID: string;
+  /**
+   * The variant of the model (`Model.Ref.variant`, SPEC-CFG-07). A switch without one leaves
+   * `default` on 2.4.x; the label hides that. Never set means none.
+   */
+  variant?: string;
 }
 
 export interface SessionRecord {
@@ -244,10 +249,13 @@ export const tokensOf = (value: unknown): Tokens | undefined => {
   };
 };
 
-export const modelOf = (value: unknown): ModelRef | undefined =>
-  isRecord(value) && str(value.id) !== undefined
-    ? { id: str(value.id) ?? '', providerID: str(value.providerID) ?? '' }
-    : undefined;
+export const modelOf = (value: unknown): ModelRef | undefined => {
+  if (!isRecord(value) || str(value.id) === undefined) return undefined;
+  const ref: ModelRef = { id: str(value.id) ?? '', providerID: str(value.providerID) ?? '' };
+  const variant = str(value.variant);
+  if (variant !== undefined && variant !== '') ref.variant = variant;
+  return ref;
+};
 
 export function errorOf(value: unknown): { type: string; message: string } | undefined {
   if (!isRecord(value)) return undefined;

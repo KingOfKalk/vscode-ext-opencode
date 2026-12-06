@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import { Connection } from '../api/connection';
+import { PickerCatalog } from '../api/pickers';
 import { ProviderCheck } from '../api/providers';
 import {
   BUILTIN_COMMANDS,
@@ -58,6 +59,11 @@ export class InstanceHost implements vscode.Disposable {
    * is `none`, and subscribes with `onDidChange`.
    */
   readonly providers: ProviderCheck;
+  /**
+   * The models and agents the pickers offer (SPEC-CFG-07), read from the instance and kept up to
+   * date from its catalog events; the chat editors show and switch from it.
+   */
+  readonly pickers: PickerCatalog;
   /** The seam to the chat editor: it registers how a session opens (SPEC-SES-02 "Open"). */
   readonly openers = new SessionOpeners();
   /** The Status Bar item (SPEC-SES-03): connection and session counts, from the start of the window. */
@@ -121,6 +127,12 @@ export class InstanceHost implements vscode.Disposable {
       directory: () => this.rootFolder(),
       log: this.logger,
     });
+    this.pickers = new PickerCatalog({
+      connection: this.connection,
+      store: this.store,
+      directory: () => this.rootFolder(),
+      log: this.logger,
+    });
     this.statusBar = new StatusBar({
       connection: this.connection,
       store: this.store,
@@ -130,6 +142,7 @@ export class InstanceHost implements vscode.Disposable {
       this.channel,
       this.connection,
       this.providers,
+      this.pickers,
       this.statusBar,
       this.manager.onDidChangeState(({ state, failure }) => {
         this.logger.info(`Instance state: ${state}`);
