@@ -15,6 +15,15 @@
 }
 
 /*
+ * The heading ("You", "OpenCode") is read by a screen reader but not seen, so a copy leaves it out
+ * (Chromium leaves out user-select: none): copying the page copies the visible text only (SPEC-CHAT-15 AC-5).
+ */
+.oc-message-heading {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/*
  * A new turn: one empty line above the user's message, after the small tail of the answer before
  * it, and one between it and the answer.
  */

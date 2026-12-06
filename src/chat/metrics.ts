@@ -11,12 +11,14 @@ export interface TurnMetrics {
   models: string[];
   /** The sums by kind; never set when no step reports tokens or they are all 0. */
   tokens?: ViewTokens;
-  /** The sum in US dollars; never set when no step reports one. */
+  /** The sum in US dollars; only set when above 0 (issue 203): a free or unknown cost shows nothing. */
   cost?: number;
   /** The first output of any step, from the user's message (ms); unknown without its time. */
   firstOutput?: number;
   /** The end of the last step that ended, from the user's message (ms). */
   total?: number;
+  /** When the last step that ended ended (epoch ms): the clock time of the answer's status row. */
+  endedAt?: number;
   /** How many steps the answer has. */
   steps: number;
 }
@@ -68,11 +70,20 @@ export function turnMetrics(
     const completed = finite(step.completed);
     if (completed !== undefined) last = last === undefined ? completed : Math.max(last, completed);
   }
+  // The last step was cut off and has no end (an older host sends none): it ends where it began, so
+  // the time of the answer is never that of an earlier step (issue 203).
+  const cut = steps.at(-1);
+  const lastStep = cut?.incomplete ? cut.step : undefined;
+  if (lastStep && finite(lastStep.completed) === undefined) {
+    const began = finite(lastStep.created);
+    if (began !== undefined && (last === undefined || began > last)) last = began;
+  }
   const metrics: TurnMetrics = { models, steps: steps.length };
   const shown = tokens && totalTokens(tokens) > 0 ? tokens : undefined;
   if (shown) metrics.tokens = shown;
-  // A cost of 0 is a fact beside tokens (a free model), and noise without any.
-  if (cost !== undefined && (shown !== undefined || cost > 0)) metrics.cost = cost;
+  // The cost shows only when above 0 (issue 203): a free model and an unknown cost have none.
+  if (cost !== undefined && cost > 0) metrics.cost = cost;
+  if (last !== undefined) metrics.endedAt = last;
   const start = finite(user?.at);
   if (start !== undefined) {
     if (first !== undefined) metrics.firstOutput = Math.max(0, first - start);
@@ -83,7 +94,8 @@ export function turnMetrics(
     metrics.tokens !== undefined ||
     metrics.cost !== undefined ||
     metrics.firstOutput !== undefined ||
-    metrics.total !== undefined;
+    metrics.total !== undefined ||
+    metrics.endedAt !== undefined;
   return known ? metrics : undefined;
 }
 
