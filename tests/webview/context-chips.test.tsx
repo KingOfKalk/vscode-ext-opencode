@@ -9,6 +9,7 @@ import { COMMANDS } from '../../src/ids';
 import { MAX_CONTEXT_ITEMS, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { RECALL_SAY_DELAY_MS, start } from '../../src/webview/app';
+import { chipID } from '../../src/webview/input/chips';
 
 const strings = chatStrings((key, ...args) =>
   key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
@@ -191,17 +192,33 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
       type: 'command',
       command: COMMANDS.chatRemoveContext,
       sessionID: 'ses_a',
-      block: '1',
+      block: chipID(file(1)),
     });
-    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '1' });
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: chipID(file(1)),
+    });
     expect(labels()).toEqual(['f0.ts', 'f2.ts']);
     expect(document.activeElement).toBe(removeButtons()[1]);
     // The last one: the focus goes to the one before.
-    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '1' });
+    removeButtons()[1]?.focus();
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: chipID(file(2)),
+    });
     expect(labels()).toEqual(['f0.ts']);
     expect(document.activeElement).toBe(removeButtons()[0]);
     // The only one: the text area.
-    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '0' });
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: chipID(file(0)),
+    });
     expect(chips()).toEqual([]);
     expect(document.activeElement).toBe(field());
   });
@@ -215,6 +232,13 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
     expect(labels()).toEqual(['f1.ts']);
     await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '9999' });
     await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '-1' });
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: 'X'.repeat(1024),
+    });
+    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '' });
     expect(labels()).toEqual(['f1.ts']);
   });
 
@@ -298,9 +322,14 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
     await key('Delete');
     await key('Backspace');
     const removes = posted.filter((message) => message.command === COMMANDS.chatRemoveContext);
-    expect(removes.map((message) => message.block)).toEqual(['1', '1']);
+    expect(removes.map((message) => message.block)).toEqual([chipID(file(1)), chipID(file(1))]);
     // The host's run removes it; the focus goes to the next chip, which is the tab stop.
-    await host({ type: 'run', protocol: PROTOCOL, action: 'removeContext', block: '1' });
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'removeContext',
+      block: chipID(file(1)),
+    });
     expect(labels()).toEqual(['f0.ts', 'f2.ts', 'f3.ts', 'f4.ts']);
     expect(document.activeElement).toBe(removeButtons()[1]);
     expect(removeButtons().filter((button) => button.tabIndex === 0)).toEqual([removeButtons()[1]]);
@@ -322,7 +351,7 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
       type: 'run',
       protocol: PROTOCOL,
       action: 'removeContext',
-      block: String(MAX_CONTEXT_ITEMS - 1),
+      block: chipID(file(MAX_CONTEXT_ITEMS - 1)),
     });
     expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS - 1);
     expect(document.activeElement).toBe(removeButtons()[MAX_CONTEXT_ITEMS - 2]);
@@ -334,5 +363,187 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
     await host(addContext([{ kind: 'file', uri: 'file:///work/x.ts', label: long }]));
     expect(chips()[0]?.getAttribute('title')).toBe(long);
     expect(labels()).toEqual([long]);
+  });
+
+  describe('verification review (#168)', () => {
+    const numbered = (items: unknown[], seq: unknown): HostMessage =>
+      ({ type: 'addContext', protocol: PROTOCOL, items, seq }) as HostMessage;
+    /** The `contextSeq` of the last saved state the host heard of. */
+    const echoed = () =>
+      (
+        posted.filter((message) => message.type === 'stateSaved').at(-1)?.state as {
+          contextSeq?: unknown;
+        }
+      )?.contextSeq;
+
+    it('echoes the number of the last add it applied in the saved state, kept and told to the host', async () => {
+      // 0: no add yet, no number.
+      expect(saved).not.toHaveProperty('contextSeq');
+      await host(numbered(files(1), 7));
+      expect(saved).toMatchObject({ contextItems: files(1), contextSeq: 7 });
+      expect(echoed()).toBe(7);
+      // n: the last one applied, also when the full row takes none of it.
+      await host(numbered(files(MAX_CONTEXT_ITEMS + 30, 1), 1_765_000_000_123));
+      expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);
+      expect(echoed()).toBe(1_765_000_000_123);
+      await host(numbered(files(5, 500), 1_765_000_000_124));
+      expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);
+      expect(echoed()).toBe(1_765_000_000_124);
+    });
+
+    it('an add without a number (an older host) or with a broken one keeps the number it had', async () => {
+      await host(addContext(files(1)));
+      expect(saved).not.toHaveProperty('contextSeq');
+      expect(echoed()).toBeUndefined();
+      await host(numbered(files(1, 1), 3));
+      for (const broken of [-1, 1.5, '4', null, Number.MAX_SAFE_INTEGER + 1]) {
+        await host(numbered(files(1, 10), broken));
+      }
+      expect(echoed()).toBe(3);
+      expect(chips()).toHaveLength(3);
+    });
+
+    it('restores the number with the chips; another session starts without one', async () => {
+      stop?.();
+      root.remove();
+      root = document.createElement('div');
+      document.body.append(root);
+      posted = [];
+      stop = start(
+        {
+          ...api,
+          getState: () => ({
+            protocol: PROTOCOL,
+            sessionID: 'ses_a',
+            draft: '',
+            contextItems: files(2),
+            contextSeq: 42,
+          }),
+        },
+        root,
+      );
+      await host(init());
+      expect(chips()).toHaveLength(2);
+      expect(echoed()).toBe(42);
+      await host(init({ sessionID: 'ses_b' }));
+      expect(chips()).toHaveLength(0);
+      expect(echoed()).toBeUndefined();
+    });
+
+    it('is a toolbar named "Context" and described by its keys; a badge is explained without hovering', async () => {
+      await host(
+        addContext([
+          { ...file(1), ignored: true },
+          file(2),
+          {
+            kind: 'selection',
+            uri: 'file:///work/a.ts',
+            label: 'a.ts',
+            start: 1,
+            end: 2,
+            unsaved: true,
+          },
+          { ...file(3), ignored: true, unsaved: true },
+        ]),
+      );
+      const row = root.querySelector<HTMLElement>('[data-oc-id="chat.context-chips"]');
+      expect(row?.getAttribute('role')).toBe('toolbar');
+      expect(row?.getAttribute('aria-label')).toBe('Context');
+      const keys = row?.getAttribute('aria-describedby') ?? '';
+      expect(document.getElementById(keys)?.textContent).toBe(
+        'Arrow keys move between the items; Delete removes one.',
+      );
+      const described = removeButtons().map((button) =>
+        (button.getAttribute('aria-describedby') ?? '')
+          .split(' ')
+          .filter((id) => id !== '')
+          .map((id) => document.getElementById(id)?.textContent),
+      );
+      expect(described).toEqual([
+        ['Ignored by the ignore rules of the repository; sent because you added it.'],
+        [],
+        ['Has unsaved changes: the text of its editor is sent, not the file on disk.'],
+        [
+          'Ignored by the ignore rules of the repository; sent because you added it.',
+          'Has unsaved changes: the text of its editor is sent, not the file on disk.',
+        ],
+      ]);
+      // One explanation per badge for the whole row, not one per chip.
+      expect(root.querySelectorAll('[data-oc-id="chat.context-chip-hint"]')).toHaveLength(2);
+      // No list markup is left: the row is no list.
+      expect(root.querySelector('ul, li')).toBeNull();
+    });
+
+    it('without a badge there is no explanation; an older host without the keys string: no description', async () => {
+      stop?.();
+      root.remove();
+      root = document.createElement('div');
+      document.body.append(root);
+      stop = start(api, root);
+      // As an older host sends them: JSON without the field.
+      const older = JSON.parse(
+        JSON.stringify({ ...strings, context: { ...strings.context, keys: undefined } }),
+      ) as typeof strings;
+      await host(init({ strings: older }));
+      await host(addContext(files(1)));
+      const row = root.querySelector('[data-oc-id="chat.context-chips"]');
+      expect(row?.getAttribute('role')).toBe('toolbar');
+      expect(row?.hasAttribute('aria-describedby')).toBe(false);
+      expect(root.querySelectorAll('[data-oc-id="chat.context-chip-hint"]')).toHaveLength(0);
+      expect(removeButtons()[0]?.hasAttribute('aria-describedby')).toBe(false);
+    });
+
+    it('removes the chip it names by its key, not by its place: the row changed during the round trip', async () => {
+      await host(addContext(files(4)));
+      await act(() => removeButtons()[2]?.click());
+      const asked = posted.filter((message) => message.command === COMMANDS.chatRemoveContext);
+      expect(asked.map((message) => message.block)).toEqual([chipID(file(2))]);
+      // Before the host's run comes back, a send that worked takes chips 0 and 1 out.
+      await act(() => {
+        fireEvent.input(field(), { target: { value: 'Look' } });
+      });
+      await host({ type: 'run', protocol: PROTOCOL, action: 'send' });
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: true,
+        text: 'Look',
+        contextItems: files(2),
+      });
+      expect(labels()).toEqual(['f2.ts', 'f3.ts']);
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'removeContext',
+        block: chipID(file(2)),
+      });
+      expect(labels()).toEqual(['f3.ts']);
+      // A chip that went meanwhile: nothing is removed.
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'removeContext',
+        block: chipID(file(2)),
+      });
+      expect(labels()).toEqual(['f3.ts']);
+    });
+
+    it('chip keys: one per item, short, the same for the same item; 1000 items and a 4096-character URI', () => {
+      const ids = new Set(files(1000).map(chipID));
+      expect(ids.size).toBe(1000);
+      const long: ContextItem = {
+        kind: 'file',
+        uri: `file:///${'x'.repeat(4088)}`,
+        label: 'x',
+      };
+      for (const item of [file(1), long, { ...file(1), label: 'other', ignored: true as const }]) {
+        expect(chipID(item)).toMatch(/^[0-9a-z]{1,11}$/);
+      }
+      expect(chipID({ ...file(1), label: 'other' })).toBe(chipID(file(1)));
+      expect(
+        chipID({ kind: 'selection', uri: 'file:///work/f1.ts', label: 'f1.ts', start: 1, end: 2 }),
+      ).not.toBe(chipID(file(1)));
+    });
   });
 });

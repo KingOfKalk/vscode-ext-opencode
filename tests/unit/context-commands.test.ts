@@ -2,17 +2,20 @@
 // box, with the stand-in `vscode` over a real workspace folder on disk (the resolver of
 // chat/files.ts checks every path).
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import {
   type ContextTargets,
+  contextHost,
   FixWithOpenCodeProvider,
   fixText,
   IGNORE_CHECK_TIMEOUT_MS,
   MAX_FIX_DIAGNOSTICS,
   MAX_FIX_MESSAGE_LENGTH,
+  prepareSend,
   registerContextCommands,
   relativeLabel,
 } from '../../src/chat/contextCommands';
@@ -26,6 +29,29 @@ import {
   Uri,
   workspace as vscodeWorkspace,
 } from './vscode-mock';
+
+/**
+ * Every call of these `node:fs/promises` functions by the code under test, with its first argument
+ * (#168 verification review): the paths the checks touch, whatever API they use.
+ */
+const fsCalls = vi.hoisted(() => [] as { name: string; path: string }[]);
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  const counted =
+    (name: string, fn: (...args: never[]) => unknown) =>
+    (...args: unknown[]): unknown => {
+      fsCalls.push({ name, path: String(args[0]) });
+      return (fn as (...all: unknown[]) => unknown)(...args);
+    };
+  return {
+    ...actual,
+    lstat: counted('lstat', actual.lstat),
+    stat: counted('stat', actual.stat),
+    realpath: counted('realpath', actual.realpath),
+    opendir: counted('opendir', actual.opendir),
+    readlink: counted('readlink', actual.readlink),
+  };
+});
 
 const run = (command: string, ...args: unknown[]) => {
   const handler = mock.commands.get(command);
@@ -85,6 +111,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
 
   beforeEach(() => {
     mock.reset();
+    fsCalls.length = 0;
     root = realpathSync(mkdtempSync(path.join(tmpdir(), 'oc-context-')));
     work = path.join(root, 'work');
     outside = path.join(root, 'outside');
@@ -482,9 +509,35 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
   });
 
   describe('security review fixes (#168)', () => {
+    /** UNC and device paths, a link to a share, a link out of the workspace, a file outside it. */
+    const refusedPaths = () => [
+      '//server/share/a.ts',
+      '//server/share',
+      '\\\\server\\share\\a.ts',
+      '//?/C:/x.ts',
+      '\\\\.\\pipe\\x',
+      file('share-link'),
+      file('leak.txt'),
+      path.join(outside, 'secret.txt'),
+      outside,
+    ];
+    /** The file system calls that named a path under the share or outside the workspace. */
+    const touched = () =>
+      fsCalls.filter(
+        ({ path: called }) =>
+          /server[\\/]share|[\\/][?.][\\/]/.test(called) ||
+          called.startsWith('//') ||
+          called.startsWith('\\\\') ||
+          called === outside ||
+          called.startsWith(`${outside}${path.sep}`),
+      );
+
+    beforeEach(() => {
+      symlinkSync('//server/share/notes', file('share-link'));
+    });
+
     it('takes file or folder from the resolver, never from a stat of the URI: UNC paths and links to a share are refused untouched', async () => {
       const stat = vi.spyOn(vscodeWorkspace.fs, 'stat');
-      symlinkSync('//server/share/notes', file('share-link'));
       await run(COMMANDS.sendToOpenCode, undefined, [
         Uri.file(file('src')),
         Uri.file('//server/share/a.ts'),
@@ -501,9 +554,60 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       ]);
       // No document of a refused path is opened either.
       expect(mock.openedFiles).toEqual([]);
+      // Nothing under the share or outside the workspace reached the file system: no lstat, stat,
+      // realpath, opendir or readlink (the mock of node:fs/promises sees every call).
+      expect(touched()).toEqual([]);
+      // The mock sees the calls: the folder in the workspace was walked.
+      expect(
+        fsCalls.some(({ name, path: called }) => name === 'lstat' && called === file('src')),
+      ).toBe(true);
     });
 
-    it('measures a selection by its lines: lines 3 to 10 of a 2 MB saved file are added', async () => {
+    it('check() of the host touches nothing under a share or outside the workspace (0, 1 and 9 paths)', async () => {
+      const host = contextHost();
+      // 0: nothing asked, nothing touched.
+      expect(touched()).toEqual([]);
+      // 1 in the workspace: found, walked.
+      expect(await host.check(file('src', 'a.ts'), 'file')).toBe(file('src', 'a.ts'));
+      expect(fsCalls.filter(({ name }) => name === 'lstat').length).toBeGreaterThan(0);
+      // n refused ones, as a file and as a folder.
+      for (const refused of refusedPaths()) {
+        for (const kind of ['file', 'folder'] as const) {
+          expect(await host.check(refused, kind), `${refused} ${kind}`).toBeUndefined();
+        }
+      }
+      expect(touched()).toEqual([]);
+    });
+
+    it('a send and the other commands touch nothing under a share or outside the workspace either', async () => {
+      const items: ContextItem[] = [
+        { kind: 'file', uri: 'file:////server/share/a.ts', label: 'a.ts' },
+        { kind: 'folder', uri: 'file:////server/share', label: 'share/' },
+        { kind: 'selection', uri: 'file:////server/share/a.ts', label: 'a.ts', start: 1, end: 2 },
+        { kind: 'file', uri: uriOf(path.join(outside, 'secret.txt')), label: 'secret.txt' },
+        { kind: 'folder', uri: uriOf(outside), label: 'outside/' },
+        { kind: 'file', uri: uriOf(file('leak.txt')), label: 'leak.txt' },
+        { kind: 'folder', uri: uriOf(file('share-link')), label: 'share-link/' },
+      ];
+      for (const item of items) {
+        for (const inline of [true, false]) {
+          const result = await prepareSend('Look', [item], { inline });
+          expect(result.ok, `${item.label} ${String(inline)}`).toBe(false);
+        }
+      }
+      // Send Selection in an editor of such a path, and Fix with OpenCode on one.
+      for (const refused of refusedPaths()) {
+        mock.activeTextEditor = editor(refused, [selection(0, 0, 1, 0)]);
+        await run(COMMANDS.sendSelection);
+        await run(COMMANDS.fixWithOpenCode, Uri.file(refused).toString(), 1, 1, ['x']);
+      }
+      // No chip (Fix with OpenCode still puts its text into the draft).
+      expect(added().flatMap(([, chipsAdded]) => chipsAdded)).toEqual([]);
+      expect(mock.openedFiles).toEqual([]);
+      expect(touched()).toEqual([]);
+    });
+
+    it('measures a selection by its lines: lines 3 to 10 of a 2 MB file are added while it is open, and refused unopened', async () => {
       const big = file('big.log');
       const text = Array.from(
         { length: 40_000 },
@@ -519,12 +623,35 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
         { kind: 'selection', uri: uriOf(big), label: 'big.log', start: 3, end: 10 },
       ]);
       expect(warnings()).toEqual([]);
-      // Not open: VS Code opens the checked file as a document.
+      // Not open: past 1 MB on disk it is not opened as a document (VS Code would read all of it).
       mock.textDocuments = [];
       await run(COMMANDS.sendSelection);
-      expect(mock.openedFiles).toEqual([big]);
+      expect(mock.openedFiles).toEqual([]);
+      expect(added()).toHaveLength(1);
+      expect(warnings()).toEqual([
+        'big.log is larger than 1 MB and not open in an editor. Open it to send lines of it.',
+      ]);
+      // The same at send.
+      expect(
+        await prepareSend(
+          'Look',
+          [{ kind: 'selection', uri: uriOf(big), label: 'big.log', start: 3, end: 10 }],
+          { inline: true },
+        ),
+      ).toEqual({
+        ok: false,
+        error:
+          'big.log is larger than 1 MB and not open in an editor. Open it to send lines of it.',
+      });
+      // A small file that is not open is opened (0, 1 lines; and the stat names the checked path).
+      const small = file('small.ts');
+      writeFileSync(small, 'one\n');
+      mock.activeTextEditor = editor(small, [selection(0, 0, 0, 3)]);
+      await run(COMMANDS.sendSelection);
+      expect(mock.openedFiles).toEqual([small]);
+      expect(fsCalls).toContainEqual({ name: 'stat', path: small });
       expect(added()).toHaveLength(2);
-      // The whole file is still refused.
+      // The whole big file is still refused.
       mock.notifications.length = 0;
       await run(COMMANDS.sendToOpenCode, Uri.file(big));
       expect(warnings()).toEqual(['big.log is larger than 1 MB. Send some lines of it instead.']);

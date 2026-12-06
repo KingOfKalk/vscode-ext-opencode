@@ -541,13 +541,15 @@ export class ChatEditors implements vscode.Disposable {
   addContext(sessionID: string, items: readonly ContextItem[], text?: string): boolean {
     const chat = this.panels.get(sessionID);
     if (!chat) return false;
-    // Only what the host adds here may go with a send of this chat editor.
-    this.grants.add(sessionID, items);
+    // Only what the host adds here may go with a send of this chat editor. The webview echoes the
+    // number of the add in its saved state: then the host knows which items it did not keep.
+    const seq = this.grants.add(sessionID, items);
     const message: AddContextMessage = {
       type: 'addContext',
       protocol: PROTOCOL,
       items: [...items],
       ...(text === undefined ? {} : { text }),
+      seq,
     };
     if (chat.ready) chat.post(message);
     else chat.contextPending.push(message);
@@ -621,7 +623,13 @@ export class ChatEditors implements vscode.Disposable {
         // A result that comes after the close is posted nowhere.
         chat.ready = false;
         chat.disposed = true;
-        if (this.panels.get(sessionID) === chat) this.panels.delete(sessionID);
+        if (this.panels.get(sessionID) === chat) {
+          this.panels.delete(sessionID);
+          // SPEC-CHAT-09: the chips it never listed (still waiting for `init`, or of the last 300 ms)
+          // went with the tab.
+          chat.contextPending.length = 0;
+          this.grants.closed(sessionID);
+        }
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         this.activeChanged();
         this.openEmitter.fire();
@@ -1471,8 +1479,9 @@ export class ChatEditors implements vscode.Disposable {
       }
       case 'stateSaved':
         // Checked, not kept (VS Code keeps it for the serializer). Its chips only tell which of the
-        // items the host added are still in the row (SPEC-CHAT-09): it never adds one.
-        this.grants.listed(chat.sessionID, message.state.contextItems);
+        // items the host added are still in the row, and the number of the last add it applied
+        // (SPEC-CHAT-09): it never adds one.
+        this.grants.listed(chat.sessionID, message.state.contextItems, message.state.contextSeq);
         return;
       case 'resolvePaths':
         // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).

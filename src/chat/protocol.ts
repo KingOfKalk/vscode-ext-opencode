@@ -71,6 +71,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `context`, so an older host never gets their commands; an older webview drops `addContext` and
  * sends no items. Only a newer host sends `addContext`, so items reach a send of an older host only
  * from a saved state of a newer build, and that host sends the text alone.
+ * Still 3 with the numbered adds of the context chips (`AddContextMessage.seq`,
+ * `SavedState.contextSeq`; SPEC-CHAT-09, #168 verification review): both optional. A webview echoes
+ * the number of the last `addContext` it applied, and the host then drops the items of that add and
+ * earlier that the saved state does not list. An older webview ignores `seq` and echoes none: the host
+ * keeps its rule of before (an item goes once a saved state no longer lists it). An older host sends
+ * no number, so a newer webview echoes none and the host of before ignores the field.
  * Still 3 with the session grants button (`ViewSession.grants`, `ChatStrings.grants`, the element
  * `chat.grants-button` of the action `manageApprovals`; SPEC-PERM-09, #177): the count and the
  * strings are optional, a webview shows the button only with both, so an older host never gets the
@@ -109,6 +115,11 @@ export interface ContextStrings {
   add: string;
   /** "Context": the accessible name of the chips row. */
   list: string;
+  /**
+   * "Arrow keys move between the items; Delete removes one.": the description of the chips row (a
+   * toolbar). Optional: an older host sends none.
+   */
+  keys?: string;
   /** "Remove {0}": the accessible name of a chip's remove button, {0} what the chip names. */
   remove: string;
   /** "{0}, lines {1} to {2}": a selection chip in words; "{0}, line {1}" for one line. */
@@ -1148,6 +1159,11 @@ export interface AddContextMessage {
   protocol: number;
   items: ContextItem[];
   text?: string;
+  /**
+   * The number of this add (rising): the webview echoes the last one it applied in
+   * `SavedState.contextSeq`. Optional: an older host sends none.
+   */
+  seq?: number;
 }
 
 /**
@@ -1316,6 +1332,11 @@ export interface SavedState {
   draft: string;
   /** The context chips (SPEC-CHAT-09); empty until a sub-issue of v0.4.0 adds them. */
   contextItems: ContextItem[];
+  /**
+   * The `seq` of the last `addContext` the webview applied (SPEC-CHAT-09): the host drops the items
+   * of that add and earlier that `contextItems` does not list. Absent before the first numbered add.
+   */
+  contextSeq?: number;
   scrollAnchor?: ScrollAnchor;
 }
 

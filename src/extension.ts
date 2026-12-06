@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
 import { prepareSend, registerContextCommands } from './chat/contextCommands';
+import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
@@ -176,12 +177,7 @@ export function activate(context: vscode.ExtensionContext): void {
     approval,
     grants,
     tap: protocolLog,
-    contextGrants: {
-      load: () => workspaceState.get(WORKSPACE_STATE.contextGrants),
-      save: (all) => {
-        void workspaceState.update(WORKSPACE_STATE.contextGrants, all);
-      },
-    },
+    contextGrants: workspacePersistence(workspaceState, WORKSPACE_STATE.contextGrants, host.logger),
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();

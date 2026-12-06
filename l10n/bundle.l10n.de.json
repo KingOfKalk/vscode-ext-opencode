@@ -422,5 +422,7 @@
   "Not compacted.": "Nicht komprimiert.",
   "{0} cannot be read as text.": "{0} kann nicht als Text gelesen werden.",
   "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.": "Die Nachricht wurde nicht gesendet: {0} wurde nicht in diesem Chat-Editor hinzugefügt. Entfernen Sie es und fügen Sie es erneut hinzu.",
-  "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen."
+  "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen.",
+  "Arrow keys move between the items; Delete removes one.": "Pfeiltasten wechseln zwischen den Elementen; Entf entfernt eines.",
+  "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} ist größer als {1} MB und in keinem Editor geöffnet. Öffnen Sie die Datei, um Zeilen daraus zu senden."
 }

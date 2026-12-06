@@ -266,6 +266,8 @@ export const ELEMENT_STATES = {
   'chat.action-error': [],
   'chat.input-row': [],
   'chat.context-chips': [],
+  'chat.context-chips-keys': [],
+  'chat.context-chip-hint': ['ignored', 'unsaved'],
   'chat.context-chip': [],
   'chat.context-chip-icon': [],
   'chat.context-chip-label': [],

@@ -119,3 +119,10 @@ export function mergeContextItems(
   }
   return { items: merged, dropped };
 }
+
+/**
+ * The number of an `addContext` (its `seq`) or the one a saved state echoes (`contextSeq`): a safe
+ * integer from 0 (SPEC-CHAT-09).
+ */
+export const isContextSeq = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

@@ -19,10 +19,14 @@
 //    none of them: it attaches a file whole (its content in the inbox event and the stored message,
 //    which a file past 24 MB makes larger than the event stream takes, api/sse.ts) and a folder as
 //    the list of all its entries (contract probes "SPEC-CHAT-09 (#168)").
-// 4. Lines are sent as text in the prompt, after the user's text, in a fenced block naming the path
-//    and lines, taken from the file's document (open, or opened); a file whose editor has unsaved
-//    changes is sent the same way (OpenCode reads the file on disk). Only that text counts for the
-//    size cap. Retry sends the files of the message again by URI (`inline: false`).
+// 4. Lines are sent as text in the prompt, after the user's text, in a fenced block headed
+//    `From <path>:<lines>:`, taken from the file's document (open, or opened; a file not open is
+//    opened only up to `MAX_CONTEXT_FILE_BYTES` on disk); a file whose editor has unsaved changes is
+//    sent the same way (OpenCode reads the file on disk). Only that text counts for the size cap. A
+//    block longer than `MAX_INLINE_LENGTH` (the prompt's cap less room for the user's text) is no
+//    chip: it could never be sent. Retry sends the files of the message again by URI
+//    (`inline: false`), checked again for confinement and the caps but not against the items the
+//    host added (chat/contextGrants.ts): by design, the store has them from a message sent before.
 // What is sent is the checked path, as `pathToFileURL` writes it (the probes pin that OpenCode reads
 // such URIs with spaces, non-ASCII, `#`, `%` and `?` in names). An error names the item by its label,
 // cut and with hidden characters escaped (ui/safeText.ts); so does the header of a block.
@@ -45,6 +49,26 @@ export const MAX_CONTEXT_BYTES = 4 * 1024 * 1024;
 
 /** A folder sent as context has at most this many entries (OpenCode lists every one). */
 export const MAX_FOLDER_ENTRIES = 10_000;
+
+/**
+ * Room left in the prompt for the user's text when lines or an unsaved file are added as text: a
+ * block longer than `MAX_INLINE_LENGTH` could never be sent, so no chip is made of it.
+ */
+export const INLINE_MARGIN = 1024;
+
+/** The longest block of lines or of an unsaved file a chip is made of (characters). */
+export const MAX_INLINE_LENGTH = MAX_PROMPT_LENGTH - INLINE_MARGIN;
+
+/**
+ * `ContextHost.text` of a file that is not open and larger than `MAX_CONTEXT_FILE_BYTES` on disk:
+ * it is not opened as a document (VS Code would read all of it).
+ */
+export class TextTooLargeError extends Error {
+  constructor() {
+    super('The file is too large to open as a document');
+    this.name = 'TextTooLargeError';
+  }
+}
 
 /** OpenCode's type of a folder attachment (contract probe "SPEC-CHAT-09: attaches folders"). */
 export const FOLDER_MIME = 'application/x-directory';
@@ -75,7 +99,8 @@ export interface ContextHost extends ContextFileSystem {
   unsaved(path: string): string | undefined;
   /**
    * The text of the file's document: the open one, else the file opened as a document; undefined
-   * if it cannot be read as text. Only for a checked path.
+   * if it cannot be read as text. A file that is not open and larger than `MAX_CONTEXT_FILE_BYTES` on
+   * disk is not opened: `TextTooLargeError`. Only for a checked path.
    */
   text(path: string): Promise<string | undefined>;
   /** The path as the user knows it: relative to its workspace folder (with its name in a multi-root). */
@@ -144,6 +169,21 @@ const tooLarge = (item: { label: string }, t: Translate) =>
     '{0} is larger than {1} MB. Send some lines of it instead.',
     named(item),
     megabytes(MAX_CONTEXT_FILE_BYTES),
+  );
+
+/** The error of lines of a file past `MAX_CONTEXT_FILE_BYTES` that is not open in an editor. */
+const tooLargeToOpen = (item: { label: string }, t: Translate) =>
+  t(
+    '{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.',
+    named(item),
+    megabytes(MAX_CONTEXT_FILE_BYTES),
+  );
+
+/** The error of a message, or of lines or an unsaved file, past `MAX_PROMPT_LENGTH` as text. */
+const tooLong = (t: Translate) =>
+  t(
+    'The message with the lines and unsaved files as text is too long: {0} characters at most.',
+    MAX_PROMPT_LENGTH,
   );
 
 /** The checked path of an item's file or folder, or why there is none (rules 1 and 2). */
@@ -216,7 +256,8 @@ function textSize(text: string, item: { label: string }, host: ContextHost): Siz
 
 /**
  * Rules 3 and 4 for lines: their text, from the editor with unsaved changes, else from the file's
- * document; only those lines count, whatever the size of the file.
+ * document; only those lines count, whatever the size of the file. A file that is not open is opened
+ * only up to `MAX_CONTEXT_FILE_BYTES` on disk.
  */
 async function linesText(
   path: string,
@@ -227,7 +268,16 @@ async function linesText(
   { ok: true; text: string; bytes: number; unsaved: boolean } | { ok: false; error: string }
 > {
   const unsaved = host.unsaved(path);
-  const whole = unsaved ?? (await host.text(path).catch(() => undefined));
+  let whole = unsaved;
+  if (whole === undefined) {
+    try {
+      whole = await host.text(path);
+    } catch (error) {
+      if (error instanceof TextTooLargeError)
+        return { ok: false, error: tooLargeToOpen(item, host.t) };
+      whole = undefined;
+    }
+  }
   if (whole === undefined) {
     return { ok: false, error: host.t('{0} cannot be read as text.', named(item)) };
   }
@@ -272,6 +322,10 @@ export async function contextItemFor(
     const lines = candidateLines(candidate);
     const text = await linesText(found.path, lines, probe, host);
     if (!text.ok) return text;
+    // Sent as a block after the user's text: one that can never fit is no chip.
+    if (textBlock(label, text.text, { lines, unsaved: text.unsaved }).length > MAX_INLINE_LENGTH) {
+      return { ok: false, error: tooLong(host.t) };
+    }
     const badge = text.unsaved ? { unsaved: true as const } : {};
     return { ok: true, item: { kind, uri, label, ...lines, ...badge } };
   }
@@ -281,6 +335,12 @@ export async function contextItemFor(
       ? await fileSize(found.path, probe, host)
       : textSize(unsaved, probe, host);
   if (!size.ok) return size;
+  if (
+    unsaved !== undefined &&
+    textBlock(label, unsaved, { unsaved: true }).length > MAX_INLINE_LENGTH
+  ) {
+    return { ok: false, error: tooLong(host.t) };
+  }
   return {
     ok: true,
     item: { kind, uri, label, ...(unsaved === undefined ? {} : { unsaved: true as const }) },
@@ -295,8 +355,10 @@ function fenceFor(text: string): string {
 }
 
 /**
- * The block of a file or lines sent as text: its path (hidden characters escaped, so a name cannot
- * break the line) and lines, "(unsaved)" for a file with unsaved changes, then a fenced block.
+ * The block of a file or lines sent as text: a header line `From <path>:` (with the lines, and
+ * "(unsaved)" for a file with unsaved changes), then a fenced block. The header starts with a fixed
+ * word, so a name that starts with backticks or tildes ("```x", "~~~x") cannot open a fence of its
+ * own; hidden characters in the path are escaped, so a name cannot break the line.
  */
 export function textBlock(
   path: string,
@@ -307,7 +369,7 @@ export function textBlock(
   const shown = [...path].map(escapeHidden).join('');
   const where = lines ? `${shown}:${String(lines.start)}-${String(lines.end)}` : shown;
   const fence = fenceFor(text);
-  return `${unsaved ? `${where} (unsaved)` : where}\n${fence}\n${text}\n${fence}`;
+  return `From ${unsaved ? `${where} (unsaved)` : where}:\n${fence}\n${text}\n${fence}`;
 }
 
 /** The error of a message past `MAX_CONTEXT_BYTES`. */
@@ -371,15 +433,7 @@ export async function prepareContext(
     else blocks.push(textBlock(where, unsaved, { unsaved: true }));
   }
   const sent = blocks.length === 0 ? text : `${text}\n\n${blocks.join('\n\n')}`;
-  if (sent.length > MAX_PROMPT_LENGTH) {
-    return {
-      ok: false,
-      error: t(
-        'The message with the lines and unsaved files as text is too long: {0} characters at most.',
-        MAX_PROMPT_LENGTH,
-      ),
-    };
-  }
+  if (sent.length > MAX_PROMPT_LENGTH) return { ok: false, error: tooLong(t) };
   return { ok: true, text: sent, files, agents };
 }
 

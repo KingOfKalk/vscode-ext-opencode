@@ -20,7 +20,13 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
-import { contextItemOf, contextItemsOf, contextKey, mergeContextItems } from '../chat/contextItems';
+import {
+  contextItemOf,
+  contextItemsOf,
+  contextKey,
+  isContextSeq,
+  mergeContextItems,
+} from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 import { fingerprint, messageCandidates } from './paths';
 
@@ -56,6 +62,8 @@ export function restoredState(value: unknown): Partial<KeptState> {
   if (value.contextItems !== undefined) {
     restored.contextItems = contextItemsOf(value.contextItems);
   }
+  // The number of the last add of the host applied, echoed to it (SPEC-CHAT-09).
+  if (isContextSeq(value.contextSeq)) restored.contextSeq = value.contextSeq;
   if (isRecord(value.forms)) {
     const forms: Record<string, FormDraft> = {};
     for (const [id, raw] of Object.entries(value.forms)) {
@@ -137,6 +145,11 @@ export class ChatState {
   readonly draft = signal('');
   /** The chips of the input box (SPEC-CHAT-09), kept with the draft. */
   readonly contextItems = signal<readonly ContextItem[]>([]);
+  /**
+   * The `seq` of the last `addContext` applied (SPEC-CHAT-09): the saved state echoes it, so the host
+   * drops the items of that add and earlier that the row does not hold. Undefined before the first.
+   */
+  contextSeq: number | undefined = undefined;
   /** Where to scroll to once the history has rendered; taken by the history. */
   readonly scrollAnchor = signal<ScrollAnchor | undefined>(undefined);
   /** The host asked for focus in the input box (`focusInput`), maybe before it exists. */
@@ -213,6 +226,7 @@ export class ChatState {
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
     this.contextItems.value = saved.contextItems ?? [];
+    this.contextSeq = saved.contextSeq;
     this.scrollAnchor.value = saved.scrollAnchor;
     this.formDrafts.value = new Map(Object.entries(saved.forms ?? {}));
     this.feedbackDrafts.value = new Map(Object.entries(saved.feedback ?? {}));
@@ -232,6 +246,7 @@ export class ChatState {
       draft: this.draft.value,
       contextItems: [...this.contextItems.value],
     };
+    if (this.contextSeq !== undefined) state.contextSeq = this.contextSeq;
     if (anchor) state.scrollAnchor = anchor;
     if (forms && this.formDrafts.value.size > 0) {
       state.forms = Object.fromEntries(this.formDrafts.value);
@@ -338,6 +353,7 @@ export class ChatState {
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
             this.contextItems.value = [];
+            this.contextSeq = undefined;
             this.recall = NOT_RECALLING;
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();
@@ -402,6 +418,8 @@ export class ChatState {
           const before = this.contextItems.peek();
           const { items, dropped } = mergeContextItems(before, added);
           if (items.length !== before.length) this.contextItems.value = items;
+          // Applied: the saved state tells the host so, with the row as it is now.
+          if (isContextSeq(typed.seq)) this.contextSeq = typed.seq;
           if (typeof typed.text === 'string' && typed.text !== '') this.appendDraft(typed.text);
           const strings = this.strings.peek()?.context;
           if (dropped > 0 && strings) {

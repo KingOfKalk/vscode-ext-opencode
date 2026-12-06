@@ -241,6 +241,7 @@ export function chatStrings(t: Translate): ChatStrings {
     context: {
       add: t('Add Context...'),
       list: t('Context'),
+      keys: t('Arrow keys move between the items; Delete removes one.'),
       remove: t('Remove {0}', '{0}'),
       lines: t('{0}, lines {1} to {2}', '{0}', '{1}', '{2}'),
       line: t('{0}, line {1}', '{0}', '{1}'),

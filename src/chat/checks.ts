@@ -28,7 +28,7 @@
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
-import { contextItemsOf, sentContextItems } from './contextItems';
+import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
   type CommandMessage,
   type FormValue,
@@ -168,12 +168,16 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   if (!Array.isArray(contextItems)) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
   if (anchor === false) return undefined;
+  // The number of the last add the webview applied (SPEC-CHAT-09): absent, or a safe integer from 0.
+  const { contextSeq } = value;
+  if (contextSeq !== undefined && !isContextSeq(contextSeq)) return undefined;
   const state: SavedState = {
     protocol,
     sessionID,
     draft,
     contextItems: contextItemsOf(contextItems),
   };
+  if (contextSeq !== undefined) state.contextSeq = contextSeq;
   if (anchor) state.scrollAnchor = anchor;
   return state;
 }

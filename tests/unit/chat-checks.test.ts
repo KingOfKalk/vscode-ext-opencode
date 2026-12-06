@@ -864,6 +864,16 @@ describe('parseSavedState: the context items (SPEC-CHAT-09, #164)', () => {
     expect(saved({})).toBeUndefined();
     expect(saved(undefined)).toBeUndefined();
   });
+
+  it('the number of the last add applied (contextSeq): absent, 0, n and the largest safe integer; anything else is no saved state', () => {
+    expect(parseSavedState(state)).not.toHaveProperty('contextSeq');
+    for (const contextSeq of [0, 1, 1_765_000_000_000, Number.MAX_SAFE_INTEGER]) {
+      expect(parseSavedState({ ...state, contextSeq })?.contextSeq).toBe(contextSeq);
+    }
+    for (const contextSeq of [-1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
+      expect(parseSavedState({ ...state, contextSeq }), String(contextSeq)).toBeUndefined();
+    }
+  });
 });
 
 describe('send: the context items (SPEC-CHAT-09, #168)', () => {

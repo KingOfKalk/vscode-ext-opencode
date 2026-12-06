@@ -6,15 +6,19 @@
 // copy; one item that is not in it refuses the send. The agent chips name no path: they pass as
 // they are.
 //
-// The set shrinks with the chips row: a send that worked takes out what it sent (as the draft loses
-// the text), and a saved state of the webview that no longer lists an item it listed before takes it
-// out (a chip removed). A saved state never adds an item: an item the host added stays until the
-// webview has listed it once, so a saved state on its way while the host adds the item cannot take
-// it out. It lives in the workspace state (`persist`), so the chips a chat editor restores after a
-// reload still send; the restored saved state alone grants nothing. At most `MAX_GRANTS` per
-// session (the oldest the webview never listed go first, then the oldest) and `MAX_GRANT_SESSIONS`
-// sessions (the least recently changed go first).
-import { contextItemOf, contextKey } from './contextItems';
+// The set shrinks with the chips row. A send that worked takes out what it sent (as the draft loses
+// the text). Each add has a number (`seq`, rising, also across reloads) that goes with its
+// `addContext`; the webview echoes the last one it applied in its saved state (`contextSeq`). A saved
+// state takes out every item it does not list that it listed before (a chip removed) or that came
+// with an add the webview has applied (a chip removed within the 300 ms before the saved state, or
+// one the full row did not take). An item of a later add is on its way and stays. A saved state of
+// an older webview, without `contextSeq`, takes out only items it listed before. A saved state never
+// adds an item. A chat editor closed takes out the items it never listed (those still waiting for
+// its `init`, and those of the last 300 ms). The set lives in the workspace state (`persist`), so
+// the chips a chat editor restores after a reload still send; the restored saved state alone grants
+// nothing. At most `MAX_GRANTS` per session (the oldest the webview never listed go; an item the
+// row lists stays) and `MAX_GRANT_SESSIONS` sessions (the least recently changed go first).
+import { contextItemOf, contextKey, isContextSeq } from './contextItems';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
 /**
@@ -35,10 +39,39 @@ export interface GrantPersistence {
   save(value: unknown): void;
 }
 
-/** One item the host added: its copy, and whether a saved state of the webview listed it. */
+/** What `workspacePersistence` needs of VS Code's `Memento`. */
+export interface GrantMemento {
+  get(key: string): unknown;
+  update(key: string, value: unknown): PromiseLike<void>;
+}
+
+/**
+ * The set kept under `key` of the workspace state. A write that fails is logged (no path, no item),
+ * never an unhandled rejection; the set in memory still holds until the window closes.
+ */
+export function workspacePersistence(
+  state: GrantMemento,
+  key: string,
+  log: { warn(message: string): void },
+): GrantPersistence {
+  return {
+    load: () => state.get(key),
+    save: (value) => {
+      state.update(key, value).then(undefined, () => {
+        log.warn('Could not keep the context items in the workspace state');
+      });
+    },
+  };
+}
+
+/**
+ * One item the host added: its copy, whether a saved state of the webview listed it, and the number
+ * of the add that brought it (0 for one kept by a build without numbers: any echo covers it).
+ */
 interface Grant {
   item: ContextItem;
   listed: boolean;
+  seq: number;
 }
 
 /** What a send may carry: the host's copies of its items, or the first item the host never added. */
@@ -50,23 +83,37 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export class ContextGrants {
   /** By session, the least recently changed first; by key, the oldest first. */
   private readonly sessions = new Map<string, Map<string, Grant>>();
+  /** The number of the last add: the highest kept, and never below the clock (`next`). */
+  private seq = 0;
 
-  constructor(private readonly persist?: GrantPersistence) {
+  /** `now`: the clock in milliseconds, so the numbers rise across reloads; a fake for the tests. */
+  constructor(
+    private readonly persist?: GrantPersistence,
+    private readonly now: () => number = Date.now,
+  ) {
     this.load();
   }
 
-  /** The items the host adds to the chips row of a session's chat editor. */
-  add(sessionID: string, items: readonly ContextItem[]): void {
+  /**
+   * The items the host adds to the chips row of a session's chat editor; the number of this add,
+   * for its `addContext`. An add without file, folder or selection items grants nothing and keeps
+   * the last number.
+   */
+  add(sessionID: string, items: readonly ContextItem[]): number {
     const added = items.filter((item) => item.kind !== 'agent');
-    if (added.length === 0) return;
+    if (added.length === 0) return this.seq;
+    // Rising, also after a reload: the webview may echo a number of the host before.
+    const now = this.now();
+    this.seq = Math.max(this.seq + 1, Number.isSafeInteger(now) ? now : 0);
+    const seq = this.seq;
     const grants = this.sessions.get(sessionID) ?? new Map<string, Grant>();
     this.sessions.delete(sessionID);
     this.sessions.set(sessionID, grants);
     for (const item of added) {
       const key = contextKey(item);
       grants.delete(key);
-      // Not listed yet: a saved state on its way does not take it out.
-      grants.set(key, { item, listed: false });
+      // Not listed yet: a saved state of an earlier add does not take it out.
+      grants.set(key, { item, listed: false, seq });
     }
     trim(grants);
     for (const oldest of this.sessions.keys()) {
@@ -74,13 +121,16 @@ export class ContextGrants {
       this.sessions.delete(oldest);
     }
     this.save();
+    return seq;
   }
 
   /**
-   * The items a saved state of the chat editor lists: each that is in the set counts as listed; one
-   * listed before and not now was removed, and goes. Adds nothing.
+   * The items a saved state of the chat editor lists, and the number of the last add it applied
+   * (`applied`; undefined from an older webview). Each item in the set that it lists counts as
+   * listed. One it does not list goes if it listed it before (removed), or if its add is at or
+   * before `applied` (removed before this saved state, or not taken by the full row). Adds nothing.
    */
-  listed(sessionID: string, items: readonly ContextItem[]): void {
+  listed(sessionID: string, items: readonly ContextItem[], applied?: number): void {
     const grants = this.sessions.get(sessionID);
     if (!grants) return;
     const keys = new Set(items.map(contextKey));
@@ -91,7 +141,7 @@ export class ContextGrants {
           grant.listed = true;
           changed = true;
         }
-      } else if (grant.listed) {
+      } else if (grant.listed || (applied !== undefined && grant.seq <= applied)) {
         grants.delete(key);
         changed = true;
       }
@@ -126,6 +176,24 @@ export class ContextGrants {
     if (changed) this.save();
   }
 
+  /**
+   * The chat editor of a session closed: the items it never listed go (still waiting for its
+   * `init`, or added in the last 300 ms). Its saved state goes with the tab, so they can no longer
+   * be in a row. The listed ones stay for the chips of a tab VS Code restores.
+   */
+  closed(sessionID: string): void {
+    const grants = this.sessions.get(sessionID);
+    if (!grants) return;
+    let changed = false;
+    for (const [key, grant] of grants) {
+      if (grant.listed) continue;
+      grants.delete(key);
+      changed = true;
+    }
+    if (grants.size === 0) this.sessions.delete(sessionID);
+    if (changed) this.save();
+  }
+
   /** The number of items of a session in the set. */
   size(sessionID: string): number {
     return this.sessions.get(sessionID)?.size ?? 0;
@@ -135,7 +203,7 @@ export class ContextGrants {
     this.persist?.save(
       [...this.sessions].map(([sessionID, grants]) => ({
         sessionID,
-        items: [...grants.values()].map(({ item, listed }) => ({ item, listed })),
+        items: [...grants.values()].map(({ item, listed, seq }) => ({ item, listed, seq })),
       })),
     );
   }
@@ -159,7 +227,10 @@ export class ContextGrants {
         if (!isRecord(value)) continue;
         const item = contextItemOf(value.item);
         if (!item || item.kind === 'agent') continue;
-        grants.set(contextKey(item), { item, listed: value.listed === true });
+        // Without a number (or a broken one): 0, so the next echo of an add covers it.
+        const seq = isContextSeq(value.seq) ? value.seq : 0;
+        this.seq = Math.max(this.seq, seq);
+        grants.set(contextKey(item), { item, listed: value.listed === true, seq });
       }
       if (grants.size > 0) {
         this.sessions.delete(sessionID);
@@ -169,7 +240,11 @@ export class ContextGrants {
   }
 }
 
-/** At most `MAX_GRANTS`: the oldest the webview never listed go first, then the oldest. */
+/**
+ * At most `MAX_GRANTS`: the oldest the webview never listed go. A listed item stays: a saved state
+ * lists at most `MAX_CONTEXT_ITEMS` (half the cap), so the cap is met before one is due. Only a
+ * workspace state written by something else can hold more listed ones; then the oldest go.
+ */
 function trim(grants: Map<string, Grant>): void {
   for (const [key, grant] of grants) {
     if (grants.size <= MAX_GRANTS) return;

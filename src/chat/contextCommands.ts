@@ -20,8 +20,10 @@ import {
   type ContextCandidate,
   type ContextHost,
   contextItemFor,
+  MAX_CONTEXT_FILE_BYTES,
   pathOfFileUri,
   prepareContext,
+  TextTooLargeError,
 } from './context';
 import { FileResolver, isInside } from './files';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
@@ -128,9 +130,11 @@ export function contextHost(): ContextHost {
       return document?.isDirty ? document.getText() : undefined;
     },
     text: async (path) => {
-      const document =
-        openDocument(path) ?? (await vscode.workspace.openTextDocument(vscode.Uri.file(path)));
-      return document.getText();
+      const open = openDocument(path);
+      if (open) return open.getText();
+      // Not open: VS Code would read all of the file. Past the cap it is not opened.
+      if ((await stat(path)).size > MAX_CONTEXT_FILE_BYTES) throw new TextTooLargeError();
+      return (await vscode.workspace.openTextDocument(vscode.Uri.file(path))).getText();
     },
     relative: relativeLabel,
     t,

@@ -16,7 +16,6 @@
   margin: 0;
   padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) 0;
   overflow-y: auto;
-  list-style: none;
 }
 
 .oc-chip {

@@ -422,5 +422,7 @@
   "Not compacted.": "Not compacted.",
   "{0} cannot be read as text.": "{0} cannot be read as text.",
   "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.": "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.",
-  "The workspace has no files to add.": "The workspace has no files to add."
+  "The workspace has no files to add.": "The workspace has no files to add.",
+  "Arrow keys move between the items; Delete removes one.": "Arrow keys move between the items; Delete removes one.",
+  "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it."
 }
