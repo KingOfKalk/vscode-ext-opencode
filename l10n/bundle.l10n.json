@@ -547,7 +547,7 @@
   "The command was not run: a file that defines it changed while you were asked. Send it again.": "The command was not run: a file that defines it changed while you were asked. Send it again.",
   "The name has characters outside ASCII: /{0}": "The name has characters outside ASCII: /{0}",
   "The name has {0} characters; the middle is not shown (SHA-256 {1}).": "The name has {0} characters; the middle is not shown (SHA-256 {1}).",
-  "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.",
+  "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote ‘ ’ ‚ ‛ “ ” „ ‹ › or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote ‘ ’ ‚ ‛ “ ” „ ‹ › or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.",
   "With the text ({0} characters, the middle not shown): {1}": "With the text ({0} characters, the middle not shown): {1}",
   "With the text: {0}": "With the text: {0}"
 }

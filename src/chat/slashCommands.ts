@@ -48,11 +48,12 @@ export function refusedArgument(argument: string): boolean {
 
 /**
  * The characters a shell reads (operators, quotes, escapes, globs, `~`, `#`, `!`, `%`, `^`), tabs,
- * line breaks, and typographic quotes (a text copied from a document may have them for plain
- * ones): an argument with one is always asked for.
+ * line breaks, and typographic quotes: PowerShell reads `‘ ’ ‚ ‛` as single quotes and `“ ” „` as
+ * double quotes, and a text copied from a document may have them, or `‹ ›`, for plain ones. An
+ * argument with one is always asked for.
  */
 export const SHELL_CHARACTERS =
-  /[;|&$`<>(){}'"\\*?[\]~#!%^\t\n\r\u0085\u2028\u2029\u2018\u2019\u201A\u201C\u201D\u201E\u2039\u203A]/;
+  /[;|&$`<>(){}'"\\*?[\]~#!%^\t\n\r\u0085\u2028\u2029\u2018\u2019\u201A\u201B\u201C\u201D\u201E\u2039\u203A]/;
 
 /** What a command send asks for. */
 export interface CommandRun {
@@ -208,7 +209,7 @@ function modalDetail(
   if (special) {
     lines.push(
       t(
-        'The text has characters a shell reads (; | & $ ` < > ( ) { } \' " \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.',
+        'The text has characters a shell reads (; | & $ ` < > ( ) { } \' " \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote ‘ ’ ‚ ‛ “ ” „ ‹ › or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.',
       ),
     );
   }

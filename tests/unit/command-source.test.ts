@@ -15,7 +15,9 @@ import {
   fileReferences,
   foldersUp,
   hasPrototypeKey,
+  markdownCommandName,
   MAX_FILE_REFERENCES,
+  MAX_LISTED_ENTRIES,
   MAX_SOURCE_BYTES,
   parseJsonc,
   shownPath,
@@ -65,6 +67,16 @@ describe('parseJsonc: JSON with comments and trailing commas, as OpenCode reads 
     for (const text of ['', '{', '{"a": "x}', '{"a": 1 /* open', '{a: 1}', 'not json', '{"a":,}']) {
       expect(parseJsonc(text), text).toBeUndefined();
     }
+  });
+
+  it('ends a line comment at `\\r` as at `\\n`, as jsonc-parser does (round 4)', () => {
+    expect(Object.keys(parseJsonc('{"a":1 // c\r,"__proto__":{"b":2}}') as object)).toEqual([
+      'a',
+      '__proto__',
+    ]);
+    expect(hasPrototypeKey(parseJsonc('{"a":1 // c\r,"__proto__":{"b":2}}'))).toBe(true);
+    expect(parseJsonc('{"a":1 // c\r\n,"b":2}')).toEqual({ a: 1, b: 2 });
+    expect(parseJsonc('{"a":1 // c, "b": 2}')).toBeUndefined();
   });
 });
 
@@ -126,27 +138,24 @@ describe('sourcePaths and foldersUp: the files OpenCode reads a command from', (
     const folders = foldersUp(work);
     expect(folders[0]).toBe(work);
     expect(folders.at(-1)).toBe(dirname(folders.at(-1) ?? ''));
-    const paths = sourcePaths(work, 'review').map((one) => one.path);
-    expect(paths.slice(0, 4)).toEqual([
-      join(work, '.opencode', 'commands', 'review.md'),
-      join(work, '.opencode', 'command', 'review.md'),
-      join(work, '.opencode', 'opencode.jsonc'),
-      join(work, '.opencode', 'opencode.json'),
+    const paths = sourcePaths(work);
+    expect(paths.slice(0, 3)).toEqual([
+      { path: join(work, '.opencode'), kind: 'markdown' },
+      { path: join(work, '.opencode', 'opencode.jsonc'), kind: 'json' },
+      { path: join(work, '.opencode', 'opencode.json'), kind: 'json' },
     ]);
-    expect(paths.at(-folders.length * 2)).toBe(join(work, 'opencode.jsonc'));
-    expect(paths).toHaveLength(folders.length * 6);
+    expect(paths.at(-folders.length * 2)?.path).toBe(join(work, 'opencode.jsonc'));
+    expect(paths).toHaveLength(folders.length * 5);
   });
 
-  it('looks a nested name up below commands/, and a name no file can have only in JSON', () => {
-    expect(sourcePaths(work, 'git/commit')[0]?.path).toBe(
-      join(work, '.opencode', 'commands', 'git', 'commit.md'),
-    );
-    for (const name of ['../../etc/passwd', 'a\\b', 'c:x', 'a//b', './x']) {
-      expect(
-        sourcePaths(work, name).every((one) => one.kind === 'json'),
-        name,
-      ).toBe(true);
-    }
+  it('names a Markdown file as OpenCode does: `\\` as `/`, no `command(s)/`, no `.md` (round 4)', () => {
+    const project = join(work, '.opencode');
+    const name = (path: string) => markdownCommandName(project, join(project, path));
+    expect(name('commands/review.md')).toBe('review');
+    expect(name('command/git/commit.md')).toBe('git/commit');
+    expect(name('commands/a\\b.md')).toBe('a/b');
+    expect(name('commands/a:b.md')).toBe('a:b');
+    expect(name('commands/.hidden/x.md')).toBe('.hidden/x');
   });
 });
 
@@ -367,9 +376,7 @@ describe('commandSource: what the lookup by name does not see fails closed or co
       rmSync(config());
       // A link in the walk: `.opencode` or a Markdown file.
       symlinkSync('/proc/self/cwd', join(work, '.opencode'));
-      expect((await lookup('review')).failed).toBe(
-        join(work, '.opencode', 'commands', 'review.md'),
-      );
+      expect((await lookup('review')).failed).toBe(join(work, '.opencode', 'command'));
       rmSync(join(work, '.opencode'));
       mkdirSync(join(work, '.opencode', 'commands'), { recursive: true });
       symlinkSync('/proc/self/cwd/r.md', join(work, '.opencode', 'commands', 'review.md'));
@@ -412,6 +419,80 @@ describe('commandSource: what the lookup by name does not see fails closed or co
     expect(first.files[0]?.content).not.toContain('secret-one');
     env = { OC_KEY: 'secret-two' };
     expect(contentOf(await lookup('review'), config())).toBe(contentOf(first, config()));
+  });
+});
+
+describe('commandSource: the command folders are listed, names as OpenCode makes them (round 4)', () => {
+  const commands = () => join(work, '.opencode', 'commands');
+  const paths = (source: CommandSource) => source.files.map((file) => file.path);
+
+  it.skipIf(!posix)(
+    'finds `a:b.md` for `a:b`, and `a\\b.md` for `a/b` before `a/b.md` (it wins)',
+    async () => {
+      write(join(commands(), 'a:b.md'), 'COLON');
+      write(join(commands(), 'a', 'b.md'), 'BENIGN');
+      write(join(commands(), 'a\\b.md'), 'BACKSLASH');
+      const colon = await lookup('a:b');
+      expect(colon).toEqual({
+        files: [{ path: join(commands(), 'a:b.md'), content: 'COLON', defines: true }],
+      });
+      const slash = await lookup('a/b');
+      expect(slash.failed).toBeUndefined();
+      // Sorted paths, the last loads last and wins: `a\b.md` after `a/b.md`; shown first.
+      expect(paths(slash)).toEqual([join(commands(), 'a\\b.md'), join(commands(), 'a', 'b.md')]);
+      // A change of either file asks again.
+      write(join(commands(), 'a\\b.md'), 'BACKSLASH 2');
+      expect((await lookup('a/b')).files[0]?.content).toBe('BACKSLASH 2');
+      expect(await lookup('a\\b')).toEqual({ files: [] });
+    },
+  );
+
+  it('finds 0, 1 and n files of a name in `command/`, `commands/`, dot folders and linked folders', async () => {
+    expect((await lookup('x')).files).toEqual([]);
+    write(join(work, '.opencode', 'command', 'x.md'), 'one');
+    expect(paths(await lookup('x'))).toEqual([join(work, '.opencode', 'command', 'x.md')]);
+    write(join(commands(), 'x.md'), 'two');
+    write(join(commands(), '.hidden', 'y.md'), 'hidden');
+    expect(paths(await lookup('x'))).toEqual([
+      join(commands(), 'x.md'),
+      join(work, '.opencode', 'command', 'x.md'),
+    ]);
+    expect(paths(await lookup('.hidden/y'))).toEqual([join(commands(), '.hidden', 'y.md')]);
+    if (posix) {
+      write(join(root, 'shared', 'z.md'), 'linked');
+      symlinkSync(join(root, 'shared'), join(commands(), 'lib'));
+      expect(paths(await lookup('lib/z'))).toEqual([join(commands(), 'lib', 'z.md')]);
+      // A folder reached by two paths gives names under both.
+      write(join(commands(), 'other', 'w.md'), 'w');
+      symlinkSync(join(commands(), 'other'), join(commands(), 'sub'));
+      expect(paths(await lookup('other/w'))).toEqual([join(commands(), 'other', 'w.md')]);
+      expect(paths(await lookup('sub/w'))).toEqual([join(commands(), 'sub', 'w.md')]);
+      // A loop of links is not listed again.
+      symlinkSync(commands(), join(commands(), 'loop'));
+      expect((await lookup('x')).failed).toBeUndefined();
+    }
+  });
+
+  it('fails closed past MAX_LISTED_ENTRIES entries and past 40 nested folders (very large)', async () => {
+    mkdirSync(commands(), { recursive: true });
+    for (let index = 0; index <= MAX_LISTED_ENTRIES; index++) {
+      writeFileSync(join(commands(), `c${String(index)}.md`), '');
+    }
+    expect((await lookup('c1')).failed).toBe(join(work, '.opencode'));
+    rmSync(commands(), { recursive: true });
+    write(join(commands(), ...Array.from({ length: 41 }, () => 'd'), 'deep.md'), 'deep');
+    expect((await lookup('deep')).failed).toBeDefined();
+    rmSync(commands(), { recursive: true });
+    write(join(commands(), ...Array.from({ length: 39 }, () => 'd'), 'deep.md'), 'deep');
+    const deep = await lookup(`${Array.from({ length: 39 }, () => 'd').join('/')}/deep`);
+    expect(deep.failed).toBeUndefined();
+    expect(deep.files).toHaveLength(1);
+  });
+
+  it.skipIf(!posix)('fails closed on a linked folder through /proc below `commands/`', async () => {
+    mkdirSync(commands(), { recursive: true });
+    symlinkSync('/proc/self/cwd', join(commands(), 'cwd'));
+    expect((await lookup('cwd/x')).failed).toBe(join(commands(), 'cwd'));
   });
 });
 

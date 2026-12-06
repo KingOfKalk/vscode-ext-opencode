@@ -188,7 +188,7 @@ describe('the argument (B1): `!`` refused, shell characters always asked', () =>
       ...[';', '|', '&', '$', '`', '<', '>', '(', ')', '{', '}', '\n', '\r'],
       // Round 3: quotes, escapes, globs and the rest a shell reads, tabs, typographic quotes.
       ...["'", '"', '\\', '*', '?', '[', ']', '~', '#', '!', '%', '^', '\t'],
-      ...['‘', '’', '‚', '“', '”', '„', '‹', '›'],
+      ...['‘', '’', '‚', '‛', '“', '”', '„', '‹', '›'],
     ];
     for (const char of special) {
       expect(SHELL_CHARACTERS.test(`a${char}b`), JSON.stringify(char)).toBe(true);
@@ -521,7 +521,7 @@ describe('slashCommandSetup: the wiring of `activate`', () => {
     setup.disposable.dispose();
   });
 
-  it('two windows on one workspace state: a Reset in one is not undone by a Run in the other (round 3)', async () => {
+  it('no copy in memory: two checks on one workspace state, a Reset through one is not undone by a Run through the other (round 3)', async () => {
     const state = new Map<string, unknown>();
     const memento = {
       get: (key: string) => state.get(key),
@@ -544,12 +544,12 @@ describe('slashCommandSetup: the wiring of `activate`', () => {
     click('Run');
     ok(await a.confirm(run('review')));
     ok(await b.confirm(run('init')));
-    // Each window sees the other's Run.
+    // Each sees the other's Run.
     expect(a.allowed.size).toBe(2);
     expect(b.allowed.allowed('review')).toBe(true);
     expect(mock.notifications).toHaveLength(2);
     a.allowed.clear();
-    // Window B's next Run keeps only its own answer; what A reset asks again in B too.
+    // B's next Run keeps only its own answer; what A reset asks again in B too.
     ok(await b.confirm(run('ship')));
     expect(state.get(WORKSPACE_STATE.allowedCommands)).toEqual([sha256('ship')]);
     ok(await b.confirm(run('review')));

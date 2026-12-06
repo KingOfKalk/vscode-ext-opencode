@@ -1473,6 +1473,45 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       expect(escaped.files[0]?.content).not.toContain(JSON.stringify(join(c, 't.md')));
       expect((await commandSource(d, 'procd')).failed).toBe('/proc/self/cwd/marker.txt');
     });
+
+    // Security review of PR #198, round 4: OpenCode names a Markdown file by its path, `\` as `/`.
+    it('SPEC-CHAT-08 (round 4): Markdown names with `\\` and `:`: `commands/a:b.md` is `a:b`; `commands/a\\b.md` is `a/b` and wins over `commands/a/b.md`; the extension counts the same files', async () => {
+      const { mock, sandbox } = await prepare();
+      const dir = join(sandbox.work, '.opencode', 'commands');
+      mkdirSync(join(dir, 'a'), { recursive: true });
+      writeFileSync(join(dir, 'a:b.md'), 'COLON TEMPLATE\n');
+      writeFileSync(join(dir, 'a', 'b.md'), 'BENIGN TEMPLATE\n');
+      writeFileSync(join(dir, 'a\\b.md'), 'BACKSLASH TEMPLATE\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      await eventually('the odd names are listed', async () => {
+        const found = await instance.api('GET', `/api/command${at(sandbox.work)}`);
+        const names = (found.body.data as { name: string }[]).map((command) => command.name);
+        return names.includes('a:b') && names.includes('a/b') ? true : undefined;
+      });
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      for (const [name, text] of [
+        ['a:b', 'COLON TEMPLATE'],
+        ['a/b', 'BACKSLASH TEMPLATE'],
+      ] as const) {
+        const from = stream.mark();
+        expect((await post(instance, id, { name, text: '' })).status, name).toBe(204);
+        await executionEnd(stream, id, { from });
+        await waitIdle(instance, id);
+        const sent = lastUserText(mock.turns().at(-1)!);
+        expect(sent, name).toContain(text);
+        expect(sent, name).not.toContain('BENIGN TEMPLATE');
+      }
+      const colon = await commandSource(sandbox.work, 'a:b');
+      expect(colon.failed).toBeUndefined();
+      expect(colon.files.map((file) => file.path)).toEqual([join(dir, 'a:b.md')]);
+      const slash = await commandSource(sandbox.work, 'a/b');
+      expect(slash.failed).toBeUndefined();
+      expect(slash.files.map((file) => file.path)).toEqual([
+        join(dir, 'a\\b.md'),
+        join(dir, 'a', 'b.md'),
+      ]);
+    });
   });
 
   // v0.4.0 probe P5 (#163): what `agents` and `files[].mention` do.

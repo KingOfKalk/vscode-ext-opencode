@@ -8,7 +8,9 @@
 // `variable.ts`, `normalize.ts`) walks from the session's folder up to the root of the file system
 // and reads in every folder `opencode.json` and `opencode.jsonc`, and in its `.opencode` folder
 // `opencode.json`, `opencode.jsonc` and the Markdown files `command/**/*.md` and `commands/**/*.md`
-// (the path below `command/` or `commands/`, without `.md`, is the name). A JSON(C) file defines a
+// (dot files and links included; the path below `command/` or `commands/` with `\` as `/`, without
+// `.md`, is the name: `a\b.md` is `a/b`, so the folders are listed, not looked up by name; of
+// several files of one name the last of the sorted paths wins). A JSON(C) file defines a
 // command under `command.<name>` (the old key) or `commands.<name>`. Before it parses a JSON(C)
 // file, OpenCode replaces every `{env:NAME}` of the raw text with the variable, then every
 // `{file:path}` (`/\{file:[^}]+\}/g`, not on a line that starts with `//`) with the text of that
@@ -21,13 +23,17 @@
 // It fails closed (the command asks every time, nothing is kept) where the extension cannot see
 // what OpenCode reads: a file it cannot read or parse, a path through `/proc`, `/dev` or `/sys` (the
 // extension host's `/proc/self` is not OpenCode's), a `{file:}` that is no regular file, a
-// `{file:}` that `{env:}` forms or changes, more than `MAX_FILE_REFERENCES` of them, and a key
-// `__proto__`, `constructor` or `prototype`. A command without any such file (OpenCode's own, its
-// global configuration's or a plugin's) stays allowed per name.
+// `{file:}` that `{env:}` forms or changes, more than `MAX_FILE_REFERENCES` of them, a key
+// `__proto__`, `constructor` or `prototype`, a command folder it cannot list or with more than
+// `MAX_LISTED_ENTRIES` entries. A command without any such file (OpenCode's own, its global
+// configuration's or a plugin's) stays allowed per name.
+//
+// Known limit: `~/` of a `{file:}` is the extension host's home folder; an OpenCode with another
+// HOME (a server started by hand, remote, WSL) reads another file.
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readlink, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, parse, resolve, sep } from 'node:path';
+import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 
 /** A larger file is not read: the command asks every time (fail closed). */
 export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
@@ -169,12 +175,80 @@ export function foldersUp(folder: string): string[] {
 }
 
 /**
- * Whether `name` is a path below `command/` that a Markdown file could have: segments that are no
- * `.` or `..`, no backslash, no drive. A name from a JSON key may be anything; it has no file then.
+ * The command name OpenCode gives the Markdown file `path` of the `.opencode` folder `project`
+ * (`decode` of `plugin/command.ts`): the relative path with `\` as `/`, without the leading
+ * `command/` or `commands/` and the `.md`. So `commands/a\b.md` is `a/b` and `commands/a:b.md` is
+ * `a:b`.
  */
-function markdownName(name: string): boolean {
-  if (name.includes('\\') || name.includes(':') || name.includes('\0')) return false;
-  return name.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+export function markdownCommandName(project: string, path: string): string {
+  return relative(project, path)
+    .replaceAll('\\', '/')
+    .replace(/^(command|commands)\//, '')
+    .replace(/\.md$/, '');
+}
+
+/** Entries (files and folders) listed at most below the `.opencode` folders of one lookup. */
+export const MAX_LISTED_ENTRIES = 10_000;
+/** Folders nested at most below `command/` or `commands/`. */
+const MAX_DEPTH = 40;
+
+/**
+ * The Markdown files below `project/command` and `project/commands` (OpenCode's
+ * `{command,commands}/**\/*.md`, dot files and links included) whose name is `name`, in the order
+ * OpenCode loads them (sorted paths; the last wins). Throws `Unreadable` where the listing is not
+ * OpenCode's: a folder through `/proc`, `/dev` or `/sys`, one it cannot list, more than
+ * `budget.left` entries, folders nested deeper than `MAX_DEPTH`.
+ */
+async function markdownFiles(
+  project: string,
+  name: string,
+  budget: { left: number },
+): Promise<string[]> {
+  const found: string[] = [];
+  for (const top of ['command', 'commands']) {
+    const start = join(project, top);
+    if (await throughSpecial(start)) throw new Unreadable(start);
+    const pending: { dir: string; depth: number; above: readonly string[] }[] = [
+      { dir: start, depth: 0, above: [] },
+    ];
+    while (pending.length > 0) {
+      const { dir, depth, above } = pending.pop() ?? { dir: start, depth: 0, above: [] };
+      if (depth > MAX_DEPTH) throw new Unreadable(dir);
+      let entries;
+      let real: string;
+      try {
+        // A link back to a folder above is a loop: not listed again. A folder reached by two
+        // paths is listed under both, as each path gives other names.
+        real = await realpath(dir);
+        if (above.includes(real)) continue;
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw new Unreadable(dir);
+      }
+      for (const entry of entries) {
+        if (--budget.left < 0) throw new Unreadable(project);
+        const path = join(dir, entry.name);
+        let folder = entry.isDirectory();
+        if (entry.isSymbolicLink()) {
+          if (await throughSpecial(path)) throw new Unreadable(path);
+          try {
+            folder = (await stat(path)).isDirectory();
+          } catch (error) {
+            // A broken link is no file.
+            if (isMissing(error)) continue;
+            throw new Unreadable(path);
+          }
+        }
+        if (folder) {
+          pending.push({ dir: path, depth: depth + 1, above: [...above, real] });
+        } else if (entry.name.endsWith('.md') && markdownCommandName(project, path) === name) {
+          found.push(path);
+        }
+      }
+    }
+  }
+  return found.sort().reverse();
 }
 
 /**
@@ -216,8 +290,10 @@ export function parseJsonc(text: string): unknown {
   let unclosed = false;
   const plain = outsideStrings(text.replace(/^\uFEFF/, ''), (source, index) => {
     if (source.startsWith('//', index)) {
-      const end = source.indexOf('\n', index);
-      return { out: ' ', next: end < 0 ? source.length : end };
+      // jsonc-parser ends a line comment at `\n` or `\r` (`isLineBreak`).
+      let end = index + 2;
+      while (end < source.length && source[end] !== '\n' && source[end] !== '\r') end++;
+      return { out: ' ', next: end };
     }
     if (source.startsWith('/*', index)) {
       const end = source.indexOf('*/', index + 2);
@@ -405,18 +481,18 @@ async function configFile(
   return open === undefined ? { path, content, defines } : { path, content, defines, open };
 }
 
-/** The paths OpenCode may read the command `name` from, the one it loads last first. */
-export function sourcePaths(folder: string, name: string): { path: string; kind: 'md' | 'json' }[] {
+/**
+ * Where OpenCode may read a command from, the one it loads last first: a `.opencode` folder
+ * (`markdown`: its `command/` and `commands/` are listed) or a JSON(C) file.
+ */
+export function sourcePaths(folder: string): { path: string; kind: 'markdown' | 'json' }[] {
   const folders = foldersUp(folder);
-  const paths: { path: string; kind: 'md' | 'json' }[] = [];
+  const paths: { path: string; kind: 'markdown' | 'json' }[] = [];
   // The `.opencode` folders load after the direct files, the nearest folder last; in a folder the
-  // Markdown files after its JSON files, `commands/` after `command/` (sorted paths).
+  // Markdown files after its JSON files.
   for (const at of folders) {
     const project = join(at, '.opencode');
-    if (markdownName(name)) {
-      paths.push({ path: join(project, 'commands', `${name}.md`), kind: 'md' });
-      paths.push({ path: join(project, 'command', `${name}.md`), kind: 'md' });
-    }
+    paths.push({ path: project, kind: 'markdown' });
     paths.push({ path: join(project, 'opencode.jsonc'), kind: 'json' });
     paths.push({ path: join(project, 'opencode.json'), kind: 'json' });
   }
@@ -435,17 +511,34 @@ export async function commandSource(
 ): Promise<CommandSource> {
   const files: SourceFile[] = [];
   let failed: string | undefined;
-  for (const { path, kind } of sourcePaths(folder, name)) {
+  const budget = { left: MAX_LISTED_ENTRIES };
+  const fail = (error: unknown, path: string) => {
+    failed ??= error instanceof Unreadable ? error.path : path;
+  };
+  for (const { path, kind } of sourcePaths(folder)) {
+    if (kind === 'markdown') {
+      let found: string[] = [];
+      try {
+        found = await markdownFiles(path, name, budget);
+      } catch (error) {
+        fail(error, path);
+      }
+      for (const file of found) {
+        try {
+          const text = await readWalked(reader, file);
+          if (text !== undefined) files.push({ path: file, content: text, defines: true });
+        } catch (error) {
+          fail(error, file);
+        }
+      }
+      continue;
+    }
     try {
       const text = await readWalked(reader, path);
       if (text === undefined) continue;
-      files.push(
-        kind === 'md'
-          ? { path, content: text, defines: true }
-          : await configFile(reader, path, text, name),
-      );
+      files.push(await configFile(reader, path, text, name));
     } catch (error) {
-      failed ??= error instanceof Unreadable ? error.path : path;
+      fail(error, path);
     }
   }
   return failed === undefined ? { files } : { files, failed };

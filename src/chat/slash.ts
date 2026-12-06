@@ -98,8 +98,10 @@ const DIGEST = /^[0-9a-f]{64}$/;
  * `slashCommands.ts`), as a SHA-256, at most `MAX_ALLOWED_COMMANDS`. A no is not kept: the next run
  * asks again.
  *
- * No copy in memory: every check, count and Run reads the workspace state again, so a Reset in
- * another window is not written back by this one's next Run (security review of PR #198).
+ * No copy in memory: every check, count and Run reads the workspace state again, so nothing here
+ * can write back an answer the state no longer has (security review of PR #198). This is not
+ * shared between windows: VS Code passes only profile-wide storage changes to the extension host,
+ * and it opens a workspace in one window only.
  */
 export class AllowedCommands {
   constructor(
