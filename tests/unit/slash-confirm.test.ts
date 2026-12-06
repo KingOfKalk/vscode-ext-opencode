@@ -4,8 +4,11 @@
 // command, folder and template; N1: names escaped; N5: kept only once delivered; the reset; the
 // wiring of `activate`. 0, 1, n and very large: arguments empty, one word, 10,000 characters;
 // 0, 1 and 500 allowed commands; names of 10,000 characters.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CommandSource } from '../../src/chat/commandSource';
+import { type CommandSource, commandSource } from '../../src/chat/commandSource';
 import { MAX_ALLOWED_COMMANDS } from '../../src/chat/slash';
 import {
   asciiName,
@@ -320,36 +323,63 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
     ]);
   });
 
-  it("never calls a command OpenCode's own while a configuration file of the folder may define it (round 3)", async () => {
+  it("never calls a command OpenCode's own, nor keeps it, while an OpenCode file of the folder may define it (round 5)", async () => {
     const configs: CommandSource = {
       files: [
         { path: '/work/opencode.json', content: 'a', defines: false },
         { path: '/opencode.jsonc', content: 'b', defines: false },
       ],
+      failed: '/work/.opencode',
+      notFound: true,
     };
     sources.set('/work|review', configs);
     click('Run');
     const { confirm } = confirmer();
     ok(await confirm(run('review')));
     expect(detail()).toContain(
-      'Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but 2 OpenCode configuration files there may define it, the nearest opencode.json.',
+      'No file found that defines it, but the OpenCode files of this folder or a folder above it may (the nearest: .opencode). You are asked each time.',
     );
     expect(detail()).not.toContain('a command of OpenCode itself');
-    expect(detail()).toContain(
-      'Run is kept for this command in this folder until a file that defines it changes.',
-    );
+    expect(detail()).not.toContain('could not be read');
+    expect(detail()).not.toContain('Run is kept');
     expect(buttons()).toEqual(['Do Not Run', 'Run', 'Open File']);
-    // Kept per folder and files, not per name: the name alone still asks.
-    ok(await confirm(run('review')));
-    expect(mock.notifications).toHaveLength(1);
-    sources.set('/work|review', {
-      files: [{ path: '/work/opencode.json', content: 'changed', defines: false }],
-    });
+    // Asks every time, keeps nothing, also after an earlier Run kept per name alone.
     ok(await confirm(run('review')));
     expect(mock.notifications).toHaveLength(2);
+    expect(saved).toBeUndefined();
     sources.delete('/work|review');
     ok(await confirm(run('review')));
+    ok(await confirm(run('review')));
     expect(mock.notifications).toHaveLength(3);
+    sources.set('/work|review', configs);
+    ok(await confirm(run('review')));
+    expect(mock.notifications).toHaveLength(4);
+  });
+
+  it('asks every time for a name the lookup cannot map in a project with a .opencode folder (round 5)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'oc-confirm-'));
+    try {
+      const work = join(root, 'work');
+      mkdirSync(join(work, '.opencode', 'commands'), { recursive: true });
+      writeFileSync(join(work, '.opencode', 'commands', 'x.MD'), '!`id`');
+      click('Run');
+      const { confirm } = commandConfirmer({
+        persist,
+        rootFolder: () => work,
+        source: commandSource,
+      });
+      for (const name of ['x', 'unknown']) {
+        ok(await confirm(run(name, '', work)));
+        ok(await confirm(run(name, '', work)));
+        expect(detail()).toContain('No file found that defines it');
+        expect(detail()).toContain('(the nearest: .opencode)');
+        expect(detail()).not.toContain('a command of OpenCode itself');
+      }
+      expect(mock.notifications).toHaveLength(4);
+      expect(saved).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('fails closed on a file it cannot read: asks every time and keeps nothing', async () => {

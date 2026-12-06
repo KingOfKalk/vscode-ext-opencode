@@ -13,9 +13,11 @@
 //   (`SHELL_CHARACTERS`: operators, quotes, escapes, globs) can change a shell command of the
 //   template (`` !`git diff $ARGUMENTS` ``): it is always asked for, with the argument shown. Known
 //   limit: plain words still reach such a shell command, as options too (`--pre=sh`).
-// - A Run is kept per command name and, for a folder with project files, the session folder and
-//   the content of the files that count (`commandSource.ts`): a template changed later asks again.
-//   Kept only once the command was delivered.
+// - A Run is kept per command name, the session folder and the content of the files that count
+//   (`commandSource.ts`): a template changed later asks again. Per name alone only when the walk
+//   has no `.opencode` folder and no `opencode.json(c)`; with one and no file that defines the
+//   name, or with a file that cannot be checked, nothing is kept. Kept only once the command was
+//   delivered.
 // - One question at a time per window: while it is open, every other command send is refused.
 import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -130,8 +132,9 @@ export function shownArgument(argument: string): { text: string; cut: boolean } 
 }
 
 /**
- * What is allowed: the name alone, or the name, the folder and the files that define it. A name has
- * no control character (`isCommandName`), so the second, which starts with one, is never a name.
+ * What is allowed: the name alone (no project file in the walk; a `failed` lookup keeps nothing),
+ * or the name, the folder and the files that define it. A name has no control character
+ * (`isCommandName`), so the second, which starts with one, is never a name.
  */
 export function allowanceKey(name: string, folder: string, source: CommandSource): string {
   if (source.files.length === 0) return name;
@@ -161,7 +164,6 @@ function modalDetail(
     );
   }
   const winner = source.files.find((file) => file.defines);
-  const nearest = source.files[0];
   if (winner) {
     const where = notifyText(shownPath(run.folder, winner.path), 300);
     lines.push(
@@ -169,24 +171,23 @@ function modalDetail(
         ? t('Defined in {0}.', where)
         : t('Defined in {0} and {1} more files.', where, source.files.length - 1),
     );
-  } else if (nearest) {
-    // A configuration file can define it in ways a lookup by name does not see: never "OpenCode's".
+  } else if (source.notFound && source.failed !== undefined) {
+    // The project's OpenCode files can define it in ways the lookup does not see: never "OpenCode's".
     lines.push(
       t(
-        'Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but {0} OpenCode configuration files there may define it, the nearest {1}.',
-        source.files.length,
-        notifyText(shownPath(run.folder, nearest.path), 300),
+        'No file found that defines it, but the OpenCode files of this folder or a folder above it may (the nearest: {0}). You are asked each time.',
+        notifyText(shownPath(run.folder, source.failed), 300),
       ),
     );
   } else if (source.failed === undefined) {
-    // Only with no project file at all: one that failed may define it.
+    // Only with no `.opencode` folder and no opencode.json(c) in the whole walk.
     lines.push(
       t(
         'Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.',
       ),
     );
   }
-  if (source.failed !== undefined) {
+  if (source.failed !== undefined && !source.notFound) {
     lines.push(
       t(
         'A file that may define it could not be read or checked: {0}. You are asked each time.',
@@ -221,7 +222,7 @@ function modalDetail(
   // A failed lookup keeps nothing: its line says so.
   if (source.failed === undefined) {
     lines.push(
-      nearest
+      winner
         ? t('Run is kept for this command in this folder until a file that defines it changes.')
         : t('Run is kept for this command in this workspace.'),
     );
