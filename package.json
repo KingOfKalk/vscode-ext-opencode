@@ -338,6 +338,15 @@
         }
       },
       {
+        "command": "opencode.session.open",
+        "key": "enter",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
+        "args": {
+          "selected": true,
+          "focus": true
+        }
+      },
+      {
         "command": "opencode.sendSelection",
         "key": "ctrl+alt+o",
         "mac": "cmd+alt+o",

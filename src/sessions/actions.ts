@@ -41,9 +41,10 @@ export async function createSession(
 /**
  * What to focus once the chat editor is open: the input box (the default), or what waits for the
  * user, the pending area (SPEC-SES-04, SPEC-PERM-07). The permission cards extend what `pending`
- * focuses.
+ * focuses. `keep` shows the chat editor and moves no focus: a click on a row of the Sessions view
+ * leaves the focus in the list, like the Explorer (SPEC-SES-01).
  */
-export type OpenTarget = 'input' | 'pending';
+export type OpenTarget = 'input' | 'pending' | 'keep';
 
 /** Opens the chat editor of a session. Resolves when it is open. */
 export type SessionOpener = (sessionID: string, target?: OpenTarget) => void | Promise<void>;

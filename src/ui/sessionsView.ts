@@ -154,7 +154,13 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     item.accessibilityInformation = { label: row.accessibleLabel };
     // An interrupted row offers Continue as an inline action (SPEC-INST-07, package.json menus).
     item.contextValue = row.status === 'interrupted' ? 'session.interrupted' : 'session';
-    item.command = { command: COMMANDS.sessionOpen, title: t('Open Session'), arguments: [row.id] };
+    // A click runs it (Enter too, unless the own keybinding takes it over, package.json); `click`
+    // keeps the focus in the list, except on a double click (SPEC-SES-01, commands.ts).
+    item.command = {
+      command: COMMANDS.sessionOpen,
+      title: t('Open Session'),
+      arguments: [{ id: row.id, click: true }],
+    };
     return item;
   }
 

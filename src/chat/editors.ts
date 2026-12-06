@@ -568,19 +568,20 @@ export class ChatEditors implements vscode.Disposable {
    * Opens the chat editor of a session (SPEC-CHAT-01): reveals the one that is open (AC-1), else
    * opens a new one in the active editor group. Either way the input box gets the focus
    * (SPEC-SES-02 AC-1), or, for the target `pending` (the Quick Pick and the Notifications,
-   * SPEC-SES-04, SPEC-PERM-07), what waits for the user.
+   * SPEC-SES-04, SPEC-PERM-07), what waits for the user. The target `keep` (a click on a row of
+   * the Sessions view, SPEC-SES-01) shows the chat editor and leaves the focus where it is.
    */
   open(sessionID: string, target?: OpenTarget): void {
     const existing = this.panels.get(sessionID);
     if (existing) {
-      existing.panel.reveal(undefined, false);
+      existing.panel.reveal(undefined, target === 'keep');
       this.focusTarget(existing, target);
       return;
     }
     const panel = vscode.window.createWebviewPanel(
       VIEW_TYPES.chat,
       tabTitle(this.deps.store.session(sessionID)?.title?.trim() || t('Untitled session')),
-      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: target === 'keep' },
       {
         ...this.webviewOptions(),
         // No DOM while hidden: a fresh `init` comes when it shows again.
@@ -748,6 +749,7 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   private focusTarget(chat: ChatPanel, target: OpenTarget | undefined): void {
+    if (target === 'keep') return;
     if (target === 'pending') this.focusPending(chat);
     else this.focusInput(chat);
   }

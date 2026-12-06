@@ -225,6 +225,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ensureInstance: () => host?.ensureInstance() ?? Promise.resolve(undefined),
     rows: () => sessions.rows,
     reveal: (sessionID) => sessions.reveal(sessionID),
+    selectedSessionID: () => sessions.selectedID,
     pickEntries: () => {
       waitsThrottle.flush();
       return pickEntries(instance.store, {

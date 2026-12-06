@@ -313,6 +313,13 @@ describe('commands', () => {
         when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
         args: { selected: true },
       },
+      // SPEC-SES-01: Enter opens the selected row with the focus in the input box (a click keeps it in the list).
+      {
+        command: COMMANDS.sessionOpen,
+        key: 'enter',
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
+        args: { selected: true, focus: true },
+      },
       // SPEC-CHAT-19: Send Selection to OpenCode in a text editor of a file.
       {
         command: COMMANDS.sendSelection,

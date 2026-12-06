@@ -191,7 +191,7 @@ describe('SessionsView', () => {
         description: '5 min. ago',
         contextValue: 'session',
         accessibilityInformation: { label: 'Fix the build, Idle, last activity 5 min. ago' },
-        command: { command: 'opencode.session.open', arguments: ['S'] },
+        command: { command: 'opencode.session.open', arguments: [{ id: 'S', click: true }] },
       });
       expect(item.iconPath).toMatchObject({ id: 'circle-outline' });
       expect((item.tooltip as MarkdownString).value).toContain('**Fix the build**');
