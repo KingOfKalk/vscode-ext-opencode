@@ -32,6 +32,34 @@ export interface Step {
   message?: HostMessage;
   /** Or the user does something with the page. */
   act?: (page: Page) => Promise<void>;
+  /**
+   * What the label says the step shows, asserted when the step is up and again after axe's check
+   * in view (issue #140): that check scrolls the page, and the step must still show it.
+   */
+  shows?: (page: Page) => Promise<void>;
+}
+
+/**
+ * The history shows its end: it follows (no "Jump to latest") and the last element with `id` is in
+ * the history's view, not scrolled away (issue #140).
+ */
+export async function expectHistoryShowsEnd(page: Page, id: string, timeout = 5000): Promise<void> {
+  await expect(page.locator('[data-oc-id="chat.jump-to-latest"]')).toBeHidden({ timeout });
+  await expect
+    .poll(
+      () =>
+        page.evaluate((target) => {
+          const history = document.querySelector('[data-oc-id="chat.history"]');
+          const elements = document.querySelectorAll(`[data-oc-id="${target}"]`);
+          const element = elements[elements.length - 1];
+          if (!history || !element) return 'missing';
+          const frame = history.getBoundingClientRect();
+          const box = element.getBoundingClientRect();
+          return box.bottom > frame.top && box.top < frame.bottom ? 'in view' : 'scrolled away';
+        }, id),
+      { message: `the last ${id} is in the view of the history`, timeout },
+    )
+    .toBe('in view');
 }
 
 export interface Fixture {
@@ -1048,6 +1076,8 @@ const history: Fixture = {
     },
     {
       label: 'very long lines in a message, a tool target, an output and an error',
+      // The history shows its end: the error with its long line is the last thing in view.
+      shows: (page) => expectHistoryShowsEnd(page, 'chat.error-block'),
       message: patch({
         session: session({ status: 'error', statusText: 'Failed', icon: 'error' }),
         messages: [

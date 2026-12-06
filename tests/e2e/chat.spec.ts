@@ -33,6 +33,7 @@ import {
   type CardStepOpen,
   expandTools,
   FIXTURES,
+  expectHistoryShowsEnd,
   FOCUS_RING_STATES,
   LONG_LINE_PLACES,
   LONG_TAIL_COMMAND,
@@ -86,6 +87,53 @@ const settle = (page: Page) =>
         });
       }),
   );
+
+/** How the history is scrolled: whether it follows the end, and where it is (issue #140). */
+interface HistoryView {
+  /** There is a history (an empty one has none). */
+  shown: boolean;
+  /** It follows the newest content: "Jump to latest" is not shown. */
+  following: boolean;
+  /** How far the view is from the end: the content above it may be measured again by a check. */
+  fromBottom: number;
+}
+
+const JUMP = '[data-oc-id="chat.jump-to-latest"]';
+
+async function historyView(page: Page): Promise<HistoryView> {
+  const history = page.locator('[data-oc-id="chat.history"]');
+  if ((await history.count()) === 0) return { shown: false, following: true, fromBottom: 0 };
+  return {
+    shown: true,
+    following: (await page.locator(JUMP).count()) === 0,
+    fromBottom: await history.evaluate(
+      (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+    ),
+  };
+}
+
+/**
+ * Axe's check in view scrolls the history (`scrollIntoView` reaches the app, which stops
+ * following the end): the history is as the step showed it again, in the page and in the app
+ * (issue #140). A history that followed jumps to the latest again; one the user scrolled up is
+ * scrolled back to its distance from the end. Nothing happens when the check did not scroll it (no recheck).
+ */
+async function restoreHistory(page: Page, view: HistoryView): Promise<void> {
+  if (!view.shown) return;
+  if (view.following) {
+    // No real click: the focus stays where the step left it (the app moves it only from the button).
+    await page
+      .locator(JUMP)
+      .evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()));
+    await expect(page.locator(JUMP), 'Jump to latest after the history is restored').toHaveCount(0);
+  } else {
+    await page.locator('[data-oc-id="chat.history"]').evaluate((element, distance) => {
+      const top = element.scrollHeight - element.clientHeight - distance;
+      if (Math.abs(element.scrollTop - top) > 1) element.scrollTop = top;
+    }, view.fromBottom);
+  }
+  await settle(page);
+}
 
 /** The whole turn, from its first message to its last. */
 async function playTurn(chat: Chat): Promise<void> {
@@ -365,11 +413,14 @@ class Incomplete {
     where: string,
   ): Promise<{ failing: Finding[]; undecided: Finding[] }> {
     const obscured = nodes.filter((node) => node.reason === 'elmPartiallyObscured');
+    const view = await historyView(page);
     const rechecks = await recheckObscured(
       page,
       obscured.map((node) => node.target),
     );
     await expectLaysOut(page, where);
+    await restoreHistory(page, view);
+    await expectLaysOut(page, where, 'the history is restored');
     const failing: Finding[] = [];
     const undecided: Finding[] = [];
     obscured.forEach((node, index) => {
@@ -534,6 +585,7 @@ for (const fixture of FIXTURES) {
           await step.act?.(page);
           await settle(page);
           await expect(page.locator('[data-oc-id="chat.app"]')).toBeVisible();
+          await step.shows?.(page);
           // Every state in the real themes, for a look by eye: fixture, step, theme. The loud
           // palette is for the colour check, not for the eye.
           if (theme !== LOUD) {
@@ -554,7 +606,7 @@ for (const fixture of FIXTURES) {
           if (theme.realContrast) {
             // Icons, which axe skips: every codicon against its background (WCAG 1.4.11). First, in
             // the state as shown: axe's check in view below scrolls the page and can lift its
-            // clipping, and the history need not show the same after that.
+            // clipping; the history is scrolled back after it (issue #140).
             expect
               .soft(
                 icons.check(await page.locator('body').evaluate(iconLooks), step.label),
@@ -567,6 +619,8 @@ for (const fixture of FIXTURES) {
               run.incomplete,
               step.label,
             );
+            // Axe scrolled the page: the step still shows what its label says (issue #140).
+            await step.shows?.(page);
             const unknown: Finding[] = [];
             for (const finding of [...run.serious, ...failing]) {
               const match = known.find((entry) => isKnown(entry, finding));
@@ -610,6 +664,88 @@ for (const fixture of FIXTURES) {
     });
   }
 }
+
+// Issue #140: axe's check in view scrolls the history (`scrollIntoView` reaches the app), and the
+// step after it must still show what its label says. The history is restored after the check:
+// as it followed the end, it follows again; as the user had scrolled up, it is scrolled back.
+// With no recheck nothing moves, with one or many (and as many as the history renders) it is
+// restored.
+test.describe("the history after axe's check in view (issue #140)", () => {
+  const history = FIXTURES.find((fixture) => fixture.name === 'history');
+  /** Up to `count` elements of the history that axe could be asked to scroll to, as selectors. */
+  const targetsOf = (page: Page, count: number | 'all'): Promise<string[]> =>
+    page.evaluate((limit) => {
+      const path = (element: Element): string => {
+        const parts: string[] = [];
+        for (let at: Element | null = element; at && at !== document.body; at = at.parentElement) {
+          const index = [...(at.parentElement?.children ?? [])].indexOf(at) + 1;
+          parts.unshift(`${at.tagName.toLowerCase()}:nth-child(${String(index)})`);
+        }
+        return `body > ${parts.join(' > ')}`;
+      };
+      const all = [...document.querySelectorAll('[data-oc-id="chat.history"] [data-oc-id]')].filter(
+        (element) => element.getClientRects().length > 0,
+      );
+      return (limit === 'all' ? all : all.slice(0, limit)).map(path);
+    }, count);
+
+  for (const count of [0, 1, 30, 'all'] as const) {
+    for (const scrolledUp of [false, true]) {
+      test(`${count === 0 ? 'no recheck' : count === 1 ? 'one recheck' : count === 30 ? '30 rechecks' : 'a recheck of every element the history renders'}, ${scrolledUp ? 'scrolled up by the user' : 'following the end'}`, async ({
+        page,
+      }) => {
+        const chat = await openChat(page, DARK_MODERN);
+        for (const step of history?.steps.slice(0, 3) ?? []) {
+          if (step.message) await chat.send(step.message);
+        }
+        await settle(page);
+        if (scrolledUp) {
+          await history?.steps[3]?.act?.(page);
+          await settle(page);
+        } else {
+          await history?.steps[2]?.shows?.(page);
+        }
+        const before = await historyView(page);
+        expect(before.following, 'the history follows the end only if it was not scrolled up').toBe(
+          !scrolledUp,
+        );
+        const targets = await targetsOf(page, count);
+        expect(targets.length, 'elements to check').toBe(count === 'all' ? targets.length : count);
+        if (count === 'all')
+          expect(targets.length, 'many elements are rendered').toBeGreaterThan(30);
+        // Axe is in the page after its first run: the recheck uses it.
+        await runAxe(page, '[data-oc-id="chat.input-area"]');
+        await recheckObscured(page, targets);
+        await restoreHistory(page, before);
+        const after = await historyView(page);
+        expect(after.following, 'follows as before').toBe(before.following);
+        if (scrolledUp) {
+          expect(
+            Math.abs(after.fromBottom - before.fromBottom),
+            'about as far from the end as before (the history measures its messages again)',
+          ).toBeLessThan(100);
+          await expect(page.locator(JUMP)).toBeVisible();
+        } else {
+          await expectHistoryShowsEnd(page, 'chat.error-block');
+        }
+        await expectLaysOut(page, 'the history after the recheck', 'the history is restored');
+        await expectClean(chat);
+      });
+    }
+  }
+
+  // A step that says it shows the end fails when the history is scrolled away: the check is not empty.
+  test('the check of the step fails on a history that is scrolled up', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    for (const step of history?.steps.slice(0, 3) ?? []) {
+      if (step.message) await chat.send(step.message);
+    }
+    await settle(page);
+    await history?.steps[3]?.act?.(page);
+    await expect(expectHistoryShowsEnd(page, 'chat.error-block', 500)).rejects.toThrow();
+    await expectClean(chat);
+  });
+});
 
 // Issue #115: a line of 10,000 and of 1,000,000 characters after 1000 messages, in each place a
 // message shows text. The history must still draw and lay out in time when it opens, at each step
@@ -1767,12 +1903,60 @@ function ringProblem(ring: Measured, lost: string | undefined): string | undefin
     : undefined;
 }
 
-/** Focuses the element as a key press does, and measures its ring. */
-async function focusAndMeasure(page: Page, handle: ElementHandle<HTMLElement>) {
-  // As if tabbed into from elsewhere: a control that has the focus already is not scrolled to.
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await handle.focus();
-  return measure(handle);
+/** The page-side functions `focusAtEveryPlace` needs, put into the page once per run. */
+interface RingTools {
+  placeAt: typeof placeAt;
+  focusRing: typeof focusRing;
+}
+
+/**
+ * Puts `placeAt` and `focusRing` into the page (`window.__ocRing`), so that all the places of one
+ * control are placed, focused and measured in one call into the page (issue #140). A control of the
+ * card of 60 fields has up to eight places, and each took five calls.
+ */
+async function installRingTools(page: Page): Promise<void> {
+  await page.evaluate(
+    `window.__ocRing = { placeAt: ${placeAt.toString()}, focusRing: ${focusRing.toString()} };`,
+  );
+}
+
+/** One place of a control: where the control got, and how its ring looks there. */
+interface RingAt {
+  where: Place | undefined;
+  placed: ReturnType<typeof placeAt> | undefined;
+  ring: Measured;
+}
+
+/**
+ * Every place of one control, in the page: scrolls the control to the place, focuses it as a key
+ * press does (as if tabbed into from elsewhere: a control that has the focus already is not
+ * scrolled to), and measures its ring. The places are the top and the bottom edge, flush and 1px
+ * beyond it, of every list that scrolls around the control; "at rest" when no list does.
+ */
+function focusAtEveryPlace(element: HTMLElement): RingAt[] {
+  const tools = (window as unknown as { __ocRing: RingTools }).__ocRing;
+  const probe = tools.placeAt(element, { scroller: 0, edge: 'top', beyond: false });
+  const places: (Place | undefined)[] = [];
+  if (probe.scrollers === 0) places.push(undefined);
+  for (let scroller = 0; scroller < probe.scrollers; scroller++) {
+    for (const edge of ['top', 'bottom'] as const) {
+      for (const beyond of [false, true]) places.push({ scroller, edge, beyond });
+    }
+  }
+  return places.map((where) => {
+    const placed = where ? tools.placeAt(element, where) : undefined;
+    (document.activeElement as HTMLElement | null)?.blur();
+    element.focus();
+    return {
+      where,
+      placed,
+      ring: {
+        focused: element === document.activeElement,
+        visible: element.matches(':focus-visible'),
+        ...tools.focusRing(element),
+      },
+    };
+  });
 }
 
 /**
@@ -1800,22 +1984,12 @@ async function focusRingsOfPending(page: Page, chat: Chat): Promise<RingRun> {
     });
   // A key press first: the focus the script moves then counts as the keyboard's (:focus-visible).
   await page.keyboard.press('Shift');
+  await installRingTools(page);
   for (const handle of handles) {
     if (!(await handle.isVisible())) continue;
     run.controls++;
     const name = await nameOf(handle);
-    const places: (Place | undefined)[] = [];
-    const probe: Place = { scroller: 0, edge: 'top', beyond: false };
-    const first = await handle.evaluate(placeAt, probe);
-    if (first.scrollers === 0) places.push(undefined);
-    for (let scroller = 0; scroller < first.scrollers; scroller++) {
-      for (const edge of ['top', 'bottom'] as const) {
-        for (const beyond of [false, true]) places.push({ scroller, edge, beyond });
-      }
-    }
-    for (const where of places) {
-      const placed = where ? await handle.evaluate(placeAt, where) : undefined;
-      const ring = await focusAndMeasure(page, handle);
+    for (const { where, placed, ring } of await handle.evaluate(focusAtEveryPlace)) {
       if (placed?.reached && where) {
         if (where.edge === 'top') run.atTop++;
         else run.atBottom++;
