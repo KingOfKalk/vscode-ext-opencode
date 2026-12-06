@@ -858,8 +858,9 @@ const manyPending: Fixture = {
 
 /**
  * The whole commands of shell cards (#138): one, 30 and 1000 requests, and a long one with hidden
- * characters. A fixture of their own (`shell-pending`), so that `many-pending` stays within its
- * time; the layout and focus ring tests check them with `MANY_PENDING` (chat.spec.ts).
+ * characters. Fixtures of their own (`shell-pending`, and `shell-pending-1000` for the card of 1000:
+ * its checks take a test of their own, issue #161), so that `many-pending` stays within its time;
+ * the layout and focus ring tests check them with `MANY_PENDING` (chat.spec.ts).
  */
 export const SHELL_PENDING: { label: string; pending: ViewPending[] }[] = [
   { label: 'a shell card of one command that runs more than asked', pending: [shellCard(1)] },
@@ -875,10 +876,22 @@ export const SHELL_PENDING: { label: string; pending: ViewPending[] }[] = [
 /** A card of 1000 reads that saves 1000 patterns, 800 of them not shown (issue 135). */
 const SAVING = savingCard(1000);
 
+/** The cards of `SHELL_PENDING` before the one of 1000 commands: the fixture `shell-pending`. */
+const SMALL_SHELL = SHELL_PENDING.length - 1;
+
 const shellPending: Fixture = {
   name: 'shell-pending',
+  steps: SHELL_PENDING.slice(0, SMALL_SHELL).map(({ label, pending }, index): Step => ({
+    label,
+    message: pendingMessage(pending, index === 0),
+  })),
+};
+
+/** The card of 1000 commands and the card of 1000 reads, with the confirmations of Allow all and Save. */
+const shellPending1000: Fixture = {
+  name: 'shell-pending-1000',
   steps: [
-    ...SHELL_PENDING.map(({ label, pending }, index): Step => ({
+    ...SHELL_PENDING.slice(SMALL_SHELL).map(({ label, pending }, index): Step => ({
       label,
       message: pendingMessage(pending, index === 0),
     })),
@@ -1945,6 +1958,7 @@ export const FIXTURES: Fixture[] = [
   forms,
   manyPending,
   shellPending,
+  shellPending1000,
   error,
   interrupted,
   connection,
