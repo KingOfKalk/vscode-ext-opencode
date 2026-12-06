@@ -1,7 +1,7 @@
 // SPEC-INST-15: on Windows a working directory past MAX_PATH makes the spawn fail with `ENOENT`
 // (issue #124). The platform and `spawn` are mocked; the lifecycle test runs the real case on
-// Windows. Lengths: 0 (no workspace path, not applicable), 1, 259 (the longest that starts), 260
-// (MAX_PATH, the first that does not), 261 and 400 (the lifecycle case), and 5000 (very large).
+// Windows. Lengths: 0 (no workspace path, not applicable), 1, 258 (the longest that starts), 259
+// (the first that does not), 260 (MAX_PATH), 261, 400 (the lifecycle case) and 5000 (very large).
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -74,7 +74,7 @@ afterEach(() => {
 });
 
 describe('cwdTooLongForWindows', () => {
-  it('names the limit: MAX_PATH is 260 with the terminating null, so 259 characters', () => {
+  it('names the limit: MAX_PATH is 260; the backslash and the null leave 258 characters', () => {
     expect(WINDOWS_MAX_PATH).toBe(260);
     expect(WINDOWS_MAX_CWD).toBe(258);
   });

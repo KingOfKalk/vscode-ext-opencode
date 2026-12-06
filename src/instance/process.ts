@@ -18,12 +18,15 @@ export const STDERR_TAIL_LINES = 20;
 export type OpencodeLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
 /**
- * `MAX_PATH` of Windows: 260 characters, the terminating null included, so a path has at most 259
- * (Microsoft Learn, "Maximum Path Length Limitation": "the maximum length for a path is MAX_PATH,
- * which is defined as 260 characters", the null in it). "Setting a current directory longer than
- * MAX_PATH causes CreateProcessW to fail" (SetCurrentDirectory, Remarks). Node's libuv takes the
- * same bound for the working directory of a spawn (`cwd_len >= MAX_PATH`, `src/win/process.c`).
- * SPEC-INST-15.
+ * `MAX_PATH` of Windows: 260 characters, the terminating null included (Microsoft Learn, "Maximum
+ * Path Length Limitation": "the maximum length for a path is MAX_PATH, which is defined as 260
+ * characters"). The working directory of a process is shorter still: `SetCurrentDirectory` adds a
+ * backslash and the null ("specify MAX_PATH-2 characters for the path unless you include the
+ * trailing backslash"), and "setting a current directory longer than MAX_PATH causes
+ * CreateProcessW to fail". Node reports the failed spawn as `ENOENT` (libuv, `src/win/process.c`:
+ * a `cwd` of `MAX_PATH` or more is shortened with `GetShortPathNameW` first). Observed on
+ * windows-2025 with LongPathsEnabled=1 and Node 26 (lifecycle test): 258 characters start, 259
+ * fail, with or without a trailing backslash counted in. SPEC-INST-15.
  */
 export const WINDOWS_MAX_PATH = 260;
 
