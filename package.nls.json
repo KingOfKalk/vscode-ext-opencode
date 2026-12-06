@@ -23,6 +23,7 @@
   "command.chat.toggleBlock.title": "Expand or Collapse Block",
   "command.chat.showAll.title": "Show All Output",
   "command.chat.jumpToLatest.title": "Jump to Latest",
+  "command.chat.openFile.title": "Open File Link",
   "command.chat.send.title": "Send Message",
   "command.chat.cancel.title": "Stop",
   "command.chat.focusInput.title": "Focus Input Box",

@@ -1,0 +1,368 @@
+// SPEC-CHAT-12, decision 8.1 of issue 172: the host decides which path of model output is a file
+// in a workspace folder (chat/files.ts), on a real file system with links, and with the path rules
+// of Windows on a stand-in file system. The check walks a path one segment at a time and follows a
+// link only to a target in the workspace: it never touches anything outside.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  type FileKind,
+  FileResolver,
+  type FileSystem,
+  isDeviceName,
+  isInside,
+  NODE_FILE_SYSTEM,
+  resolvedCandidates,
+} from '../../src/chat/files';
+
+/** The real file system, counting every path it is asked about. */
+function counting(): FileSystem & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    realpath: (p) => {
+      asked.push(p);
+      return NODE_FILE_SYSTEM.realpath(p);
+    },
+    lstat: (p) => {
+      asked.push(p);
+      return NODE_FILE_SYSTEM.lstat(p);
+    },
+    readlink: (p) => {
+      asked.push(p);
+      return NODE_FILE_SYSTEM.readlink(p);
+    },
+  };
+}
+
+describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
+  let root: string;
+  let work: string;
+  let outside: string;
+  /** The paths the counting file system was asked about that are not in the workspace folder. */
+  const notInside = (asked: readonly string[]) =>
+    asked.filter((p) => p !== work && !isInside(path, work, p));
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), 'oc-files-')));
+    work = path.join(root, 'work');
+    outside = path.join(root, 'outside');
+    mkdirSync(path.join(work, 'src', 'sub'), { recursive: true });
+    mkdirSync(path.join(work, 'docs'));
+    mkdirSync(outside);
+    writeFileSync(path.join(work, 'src', 'app.ts'), 'a\nb\n');
+    writeFileSync(path.join(work, 'src', 'sub', 'b.ts'), '');
+    writeFileSync(path.join(work, 'src', 'my file.ts'), '');
+    writeFileSync(path.join(work, 'src', 'Übersicht 数据.md'), '');
+    writeFileSync(path.join(work, '.env'), 'TOKEN=x\n');
+    writeFileSync(path.join(outside, 'secret.txt'), 'secret\n');
+    // A link out of the workspace, a link to a folder out of it, and a link inside it.
+    symlinkSync(path.join(outside, 'secret.txt'), path.join(work, 'leak.txt'));
+    symlinkSync(outside, path.join(work, 'outdir'));
+    symlinkSync(path.join(work, 'src', 'app.ts'), path.join(work, 'alias.ts'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('finds a file by a relative path, an absolute one and with a place, at its path in the folder', async () => {
+    const resolver = new FileResolver({ folders: [work] });
+    const file = path.join(work, 'src', 'app.ts');
+    expect(await resolver.resolve('src/app.ts')).toEqual({ path: 'src/app.ts', file });
+    expect(await resolver.resolve('./src/app.ts:2:1')).toEqual({
+      path: './src/app.ts',
+      line: 2,
+      column: 1,
+      file,
+    });
+    expect(await resolver.resolve(`${file}#L2`)).toMatchObject({ line: 2, file });
+    expect(await resolver.resolve('src/sub/../app.ts')).toMatchObject({ file });
+    // A link inside the workspace is a file; it opens by its own path.
+    expect(await resolver.resolve('alias.ts')).toMatchObject({ file: path.join(work, 'alias.ts') });
+    expect(await resolver.resolve('.env')).toMatchObject({ file: path.join(work, '.env') });
+  });
+
+  it('finds names with spaces and Unicode', async () => {
+    const resolver = new FileResolver({ folders: [work] });
+    expect(await resolver.resolve('src/my file.ts')).toMatchObject({
+      file: path.join(work, 'src', 'my file.ts'),
+    });
+    expect(await resolver.resolve('src/Übersicht 数据.md')).toMatchObject({
+      file: path.join(work, 'src', 'Übersicht 数据.md'),
+    });
+  });
+
+  it('decision 8.1: a missing file, a folder and a file outside the workspace folders are no files', async () => {
+    const resolver = new FileResolver({ folders: [work] });
+    expect(await resolver.resolve('src/missing.ts')).toBeUndefined();
+    expect(await resolver.resolve('src')).toBeUndefined();
+    expect(await resolver.resolve('src/sub/')).toBeUndefined();
+    expect(await resolver.resolve('src/app.ts/x.ts')).toBeUndefined();
+    expect(await resolver.resolve(path.join(outside, 'secret.txt'))).toBeUndefined();
+    // No workspace folder: nothing is a file of it.
+    expect(await new FileResolver({ folders: [] }).resolve('src/app.ts')).toBeUndefined();
+    expect(
+      await new FileResolver({ folders: ['relative/folder'] }).resolve('src/app.ts'),
+    ).toBeUndefined();
+  });
+
+  it('never looks up ../../etc/passwd, ~/.ssh/id_rsa, a UNC path or a URL', async () => {
+    const fs = counting();
+    const resolver = new FileResolver({ session: work, folders: [work] }, fs);
+    for (const candidate of [
+      '../../etc/passwd',
+      `src/${'../'.repeat(30)}etc/passwd`,
+      '/etc/passwd',
+      '~/.ssh/id_rsa',
+      '~root/.ssh/id_rsa',
+      '\\\\server\\share\\a.ts',
+      '//server/share/a.ts',
+      '\\\\?\\C:\\a.ts',
+      '\\??\\C:\\a.ts',
+      'https://opencode.ai/a.ts',
+      'file:///etc/passwd',
+      `../outside/secret.txt`,
+    ]) {
+      expect(await resolver.resolve(candidate), candidate).toBeUndefined();
+    }
+    expect(fs.asked.filter((p) => p !== work)).toEqual([]);
+  });
+
+  it('a link out of the workspace is no file, and its target is never touched', async () => {
+    const fs = counting();
+    const resolver = new FileResolver({ folders: [work] }, fs);
+    expect(await resolver.resolve('leak.txt')).toBeUndefined();
+    expect(await resolver.resolve('outdir/secret.txt')).toBeUndefined();
+    expect(await resolver.resolve(path.join(work, 'leak.txt'))).toBeUndefined();
+    expect(fs.asked).toContain(path.join(work, 'leak.txt'));
+    expect(notInside(fs.asked)).toEqual([]);
+  });
+
+  it('point 1: a link to a network share is no file, and no network path is ever touched', async () => {
+    symlinkSync('//attacker/share/x.md', path.join(work, 'docs', 'x.md'));
+    symlinkSync('//attacker/share', path.join(work, 'share'));
+    const fs = counting();
+    const resolver = new FileResolver({ folders: [work] }, fs);
+    expect(await resolver.resolve('docs/x.md')).toBeUndefined();
+    expect(await resolver.resolve('share/x.md')).toBeUndefined();
+    expect(fs.asked.some((p) => p.includes('attacker'))).toBe(false);
+    expect(notInside(fs.asked)).toEqual([]);
+  });
+
+  it('point 1: a link out and back in is no file, the way out is not taken', async () => {
+    symlinkSync(path.join(work, 'src', 'app.ts'), path.join(outside, 'back.ts'));
+    symlinkSync(path.join(outside, 'back.ts'), path.join(work, 'bounce.ts'));
+    symlinkSync(path.join('..', '..', 'outside', 'back.ts'), path.join(work, 'src', 'relative.ts'));
+    const fs = counting();
+    const resolver = new FileResolver({ folders: [work] }, fs);
+    expect(await resolver.resolve('bounce.ts')).toBeUndefined();
+    expect(await resolver.resolve('src/relative.ts')).toBeUndefined();
+    expect(notInside(fs.asked)).toEqual([]);
+  });
+
+  it('point 1: a chain of links inside the workspace is followed; a loop of links is no file', async () => {
+    symlinkSync('alias.ts', path.join(work, 'one.ts'));
+    symlinkSync(path.join(work, 'one.ts'), path.join(work, 'docs', 'two.ts'));
+    symlinkSync(path.join('..', 'src'), path.join(work, 'docs', 'code'));
+    symlinkSync('loop-b.ts', path.join(work, 'loop-a.ts'));
+    symlinkSync('loop-a.ts', path.join(work, 'loop-b.ts'));
+    const fs = counting();
+    const resolver = new FileResolver({ folders: [work] }, fs);
+    expect(await resolver.resolve('docs/two.ts')).toMatchObject({
+      file: path.join(work, 'docs', 'two.ts'),
+    });
+    // Through a linked folder in the workspace.
+    expect(await resolver.resolve('docs/code/sub/b.ts')).toMatchObject({
+      file: path.join(work, 'docs', 'code', 'sub', 'b.ts'),
+    });
+    expect(await resolver.resolve('loop-a.ts')).toBeUndefined();
+    expect(notInside(fs.asked)).toEqual([]);
+  });
+
+  it('point 3: a workspace folder that is a link opens its files by the folder as VS Code shows it', async () => {
+    const linked = path.join(root, 'linked');
+    symlinkSync(work, linked);
+    const resolver = new FileResolver({ folders: [linked] });
+    const file = path.join(linked, 'src', 'app.ts');
+    expect(await resolver.resolve('src/app.ts')).toMatchObject({ file });
+    expect(await resolver.resolve(file)).toMatchObject({ file });
+    // The real path, as the model may write it, opens in the workspace folder too: no second tab.
+    expect(await resolver.resolve(path.join(work, 'src', 'app.ts'))).toMatchObject({ file });
+  });
+
+  it('tries the session folder first, then each workspace folder; the file must be in one', async () => {
+    const second = path.join(root, 'second');
+    mkdirSync(second);
+    writeFileSync(path.join(second, 'only.ts'), '');
+    writeFileSync(path.join(work, 'src', 'only.ts'), '');
+    const session = path.join(work, 'src');
+    const resolver = new FileResolver({ session, folders: [work, second] });
+    expect(await resolver.resolve('only.ts')).toMatchObject({
+      file: path.join(session, 'only.ts'),
+    });
+    expect(await resolver.resolve('app.ts')).toMatchObject({ file: path.join(session, 'app.ts') });
+    // Not in the session folder: the workspace folders, in order.
+    expect(await resolver.resolve('sub/b.ts')).toMatchObject({
+      file: path.join(session, 'sub', 'b.ts'),
+    });
+    expect(
+      await new FileResolver({ session: outside, folders: [work] }).resolve('secret.txt'),
+    ).toBeUndefined();
+  });
+
+  it('a file created after the answer is found by the next check', async () => {
+    const first = new FileResolver({ folders: [work] });
+    expect(await first.resolve('src/later.ts')).toBeUndefined();
+    writeFileSync(path.join(work, 'src', 'later.ts'), '');
+    // A batch keeps its answers; the next batch (or a click) checks anew.
+    expect(await first.resolve('src/later.ts')).toBeUndefined();
+    expect(await new FileResolver({ folders: [work] }).resolve('src/later.ts')).toMatchObject({
+      file: path.join(work, 'src', 'later.ts'),
+    });
+  });
+
+  it('checks a batch of 0, 1, 500 and 5,000 candidates, each path and each folder once, in order', async () => {
+    const fs = counting();
+    const resolver = () => new FileResolver({ folders: [work] }, fs);
+    expect(await resolvedCandidates([], resolver())).toEqual([]);
+    expect(await resolvedCandidates(['src/app.ts:1'], resolver())).toEqual(['src/app.ts:1']);
+    const many = Array.from({ length: 500 }, (_, index) =>
+      index % 2 === 0 ? `src/app.ts:${String(index + 1)}` : `src/none${String(index)}.ts`,
+    );
+    fs.asked.length = 0;
+    const found = await resolvedCandidates(many, resolver());
+    expect(found).toHaveLength(250);
+    expect(found[0]).toBe('src/app.ts:1');
+    // The folder once, `src` once, `src/app.ts` once, each missing file once.
+    expect(fs.asked.filter((p) => p.endsWith('app.ts'))).toHaveLength(1);
+    expect(fs.asked.filter((p) => p === path.join(work, 'src'))).toHaveLength(1);
+    expect(fs.asked.length).toBeLessThanOrEqual(1 + 1 + 1 + 250);
+    const huge = Array.from({ length: 5000 }, (_, index) => `src/x${String(index)}.ts`);
+    huge[4999] = 'src/sub/b.ts';
+    expect(await resolvedCandidates(huge, resolver())).toEqual(['src/sub/b.ts']);
+  }, 30_000);
+});
+
+/** What `lstat` says: a stand-in for a file, a folder or a link. */
+const kind = (what: 'file' | 'directory' | 'link'): FileKind => ({
+  isFile: () => what === 'file',
+  isDirectory: () => what === 'directory',
+  isSymbolicLink: () => what === 'link',
+});
+
+describe('the path rules of Windows (SPEC-CHAT-12)', () => {
+  const win = path.win32;
+  /** A stand-in file system of Windows: files, folders and links, case-insensitive. */
+  const files = new Set(['c:\\work\\src\\app.ts', 'c:\\work\\a b.ts', 'd:\\other\\x.ts']);
+  const folders = new Set(['c:\\work', 'c:\\work\\src', 'c:\\work\\docs', 'd:\\other']);
+  const links = new Map([
+    ['c:\\work\\docs\\x.md', '\\\\attacker\\share\\x.md'],
+    ['c:\\work\\docs\\unc.md', '\\\\?\\UNC\\attacker\\share\\x.md'],
+    ['c:\\work\\docs\\nt.md', '\\??\\UNC\\attacker\\share\\x.md'],
+    ['c:\\work\\docs\\out.ts', 'D:\\other\\x.ts'],
+    ['c:\\work\\docs\\in.ts', '..\\src\\app.ts'],
+    ['c:\\work\\docs\\nul.ts', 'NUL'],
+  ]);
+  const fs: FileSystem & { asked: string[] } = {
+    asked: [],
+    realpath: (p) => {
+      fs.asked.push(p);
+      return folders.has(p.toLowerCase())
+        ? Promise.resolve(p)
+        : Promise.reject(new Error('ENOENT'));
+    },
+    lstat: (p) => {
+      fs.asked.push(p);
+      const key = p.toLowerCase();
+      if (links.has(key)) return Promise.resolve(kind('link'));
+      if (folders.has(key)) return Promise.resolve(kind('directory'));
+      if (files.has(key)) return Promise.resolve(kind('file'));
+      return Promise.reject(new Error('ENOENT'));
+    },
+    readlink: (p) => {
+      fs.asked.push(p);
+      const target = links.get(p.toLowerCase());
+      return target === undefined ? Promise.reject(new Error('EINVAL')) : Promise.resolve(target);
+    },
+  };
+  const resolver = () => new FileResolver({ folders: ['C:\\work'] }, fs, win, true);
+  const outside = () => fs.asked.filter((p) => !p.toLowerCase().startsWith('c:\\work'));
+
+  it('finds C:\\ paths in a workspace folder, any case, with forward slashes too', async () => {
+    expect(await resolver().resolve('C:\\work\\src\\app.ts:3')).toMatchObject({
+      line: 3,
+      file: 'C:\\work\\src\\app.ts',
+    });
+    expect(await resolver().resolve('c:/WORK/src/app.ts')).toBeDefined();
+    expect(await resolver().resolve('src\\app.ts')).toBeDefined();
+    expect(await resolver().resolve('a b.ts')).toBeDefined();
+    // A link in the workspace to a file in it.
+    expect(await resolver().resolve('docs\\in.ts')).toMatchObject({
+      file: 'C:\\work\\docs\\in.ts',
+    });
+  });
+
+  it('never looks up another drive, an alternate data stream, a drive-relative path or a UNC path', async () => {
+    fs.asked.length = 0;
+    for (const candidate of [
+      'D:\\other\\x.ts',
+      'C:\\work\\src\\app.ts:secret',
+      'C:\\work\\src\\app.ts:secret:$DATA',
+      'C:app.ts',
+      '\\\\attacker\\share\\a.ts',
+      '\\\\?\\C:\\work\\src\\app.ts',
+      '\\\\?\\UNC\\attacker\\share\\a.ts',
+      '\\??\\C:\\work\\src\\app.ts',
+      '\\\\.\\pipe\\x.ts',
+      '..\\..\\Windows\\win.ini',
+    ]) {
+      expect(await resolver().resolve(candidate), candidate).toBeUndefined();
+    }
+    expect(fs.asked.filter((p) => p !== 'C:\\work')).toEqual([]);
+  });
+
+  it('point 5: never looks up a reserved device name, with any extension, in any segment', async () => {
+    fs.asked.length = 0;
+    for (const candidate of [
+      'C:\\work\\CON',
+      'src\\nul.txt',
+      'NUL.ts',
+      'con.ts.',
+      'COM1.log',
+      'lpt9.md',
+      'src\\aux.d.ts',
+      'prn\\a.ts',
+      'C:\\work\\src\\CONOUT$.ts',
+    ]) {
+      expect(await resolver().resolve(candidate), candidate).toBeUndefined();
+    }
+    expect(fs.asked.filter((p) => p !== 'C:\\work')).toEqual([]);
+    // A link to a device is no file either: the device is never asked about.
+    expect(await resolver().resolve('docs\\nul.ts')).toBeUndefined();
+    expect(fs.asked.some((p) => /\\nul$/i.test(p))).toBe(false);
+    expect(isDeviceName('console.ts')).toBe(false);
+    expect(isDeviceName('COM10.ts')).toBe(false);
+    expect(isDeviceName('nul. ')).toBe(true);
+  });
+
+  it('point 1: a link to a network share or another drive is no file, and is never followed', async () => {
+    fs.asked.length = 0;
+    for (const candidate of ['docs\\x.md', 'docs\\unc.md', 'docs\\nt.md', 'docs\\out.ts']) {
+      expect(await resolver().resolve(candidate), candidate).toBeUndefined();
+    }
+    expect(outside()).toEqual([]);
+  });
+
+  it('tells inside from outside by path, not by text', () => {
+    expect(isInside(win, 'C:\\work', 'C:\\work\\a.ts')).toBe(true);
+    expect(isInside(win, 'C:\\work', 'c:\\WORK\\a.ts')).toBe(true);
+    expect(isInside(win, 'C:\\work', 'C:\\work2\\a.ts')).toBe(false);
+    expect(isInside(win, 'C:\\work', 'C:\\work')).toBe(false);
+    expect(isInside(win, 'C:\\work', 'D:\\work\\a.ts')).toBe(false);
+    expect(isInside(path.posix, '/work', '/work/..a.ts')).toBe(true);
+    expect(isInside(path.posix, '/work', '/work/../a.ts')).toBe(false);
+    expect(isInside(path.posix, '/work', '/workspace/a.ts')).toBe(false);
+  });
+});
