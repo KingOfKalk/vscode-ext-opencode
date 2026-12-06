@@ -5,19 +5,25 @@
 //
 // A candidate names a file only if all of this holds (decision 8.1 of issue 172: an existing file
 // outside the workspace folders stays plain text):
-// 1. It is a path (chat/paths.ts), not a URL; it does not start with `~` (no home folder), and it is
-//    no UNC or device path (`\\server\share`, `//server/share`, `\\?\`), so no check ever reaches
-//    the network. On Windows a colon is allowed only after the drive letter (no alternate data
-//    streams, no drive-relative `C:file`).
+// 1. It is a path (chat/paths.ts), not a URL; it does not start with `~` (no home folder), it is
+//    no UNC or device path (`\\server\share`, `//server/share`, `\\?\`, `\??\`), and on Windows a
+//    colon is allowed only after the drive letter (no alternate data streams, no drive-relative
+//    `C:file`) and no segment is a reserved device name (`CON`, `NUL`, `COM1`, `LPT1`, ...).
 // 2. A relative path is tried against the session's folder first, then against each workspace
-//    folder; an absolute one as it is. Before the file system is asked, the joined path must lie
-//    in a workspace folder by its text, so `../../etc/passwd` is never even looked at.
-// 3. Its real path (`realpath`: symbolic links and `..` resolved) lies in the real path of a
-//    workspace folder: a link out of the workspace is no file of it.
-// 4. The real path is a file (not a folder, not missing).
-// The answer for a missing file, a folder and a path outside the workspace folders is the same
-// ("no"), so the webview cannot ask what exists outside them.
-import { realpath, stat } from 'node:fs/promises';
+//    folder; an absolute one as it is. The joined path must lie in a workspace folder by its text,
+//    so `../../etc/passwd` is never looked at.
+// 3. The joined path is walked one segment at a time from the real path of its workspace folder,
+//    with `lstat`, never following a link by the file system: a symbolic link is read
+//    (`readlink`), its target joined by text, and followed only if that target lies in the real
+//    path of a workspace folder (and is no UNC or device path). The walk goes on there.
+// 4. The last segment is a file (not a folder, not missing).
+// What is guaranteed: the check calls the file system only for the real paths of the workspace
+// folders and for paths in them whose every parent folder is a real folder in them; a link to a
+// network share, to a mount outside the workspace or out and back in makes the path no file before
+// anything outside is touched. What is opened is the joined path in the workspace folder, not its
+// real path. The answer for a missing file, a folder and a path outside the workspace folders is
+// the same ("no"), so the webview cannot ask what exists outside them.
+import { lstat, readlink, realpath } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import { type FileLocation, parseLocation } from './paths';
 
@@ -29,25 +35,38 @@ export interface FileRoots {
   folders: readonly string[];
 }
 
+/** What `lstat` says about a path: the link itself, never its target. */
+export interface FileKind {
+  isFile(): boolean;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
 /** The file system calls of the check, so the tests can count them. */
 export interface FileSystem {
+  /** Only for the workspace folders themselves, which the user opened. */
   realpath(path: string): Promise<string>;
-  /** Whether `path` (a real path) is a file; false for a folder, a device, anything else. */
-  isFile(path: string): Promise<boolean>;
+  lstat(path: string): Promise<FileKind>;
+  readlink(path: string): Promise<string>;
 }
 
 export const NODE_FILE_SYSTEM: FileSystem = {
   realpath: (path) => realpath(path),
-  isFile: async (path) => (await stat(path)).isFile(),
+  lstat: (path) => lstat(path),
+  readlink: (path) => readlink(path),
 };
 
-/** A file in a workspace folder: its real path, and the line and column the candidate named. */
+/** A file in a workspace folder, and the line and column the candidate named. */
 export interface ResolvedFile extends FileLocation {
-  /** The real path: what is opened, not what the model wrote. */
-  real: string;
+  /**
+   * The checked path in its workspace folder, as VS Code shows the folder: what is opened. Not its
+   * real path, which may be a network path (a mapped drive) or outside the workspace (a linked
+   * workspace folder).
+   */
+  file: string;
 }
 
-type PathApi = Pick<typeof nodePath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
+type PathApi = Pick<typeof nodePath, 'dirname' | 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
 
 /** Whether `target` lies in `root` (both normalized, absolute); `root` itself is no file in it. */
 export function isInside(path: PathApi, root: string, target: string): boolean {
@@ -61,22 +80,58 @@ export function isInside(path: PathApi, root: string, target: string): boolean {
   );
 }
 
-/** Rule 1: a path the check never looks up. */
-function refused(path: string, windows: boolean): boolean {
-  if (path.startsWith('~')) return true;
-  // UNC and device paths: `\\server\share`, `//server/share`, `\\?\C:\`, `\\.\pipe\`.
-  if (/^[\\/]{2}/.test(path)) return true;
-  if (windows && /:/.test(/^[A-Za-z]:[\\/]/.test(path) ? path.slice(2) : path)) return true;
-  return false;
+/** At most this many links on the way to one file: a loop of links ends as no file. */
+const MAX_LINKS = 40;
+
+/** Windows' reserved device names, with any extension (`NUL.txt` is the device too). */
+const DEVICE_NAME = /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)(?:\..*)?$/i;
+
+/** Whether a segment names a device on Windows (trailing dots and spaces are dropped there). */
+export function isDeviceName(segment: string): boolean {
+  let end = segment.length;
+  while (end > 0 && (segment.charAt(end - 1) === '.' || segment.charAt(end - 1) === ' ')) end--;
+  return DEVICE_NAME.test(segment.slice(0, end));
 }
 
+/** Rule 1: a path (or a link's target) the check never looks up. */
+function refused(path: string, windows: boolean): boolean {
+  if (path.startsWith('~')) return true;
+  // UNC and device paths: `\\server\share`, `//server/share`, `\\?\C:\`, `\\.\pipe\`, `\??\`.
+  if (/^[\\/]{2}/.test(path) || path.startsWith('\\??\\')) return true;
+  if (!windows) return false;
+  if (path.slice(/^[A-Za-z]:[\\/]/.test(path) ? 2 : 0).includes(':')) return true;
+  return path.split(/[\\/]/).some(isDeviceName);
+}
+
+/** A walked path: a real folder or file in a workspace folder, no link. */
+interface Node {
+  path: string;
+  kind: FileKind;
+}
+
+/** A workspace folder as VS Code shows it, and its real path. */
+interface Folder {
+  shown: string;
+  real: string;
+}
+
+/** A workspace folder's real path is a folder. */
+const DIRECTORY: FileKind = {
+  isFile: () => false,
+  isDirectory: () => true,
+  isSymbolicLink: () => false,
+};
+
 /**
- * Checks candidates against one set of roots, with a cache: the real paths of the workspace
- * folders are looked up once, and a path written twice (`a.ts:1`, `a.ts:9`) is checked once.
+ * Checks candidates against one set of roots, with caches for one batch: the real paths of the
+ * workspace folders are looked up once, each walked path once (so the folders a batch shares are
+ * walked once), and a path written twice (`a.ts:1`, `a.ts:9`) is checked once.
  */
 export class FileResolver {
-  private realFolders: Promise<string[]> | undefined;
+  private realFolders: Promise<Folder[]> | undefined;
   private readonly checked = new Map<string, Promise<string | undefined>>();
+  /** Walked paths: the node they lead to, or null for none. Only finished steps, so no cycles. */
+  private readonly walked = new Map<string, Node | null>();
 
   constructor(
     private readonly roots: FileRoots,
@@ -89,46 +144,106 @@ export class FileResolver {
   async resolve(candidate: string): Promise<ResolvedFile | undefined> {
     const location = parseLocation(candidate);
     if (!location) return undefined;
-    let real = this.checked.get(location.path);
-    if (!real) {
-      real = this.lookUp(location.path);
-      this.checked.set(location.path, real);
+    let file = this.checked.get(location.path);
+    if (!file) {
+      file = this.lookUp(location.path).catch(() => undefined);
+      this.checked.set(location.path, file);
     }
-    const found = await real;
-    return found === undefined ? undefined : { ...location, real: found };
+    const found = await file;
+    return found === undefined ? undefined : { ...location, file: found };
   }
 
   private async lookUp(written: string): Promise<string | undefined> {
     if (refused(written, this.windows)) return undefined;
     const { path } = this;
-    const folders = this.roots.folders.filter((folder) => path.isAbsolute(folder));
+    const folders = await this.folders();
     if (folders.length === 0) return undefined;
-    const realFolders = await this.folders(folders);
-    const inFolder = (target: string, roots: readonly string[]) =>
-      roots.some((root) => isInside(path, root, target));
     const bases = path.isAbsolute(written)
       ? [path.resolve(written)]
-      : [this.roots.session, ...folders]
+      : [this.roots.session, ...folders.map((folder) => folder.shown)]
           .filter((base): base is string => base !== undefined && path.isAbsolute(base))
           .map((base) => path.resolve(base, written));
     for (const joined of new Set(bases)) {
-      // Rule 2: by its text in a workspace folder (as written, or as the real folder's path).
-      if (!inFolder(joined, folders) && !inFolder(joined, realFolders)) continue;
-      try {
-        const real = await this.fs.realpath(joined);
-        // Rules 3 and 4.
-        if (inFolder(real, realFolders) && (await this.fs.isFile(real))) return real;
-      } catch {
-        // Missing, unreadable, a loop of links: no file.
-      }
+      // Rule 2: by its text in a workspace folder, as VS Code shows it or as its real path.
+      const shown = folders.find((each) => isInside(path, each.shown, joined));
+      const folder = shown ?? folders.find((each) => isInside(path, each.real, joined));
+      if (!folder) continue;
+      const relative = path.relative(shown ? folder.shown : folder.real, joined);
+      // Rules 3 and 4.
+      const node = await this.walk(path.resolve(folder.real, relative), 0);
+      if (node?.kind.isFile()) return path.resolve(folder.shown, relative);
     }
     return undefined;
   }
 
-  private folders(folders: readonly string[]): Promise<string[]> {
+  /**
+   * Rule 3: the node a path in the real path of a workspace folder leads to, one segment at a
+   * time from that folder; undefined for none (missing, a link out, too many links).
+   */
+  private async walk(target: string, links: number): Promise<Node | undefined> {
+    const { path } = this;
+    const folders = await this.folders();
+    const folder = folders.find(
+      (each) => path.relative(each.real, target) === '' || isInside(path, each.real, target),
+    );
+    if (!folder) return undefined;
+    let node: Node = { path: folder.real, kind: DIRECTORY };
+    for (const segment of path.relative(folder.real, target).split(path.sep)) {
+      if (segment === '') continue;
+      if (!node.kind.isDirectory()) return undefined;
+      const next = await this.step(path.resolve(node.path, segment), links);
+      if (!next) return undefined;
+      node = next;
+    }
+    return node;
+  }
+
+  /** One segment: `child` of a real folder in a workspace folder, or the target of its link. */
+  private async step(child: string, links: number): Promise<Node | undefined> {
+    const known = this.walked.get(child);
+    if (known !== undefined) return known ?? undefined;
+    const node = await this.stepOnce(child, links);
+    this.walked.set(child, node ?? null);
+    return node;
+  }
+
+  private async stepOnce(child: string, links: number): Promise<Node | undefined> {
+    const { path } = this;
+    if (this.windows && isDeviceName(child.split(/[\\/]/).at(-1) ?? '')) return undefined;
+    let kind: FileKind;
+    try {
+      kind = await this.fs.lstat(child);
+    } catch {
+      return undefined;
+    }
+    if (!kind.isSymbolicLink()) return { path: child, kind };
+    if (links >= MAX_LINKS) return undefined;
+    let target: string;
+    try {
+      target = await this.fs.readlink(child);
+    } catch {
+      return undefined;
+    }
+    // A link's target is refused, or joined by its text and checked, before it is followed.
+    if (target === '' || refused(target, this.windows)) return undefined;
+    return this.walk(path.resolve(path.dirname(child), target), links + 1);
+  }
+
+  /** The workspace folders that are absolute and exist, with their real paths. */
+  private folders(): Promise<Folder[]> {
+    const { path } = this;
     this.realFolders ??= Promise.all(
-      folders.map((folder) => this.fs.realpath(folder).catch(() => undefined)),
-    ).then((reals) => reals.filter((real): real is string => real !== undefined));
+      this.roots.folders
+        .filter((folder) => path.isAbsolute(folder))
+        .map(async (folder): Promise<Folder | undefined> => {
+          const shown = path.resolve(folder);
+          try {
+            return { shown, real: await this.fs.realpath(shown) };
+          } catch {
+            return undefined;
+          }
+        }),
+    ).then((found) => found.filter((folder): folder is Folder => folder !== undefined));
     return this.realFolders;
   }
 }

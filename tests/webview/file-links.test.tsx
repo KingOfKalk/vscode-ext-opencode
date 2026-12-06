@@ -117,6 +117,37 @@ describe('file link candidates (SPEC-CHAT-12)', () => {
     expect(many).toHaveLength(MAX_PATH_CANDIDATES);
     expect(many.at(-1)).toBe('f499.ts');
   });
+
+  it('point 2: a Markdown text stops after 500 different candidates, a repeated one counted once', () => {
+    const files = (count: number) =>
+      Array.from({ length: count }, (_, index) => `f${String(index)}.ts`).join(' ');
+    expect(pathCandidates(files(5000))).toHaveLength(MAX_PATH_CANDIDATES);
+    expect(pathCandidates(`a.ts a.ts\n\n${files(3)}`)).toEqual([
+      'a.ts',
+      'a.ts',
+      'f0.ts',
+      'f1.ts',
+      'f2.ts',
+    ]);
+    // Across paragraphs and inline code too.
+    const spans = Array.from({ length: 600 }, (_, index) => `\`s${String(index)}.ts\``).join(
+      '\n\n',
+    );
+    expect(pathCandidates(spans)).toHaveLength(MAX_PATH_CANDIDATES);
+  });
+
+  it('point 2: takes linear time on words that made the old patterns backtrack (250 words of 4,000 characters)', () => {
+    for (const shape of [
+      '.,'.repeat(2000) + 'x',
+      '.' + 'a'.repeat(4000) + '=',
+      '.:'.repeat(2000) + 'x',
+    ]) {
+      const started = performance.now();
+      expect(pathCandidates(Array.from({ length: 250 }, () => shape).join(' '))).toEqual([]);
+      // Linear: milliseconds; the old patterns took seconds. Generous, so it is never flaky.
+      expect(performance.now() - started, shape.slice(0, 8)).toBeLessThan(3000);
+    }
+  });
 });
 
 describe('file links in the chat editor (SPEC-CHAT-12)', () => {
@@ -211,6 +242,31 @@ describe('file links in the chat editor (SPEC-CHAT-12)', () => {
     // A later answer for the message replaces the earlier one: the file was deleted.
     await linked('msg_1', []);
     expect(screen.queryAllByRole('link')).toEqual([]);
+  });
+
+  it('asks again only for the answers of the turn that ended, not those of earlier turns', async () => {
+    await host(
+      init({
+        session: session({ busy: true }),
+        messages: [
+          { id: 'msg_u1', role: 'user', text: 'First' },
+          answer('msg_1', 'Wrote src/old.ts.'),
+          { id: 'msg_u2', role: 'user', text: 'Second' },
+          answer('msg_2', 'Will write src/new.ts.'),
+        ],
+      }),
+    );
+    expect(
+      asked()
+        .map((message) => message.messageID)
+        .sort(),
+    ).toEqual(['msg_1', 'msg_2']);
+    await host({ type: 'patch', protocol: PROTOCOL, session: session() });
+    expect(
+      asked()
+        .map((message) => message.messageID)
+        .slice(2),
+    ).toEqual(['msg_2']);
   });
 
   it('a click, Enter or the command runs opencode.chat.openFile with the path as written', async () => {

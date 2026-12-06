@@ -8,7 +8,12 @@ import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { type ChatActions, ChatEditors, PATCH_INTERVAL_MS } from '../../src/chat/editors';
+import {
+  type ChatActions,
+  ChatEditors,
+  MAX_PENDING_BATCHES,
+  PATCH_INTERVAL_MS,
+} from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
 import {
   type HostMessage,
@@ -24,7 +29,14 @@ import { PermissionBroker } from '../../src/permissions/broker';
 import { FormBroker } from '../../src/permissions/forms';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { SessionStore } from '../../src/store/store';
-import { type FakeWebviewPanel, mock, Range, Uri, ViewColumn } from './vscode-mock';
+import {
+  commands as vscodeCommands,
+  type FakeWebviewPanel,
+  mock,
+  Range,
+  Uri,
+  ViewColumn,
+} from './vscode-mock';
 
 const EXT = '/ext';
 
@@ -2133,6 +2145,66 @@ describe('ChatEditors', () => {
       expect(opened().at(-1)?.[2]).toMatchObject({ viewColumn: ViewColumn.Beside });
     });
 
+    it('point 3: opens the path in a linked workspace folder as VS Code shows it, not its real path', async () => {
+      const linked = join(root, 'linked');
+      symlinkSync(work, linked);
+      mock.folders = [{ uri: { scheme: 'file', fsPath: linked } }];
+      await openFile({ path: 'src/app.ts' });
+      await openFile({ path: join(work, 'src', 'app.ts') });
+      expect(opened().map((call) => call[1])).toEqual([
+        Uri.file(join(linked, 'src', 'app.ts')),
+        Uri.file(join(linked, 'src', 'app.ts')),
+      ]);
+    });
+
+    it('point 4: VS Code failing to open the file says so, and the log names no path', async () => {
+      const spy = vi
+        .spyOn(vscodeCommands, 'executeCommand')
+        .mockRejectedValueOnce(new Error(`Unable to open '${work}/src/app.ts'`));
+      try {
+        // It does not throw: nothing reaches the error log of a failed action.
+        await openFile({ path: 'src/app.ts' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'openFile',
+        ok: false,
+        error: 'This file is not in a workspace folder, or it no longer exists.',
+      });
+      expect(debug.mock.calls.flat().join('\n')).not.toContain('app.ts');
+    });
+
+    it('point 8: keeps the batches of the 50 newest messages waiting, the older ones dropped', async () => {
+      for (let index = 2; index <= 70; index++) {
+        store.applyEvent(
+          ev('session.step.started', {
+            sessionID: 'ses_a',
+            assistantMessageID: `msg_${String(index)}`,
+            started: 5 + index,
+          }),
+        );
+      }
+      for (let index = 1; index <= 70; index++) {
+        panel().receive({
+          type: 'resolvePaths',
+          sessionID: 'ses_a',
+          messageID: `msg_${String(index)}`,
+          paths: ['src/app.ts'],
+        });
+      }
+      // The first batch was taken at once; of the 69 that waited, the 50 newest are answered.
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(MAX_PENDING_BATCHES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const answered = paths(panel()).map((message) => message.messageID);
+      expect(answered).toHaveLength(MAX_PENDING_BATCHES + 1);
+      expect(answered[0]).toBe('msg_1');
+      expect(answered[1]).toBe('msg_21');
+      expect(answered.at(-1)).toBe('msg_70');
+    });
+
     it('checks again on every click: a path that is no file in a workspace folder opens nothing and says so', async () => {
       for (const path of [
         'src/missing.ts',
@@ -2146,7 +2218,7 @@ describe('ChatEditors', () => {
         await openFile({ path });
       }
       expect(opened()).toEqual([]);
-      expect(results(panel()).filter((result) => result.action === 'openFile')).toHaveLength(6);
+      expect(results(panel()).filter((result) => result.action === 'openFile')).toHaveLength(7);
       expect(results(panel()).at(-1)).toEqual({
         type: 'result',
         protocol: PROTOCOL,
@@ -2165,6 +2237,11 @@ describe('ChatEditors', () => {
     it('without a path: the chat editor sends the focused file link', async () => {
       await openFile(undefined);
       expect(last(panel())).toEqual({ type: 'run', protocol: PROTOCOL, action: 'openFile' });
+      // Point 6: a path that is too long or no string is no file, never the focused link.
+      for (const path of ['x'.repeat(4097), 42, null]) {
+        await openFile({ path });
+        expect(last(panel())).toMatchObject({ type: 'result', action: 'openFile', ok: false });
+      }
       // Another session's chat editor that is not open: nothing.
       await openFile({ path: 'src/app.ts' }, 'ses_b');
       expect(opened()).toEqual([]);

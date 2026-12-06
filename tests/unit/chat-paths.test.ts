@@ -96,6 +96,33 @@ describe('file link candidates (SPEC-CHAT-12)', () => {
     expect(performance.now() - started).toBeLessThan(2000);
   });
 
+  it('point 2: takes linear time on words that made the old patterns backtrack (250 words of 4,000 characters)', () => {
+    const shapes = [
+      '.,'.repeat(2000) + 'x',
+      '.' + 'a'.repeat(4000) + '=',
+      '.:'.repeat(2000) + 'x',
+      '!?'.repeat(2000) + '.',
+    ];
+    for (const shape of shapes) {
+      const words = Array.from({ length: 250 }, () => shape);
+      const started = performance.now();
+      expect(findPaths(words.join(' '))).toEqual([]);
+      for (const word of words) {
+        expect(isPathLike(word)).toBe(false);
+        expect(parseLocation(word)).toBeUndefined();
+      }
+      // Linear: a few milliseconds; the old patterns took seconds. Generous, so it is never flaky.
+      expect(performance.now() - started, shape.slice(0, 8)).toBeLessThan(2000);
+    }
+  });
+
+  it('stops after a limit of candidates', () => {
+    const text = Array.from({ length: 5000 }, (_, index) => `f${String(index)}.ts`).join(' ');
+    expect(findPaths(text, 0)).toEqual([]);
+    expect(findPaths(text, 1).map((match) => match.candidate)).toEqual(['f0.ts']);
+    expect(findPaths(text, 500)).toHaveLength(500);
+  });
+
   it('takes all of an inline code span, spaces too, but no line break or URL', () => {
     expect(codePath('src/my file.ts:3')).toBe('src/my file.ts:3');
     expect(codePath(' src/a.ts ')).toBe('src/a.ts');

@@ -12,7 +12,7 @@ import { tasklist } from '@mdit/plugin-tasklist';
 import MarkdownIt, { type Token } from 'markdown-it';
 import { type ComponentChildren, Component, Fragment, h } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { codePath, findPaths, linkPath } from '../chat/paths';
+import { codePath, findPaths, linkPath, MAX_PATH_CANDIDATES } from '../chat/paths';
 import { Codicon } from './codicon';
 import { type ElementId, elementProps } from './elements';
 import { type CodeNode, highlight } from './highlight';
@@ -114,29 +114,40 @@ function linkedText(text: string, links: ReadonlySet<string>, key: number): Comp
 /**
  * The candidates of file links of a Markdown text, in reading order (SPEC-CHAT-12): paths in
  * running text and inline code, and the target of a Markdown link that is a path; none in code
- * blocks or inside a link, nor in an image's text. Rendering links exactly these.
+ * blocks or inside a link, nor in an image's text. Rendering links exactly these. It stops
+ * once it has `MAX_PATH_CANDIDATES` different ones: a message asks for no more.
  */
 export function pathCandidates(source: string): string[] {
   const found: string[] = [];
+  const distinct = new Set<string>();
+  const add = (candidate: string) => {
+    found.push(candidate);
+    distinct.add(candidate);
+  };
+  const full = () => distinct.size >= MAX_PATH_CANDIDATES;
   const walk = (children: readonly Token[]) => {
     let depth = 0;
     for (const token of children) {
+      if (full()) return;
       if (token.type === 'link_open') {
         const href = String(token.attrGet('href') ?? '');
         const path = depth === 0 && !isWebUrl(href) ? linkPath(href) : undefined;
-        if (path !== undefined) found.push(path);
+        if (path !== undefined) add(path);
         depth++;
       } else if (token.type === 'link_close') {
         depth = Math.max(0, depth - 1);
       } else if (depth === 0 && token.type === 'text') {
-        for (const match of findPaths(token.content)) found.push(match.candidate);
+        for (const match of findPaths(token.content, MAX_PATH_CANDIDATES - distinct.size)) {
+          add(match.candidate);
+        }
       } else if (depth === 0 && token.type === 'code_inline') {
         const path = codePath(token.content);
-        if (path !== undefined) found.push(path);
+        if (path !== undefined) add(path);
       }
     }
   };
   for (const token of parse(source)) {
+    if (full()) break;
     if (token.type === 'inline') walk(token.children ?? []);
   }
   return found;

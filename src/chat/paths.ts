@@ -39,8 +39,15 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const DRIVE = /^[A-Za-z]:[\\/]/;
 
-/** The last segment has an extension with a letter in it (`.ts`, `.env`, `.d.ts`; not `.5`). */
-const EXTENSION = /\.[\p{L}\p{N}_-]*\p{L}[\p{L}\p{N}_-]*$/u;
+/**
+ * Whether the last segment has an extension with a letter in it (`.ts`, `.env`, `.d.ts`; not `.5`).
+ * No regular expression over the whole segment: one that backtracks takes quadratic time on a
+ * long segment of dots and letters.
+ */
+function hasExtension(last: string): boolean {
+  const extension = last.slice(last.lastIndexOf('.') + 1);
+  return last.includes('.') && /^[\p{L}\p{N}_-]+$/u.test(extension) && /\p{L}/u.test(extension);
+}
 
 /**
  * Whether `path` looks like a file path: not empty, at most `MAX_PATH_LENGTH` long, no control
@@ -53,7 +60,7 @@ export function isPathLike(path: string): boolean {
   if (SCHEME.test(path) && !DRIVE.test(path)) return false;
   if (!/[\p{L}\p{N}]/u.test(path)) return false;
   const last = path.split(/[\\/]/).at(-1) ?? '';
-  return /[\\/]/.test(path) || EXTENSION.test(last);
+  return /[\\/]/.test(path) || hasExtension(last);
 }
 
 /**
@@ -87,20 +94,28 @@ export interface PathMatch {
 const WORD = /[^\s"'`<>()[\]{},;|*]+/gu;
 
 /** Punctuation that ends a sentence rather than a path: `see src/a.ts.` names `src/a.ts`. */
-const TRAILING = /[.,:;!?]+$/;
+const TRAILING = new Set(['.', ',', ':', ';', '!', '?']);
+
+/** `word` without its trailing sentence punctuation: a loop, linear in the length of the word. */
+function trimTrailing(word: string): string {
+  let end = word.length;
+  while (end > 0 && TRAILING.has(word.charAt(end - 1))) end--;
+  return word.slice(0, end);
+}
 
 /**
  * The candidates of running text, in order: paths with an extension or a slash, optionally with a
  * place (`:line`, `:line:col`, `#Lline`). White space ends a candidate here; a path with spaces is
- * found in inline code (`codePath`) or a Markdown link (`linkPath`).
+ * found in inline code (`codePath`) or a Markdown link (`linkPath`). It stops after `limit`.
  */
-export function findPaths(text: string): PathMatch[] {
+export function findPaths(text: string, limit = Infinity): PathMatch[] {
   const found: PathMatch[] = [];
   for (const match of text.matchAll(WORD)) {
+    if (found.length >= limit) break;
     const word = match[0];
     // A long run is no path: not even trimmed, so a line of a million characters costs one test.
     if (word.length > MAX_PATH_LENGTH + 32) continue;
-    const candidate = word.replace(TRAILING, '');
+    const candidate = trimTrailing(word);
     if (candidate.includes('://') || parseLocation(candidate) === undefined) continue;
     found.push({ start: match.index, end: match.index + candidate.length, candidate });
   }

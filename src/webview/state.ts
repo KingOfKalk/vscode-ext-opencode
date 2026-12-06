@@ -192,7 +192,7 @@ export class ChatState {
   /** Counts the turns that ended (the session went from busy to idle): answers ask again then. */
   readonly turnsEnded = signal(0);
   /** What each message asked last (`pathsRequest`): the turn and a fingerprint of its candidates. */
-  private readonly askedPaths = new Map<string, string>();
+  private readonly askedPaths = new Map<string, { turn: number; print: string }>();
 
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
@@ -269,8 +269,9 @@ export class ChatState {
 
   /**
    * The `resolvePaths` to post for a message on screen (SPEC-CHAT-12, decision 8.2 of issue 172): an
-   * answer that has ended and has candidates asks once, and again after each turn that ends, so a
-   * file the agent wrote later in the turn gets its link. Undefined if it asked that already.
+   * answer that has ended and has candidates asks once, and again when its turn ends, so a file the
+   * agent wrote later in the turn gets its link; an answer of an earlier turn asks again only when
+   * its candidates change. Undefined if it asked that already.
    */
   pathsRequest(message: ViewMessage): ResolvePathsMessage | undefined {
     const sessionID = this.sessionID.peek();
@@ -279,10 +280,21 @@ export class ChatState {
     }
     const paths = messageCandidates(message);
     if (paths.length === 0) return undefined;
-    const asked = `${String(this.turnsEnded.peek())}/${fingerprint(paths)}`;
-    if (this.askedPaths.get(message.id) === asked) return undefined;
-    this.askedPaths.set(message.id, asked);
+    const turn = this.turnsEnded.peek();
+    const print = fingerprint(paths);
+    const before = this.askedPaths.get(message.id);
+    if (before?.print === print && (before.turn === turn || !this.inLastTurn(message.id))) {
+      return undefined;
+    }
+    this.askedPaths.set(message.id, { turn, print });
     return { type: 'resolvePaths', sessionID, messageID: message.id, paths };
+  }
+
+  /** Whether a message comes after the last message of the user: an answer of the latest turn. */
+  private inLastTurn(id: string): boolean {
+    const messages = this.messages.peek();
+    const user = messages.findLastIndex((each) => each.role === 'user');
+    return messages.findIndex((each) => each.id === id) > user;
   }
 
   /** Expands or collapses a block: the user's choice, which wins over the default. */

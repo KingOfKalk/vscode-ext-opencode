@@ -143,6 +143,12 @@ export interface ApprovalControl {
 /** More sessions widened elsewhere at once than this become one notification. */
 export const MAX_WIDENED_NOTICES = 3;
 
+/**
+ * File link batches waiting per chat editor (SPEC-CHAT-12): those of the newest messages. The batch
+ * of an older message is dropped, so it stays plain text until it asks again (after the next turn).
+ */
+export const MAX_PENDING_BATCHES = 50;
+
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
 
@@ -237,7 +243,8 @@ class ChatPanel {
   loadingOlder = false;
   /**
    * Candidates of file links waiting to be checked, by message (SPEC-CHAT-12): a newer batch of a
-   * message replaces the one waiting, so there is at most one per message.
+   * message replaces the one waiting, so there is at most one per message, and at most
+   * `MAX_PENDING_BATCHES` (the newest) in all.
    */
   readonly pathsPending = new Map<string, string[]>();
   /** A batch is being checked: one at a time per chat editor. */
@@ -680,35 +687,47 @@ export class ChatEditors implements vscode.Disposable {
    * the file link that has the focus.
    */
   private async openFile(sessionID: unknown, args: unknown): Promise<void> {
-    const path =
-      isRecord(args) && typeof args.path === 'string' && args.path.length <= MAX_PATH_LENGTH
-        ? args.path
-        : undefined;
-    if (path === undefined) {
+    const given = isRecord(args) ? args.path : undefined;
+    if (given === undefined) {
       this.run('openFile', sessionID, undefined);
       return;
     }
     const chat = this.target(sessionID);
     if (!chat) return;
-    const file = await new FileResolver(this.fileRoots(chat.sessionID)).resolve(path);
-    if (!file) {
+    // A path that is no string or too long opens nothing; it is never the focused link instead.
+    const path = typeof given === 'string' && given.length <= MAX_PATH_LENGTH ? given : '';
+    const file =
+      path === ''
+        ? undefined
+        : await new FileResolver(this.fileRoots(chat.sessionID)).resolve(path);
+    const notOpened = (why: string) => {
       // The path is model output: it never goes into the log (SPEC-PLAT-04).
-      this.deps.logger.debug('A file link was not opened: no file in a workspace folder.');
+      this.deps.logger.debug(`A file link was not opened: ${why}.`);
       this.postResult(chat, 'openFile', {
         ok: false,
         error: t('This file is not in a workspace folder, or it no longer exists.'),
       });
+    };
+    if (!file) {
+      notOpened('no file in a workspace folder');
       return;
     }
     const line = (file.line ?? 1) - 1;
     const column = (file.column ?? 1) - 1;
-    await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file.real), {
-      viewColumn: this.fileColumn(chat),
-      preview: true,
-      ...(file.line === undefined
-        ? {}
-        : { selection: new vscode.Range(line, column, line, column) }),
-    });
+    try {
+      // The checked path in the workspace folder, not its real path (a mapped drive, a linked folder).
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file.file), {
+        viewColumn: this.fileColumn(chat),
+        preview: true,
+        ...(file.line === undefined
+          ? {}
+          : { selection: new vscode.Range(line, column, line, column) }),
+      });
+    } catch {
+      // VS Code's error names the path: not logged.
+      notOpened('VS Code could not open it');
+      return;
+    }
     this.postResult(chat, 'openFile', { ok: true });
   }
 
@@ -1354,6 +1373,10 @@ export class ChatEditors implements vscode.Disposable {
         // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).
         chat.pathsPending.delete(message.messageID);
         chat.pathsPending.set(message.messageID, message.paths);
+        for (const oldest of chat.pathsPending.keys()) {
+          if (chat.pathsPending.size <= MAX_PENDING_BATCHES) break;
+          chat.pathsPending.delete(oldest);
+        }
         await this.checkPaths(chat);
         return;
     }
