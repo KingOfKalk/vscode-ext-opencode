@@ -672,8 +672,7 @@ export class ChatEditors implements vscode.Disposable {
         chat.disposed = true;
         if (this.panels.get(sessionID) === chat) {
           this.panels.delete(sessionID);
-          // SPEC-CHAT-09: the chips it never listed (still waiting for `init`, or of the last 300 ms)
-          // went with the tab.
+          // SPEC-CHAT-09: its chips went with the tab, listed or not (#197).
           chat.contextPending.length = 0;
           this.grants.closed(sessionID);
         }
