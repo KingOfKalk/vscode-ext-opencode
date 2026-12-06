@@ -1,6 +1,7 @@
 // The recall of earlier messages (recall.ts) in the input box's text area: reads the key and the
 // field, measures the lines the user sees, and writes the result back (FR-CHAT-24, SPEC-CHAT-18).
 import { format, type ChatState } from '../state';
+import { replaceRange } from './field';
 import { recallKey } from './recall';
 
 /** What decides how the text of the field wraps: the measuring copy takes it from the field. */
@@ -86,18 +87,7 @@ export function caretOnEdgeLine(field: HTMLTextAreaElement, edge: 'first' | 'las
  */
 function writeText(field: HTMLTextAreaElement, text: string): void {
   if (field.value === text) return;
-  field.select();
-  let written: boolean;
-  try {
-    written =
-      typeof document.execCommand === 'function' &&
-      (text === ''
-        ? document.execCommand('delete')
-        : document.execCommand('insertText', false, text));
-  } catch {
-    written = false;
-  }
-  if (!written || field.value !== text) field.value = text;
+  replaceRange(field, 0, field.value.length, text);
 }
 
 /**

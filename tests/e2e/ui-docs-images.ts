@@ -2,6 +2,7 @@
 // wide. Every ID of the webview in docs/ui-elements.md except `chat.code-token` is in at least one
 // image; scripts/check-ui-docs.mjs fails in CI if one is in none.
 import type { Step } from './fixtures';
+import type { Bundle } from './harness';
 import * as states from './ui-docs-fixtures';
 
 export interface Shot {
@@ -20,6 +21,8 @@ export interface Shot {
   crop?: number;
   /** Label only these IDs (the overview names the parts of the page, not their contents). */
   only?: string[];
+  /** The bundle the page loads: the one with fake completion sources for the popup (#164). */
+  bundle?: Bundle;
   /** CSS added to the page before the picture, where the real one would be too tall. */
   css?: string;
 }
@@ -259,6 +262,30 @@ export const IMAGES: Shot[] = [
     steps: states.APPROVAL,
     scope: 'chat.app',
     height: 560,
+  },
+  {
+    name: 'completion',
+    state: 'the completion popup of fake sources: ten commands, the popup full',
+    steps: states.COMPLETION,
+    bundle: 'completion',
+    scope: 'chat.app',
+    height: 560,
+  },
+  {
+    name: 'completion-groups',
+    state: 'the completion popup of fake sources: files and folders, and subagents',
+    steps: states.COMPLETION_GROUPS,
+    bundle: 'completion',
+    scope: 'chat.app',
+    height: 560,
+  },
+  {
+    name: 'completion-status',
+    state: 'the completion popup of fake sources: no matches',
+    steps: states.COMPLETION_STATUS,
+    bundle: 'completion',
+    scope: 'chat.app',
+    height: 360,
   },
   {
     name: 'deleted',

@@ -20,6 +20,11 @@ import type { Theme } from './themes';
 /** The origin of the webview resources: what `webview.cspSource` and `asWebviewUri` give in VS Code. */
 export const ORIGIN = 'https://webview.test';
 const DIST = join(__dirname, '..', '..', 'dist', 'webview');
+/** The bundle with the fake completion sources (global-setup.ts). */
+const DIST_E2E = join(__dirname, '..', '..', 'dist', 'webview-e2e');
+
+/** Which bundle a page loads: the release bundle, or the one with fake completion sources. */
+export type Bundle = 'release' | 'completion';
 
 const TYPES: Record<string, string> = {
   '.js': 'text/javascript',
@@ -41,6 +46,11 @@ export interface Chat {
   csp: string;
   /** Messages the webview posted to the host. */
   posted: () => Promise<unknown[]>;
+  /**
+   * The keys that reached the window, as VS Code's webview host hears them: it forwards every
+   * keydown that bubbles up to the window to the keybindings of VS Code (its `pre/index.html`).
+   */
+  forwarded: () => Promise<string[]>;
   /** Content security policy violations seen by the page. */
   violations: () => Promise<Violation[]>;
   /** Errors on the console and uncaught errors. */
@@ -105,6 +115,11 @@ function installApi(): void {
   let saved: unknown;
   w.__ocPosted = posted;
   w.__ocViolations = violations;
+  // The stand-in of VS Code's key forwarding: a keydown listener on the window, bubbling, added
+  // before the page's scripts run (VS Code 1.149.0: `contentWindow.addEventListener('keydown', …)`).
+  const forwarded: string[] = [];
+  w.__ocForwarded = forwarded;
+  window.addEventListener('keydown', (event) => forwarded.push(event.key));
   w.acquireVsCodeApi = () => ({
     postMessage: (message: unknown) => posted.push(JSON.parse(JSON.stringify(message))),
     getState: () => saved,
@@ -122,7 +137,12 @@ function installApi(): void {
 }
 
 /** Opens the chat page in `page` with `theme` applied, and waits until the webview said `ready`. */
-export async function openChat(page: Page, theme: Theme): Promise<Chat> {
+export async function openChat(
+  page: Page,
+  theme: Theme,
+  bundle: Bundle = 'release',
+): Promise<Chat> {
+  const dist = bundle === 'completion' ? DIST_E2E : DIST;
   const nonce = newNonce();
   const html = chatPage({
     cspSource: ORIGIN,
@@ -157,7 +177,7 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
     try {
       await route.fulfill({
         contentType: TYPES[extname(name)],
-        body: await readFile(join(DIST, name)),
+        body: await readFile(join(dist, name)),
       });
     } catch {
       await route.fulfill({ status: 404 });
@@ -200,6 +220,8 @@ export async function openChat(page: Page, theme: Theme): Promise<Chat> {
         message.type === 'init' ? { ...message, theme: theme.kind } : message,
       ),
     colours: () => collectColours(page),
+    forwarded: () =>
+      page.evaluate(() => (window as unknown as { __ocForwarded: string[] }).__ocForwarded),
   };
 }
 

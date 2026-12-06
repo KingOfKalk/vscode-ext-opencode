@@ -62,10 +62,47 @@ From top to bottom:
   - An activity row above the input box while the session or a subagent works: a running dot and "Working: tool target" while a tool call runs, the waiting status while it waits, else "OpenCode is answering"; while only subagents work, "1 subagent is working" or "N subagents are working" with a Stop at its end (SPEC-CHAT-07). It sits in the input area, outside the virtualized history, and is cut to one line. It is no live region; the announcers of SPEC-PLAT-03 speak.
   - The input box is one box: the text area (one line high, it grows with its content up to ten lines, at most 30% of the window's height so the pending area keeps room in a short window (#98), then scrolls; it shrinks again when text is removed or sent), and below it a toolbar row with two empty slots for later controls (approval mode, model, agent, context and commands on the left; usage and running subagents on the right), the key hint "Enter to send · Shift+Enter for a new line" (the default keys; it describes the text area), and Send or Stop at the right.
 - **How v0.3.0 builds it** (`src/webview/approval.tsx`; #81): the "unattended" marker is a badge "Unattended" with the closed eye after the status, in the warning colour, its tooltip says that every permission request is approved once, automatically; it shows while the session runs unattended (SPEC-PERM-04). The left slot of the input toolbar holds the approval mode picker of a known session (SPEC-PERM-01); its list opens above it, over the input box.
+- **The input box of v0.4.0** (the pickers, context, slash commands, @-mentions and the queue plug into it):
+
+  ```
+  ┌ pending area: cards, queued and held messages (2) ─────────────────────────┐
+  ┌ input ─────────────────────────────────────────────────────────────────────┐
+  │   ┌ popup above the box (≤10 rows, groups): @ files/subagents, / commands  │
+  │ [src/a.ts:3-10 ×] [src/ ×] [reviewer ×]          ← chips (SPEC-CHAT-09)    │
+  │ Fix the bug in @src/a.ts …                       ← text (SPEC-CHAT-18)     │
+  │ [+] [/]  Build▾  claude-sonnet▾  Approval▾   hint   12.6k · $0.01 · 34%  [Send] │
+  └────────────────────────────────────────────────────────────────────────────┘
+  ```
+
+  - **Toolbar:** on the left the controls in this order: context `[+]`, commands `[/]`, agent, model, approval mode (review mode next to it); then the key hint, the usage summary (SPEC-CHAT-14) and Send or Stop at the right. A control that is not there takes no room.
+  - **Narrow layout (≤ 480 px):** the key hint goes first; the model name is cut with "…"; the usage shrinks to "34 %". Nothing wraps above 320 px.
+  - **Popup** (the `/` and `@` lists, SPEC-CHAT-08, SPEC-CHAT-09): opens above the input box over the history, as wide as the box, at most 10 rows high (and at most 40 % of the window) before it scrolls; entries may come in groups with a heading. It opens when the user types a token: `/` at the very start of the text, `@` at the start, after a space or after `(`, up to the caret, with no space in it and at most 256 characters after the trigger. Moving the caret into an old token does not open it; typing does. It closes when the token ends, the caret leaves it, the focus leaves the text area, on Escape or when an entry is accepted. While it waits for its source it says "Loading suggestions..."; with nothing found, "No matches"; it shows at most 100 entries and then "N more. Type on to narrow the list." The focus stays in the text area: the text area is an ARIA 1.2 combobox of the list while it is open (`aria-expanded`, `aria-controls`, `aria-activedescendant`), a plain text box otherwise.
+  - **Key order** of the text area (the first match wins):
+
+    | # | State | Keys | Effect |
+    | --- | --- | --- | --- |
+    | 1 | IME composing | all | Left to the IME |
+    | 2 | Popup open | Up/Down/Home/End/PageUp/PageDown | Move in the list (no modifier) |
+    | | | Enter, Tab | Accept the active entry (no send, no newline); with no entry, as in row 4 |
+    | | | Escape | Close the popup only (no Stop) |
+    | 3 | Recall (SPEC-CHAT-18) | Up on the first line, Down on the last line | Previous / next own message |
+    | 4 | Plain | Enter | Send, or queue while the agent works (SPEC-CHAT-05) |
+    | | | Shift/Alt/Ctrl/Meta+Enter | Newline (Ctrl+Enter stays free for steer) |
+    | | | Escape | Stop while working (SPEC-CHAT-07) |
+    | | | Tab | Moves the focus (never trapped) |
+    | 5 | Anywhere in the chat editor | Ctrl+. / Cmd+. | Cycle the agent |
+
+    The keys of rows 1 and 2 never reach VS Code: the webview forwards a key that bubbles up to its window to VS Code's keybindings (Enter sends, Escape stops), so the text area stops their propagation and prevents their default. The popups need no context key in the keybindings' `when` clauses.
+- **How v0.4.0 builds it** (the foundation, #164; `src/webview/input/`): `inputBox.tsx` is the input box (text area, popup, toolbar); `keys.ts` decides a key press by the table above (pure); `completion.ts` finds the token at the caret, caps the entries and inserts an accepted one (pure); `popup.tsx` is the popup, on the shared `listbox.tsx` that the approval picker uses too; `slots.tsx` names the toolbar slots (`context`, `commands`, `agent`, `model`, `approval`), the status slot before Send and the chips slot above the text, and the completion sources (`CompletionSource`: a trigger, a label, `results(query)` and `accepted(entry, token)`). Only the approval slot is filled, and no source exists yet: the release shows no popup. The view state keeps the context items of the chips (`ContextItem`: a file, a folder, a selection or an agent; at most 100, each validated when it is read back). The narrow layout drops the key hint (`--oc-key-hint-display` in `tokens.css`), and the approval mode is cut with "…" before the toolbar overflows (at 320 px with a 16 px font); the model and usage rules come with those controls.
 
 **Acceptance criteria**
 
 - AC-1 Given a session with 200 messages, when the user scrolls the history, then the header and the input box stay visible.
+- AC-2 Given an open popup, when the user presses Enter, Tab or Escape, then the entry is accepted or the popup closes, and nothing is sent, no line is added and no run is stopped.
+- AC-3 Given no popup, or a popup with no entry, when the user presses Tab, then the focus moves on: the input box never traps it.
+- AC-4 Given 0, 1, 10 and 500 entries, then the popup says "No matches", shows 1 and 10 rows, and shows 100 with "400 more. Type on to narrow the list."; axe finds no violation in the four themes.
+- AC-5 Given an IME composition, then no key opens, moves, accepts in or closes the popup.
+- AC-6 Given an editor 320 px wide, then the toolbar does not wrap; at 480 px and below the key hint is gone.
 
 ## SPEC-CHAT-03 History rendering
 
@@ -407,7 +444,7 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 - The keys are the recall's only when all of these hold; otherwise they keep their default, the caret moves:
   - no modifier key is down (Shift, Alt, Ctrl, Meta) and the text has no selection;
   - no IME composes (`isComposing`, keyCode 229): its keys belong to it;
-  - no list of the input box is open: the slash command and @-mention lists (SPEC-CHAT-08, SPEC-CHAT-09) take the arrow keys while open (`ChatState.listOpen`, which those lists set; nothing sets it yet);
+  - no list of the input box is open: the slash command and @-mention lists (SPEC-CHAT-08, SPEC-CHAT-09) take the arrow keys while open (`ChatState.listOpen`, which the popup of SPEC-CHAT-02 sets while it is open);
   - ArrowUp: the caret is on the first line, ArrowDown: on the last, and only while a recalled message shows. The first line and the last are those the user sees: a line that wraps counts as several, and a line break is a line break. How it is measured is described below;
   - there is an earlier message in that direction: at the oldest, ArrowUp moves the caret; with the draft showing, ArrowDown does.
 - The caret goes to the start of the recalled text after ArrowUp and to its end after ArrowDown, so that the same key goes on through a message of several lines and then to the next message.
@@ -419,7 +456,7 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
   - **Undo:** the text is put into the field the way typing does (`insertText`, a deletion for an empty text; the value is set if the browser refuses), so Ctrl+Z brings back what the field held: ArrowUp by mistake and one keystroke do not lose the draft.
 - A message sent again and again shows once in the list: messages with the same text that follow one another among the user messages are one entry (the count in the announcement is of entries).
 - Announcement (SPEC-PLAT-03, the polite announcer): "Message 2 of 5", counted from 1 at the newest, and "Draft" when the draft comes back, said 150 ms after the last arrow key, so a key held down says only where it stopped. It is a paragraph of its own in the announcer, next to the answer's, so it never replaces an answer announcement that is not read yet. The text of the message is not read: the text area holds it.
-- **How v0.4.0 builds it** (`src/webview/input/`, wired into `Input` in `src/webview/app.tsx` with one call in its `keydown` handler, after the IME check): `recall.ts` is pure (the state, `recallTexts`, `recallKey`: the key, the field and two questions about the lines in, a decision out; no DOM); `recallField.ts` reads the key and the field, measures the lines and writes the result back. The state `ChatState.recall` is kept in the view state (above). The key order of the input box is: IME composing, an open list, recall, the plain keys; the popups of v0.4.0 take the second place.
+- **How v0.4.0 builds it** (`src/webview/input/`, wired into the input box in `src/webview/input/inputBox.tsx` with one call in its `keydown` handler, by the key order of SPEC-CHAT-02): `recall.ts` is pure (the state, `recallTexts`, `recallKey`: the key, the field and two questions about the lines in, a decision out; no DOM); `recallField.ts` reads the key and the field, measures the lines and writes the result back. The state `ChatState.recall` is kept in the view state (above). The key order of the input box is: IME composing, an open list, recall, the plain keys; the popups of v0.4.0 take the second place.
   - **Measuring** is done only when no line break is in the way, and never at the very start (up) or the very end (down), which are the first and the last line. The hidden copy (`.oc-measure` in `input.css`: out of the flow, hidden; the script adds the field's font, wrapping and padding properties and its content width) holds only the logical line that has the caret: the first one for ArrowUp, the last one for ArrowDown. The caret's marker wraps the character after it, so a caret at a wrap point counts for the line it is drawn on, the next one. At 262,144 characters on one line a press takes under 20 ms (E2E, Chromium).
   - After a recall the text area shows the end the caret is at: at the top after ArrowUp, scrolled down after ArrowDown, also for a text of more than ten lines.
 

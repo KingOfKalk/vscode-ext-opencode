@@ -1,7 +1,7 @@
 /*
  * The approval mode picker in the toolbar of the input box (SPEC-PERM-01): a toolbar button with
- * the mode, and above it, while open, the list of the modes in VS Code's drop-down colours. The
- * option the keyboard is on has the list's selection colours; the current mode has a check mark.
+ * the mode, and above it, while open, the list of the modes (the shared list, listbox.css). The
+ * current mode has a check mark.
  */
 
 .oc-picker {
@@ -36,6 +36,7 @@
   }
 }
 
+/* After listbox.css: the list of the modes above the picker, as wide as its texts. */
 .oc-picker-list {
   position: absolute;
   bottom: 100%;
@@ -48,41 +49,6 @@
   max-width: var(--oc-picker-max-width);
   margin: 0 0 var(--oc-inner-gap);
   padding: var(--oc-row-reach) 0;
-  border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
-  border-radius: var(--oc-radius);
-  background: var(--vscode-dropdown-background);
-  color: var(--vscode-dropdown-foreground);
-  list-style: none;
-}
-
-.oc-picker-option {
-  display: flex;
-  gap: var(--oc-control-gap);
-  align-items: flex-start;
-  /* The check mark on the text column: the list's and its own border inside the unit. */
-  padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
-  border: 1px solid transparent;
-  cursor: pointer;
-
-  /* The option the keyboard or the mouse is on. */
-  &[data-oc-state='active'] {
-    background: var(--vscode-list-activeSelectionBackground);
-    color: var(--vscode-list-activeSelectionForeground);
-  }
-}
-
-/* High contrast: the option the keyboard is on is outlined, as VS Code's lists do. */
-:is(body.vscode-high-contrast, body.vscode-high-contrast-light)
-  .oc-picker-option[data-oc-state='active'] {
-  border: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
-}
-
-/* The column of the check mark, there on every option so the texts line up. */
-.oc-picker-check {
-  display: inline-flex;
-  flex: none;
-  justify-content: center;
-  width: var(--oc-picker-check-size);
 }
 
 .oc-picker-option-text {
@@ -100,4 +66,11 @@
   [data-oc-state='active'] > * > & {
     color: inherit;
   }
+}
+
+/* On a narrow editor the mode is cut with "…" before the toolbar overflows (SPEC-CHAT-02). */
+.oc-picker-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
