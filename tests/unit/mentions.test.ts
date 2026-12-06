@@ -221,6 +221,10 @@ describe('hidden and excluded paths', () => {
       expect(excluded(path)).toBe(true);
     }
     for (const path of ['ax', '[x', 'dy', '/z', 'q/rz', 'z']) expect(excluded(path)).toBe(false);
+    // A `]` first in a class is a character of it; `[]` without another `]` is no class.
+    const bracket = globMatcher(['[]x]y', '[!]]z', '[]w']);
+    for (const path of [']y', 'xy', 'az', '[]w']) expect(bracket(path)).toBe(true);
+    for (const path of ['ay', ']z', 'w', ']w']) expect(bracket(path)).toBe(false);
   });
 
   it('1 pattern, and n patterns: any of them hides', () => {

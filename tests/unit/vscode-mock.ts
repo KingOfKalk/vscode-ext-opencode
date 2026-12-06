@@ -254,6 +254,10 @@ export const mock = {
    * path beyond a symbolic link (#169).
    */
   gitRefuses: undefined as ((path: string) => boolean) | undefined,
+  /** The stderr `checkIgnore` fails with for a path `gitRefuses` names. */
+  gitRefusal: 'fatal: pathspec is beyond a symbolic link',
+  /** The folder of the stand-in's repository (`rootUri`); undefined: none given. */
+  gitRoot: undefined as string | undefined,
   /** `checkIgnore` never ends (#169: a `git` process that hangs). */
   gitCheckHangs: false,
   /** How many `checkIgnore` calls run now, and the most that ran at once (#169). */
@@ -292,6 +296,8 @@ export const mock = {
     mock.gitAsked = [];
     mock.gitRefuses = undefined;
     mock.gitCheckHangs = false;
+    mock.gitRefusal = 'fatal: pathspec is beyond a symbolic link';
+    mock.gitRoot = undefined;
     mock.gitCheckMs = 1;
     mock.gitOff = false;
     mock.gitState = 'initialized';
@@ -576,7 +582,9 @@ export const languages = {
 };
 
 /** The repository of the Git extension's stand-in, until `mock.reset`. */
-let gitRepository: { checkIgnore(paths: string[]): Promise<Set<string>> } | undefined;
+let gitRepository:
+  | { readonly rootUri: Uri | undefined; checkIgnore(paths: string[]): Promise<Set<string>> }
+  | undefined;
 
 /** Who listens to the stand-in's `onDidChangeState`. */
 const gitStateListeners = new Set<(state: 'uninitialized' | 'initialized') => void>();
@@ -599,6 +607,9 @@ export const extensions = {
     if (id !== 'vscode.git' || !ignored) return undefined;
     // One repository, as the Git extension keeps one per folder.
     gitRepository ??= {
+      get rootUri() {
+        return mock.gitRoot === undefined ? undefined : Uri.file(mock.gitRoot);
+      },
       checkIgnore: async (paths: string[]) => {
         mock.gitAsked.push([...paths]);
         mock.gitRunning++;
@@ -610,7 +621,7 @@ export const extensions = {
           if (mock.gitFails) throw new Error('git failed');
           const refuses = mock.gitRefuses;
           if (refuses && paths.some((path) => refuses(path))) {
-            throw new Error('fatal: pathspec is beyond a symbolic link');
+            throw Object.assign(new Error('Failed to execute git'), { stderr: mock.gitRefusal });
           }
           const now = mock.gitIgnored ?? new Set<string>();
           return new Set(paths.filter((path) => now.has(path)));

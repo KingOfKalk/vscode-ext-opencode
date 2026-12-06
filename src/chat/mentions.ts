@@ -23,8 +23,9 @@
 //    (owner decision on #169): a path Git has a repository for but gives no answer about (its check
 //    failed, timed out or hangs; the repository failed lately; Git still starting) is not offered
 //    either, for that answer only; nothing is kept for it here (contextCommands.ts `ignoreStatus`
-//    does not ask Git again about a path or a repository that failed for 30 s). Only without a Git
-//    extension (or with Git off) and outside a repository is a path offered without an answer.
+//    does not ask Git again about a path or a repository that failed for 30 s). A path is offered
+//    without an answer only if Git has no repository for it and no `.git` is in its folder or above
+//    it up to its workspace folder (`IgnoreStatus` in files.ts).
 // 4. Confined: the resolver of the clickable file paths (chat/files.ts) finds it in a workspace
 //    folder as a file or a folder, walked from the folder's real path, a link followed only to a
 //    target in a workspace folder. A file behind a link out of the workspace is never named. A path
@@ -308,18 +309,23 @@ type GlobSegment =
   | { kind: 'pattern'; pattern: SegmentPattern };
 
 /**
+ * Where the class `[...]` that opens at `index` of `text` ends (its `]`); -1 if none does. Braces,
+ * commas and `/` in a class are characters of it, and so is a `]` first in it (`[]x]`, `[!]x]`), as
+ * in VS Code's globs.
+ */
+function classEnd(text: string, index: number): number {
+  if (text[index] !== '[') return -1;
+  let from = index + 1;
+  if (text[from] === '!' || text[from] === '^') from++;
+  if (text[from] === ']') from++;
+  return text.indexOf(']', from);
+}
+
+/**
  * The alternatives of a glob's braces (`{a,b}c` is `ac` and `bc`, nested braces too), each once;
  * undefined for an open brace or more than `MAX_GLOB_ALTERNATIVES` alternatives. Each step replaces
  * one text by its alternatives, so the count only grows: past the cap it stops.
  */
-/**
- * Where the class `[...]` that opens at `index` of `text` ends (its `]`); -1 if none does. Braces,
- * commas and `/` in a class are characters of it, as in VS Code's globs.
- */
-function classEnd(text: string, index: number): number {
-  return text[index] === '[' ? text.indexOf(']', index + 1) : -1;
-}
-
 export function braceAlternatives(glob: string): string[] | undefined {
   const done = new Set<string>();
   const seen = new Set([glob]);

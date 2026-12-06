@@ -67,16 +67,26 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
   });
 
   describe('ignored files: fails closed where a repository exists (finding 2, owner decision of round 3)', () => {
-    it('no repository yet: offered, asked again; once Git answers, dropped and kept', async () => {
+    it('Git finds no repository (not opened yet, `autoRepositoryDetection` off, `ignoredRepositories`): withheld while a .git is there; once Git answers, dropped and kept', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.gitNoRepository = true;
+      expect(await search('ignored')).toEqual([]);
+      expect(await search('a.ts')).toEqual([]);
+      expect(mock.gitAsked).toEqual([]);
+      mock.gitNoRepository = false;
+      expect(await search('ignored')).toEqual([]);
+      expect(await search('ignored')).toEqual([]);
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
+      expect(mock.gitAsked).toHaveLength(2);
+    });
+
+    it('no repository and no .git up to the workspace folder: offered, asked again', async () => {
+      rmSync(file('.git'), { recursive: true });
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitNoRepository = true;
       expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
       expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
       expect(mock.gitAsked).toEqual([]);
-      mock.gitNoRepository = false;
-      expect(await search('ignored')).toEqual([]);
-      expect(await search('ignored')).toEqual([]);
-      expect(mock.gitAsked).toHaveLength(1);
     });
 
     it('checkIgnore fails: nothing of the repository is offered; one batch of checks, none for 30 s, then a later answer applies', async () => {
@@ -99,19 +109,65 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(mock.gitAsked).toHaveLength(5);
     });
 
-    it('no Git extension: offered without an answer, nothing kept; it is asked again', async () => {
+    it('no Git extension: offered only without a .git (also a .git file) up to the workspace folder', async () => {
+      // A .git folder at the workspace folder: withheld.
+      expect(await search('ignored')).toEqual([]);
+      expect(await search('a.ts')).toEqual([]);
+      rmSync(file('.git'), { recursive: true });
       expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      // A .git file (a submodule's, a linked work tree's) in a folder above the path counts too.
+      writeFileSync(file('src', '.git'), 'gitdir: ../elsewhere\n');
+      expect(await search('a.ts')).toEqual([]);
+      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      // With Git and its answers: dropped.
+      rmSync(file('src', '.git'));
       mock.gitIgnored = new Set([file('ignored.txt')]);
       expect(await search('ignored')).toEqual([]);
     });
 
-    it('Git off (`git.enabled`, no `git` found): offered as without a Git extension', async () => {
+    it('Git off (`git.enabled` false, as a cloned repository can set it): withheld with a .git, offered without', async () => {
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitOff = true;
-      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
-      expect(mock.gitAsked).toEqual([]);
-      mock.gitOff = false;
       expect(await search('ignored')).toEqual([]);
+      expect(mock.gitAsked).toEqual([]);
+      rmSync(file('.git'), { recursive: true });
+      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      mock.gitOff = false;
+      mock.gitNoRepository = true;
+      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+    });
+
+    it('Restricted Mode: Git is not asked; withheld with a .git, offered without', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.trusted = false;
+      expect(await search('ignored')).toEqual([]);
+      expect(await search('a.ts')).toEqual([]);
+      expect(mock.gitAsked).toEqual([]);
+      rmSync(file('.git'), { recursive: true });
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
+      expect(mock.gitAsked).toEqual([]);
+    });
+
+    it('a submodule (or nested repository) Git did not open: its paths are withheld and not asked; the rest of the repository answers', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.gitRoot = work;
+      mkdirSync(file('sm', 'deep'), { recursive: true });
+      writeFileSync(file('sm', '.git'), 'gitdir: ../.git/modules/sm\n');
+      for (const name of ['f.ts', 'g.ts', 'deep/h.ts']) {
+        writeFileSync(file('sm', name), '');
+        mock.files.push(Uri.file(file('sm', name)));
+      }
+      const inSubmodule = `${file('sm')}${path.sep}`;
+      mock.gitRefuses = (asked) => asked.startsWith(inSubmodule);
+      mock.gitRefusal = "fatal: Pathspec 'sm/f.ts' is in submodule 'sm'";
+      const found = labels(await search(''));
+      expect(found).toContain('src/a.ts');
+      // The submodule folder itself is a path of the repository; what is in it is not offered.
+      expect(found.filter((label) => label.startsWith('sm/') && label !== 'sm/')).toEqual([]);
+      expect(found).not.toContain('ignored.txt');
+      expect(mock.gitAsked.flat().filter((asked) => asked.startsWith(inSubmodule))).toEqual([]);
+      // Nothing failed: the next query asks again and answers.
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
     });
 
     it('the Git extension does not answer in 3 s (activating): not offered this time, asked again next time', async () => {
@@ -233,10 +289,42 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
         expect([...status.values()].filter((each) => each === 'ignored')).toHaveLength(1);
       }
       expect(mock.gitAsked.map((asked) => asked.length)).toEqual([1, 200, 10_000]);
+      // No repository: unknown while a .git is there, no-repository without; Git is not asked.
       mock.gitNoRepository = true;
-      const status = await ignoreStatus([file('a.txt'), file('b.txt')]);
-      expect([...status.values()]).toEqual(['no-repository', 'no-repository']);
+      expect([...(await ignoreStatus([file('a.txt'), file('b.txt')])).values()]).toEqual([
+        'unknown',
+        'unknown',
+      ]);
+      rmSync(file('.git'), { recursive: true });
+      for (const count of [0, 1, 200]) {
+        const few = Array.from({ length: count }, (_, index) => file('src', `n${String(index)}`));
+        const status = await ignoreStatus(few);
+        expect([...status.values()]).toEqual(few.map(() => 'no-repository'));
+      }
       expect(mock.gitAsked).toHaveLength(3);
+    });
+
+    it('Git refuses paths in both halves (a submodule, a link): the others get their answers, the repository is not blocked', async () => {
+      const paths = Array.from({ length: 8 }, (_, index) => file(`f${String(index)}.txt`));
+      const refused = new Set([paths[1] as string, paths[6] as string]);
+      mock.gitIgnored = new Set([paths[4] as string]);
+      mock.gitRefuses = (asked) => refused.has(asked);
+      mock.gitRefusal = "fatal: Pathspec 'f1.txt' is in submodule 'f1.txt'";
+      const status = await ignoreStatus(paths);
+      expect(paths.filter((each) => status.get(each) === 'unknown')).toEqual([...refused]);
+      expect(status.get(paths[4] as string)).toBe('ignored');
+      // Not failing: another path is asked at once.
+      const before = mock.gitAsked.length;
+      expect((await ignoreStatus([file('other.txt')])).get(file('other.txt'))).toBe('not-ignored');
+      expect(mock.gitAsked).toHaveLength(before + 1);
+      // A failure that is not about a path, in both halves, does block it for 30 s.
+      const fresh = Array.from({ length: 8 }, (_, index) => file(`y${String(index)}.txt`));
+      mock.gitRefuses = (asked) => asked === fresh[1] || asked === fresh[6];
+      mock.gitRefusal = 'fatal: unable to read the index';
+      await ignoreStatus(fresh);
+      const blocked = mock.gitAsked.length;
+      expect((await ignoreStatus([file('later.txt')])).get(file('later.txt'))).toBe('unknown');
+      expect(mock.gitAsked).toHaveLength(blocked);
     });
 
     it('Git failing for 1, 200 and 10,000 paths: the batch and its halves (3 checks), then none for 30 s', async () => {
@@ -293,6 +381,8 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
 
   describe('links in the workspace are judged by their targets (finding 3)', () => {
     it('notes.txt -> .env and cfg -> .git are not offered; a link to a plain file is', async () => {
+      // Git answers (the workspace has a .git): nothing is ignored.
+      mock.gitIgnored = new Set();
       symlinkSync(file('src', 'a.ts'), file('alias.ts'));
       mock.files.push(Uri.file(file('alias.ts')));
       const found = labels(await search(''));
@@ -363,6 +453,8 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
     });
 
     it('a search past the cap offers only what passes every filter', async () => {
+      // Git answers (the workspace has a .git): nothing is ignored.
+      mock.gitIgnored = new Set();
       mock.files = Array.from({ length: 3 }, (_, index) =>
         Uri.file(file('src', `f${String(index)}.ts`)),
       );
