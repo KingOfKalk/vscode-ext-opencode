@@ -202,4 +202,17 @@ describe.each(TARGETS)('OpenCode $version: rename, delete and compact', ({ binar
     expect(store.compacting(id)).toBe(false);
     actions.dispose();
   });
+
+  it('SPEC-SES-02 Compact: a session without messages says it was not compacted, it does not wait', async () => {
+    const setup = await connect(binary, version);
+    const { store } = setup;
+    const { actions } = managerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    const started = Date.now();
+    expect(await actions.compact(id)).toMatchObject({ ok: false });
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(store.compacting(id)).toBe(false);
+    actions.dispose();
+  });
 });
