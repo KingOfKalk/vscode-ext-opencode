@@ -418,6 +418,11 @@ export interface SessionInput {
   replying?: (requestID: string) => boolean;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;
+  /**
+   * How many session grants (patterns) one session has (`SessionGrants.count`); the view adds up
+   * the session and its subagent sessions. None: no button (SPEC-PERM-09, #177).
+   */
+  grants?: (sessionID: string) => number;
 }
 
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
@@ -468,6 +473,14 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (pending.length > 0) view.pending = pending;
     // SPEC-PERM-01, -04: the picker, and the badge while unattended.
     if (input.approval) view.approval = input.approval(sessionID);
+    // SPEC-PERM-09 (#177): the grants of the session and of its subagents, as the list counts them.
+    const grants = input.grants;
+    if (grants) {
+      const count = source
+        .descendants(sessionID)
+        .reduce((sum, descendant) => sum + grants(descendant.id), grants(sessionID));
+      if (count > 0) view.grants = count;
+    }
   }
   return view;
 }

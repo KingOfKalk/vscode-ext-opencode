@@ -219,6 +219,11 @@ export function chatStrings(t: Translate): ChatStrings {
         'This session runs unattended: every permission request is approved once, automatically.',
       ),
     },
+    grants: {
+      one: t('1 session grant'),
+      many: t('{0} session grants', '{0}'),
+      hint: t('Show the session grants of this chat and its subagents, and the saved approvals'),
+    },
     keyHint: t('Enter to send · Shift+Enter for a new line'),
     recallMessage: t('Message {0} of {1}', '{0}', '{1}'),
     recallDraft: t('Draft'),

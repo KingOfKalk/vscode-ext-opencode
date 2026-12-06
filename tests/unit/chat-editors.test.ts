@@ -1976,6 +1976,83 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe('session grants button (SPEC-PERM-09, #177)', () => {
+    let counts: Map<string, number>;
+    let changed: ((sessionID: string) => void) | undefined;
+    let disposed: boolean;
+    const grantsOf = () => {
+      const view = [...posted(panel())]
+        .reverse()
+        .find((message) => message.type === 'init' || message.type === 'patch');
+      return view && 'session' in view ? view.session?.grants : undefined;
+    };
+    /** Grants a session got (or lost) in this window, as `SessionGrants` tells. */
+    const set = (id: string, count: number) => {
+      counts.set(id, count);
+      changed?.(id);
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+    };
+
+    beforeEach(() => {
+      editors.dispose();
+      counts = new Map();
+      changed = undefined;
+      disposed = false;
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        grants: {
+          count: (id) => ({ patterns: counts.get(id) ?? 0 }),
+          onDidChange: (listener) => {
+            changed = listener;
+            return {
+              dispose: () => {
+                disposed = true;
+              },
+            };
+          },
+        },
+      });
+    });
+
+    it('sends no count at 0, then the count of the session and its subagents as grants come and go: 1, n, very large', async () => {
+      store.applyEvent(
+        ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a', title: 'Child' }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session).not.toHaveProperty('grants');
+      set('ses_a', 1);
+      expect(grantsOf()).toBe(1);
+      set('ses_c', 4);
+      expect(grantsOf()).toBe(5);
+      // Another session's grants are not this chat's.
+      set('ses_b', 7);
+      expect(grantsOf()).toBe(5);
+      set('ses_a', 10_000);
+      expect(grantsOf()).toBe(10_004);
+      // Revoked: the button goes with the last grant.
+      set('ses_a', 0);
+      set('ses_c', 0);
+      expect(grantsOf()).toBeUndefined();
+      expect(patches(panel()).at(-1)?.session).not.toHaveProperty('grants');
+    });
+
+    it('a grant of a session no chat editor shows sends nothing; the listener goes with the editors', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      const before = posted(panel()).length;
+      set('ses_b', 3);
+      expect(posted(panel())).toHaveLength(before);
+      editors.dispose();
+      expect(disposed).toBe(true);
+    });
+  });
+
   it('leaves the tabs open on dispose (a reload restores them) and stops listening (SPEC-INST-09)', async () => {
     await openers.open('ses_a');
     panel().receive({ type: 'ready' });

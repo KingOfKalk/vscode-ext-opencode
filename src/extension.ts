@@ -157,6 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
+    grants,
     tap: protocolLog,
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
