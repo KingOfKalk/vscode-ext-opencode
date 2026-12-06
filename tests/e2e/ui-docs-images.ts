@@ -245,6 +245,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'compacting',
+    state: 'the session compacts',
+    steps: states.COMPACTING,
+    scope: 'chat.input-area',
+  },
+  {
     name: 'input-bar',
     state: 'an idle session with three session grants and a draft',
     steps: states.INPUT_BAR,

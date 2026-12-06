@@ -1039,6 +1039,17 @@ export const ACTIVITY: Step[] = [
   ),
 ];
 
+/** The session compacts (Compact of the `...` menu): the activity row says so. */
+export const COMPACTING: Step[] = [
+  send(
+    'the session compacts',
+    init({
+      session: session({ ...WORKING, compacting: true }),
+      messages: [user('msg_1', 'Check the callers'), assistant('msg_2', [text('Done.')])],
+    }),
+  ),
+];
+
 /** The input box with a draft: the toolbar (approval mode, session grants), the key hint, Send. */
 export const INPUT_BAR: Step[] = [
   send(

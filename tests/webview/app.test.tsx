@@ -170,8 +170,10 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
-    // Retry, the history, the Thinking and the tool block in it, the input box, Send.
+    // The `...` button of the header (SPEC-SES-02), Retry, the history, the Thinking and the tool
+    // block in it, the input box, Send.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
+      'BUTTON',
       'BUTTON',
       'log',
       'BUTTON',
@@ -180,7 +182,8 @@ describe('chat editor webview', () => {
       'BUTTON',
     ]);
     expect(focusable.every((element) => element.tabIndex === 0)).toBe(true);
-    expect(focusable[0]?.textContent).toBe('Retry');
+    expect(focusable[0]?.getAttribute('aria-label')).toBe('Session actions');
+    expect(focusable[1]?.textContent).toBe('Retry');
   });
 
   it('runs a contributed command for every button (FR-UI-01)', async () => {
@@ -519,6 +522,75 @@ describe('chat editor webview', () => {
     );
   });
 
+  it('SPEC-SES-02: the header has a `...` button that runs the session actions command; the activity row says "Compacting..."', async () => {
+    await run(init({ messages: [] }));
+    const button = screen.getByRole('button', { name: 'Session actions' });
+    expect(button.getAttribute('data-oc-id')).toBe('chat.session-actions');
+    expect(button.getAttribute('title')).toBe('Session actions');
+    // The icon is decoration: the name comes from the label.
+    expect(button.textContent).toBe('');
+    expect(button.closest('[data-oc-id="chat.header-line"]')).not.toBeNull();
+    posted = [];
+    fireEvent.click(button);
+    expect(posted).toEqual([
+      { type: 'command', command: WEBVIEW_ACTIONS.sessionActions.command, sessionID: 'ses_a' },
+    ]);
+    // Working on something else: the usual text.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true, compacting: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'Compacting...',
+    );
+    // 0: a session that is not known yet has no actions.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, presence: 'loading' },
+    });
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
+  });
+
+  it('SPEC-SES-02, protocol 3: a host that sends no string for the session actions and Compacting gets no button, the usual activity text and no announcement', async () => {
+    const { sessionActions, compacting, compacted, notCompacted, ...old } = strings(undefined);
+    expect(
+      [sessionActions, compacting, compacted, notCompacted].every((text) => text !== undefined),
+    ).toBe(true);
+    await run(init({ messages: [], strings: old }));
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
+    expect(root.querySelector('[data-oc-id="chat.session-actions"]')).toBeNull();
+    // A view of an older host has no `compacting` and no `compaction`: it works as before.
+    await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    // Without its strings, a newer host's fields change nothing: no text, no announcement.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true, compacting: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, compaction: 'ended' },
+    });
+    expect(root.querySelector('[data-oc-id="chat.announcement"]')).toBeNull();
+  });
+
   it('shows the connection state when not connected, and "This session was deleted." with Close', async () => {
     await run(
       init({
@@ -531,12 +603,17 @@ describe('chat editor webview', () => {
       'OpenCode connecting',
       'Not connected to OpenCode. Your message is kept.',
     ]);
-    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual(['Send']);
+    expect(screen.getAllByRole('button').map((element) => element.textContent)).toEqual([
+      '',
+      'Send',
+    ]);
     await host({
       type: 'patch',
       protocol: PROTOCOL,
       session: { ...init().session, presence: 'deleted' },
     });
+    // A deleted session has no actions any more.
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('This session was deleted.');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('log')).toBeNull();
@@ -1072,6 +1149,48 @@ describe('chat editor webview', () => {
       // A new Stop is announced again.
       await host({ type: 'patch', protocol: PROTOCOL, session: { ...working, stopping: true } });
       expect(said()?.textContent).toBe('Stopping...');
+    });
+
+    it('SPEC-SES-02, SPEC-PLAT-03: a compaction says "Compacting..." when it starts and "Compacted." or "Not compacted." when it ends, whoever started it', async () => {
+      await run(init({ messages: [] }));
+      const said = () => root.querySelector('[data-oc-id="chat.announcement"]')?.textContent;
+      const idle = init().session;
+      // Nothing for the state the editor opened with.
+      expect(said()).toBeUndefined();
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      expect(said()).toBe('Compacting...');
+      const announcement = root.querySelector('[data-oc-id="chat.announcement"]');
+      // The same state again: nothing new.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...idle, compacting: true, statusText: 'Still' },
+      });
+      expect(root.querySelector('[data-oc-id="chat.announcement"]')).toBe(announcement);
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compaction: 'ended' } });
+      expect(said()).toBe('Compacted.');
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      expect(said()).toBe('Compacting...');
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compaction: 'failed' } });
+      expect(said()).toBe('Not compacted.');
+      // A compaction that ended without an event (the execution ended): not said as a success.
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle } });
+      expect(said()).toBe('Not compacted.');
+    });
+
+    it('SPEC-SES-02: an editor that opens while a compaction runs says nothing, and the end of it is said', async () => {
+      await run(
+        init({ messages: [], session: { ...init().session, busy: true, compacting: true } }),
+      );
+      const said = () => root.querySelector('[data-oc-id="chat.announcement"]')?.textContent;
+      expect(said()).toBeUndefined();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, compaction: 'ended' },
+      });
+      expect(said()).toBe('Compacted.');
     });
 
     it('SPEC-PLAT-03, SPEC-CHAT-07: "Stopping..." and the end of the answer in one patch are both said', async () => {
