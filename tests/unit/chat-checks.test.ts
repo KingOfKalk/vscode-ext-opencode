@@ -9,6 +9,7 @@ import {
   parseWebviewMessage,
 } from '../../src/chat/checks';
 import {
+  MAX_AGENT_NAME_LENGTH,
   MAX_BLOCK_LENGTH,
   MAX_ANSWER_LENGTH,
   MAX_FEEDBACK_LENGTH,
@@ -645,6 +646,79 @@ describe('untrusted sender (overview §3.4)', () => {
         { sessionID: 'ses_z', exists: () => false },
       ),
     ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
+  it('agent (SPEC-CFG-07): a name of 1 to 256 characters, with the agent picker only', () => {
+    const agent = (value: unknown, command: string = COMMANDS.sessionSelectAgent) =>
+      check({ type: 'command', sessionID: 'ses_a', command, agent: value, extra: 1 });
+    for (const value of ['plan', 'x', 'x'.repeat(MAX_AGENT_NAME_LENGTH), '$(zap) [a](b)']) {
+      expect(agent(value), value).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.sessionSelectAgent,
+          agent: value,
+        },
+      });
+    }
+    // Without an agent the host opens the list.
+    expect(
+      check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSelectAgent }),
+    ).toMatchObject({ ok: true });
+    // Any other value, of any type or size, is no agent.
+    for (const value of [
+      '',
+      'x'.repeat(MAX_AGENT_NAME_LENGTH + 1),
+      'x'.repeat(10_000),
+      true,
+      1,
+      null,
+      {},
+      ['plan'],
+    ]) {
+      expect(agent(value), JSON.stringify(value)).toEqual({ ok: false, reason: 'shape' });
+    }
+    // Not with another command, another argument, nor for another session.
+    expect(agent('plan', COMMANDS.pendingAllowOnce)).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(agent('plan', COMMANDS.sessionSelectModel)).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSelectAgent,
+        agent: 'plan',
+        mode: 'unattended',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_b',
+        command: COMMANDS.sessionSelectAgent,
+        agent: 'plan',
+      }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+  });
+
+  it('model picker (SPEC-CFG-07): the command takes no argument', () => {
+    expect(
+      check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSelectModel }),
+    ).toMatchObject({ ok: true });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSelectModel,
+        mode: 'unattended',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
   });
 
   it('inputFocus: a boolean only', () => {

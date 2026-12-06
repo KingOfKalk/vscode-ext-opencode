@@ -63,6 +63,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * action `manageApprovals`; SPEC-PERM-09, #173): both strings are optional, a webview shows the link
  * only when its host sends them, so an older host never gets the command; an older webview ignores
  * them.
+ * Still 3 with the model and agent pickers (`ViewSession.modelLabel`, `agents`, `moreAgents`, `ChatStrings.pickers`,
+ * `CommandMessage.agent`, the actions `selectModel` and `selectAgent`, the run action `selectAgent`, the
+ * results `model` and `agent`; SPEC-CFG-07, #165): all of them optional or new strings. A webview whose
+ * host sends no `agents` or no `pickers` strings shows no picker and keeps the read-only header; an
+ * older webview ignores the new fields and shows the model ID and the agent name as before; an older
+ * host drops the new command messages.
  * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
  * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
  * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
@@ -98,6 +104,27 @@ export interface ApprovalStrings {
   badge: string;
   /** What the badge means: its tooltip and its accessible description. */
   badgeHint: string;
+}
+
+/**
+ * The texts of the model and agent pickers (SPEC-CFG-07). Optional: a host that sends none has no
+ * pickers, and the header stays read-only.
+ */
+export interface PickerStrings {
+  /** "Model: {0}": the toolbar button of the model picker, {0} the model. */
+  modelCurrent: string;
+  /** "Agent: {0}": the toolbar button of the agent picker, {0} the agent. */
+  agentCurrent: string;
+  /** "Default model": the session has no model yet, OpenCode uses its default. */
+  noModel: string;
+  /** "Default agent": the same for the agent. */
+  noAgent: string;
+  /** "Applies from the next model step.": the tooltip of both buttons, also while a turn runs. */
+  appliesLater: string;
+  /** "No agents available.": the open list has none. */
+  noAgents: string;
+  /** "{0} more agents are not shown.": the list is cut. */
+  moreAgents: string;
 }
 
 /** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
@@ -277,6 +304,8 @@ export interface ChatStrings {
   recallDraft: string;
   /** The completion popup of the input box (SPEC-CHAT-02): its status line. */
   completion: CompletionStrings;
+  /** The model and agent pickers (SPEC-CFG-07); none: no pickers. */
+  pickers?: PickerStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -558,6 +587,17 @@ export interface FormStrings {
 export type ViewPermissionNote =
   'answered-elsewhere' | 'withdrawn' | 'saved-approval' | 'unattended' | 'session-grant';
 
+/** An agent of the agent picker (SPEC-CFG-07). */
+export interface ViewAgent {
+  /** What `POST .../agent` takes: the agent's ID, at most `MAX_AGENT_NAME_LENGTH` characters. */
+  name: string;
+  /** Its description, cut to 300 characters. */
+  description?: string;
+}
+
+/** An agent name is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts); the switch refuses more. */
+export const MAX_AGENT_NAME_LENGTH = 256;
+
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
   id: string;
@@ -571,12 +611,26 @@ export interface ViewSession {
   /** The codicon of the status as in the Sessions view (SPEC-SES-01), with `~spin` while working. */
   icon: string;
   /**
-   * The model the session uses (its ID), shown read-only in the header until the pickers of
-   * v0.4.0: the session's selection, else the model of its latest answer. Never set means unknown.
+   * The model the session uses (its ID), shown in the header and switched by the model picker
+   * (SPEC-CFG-07): the session's selection, else the model of its latest answer. Never set means
+   * unknown.
    */
   model?: string;
   /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */
   agent?: string;
+  /**
+   * How the model reads (SPEC-CFG-07): the catalog's name of `model`, else its ID, and its variant in
+   * brackets unless it is `default`. Never set means `model` is shown as it is.
+   */
+  modelLabel?: string;
+  /**
+   * The agents the agent picker offers (primary or all, not hidden; SPEC-CFG-07), at most
+   * `MAX_AGENTS`. Never set (a host without the pickers) means no agent picker; an empty list is an
+   * empty picker (the catalog has not loaded, or OpenCode has no agent to offer).
+   */
+  agents?: ViewAgent[];
+  /** How many more agents there are than `agents` lists; never set means none. */
+  moreAgents?: number;
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**
@@ -1153,6 +1207,7 @@ export type WebviewRunAction =
   | 'deny'
   | 'submitForm'
   | 'dismissForm'
+  | 'selectAgent'
   | 'openFile';
 
 /**
@@ -1174,7 +1229,16 @@ export interface RunMessage {
 
 /** What a `result` reports on. */
 export type ResultAction =
-  'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form' | 'openFile';
+  | 'send'
+  | 'cancel'
+  | 'retry'
+  | 'continue'
+  | 'reply'
+  | 'approval'
+  | 'form'
+  | 'model'
+  | 'agent'
+  | 'openFile';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -1283,6 +1347,11 @@ export interface CommandMessage {
   step?: string[];
   /** The approval mode the user chose in the picker (SPEC-PERM-04). */
   mode?: ViewApprovalMode;
+  /**
+   * The agent the user chose in the picker (SPEC-CFG-07): its name, at most `MAX_AGENT_NAME_LENGTH`
+   * characters; the host switches only to an agent of its list.
+   */
+  agent?: string;
   /** The form to answer or dismiss (SPEC-PERM-05); it must be pending in the session tree. */
   form?: string;
   /**
@@ -1405,7 +1474,16 @@ export interface WebviewAction {
    * and an optional `reason`), or the file link to open (`path`).
    */
   arg?:
-    'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal' | 'path';
+    | 'text'
+    | 'block'
+    | 'message'
+    | 'request'
+    | 'denial'
+    | 'mode'
+    | 'agent'
+    | 'answer'
+    | 'dismissal'
+    | 'path';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -1615,6 +1693,27 @@ export const WEBVIEW_ACTIONS = {
       'chat.grants-button',
     ],
     needsSession: true,
+  },
+  /**
+   * The model picker (SPEC-CFG-07, decision 1a.1): the toolbar button and the model in the header
+   * open a Quick Pick of the usable models, grouped by provider; the host switches the model.
+   */
+  selectModel: {
+    command: COMMANDS.sessionSelectModel,
+    elements: ['chat.model-picker', 'chat.model'],
+    needsSession: true,
+  },
+  /**
+   * The agent picker (SPEC-CFG-07): an option of its list switches the agent (`agent`); the toolbar
+   * button and the agent in the header open the list in the webview (`run`: from the Command Palette
+   * the host asks the chat editor to open it).
+   */
+  selectAgent: {
+    command: COMMANDS.sessionSelectAgent,
+    elements: ['chat.agent-picker', 'chat.agent', 'chat.agent-option'],
+    needsSession: true,
+    arg: 'agent',
+    run: 'selectAgent',
   },
 } as const satisfies Record<string, WebviewAction>;
 

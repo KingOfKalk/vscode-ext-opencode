@@ -288,6 +288,13 @@ export const IMAGES: Shot[] = [
     height: 560,
   },
   {
+    name: 'pickers',
+    state: 'the model and agent pickers, the list of agents open',
+    steps: states.PICKERS,
+    scope: 'chat.app',
+    height: 560,
+  },
+  {
     name: 'completion',
     state: 'the completion popup of fake sources: ten commands, the popup full',
     steps: states.COMPLETION,

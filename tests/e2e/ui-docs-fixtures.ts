@@ -1231,6 +1231,37 @@ export const APPROVAL: Step[] = [
   },
 ];
 
+/**
+ * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
+ * model pickers, and the agent list open on the other agent, with a description each and the note
+ * that more agents are not shown.
+ */
+export const PICKERS: Step[] = [
+  send(
+    'an idle session of the host with the pickers: two agents, the model with its variant',
+    init({
+      session: session({
+        modelLabel: 'Claude Sonnet 4 (high)',
+        agents: [
+          { name: 'build', description: 'The default agent: builds and changes files' },
+          { name: 'plan', description: 'Plans without changing files' },
+        ],
+        moreAgents: 3,
+        approval: 'asConfigured',
+      }),
+      messages: [user('msg_1', 'Which agent are you?'), assistant('msg_2', [text('Build.')])],
+    }),
+  ),
+  {
+    label: 'the list of agents open',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.agent-picker"]').click();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
+    },
+  },
+];
+
 /** Types into the input box as the user would, and waits for the completion popup. */
 const typeCompletion = (text: string) => async (page: Page) => {
   await page.locator('[data-oc-id="chat.input"]').pressSequentially(text);

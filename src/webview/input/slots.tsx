@@ -6,6 +6,7 @@
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { AgentPicker, ModelPicker } from '../pickers';
 import { UsageIndicator } from '../metrics';
 import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
@@ -59,14 +60,21 @@ export interface InputSlots {
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
 /**
- * The slots of the input box as this version fills them: the approval mode picker, the session
- * grants button, and the usage indicator (SPEC-CHAT-14) before Send.
+ * The slots of the input box as this version fills them: the agent, model and approval pickers, the
+ * session grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
-export const inputSlots: SlotsFactory = ({ session, strings, api, state }) => ({
+export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
   status: session?.usage && strings.metrics && (
     <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
   ),
   toolbar: {
+    // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
+    agent: session?.presence === 'known' && (
+      <AgentPicker state={state} session={session} strings={strings} api={api} />
+    ),
+    model: session?.presence === 'known' && (
+      <ModelPicker state={state} session={session} strings={strings} api={api} />
+    ),
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />

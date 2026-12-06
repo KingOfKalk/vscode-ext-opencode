@@ -5,6 +5,7 @@ import type {
   HostMessage,
   InitMessage,
   PatchMessage,
+  ViewAgent,
   ViewCommand,
   ViewFormField,
   ViewMessage,
@@ -2225,6 +2226,100 @@ export const STOPPING: HostMessage = patch({
   }),
 });
 
+/** `count` agents, the first `build`: names `agent-2`, `agent-3`, ... with a description each. */
+const agentsOf = (count: number): ViewAgent[] =>
+  Array.from({ length: count }, (_, index) => ({
+    name: index === 0 ? 'build' : `agent-${String(index + 1)}`,
+    description: `The ${String(index + 1)}. agent of the project`,
+  }));
+
+/** Opens the list of the agent picker with a click, and waits for it. */
+export async function openAgentList(page: Page): Promise<void> {
+  await page.locator('[data-oc-id="chat.agent-picker"]').click();
+  await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
+}
+
+/** Closes the list of the agent picker with Escape, and waits for it to go. */
+async function closeAgentList(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox', { name: 'Agent' })).toHaveCount(0);
+}
+
+/**
+ * The model and agent pickers (SPEC-CFG-07, #165): the header's buttons, the toolbar's two pickers
+ * and the agent list with 2, 0, 1, 20 and 200 agents, a model of a very long name and an agent
+ * of 200 characters. The model picker is the host's Quick Pick: its button only.
+ */
+const pickers: Fixture = {
+  name: 'pickers',
+  steps: [
+    {
+      label: 'two agents, the model with its variant',
+      message: init({
+        session: session({
+          model: 'claude-sonnet-4',
+          modelLabel: 'Claude Sonnet 4 (high)',
+          agents: [
+            { name: 'build', description: 'The default agent: builds and changes files' },
+            { name: 'plan', description: 'Plans without changing files' },
+          ],
+        }),
+        messages: [
+          user('msg_1', 'Which agent are you?'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'Build.', state: 'done' }],
+          },
+        ],
+      }),
+    },
+    { label: 'the agent list open, the keyboard on the other agent', act: openAgentList },
+    {
+      label: 'no agents (the catalog has not loaded): the picker says so',
+      message: patch({ session: session({ agents: [] }) }),
+      act: closeAgentList,
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.agent-picker"]')).toHaveAttribute(
+          'aria-disabled',
+          'true',
+        );
+      },
+    },
+    {
+      label: 'one agent',
+      message: patch({ session: session({ agents: agentsOf(1) }) }),
+      act: openAgentList,
+    },
+    {
+      label: '20 agents, the list scrolls',
+      message: patch({ session: session({ agents: agentsOf(20) }) }),
+      act: async (page) => {
+        await closeAgentList(page);
+        await openAgentList(page);
+        await page.keyboard.press('End');
+      },
+    },
+    {
+      label: 'very large: 200 agents and more not shown, a name of 200 characters',
+      message: patch({
+        session: session({
+          agent: 'a'.repeat(200),
+          model: 'm'.repeat(200),
+          modelLabel: `${'Very long model name '.repeat(10)} (variant)`,
+          agents: [{ name: 'b'.repeat(200), description: 'd'.repeat(300) }, ...agentsOf(199)],
+          moreAgents: 1000,
+        }),
+      }),
+      act: async (page) => {
+        await closeAgentList(page);
+        await openAgentList(page);
+        await page.keyboard.press('End');
+      },
+    },
+  ],
+};
+
 /** SPEC-CHAT-12: an answer naming files in text, inline code, a Markdown link and tool rows. */
 const LINKED_TEXT = [
   'I fixed the bundle option in src/build.ts:7 and `src/my file.ts`.',
@@ -2335,5 +2430,6 @@ export const FIXTURES: Fixture[] = [
   stepSpacing,
   approval,
   completion,
+  pickers,
   metrics,
 ];

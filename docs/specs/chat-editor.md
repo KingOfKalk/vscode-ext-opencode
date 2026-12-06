@@ -55,7 +55,7 @@ From top to bottom:
 2. **Todo panel** (fixed, collapsible, only when the session has a todo list): SPEC-CHAT-13.
 3. **History** (scrolls): messages, parts, tool blocks, subagent blocks, prompts, result summaries.
 4. **Pending area** (fixed above the input, only when needed): permission requests, questions, review holds (SPEC-PERM), queued messages (SPEC-CHAT-05).
-5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups, and a toolbar with slots for the controls: approval mode (v0.3.0), review mode (next to the approval mode), model and agent pickers, context, commands and the usage summary (SPEC-CHAT-14) (v0.4.0), running subagents (v0.6.0); see SPEC-PERM-01 and SPEC-CFG-07.
+5. **Input box** (fixed at the bottom): context chips, text area, Send/Stop button, mention and slash command popups, and a toolbar with slots for the controls: approval mode (v0.3.0), review mode (next to the approval mode), model and agent pickers (SPEC-CFG-07: the buttons "Agent" and "Model", in the order `+` `/` Agent Model Approval), context, commands and the usage summary (SPEC-CHAT-14) (v0.4.0), running subagents (v0.6.0); see SPEC-PERM-01 and SPEC-CFG-07.
 
 - **How v0.2.0 builds it** (`src/webview/app.tsx`, `src/chat/view.ts`; the look of issue #38):
   - Header: the session title on the left, then the status, and "model · agent" on the right, read-only until the pickers of v0.4.0. The host sends them with the session: its selected model and agent (`session.model.selected`, `session.agent.selected`), else those of its latest assistant message; unknown ones are left out. On a narrow editor the model and agent are cut before the title; a screen reader reads them as "Model …, Agent …".

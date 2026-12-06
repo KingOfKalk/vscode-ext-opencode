@@ -41,14 +41,18 @@
   position: absolute;
   bottom: 100%;
   /* Its border on the edge column, as the input box below it (#132). */
-  left: calc(-1 * var(--oc-indent));
+  left: calc(var(--oc-box-padding-in-border) - var(--oc-indent));
   z-index: 10;
   /* As wide as its texts, one line each where the window allows (as VS Code's Quick Pick). */
   width: max-content;
   min-width: var(--oc-picker-min-width);
   max-width: var(--oc-picker-max-width);
+
+  /* An agent can have many options (200 at most): the list scrolls instead of leaving the window. */
+  max-height: var(--oc-popup-max-share);
   margin: 0 0 var(--oc-inner-gap);
   padding: var(--oc-row-reach) 0;
+  overflow-y: auto;
 }
 
 .oc-picker-option-text {
@@ -73,4 +77,37 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/*
+ * The agent and model pickers (SPEC-CFG-07) stand beside the approval mode picker: only the first
+ * control of the toolbar reaches out to the text column, and each button gives way before the
+ * toolbar overflows (its text is cut with "…" and the whole text is its tooltip). The model's name
+ * is the one that gets long, so it shrinks first.
+ */
+.oc-input-slot > .oc-picker:not(:first-child) > .oc-picker-button {
+  margin-left: 0;
+}
+
+/*
+ * The lists open above the toolbar, from its left edge, not from their own picker: the second and
+ * third picker would otherwise open their list beyond the right edge of a narrow editor.
+ */
+.oc-input-slot > .oc-picker {
+  position: static;
+  flex: 0 1 auto;
+}
+
+.oc-input-slot > .oc-picker-model {
+  flex-shrink: 4;
+}
+
+/* A name from OpenCode that is one long word breaks instead of widening the list. */
+.oc-picker-wrap {
+  overflow-wrap: anywhere;
+}
+
+/* The note after the last option ("12 more agents are not shown."). */
+.oc-listbox-note {
+  padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
 }

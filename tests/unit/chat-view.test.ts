@@ -9,6 +9,7 @@ import {
   hasContent,
   type PatchSource,
   PatchTracker,
+  sessionChoice,
   tabTitle,
   viewConnection,
   viewHistory,
@@ -133,6 +134,66 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     // Unknown: neither is set (the header leaves them out).
     const none = viewSession(storeWith('T'), input);
     expect('model' in none || 'agent' in none).toBe(false);
+  });
+
+  it('gives the model as it reads, and the agents of the picker (SPEC-CFG-07)', () => {
+    const store = storeWith('T');
+    const base = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+    const select = (model: Json) =>
+      store.applyEvent(ev('session.model.selected', { sessionID: 'ses_a', model }));
+    // Without the host's lists (the old shape): no label, no agents.
+    select({ id: 'm1', providerID: 'p' });
+    const bare = viewSession(store, base);
+    expect(bare).toMatchObject({ model: 'm1' });
+    expect('modelLabel' in bare || 'agents' in bare || 'moreAgents' in bare).toBe(false);
+    // With them: the catalog's name, the variant unless `default`, the agents with their text.
+    const models = [{ providerID: 'p', id: 'm1', name: 'Model One', providerName: 'P' }];
+    const pickers = {
+      agents: [{ name: 'build' }, { name: 'plan', description: 'Plans' }],
+      moreAgents: 0,
+      models,
+    };
+    const one = viewSession(store, { ...base, pickers });
+    expect(one.modelLabel).toBe('Model One');
+    expect(one.agents).toEqual([{ name: 'build' }, { name: 'plan', description: 'Plans' }]);
+    expect('moreAgents' in one).toBe(false);
+    select({ id: 'm1', providerID: 'p', variant: 'high' });
+    expect(viewSession(store, { ...base, pickers }).modelLabel).toBe('Model One (high)');
+    select({ id: 'm1', providerID: 'p', variant: 'default' });
+    expect(viewSession(store, { ...base, pickers }).modelLabel).toBe('Model One');
+    // A model the catalog does not know reads as its ID: no label needed.
+    select({ id: 'unknown', providerID: 'p' });
+    expect('modelLabel' in viewSession(store, { ...base, pickers })).toBe(false);
+    // No agents yet (0), and very many left out.
+    expect(viewSession(store, { ...base, pickers: { ...pickers, agents: [] } }).agents).toEqual([]);
+    expect(
+      viewSession(store, { ...base, pickers: { ...pickers, moreAgents: 1000 } }).moreAgents,
+    ).toBe(1000);
+    // A subagent's session: model and agent show, but no pickers (no agents, not even 1000 more).
+    store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+    store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_c', agent: 'explore' }));
+    const child = viewSession(store, {
+      ...base,
+      sessionID: 'ses_c',
+      pickers: { ...pickers, moreAgents: 1000 },
+    });
+    expect(child.agent).toBe('explore');
+    expect('agents' in child || 'moreAgents' in child).toBe(false);
+  });
+
+  it('sessionChoice: the selection of the session, else the latest answer, per field (SPEC-CFG-07)', () => {
+    const store = storeWith('T');
+    expect(sessionChoice(store, 'ses_a')).toEqual({});
+    store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_a', agent: 'plan' }));
+    expect(sessionChoice(store, 'ses_a')).toEqual({ agent: 'plan' });
+    store.applyEvent(
+      ev('session.model.selected', { sessionID: 'ses_a', model: { id: 'm', providerID: 'p' } }),
+    );
+    expect(sessionChoice(store, 'ses_a')).toEqual({
+      agent: 'plan',
+      model: { id: 'm', providerID: 'p' },
+    });
+    expect(sessionChoice(store, 'ses_unknown')).toEqual({});
   });
 
   it('names an untitled, an unknown and a deleted session', () => {

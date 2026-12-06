@@ -142,6 +142,11 @@ export class ChatState {
   /** The last focus request the input box carried out: each one focuses once, not on a remount. */
   focusHandled = 0;
   /**
+   * The header's agent or the Command Palette (`run` `selectAgent`) asks for the agent picker's list
+   * (SPEC-CFG-07); the picker opens it on every increase.
+   */
+  readonly agentPickerRequest = signal(0);
+  /**
    * The input box or the activity row's Stop had the focus when it went: what replaces it takes
    * the focus.
    */
