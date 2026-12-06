@@ -174,8 +174,10 @@ export const mock = {
   input: undefined as ((options: InputBoxOptions) => string | undefined) | undefined,
   /** The options of every `showInputBox`. */
   inputBoxes: [] as InputBoxOptions[],
-  /** The options of every `withProgress`. */
-  progresses: [] as unknown[],
+  /** Every `createQuickPick`, in order. */
+  quickPickWidgets: [] as FakeQuickPick<unknown>[],
+  /** Every `withProgress`, in order. */
+  progress: [] as FakeProgress[],
   notifications: [] as { kind: 'error' | 'warning' | 'info'; message: string; items: string[] }[],
   terminals: [] as FakeTerminal[],
   /** Listeners of `workspace.onDidChangeWorkspaceFolders`. */
@@ -244,7 +246,8 @@ export const mock = {
     mock.quickPicks.length = 0;
     mock.input = undefined;
     mock.inputBoxes.length = 0;
-    mock.progresses.length = 0;
+    mock.quickPickWidgets.length = 0;
+    mock.progress.length = 0;
     mock.notifications.length = 0;
     mock.terminals.length = 0;
     mock.terminalClosed.dispose();
@@ -339,9 +342,25 @@ export const window = {
     mock.inputBoxes.push(options);
     return Promise.resolve(mock.input?.(options));
   },
-  withProgress: <T>(options: unknown, task: () => Promise<T>): Promise<T> => {
-    mock.progresses.push(options);
-    return task();
+  createQuickPick: () => {
+    const pick = new FakeQuickPick<unknown>();
+    mock.quickPickWidgets.push(pick);
+    return pick;
+  },
+  withProgress: <R>(
+    options: unknown,
+    task: (
+      progress: { report(value: { message?: string; increment?: number }): void },
+      token: FakeProgress['token'],
+    ) => Promise<R>,
+  ): Promise<R> => {
+    const progress: FakeProgress = {
+      options,
+      reports: [],
+      token: { isCancellationRequested: false, onCancellationRequested: () => disposable },
+    };
+    mock.progress.push(progress);
+    return task({ report: (value) => progress.reports.push(value) }, progress.token);
   },
   showTextDocument: (document: { language?: string; content?: string }) => {
     mock.shownDocuments.push(document);
@@ -462,8 +481,6 @@ export class Uri {
   }
 }
 
-export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
-
 export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2 } as const;
 
 export const ColorThemeKind = { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 } as const;
@@ -548,4 +565,61 @@ function webviewPanel(viewType: string, title: string, showOptions: unknown, opt
   };
   mock.panels.push(panel);
   return panel;
+}
+
+export const QuickPickItemKind = { Separator: -1, Default: 0 } as const;
+
+export const ProgressLocation = { SourceControl: 1, Window: 10, Notification: 15 } as const;
+
+/** `window.createQuickPick`: the properties the code sets, and the user's actions as methods. */
+export class FakeQuickPick<T> {
+  title: string | undefined;
+  placeholder: string | undefined;
+  canSelectMany = false;
+  matchOnDescription = false;
+  matchOnDetail = false;
+  buttons: readonly unknown[] = [];
+  items: readonly T[] = [];
+  selectedItems: readonly T[] = [];
+  visible = false;
+  disposed = false;
+  private readonly accepted = new EventEmitter<void>();
+  private readonly hidden = new EventEmitter<void>();
+  private readonly button = new EventEmitter<unknown>();
+  private readonly itemButton = new EventEmitter<{ item: T; button: unknown }>();
+  readonly onDidAccept = this.accepted.event;
+  readonly onDidHide = this.hidden.event;
+  readonly onDidTriggerButton = this.button.event;
+  readonly onDidTriggerItemButton = this.itemButton.event;
+  show(): void {
+    this.visible = true;
+  }
+  hide(): void {
+    if (!this.visible) return;
+    this.visible = false;
+    this.hidden.fire();
+  }
+  dispose(): void {
+    this.disposed = true;
+    this.hide();
+  }
+  /** The user presses Enter with the selected items. */
+  accept(): void {
+    this.accepted.fire();
+  }
+  /** The user clicks a button of the title bar. */
+  triggerButton(button: unknown): void {
+    this.button.fire(button);
+  }
+  /** The user clicks a button of an item. */
+  triggerItemButton(item: T, button: unknown): void {
+    this.itemButton.fire({ item, button });
+  }
+}
+
+/** `window.withProgress`: its options, what the task reported, and a token the test cancels. */
+export interface FakeProgress {
+  options: unknown;
+  reports: { message?: string; increment?: number }[];
+  token: { isCancellationRequested: boolean; onCancellationRequested: () => { dispose(): void } };
 }

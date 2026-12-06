@@ -210,6 +210,11 @@
         "command": "opencode.session.actions",
         "title": "%command.session.actions.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.approvals.show",
+        "title": "%command.approvals.show.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [

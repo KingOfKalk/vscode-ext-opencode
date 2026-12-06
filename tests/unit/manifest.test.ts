@@ -189,6 +189,7 @@ describe('commands', () => {
       ['opencode.session.delete', 'Delete Session', 'OpenCode'],
       ['opencode.session.compact', 'Compact Session', 'OpenCode'],
       ['opencode.session.actions', 'Show Session Actions', 'OpenCode'],
+      ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
     ]);
   });
 

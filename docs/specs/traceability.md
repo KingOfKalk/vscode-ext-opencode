@@ -11,7 +11,7 @@ derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.7"
 coverage:
-  requirements: 163
+  requirements: 164
   must: 126
   must_without_spec: 0
 generated_by: "script over the specs' Traces lines and extension_points frontmatter"
@@ -138,6 +138,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-PERM-10 | Must | SPEC-PERM-08 | specified |
 | FR-PERM-11 | Must | SPEC-PERM-08 | specified |
 | FR-PERM-12 | Should | - | extension point (permissions-modes) |
+| FR-PERM-13 | Should | SPEC-PERM-09 | specified |
 | FR-SES-01 | Must | SPEC-SES-01 | specified |
 | FR-SES-02 | Must | SPEC-SES-02 | specified |
 | FR-SES-11 | Must | SPEC-SES-02 | specified |

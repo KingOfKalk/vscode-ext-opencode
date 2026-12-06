@@ -398,7 +398,9 @@ describe('session management commands', () => {
     it('compacts an idle session with a progress Notification "Compacting..." (SPEC-SES-02 AC-3)', async () => {
       add('a', 'Long session');
       await run('opencode.session.compact', 'a');
-      expect(mock.progresses).toEqual([{ location: 15, title: 'Compacting "Long session"...' }]);
+      expect(mock.progress.map((entry) => entry.options)).toEqual([
+        { location: 15, title: 'Compacting "Long session"...' },
+      ]);
       expect(compact).toHaveBeenCalledExactlyOnceWith('a');
       expect(mock.notifications).toEqual([]);
       expect(logger.info).toHaveBeenCalledExactlyOnceWith('Compacted a session');
@@ -409,7 +411,7 @@ describe('session management commands', () => {
       add('b', 'B', [], true);
       await run('opencode.session.compact', 'a');
       expect(compact).not.toHaveBeenCalled();
-      expect(mock.progresses).toEqual([]);
+      expect(mock.progress).toEqual([]);
       expect(mock.notifications).toEqual([
         {
           kind: 'warning',

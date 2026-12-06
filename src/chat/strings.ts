@@ -162,6 +162,8 @@ export function chatStrings(t: Translate): ChatStrings {
       stepOpen: t('Finish or cancel the open step of this card first.'),
       sending: t('Sending...'),
       noteAnnouncement: t('Permission request for {1}: {0}', '{0}', '{1}'),
+      saveHint: t('Saved approvals apply to every session of the project.'),
+      manageSaved: t('Manage saved approvals'),
     },
     form: {
       questions: t('Questions'),

@@ -141,6 +141,12 @@ export const COMMANDS = {
    * else the active one.
    */
   sessionActions: 'opencode.session.actions',
+  /**
+   * SPEC-PERM-09, FR-PERM-13: the saved approvals of the project and the session grants, in a Quick
+   * Pick where they are removed (argument: the session ID of a chat editor, for its link; without
+   * it, the active chat editor's session, else the workspace). A modal names the count first.
+   */
+  approvalsShow: 'opencode.approvals.show',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

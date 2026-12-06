@@ -43,5 +43,6 @@
   "command.session.rename.title": "Rename Session",
   "command.session.delete.title": "Delete Session",
   "command.session.compact.title": "Compact Session",
-  "command.session.actions.title": "Show Session Actions"
+  "command.session.actions.title": "Show Session Actions",
+  "command.approvals.show.title": "Show Saved Approvals and Session Grants"
 }

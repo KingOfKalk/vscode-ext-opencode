@@ -93,6 +93,8 @@ function createSession(context: Context): void {
   const parentID = str(data.parentID);
   if (parentID !== undefined && context.event.type === 'session.created')
     record.parentID = parentID;
+  const projectID = str(data.projectID);
+  if (projectID !== undefined) record.projectID = projectID;
   const title = str(data.title);
   if (title !== undefined) record.title = title;
   const directory = isRecord(data.location) ? str(data.location.directory) : undefined;

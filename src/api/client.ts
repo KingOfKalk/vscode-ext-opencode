@@ -281,6 +281,40 @@ export class ApiClient {
     );
   }
 
+  /**
+   * `GET /api/permission/saved?projectID=…`: the saved approvals of one project (SPEC-PERM-09), all
+   * of them in one response, no pages (2.4.1–2.4.3, `saved-approvals`: 500 in one list). Without
+   * `projectID` OpenCode lists those of the project of the location (the server's default one), so
+   * the project is always named; an unknown one gives none. The approvals are
+   * user content: the API log names the route only, never the query.
+   */
+  async savedApprovals(projectID: string, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      dataOf(await this.request('GET', '/api/permission/saved', { query: { projectID }, signal })),
+    );
+  }
+
+  /**
+   * `DELETE /api/permission/saved/{id}` (SPEC-PERM-09): one at a time, there is no bulk delete.
+   * Never retried. 204 also for an ID that is gone (removed by another client) or never was
+   * (2.4.1–2.4.3, `saved-approvals`).
+   */
+  async removeSavedApproval(id: string): Promise<void> {
+    await this.request('DELETE', `/api/permission/saved/${encodeURIComponent(id)}`);
+  }
+
+  /**
+   * `GET /api/location?location[directory]=…`: the project OpenCode files a directory under, as the
+   * `projectID` of its sessions (2.4.1–2.4.3, `saved-approvals`); undefined if the body names none.
+   */
+  async projectOf(directory: string, signal?: AbortSignal): Promise<string | undefined> {
+    const body = await this.request('GET', '/api/location', {
+      query: { 'location[directory]': directory },
+      signal,
+    });
+    return isRecord(body) && isRecord(body.project) ? str(body.project.id) : undefined;
+  }
+
   /** `GET /api/form`: all pending forms and questions of the instance. */
   async forms(): Promise<Json[]> {
     return records(dataOf(await this.request('GET', '/api/form')));
