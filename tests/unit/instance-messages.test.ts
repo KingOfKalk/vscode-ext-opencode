@@ -37,6 +37,10 @@ const FAILURES: [InstanceFailure, string][] = [
   ],
   [{ kind: 'spawnFailed', detail: 'EACCES' }, 'OpenCode could not be started: EACCES'],
   [
+    { kind: 'pathTooLong', length: 400, limit: 258 },
+    'The workspace path is 400 characters long, but Windows starts OpenCode in a folder of at most 258 characters (MAX_PATH). Move the workspace to a shorter path.',
+  ],
+  [
     { kind: 'unsafePath', path: 'C:\\a%b\\opencode.cmd' },
     'The path C:\\a%b\\opencode.cmd contains % or ", which the Windows shell would interpret. Move OpenCode to a folder without these characters.',
   ],

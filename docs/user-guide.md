@@ -237,6 +237,7 @@ The extension starts its own OpenCode server per window with its own session dat
 ## Known pitfalls
 
 - **Workspace Trust:** OpenCode starts only in a trusted workspace. In Restricted Mode nothing runs, and the chat editor cannot send; see [Workspace Trust](#workspace-trust).
+- **Long folder paths on Windows:** OpenCode does not start in a folder whose path has more than 258 characters (Windows allows 260 for a path, and the working directory of a process needs two of them). The extension says so with the length and the limit; see [The workspace path is too long (Windows)](#the-workspace-path-is-too-long-windows).
 - **Files outside the folder:** OpenCode runs in the first folder of the workspace. In a DevContainer it sees only what is in the container: files on your local machine that are not mounted into the container do not exist for it, and neither do other folders of a multi-root workspace unless you name their full path.
 - **One message at a time:** while a session works on an answer, a new message cannot be sent yet; it stays in the input box. Stop the session or wait for the answer. Subagents that still work in the background do not block it.
 - **Questions of subagents:** with OpenCode 2.4.x only the primary agents (Build, Plan) can ask you questions by default. A subagent cannot, unless your configuration allows the `question` action, for example `{ "action": "question", "resource": "*", "effect": "allow" }` in `permissions`.
@@ -323,6 +324,10 @@ When the server exits on its own, the extension restarts it after 1 s, then 5 s,
 ### OpenCode did not start within 15 s
 
 The error shows the last lines of the server log. Check the OpenCode configuration and the server log, then choose **Retry**.
+
+### The workspace path is too long (Windows)
+
+The message reads "The workspace path is N characters long, but Windows starts OpenCode in a folder of at most 258 characters (MAX_PATH)". Windows does not start a process in a working directory that long, and the setting for long paths (`LongPathsEnabled`) does not lift this. Move or clone the project to a shorter path, for example `C:\src\project`, and open that folder. The limit counts the whole path of the folder OpenCode runs in (the first folder of the workspace), with the drive and every parent folder. Linux, macOS, DevContainers, WSL and Remote-SSH have no such limit.
 
 ### Connection status
 
