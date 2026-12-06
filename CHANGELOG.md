@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.4.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+
+### Features
+
+* **chat:** clickable file paths in answers and tool rows ([#179](https://github.com/KingOfKalk/vscode-ext-opencode/issues/179)) ([c2defe3](https://github.com/KingOfKalk/vscode-ext-opencode/commit/c2defe3e4f20903ba17520b45ada9804b1560bbd))
+* **chat:** metrics per answer, arrival times and the usage indicator ([#185](https://github.com/KingOfKalk/vscode-ext-opencode/issues/185)) ([7dafcae](https://github.com/KingOfKalk/vscode-ext-opencode/commit/7dafcae2bcf353948a12c15964b8d464b1b2f6e4))
+* **chat:** model and agent pickers in the input bar and the header ([#184](https://github.com/KingOfKalk/vscode-ext-opencode/issues/184)) ([5225cb2](https://github.com/KingOfKalk/vscode-ext-opencode/commit/5225cb2daba0ac6bbbdbcb8bb760c97f3f2d9625))
+* **chat:** queue messages while the agent works ([#186](https://github.com/KingOfKalk/vscode-ext-opencode/issues/186)) ([2e56c33](https://github.com/KingOfKalk/vscode-ext-opencode/commit/2e56c33d3890de1c1142add73cbc7bed3b808a8f))
+* **chat:** recall earlier messages in the input box with the arrow keys ([#156](https://github.com/KingOfKalk/vscode-ext-opencode/issues/156)) ([1b3e28f](https://github.com/KingOfKalk/vscode-ext-opencode/commit/1b3e28ff4496b22c1df4a14008510733deec0384))
+* **context:** Send to OpenCode, context chips, menus and Fix with OpenCode ([#182](https://github.com/KingOfKalk/vscode-ext-opencode/issues/182)) ([f0cbb1e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/f0cbb1e82caa88682d7f5ef30a72577e478b0590))
+* **permissions:** list and remove saved approvals and session grants ([#175](https://github.com/KingOfKalk/vscode-ext-opencode/issues/175)) ([a30c7be](https://github.com/KingOfKalk/vscode-ext-opencode/commit/a30c7be405f76a67e8f4a529480d7a7beb2dad79))
+* **permissions:** load a subagent's shell command for its permission card ([#157](https://github.com/KingOfKalk/vscode-ext-opencode/issues/157)) ([85bda89](https://github.com/KingOfKalk/vscode-ext-opencode/commit/85bda8996ae58b2f13197fc279901d6ed7c6017e))
+* **permissions:** open saved approvals from the chat header menu ([#187](https://github.com/KingOfKalk/vscode-ext-opencode/issues/187)) ([6bb9afb](https://github.com/KingOfKalk/vscode-ext-opencode/commit/6bb9afbf98485b1dccba6ae764f81d00be8135e0))
+* **permissions:** session grants button in the input bar toolbar ([#183](https://github.com/KingOfKalk/vscode-ext-opencode/issues/183)) ([35deab3](https://github.com/KingOfKalk/vscode-ext-opencode/commit/35deab3f04ab9c928267389bf8ac4a2a33f945e3))
+* **sessions:** rename, delete and compact sessions ([#181](https://github.com/KingOfKalk/vscode-ext-opencode/issues/181)) ([780433e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/780433e6d3c3c38a78377d135f8e1d72c179982d))
+
+
+### Bug Fixes
+
+* **instance:** clear message when the workspace path is too long on Windows ([#158](https://github.com/KingOfKalk/vscode-ext-opencode/issues/158)) ([e2c6d1e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/e2c6d1e15423bec88e26df6893d01ab52c798a33))
+* **instance:** start a .cmd shim without the DEP0190 deprecation ([#154](https://github.com/KingOfKalk/vscode-ext-opencode/issues/154)) ([20b1754](https://github.com/KingOfKalk/vscode-ext-opencode/commit/20b175457b22fd83283a1d79023cf41a9d2529f8))
+* **instance:** start the login terminal of a .cmd shim without handing the shim to VS Code as a shell ([#159](https://github.com/KingOfKalk/vscode-ext-opencode/issues/159)) ([3f54d31](https://github.com/KingOfKalk/vscode-ext-opencode/commit/3f54d31006185cfd82df33d2877a661937eb3574))
+* **instance:** the Windows stop never ends unrelated processes through a reused parent PID ([#153](https://github.com/KingOfKalk/vscode-ext-opencode/issues/153)) ([4d75b6c](https://github.com/KingOfKalk/vscode-ext-opencode/commit/4d75b6c384516942498967bb7156fc956c659439))
+
+
+### Code Refactoring
+
+* **chat:** input bar foundation — toolbar layout, shared list, inline completion and key order ([#180](https://github.com/KingOfKalk/vscode-ext-opencode/issues/180)) ([630d327](https://github.com/KingOfKalk/vscode-ext-opencode/commit/630d327291b9d2b4f0b88254467cdad43ce9b9cb))
+
+
+### Tests
+
+* **contract:** probe the v0.4.0 routes before building on them ([#176](https://github.com/KingOfKalk/vscode-ext-opencode/issues/176)) ([8311de8](https://github.com/KingOfKalk/vscode-ext-opencode/commit/8311de8fe3e8f275c46d39f88e17f23b8f31e1f3))
+* **e2e:** the history step checks its long lines after the in-view recheck; the 60-field focus test is fast ([#152](https://github.com/KingOfKalk/vscode-ext-opencode/issues/152)) ([fea687e](https://github.com/KingOfKalk/vscode-ext-opencode/commit/fea687e1d7881df6f910ce0756fe3da497880094))
+* **e2e:** the shell-pending step with 1000 patterns stays under its time limit ([#162](https://github.com/KingOfKalk/vscode-ext-opencode/issues/162)) ([b5bd4ec](https://github.com/KingOfKalk/vscode-ext-opencode/commit/b5bd4ec052b9e4c3c86920c74797eda3b31c5d77))
+
 ## [0.3.0](https://github.com/KingOfKalk/vscode-ext-opencode/compare/v0.2.0...v0.3.0) (2026-12-05)
 
 
