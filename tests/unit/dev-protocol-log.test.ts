@@ -140,6 +140,39 @@ describe('describe (one line per message)', () => {
     expect(line).not.toContain('canary');
   });
 
+  it('names the message of file link candidates and how many, never a path (SPEC-CHAT-12)', () => {
+    const ask = describeMessage(
+      'from-webview',
+      {
+        type: 'resolvePaths',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        paths: ['src/canary.ts', 'b.ts'],
+      },
+      'ses_1',
+    );
+    expect(ask).toContain(
+      'from-webview resolvePaths chat=ses_1 session=ses_1 message=msg_1 paths=2',
+    );
+    const answer = describeMessage(
+      'to-webview',
+      { type: 'paths', protocol: 3, messageID: 'msg_1', paths: ['src/canary.ts'] },
+      'ses_1',
+    );
+    expect(answer).toContain('to-webview paths chat=ses_1 message=msg_1 paths=1');
+    const open = describeMessage(
+      'from-webview',
+      {
+        type: 'command',
+        command: 'opencode.chat.openFile',
+        sessionID: 'ses_1',
+        path: 'src/canary.ts',
+      },
+      'ses_1',
+    );
+    for (const line of [ask, answer, open]) expect(line).not.toContain('canary');
+  });
+
   it('writes an ID that is no ID (text, a path) as ?', () => {
     const line = describeMessage(
       'from-webview',
@@ -244,6 +277,10 @@ function messagesWith(
     },
     {
       direction: 'to-webview',
+      message: { type: 'paths', messageID: 'msg_1', paths: [secret.path], ...content },
+    },
+    {
+      direction: 'to-webview',
       message: { type: 'oc-dev-message', action: 'showElementIds', ...content },
     },
     { direction: 'from-webview', message: { type: 'ready', ...content } },
@@ -266,6 +303,16 @@ function messagesWith(
     { direction: 'from-webview', message: { type: 'openLink', ...content } },
     { direction: 'from-webview', message: { type: 'loadOlder', sessionID: 'ses_1', ...content } },
     { direction: 'from-webview', message: { type: 'inputFocus', focused: true, ...content } },
+    {
+      direction: 'from-webview',
+      message: {
+        type: 'resolvePaths',
+        sessionID: 'ses_1',
+        messageID: 'msg_1',
+        paths: [secret.path, secret.text],
+        ...content,
+      },
+    },
     { direction: 'from-webview', message: { type: secret.text, ...content } },
   ];
 }

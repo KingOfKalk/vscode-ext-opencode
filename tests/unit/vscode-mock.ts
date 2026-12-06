@@ -224,7 +224,17 @@ export const mock = {
     mock.themeKind = kind;
     mock.themeChanged.fire({ kind });
   },
+  /** The view columns of the editor groups (`window.tabGroups.all`). */
+  groups: [1] as number[],
+  /** Listeners of `window.onDidChangeActiveTextEditor`. */
+  activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
+  /** A text editor in this column becomes the active one (undefined: none is). */
+  activateEditor(viewColumn: number | undefined): void {
+    mock.activeEditorChanged.fire(viewColumn === undefined ? undefined : { viewColumn });
+  },
   reset(): void {
+    mock.groups = [1];
+    mock.activeEditorChanged.dispose();
     mock.panels.length = 0;
     mock.serializers.clear();
     mock.external.length = 0;
@@ -396,6 +406,14 @@ export const window = {
   },
   onDidChangeActiveColorTheme: (listener: (theme: { kind: number }) => void) =>
     mock.themeChanged.event(listener),
+  /** The editor groups, by their view columns (`mock.groups`). */
+  tabGroups: {
+    get all() {
+      return mock.groups.map((viewColumn) => ({ viewColumn }));
+    },
+  },
+  onDidChangeActiveTextEditor: (listener: (editor: { viewColumn?: number } | undefined) => void) =>
+    mock.activeEditorChanged.event(listener),
 };
 
 export const workspace = {
@@ -482,6 +500,15 @@ export class Uri {
 }
 
 export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2 } as const;
+
+export class Range {
+  constructor(
+    readonly startLine: number,
+    readonly startCharacter: number,
+    readonly endLine: number,
+    readonly endCharacter: number,
+  ) {}
+}
 
 export const ColorThemeKind = { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 } as const;
 

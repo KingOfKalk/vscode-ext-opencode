@@ -20,6 +20,7 @@ import {
   PROTOCOL,
   WEBVIEW_ACTIONS,
 } from '../../src/chat/protocol';
+import { MAX_PATH_CANDIDATES, MAX_PATH_LENGTH } from '../../src/chat/paths';
 import { COMMANDS } from '../../src/ids';
 
 const sender = { sessionID: 'ses_a', exists: (id: string) => id === 'ses_a' || id === 'ses_b' };
@@ -692,6 +693,95 @@ describe('untrusted sender (overview §3.4)', () => {
     expect(check({ type: 'openLink', url: 'https://opencode.ai/docs' }).ok).toBe(true);
     expect(check({ type: 'openLink', url: 'HTTP://Example.test' }).ok).toBe(true);
     expect(externalUrl('HTTP://Example.test')).toBe('http://example.test/');
+  });
+
+  it('file links (SPEC-CHAT-12): 1 to 500 candidates of at most 4096 characters, for a message of its own session', () => {
+    const withMessage: SenderContext = {
+      ...sender,
+      hasMessage: (id, messageID) => id === 'ses_a' && messageID === 'msg_1',
+    };
+    const paths = (raw: unknown) => checkWebviewMessage(raw, withMessage);
+    const ask = (list: unknown, extra: Record<string, unknown> = {}) => ({
+      type: 'resolvePaths',
+      sessionID: 'ses_a',
+      messageID: 'msg_1',
+      paths: list,
+      ...extra,
+    });
+    const one = ['src/a.ts:3'];
+    expect(paths(ask(one))).toEqual({
+      ok: true,
+      message: { type: 'resolvePaths', sessionID: 'ses_a', messageID: 'msg_1', paths: one },
+    });
+    // Only the known fields go on.
+    expect(paths(ask(one, { extra: 1 }))).toEqual(paths(ask(one)));
+    const most = Array.from({ length: MAX_PATH_CANDIDATES }, (_, i) => `f${String(i)}.ts`);
+    expect(paths(ask(most)).ok).toBe(true);
+    expect(paths(ask(['x'.repeat(MAX_PATH_LENGTH)])).ok).toBe(true);
+    for (const list of [
+      [],
+      [...most, 'one.ts'],
+      Array.from({ length: 5000 }, () => 'a.ts'),
+      ['x'.repeat(MAX_PATH_LENGTH + 1)],
+      [''],
+      [1],
+      'a.ts',
+      undefined,
+    ]) {
+      expect(paths(ask(list)), String(JSON.stringify(list)).slice(0, 40)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    expect(paths({ ...ask(one), messageID: '' })).toEqual({ ok: false, reason: 'shape' });
+    expect(paths({ ...ask(one), sessionID: 'ses_b' })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(paths({ ...ask(one), messageID: 'msg_2' })).toEqual({
+      ok: false,
+      reason: 'unknown-message',
+    });
+    // Without the store's word a message is unknown.
+    expect(check(ask(one))).toEqual({ ok: false, reason: 'unknown-message' });
+
+    // The path to open goes with `opencode.chat.openFile` only, at most 4096 characters.
+    const open = (path: unknown, command: string = COMMANDS.chatOpenFile) =>
+      check({ type: 'command', sessionID: 'ses_a', command, path });
+    expect(open('src/a.ts:3')).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        command: COMMANDS.chatOpenFile,
+        sessionID: 'ses_a',
+        path: 'src/a.ts:3',
+      },
+    });
+    // Whether it is a file is the host's question, not one of the shape.
+    expect(open('../../etc/passwd').ok).toBe(true);
+    expect(open('x'.repeat(MAX_PATH_LENGTH + 1))).toEqual({ ok: false, reason: 'shape' });
+    expect(open('')).toEqual({ ok: false, reason: 'shape' });
+    expect(open(['a.ts'])).toEqual({ ok: false, reason: 'shape' });
+    expect(open('a.ts', COMMANDS.chatCopyCode)).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(
+      check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.chatOpenFile, text: 'a.ts' }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    // Another chat editor's session: dropped. Its own session need not be in the store.
+    expect(
+      check({ type: 'command', sessionID: 'ses_b', command: COMMANDS.chatOpenFile, path: 'a.ts' }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_z', command: COMMANDS.chatOpenFile, path: 'a.ts' },
+        { sessionID: 'ses_z', exists: () => false },
+      ).ok,
+    ).toBe(true);
+    expect(
+      check({ type: 'command', sessionID: 'ses_z', command: COMMANDS.chatOpenFile, path: 'a.ts' }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
   });
 
   it('accepts ready, copy and a saved state of its own session', () => {

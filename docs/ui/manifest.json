@@ -247,6 +247,30 @@
         "chat.tool-toggle"
       ]
     },
+    "file-links.png": {
+      "state": "paths the host found are links in text and a tool row; a missing file is text",
+      "ids": [
+        "chat.assistant-message",
+        "chat.disclosure-icon",
+        "chat.file-link",
+        "chat.md-inline-code",
+        "chat.md-paragraph",
+        "chat.message-heading",
+        "chat.step-dot",
+        "chat.text-part",
+        "chat.tool-duration",
+        "chat.tool-file-icon",
+        "chat.tool-file-link",
+        "chat.tool-icon",
+        "chat.tool-name",
+        "chat.tool-part",
+        "chat.tool-row",
+        "chat.tool-status",
+        "chat.tool-status-icon",
+        "chat.tool-target",
+        "chat.tool-toggle"
+      ]
+    },
     "subagents.png": {
       "state": "subagent rows: working, waiting, done, failed, cancelled, interrupted",
       "ids": [

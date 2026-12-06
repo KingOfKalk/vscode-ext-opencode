@@ -56,6 +56,12 @@ export const COMMANDS = {
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**
+   * SPEC-CHAT-12: opens the file of a file link (arguments: the session ID and `{path}`, the path
+   * as the answer wrote it), if it is a file in a workspace folder; without them, the file link
+   * that has the focus in the active chat editor.
+   */
+  chatOpenFile: 'opencode.chat.openFile',
+  /**
    * SPEC-CHAT-05, SPEC-SES-06: sends the draft of a chat editor (argument: the session ID), else of
    * the active one; the chat editor posts it. Default keybinding Enter in the input box.
    */

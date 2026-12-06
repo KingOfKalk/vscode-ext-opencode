@@ -8,6 +8,7 @@ import {
   type HostMessage,
   MAX_FEEDBACK_LENGTH,
   PROTOCOL,
+  type ResolvePathsMessage,
   type SavedState,
   type ScrollAnchor,
   type ThemeKind,
@@ -19,6 +20,7 @@ import {
 import { type FormDraft, restoredDraft } from './formModel';
 import { contextItemsOf } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
+import { fingerprint, messageCandidates } from './paths';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -189,6 +191,15 @@ export class ChatState {
    * as the form drafts are; a card that went takes its feedback with it.
    */
   readonly feedbackDrafts = signal<ReadonlyMap<string, string>>(new Map());
+  /**
+   * The file links of each message, by message ID (SPEC-CHAT-12): the candidates the host said are
+   * files in a workspace folder, its last answer (`paths`) for the message.
+   */
+  readonly fileLinks = signal<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+  /** Counts the turns that ended (the session went from busy to idle): answers ask again then. */
+  readonly turnsEnded = signal(0);
+  /** What each message asked last (`pathsRequest`): the turn and a fingerprint of its candidates. */
+  private readonly askedPaths = new Map<string, { turn: number; print: string }>();
 
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
@@ -263,6 +274,36 @@ export class ChatState {
     if (feedback !== this.feedbackDrafts.peek()) this.feedbackDrafts.value = feedback;
   }
 
+  /**
+   * The `resolvePaths` to post for a message on screen (SPEC-CHAT-12, decision 8.2 of issue 172): an
+   * answer that has ended and has candidates asks once, and again when its turn ends, so a file the
+   * agent wrote later in the turn gets its link; an answer of an earlier turn asks again only when
+   * its candidates change. Undefined if it asked that already.
+   */
+  pathsRequest(message: ViewMessage): ResolvePathsMessage | undefined {
+    const sessionID = this.sessionID.peek();
+    if (sessionID === undefined || message.role !== 'assistant' || message.streaming) {
+      return undefined;
+    }
+    const paths = messageCandidates(message);
+    if (paths.length === 0) return undefined;
+    const turn = this.turnsEnded.peek();
+    const print = fingerprint(paths);
+    const before = this.askedPaths.get(message.id);
+    if (before?.print === print && (before.turn === turn || !this.inLastTurn(message.id))) {
+      return undefined;
+    }
+    this.askedPaths.set(message.id, { turn, print });
+    return { type: 'resolvePaths', sessionID, messageID: message.id, paths };
+  }
+
+  /** Whether a message comes after the last message of the user: an answer of the latest turn. */
+  private inLastTurn(id: string): boolean {
+    const messages = this.messages.peek();
+    const user = messages.findLastIndex((each) => each.role === 'user');
+    return messages.findIndex((each) => each.id === id) > user;
+  }
+
   /** Expands or collapses a block: the user's choice, which wins over the default. */
   setExpanded(block: string, open: boolean): void {
     this.expanded.value = new Map(this.expanded.value).set(block, open);
@@ -294,6 +335,8 @@ export class ChatState {
             this.showAll.value = new Set();
             this.formDrafts.value = new Map();
             this.feedbackDrafts.value = new Map();
+            this.fileLinks.value = new Map();
+            this.askedPaths.clear();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -308,6 +351,10 @@ export class ChatState {
         return true;
       case 'patch':
         batch(() => {
+          // A turn ended: the answers on screen ask for their files again (SPEC-CHAT-12).
+          if (typed.session && this.session.peek()?.busy === true && !typed.session.busy) {
+            this.turnsEnded.value++;
+          }
           if (typed.session) this.session.value = typed.session;
           if (typed.connection) this.connection.value = typed.connection;
           if (typed.history) this.history.value = typed.history;
@@ -383,6 +430,15 @@ export class ChatState {
           this.actionError.value = typed.ok ? undefined : (typed.error ?? '');
         });
         return true;
+      case 'paths': {
+        // SPEC-CHAT-12: the host's answer replaces what the message linked before.
+        if (typeof typed.messageID !== 'string' || !Array.isArray(typed.paths)) return false;
+        const paths = new Set(
+          (typed.paths as unknown[]).filter((path): path is string => typeof path === 'string'),
+        );
+        this.fileLinks.value = new Map(this.fileLinks.value).set(typed.messageID, paths);
+        return true;
+      }
       default:
         return false;
     }

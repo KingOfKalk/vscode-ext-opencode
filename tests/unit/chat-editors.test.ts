@@ -1,17 +1,26 @@
 // SPEC-CHAT-01, -11, -17, SPEC-INST-09, SPEC-API-10, SPEC-SES-02 AC-1, FR-UI-01: the chat editor
 // controller with the stand-in `vscode` and a real session store.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { type ChatActions, ChatEditors, PATCH_INTERVAL_MS } from '../../src/chat/editors';
+import {
+  type ChatActions,
+  ChatEditors,
+  MAX_PENDING_BATCHES,
+  PATCH_INTERVAL_MS,
+} from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
 import {
   type HostMessage,
   type InitMessage,
   MAX_PROMPT_LENGTH,
   type PatchMessage,
+  type PathsMessage,
   PROTOCOL,
   type ResultMessage,
 } from '../../src/chat/protocol';
@@ -20,7 +29,14 @@ import { PermissionBroker } from '../../src/permissions/broker';
 import { FormBroker } from '../../src/permissions/forms';
 import { SessionOpeners } from '../../src/sessions/actions';
 import { SessionStore } from '../../src/store/store';
-import { type FakeWebviewPanel, mock, Uri } from './vscode-mock';
+import {
+  commands as vscodeCommands,
+  type FakeWebviewPanel,
+  mock,
+  Range,
+  Uri,
+  ViewColumn,
+} from './vscode-mock';
 
 const EXT = '/ext';
 
@@ -2019,6 +2035,247 @@ describe('ChatEditors', () => {
   });
 
   // The hooks of the dev build (SPEC-DIST-06): inert without a tap, which only the dev build sets.
+  describe('file links (SPEC-CHAT-12)', () => {
+    let root: string;
+    let work: string;
+    const paths = (p: FakeWebviewPanel) =>
+      posted(p).filter((message): message is PathsMessage => message.type === 'paths');
+    /** The calls of `vscode.open`. */
+    const opened = () => mock.executed.filter((call) => call[0] === 'vscode.open');
+    const openFile = (args: unknown, sessionID: unknown = 'ses_a') =>
+      mock.commands.get(COMMANDS.chatOpenFile)?.(sessionID, args);
+
+    beforeEach(async () => {
+      // The file system is real: its promises need real time.
+      vi.useRealTimers();
+      root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-editors-')));
+      work = join(root, 'work');
+      mkdirSync(join(work, 'src'), { recursive: true });
+      writeFileSync(join(work, 'src', 'app.ts'), 'a\nb\nc\n');
+      writeFileSync(join(root, 'secret.txt'), 'x');
+      symlinkSync(join(root, 'secret.txt'), join(work, 'leak.txt'));
+      mock.folders = [{ uri: { scheme: 'file', fsPath: work } }];
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      store.applyEvent(
+        ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_1', started: 5 }),
+      );
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it('answers the candidates of a message with those that are files in a workspace folder', async () => {
+      panel().receive({
+        type: 'resolvePaths',
+        sessionID: 'ses_a',
+        messageID: 'msg_1',
+        paths: [
+          'src/app.ts:2',
+          `${work}/src/app.ts`,
+          'src/missing.ts',
+          'src',
+          '../../etc/passwd',
+          '~/.ssh/id_rsa',
+          'leak.txt',
+          '\\\\server\\share\\a.ts',
+        ],
+      });
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(1));
+      expect(paths(panel())).toEqual([
+        {
+          type: 'paths',
+          protocol: PROTOCOL,
+          messageID: 'msg_1',
+          paths: ['src/app.ts:2', `${work}/src/app.ts`],
+        },
+      ]);
+    });
+
+    it('checks the newest batch of each message, one batch at a time; none of another message or session', async () => {
+      store.applyEvent(
+        ev('session.step.started', { sessionID: 'ses_a', assistantMessageID: 'msg_2', started: 6 }),
+      );
+      const ask = (messageID: string, list: string[]) =>
+        panel().receive({ type: 'resolvePaths', sessionID: 'ses_a', messageID, paths: list });
+      ask('msg_1', ['src/none.ts']);
+      ask('msg_2', ['src/app.ts']);
+      // While the first batch runs, a newer one of msg_2 replaces the one waiting.
+      ask('msg_2', ['src/app.ts:3']);
+      ask('msg_9', ['src/app.ts']);
+      panel().receive({
+        type: 'resolvePaths',
+        sessionID: 'ses_b',
+        messageID: 'msg_1',
+        paths: ['src/app.ts'],
+      });
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(2));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(paths(panel()).map((message) => [message.messageID, message.paths])).toEqual([
+        ['msg_1', []],
+        ['msg_2', ['src/app.ts:3']],
+      ]);
+    });
+
+    it('a file created after the answer: the next batch links it', async () => {
+      const ask = () =>
+        panel().receive({
+          type: 'resolvePaths',
+          sessionID: 'ses_a',
+          messageID: 'msg_1',
+          paths: ['src/later.ts'],
+        });
+      ask();
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(1));
+      writeFileSync(join(work, 'src', 'later.ts'), '');
+      ask();
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(2));
+      expect(paths(panel()).map((message) => message.paths)).toEqual([[], ['src/later.ts']]);
+    });
+
+    it('a click runs the command with the path; the host opens the file at its line beside the chat editor', async () => {
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.chatOpenFile,
+        path: 'src/app.ts:2:3',
+      });
+      await vi.waitFor(() =>
+        expect(mock.executed).toContainEqual([
+          COMMANDS.chatOpenFile,
+          'ses_a',
+          { path: 'src/app.ts:2:3' },
+        ]),
+      );
+      await openFile({ path: 'src/app.ts:2:3' });
+      expect(opened()).toEqual([
+        [
+          'vscode.open',
+          Uri.file(join(work, 'src', 'app.ts')),
+          { viewColumn: ViewColumn.Beside, preview: true, selection: new Range(1, 2, 1, 2) },
+        ],
+      ]);
+      expect(results(panel()).at(-1)).toMatchObject({ action: 'openFile', ok: true });
+      // Without a place: no selection.
+      await openFile({ path: `${work}/src/app.ts` });
+      expect(opened().at(-1)?.[2]).toEqual({ viewColumn: ViewColumn.Beside, preview: true });
+    });
+
+    it('opens in the group of the text editor that was active last, if that is another group', async () => {
+      mock.groups = [1, 2];
+      mock.activateEditor(2);
+      await openFile({ path: 'src/app.ts' });
+      expect(opened().at(-1)?.[2]).toMatchObject({ viewColumn: 2 });
+      // That group was closed: beside the chat editor.
+      mock.groups = [1];
+      await openFile({ path: 'src/app.ts' });
+      expect(opened().at(-1)?.[2]).toMatchObject({ viewColumn: ViewColumn.Beside });
+    });
+
+    it('point 3: opens the path in a linked workspace folder as VS Code shows it, not its real path', async () => {
+      const linked = join(root, 'linked');
+      symlinkSync(work, linked);
+      mock.folders = [{ uri: { scheme: 'file', fsPath: linked } }];
+      await openFile({ path: 'src/app.ts' });
+      await openFile({ path: join(work, 'src', 'app.ts') });
+      expect(opened().map((call) => call[1])).toEqual([
+        Uri.file(join(linked, 'src', 'app.ts')),
+        Uri.file(join(linked, 'src', 'app.ts')),
+      ]);
+    });
+
+    it('point 4: VS Code failing to open the file says so, and the log names no path', async () => {
+      const spy = vi
+        .spyOn(vscodeCommands, 'executeCommand')
+        .mockRejectedValueOnce(new Error(`Unable to open '${work}/src/app.ts'`));
+      try {
+        // It does not throw: nothing reaches the error log of a failed action.
+        await openFile({ path: 'src/app.ts' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'openFile',
+        ok: false,
+        error: 'This file is not in a workspace folder, or it no longer exists.',
+      });
+      expect(debug.mock.calls.flat().join('\n')).not.toContain('app.ts');
+    });
+
+    it('point 8: keeps the batches of the 50 newest messages waiting, the older ones dropped', async () => {
+      for (let index = 2; index <= 70; index++) {
+        store.applyEvent(
+          ev('session.step.started', {
+            sessionID: 'ses_a',
+            assistantMessageID: `msg_${String(index)}`,
+            started: 5 + index,
+          }),
+        );
+      }
+      for (let index = 1; index <= 70; index++) {
+        panel().receive({
+          type: 'resolvePaths',
+          sessionID: 'ses_a',
+          messageID: `msg_${String(index)}`,
+          paths: ['src/app.ts'],
+        });
+      }
+      // The first batch was taken at once; of the 69 that waited, the 50 newest are answered.
+      await vi.waitFor(() => expect(paths(panel())).toHaveLength(MAX_PENDING_BATCHES + 1));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const answered = paths(panel()).map((message) => message.messageID);
+      expect(answered).toHaveLength(MAX_PENDING_BATCHES + 1);
+      expect(answered[0]).toBe('msg_1');
+      expect(answered[1]).toBe('msg_21');
+      expect(answered.at(-1)).toBe('msg_70');
+    });
+
+    it('checks again on every click: a path that is no file in a workspace folder opens nothing and says so', async () => {
+      for (const path of [
+        'src/missing.ts',
+        '../../etc/passwd',
+        '/etc/passwd',
+        '~/.ssh/id_rsa',
+        'leak.txt',
+        `${root}/secret.txt`,
+        'x'.repeat(5000),
+      ]) {
+        await openFile({ path });
+      }
+      expect(opened()).toEqual([]);
+      expect(results(panel()).filter((result) => result.action === 'openFile')).toHaveLength(7);
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'openFile',
+        ok: false,
+        error: 'This file is not in a workspace folder, or it no longer exists.',
+      });
+      // The path is model output: never in the log.
+      expect(debug.mock.calls.flat().join('\n')).not.toContain('passwd');
+      // A file deleted since the answer.
+      rmSync(join(work, 'src', 'app.ts'));
+      await openFile({ path: 'src/app.ts' });
+      expect(opened()).toEqual([]);
+    });
+
+    it('without a path: the chat editor sends the focused file link', async () => {
+      await openFile(undefined);
+      expect(last(panel())).toEqual({ type: 'run', protocol: PROTOCOL, action: 'openFile' });
+      // Point 6: a path that is too long or no string is no file, never the focused link.
+      for (const path of ['x'.repeat(4097), 42, null]) {
+        await openFile({ path });
+        expect(last(panel())).toMatchObject({ type: 'result', action: 'openFile', ok: false });
+      }
+      // Another session's chat editor that is not open: nothing.
+      await openFile({ path: 'src/app.ts' }, 'ses_b');
+      expect(opened()).toEqual([]);
+    });
+  });
+
   describe('tap and posting to the active chat editor (SPEC-DIST-06)', () => {
     let tap: { toWebview: Mock; fromWebview: Mock };
 
