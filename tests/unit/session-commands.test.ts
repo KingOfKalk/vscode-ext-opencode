@@ -7,7 +7,11 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { RunningInstance } from '../../src/instance/process';
 import type { Logger } from '../../src/log/logger';
 import { SessionOpeners } from '../../src/sessions/actions';
-import { escapeCodicons, registerSessionCommands } from '../../src/sessions/commands';
+import {
+  DOUBLE_CLICK_MS,
+  escapeCodicons,
+  registerSessionCommands,
+} from '../../src/sessions/commands';
 import type { PickEntry } from '../../src/ui/sessionOverview';
 import type { SessionRow } from '../../src/ui/sessionRows';
 import { mock } from './vscode-mock';
@@ -36,6 +40,9 @@ describe('session commands', () => {
   let entries: PickEntry[];
   let logger: { info: Mock<(message: string) => void>; warn: Mock<(message: string) => void> };
   let rows: SessionRow[];
+  /** The selected row of the view, and the clock of the double click. */
+  let selected: string | undefined;
+  let clock: number;
   let client: { createSession: typeof createSession } | undefined;
 
   const run = (command: string, ...args: unknown[]) => {
@@ -58,6 +65,8 @@ describe('session commands', () => {
     rows = [row('a', 'Alpha', 'Working'), row('b', 'Beta', 'Idle')];
     opened = [];
     targets = [];
+    selected = undefined;
+    clock = 1_000_000;
     revealed = [];
     order = [];
     entries = [];
@@ -83,6 +92,8 @@ describe('session commands', () => {
         revealed.push(id);
         order.push(`reveal ${id}`);
       },
+      selectedSessionID: () => selected,
+      now: () => clock,
       openGuide,
     });
   });
@@ -189,6 +200,7 @@ describe('session commands', () => {
           revealed.push(id);
           order.push(`reveal ${id}`);
         },
+        selectedSessionID: () => undefined,
         openGuide,
       });
       await run('opencode.session.new');
@@ -305,10 +317,108 @@ describe('session commands', () => {
           rows: () => rows,
           pickEntries: () => entries,
           reveal: (id) => revealed.push(id),
+          selectedSessionID: () => undefined,
           openGuide,
         });
         await run('opencode.session.open', 'a');
         expect(revealed).toEqual([]);
+      });
+    });
+
+    describe('the focus after a click, Enter and a double click (SPEC-SES-01, #201)', () => {
+      const click = (id: string) => run('opencode.session.open', { id, click: true });
+
+      it('a click opens the chat editor and keeps the focus in the list', async () => {
+        await click('b');
+        expect(opened).toEqual(['b']);
+        expect(targets).toEqual(['keep']);
+        // The row is selected (without focus, SessionsView.reveal), so F2 and Delete act on it.
+        expect(revealed).toEqual(['b']);
+        expect(mock.quickPicks).toEqual([]);
+      });
+
+      it('a second click on the same row within the double-click time focuses the input box', async () => {
+        await click('b');
+        clock += DOUBLE_CLICK_MS;
+        await click('b');
+        expect(targets).toEqual(['keep', undefined]);
+        // A third click starts over: the double click used up the first.
+        clock += 10;
+        await click('b');
+        expect(targets).toEqual(['keep', undefined, 'keep']);
+      });
+
+      it('two clicks on different rows, or too far apart, are two single clicks', async () => {
+        await click('a');
+        clock += 10;
+        await click('b');
+        clock += DOUBLE_CLICK_MS + 1;
+        await click('b');
+        expect(targets).toEqual(['keep', 'keep', 'keep']);
+      });
+
+      it('Enter ({selected, focus}) opens the selected row with the focus in the input box', async () => {
+        selected = 'a';
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(opened).toEqual(['a']);
+        expect(targets).toEqual([undefined]);
+        expect(revealed).toEqual(['a']);
+      });
+
+      it('Enter after a click on the same row is not a click: the focus goes to the input box', async () => {
+        selected = 'a';
+        await click('a');
+        await run('opencode.session.open', { selected: true, focus: true });
+        expect(targets).toEqual(['keep', undefined]);
+      });
+
+      it('Enter without a selection opens nothing and asks nothing (0 sessions, 1, 200)', async () => {
+        for (const count of [0, 1, 200]) {
+          rows = Array.from({ length: count }, (_, i) => row(`s${i}`, `S${i}`, 'Idle'));
+          await run('opencode.session.open', { selected: true, focus: true });
+        }
+        expect(opened).toEqual([]);
+        expect(mock.quickPicks).toEqual([]);
+        expect(mock.notifications).toEqual([]);
+      });
+
+      it('with 0, 1 and 200 sessions a click opens its row and keeps the focus in the list', async () => {
+        for (const count of [1, 200]) {
+          rows = Array.from({ length: count }, (_, i) => row(`s${i}`, `S${i}`, 'Idle'));
+          const last = `s${count - 1}`;
+          await click(last);
+          clock += DOUBLE_CLICK_MS + 1;
+          expect(opened.at(-1)).toBe(last);
+          expect(targets.at(-1)).toBe('keep');
+        }
+        // 0 sessions: no row, so no click; the Command Palette says so.
+        rows = [];
+        await run('opencode.session.open');
+        expect(mock.notifications).toEqual([
+          { kind: 'info', message: 'There are no sessions yet.', items: [] },
+        ]);
+      });
+
+      it('a click on the row of a child session opens its root row (the only rows are roots)', async () => {
+        // Rows are root sessions only (SPEC-SUB-02): the click passes the root's ID, like any other.
+        await click('a');
+        expect(opened).toEqual(['a']);
+        expect(revealed).toEqual(['a']);
+      });
+
+      it('the Command Palette, a session ID and a Quick Pick pick still focus the input box', async () => {
+        await run('opencode.session.open', 'b');
+        mock.pick = (items) => items[0];
+        await run('opencode.session.open');
+        await run('opencode.session.open', { id: 'a' });
+        expect(targets).toEqual([undefined, undefined, undefined]);
+      });
+
+      it('ignores a click on an empty ID', async () => {
+        mock.pick = (items) => items[0];
+        await run('opencode.session.open', { id: '', click: true });
+        expect(targets).toEqual([undefined]);
+        expect(mock.quickPicks).toHaveLength(1);
       });
     });
 

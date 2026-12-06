@@ -234,9 +234,11 @@ async function sideBySide(): Promise<void> {
 
 /**
  * SPEC-CHAT-01 AC-1: opening a session that is open from the Sessions view focuses its tab, and
- * no second tab opens. Both rows are opened in turn (a row runs `opencode.session.open` with its
- * session); each focuses the chat editor of its group. The row of the session in the active group
- * changes nothing, the other one moves the focus to the other group.
+ * no second tab opens. Both rows are opened in turn: `list.select` is the click (the row runs
+ * `opencode.session.open` with its session and keeps the focus in the list, SPEC-SES-01, #201), and
+ * Enter (its keybinding runs the command with `{selected, focus}`) focuses the chat editor of its
+ * group. The row of the session in the active group changes nothing, the other one moves the focus
+ * to the other group.
  */
 async function openAgainFocuses(): Promise<void> {
   const activeGroup = () => chatTabs().find(({ active }) => active)?.group;
@@ -246,6 +248,7 @@ async function openAgainFocuses(): Promise<void> {
     await execute(`${VIEWS.sessions}.focus`);
     await execute(row);
     await execute('list.select');
+    await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
     // The open takes a moment; a row of the active session changes nothing to wait for.
     const end = Date.now() + 5000;
     while (activeGroup() === before && Date.now() < end) await sleep(100);

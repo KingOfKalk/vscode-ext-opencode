@@ -4,6 +4,7 @@
 // ui/sessionOverview.ts; this file connects it to the VS Code API.
 import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
+import { isRecord } from '../api/json';
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
@@ -28,8 +29,15 @@ export interface SessionCommandDeps {
   pickEntries(): readonly PickEntry[];
   /** Selects the row of a session in the Sessions view (SPEC-SES-01), without focus. */
   reveal(sessionID: string): void;
+  /** The selected row of the Sessions view: what Enter opens. */
+  selectedSessionID(): string | undefined;
+  /** The clock for the double click (default `Date.now`). */
+  now?(): number;
   openGuide(section: string): Promise<void>;
 }
+
+/** Two clicks on one row within this time are a double click (the usual double-click time). */
+export const DOUBLE_CLICK_MS = 500;
 
 /** Text from outside in a label that VS Code reads for `$(icon)`: `\$(` stays text. */
 export function escapeCodicons(text: string): string {
@@ -56,10 +64,11 @@ export function registerSessionCommands(
   deps: SessionCommandDeps,
   create: () => Promise<string | undefined> = sessionCreator(deps),
 ): vscode.Disposable[] {
+  const clicks = new ClickTracker(() => deps.now?.() ?? Date.now());
   return [
     vscode.commands.registerCommand(COMMANDS.sessionNew, () => create()),
-    vscode.commands.registerCommand(COMMANDS.sessionOpen, (sessionID?: unknown) =>
-      openSession(deps, sessionID),
+    vscode.commands.registerCommand(COMMANDS.sessionOpen, (target?: unknown) =>
+      openSession(deps, clicks, target),
     ),
     vscode.commands.registerCommand(COMMANDS.sessionQuickPick, () => quickPick(deps)),
     vscode.commands.registerCommand(COMMANDS.guideOpen, (section?: unknown) => {
@@ -95,13 +104,59 @@ async function newSession(deps: SessionCommandDeps): Promise<string | undefined>
 }
 
 /**
- * SPEC-SES-02 "Open": a row click passes the session ID; from the Command Palette a Quick Pick of
- * the sessions in the order of the view asks for it.
+ * Tells a double click from a click: VS Code runs the row's command on every click and gives no
+ * double click event, so a second click on the same row within `DOUBLE_CLICK_MS` is one. After it the
+ * count starts over, so a triple click is a double click and a click.
  */
-async function openSession(deps: SessionCommandDeps, sessionID: unknown): Promise<void> {
-  if (typeof sessionID === 'string') {
-    await openAndReveal(deps, sessionID);
+class ClickTracker {
+  private last: { id: string; at: number } | undefined;
+
+  constructor(private readonly now: () => number) {}
+
+  /** Records a click; true if it is the second of a double click. */
+  isDouble(id: string): boolean {
+    const at = this.now();
+    const since = this.last?.id === id ? at - this.last.at : undefined;
+    const double = since !== undefined && since >= 0 && since <= DOUBLE_CLICK_MS;
+    this.last = double ? undefined : { id, at };
+    return double;
+  }
+}
+
+/**
+ * SPEC-SES-02 "Open", by what it is given:
+ * - `{id, click: true}`: a click on a row (the tree item's command). It shows the chat editor and
+ *   keeps the focus in the list (`keep`), so arrow keys, F2 and Delete go on working; a double click
+ *   (a second click on the row within `DOUBLE_CLICK_MS`) focuses the input box;
+ * - `{selected: true, focus: true}`: Enter in the view (a keybinding): the selected row opens with
+ *   the focus in the input box; nothing selected opens nothing;
+ * - a session ID: opens it with the focus in the input box;
+ * - nothing (the Command Palette): a Quick Pick of the sessions in the order of the view.
+ * Anything else is nothing, so a TreeItem passed by a menu falls through to the Quick Pick.
+ */
+async function openSession(
+  deps: SessionCommandDeps,
+  clicks: ClickTracker,
+  target: unknown,
+): Promise<void> {
+  if (typeof target === 'string') {
+    await openAndReveal(deps, target);
     return;
+  }
+  if (isRecord(target)) {
+    const id =
+      typeof target.id === 'string' && target.id !== ''
+        ? target.id
+        : target.selected === true
+          ? deps.selectedSessionID()
+          : undefined;
+    if (id !== undefined) {
+      const keep = target.click === true && target.focus !== true && !clicks.isDouble(id);
+      await openAndReveal(deps, id, keep ? 'keep' : undefined);
+      return;
+    }
+    // `{selected: true}` without a selection: nothing to open.
+    if (target.selected === true) return;
   }
   const rows = deps.rows();
   if (rows.length === 0) {
