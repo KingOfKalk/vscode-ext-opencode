@@ -15,6 +15,7 @@ import {
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { viewQuestions } from './forms';
+import { isPathLike } from './paths';
 import type { ViewSubagentStatus, ViewTool } from './protocol';
 
 /**
@@ -87,6 +88,26 @@ function patchFiles(input: Record<string, unknown>): string[] {
   return [...text.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((match) =>
     (match[1] ?? '').trim(),
   );
+}
+
+/**
+ * The file a call works on, for its file link (SPEC-CHAT-12): the path of `read`, `edit` and
+ * `write`, the first file of `patch`; undefined for other tools (`list` names a folder). As the
+ * input names it: whether it is a file in a workspace folder, the host decides when the webview
+ * asks (chat/files.ts).
+ */
+export function toolFile(name: string, input: unknown): string | undefined {
+  const fields = isRecord(input) ? input : {};
+  switch (name) {
+    case 'read':
+    case 'edit':
+    case 'write':
+      return field(fields, 'path', 'filePath', 'file');
+    case 'patch':
+      return patchFiles(fields)[0];
+    default:
+      return undefined;
+  }
 }
 
 /** What a call works on, per the table of SPEC-CHAT-04; undefined for none. */
@@ -235,6 +256,8 @@ export function viewTool(
   };
   const target = toolTarget(part.name, part.input, t);
   if (target !== undefined && target !== '') view.target = target;
+  const file = toolFile(part.name, part.input);
+  if (file !== undefined && isPathLike(file)) view.file = file;
   const output = toolOutput(part.content);
   if (output !== undefined) view.output = output;
   if (part.error) view.error = part.error.message || part.error.type;

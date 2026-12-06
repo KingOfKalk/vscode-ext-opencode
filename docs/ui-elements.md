@@ -118,6 +118,7 @@ The Markdown elements of an answer. One label stands for equal elements of one p
 | `chat.md-emphasis` | Italic | text | emphasis | – |
 | `chat.md-strikethrough` | Strikethrough | text | GFM strikethrough | – |
 | `chat.md-link` | Link | text | an http(s) link, or the http(s) URL of an image; a click opens it through the host (SPEC-CHAT-11). Other URLs are plain text | – |
+| `chat.file-link` | File link | text, inline code, a Markdown link to a path | a path (`src/a.ts`, `src/a.ts:42:7`, `src/a.ts#L42`) the host found to be a file in a workspace folder; a click or Enter opens it beside the chat editor at that line, after the host checked it again: runs `opencode.chat.openFile` (SPEC-CHAT-12). Any other path is plain text | – |
 | `chat.md-inline-code` | Inline code | text | code in a line | – |
 | `chat.md-line-break` | Line break | text | a hard line break | – |
 
@@ -158,11 +159,13 @@ The agent's reasoning: a button with text, a plain row without.
 
 ### Tool calls
 
-Closed calls in each state, calls open, subagent rows, a long run of calls (30; the picture ends after the first rows, the label counts all of them), and the questions of a `question` call with their answers.
+Closed calls in each state, calls open, file links in a tool row and in text (SPEC-CHAT-12), subagent rows, a long run of calls (30; the picture ends after the first rows, the label counts all of them), and the questions of a `question` call with their answers.
 
 ![Tool calls closed, in the states streaming, running, waiting, done, failed and interrupted](ui/tools.png)
 
 ![Three tool calls open; the output is cut to 7 lines in this picture only](ui/tools-open.png)
+
+![A tool row and text with file links; the tool row's link has the focus, a missing file is text](ui/file-links.png)
 
 ![Subagent rows in the states of their child](ui/subagents.png)
 
@@ -180,6 +183,9 @@ Closed calls in each state, calls open, subagent rows, a long run of calls (30; 
 | `chat.tool-status` | Tool status | tool button | the status in words. In a `subagent` row whose child session is known, the child's (SPEC-SUB-02): "Working..." while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (stopped) or "Interrupted" (the server ended); the state says which. Another row has the state `waiting` ("Waiting for you") while a permission request of its call is pending, else none | `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
 | `chat.tool-status-icon` | Tool status icon | tool status | spinner, check, error or slashed circle; a bell while a subagent, or a call with a pending permission request, waits for you | – |
 | `chat.tool-duration` | Duration | tool button | how long the call took, once it ended; in a `subagent` row with its child's status, how long the child ran, once it ended | – |
+| `chat.tool-row` | Tool row with a file | tool call whose file is in a workspace folder | the tool button and the file link side by side (a link cannot be inside the button) | – |
+| `chat.tool-file-link` | Tool file link | end of the tool row | opens the file the call works on (`read`, `edit`, `write`, the first file of `patch`), named "Open <file>": runs `opencode.chat.openFile` (SPEC-CHAT-12) | – |
+| `chat.tool-file-icon` | Tool file icon | tool file link | the codicon `go-to-file` | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |
 | `chat.tool-input-label` | Input label | tool details | "Input" | – |
 | `chat.tool-input` | Input | tool details | the input as JSON | – |
@@ -603,6 +609,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
+| `command.opencode.chat.openFile` | OpenCode: Open File Link | Command Palette in a chat editor, file links of answers and tool rows | opens the file of a file link beside the chat editor, if the host finds it in a workspace folder again; from the Command Palette the file link with the focus (SPEC-CHAT-12) | – |
 | `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor | – |
 | `command.opencode.chat.cancel` | OpenCode: Stop | Command Palette in a chat editor, Escape in the input box, Stop | stops the session and its working subagents (SPEC-SUB-05) | – |
 | `command.opencode.chat.focusInput` | OpenCode: Focus Input Box | Command Palette in a chat editor | puts the focus into the input box | – |

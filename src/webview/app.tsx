@@ -26,7 +26,7 @@ import { UnattendedBadge } from './approval';
 import { postCommand, stopButton } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
-import { CODE_OF, type MarkdownContext, plainText } from './markdown';
+import { CODE_OF, FILE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
@@ -760,6 +760,7 @@ export function App(props: Props) {
   const busy = session?.busy === true;
   const treeBusy = busy || (session?.subagents ?? 0) > 0;
   const retrying = state.retrying.value;
+  const turnsEnded = state.turnsEnded.value;
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
     () =>
@@ -794,6 +795,12 @@ export function App(props: Props) {
               }
               postCommand(api, sessionID, action, args);
             },
+            // SPEC-CHAT-12: which candidates of a message on screen are files.
+            resolvePaths: (message) => {
+              const request = state.pathsRequest(message);
+              if (request) api.postMessage(request);
+            },
+            turnsEnded,
           }
         : undefined,
     [
@@ -805,6 +812,7 @@ export function App(props: Props) {
       busy,
       treeBusy,
       retrying,
+      turnsEnded,
       sessionID,
       api,
       state,
@@ -846,15 +854,24 @@ export function App(props: Props) {
   );
 }
 
-/** Clicks on links never navigate the webview: http(s) goes to the host, the rest stays inert. */
-function interceptLinks(target: Document, api: WebviewApi): () => void {
+/**
+ * Clicks on links never navigate the webview: http(s) goes to the host, the rest stays inert. A
+ * file link runs `opencode.chat.openFile` with its path; the host checks it again (SPEC-CHAT-12).
+ */
+function interceptLinks(target: Document, api: WebviewApi, state: ChatState): () => void {
   const onClick = (event: MouseEvent) => {
     const element = event.target instanceof Element ? event.target : null;
     const link = element?.closest('a[href]');
     if (!link) return;
     event.preventDefault();
     if (event.type === 'click' || event.button === 1) {
-      api.postMessage({ type: 'openLink', url: link.getAttribute('href') ?? '' });
+      const path = FILE_OF.get(link);
+      const sessionID = state.sessionID.peek();
+      if (path === undefined) {
+        api.postMessage({ type: 'openLink', url: link.getAttribute('href') ?? '' });
+      } else if (sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.openFile, { path });
+      }
     }
   };
   target.addEventListener('click', onClick, true);
@@ -939,6 +956,16 @@ function run(
       // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
       const send = state.takeSend(MAX_PROMPT_LENGTH);
       if (send) api.postMessage(send);
+      return;
+    }
+    case 'openFile': {
+      // SPEC-CHAT-12: from the Command Palette or a keybinding, the file link that has the focus.
+      const active = document.activeElement;
+      const path = active ? FILE_OF.get(active) : undefined;
+      const sessionID = state.sessionID.peek();
+      if (path !== undefined && sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.openFile, { path });
+      }
       return;
     }
     case 'copyCode': {
@@ -1041,7 +1068,7 @@ export function start(
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibility);
-  const stopLinks = interceptLinks(document, api);
+  const stopLinks = interceptLinks(document, api, state);
   const stopKeys = heldKeys.listen(window);
   render(
     <App
