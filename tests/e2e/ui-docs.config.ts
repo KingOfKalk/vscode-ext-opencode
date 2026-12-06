@@ -16,6 +16,8 @@ export default defineConfig({
   use: {
     viewport: { width: 800, height: 1000 },
     locale: 'en',
+    // The clock times of a picture do not depend on the machine that draws it.
+    timezoneId: 'UTC',
     deviceScaleFactor: 1,
     // Playwright hides the scroll bars of a headless Chromium: they show, as in VS Code (issue #150).
     launchOptions: {

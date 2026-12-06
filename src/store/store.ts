@@ -16,6 +16,8 @@ import {
   type InboxItem,
   markOverflow,
   type Message,
+  type ModelRef,
+  modelKey,
   parseForm,
   parseInboxItem,
   parseMessage,
@@ -294,6 +296,31 @@ export class SessionStore {
    */
   compactionOf(sessionID: string): 'ended' | 'failed' | undefined {
     return this.state.compactions.get(sessionID);
+  }
+
+  /**
+   * The context window of a model in tokens (`limit.context` of `GET /api/model`), for the context
+   * fill of the usage indicator (SPEC-CHAT-14); undefined if the catalog has not listed the model.
+   */
+  modelLimit(model: ModelRef): number | undefined {
+    return this.state.limits.get(modelKey(model));
+  }
+
+  /**
+   * Replaces the context limits of the models (the provider check reads the catalog, SPEC-CFG-09);
+   * a change is reported as `models`, so the chat editors show the fill of their sessions anew.
+   * An empty catalog (not loaded yet) keeps the limits the store has.
+   */
+  setModelLimits(limits: ReadonlyMap<string, number>): void {
+    const { state } = this;
+    if (limits.size === 0) return;
+    const same =
+      limits.size === state.limits.size &&
+      [...limits].every(([key, limit]) => state.limits.get(key) === limit);
+    if (same) return;
+    state.limits = new Map(limits);
+    state.touch('models');
+    this.flush();
   }
 
   /** Whether a compaction of the session runs now: the chat editor says "Compacting..." (SPEC-SES-02). */

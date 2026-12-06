@@ -272,6 +272,52 @@ describe('ProviderCheck (SPEC-CFG-09)', () => {
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
   };
 
+  describe('the catalog it reads, for the model limits (SPEC-CHAT-14)', () => {
+    const watched = () => {
+      const seen: Catalog[] = [];
+      const other = new ProviderCheck({
+        connection,
+        store,
+        directory: () => '/work/api',
+        log: { debug: () => undefined, warn: () => undefined },
+        onCatalog: (read) => seen.push(read),
+      });
+      return { seen, other };
+    };
+
+    it('hands every catalog it read to the owner, once per read, before it judges', async () => {
+      const { seen, other } = watched();
+      check.dispose();
+      const first = catalog();
+      connection.catalog.mockResolvedValue(first);
+      connection.set({ state: 'connected', version: '2.4.2' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toEqual([first]);
+      other.dispose();
+    });
+
+    it('hands over nothing when the read fails, and nothing from a read that was replaced', async () => {
+      const { seen, other } = watched();
+      check.dispose();
+      const slow = deferred<Catalog>();
+      connection.catalog
+        .mockReturnValueOnce(slow.promise)
+        .mockRejectedValueOnce(
+          new OpenCodeError(503, 'ServiceUnavailableError', 'later', undefined),
+        )
+        .mockResolvedValue(catalog());
+      connection.set({ state: 'connected', version: '2.4.2' });
+      await vi.advanceTimersByTimeAsync(0);
+      store.applyEvent({ type: 'credential.updated', data: {}, raw: {} });
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+      slow.resolve(NOT_SET_UP);
+      await vi.advanceTimersByTimeAsync(0);
+      // The replaced read ended after the newer one began: its catalog is dropped.
+      expect(seen).not.toContainEqual(NOT_SET_UP);
+      other.dispose();
+    });
+  });
+
   it('knows nothing until the connection is up, and blocks nothing', () => {
     expect(check.state).toBe('unknown');
     expect(connection.catalog).not.toHaveBeenCalled();

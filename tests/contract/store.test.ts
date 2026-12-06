@@ -10,6 +10,7 @@ import { judgeCatalog } from '../../src/api/providers';
 import { type Signal, SignalDetector } from '../../src/notify/signals';
 import { createSession } from '../../src/sessions/actions';
 import { statusSummary, waitingIDs } from '../../src/ui/sessionOverview';
+import { viewSession } from '../../src/chat/view';
 import { sessionRows } from '../../src/ui/sessionRows';
 import { statusBarView } from '../../src/ui/statusBarText';
 import { welcomeState } from '../../src/ui/sessionsWelcome';
@@ -65,7 +66,14 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
           state: 'done',
           time: { created: expect.any(Number), completed: expect.any(Number) },
         },
-        { kind: 'text', ordinal: 0, text: 'Hello there.', state: 'done' },
+        {
+          kind: 'text',
+          ordinal: 0,
+          text: 'Hello there.',
+          state: 'done',
+          // The times of its events: OpenCode saves none with a text part (SPEC-CHAT-15).
+          time: { created: expect.any(Number), completed: expect.any(Number) },
+        },
       ],
     });
     expect(store.displayStatus(id)).toBe('done');
@@ -99,6 +107,45 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
     expect(log).not.toContain('warn Dropped');
     const ignored = setup.lines.filter((line) => line.startsWith('debug Ignored events'));
     expect(new Set(ignored).size).toBe(ignored.length);
+  });
+
+  it('reads the usage and the context window of the model for the usage indicator (SPEC-CHAT-14)', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection } = setup;
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    mock.script({ kind: 'text', when: fromUser('USAGE'), text: 'Counted.' });
+    await connection.client?.prompt(id, { text: 'USAGE' });
+    await until('the turn ended', idle(setup, id));
+    // The provider check reads the catalog once connected: the window of the mock model.
+    await until(
+      'the context window is known',
+      () => store.modelLimit({ id: MODEL, providerID: PROVIDER }) === 100_000,
+    );
+    const view = viewSession(store, {
+      sessionID: id,
+      deleted: false,
+      folder: undefined,
+      t: format,
+    });
+    expect(view.usage).toEqual({
+      // The title request is billed to the session too (spike F4): twice the turn's tokens.
+      tokens: {
+        input: 2 * USAGE.prompt_tokens,
+        output: 2 * USAGE.completion_tokens,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+      cost: expect.any(Number),
+      // The context fill is the latest answer's own tokens.
+      context: { used: USAGE.prompt_tokens + USAGE.completion_tokens, limit: 100_000 },
+    });
+    // Reloading the history keeps the numbers and the times of the live events.
+    await connection.loadHistory(id);
+    expect(
+      viewSession(store, { sessionID: id, deleted: false, folder: undefined, t: format }).usage,
+    ).toEqual(view.usage);
   });
 
   it('keeps no messages of a session without an editor, and loads its history, marked as having a gap, when the editor opens mid-turn', async () => {
@@ -174,12 +221,24 @@ describe.each(TARGETS)('OpenCode $version: client, stream and store', ({ binary,
       [three, 'Third answer'],
     ] as const) {
       expect(lastAssistant(setup, session).parts).toEqual([
-        { kind: 'text', ordinal: 0, text, state: 'done' },
+        {
+          kind: 'text',
+          ordinal: 0,
+          text,
+          state: 'done',
+          time: { created: expect.any(Number), completed: expect.any(Number) },
+        },
       ]);
       expect(store.displayStatus(session)).toBe('done');
     }
     expect(lastAssistant(setup, one).parts).toEqual([
-      { kind: 'text', ordinal: 0, text: 'First half', state: 'streaming' },
+      {
+        kind: 'text',
+        ordinal: 0,
+        text: 'First half',
+        state: 'streaming',
+        time: { created: expect.any(Number) },
+      },
     ]);
     mock.release();
     await until('the first session ended too', idle(setup, one));

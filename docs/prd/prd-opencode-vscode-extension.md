@@ -15,7 +15,7 @@ requirements:
   areas: [CON, CHAT, CTX, CHG, PERM, SES, CFG, UI, SUB, WT]
 reviews:
   - spike-results.md
-next_steps: ["implementation (roadmap #12)", "spec for FR-CHAT-23 with v0.4.0 (#15)"]
+next_steps: ["implementation (roadmap #12)"]
 ---
 
 # PRD: OpenCode extension for VSCode

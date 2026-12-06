@@ -96,7 +96,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-19 | Could | - | extension point (chat-editor) |
 | FR-CHAT-20 | Must | SPEC-CHAT-16 | specified |
 | FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
-| FR-CHAT-23 | Should | - | extension point (chat-editor), planned for v0.4.0 (#15) |
+| FR-CHAT-23 | Should | SPEC-CHAT-15 | specified |
 | FR-CHAT-24 | Should | SPEC-CHAT-18 | specified |
 | FR-CTX-01 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-02 | Must | SPEC-CHAT-09 | specified |

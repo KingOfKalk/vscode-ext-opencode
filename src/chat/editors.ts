@@ -1196,7 +1196,12 @@ export class ChatEditors implements vscode.Disposable {
     for (const id of change.sessionIDs) {
       for (const above of this.deps.store.ancestry(id)) concerned.add(above);
     }
-    if (change.withdrawn.permissions.length > 0 || change.withdrawn.forms.length > 0) {
+    // The context limits of the models show in every chat editor's usage indicator (SPEC-CHAT-14).
+    if (
+      change.withdrawn.permissions.length > 0 ||
+      change.withdrawn.forms.length > 0 ||
+      change.kinds.has('models')
+    ) {
       for (const id of this.panels.keys()) concerned.add(id);
     }
     for (const chat of this.panels.values()) {
