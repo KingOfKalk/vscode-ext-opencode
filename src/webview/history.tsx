@@ -112,6 +112,8 @@ export function History({ state, api, changed, controls, context }: Props) {
 
   const messages = state.messages.value;
   const history = state.history.value;
+  // SPEC-CHAT-12: the file links of each message, as the host named them.
+  const fileLinks = state.fileLinks.value;
   const { strings } = context;
   const keys = useMemo(() => messages.map((message) => message.id), [messages]);
   const range =
@@ -500,6 +502,7 @@ export function History({ state, api, changed, controls, context }: Props) {
               message={message}
               next={messages[item + 1]}
               context={context}
+              links={fileLinks.get(message.id)}
             />
           ) : null;
         })}

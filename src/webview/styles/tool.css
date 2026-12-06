@@ -102,6 +102,28 @@
   color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
 }
 
+/*
+ * A row whose file is in a workspace folder (SPEC-CHAT-12): the button, then the file link, an icon
+ * that ends on the text column. The button keeps its reach on the left only; a link cannot be
+ * inside it.
+ */
+.oc-tool-row {
+  display: flex;
+  gap: var(--oc-control-gap);
+  align-items: center;
+
+  & > .oc-disclosure {
+    flex: 1;
+    width: auto;
+    margin-right: 0;
+  }
+}
+
+.oc-tool-file-link {
+  flex: none;
+  text-decoration: none;
+}
+
 .oc-tool-duration {
   font-size: var(--oc-font-size-small);
   white-space: nowrap;

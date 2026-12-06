@@ -118,6 +118,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.chat.openFile",
+        "title": "%command.chat.openFile.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.chat.send",
         "title": "%command.chat.send.title%",
         "category": "OpenCode"
@@ -322,6 +327,10 @@
         },
         {
           "command": "opencode.chat.jumpToLatest",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.openFile",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {
