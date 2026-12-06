@@ -12,13 +12,14 @@ import {
 } from '../../src/instance/binary';
 import { SERVE_ARGS } from '../../src/instance/process';
 
-const ENV = { ComSpec: 'C:\\Windows\\System32\\cmd.exe' };
+const SYSTEM_CMD = 'D:\\Win\\System32\\cmd.exe';
+const ENV = { SystemRoot: 'D:\\Win' };
 const shim = (path: string): Command => ({ path, shell: true });
 
 /** The command line `cmd.exe` is given (the last argument), checked to be one quoted line. */
 function line(path: string, args: readonly string[]): string {
   const launch = launchCommand(shim(path), args, ENV);
-  expect(launch.file).toBe(ENV.ComSpec);
+  expect(launch.file).toBe(SYSTEM_CMD);
   expect(launch.windowsVerbatimArguments).toBe(true);
   expect(launch.args.slice(0, 4)).toEqual(['/d', '/s', '/v:off', '/c']);
   expect(launch.args).toHaveLength(5);
@@ -41,16 +42,22 @@ describe('cmdQuote', () => {
     expect(cmdQuote('')).toBe('""');
     expect(cmdQuote('a b')).toBe('"a b"');
     expect(cmdQuote('a=b')).toBe('"a=b"');
-    expect(cmdQuote('--stdio', true)).toBe('"--stdio"');
+    expect(cmdQuote('--stdio', 'path')).toBe('"--stdio"');
   });
 
-  it.each(['&', '|', '<', '>', '^', '(', ')', '!', ';', ',', '=', "'", '`', '{', '}', '[', ']'])(
+  it.each(['&', '|', '<', '>', '^', '(', ')', ';', ',', '=', "'", '`', '{', '}', '[', ']'])(
     'quotes %s so cmd.exe reads it as text',
     (char) => {
       expect(cmdQuote(`a${char}b`)).toBe(`"a${char}b"`);
       expect(cmdQuote(char)).toBe(`"${char}"`);
     },
   );
+
+  it('rejects ! in an argument (delayed expansion of a shim), but allows it in the path', () => {
+    expect(() => cmdQuote('a!b')).toThrow(/cannot be quoted/);
+    expect(() => cmdQuote('!VAR!')).toThrow(/cannot be quoted/);
+    expect(cmdQuote('C:\\Users\\Me!\\x.cmd', 'path')).toBe('"C:\\Users\\Me!\\x.cmd"');
+  });
 
   it.each([
     ['percent sign', 'C:\\%PATH%\\x'],
@@ -62,7 +69,7 @@ describe('cmdQuote', () => {
     ['trailing backslash', 'C:\\dir\\'],
   ])('rejects a word with a %s', (_name, word) => {
     expect(() => cmdQuote(word)).toThrow(/cannot be quoted/);
-    expect(() => cmdQuote(word, true)).toThrow(/cannot be quoted/);
+    expect(() => cmdQuote(word, 'path')).toThrow(/cannot be quoted/);
   });
 });
 
@@ -112,7 +119,12 @@ describe('launchCommand', () => {
     expect(line('C:\\a\\x.cmd', [''])).toBe('""C:\\a\\x.cmd" """');
   });
 
-  it.each(['&', '|', '<', '>', '^', '(', ')', '!', ';', ',', '=', "'"])(
+  it('keeps ! in a path inside quotes, and rejects it in an argument', () => {
+    expect(line('C:\\a!b\\x.cmd', ['--version'])).toBe('""C:\\a!b\\x.cmd" --version"');
+    expect(() => launchCommand(shim('C:\\a\\x.cmd'), ['!PATH!'], ENV)).toThrow(/cannot be quoted/);
+  });
+
+  it.each(['&', '|', '<', '>', '^', '(', ')', ';', ',', '=', "'"])(
     'keeps %s in a path and in an argument inside quotes',
     (char) => {
       const text = line(`C:\\a${char}b\\x.cmd`, [`one${char}two`, `${char}${char}`]);
@@ -123,8 +135,8 @@ describe('launchCommand', () => {
   );
 
   it('never leaves syntax outside quotes, for any combination of metacharacters', () => {
-    const odd = '&|<>^()!;,= a';
-    const text = line(`C:\\${odd}\\x.cmd`, [odd, `--x=${odd}`, `${odd}${odd}`]);
+    const odd = '&|<>^();,= a';
+    const text = line(`C:\\${odd}!\\x.cmd`, [odd, `--x=${odd}`, `${odd}${odd}`]);
     expect(outsideQuotes(text.slice(1, -1))).not.toMatch(SYNTAX);
     expect(text.startsWith('""C:\\')).toBe(true);
     expect(text.endsWith('"')).toBe(true);
@@ -165,25 +177,49 @@ describe('launchCommand', () => {
 });
 
 describe('windowsShell', () => {
-  it('uses an absolute ComSpec', () => {
-    expect(windowsShell({ ComSpec: 'D:\\Win\\System32\\cmd.exe' })).toBe(
-      'D:\\Win\\System32\\cmd.exe',
-    );
-    expect(windowsShell({ COMSPEC: 'D:\\Win\\System32\\cmd.exe' })).toBe(
-      'D:\\Win\\System32\\cmd.exe',
-    );
-  });
+  const DEFAULT = 'C:\\Windows\\System32\\cmd.exe';
 
-  it('falls back to SystemRoot, then to C:\\Windows, never to a bare cmd.exe', () => {
+  it('is System32\\cmd.exe below SystemRoot or windir', () => {
     expect(windowsShell({ SystemRoot: 'D:\\Win' })).toBe('D:\\Win\\System32\\cmd.exe');
+    expect(windowsShell({ SYSTEMROOT: 'D:\\Win' })).toBe('D:\\Win\\System32\\cmd.exe');
     expect(windowsShell({ windir: 'E:\\W' })).toBe('E:\\W\\System32\\cmd.exe');
-    expect(windowsShell({})).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(windowsShell({ SystemRoot: 'D:\\Win', windir: 'E:\\W' })).toBe(
+      'D:\\Win\\System32\\cmd.exe',
+    );
   });
 
-  it('ignores a relative ComSpec or SystemRoot (it would be searched in the workspace)', () => {
-    expect(windowsShell({ ComSpec: 'cmd.exe' })).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(windowsShell({ ComSpec: '.\\cmd.exe', SystemRoot: 'rel' })).toBe(
-      'C:\\Windows\\System32\\cmd.exe',
+  it('takes a UNC SystemRoot', () => {
+    expect(windowsShell({ SystemRoot: '\\\\server\\share\\Windows' })).toBe(
+      '\\\\server\\share\\Windows\\System32\\cmd.exe',
+    );
+  });
+
+  it('ignores ComSpec, which may name another shell (e.g. TCC) with other syntax', () => {
+    expect(windowsShell({ ComSpec: 'C:\\Program Files\\JPSoft\\TCMD\\tcc.exe' })).toBe(DEFAULT);
+    expect(
+      windowsShell({
+        ComSpec: 'C:\\Tools\\tcc.exe',
+        COMSPEC: 'C:\\Tools\\tcc.exe',
+        SystemRoot: 'D:\\Win',
+      }),
+    ).toBe('D:\\Win\\System32\\cmd.exe');
+  });
+
+  it('falls back to C:\\Windows without a usable SystemRoot, never to a bare cmd.exe', () => {
+    expect(windowsShell({})).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: '' })).toBe(DEFAULT);
+    // Root-relative, drive-relative and relative paths all depend on the working directory.
+    expect(windowsShell({ SystemRoot: '\\Windows' })).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: '\\' })).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: 'C:Windows' })).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: 'rel\\Windows' })).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: '.\\Windows' })).toBe(DEFAULT);
+    expect(windowsShell({ SystemRoot: '/Windows' })).toBe(DEFAULT);
+  });
+
+  it('uses the next usable value when the first is not', () => {
+    expect(windowsShell({ SystemRoot: '\\Windows', windir: 'E:\\W' })).toBe(
+      'E:\\W\\System32\\cmd.exe',
     );
   });
 });
