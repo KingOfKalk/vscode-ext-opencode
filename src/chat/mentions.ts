@@ -24,8 +24,8 @@
 //    failed, timed out or hangs; the repository failed lately; Git still starting) is not offered
 //    either, for that answer only; nothing is kept for it here (contextCommands.ts `ignoreStatus`
 //    does not ask Git again about a path or a repository that failed for 30 s). A path is offered
-//    without an answer only if Git has no repository for it and no `.git` is in its folder or above
-//    it up to its workspace folder (`IgnoreStatus` in files.ts).
+//    without an answer only if Git has no repository for it and no `.git` is in its folder or any
+//    folder above it, up to the file system root (`IgnoreStatus` in files.ts).
 // 4. Confined: the resolver of the clickable file paths (chat/files.ts) finds it in a workspace
 //    folder as a file or a folder, walked from the folder's real path, a link followed only to a
 //    target in a workspace folder. A file behind a link out of the workspace is never named. A path

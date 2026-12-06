@@ -94,10 +94,10 @@ export interface CheckedPath {
  *   failed, timed out or hangs, the repository failed lately, the Git extension is still starting
  *   (activating, or not done finding the repositories), the path is in a submodule or nested
  *   repository Git did not open, or Git has no repository for it but a `.git` is in its folder or
- *   above it up to its workspace folder (Git off or not trusted, a repository Git did not open).
+ *   any folder above it (Git off or not trusted, a repository Git did not open).
  * - `no-repository`: Git has no repository for the path (or there is no Git extension, Git is off,
- *   the workspace is not trusted) and no `.git` is in its folder or above it up to its workspace
- *   folder.
+ *   the workspace is not trusted) and no `.git` is in its folder or any folder above
+ *   it, up to the file system root.
  * The @-mentions offer a path only for `not-ignored` and `no-repository` (owner decision on #169:
  * fail closed when a repository exists); the chips' badge shows only for `ignored`.
  */

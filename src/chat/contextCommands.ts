@@ -404,24 +404,24 @@ async function gitInFolders(
 
 /**
  * The status of a path Git has no repository for (no Git extension, Git off, Workspace Trust not
- * given, no repository found): `no-repository` only if no `.git` is in it or a folder above it up to
- * its workspace folder, else `unknown` (#169: a repository Git does not open, as a cloned one can
+ * given, no repository found): `no-repository` only if no `.git` is in it or any folder above it, up
+ * to the file system root, else `unknown` (#169: a repository Git does not open, as a cloned one can
  * make it with `git.enabled`, `git.autoRepositoryDetection` or `git.ignoredRepositories`, or one
- * past `git.repositoryScanMaxDepth`, or one Git finds unsafe). A path in no workspace folder is
- * `unknown`.
+ * past `git.repositoryScanMaxDepth`, or one Git finds unsafe; a workspace folder opened inside a
+ * repository, whose parent Git does not open by default: `git.openRepositoryInParentFolders`). A
+ * path in no workspace folder is `unknown`.
  */
 async function withoutRepository(
   path: string,
   seen: Map<string, Promise<boolean>>,
 ): Promise<IgnoreStatus> {
-  let root: string | undefined;
-  for (const folder of workspaceFolders()) {
-    if (!samePath(folder, path) && !isInside(nodePath, folder, path)) continue;
-    // The innermost of nested workspace folders.
-    if (root === undefined || folder.length > root.length) root = folder;
-  }
-  if (root === undefined) return 'unknown';
-  return (await gitInFolders(path, root, true, seen)) ? 'unknown' : 'no-repository';
+  const inWorkspace = workspaceFolders().some(
+    (folder) => samePath(folder, path) || isInside(nodePath, folder, path),
+  );
+  if (!inWorkspace) return 'unknown';
+  return (await gitInFolders(path, nodePath.parse(path).root, true, seen))
+    ? 'unknown'
+    : 'no-repository';
 }
 
 /**
@@ -461,7 +461,7 @@ async function gitApi(deadline: Deadline): Promise<GitApi | 'starting' | undefin
  * What the repository's ignore rules say of `paths` (FR-CTX-07), asked of the built-in Git
  * extension: each path's `IgnoreStatus` (files.ts). `no-repository`: Git has no repository for the
  * path (or there is no Git extension, Git is off, or the workspace is not trusted) and no `.git` is
- * in its folder or above it up to its workspace folder (`withoutRepository`). `unknown`: a
+ * in its folder or any folder above it (`withoutRepository`). `unknown`: a
  * repository, a `.git` Git did not open, a path in a submodule or nested repository Git did not
  * open (a `.git` between the repository's folder and the path: the repository's `git
  * check-ignore` refuses it, so it is not asked), a Git extension still starting, no answer within

@@ -2,6 +2,7 @@
 // with the real ignore check of the Git extension's API (contextCommands.ts `ignoreStatus`), the
 // real resolver on a real file system with links, and the sanitizing of OpenCode's finder.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +19,17 @@ import { finderEntries, MAX_FINDER_PATH_LENGTH, MentionService } from '../../src
 import type { MentionTarget } from '../../src/chat/mentions';
 import { gitInitialized, gitStateListenerCount, mock, Uri } from './vscode-mock';
 
+/** Paths whose `lstat` fails with `EACCES` (a folder above the workspace that cannot be read). */
+const lstatDenied = vi.hoisted(() => new Set<string>());
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  const lstat = (...args: Parameters<typeof actual.lstat>) =>
+    lstatDenied.has(String(args[0]))
+      ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+      : actual.lstat(...args);
+  return { ...actual, lstat };
+});
+
 const labels = (targets: readonly MentionTarget[]) =>
   targets.map((target) => (target.kind === 'agent' ? `@${target.name}` : target.label));
 
@@ -32,6 +44,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
   beforeEach(() => {
     mock.reset();
     forgetIgnoreFailures();
+    lstatDenied.clear();
     root = realpathSync(mkdtempSync(path.join(tmpdir(), 'oc-mentions-')));
     work = path.join(root, 'work');
     mkdirSync(path.join(work, 'src'), { recursive: true });
@@ -80,7 +93,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(mock.gitAsked).toHaveLength(2);
     });
 
-    it('no repository and no .git up to the workspace folder: offered, asked again', async () => {
+    it('no repository and no .git up to the file system root: offered, asked again', async () => {
       rmSync(file('.git'), { recursive: true });
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitNoRepository = true;
@@ -109,7 +122,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(mock.gitAsked).toHaveLength(5);
     });
 
-    it('no Git extension: offered only without a .git (also a .git file) up to the workspace folder', async () => {
+    it('no Git extension: offered only without a .git (also a .git file) up to the file system root', async () => {
       // A .git folder at the workspace folder: withheld.
       expect(await search('ignored')).toEqual([]);
       expect(await search('a.ts')).toEqual([]);
@@ -123,6 +136,35 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       rmSync(file('src', '.git'));
       mock.gitIgnored = new Set([file('ignored.txt')]);
       expect(await search('ignored')).toEqual([]);
+    });
+
+    it('a workspace folder inside a repository Git does not open (its .git two levels above): withheld; no .git up to the root: offered; a folder above that cannot be read: withheld', async () => {
+      // `git.openRepositoryInParentFolders` is "prompt" by default: Git has no repository for it.
+      const folder = file('app', 'config');
+      const key = path.join(folder, 'master.key');
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(key, 'secret\n');
+      mock.folders = [{ uri: { scheme: 'file', fsPath: folder } }];
+      mock.files = [Uri.file(key)];
+      mock.gitNoRepository = true;
+      expect(await search('master')).toEqual([]);
+      expect(await ignoreStatus([key])).toEqual(new Map([[key, 'unknown']]));
+      // Git off or no Git extension: the same.
+      mock.gitOff = true;
+      expect(await search('master')).toEqual([]);
+      mock.gitOff = false;
+      expect(mock.gitAsked).toEqual([]);
+      // No .git in the folder or any folder above it, up to the file system root: offered.
+      rmSync(file('.git'), { recursive: true });
+      expect(labels(await search('master'))).toEqual(['master.key']);
+      expect(await ignoreStatus([key])).toEqual(new Map([[key, 'no-repository']]));
+      // A folder above the workspace folder whose .git cannot be looked up: maybe a repository.
+      lstatDenied.add(file('.git'));
+      expect(await search('master')).toEqual([]);
+      expect(await ignoreStatus([key])).toEqual(new Map([[key, 'unknown']]));
+      lstatDenied.clear();
+      lstatDenied.add(path.join(path.parse(key).root, '.git'));
+      expect(await ignoreStatus([key])).toEqual(new Map([[key, 'unknown']]));
     });
 
     it('Git off (`git.enabled` false, as a cloned repository can set it): withheld with a .git, offered without', async () => {
