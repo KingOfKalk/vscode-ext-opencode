@@ -188,7 +188,7 @@ async function askGit(paths: readonly string[]): Promise<Set<string>[]> {
  * extension honours Workspace Trust, and a `git` run in an untrusted repository can run its
  * configured commands.
  */
-async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
+export async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
   const found = new Set<string>();
   if (paths.length === 0) return found;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -271,6 +271,19 @@ async function deliver(
   if (recent !== undefined && chats.addContext(recent, items, options.text)) return;
   const created = await deps.newSession();
   if (created !== undefined) chats.addContext(created, items, options.text);
+}
+
+/**
+ * An @-mention picked in the chat editor of `sessionID` (SPEC-CHAT-09, #169): the file or folder
+ * the host offered there, through the same checks as the `+` (`deliver`), as a chip of that chat
+ * editor. The path comes from the host's own answer (chat/mentions.ts), never from the webview.
+ */
+export async function addMentioned(
+  deps: ContextCommandDeps,
+  sessionID: string,
+  candidate: ContextCandidate,
+): Promise<void> {
+  await deliver(deps, [candidate], { target: sessionID });
 }
 
 /** The lines of a selection, from 1; one that ends at the start of a line leaves that line out. */

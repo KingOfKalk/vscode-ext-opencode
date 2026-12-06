@@ -28,6 +28,7 @@ const TO_WEBVIEW = [
   'result',
   'paths',
   DEV_MESSAGE_TYPE,
+  'mentionResults',
 ] as const;
 /** Webview to host. */
 const FROM_WEBVIEW = [
@@ -41,6 +42,8 @@ const FROM_WEBVIEW = [
   'loadOlder',
   'inputFocus',
   'resolvePaths',
+  'mentionQuery',
+  'mentionPick',
 ] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -59,6 +62,11 @@ export function sizeOf(message: unknown): string {
 /** `key=value` for a field that is a string and an ID; nothing for a field that is missing. */
 function field(name: string, value: unknown): string[] {
   return value === undefined ? [] : [`${name}=${safeId(value)}`];
+}
+
+/** `seq=n` for the number of a mention query or answer (#169). */
+function seqOf(value: unknown): string[] {
+  return typeof value === 'number' ? [`seq=${String(count(value))}`] : [];
 }
 
 /** `name=n` for a list: its length, never its items. */
@@ -138,6 +146,12 @@ function details(type: string, message: Record<string, unknown>): string[] {
       ];
     case 'inputFocus':
       return typeof message.focused === 'boolean' ? [`focused=${String(message.focused)}`] : [];
+    // SPEC-CHAT-09 (#169): the number and how many entries; never a query, a path or a name.
+    case 'mentionQuery':
+    case 'mentionPick':
+      return [...field('session', message.sessionID), ...seqOf(message.seq)];
+    case 'mentionResults':
+      return [...seqOf(message.seq), ...total('entries', message.entries)];
     default:
       return [];
   }

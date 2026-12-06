@@ -512,5 +512,8 @@
   "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen.",
   "Arrow keys move between the items; Delete removes one.": "Pfeiltasten wechseln zwischen den Elementen; Entf entfernt eines.",
   "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} ist größer als {1} MB und in keinem Editor geöffnet. Öffnen Sie die Datei, um Zeilen daraus zu senden.",
-  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden."
+  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden.",
+  "Mentions": "Erwähnungen",
+  "Files and folders": "Dateien und Ordner",
+  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Wird mit der Nachricht gespeichert. OpenCode ruft den Subagenten nicht auf; das Modell liest den @Namen in Ihrem Text."
 }

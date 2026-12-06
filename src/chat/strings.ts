@@ -273,6 +273,10 @@ export function chatStrings(t: Translate): ChatStrings {
       lines: t('{0}, lines {1} to {2}', '{0}', '{1}', '{2}'),
       line: t('{0}, line {1}', '{0}', '{1}'),
       agent: t('subagent {0}', '{0}'),
+      // #169, probe P5: OpenCode stores the subagent with the message and calls nothing.
+      agentHint: t(
+        'Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.',
+      ),
       ignored: t('ignored'),
       ignoredHint: t('Ignored by the ignore rules of the repository; sent because you added it.'),
       unsaved: t('unsaved'),
@@ -284,6 +288,12 @@ export function chatStrings(t: Translate): ChatStrings {
         '{0}',
         '{1}',
       ),
+    },
+    // The @-mentions (SPEC-CHAT-09, #169).
+    mentions: {
+      list: t('Mentions'),
+      files: t('Files and folders'),
+      agents: t('Subagents'),
     },
     // The model and agent pickers (SPEC-CFG-07).
     pickers: {
