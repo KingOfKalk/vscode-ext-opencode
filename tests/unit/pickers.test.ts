@@ -534,6 +534,165 @@ describe('PickerCatalog (SPEC-CFG-07)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  describe('refresh (#190): joins what is in flight and keeps the re-reads', () => {
+    const empty = { models: [], providers: [], integrations: [] };
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+    const names = () => pickers.state.agents.map((one) => one.name);
+
+    it('during the re-reads: reads once more, and the 1, 2 and 4 s re-reads go on', async () => {
+      connection.catalog.mockResolvedValue(empty);
+      connection.agents.mockResolvedValue([]);
+      await connect();
+      await vi.advanceTimersByTimeAsync(500);
+      await pickers.refresh();
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+      for (const delay of RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay);
+      // First read, the refresh, and the three re-reads: the refresh cancelled none of them.
+      expect(connection.catalog).toHaveBeenCalledTimes(2 + RETRY_DELAYS_MS.length);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(2 + RETRY_DELAYS_MS.length);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('during the re-reads: lists that the refresh found stop them', async () => {
+      connection.catalog.mockResolvedValueOnce(empty);
+      connection.agents.mockResolvedValueOnce([]);
+      await connect();
+      loaded();
+      await pickers.refresh();
+      expect(names()).toEqual(['build', 'plan']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('right after connecting: the first read is still going, the refresh waits for a newer one', async () => {
+      const first = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(first.promise);
+      connection.agents.mockResolvedValueOnce([]);
+      await connect();
+      loaded();
+      let done = false;
+      void pickers.refresh().then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+      first.resolve(empty);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(true);
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+      expect(names()).toEqual(['build', 'plan']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+    });
+
+    it('two overlapping calls: both resolve with the newest data', async () => {
+      loaded();
+      await connect();
+      const old = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(old.promise);
+      connection.agents.mockResolvedValueOnce([agent('old')]);
+      const results: string[] = [];
+      void pickers.refresh().then(() => results.push(`first ${names().join()}`));
+      await vi.advanceTimersByTimeAsync(0);
+      connection.agents.mockResolvedValue([agent('new')]);
+      void pickers.refresh().then(() => results.push(`second ${names().join()}`));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(results).toEqual([]);
+      old.resolve(catalog());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(results.sort()).toEqual(['first new', 'second new']);
+      expect(connection.catalog).toHaveBeenCalledTimes(3);
+    });
+
+    it('100 overlapping calls: one read in flight and one after it, for all of them', async () => {
+      loaded();
+      await connect();
+      connection.catalog.mockClear();
+      const hold = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(hold.promise);
+      let done = 0;
+      for (let n = 0; n < 100; n++) void pickers.refresh().then(() => done++);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(0);
+      connection.agents.mockResolvedValue([agent('newest')]);
+      hold.resolve(catalog());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(100);
+      expect(connection.catalog).toHaveBeenCalledTimes(2);
+      expect(names()).toEqual(['newest']);
+    });
+
+    it('a catalog event that cuts the read in flight: the refresh resolves with the new read', async () => {
+      loaded();
+      await connect();
+      const interrupted = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(interrupted.promise);
+      let done = false;
+      void pickers.refresh().then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      connection.agents.mockResolvedValue([agent('after-event')]);
+      store.applyEvent({ type: 'agent.updated', data: {}, raw: {} });
+      await vi.advanceTimersByTimeAsync(PICKER_DEBOUNCE_MS);
+      interrupted.resolve(catalog());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(true);
+      expect(names()).toEqual(['after-event']);
+    });
+
+    it('after a failed read: reads again, and keeps the lists while it fails', async () => {
+      loaded();
+      await connect();
+      connection.agents.mockRejectedValue(new OpenCodeError(500, 'Boom', 'Boom', undefined));
+      await pickers.refresh();
+      expect(names()).toEqual(['build', 'plan']);
+      expect(warnings).toHaveLength(1);
+      connection.agents.mockResolvedValue([agent('back')]);
+      await pickers.refresh();
+      expect(names()).toEqual(['back']);
+      expect(warnings).toHaveLength(1);
+    });
+
+    it('overlapping calls on a failing read: all resolve after two reads (one in flight, one after it)', async () => {
+      loaded();
+      await connect();
+      connection.agents.mockRejectedValue(new OpenCodeError(500, 'Boom', 'Boom', undefined));
+      let done = 0;
+      for (let n = 0; n < 30; n++) void pickers.refresh().then(() => done++);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(30);
+      expect(warnings).toHaveLength(2);
+    });
+
+    it('after dispose: resolves without a read; a call in flight resolves on dispose', async () => {
+      loaded();
+      await connect();
+      connection.catalog.mockClear();
+      const hold = deferred<Catalog>();
+      connection.catalog.mockReturnValueOnce(hold.promise);
+      let done = 0;
+      void pickers.refresh().then(() => done++);
+      void pickers.refresh().then(() => done++);
+      await vi.advanceTimersByTimeAsync(0);
+      pickers.dispose();
+      hold.resolve(catalog());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(2);
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+      await pickers.refresh();
+      expect(connection.catalog).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   it('leaves no timer or listener after dispose', async () => {
     loaded();
     await connect();
