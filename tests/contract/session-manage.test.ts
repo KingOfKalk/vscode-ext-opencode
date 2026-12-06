@@ -3,7 +3,9 @@
 // stack (stack.ts), with nothing faked but the model.
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChatActionRunner } from '../../src/chat/actions';
+import { viewUsage } from '../../src/chat/view';
 import { SessionManager } from '../../src/sessions/manage';
+import { compactedOf } from '../../src/store/model';
 import { format } from '../unit/l10n-format';
 import { cleanUp } from './harness';
 import { fromUser } from './mock-llm';
@@ -181,6 +183,49 @@ describe.each(TARGETS)('OpenCode $version: rename, delete and compact', ({ binar
     expect(store.compacting(id)).toBe(false);
     expect(store.compactionOf(id)).toBe('ended');
     expect(manager.plan(id)?.busy).toBe(false);
+    actions.dispose();
+  });
+
+  it('SPEC-CHAT-14 (#192): a compaction leaves its summary as the context, the event and the history record both say so', async () => {
+    const setup = await connect(binary, version);
+    const { store, mock, connection } = setup;
+    const { actions } = managerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    mock.script({
+      kind: 'text',
+      when: fromUser('HELLO'),
+      text: 'Hello there.',
+      usage: { prompt_tokens: 5000, completion_tokens: 10 },
+    });
+    expect(await actions.send(id, 'HELLO')).toEqual({ ok: true });
+    await until('the answer is complete', idle(setup, id));
+    const record = () => {
+      const found = store.session(id);
+      if (!found) throw new Error('no session');
+      return found;
+    };
+    // Before the compaction: the whole context of the answer (the limit may or may not be read yet).
+    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 5010 });
+
+    mock.script({
+      kind: 'text',
+      when: summaryRequest,
+      text: SUMMARY,
+      usage: { prompt_tokens: 5100, completion_tokens: 40 },
+    });
+    expect(await actions.compact(id)).toEqual({ ok: true });
+    // The live event: the summary (its output tokens), not the old context the step held.
+    expect(store.compactedContext(id)).toMatchObject({ used: 40 });
+    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 40 });
+
+    // The history record says the same: a window that opens later reads the same fill.
+    const raw = (await connection.client?.messages(id)) ?? [];
+    const compaction = raw.find((message) => message.type === 'compaction');
+    expect(compaction).toMatchObject({ status: 'completed', tokens: { output: 40 } });
+    store.applyHistory(id, raw, []);
+    expect(store.messages(id).some((message) => compactedOf(message)?.used === 40)).toBe(true);
+    expect(viewUsage(store, id, record())?.context).toMatchObject({ used: 40 });
     actions.dispose();
   });
 

@@ -125,6 +125,172 @@ describe('the usage indicator (SPEC-CHAT-14)', () => {
   });
 });
 
+describe('the context fill after a compaction (SPEC-CHAT-14, #192)', () => {
+  /** OpenCode's compaction record of the history (2.4.1-2.4.3). */
+  const compaction = (id: string, created: number, extra: Json = {}): Json => ({
+    id,
+    type: 'compaction',
+    time: { created },
+    status: 'completed',
+    reason: 'manual',
+    model: MODEL,
+    summary: '## Objective\nDo the thing.',
+    cost: 0.0055,
+    // The whole old context in, the summary out.
+    tokens: { input: 5100, output: 40, reasoning: 3, cache: { read: 0, write: 0 } },
+    ...extra,
+  });
+  /** `session.compaction.ended` as the live stream brings it. */
+  const ended = (created: number, data: Json = {}) => ({
+    type: 'session.compaction.ended',
+    id: `evt_${String(created)}`,
+    created,
+    data: {
+      sessionID: 'ses_a',
+      reason: 'manual',
+      model: MODEL,
+      text: '## Objective\nDo the thing.',
+      tokens: { input: 5100, output: 40, reasoning: 3, cache: { read: 0, write: 0 } },
+      ...data,
+    },
+    raw: {},
+  });
+  const big = { ...TOKENS, input: 5000 };
+
+  it('0 compactions: the latest answer is the fill', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('1: a compaction as the latest step reads as the summary, not the old context', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20),
+    ]);
+    store.setModelLimits(new Map([[modelKey(MODEL), 200_000]]));
+    // 40 tokens of summary: output only, the reasoning of the summary step is not context.
+    expect(view(store).usage?.context).toEqual({ used: 40, limit: 200_000 });
+  });
+
+  it('1: the same from the live event, before any history is loaded', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    store.applyEvent(ended(20));
+    expect(view(store).usage?.context).toEqual({ used: 40 });
+    expect(store.compactedContext('ses_a')).toEqual({ at: 20, used: 40, model: MODEL });
+  });
+
+  it('the next answer after it is the fill again', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20),
+      answer('msg_3', 30, { tokens: { ...TOKENS, input: 300 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 335 });
+  });
+
+  it('the next answer after a live compaction is the fill again', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    store.applyEvent(ended(20));
+    store.applyEvent({
+      type: 'session.step.started',
+      id: 'evt_s',
+      created: 30,
+      data: { sessionID: 'ses_a', assistantMessageID: 'msg_2', agent: 'build', model: MODEL },
+      raw: {},
+    });
+    store.applyEvent({
+      type: 'session.step.ended',
+      id: 'evt_e',
+      created: 40,
+      data: {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_2',
+        finish: 'stop',
+        tokens: TOKENS,
+        cost: 0,
+      },
+      raw: {},
+    });
+    expect(view(store).usage?.context).toEqual({ used: 135 });
+  });
+
+  it('3 compactions: the newest one counts, also with answers between them', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { tokens: { input: 5000, output: 40 } }),
+      answer('msg_3', 30, { tokens: big }),
+      compaction('msg_4', 40, { tokens: { input: 6000, output: 50 } }),
+      answer('msg_5', 50, { tokens: big }),
+      compaction('msg_6', 60, { tokens: { input: 7000, output: 60 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 60 });
+    // The answer after the newest one wins again.
+    const after = storeWith({ cost: 1 }, [
+      compaction('msg_2', 20),
+      compaction('msg_4', 40, { tokens: { input: 6000, output: 50 } }),
+      answer('msg_5', 50, { tokens: big }),
+    ]);
+    expect(view(after).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('a live compaction newer than the history record wins, an older one does not', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10), compaction('msg_2', 20)]);
+    store.applyEvent(ended(15, { tokens: { input: 1, output: 7 } }));
+    expect(view(store).usage?.context).toEqual({ used: 40 });
+    store.applyEvent(ended(25, { tokens: { input: 1, output: 9 } }));
+    expect(view(store).usage?.context).toEqual({ used: 9 });
+  });
+
+  it('a compaction that reports no tokens leaves no fill, not the old one', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { tokens: undefined }),
+    ]);
+    expect(view(store).usage?.context).toBeUndefined();
+    // The totals stay: the usage shows the tokens and cost without a fill.
+    expect(view(store).usage?.cost).toBe(1);
+  });
+
+  it('a compaction that failed or still runs changes nothing', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { status: 'failed', tokens: undefined, summary: undefined }),
+      compaction('msg_3', 30, { status: 'running', tokens: undefined }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+    store.applyEvent({
+      type: 'session.compaction.failed',
+      id: 'evt_f',
+      created: 40,
+      data: { sessionID: 'ses_a', error: { type: 'compaction.failed', message: 'x' } },
+      raw: {},
+    });
+    expect(store.compactedContext('ses_a')).toBeUndefined();
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('very large: a summary of 10⁹ tokens keeps its number', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10),
+      compaction('msg_2', 20, { tokens: { input: 1, output: 1_000_000_000 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 1_000_000_000 });
+  });
+
+  it('is forgotten with the session', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10)]);
+    store.applyEvent(ended(20));
+    store.applyEvent({
+      type: 'session.deleted',
+      id: 'evt_d',
+      created: 30,
+      data: { sessionID: 'ses_a' },
+      raw: {},
+    });
+    expect(store.compactedContext('ses_a')).toBeUndefined();
+  });
+});
+
 describe('the context limits of the models (SPEC-CHAT-14)', () => {
   it('reads limit.context by provider and model, and skips what is no limit', () => {
     const limits = modelLimits([
