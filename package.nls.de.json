@@ -39,5 +39,6 @@
   "command.session.setApprovalMode.title": "Freigabemodus festlegen",
   "command.instance.stop.title": "Server beenden",
   "command.instance.restart.title": "Server neu starten",
-  "command.chat.continueInterrupted.title": "Unterbrochene Sitzung fortsetzen"
+  "command.chat.continueInterrupted.title": "Unterbrochene Sitzung fortsetzen",
+  "command.approvals.show.title": "Gespeicherte Freigaben und Sitzungsfreigaben anzeigen"
 }
