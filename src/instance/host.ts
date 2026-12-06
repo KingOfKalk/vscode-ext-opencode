@@ -20,7 +20,13 @@ import { Logger, serverLineLevel } from '../log/logger';
 import { SessionOpeners } from '../sessions/actions';
 import { SessionStore } from '../store/store';
 import { StatusBar } from '../ui/statusBar';
-import { type CheckedBinary, type CheckOutcome, checkBinary } from './binary';
+import {
+  type CheckedBinary,
+  type CheckOutcome,
+  checkBinary,
+  type TerminalLaunch,
+  terminalLaunch,
+} from './binary';
 import { InstanceManager, type InstanceFailure } from './manager';
 import {
   actionLabel,
@@ -318,16 +324,27 @@ export class InstanceHost implements vscode.Disposable {
   /**
    * OS-5: OpenCode keeps logins in its database, so the login targets this instance. The terminal
    * runs the binary itself, not a shell: the password is in its environment only, not in the
-   * command line or a shell history, and the terminal is not restored after a reload.
+   * command line or a shell history, and the terminal is not restored after a reload. A Windows
+   * `.cmd` shim is not the `shellPath` (SPEC-INST-01): `cmd.exe` is, with the quoted command line
+   * as one string, like the start of the instance.
    */
   private async login(): Promise<void> {
     const instance = await this.ensureInstance();
     const binary = this.manager.checkedBinary;
     if (!instance || !binary) return;
+    let launch: TerminalLaunch;
+    try {
+      launch = terminalLaunch(binary, ['auth', 'login', '--server', instance.url]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.logger.error(`The login terminal cannot start: ${detail}`);
+      void vscode.window.showErrorMessage(t('The login terminal cannot start: {0}', detail));
+      return;
+    }
     const terminal = vscode.window.createTerminal({
       name: t('OpenCode Login'),
-      shellPath: binary.path,
-      shellArgs: ['auth', 'login', '--server', instance.url],
+      shellPath: launch.shellPath,
+      shellArgs: launch.shellArgs,
       cwd: sessionRoot(
         vscode.workspace.workspaceFolders?.map((folder) => folder.uri),
         homedir(),

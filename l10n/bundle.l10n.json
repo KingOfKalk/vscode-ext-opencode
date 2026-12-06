@@ -24,6 +24,7 @@
   "OpenCode needs a trusted workspace because the agent can run code from this folder.": "OpenCode needs a trusted workspace because the agent can run code from this folder.",
   "Manage Workspace Trust": "Manage Workspace Trust",
   "OpenCode Login": "OpenCode Login",
+  "The login terminal cannot start: {0}": "The login terminal cannot start: {0}",
   "OpenCode extension {0}": "OpenCode extension {0}",
   "OpenCode extension {0} (build {1})": "OpenCode extension {0} (build {1})",
   "OpenCode extension {0} (dev build)": "OpenCode extension {0} (dev build)",
