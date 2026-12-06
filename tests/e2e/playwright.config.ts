@@ -13,8 +13,11 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  // On CI only failures and a summary: the job summary shows the head of the log.
-  reporter: process.env.CI ? [['failures']] : [['list']],
+  // On CI only failures and a summary: the job summary shows the head of the log. The JSON report
+  // (with the time of every test, issue #161) goes into the artifact with the screenshots.
+  reporter: process.env.CI
+    ? [['failures'], ['json', { outputFile: join(OUTPUT, 'report.json') }]]
+    : [['list']],
   use: {
     viewport: { width: 800, height: 1000 },
     locale: 'en',
