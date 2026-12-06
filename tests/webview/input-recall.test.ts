@@ -1,7 +1,7 @@
 // FR-CHAT-24, SPEC-CHAT-18: the pure part of the recall of earlier messages in the input box:
 // which key it takes, what it recalls, what it keeps. For 0, 1, n (30), 1000 messages, a message
 // of the longest allowed length, multi-line texts and surrogate pairs.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import {
   NOT_RECALLING,
@@ -324,13 +324,52 @@ describe('recallKey: an edited field and a changed list', () => {
     expect(after.said).toEqual({ kind: 'message', number: 1, total: 3 });
   });
 
-  it('starts again when a message came and the shown one moved in the list', () => {
+  it('keeps the draft when a message came and the unedited shown one moved in the list', () => {
     const up = taken(recallKey(press('ArrowUp', 'd'), NOT_RECALLING, messages));
     const grown = [...messages, user('later')];
-    // The field still shows 'new', but the list says 'later' at its position: 'new' is the draft.
-    const result = taken(recallKey(press('ArrowUp', 'new', { caret: 0 }), up.recall, grown));
-    expect(result.text).toBe('later');
-    expect(result.recall.draft).toBe('new');
+    // The list is now later, new, old: the shown 'new' is found again at position 1.
+    const older = taken(recallKey(press('ArrowUp', 'new', { caret: 0 }), up.recall, grown));
+    expect(older.text).toBe('old');
+    expect(older.recall).toEqual({ position: 2, draft: 'd', shown: 'old' });
+    expect(older.said).toEqual({ kind: 'message', number: 3, total: 3 });
+    // Down goes to the message that came, then back to the draft 'd'.
+    const newer = taken(recallKey(press('ArrowDown', 'new'), up.recall, grown));
+    expect(newer.text).toBe('later');
+    expect(taken(recallKey(press('ArrowDown', 'later'), newer.recall, grown)).text).toBe('d');
+  });
+
+  it('brings the draft back from a shown text that is no longer in the list', () => {
+    const up = taken(recallKey(press('ArrowUp', 'kept'), NOT_RECALLING, messages));
+    // A reload of the history without it: the field still shows 'new'.
+    const down = taken(recallKey(press('ArrowDown', 'new'), up.recall, [user('other')]));
+    expect(down.text).toBe('kept');
+    expect(down.recall).toEqual(NOT_RECALLING);
+    // Up from it starts at the newest of the new list, the draft kept.
+    const again = taken(recallKey(press('ArrowUp', 'new', { caret: 0 }), up.recall, [user('x')]));
+    expect(again.text).toBe('x');
+    expect(again.recall.draft).toBe('kept');
+  });
+
+  it('asks nothing at the very start (up) and the very end (down): those are the first and the last line', () => {
+    const asked = vi.fn(() => false);
+    const up = recallKey(
+      press('ArrowUp', 'a long wrapped line', { caret: 0, onFirstLine: asked }),
+      NOT_RECALLING,
+      messages,
+    );
+    expect(up.handled).toBe(true);
+    const shown: Recall = { position: 0, draft: 'd', shown: 'new' };
+    const down = recallKey(press('ArrowDown', 'new', { onLastLine: asked }), shown, messages);
+    expect(down.handled).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it('lists the same message sent again and again once (consecutive duplicates)', () => {
+    const repeated = [user('a'), user('b'), user('b'), user('b'), assistant, user('b'), user('a')];
+    // Newest first: a, b (the three b's, also across an answer, are one), a.
+    expect(recallTexts(repeated)).toEqual(['a', 'b', 'a']);
+    const up = taken(recallKey(press('ArrowUp', ''), NOT_RECALLING, repeated));
+    expect(up.said).toEqual({ kind: 'message', number: 1, total: 3 });
   });
 
   it('treats a caret inside a surrogate pair like any other on the first line', () => {

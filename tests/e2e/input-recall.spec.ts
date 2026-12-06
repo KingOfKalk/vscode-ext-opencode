@@ -127,9 +127,9 @@ test.describe('recall in the input box, in the browser (SPEC-CHAT-18)', () => {
     expect(await value(page)).toBe('draft');
   });
 
-  test('a draft of 262,144 characters on one line: not recalled from its end, recalled from its start, in time', async ({
+  test('a draft of 262,144 characters on one line: every press takes about 200 ms at most', async ({
     page,
-  }) => {
+  }, testInfo) => {
     const chat = await openChat(page, DARK_MODERN);
     const longDraft = WRAPPED.repeat(Math.ceil(MAX_PROMPT_LENGTH / WRAPPED.length)).slice(
       0,
@@ -142,17 +142,133 @@ test.describe('recall in the input box, in the browser (SPEC-CHAT-18)', () => {
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.setSelectionRange(text.length, text.length);
     }, longDraft);
-    // Thousands of lines above the caret: it is not on the first one.
-    await page.keyboard.press('ArrowUp');
+    /** Runs one key press in the page and returns how long its handler took, with the result. */
+    const timed = (key: string, caretAt?: 'start' | 'end') =>
+      page.locator(FIELD).evaluate(
+        (field: HTMLTextAreaElement, args: { key: string; caretAt?: string }) => {
+          if (args.caretAt === 'start') field.setSelectionRange(0, 0);
+          if (args.caretAt === 'end')
+            field.setSelectionRange(field.value.length, field.value.length);
+          const began = performance.now();
+          const event = new KeyboardEvent('keydown', {
+            key: args.key,
+            bubbles: true,
+            cancelable: true,
+          });
+          field.dispatchEvent(event);
+          return { ms: performance.now() - began, recalled: event.defaultPrevented };
+        },
+        { key, caretAt },
+      );
+    // From the end of a line of thousands of wrapped lines: not the first line, the caret moves.
+    const fromEnd = await timed('ArrowUp', 'end');
+    expect(fromEnd.recalled).toBe(false);
     expect(await value(page)).toBe(longDraft);
+    // From its start: the first line, recalled; the draft of 262,144 characters leaves the field.
+    const recall = await timed('ArrowUp', 'start');
+    expect(recall.recalled).toBe(true);
+    expect(await value(page)).toBe('earlier');
+    // And back: the whole draft is written again.
+    const back = await timed('ArrowDown');
+    expect(back.recalled).toBe(true);
+    expect(await value(page)).toBe(longDraft);
+    // The same text as a recalled message: Down from its start is not on its last line.
+    await page.locator(FIELD).fill('d');
+    await chat.send(init([user(1, 'earlier'), user(2, longDraft)]));
+    expect((await timed('ArrowUp', 'start')).recalled).toBe(true);
+    expect(await value(page)).toBe(longDraft);
+    const fromStart = await timed('ArrowDown', 'start');
+    expect(fromStart.recalled).toBe(false);
+    expect(await value(page)).toBe(longDraft);
+    testInfo.annotations.push({
+      type: 'handler ms',
+      description: `end ${fromEnd.ms.toFixed(0)}, recall ${recall.ms.toFixed(0)}, back ${back.ms.toFixed(0)}, down from start ${fromStart.ms.toFixed(0)}`,
+    });
+    for (const press of [fromEnd, recall, back, fromStart]) expect(press.ms).toBeLessThan(200);
+    expect(await mirrors(page)).toBe(0);
+  });
+
+  test('a caret at a wrap point counts for the line it is drawn on', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    // One word with no break: the browser breaks it where the line is full.
+    const word = 'x'.repeat(1500);
+    await chat.send(init([user(1, 'earlier')]));
+    await page.locator(FIELD).fill(word);
     await page.keyboard.press('Control+Home');
-    const started = Date.now();
+    // One line down: the caret stands at the wrap point, the start of the second line.
+    await page.keyboard.press('ArrowDown');
+    const wrap = await caret(page);
+    expect(wrap).toBeGreaterThan(10);
+    expect(wrap).toBeLessThan(word.length);
+    // It is on the second line: ArrowUp moves it, nothing is recalled.
+    await page.keyboard.press('ArrowUp');
+    expect(await value(page)).toBe(word);
+    expect(await caret(page)).toBe(0);
+    // The same at the start of the last line, for ArrowDown, with the word recalled.
+    await page.locator(FIELD).fill('');
+    await chat.send(init([user(1, word), user(2, 'x')]));
+    await page.locator(FIELD).focus();
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    expect(await value(page)).toBe(word);
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Home');
+    const lastLineStart = await caret(page);
+    expect(lastLineStart).toBeGreaterThan(wrap);
+    expect(lastLineStart).toBeLessThan(word.length);
+    // Its last line: the next message comes ('x', the newer one), not a caret move.
+    await page.keyboard.press('ArrowDown');
+    expect(await value(page)).toBe('x');
+  });
+
+  test('ArrowUp then a keystroke: Ctrl+Z brings the draft back', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(init([user(1, 'earlier')]));
+    await page.locator(FIELD).fill('my draft');
     await page.keyboard.press('ArrowUp');
     expect(await value(page)).toBe('earlier');
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(await mirrors(page)).toBe(0);
-    // And back to the whole draft.
+    await page.keyboard.type('x');
+    expect(await value(page)).toBe('xearlier');
+    // The browser's undo history holds the recall as an edit: at most two steps back.
+    let steps = 0;
+    while ((await value(page)) !== 'my draft' && steps < 3) {
+      await page.keyboard.press('Control+z');
+      steps++;
+    }
+    expect(await value(page)).toBe('my draft');
+  });
+
+  test('the end of a text of more than ten lines is in view after ArrowDown, its start after ArrowUp', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const tall = Array.from({ length: 40 }, (_, index) => `line ${String(index + 1)}`).join('\n');
+    await chat.send(init([user(1, 'older'), user(2, tall)]));
+    await page.locator(FIELD).focus();
+    const view = () =>
+      page.locator(FIELD).evaluate((field: HTMLTextAreaElement) => ({
+        top: field.scrollTop,
+        bottom: field.scrollHeight - field.clientHeight - field.scrollTop,
+        scrolls: field.scrollHeight > field.clientHeight,
+      }));
+    await page.keyboard.press('ArrowUp');
+    expect(await value(page)).toBe(tall);
+    expect(await view()).toMatchObject({ top: 0, scrolls: true });
+    await page.keyboard.press('ArrowUp');
+    expect(await value(page)).toBe('older');
+    // Down: the tall message, the caret at its end, scrolled to its last line.
     await page.keyboard.press('ArrowDown');
-    expect(await value(page)).toBe(longDraft);
+    expect(await value(page)).toBe(tall);
+    expect(await caret(page)).toBe(tall.length);
+    const end = await view();
+    expect(end.scrolls).toBe(true);
+    expect(Math.abs(end.bottom)).toBeLessThan(2);
+    // And Up to it from the draft shows its start: the caret is at 0, the text area at the top.
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    expect(await value(page)).toBe('');
+    await page.keyboard.press('ArrowUp');
+    expect(await value(page)).toBe(tall);
+    expect((await view()).top).toBe(0);
   });
 });

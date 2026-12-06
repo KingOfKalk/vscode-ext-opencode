@@ -166,9 +166,14 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     // The one exception: the three spacers of the virtualizer get their height inline (layout, no
     // colour), in history.tsx.
     // The other: the hidden copy of the input box's text that finds the caret's line
-    // (input/recallField.ts, SPEC-CHAT-18) takes the font and the wrapping of the text area and a
-    // position out of the page, from the script: layout only, never seen, removed at once.
+    // (input/recallField.ts, SPEC-CHAT-18) takes the font of the text area and its width from the
+    // script, and nothing else: its position, wrapping and visibility are the style sheet's
+    // (`.oc-measure`).
     const measure = 'input/recallField.ts';
+    const measureStyles = [
+      'mirror.style.setProperty(property, computed.getPropertyValue(property));',
+      'mirror.style.width = `${String(field.clientWidth)}px`;',
+    ];
     const spacer =
       /style=\{\{ height: `\$\{String\((drawn\.before|drawn\.after|item\.gap)\)\}px` \}\}/g;
     // The dev tools (SPEC-DIST-06) style their overlay from the script, in the dev build only;
@@ -177,13 +182,14 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
       const code = readFileSync(join(DIR, file), 'utf8');
       expect(code, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
       if (file === 'history.tsx') expect(code.match(spacer)).toHaveLength(3);
+      let rest = code.replace(file === 'history.tsx' ? spacer : /$^/, '');
       if (file === measure) {
-        expect(code, file).not.toMatch(/colou?r\b|background|border\w*Color|outline/i);
-      } else {
-        expect(code.replace(file === 'history.tsx' ? spacer : /$^/, ''), file).not.toMatch(
-          /\bstyle=|\.style\b/,
-        );
+        for (const statement of measureStyles) {
+          expect(code, file).toContain(statement);
+          rest = rest.replace(statement, '');
+        }
       }
+      expect(rest, file).not.toMatch(/\bstyle=|\.style\b/);
       // Text is never set as HTML (SPEC-CHAT-03 AC-3).
       expect(code, file).not.toMatch(
         /dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/,

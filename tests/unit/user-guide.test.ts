@@ -103,6 +103,8 @@ describe('docs/user-guide.md: recalling earlier messages (SPEC-CHAT-18)', () => 
       'becomes your draft',
       'input method',
       'Message 2 of 5',
+      'Ctrl+Z',
+      'recalled once',
     ]) {
       expect(guide, phrase).toContain(phrase);
     }

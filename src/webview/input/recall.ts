@@ -27,15 +27,17 @@ export interface RecallSource {
 
 /**
  * The messages to recall, newest first: the text of the user messages, the ones that have text.
- * One pass over what the webview holds; the caller asks only when a key may recall.
+ * Messages that follow one another with the same text show once (a message sent again and again
+ * is one entry). One pass over what the webview holds; the caller asks only when a key may recall.
  */
 export function recallTexts(messages: readonly RecallSource[]): string[] {
   const texts: string[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role === 'user' && message.text !== undefined && message.text.trim() !== '') {
-      texts.push(message.text);
+    if (message?.role !== 'user' || message.text === undefined || message.text.trim() === '') {
+      continue;
     }
+    if (texts.at(-1) !== message.text) texts.push(message.text);
   }
   return texts;
 }
@@ -94,8 +96,10 @@ const NOT_HANDLED: RecallResult = { handled: false };
  *   Up is on the first line again, also in a message of several lines.
  * - Down: goes towards the newest message and past it back to the draft, the caret at the end.
  *   While the field shows the draft it keeps its default.
- * - A field that holds anything but what the recall put there was edited (or the draft changed,
- *   or a message came): that text is the draft, and the recall starts again from it.
+ * - A field that holds anything but what the recall put there was edited (or the draft changed):
+ *   that text is the draft, and the recall starts again from it.
+ * - A message that came while an unedited recalled message shows changes no draft: the shown
+ *   message is looked up again in the list, and the kept draft stays.
  */
 export function recallKey(
   press: RecallKey,
@@ -116,14 +120,20 @@ export function recallKey(
   // Down goes back only from a recalled message; while the field shows the draft it keeps its default.
   if (!up && state.position < 0) return NOT_HANDLED;
   const texts = recallTexts(messages);
-  // Recalling only while the field still holds what the recall showed, and that is still the
-  // message at its position.
-  const recalling =
-    state.position >= 0 && press.value === state.shown && texts[state.position] === state.shown;
-  const position = recalling ? state.position : -1;
+  // Recalling while the field still holds what the recall showed. Where that message stands in the
+  // list may have moved (a message came, the list reloaded): -1 if it is no longer in it.
+  const recalling = state.position >= 0 && press.value === state.shown;
+  const position = !recalling
+    ? -1
+    : texts[state.position] === state.shown
+      ? state.position
+      : texts.indexOf(state.shown);
   const draft = recalling ? state.draft : press.value;
-  if (!up && position === -1) return NOT_HANDLED;
-  if (up ? !press.onFirstLine() : !press.onLastLine()) return NOT_HANDLED;
+  // Down goes back only from a text the recall showed: an edited one is the draft.
+  if (!up && !recalling) return NOT_HANDLED;
+  // The very start is the first line and the very end the last, whatever wraps: nothing to measure.
+  const atEdge = up ? caret === 0 : caret === press.value.length;
+  if (!atEdge && (up ? !press.onFirstLine() : !press.onLastLine())) return NOT_HANDLED;
   if (up) {
     // None, or the oldest already: the caret moves as usual.
     if (position + 1 >= texts.length) return NOT_HANDLED;
@@ -136,7 +146,8 @@ export function recallKey(
       said: { kind: 'message', number: position + 2, total: texts.length },
     };
   }
-  if (position === 0) {
+  // The newest, or one that is no longer in the list: the draft comes back.
+  if (position <= 0) {
     return {
       handled: true,
       text: draft,

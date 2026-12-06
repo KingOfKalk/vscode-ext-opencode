@@ -506,7 +506,7 @@ Visually hidden, read by screen readers. Made visible in this picture only.
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.announcer` | Announcer | end of the page, visually hidden | the polite live region of SPEC-PLAT-03 | – |
-| `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails, a Stop is under way ("Stopping..."), or the arrow keys recalled a message in the input box ("Message 2 of 5", "Draft"; SPEC-CHAT-18) | – |
+| `chat.announcement` | Announcement | announcer | the latest announcement: an answer starts, ends or fails, a Stop is under way ("Stopping..."), or the arrow keys recalled a message in the input box ("Message 2 of 5", "Draft"; SPEC-CHAT-18), as a paragraph of its own after the answer's, a moment after the last arrow key | – |
 | `chat.pending-announcer` | Pending announcer | end of the page, visually hidden | the assertive live region: a new permission request or question (SPEC-PLAT-03) | – |
 | `chat.pending-announcement` | Pending announcement | pending announcer | the latest new card: its name, said at once; a card that grows is said again with its count ("Permission needed: 30 requests: read") once no request has joined it for a second; "N requests are waiting" when more than three cards are new at once (#98) | – |
 
