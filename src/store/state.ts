@@ -165,6 +165,8 @@ export class StoreState {
   readonly compactionFailed = new Set<string>();
   /** How the last compaction of a session's last execution ended ("Compact and retry" waits for it). */
   readonly compactions = new Map<string, 'ended' | 'failed'>();
+  /** Sessions whose compaction runs now (`session.compaction.started` until its end): "Compacting...". */
+  readonly compacting = new Set<string>();
   /**
    * Whether the messages of a session are kept (it has an open chat editor). Events of other
    * sessions update their record and status only, so memory does not grow with every session
@@ -421,6 +423,7 @@ export class StoreState {
     this.retries.delete(sessionID);
     this.compactionFailed.delete(sessionID);
     this.compactions.delete(sessionID);
+    this.compacting.delete(sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID === sessionID) this.permissions.delete(id);
     }
@@ -466,6 +469,7 @@ export class StoreState {
     this.retries.clear();
     this.compactionFailed.clear();
     this.compactions.clear();
+    this.compacting.clear();
   }
 
   /**

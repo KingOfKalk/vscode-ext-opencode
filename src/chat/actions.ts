@@ -8,6 +8,7 @@ import { isRecord, type Json } from '../api/json';
 import type { Translate } from '../instance/messages';
 import type { InboxItem, Message, ServerStatus, TurnOutcome } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
+import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import { ABORTED } from './errors';
 import { type ContextItem, type HeldChoice, MAX_PROMPT_LENGTH } from './protocol';
@@ -94,8 +95,11 @@ export class ChatActionRunner {
   private readonly cascade: CancelCascade;
   /** Listeners of {@link onDidChangeStopping}. */
   private readonly stoppingListeners = new Set<(sessionID: string) => void>();
-  /** Sessions a send, Retry or "Compact and retry" is on its way to: one at a time. */
-  private readonly sending = new Set<string>();
+  /**
+   * What is on its way to a session: a message (send, Retry, Continue) or a compaction (Compact,
+   * "Compact and retry"). One at a time; a second one is told which of the two it waits for.
+   */
+  private readonly sending = new Map<string, 'message' | 'compaction'>();
   /** The Stop on its way per session: a second Stop joins it. */
   private readonly cancels = new Map<string, Promise<ActionOutcome>>();
   /** Ends the waits of "Compact and retry" and of Edit on dispose. */
@@ -177,7 +181,7 @@ export class ChatActionRunner {
         error: t('The message is too long: {0} characters at most.', MAX_PROMPT_LENGTH),
       };
     }
-    return this.exclusive(sessionID, async (): Promise<SendOutcome> => {
+    return this.exclusive(sessionID, 'message', async (): Promise<SendOutcome> => {
       const ready = this.connected(
         sessionID,
         t('Not connected to OpenCode. Your message is kept.'),
@@ -237,7 +241,7 @@ export class ChatActionRunner {
     if (store.session(sessionID)?.parentID !== undefined) {
       return { ok: false, error: t('Continue the main session; its subagents go on from there.') };
     }
-    return this.exclusive(sessionID, async () => {
+    return this.exclusive(sessionID, 'message', async () => {
       const ready = this.ready(
         sessionID,
         t('Not connected to OpenCode. Continue once it is connected again.'),
@@ -359,7 +363,7 @@ export class ChatActionRunner {
    */
   async sendQueueNow(sessionID: string): Promise<ActionOutcome> {
     const { t, store } = this.deps;
-    return this.exclusive(sessionID, async () => {
+    return this.exclusive(sessionID, 'message', async () => {
       const ready = this.connected(sessionID, t('Not connected to OpenCode.'));
       if (!ready.ok) return ready.outcome;
       if (this.stopping(sessionID)) {
@@ -400,11 +404,25 @@ export class ChatActionRunner {
   async retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
     const text = this.retryText(sessionID, messageID);
     if (typeof text !== 'string') return text;
-    return this.exclusive(sessionID, async () => {
+    return this.exclusive(sessionID, 'message', async () => {
       const ready = this.ready(sessionID, this.notConnectedRetry());
       if (!ready.ok) return ready.outcome;
       return this.prompt(ready.client, sessionID, { text });
     });
+  }
+
+  /**
+   * SPEC-SES-02 Compact (FR-SES-06): a manual compaction of the session, which runs in an
+   * execution of its own, and the answer once it has ended. Refused while the session or one of its
+   * subagents works (a steered item would wait in the inbox until the turn ends: probed in
+   * `probes-session-manage`), and while a send or another compaction is on its way. A failed or
+   * stopped compaction says so.
+   */
+  async compact(sessionID: string): Promise<ActionOutcome> {
+    const { t } = this.deps;
+    return this.exclusive(sessionID, 'compaction', () =>
+      this.compactNow(sessionID, t('The session was not compacted.')),
+    );
   }
 
   /**
@@ -413,38 +431,51 @@ export class ChatActionRunner {
    * waits for the subagents too: no probe shows a compaction while they work.
    */
   async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
-    const { t, store } = this.deps;
+    const { t } = this.deps;
     const text = this.retryText(sessionID, messageID);
     if (typeof text !== 'string') return text;
-    return this.exclusive(sessionID, async () => {
-      const ready = this.ready(sessionID, this.notConnectedRetry(), true);
-      if (!ready.ok) return ready.outcome;
-      const idleBefore = store.session(sessionID)?.time.idle;
-      // The compaction is wanted like a message: a cancel still watching lets it run.
-      this.cascade.endWatch(sessionID);
-      try {
-        await ready.client.compact(sessionID);
-      } catch (error) {
-        const { type, message } = describe(error);
-        this.deps.log.warn(`Compacting a session failed: ${type}`);
-        return {
-          ok: false,
-          error: t('The session was not compacted. OpenCode reported: {0}', message),
-        };
-      }
-      const compacted = await this.compaction(sessionID, idleBefore);
-      if (compacted === 'gone') return { ok: false, error: t('This session was deleted.') };
-      if (compacted === 'failed') {
-        this.deps.log.warn('Compacting a session failed: the compaction did not end well');
-        return {
-          ok: false,
-          error: t('The session was not compacted, so the message was not sent again.'),
-        };
-      }
+    return this.exclusive(sessionID, 'compaction', async () => {
+      const compacted = await this.compactNow(
+        sessionID,
+        t('The session was not compacted, so the message was not sent again.'),
+      );
+      if (!compacted.ok) return compacted;
       const after = this.ready(sessionID, this.notConnectedRetry());
       if (!after.ok) return after.outcome;
       return this.prompt(after.client, sessionID, { text });
     });
+  }
+
+  /** The compaction of `compact` and `compactAndRetry`; `failed` is what a failed one says. */
+  private async compactNow(sessionID: string, failed: string): Promise<ActionOutcome> {
+    const { t, store } = this.deps;
+    const ready = this.ready(sessionID, this.notConnectedRetry(), true);
+    if (!ready.ok) return ready.outcome;
+    const idleBefore = store.session(sessionID)?.time.idle;
+    // The compaction is wanted like a message: a cancel still watching lets it run.
+    this.cascade.endWatch(sessionID);
+    try {
+      await ready.client.compact(sessionID);
+    } catch (error) {
+      const { type, message } = describe(error);
+      this.deps.log.warn(`Compacting a session failed: ${safeType(type)}`);
+      return {
+        ok: false,
+        error: t('The session was not compacted. OpenCode reported: {0}', notifyText(message)),
+      };
+    }
+    const compacted = await this.compaction(sessionID, idleBefore);
+    if (compacted === 'gone') return { ok: false, error: t('This session was deleted.') };
+    if (compacted === 'timeout') {
+      // It goes on in OpenCode: the chat editor says "Compacting..." until it ends.
+      this.deps.log.warn('Compacting a session takes long: not waiting any longer');
+      return { ok: false, error: t('Compaction is taking long; it goes on in OpenCode.') };
+    }
+    if (compacted === 'failed') {
+      this.deps.log.warn('Compacting a session failed: the compaction did not end well');
+      return { ok: false, error: failed };
+    }
+    return OK;
   }
 
   private async runCancel(sessionID: string): Promise<ActionOutcome> {
@@ -469,15 +500,27 @@ export class ChatActionRunner {
     for (const listener of [...this.stoppingListeners]) listener(sessionID);
   }
 
-  /** One message at a time per session: a second one while the first is on its way is refused. */
+  /**
+   * One message or compaction at a time per session: a second one while the first is on its way is
+   * refused, with the name of what is under way.
+   */
   private async exclusive<T extends ActionOutcome>(
     sessionID: string,
+    kind: 'message' | 'compaction',
     run: () => Promise<T>,
   ): Promise<T | ActionOutcome> {
-    if (this.sending.has(sessionID)) {
-      return { ok: false, error: this.deps.t('A message to this session is already on its way.') };
+    const underway = this.sending.get(sessionID);
+    if (underway !== undefined) {
+      const { t } = this.deps;
+      return {
+        ok: false,
+        error:
+          underway === 'compaction'
+            ? t('A compaction of this session is already on its way.')
+            : t('A message to this session is already on its way.'),
+      };
     }
-    this.sending.add(sessionID);
+    this.sending.set(sessionID, kind);
     try {
       return await run();
     } finally {
@@ -583,12 +626,12 @@ export class ChatActionRunner {
   /**
    * Waits until the execution the compaction runs in has ended (a new idle time): `done` if it
    * succeeded without a failed compaction. A lost connection, a deleted session, a dispose or
-   * {@link COMPACTION_TIMEOUT_MS} end the wait too.
+   * {@link COMPACTION_TIMEOUT_MS} (`timeout`: the compaction may still end well) end the wait too.
    */
   private compaction(
     sessionID: string,
     idleBefore: number | undefined,
-  ): Promise<'done' | 'failed' | 'gone'> {
+  ): Promise<'done' | 'failed' | 'gone' | 'timeout'> {
     const { store } = this.deps;
     return new Promise((resolve) => {
       const check = () => {
@@ -604,9 +647,9 @@ export class ChatActionRunner {
       };
       const stop = () => end('failed');
       const subscription = store.onDidChange(check);
-      const timer = setTimeout(stop, COMPACTION_TIMEOUT_MS);
+      const timer = setTimeout(() => end('timeout'), COMPACTION_TIMEOUT_MS);
       this.waits.add(stop);
-      const end = (outcome: 'done' | 'failed' | 'gone') => {
+      const end = (outcome: 'done' | 'failed' | 'gone' | 'timeout') => {
         subscription.dispose();
         clearTimeout(timer);
         this.waits.delete(stop);

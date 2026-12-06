@@ -549,7 +549,7 @@ describe('ChatActionRunner', () => {
     await vi.advanceTimersByTimeAsync(COMPACTION_TIMEOUT_MS);
     expect(await outcome).toEqual({
       ok: false,
-      error: 'The session was not compacted, so the message was not sent again.',
+      error: 'Compaction is taking long; it goes on in OpenCode.',
     });
     expect(calls).toEqual([['compact', 'ses_a']]);
   });
@@ -845,6 +845,152 @@ describe('ChatActionRunner', () => {
         ok: false,
         error: 'Not connected to OpenCode.',
       });
+    });
+  });
+
+  describe('Compact (SPEC-SES-02, FR-SES-06)', () => {
+    it('compacts an idle session, answers once the compaction ended, and is quiet about it', async () => {
+      history();
+      const outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([['compact', 'ses_a']]);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'manual' }));
+      expect(store.compacting('ses_a')).toBe(true);
+      store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+      expect(store.compacting('ses_a')).toBe(false);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await outcome).toEqual({ ok: true });
+      // No message is sent: only the compaction.
+      expect(calls).toEqual([['compact', 'ses_a']]);
+    });
+
+    it('works on an empty session, 0 messages', async () => {
+      const outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await outcome).toEqual({ ok: true });
+    });
+
+    it('is refused while the session or one of its subagents works: nothing is sent', async () => {
+      history();
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      const refused = {
+        ok: false,
+        error: 'OpenCode is still working on this session. Wait for it or stop it.',
+      };
+      expect(await actions.compact('ses_a')).toEqual(refused);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+      expect(await actions.compact('ses_a')).toEqual(refused);
+      expect(calls).toEqual([]);
+    });
+
+    it('says so when the compaction fails or is stopped, and when OpenCode refuses it', async () => {
+      history();
+      let outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'manual' }));
+      store.applyEvent(
+        ev('session.compaction.failed', {
+          sessionID: 'ses_a',
+          error: { type: 'compaction.failed', message: 'no summary' },
+        }),
+      );
+      expect(store.compacting('ses_a')).toBe(false);
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await outcome).toEqual({ ok: false, error: 'The session was not compacted.' });
+      outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'manual' }));
+      store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+      // An interrupt ends the execution: the compaction is over for the chat editor too.
+      expect(store.compacting('ses_a')).toBe(false);
+      expect(await outcome).toEqual({ ok: false, error: 'The session was not compacted.' });
+      calls = [];
+      fail.compact = new OpenCodeError(400, 'session.busy', 'busy', undefined);
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error: 'The session was not compacted. OpenCode reported: busy',
+      });
+    });
+
+    it('says so when the session is deleted meanwhile, and when it is not connected', async () => {
+      history();
+      const outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_a' }));
+      expect(await outcome).toEqual({ ok: false, error: 'This session was deleted.' });
+      expect(store.compacting('ses_a')).toBe(false);
+      client = undefined;
+      expect(await actions.compact('ses_a')).toMatchObject({ ok: false });
+    });
+
+    it('one at a time: a second Compact while the first is on its way is refused, and a message waits too', async () => {
+      history();
+      const first = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error: 'A compaction of this session is already on its way.',
+      });
+      expect(await actions.send('ses_a', 'Meanwhile')).toEqual({
+        ok: false,
+        error: 'A compaction of this session is already on its way.',
+      });
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await first).toEqual({ ok: true });
+      expect(calls).toEqual([['compact', 'ses_a']]);
+    });
+
+    it('gives up when the compaction never ends', async () => {
+      history();
+      const outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(COMPACTION_TIMEOUT_MS);
+      // Its own outcome, not "not compacted": the compaction may still end well in OpenCode.
+      expect(await outcome).toEqual({
+        ok: false,
+        error: 'Compaction is taking long; it goes on in OpenCode.',
+      });
+      // The wait is over: the next Compact is not refused as "already on its way".
+      expect(store.compacting('ses_a')).toBe(false);
+    });
+
+    it('shows the message of OpenCode as plain text, and logs only a plain error type', async () => {
+      history();
+      fail.compact = new OpenCodeError(
+        400,
+        'bad [x](command:y)',
+        'busy [x](command:y) $(zap) \u202e',
+        undefined,
+      );
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error:
+          'The session was not compacted. OpenCode reported: busy ［x］(command:y) \\$(zap) \\u{202E}',
+      });
+      expect(warn.mock.calls).toEqual([['Compacting a session failed: Error']]);
+    });
+
+    it('a message during a compaction is told about the compaction, and Compact during a send about the message', async () => {
+      history();
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const sending = actions.send('ses_a', 'First');
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      release();
+      expect(await sending).toEqual({ ok: true });
     });
   });
 });
