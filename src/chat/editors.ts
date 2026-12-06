@@ -12,6 +12,7 @@ import type { Logger } from '../log/logger';
 import type { OpenTarget, SessionOpeners } from '../sessions/actions';
 import type { SessionStore, StoreChange } from '../store/store';
 import { signalLabel } from '../notify/signals';
+import { notifyText } from '../ui/safeText';
 import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
 import type { Decision, ReplyAllOptions, ReplyOptions } from '../permissions/broker';
@@ -25,6 +26,7 @@ import {
   savedDraft,
   savedSessionID,
 } from './checks';
+import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
@@ -182,6 +184,11 @@ export interface ChatEditorDeps {
   approval?: ApprovalControl;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
   tap?: ChatTap;
+  /**
+   * Where the context items the host added are kept (SPEC-CHAT-09, chat/contextGrants.ts): the
+   * workspace state. Without it, in memory.
+   */
+  contextGrants?: GrantPersistence;
 }
 
 /**
@@ -320,8 +327,11 @@ export class ChatEditors implements vscode.Disposable {
   readonly onDidChangeOpenSessions = this.openEmitter.event;
   /** The column of the text editor that was active last: file links open there (SPEC-CHAT-12). */
   private lastTextColumn: vscode.ViewColumn | undefined;
+  /** The context items the host added to each session's chips row: all a send may carry (SPEC-CHAT-09). */
+  private readonly grants: ContextGrants;
 
   constructor(private readonly deps: ChatEditorDeps) {
+    this.grants = new ContextGrants(deps.contextGrants);
     this.disposables.push(
       this.activeEmitter,
       this.openEmitter,
@@ -519,6 +529,8 @@ export class ChatEditors implements vscode.Disposable {
   addContext(sessionID: string, items: readonly ContextItem[], text?: string): boolean {
     const chat = this.panels.get(sessionID);
     if (!chat) return false;
+    // Only what the host adds here may go with a send of this chat editor.
+    this.grants.add(sessionID, items);
     const message: AddContextMessage = {
       type: 'addContext',
       protocol: PROTOCOL,
@@ -1358,7 +1370,20 @@ export class ChatEditors implements vscode.Disposable {
         return;
       case 'send': {
         const { sessionID, text, contextItems } = message;
-        const outcome = await this.act((a) => a.send(sessionID, text, contextItems ?? []));
+        // SPEC-CHAT-09: only items the host added to this chat editor go, by the host's copy; any
+        // other refuses the send (the webview renders model output and cannot pick paths).
+        const granted = this.grants.check(sessionID, contextItems ?? []);
+        if (!granted.ok) {
+          this.deps.logger.debug('Refused a send with a context item the host did not add');
+          const error = t(
+            'The message was not sent: {0} was not added in this chat editor. Remove it and add it again.',
+            notifyText(granted.item.label),
+          );
+          this.postResult(chat, 'send', { ok: false, error });
+          return;
+        }
+        const outcome = await this.act((a) => a.send(sessionID, text, granted.items));
+        if (outcome.ok) this.grants.sent(sessionID, granted.items);
         this.postResult(chat, 'send', outcome, text, undefined, contextItems);
         return;
       }
@@ -1430,8 +1455,9 @@ export class ChatEditors implements vscode.Disposable {
         return;
       }
       case 'stateSaved':
-        // Checked, not kept: nothing on the host reads the view state (VS Code keeps it for the
-        // serializer). The chips come with the send that carries them (SPEC-CHAT-09).
+        // Checked, not kept (VS Code keeps it for the serializer). Its chips only tell which of the
+        // items the host added are still in the row (SPEC-CHAT-09): it never adds one.
+        this.grants.listed(chat.sessionID, message.state.contextItems);
         return;
       case 'resolvePaths':
         // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).

@@ -175,6 +175,12 @@ export function activate(context: vscode.ExtensionContext): void {
     forms,
     approval,
     tap: protocolLog,
+    contextGrants: {
+      load: () => workspaceState.get(WORKSPACE_STATE.contextGrants),
+      save: (all) => {
+        void workspaceState.update(WORKSPACE_STATE.contextGrants, all);
+      },
+    },
   });
   // Since when a session waits, for the Quick Pick's order (SPEC-SES-04): updated when a wait can start or end.
   const waits = new WaitClock();

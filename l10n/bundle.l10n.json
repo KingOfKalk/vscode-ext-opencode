@@ -388,7 +388,7 @@
   "{0} is larger than {1} MB. Send some lines of it instead.": "{0} is larger than {1} MB. Send some lines of it instead.",
   "{0} has more than {1} entries. Send a folder inside it instead.": "{0} has more than {1} entries. Send a folder inside it instead.",
   "The files of this message are larger than {0} MB together. Remove some of them.": "The files of this message are larger than {0} MB together. Remove some of them.",
-  "The message with the unsaved files as text is too long: {0} characters at most.": "The message with the unsaved files as text is too long: {0} characters at most.",
+  "The message with the lines and unsaved files as text is too long: {0} characters at most.": "The message with the lines and unsaved files as text is too long: {0} characters at most.",
   "{0} items were not added. The first: {1}": "{0} items were not added. The first: {1}",
   "At most {0} context items go with one message; {1} were not added.": "At most {0} context items go with one message; {1} were not added.",
   "Only files on disk can be sent to OpenCode. Save this one first.": "Only files on disk can be sent to OpenCode. Save this one first.",
@@ -417,5 +417,8 @@
   "{0} context items added": "{0} context items added",
   "Compaction is taking long; it goes on in OpenCode.": "Compaction is taking long; it goes on in OpenCode.",
   "Compacted.": "Compacted.",
-  "Not compacted.": "Not compacted."
+  "Not compacted.": "Not compacted.",
+  "{0} cannot be read as text.": "{0} cannot be read as text.",
+  "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.": "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.",
+  "The workspace has no files to add.": "The workspace has no files to add."
 }

@@ -78,7 +78,8 @@ export function relativeLabel(path: string): string {
   );
   for (const folder of folders) {
     const relative = nodePath.relative(folder.uri.fsPath, path);
-    if (relative.startsWith('..') || nodePath.isAbsolute(relative)) continue;
+    // The folder itself, or a path in it (`..name` is a name in it, `../x` is outside).
+    if (relative !== '' && !isInside(nodePath, folder.uri.fsPath, path)) continue;
     const parts = relative === '' ? [] : relative.split(nodePath.sep);
     if (folders.length > 1 || parts.length === 0) parts.unshift(folder.name);
     return parts.join('/');
@@ -86,10 +87,18 @@ export function relativeLabel(path: string): string {
   return path;
 }
 
+/** The open document of a file on this computer, if there is one. */
+function openDocument(path: string): vscode.TextDocument | undefined {
+  return vscode.workspace.textDocuments.find(
+    (document) =>
+      !document.isClosed && document.uri.scheme === 'file' && samePath(document.uri.fsPath, path),
+  );
+}
+
 /**
  * The checks of chat/context.ts on this computer: the resolver of the clickable file paths over the
  * workspace folders (one per host, so its caches last one command or one send), `stat`, `opendir`,
- * and the editors with unsaved changes.
+ * and the documents. Everything but `check` gets only the paths `check` returned.
  */
 export function contextHost(): ContextHost {
   let resolver: FileResolver | undefined;
@@ -101,27 +110,28 @@ export function contextHost(): ContextHost {
     size: async (path) => (await stat(path)).size,
     entries: async (path, max) => {
       let count = 0;
+      let bytes = 0;
       const dir = await opendir(path);
       try {
         for await (const entry of dir) {
-          void entry;
           count++;
           if (count > max) break;
+          bytes += Buffer.byteLength(entry.name, 'utf8') + 1;
         }
       } finally {
         await dir.close().catch(() => undefined);
       }
-      return count;
+      return { count, bytes };
     },
-    unsaved: (path) =>
-      vscode.workspace.textDocuments
-        .find(
-          (document) =>
-            document.isDirty &&
-            document.uri.scheme === 'file' &&
-            samePath(document.uri.fsPath, path),
-        )
-        ?.getText(),
+    unsaved: (path) => {
+      const document = openDocument(path);
+      return document?.isDirty ? document.getText() : undefined;
+    },
+    text: async (path) => {
+      const document =
+        openDocument(path) ?? (await vscode.workspace.openTextDocument(vscode.Uri.file(path)));
+      return document.getText();
+    },
     relative: relativeLabel,
     t,
   };
@@ -146,37 +156,43 @@ interface GitExtension {
 }
 
 /**
- * The paths the repository's ignore rules match (FR-CTX-07), asked of the built-in Git extension
- * (`Repository.checkIgnore`). Without it, outside a repository, on an error or after
- * `IGNORE_CHECK_TIMEOUT_MS`: none. No `git` process of our own: the Git extension honours Workspace
- * Trust, and a `git` run in an untrusted repository can run its configured commands.
+ * The answers of the Git extension's `Repository.checkIgnore` for `paths`, by repository. A folder
+ * is asked by its path as it is: `git check-ignore` looks up whether it is a folder itself, so a rule
+ * for folders only (`build/`) matches it.
+ */
+async function askGit(paths: readonly string[]): Promise<Set<string>[]> {
+  const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+  if (!extension) return [];
+  const exports = extension.isActive ? extension.exports : await extension.activate();
+  const api = exports.getAPI(1);
+  const byRepository = new Map<GitRepository, string[]>();
+  for (const path of paths) {
+    const repository = api.getRepository(vscode.Uri.file(path));
+    if (repository) byRepository.set(repository, [...(byRepository.get(repository) ?? []), path]);
+  }
+  return Promise.all(
+    [...byRepository].map(([repository, list]) =>
+      repository.checkIgnore(list).catch(() => new Set<string>()),
+    ),
+  );
+}
+
+/**
+ * The paths the repository's ignore rules match (FR-CTX-07), asked of the built-in Git extension.
+ * Without it, outside a repository, on an error or after `IGNORE_CHECK_TIMEOUT_MS` (activating the
+ * extension and finding the repositories included): none. No `git` process of our own: the Git
+ * extension honours Workspace Trust, and a `git` run in an untrusted repository can run its
+ * configured commands.
  */
 async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
   const found = new Set<string>();
   if (paths.length === 0) return found;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<Set<string>[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), IGNORE_CHECK_TIMEOUT_MS);
+  });
   try {
-    const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
-    if (!extension) return found;
-    const exports = extension.isActive ? extension.exports : await extension.activate();
-    const api = exports.getAPI(1);
-    const byRepository = new Map<GitRepository, string[]>();
-    for (const path of paths) {
-      const repository = api.getRepository(vscode.Uri.file(path));
-      if (repository) byRepository.set(repository, [...(byRepository.get(repository) ?? []), path]);
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<Set<string>[]>((resolve) => {
-      timer = setTimeout(() => resolve([]), IGNORE_CHECK_TIMEOUT_MS);
-    });
-    const answers = await Promise.race([
-      Promise.all(
-        [...byRepository].map(([repository, list]) =>
-          repository.checkIgnore(list).catch(() => new Set<string>()),
-        ),
-      ),
-      timeout,
-    ]);
-    clearTimeout(timer);
+    const answers = await Promise.race([askGit(paths), timeout]);
     for (const answer of answers) {
       for (const path of answer) {
         const asked = paths.find((each) => samePath(each, path));
@@ -185,6 +201,8 @@ async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
     }
   } catch {
     // No ignore check: the chips go without the badge.
+  } finally {
+    clearTimeout(timer);
   }
   return found;
 }
@@ -210,9 +228,9 @@ async function markIgnored(items: ContextItem[]): Promise<ContextItem[]> {
 async function deliver(
   deps: ContextCommandDeps,
   candidates: readonly ContextCandidate[],
-  options: { target?: string; text?: string } = {},
+  options: { target?: string; text?: string; host?: ContextHost } = {},
 ): Promise<void> {
-  const host = contextHost();
+  const host = options.host ?? contextHost();
   const checked = await Promise.all(
     candidates.slice(0, MAX_CONTEXT_ITEMS).map((candidate) => contextItemFor(candidate, host)),
   );
@@ -308,23 +326,23 @@ async function sendResources(deps: ContextCommandDeps, uri: unknown, uris: unkno
     );
   }
   if (files.length === 0) return;
+  // Folder or file, as the resolver finds it: nothing is asked of the file system for a path
+  // before the resolver walked it, so a path outside the workspace (a UNC path, a link to a share)
+  // is never touched. One that is neither is checked as a file, which refuses it.
+  const host = contextHost();
   const candidates = await Promise.all(
     files.slice(0, MAX_CONTEXT_ITEMS).map(async (each): Promise<ContextCandidate> => {
-      const type = await Promise.resolve(vscode.workspace.fs.stat(each)).then(
-        (found) => found.type,
-        () => vscode.FileType.Unknown,
-      );
-      return {
-        kind: (type & vscode.FileType.Directory) !== 0 ? 'folder' : 'file',
-        path: each.fsPath,
-      };
+      const path = each.fsPath;
+      const isFile = (await host.check(path, 'file')) !== undefined;
+      const isFolder = !isFile && (await host.check(path, 'folder')) !== undefined;
+      return { kind: isFolder ? 'folder' : 'file', path };
     }),
   );
   // Past the limit they are only counted (deliver says how many did not go).
   const rest = files
     .slice(MAX_CONTEXT_ITEMS)
     .map((each) => ({ kind: 'file' as const, path: each.fsPath }));
-  await deliver(deps, [...candidates, ...rest]);
+  await deliver(deps, [...candidates, ...rest], { host });
 }
 
 function activeDocumentUris(): vscode.Uri[] {
@@ -545,6 +563,11 @@ function pathEntry(candidate: ContextCandidate): PathEntry {
 async function pickFiles(): Promise<ContextCandidate[]> {
   const found = await vscode.workspace.findFiles('**/*', undefined, MAX_PICK_FILES + 1);
   const files = found.filter((uri) => uri.scheme === 'file').slice(0, MAX_PICK_FILES);
+  // 0 files (an empty workspace, or none open): no empty Quick Pick.
+  if (files.length === 0) {
+    void vscode.window.showInformationMessage(t('The workspace has no files to add.'));
+    return [];
+  }
   const roots = workspaceFolders();
   const folders = new Set<string>();
   for (const file of files) {

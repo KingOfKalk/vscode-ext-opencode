@@ -1,6 +1,8 @@
 // A small stand-in for the `vscode` module, for unit tests of the VS Code side (host.ts). Only
 // what host.ts uses; vitest.config.mjs maps `vscode` to this file. Tests read and reset `mock`.
 
+import { readFileSync } from 'node:fs';
+
 export interface FakeChannel {
   name: string;
   /** `[level] message` per call. */
@@ -239,6 +241,10 @@ export const mock = {
   directories: new Set<string>(),
   /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
   gitIgnored: undefined as Set<string> | undefined,
+  /** The Git extension is not active and its activation never ends (#168: the 3 s cap). */
+  gitHangs: false,
+  /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
+  openedFiles: [] as string[],
   codeActionProviders: [] as { selector: unknown; provider: unknown; metadata: unknown }[],
   /** Listeners of `window.onDidChangeActiveTextEditor`. */
   activeEditorChanged: new EventEmitter<{ viewColumn?: number } | undefined>(),
@@ -255,6 +261,8 @@ export const mock = {
     mock.files = [];
     mock.directories.clear();
     mock.gitIgnored = undefined;
+    mock.gitHangs = false;
+    mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.groups = [1];
     mock.activeEditorChanged.dispose();
@@ -462,7 +470,22 @@ export const workspace = {
     get: <T>(key: string, defaultValue: T): T =>
       mock.settings.has(key) ? (mock.settings.get(key) as T) : defaultValue,
   }),
-  openTextDocument: (options: { language?: string; content?: string }) => {
+  openTextDocument: (options: { language?: string; content?: string } | Uri) => {
+    if (options instanceof Uri) {
+      // A file by its URI: read from disk, as VS Code does; one that is missing fails.
+      mock.openedFiles.push(options.fsPath);
+      try {
+        const text = readFileSync(options.fsPath, 'utf8');
+        return Promise.resolve({
+          uri: options,
+          isDirty: false,
+          isClosed: false,
+          getText: () => text,
+        });
+      } catch (error) {
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
     mock.documents.push(options);
     return Promise.resolve(options);
   },
@@ -495,6 +518,9 @@ export const languages = {
 export const extensions = {
   getExtension: (id: string) => {
     const ignored = mock.gitIgnored;
+    if (id === 'vscode.git' && mock.gitHangs) {
+      return { isActive: false, exports: undefined, activate: () => new Promise(() => undefined) };
+    }
     if (id !== 'vscode.git' || !ignored) return undefined;
     const repository = {
       checkIgnore: (paths: string[]) =>

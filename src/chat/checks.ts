@@ -193,7 +193,8 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       ) {
         return undefined;
       }
-      // SPEC-CHAT-09: all of them items, or the send is none.
+      // SPEC-CHAT-09: all of them items, or the send is none. Their shape only: the host sends only
+      // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
       const items = sentContextItems(raw.contextItems);
       if (!items) return undefined;
       return items.length > 0

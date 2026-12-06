@@ -388,7 +388,7 @@
   "{0} is larger than {1} MB. Send some lines of it instead.": "{0} ist größer als {1} MB. Senden Sie stattdessen einige Zeilen daraus.",
   "{0} has more than {1} entries. Send a folder inside it instead.": "{0} hat mehr als {1} Einträge. Senden Sie stattdessen einen Ordner darin.",
   "The files of this message are larger than {0} MB together. Remove some of them.": "Die Dateien dieser Nachricht sind zusammen größer als {0} MB. Entfernen Sie einige davon.",
-  "The message with the unsaved files as text is too long: {0} characters at most.": "Die Nachricht mit den ungespeicherten Dateien als Text ist zu lang: höchstens {0} Zeichen.",
+  "The message with the lines and unsaved files as text is too long: {0} characters at most.": "Die Nachricht mit den Zeilen und ungespeicherten Dateien als Text ist zu lang: höchstens {0} Zeichen.",
   "{0} items were not added. The first: {1}": "{0} Elemente wurden nicht hinzugefügt. Das erste: {1}",
   "At most {0} context items go with one message; {1} were not added.": "Eine Nachricht nimmt höchstens {0} Kontextelemente mit; {1} wurden nicht hinzugefügt.",
   "Only files on disk can be sent to OpenCode. Save this one first.": "Nur Dateien auf dem Datenträger können an OpenCode gesendet werden. Speichern Sie diese zuerst.",
@@ -417,5 +417,8 @@
   "{0} context items added": "{0} Kontextelemente hinzugefügt",
   "Compaction is taking long; it goes on in OpenCode.": "Das Komprimieren dauert lange; es läuft in OpenCode weiter.",
   "Compacted.": "Komprimiert.",
-  "Not compacted.": "Nicht komprimiert."
+  "Not compacted.": "Nicht komprimiert.",
+  "{0} cannot be read as text.": "{0} kann nicht als Text gelesen werden.",
+  "The message was not sent: {0} was not added in this chat editor. Remove it and add it again.": "Die Nachricht wurde nicht gesendet: {0} wurde nicht in diesem Chat-Editor hinzugefügt. Entfernen Sie es und fügen Sie es erneut hinzu.",
+  "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen."
 }

@@ -10,6 +10,7 @@ import {
   type ContextTargets,
   FixWithOpenCodeProvider,
   fixText,
+  IGNORE_CHECK_TIMEOUT_MS,
   MAX_FIX_DIAGNOSTICS,
   MAX_FIX_MESSAGE_LENGTH,
   registerContextCommands,
@@ -23,6 +24,7 @@ import {
   type FakeTextEditor,
   mock,
   Uri,
+  workspace as vscodeWorkspace,
 } from './vscode-mock';
 
 const run = (command: string, ...args: unknown[]) => {
@@ -476,6 +478,93 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       chats.active = 'ses_a';
       await run(COMMANDS.chatAddContext);
       expect(added()).toEqual([]);
+    });
+  });
+
+  describe('security review fixes (#168)', () => {
+    it('takes file or folder from the resolver, never from a stat of the URI: UNC paths and links to a share are refused untouched', async () => {
+      const stat = vi.spyOn(vscodeWorkspace.fs, 'stat');
+      symlinkSync('//server/share/notes', file('share-link'));
+      await run(COMMANDS.sendToOpenCode, undefined, [
+        Uri.file(file('src')),
+        Uri.file('//server/share/a.ts'),
+        Uri.file('\\\\server\\share\\a.ts'),
+        Uri.file(file('share-link')),
+        Uri.file(path.join(outside, 'secret.txt')),
+      ]);
+      expect(stat).not.toHaveBeenCalled();
+      expect(added()[0]?.[1]).toEqual([{ kind: 'folder', uri: uriOf(file('src')), label: 'src/' }]);
+      expect(warnings()).toEqual([
+        expect.stringMatching(
+          /^4 items were not added\. The first: .* is no file or folder in the workspace/,
+        ),
+      ]);
+      // No document of a refused path is opened either.
+      expect(mock.openedFiles).toEqual([]);
+    });
+
+    it('measures a selection by its lines: lines 3 to 10 of a 2 MB saved file are added', async () => {
+      const big = file('big.log');
+      const text = Array.from(
+        { length: 40_000 },
+        (_, index) => `${String(index + 1)} ${'x'.repeat(50)}`,
+      ).join('\n');
+      writeFileSync(big, text);
+      mock.activeTextEditor = editor(big, [selection(2, 0, 10, 0)]);
+      mock.textDocuments = [
+        { uri: Uri.file(big), isDirty: false, isClosed: false, getText: () => text },
+      ];
+      await run(COMMANDS.sendSelection);
+      expect(added()[0]?.[1]).toEqual([
+        { kind: 'selection', uri: uriOf(big), label: 'big.log', start: 3, end: 10 },
+      ]);
+      expect(warnings()).toEqual([]);
+      // Not open: VS Code opens the checked file as a document.
+      mock.textDocuments = [];
+      await run(COMMANDS.sendSelection);
+      expect(mock.openedFiles).toEqual([big]);
+      expect(added()).toHaveLength(2);
+      // The whole file is still refused.
+      mock.notifications.length = 0;
+      await run(COMMANDS.sendToOpenCode, Uri.file(big));
+      expect(warnings()).toEqual(['big.log is larger than 1 MB. Send some lines of it instead.']);
+    });
+
+    it('the ignore check gives up after 3 s, also while the Git extension activates', async () => {
+      mock.gitHangs = true;
+      const started = Date.now();
+      await run(COMMANDS.sendToOpenCode, Uri.file(file('src', 'a.ts')));
+      expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
+      expect(added()[0]?.[1]).toEqual([
+        { kind: 'file', uri: uriOf(file('src', 'a.ts')), label: 'src/a.ts' },
+      ]);
+    }, 15_000);
+
+    it('marks an ignored folder: it is asked by its path, Git finds it is a folder', async () => {
+      mock.gitIgnored = new Set([file('src')]);
+      await run(COMMANDS.sendToOpenCode, Uri.file(file('src')));
+      expect(added()[0]?.[1]).toEqual([
+        { kind: 'folder', uri: uriOf(file('src')), label: 'src/', ignored: true },
+      ]);
+    });
+
+    it('"Files and Folders..." with 0 files says so instead of an empty Quick Pick', async () => {
+      chats.active = 'ses_a';
+      mock.files = [];
+      mock.pick = (items) => items[0];
+      await run(COMMANDS.chatAddContext);
+      expect(mock.quickPicks).toHaveLength(1);
+      expect(mock.notifications).toContainEqual(
+        expect.objectContaining({ kind: 'info', message: 'The workspace has no files to add.' }),
+      );
+      expect(added()).toEqual([]);
+    });
+
+    it('labels a name that starts with .. inside the workspace by its relative path', () => {
+      expect(relativeLabel(file('..hidden.ts'))).toBe('..hidden.ts');
+      expect(relativeLabel(file('src', '..', '..', 'outside', 'x.ts'))).toBe(
+        path.join(root, 'outside', 'x.ts'),
+      );
     });
   });
 });

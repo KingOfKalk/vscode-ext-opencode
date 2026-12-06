@@ -254,6 +254,12 @@ export const WORKSPACE_STATE = {
    * Session IDs and times only.
    */
   interruptedSessions: 'opencode.interruptedSessions',
+  /**
+   * The context items the host added to the chips row of each chat editor (SPEC-CHAT-09,
+   * chat/contextGrants.ts): all a send may carry, so the chips restored after a reload still send.
+   * Session IDs and items (checked paths as `file:` URIs), capped.
+   */
+  contextGrants: 'opencode.chat.contextGrants',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */
