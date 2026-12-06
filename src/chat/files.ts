@@ -87,6 +87,25 @@ export interface CheckedPath {
   targetRelative: string;
 }
 
+/**
+ * The paths of a checked path that the ignore rules are asked about (FR-CTX-07, #169): only paths
+ * without a link above them, as `git check-ignore` fails for a path beyond a link ("is beyond a
+ * symbolic link"), and with it every path asked with it. The target the links lead to (the walk
+ * ends at a path without links), and the path itself when its folder has none: no link at all, or
+ * the last segment is one (`notes.txt` -> `.env`), whose own name the rules may match. A path beyond
+ * a link (`link/a.ts`) is judged by its target only. A folder whose written path differs from where
+ * the walk went has a link in it (equal would need a link to itself, which the walk refuses).
+ */
+export function ignoreCheckPaths(
+  found: Pick<CheckedPath, 'path' | 'target'>,
+  path: Pick<PathApi, 'dirname'> = nodePath,
+): string[] {
+  if (found.path === found.target) return [found.path];
+  return path.dirname(found.path) === path.dirname(found.target)
+    ? [found.target, found.path]
+    : [found.target];
+}
+
 type PathApi = Pick<typeof nodePath, 'dirname' | 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
 
 /** A relative path with `/` between its segments. */

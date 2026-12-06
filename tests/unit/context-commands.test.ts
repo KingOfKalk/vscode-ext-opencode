@@ -12,6 +12,7 @@ import {
   contextHost,
   FixWithOpenCodeProvider,
   fixText,
+  forgetIgnoreFailures,
   IGNORE_CHECK_TIMEOUT_MS,
   MAX_FIX_DIAGNOSTICS,
   MAX_FIX_MESSAGE_LENGTH,
@@ -111,6 +112,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
 
   beforeEach(() => {
     mock.reset();
+    forgetIgnoreFailures();
     fsCalls.length = 0;
     root = realpathSync(mkdtempSync(path.join(tmpdir(), 'oc-context-')));
     work = path.join(root, 'work');
@@ -335,6 +337,24 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
         ]);
       }
       expect(added()).toHaveLength(1);
+    });
+
+    it('a file beyond a linked folder, with an ignored file: both badged, Git asked nothing beyond the link (#169)', async () => {
+      symlinkSync(file('src'), file('lnk'));
+      mock.gitIgnored = new Set([file('src', 'a.ts'), file('.env')]);
+      // As `git check-ignore`: a batch with a path beyond a link fails as a whole.
+      const beyond = `${file('lnk')}${path.sep}`;
+      mock.gitRefuses = (asked) => asked.startsWith(beyond);
+      await run(COMMANDS.sendToOpenCode, undefined, [
+        Uri.file(file('lnk', 'a.ts')),
+        Uri.file(file('.env')),
+      ]);
+      expect(added()[0]?.[1]).toEqual([
+        { kind: 'file', uri: uriOf(file('lnk', 'a.ts')), label: 'lnk/a.ts', ignored: true },
+        { kind: 'file', uri: uriOf(file('.env')), label: '.env', ignored: true },
+      ]);
+      expect(mock.gitAsked.flat().filter((asked) => asked.startsWith(beyond))).toEqual([]);
+      expect(mock.gitAsked).toHaveLength(1);
     });
 
     it('checks at most 100 of a very large selection and says how many did not go', async () => {

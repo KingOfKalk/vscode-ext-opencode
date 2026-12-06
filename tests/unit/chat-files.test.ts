@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  type CheckedPath,
   type FileKind,
   FileResolver,
   type FileSystem,
+  ignoreCheckPaths,
   inGitFolder,
   isDeviceName,
   isInside,
@@ -335,6 +337,27 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     expect(await resolver.check(path.join(work, 'cfg', 'config'), 'file')).toBe(
       path.join(work, 'cfg', 'config'),
     );
+  });
+
+  it('ignoreCheckPaths: the paths of what locate found that have no link above them (#169)', async () => {
+    mkdirSync(path.join(work, 'real'));
+    writeFileSync(path.join(work, 'real', 'a.ts'), '');
+    symlinkSync(path.join(work, 'real'), path.join(work, 'lnk'));
+    symlinkSync(path.join(work, '.env'), path.join(work, 'notes.txt'));
+    const resolver = new FileResolver({ folders: [work] });
+    const asked = async (written: string) =>
+      ignoreCheckPaths((await resolver.locate(written, 'file')) as CheckedPath);
+    // No link: the path.
+    expect(await asked(path.join(work, 'src', 'app.ts'))).toEqual([
+      path.join(work, 'src', 'app.ts'),
+    ]);
+    // The last segment is a link: its target and the link itself.
+    expect(await asked(path.join(work, 'notes.txt'))).toEqual([
+      path.join(work, '.env'),
+      path.join(work, 'notes.txt'),
+    ]);
+    // Beyond a link (`git check-ignore` fails for it): the target only.
+    expect(await asked(path.join(work, 'lnk', 'a.ts'))).toEqual([path.join(work, 'real', 'a.ts')]);
   });
 
   it('locate in a workspace folder that is a link: the target by the folder as VS Code shows it', async () => {

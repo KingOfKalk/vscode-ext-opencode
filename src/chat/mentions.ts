@@ -18,9 +18,11 @@
 //    The patterns come from settings a cloned repository can bring, so they are matched with
 //    bounded work and capped (`globMatcher`).
 // 3. Ignored: the repository's ignore rules, asked of the Git extension (as the chips' badge,
-//    FR-CTX-07); an answer is kept until a `.gitignore` changes. A path Git gives no answer for (not
-//    ready yet, no repository, its time-out, an error) counts as not ignored for that answer only;
-//    nothing is kept for it, so the next query asks again.
+//    FR-CTX-07) after rule 4, about paths without a link above them (files.ts `ignoreCheckPaths`);
+//    an answer is kept until a `.gitignore` changes. A path Git gives no answer for (not ready yet,
+//    no repository, its time-out, an error) counts as not ignored for that answer only; nothing is
+//    kept for it here (contextCommands.ts `ignoreStatus` does not ask Git again about a path that
+//    failed for 30 s).
 // 4. Confined: the resolver of the clickable file paths (chat/files.ts) finds it in a workspace
 //    folder as a file or a folder, walked from the folder's real path, a link followed only to a
 //    target in a workspace folder. A file behind a link out of the workspace is never named. A path
@@ -51,7 +53,7 @@ import {
   type ViewMention,
 } from './protocol';
 import { escapeHidden, hasHidden } from '../ui/safeText';
-import type { CheckedPath } from './files';
+import { type CheckedPath, ignoreCheckPaths } from './files';
 
 /** The index holds at most this many files; past it the finder of OpenCode answers. */
 export const MAX_INDEX_FILES = 50_000;
@@ -67,6 +69,12 @@ export const MAX_MENTION_CANDIDATES = 200;
 
 /** Each group gets at least this many of its matches. */
 export const MIN_GROUP_RESULTS = 25;
+
+/**
+ * A search that has not ended after this long is given up (`MentionSession`): longer than the
+ * listing's wait and a few ignore checks of 3 s together, so only a search that hangs reaches it.
+ */
+export const MENTION_SEARCH_TIMEOUT_MS = 30_000;
 
 /** How many answers of a chat editor a pick may name: the newest ones. */
 export const MAX_KEPT_ANSWERS = 4;
@@ -221,6 +229,25 @@ export const MAX_EXCLUDE_PATTERN_LENGTH = 256;
 /** An exclude pattern whose braces make more alternatives than this hides nothing. */
 export const MAX_GLOB_ALTERNATIVES = 32;
 
+/**
+ * At most this many globs are tested: the brace alternatives of all patterns together, each once.
+ * The pattern that would go past it hides nothing, nor does any pattern after it.
+ */
+export const MAX_EXCLUDE_GLOBS = 256;
+
+/** The globs tested have at most this many characters together; past it as `MAX_EXCLUDE_GLOBS`. */
+export const MAX_EXCLUDE_GLOB_TEXT = 8192;
+
+/**
+ * The work of one step of the exclude test (all globs against one segment of a path, in character
+ * comparisons) is capped at this; past it the test gives up on that segment: it hides nothing, nor
+ * anything below it. Real patterns stay far below it (a step costs about the patterns' length).
+ */
+export const MAX_EXCLUDE_STEP_WORK = 10_000;
+
+/** The exclude test keeps what it found for at most this many folders, then starts again. */
+export const MAX_EXCLUDE_FOLDERS = 4096;
+
 /** One character of a segment pattern: itself, `?`, or `[...]`. */
 type GlobChar =
   | { kind: 'char'; char: string }
@@ -230,17 +257,39 @@ type GlobChar =
 /** A segment pattern: its characters, `*` (a run of `*` is one) as `star`. */
 type GlobToken = GlobChar | { kind: 'star' };
 
-/** One segment of a glob: `**` (any number of segments), a plain name, or a pattern. */
-type GlobSegment =
-  { kind: 'globstar' } | { kind: 'name'; name: string } | { kind: 'tokens'; tokens: GlobToken[] };
+/**
+ * The characters between two `*` of a segment pattern: as text if they are plain characters (then
+ * found with `indexOf`), else as characters to compare one by one.
+ */
+interface GlobPiece {
+  chars: GlobChar[];
+  text: string | undefined;
+}
 
 /**
- * The alternatives of a glob's braces (`{a,b}c` is `ac` and `bc`, nested braces too); undefined for
- * an open brace or more than `MAX_GLOB_ALTERNATIVES` alternatives. Each step replaces one text by
- * its alternatives, so the count only grows: past the cap it stops.
+ * A segment pattern as its pieces between the `*`: without a `*` one piece, which is the whole
+ * name; with `*` the first piece starts the name, the last ends it, and the ones between come in
+ * order, each found as early as it can be (which finds a match whenever there is one).
+ */
+interface SegmentPattern {
+  pieces: GlobPiece[];
+  stars: boolean;
+}
+
+/** One segment of a glob: `**` (any number of segments), a plain name, or a pattern. */
+type GlobSegment =
+  | { kind: 'globstar' }
+  | { kind: 'name'; name: string }
+  | { kind: 'pattern'; pattern: SegmentPattern };
+
+/**
+ * The alternatives of a glob's braces (`{a,b}c` is `ac` and `bc`, nested braces too), each once;
+ * undefined for an open brace or more than `MAX_GLOB_ALTERNATIVES` alternatives. Each step replaces
+ * one text by its alternatives, so the count only grows: past the cap it stops.
  */
 export function braceAlternatives(glob: string): string[] | undefined {
-  const done: string[] = [];
+  const done = new Set<string>();
+  const seen = new Set([glob]);
   const todo = [glob];
   while (todo.length > 0) {
     const text = todo.pop() as string;
@@ -263,18 +312,21 @@ export function braceAlternatives(glob: string): string[] | undefined {
     }
     if (depth > 0) return undefined;
     if (close < 0) {
-      done.push(text);
+      done.add(text);
       continue;
     }
     const before = text.slice(0, open);
     const after = text.slice(close + 1);
     const bounds = [open, ...commas, close];
     for (let part = 0; part + 1 < bounds.length; part++) {
-      todo.push(`${before}${text.slice((bounds[part] as number) + 1, bounds[part + 1])}${after}`);
+      const alternative = `${before}${text.slice((bounds[part] as number) + 1, bounds[part + 1])}${after}`;
+      if (seen.has(alternative)) continue;
+      seen.add(alternative);
+      todo.push(alternative);
     }
-    if (done.length + todo.length > MAX_GLOB_ALTERNATIVES) return undefined;
+    if (done.size + todo.length > MAX_GLOB_ALTERNATIVES) return undefined;
   }
-  return done;
+  return [...done];
 }
 
 /** The tokens of one segment pattern (no `/`, no braces). */
@@ -305,15 +357,52 @@ function segmentTokens(segment: string): GlobToken[] {
   return tokens;
 }
 
-/** One alternative of a glob as its segments; `**` alone in a segment is any number of them. */
-function globSegments(glob: string): GlobSegment[] {
-  return segments(glob).map((segment): GlobSegment => {
-    if (segment === '**') return { kind: 'globstar' };
-    const tokens = segmentTokens(segment);
-    return tokens.every((token) => token.kind === 'char')
-      ? { kind: 'name', name: segment }
-      : { kind: 'tokens', tokens };
+/** The tokens of a segment pattern as its pieces between the `*`. */
+function segmentPattern(tokens: readonly GlobToken[]): SegmentPattern {
+  const pieces: GlobPiece[] = [];
+  let chars: GlobChar[] = [];
+  const piece = () => ({
+    chars,
+    text: chars.every((each) => each.kind === 'char')
+      ? chars.map((each) => (each as { char: string }).char).join('')
+      : undefined,
   });
+  for (const token of tokens) {
+    if (token.kind !== 'star') {
+      chars.push(token);
+      continue;
+    }
+    pieces.push(piece());
+    chars = [];
+  }
+  pieces.push(piece());
+  return { pieces, stars: pieces.length > 1 };
+}
+
+/**
+ * One alternative of a glob as its segments; `**` alone in a segment is any number of them, and a
+ * run of them is one.
+ */
+function globSegments(glob: string): GlobSegment[] {
+  const parsed: GlobSegment[] = [];
+  for (const segment of segments(glob)) {
+    if (segment === '**') {
+      if (parsed.at(-1)?.kind !== 'globstar') parsed.push({ kind: 'globstar' });
+      continue;
+    }
+    const tokens = segmentTokens(segment);
+    parsed.push(
+      tokens.every((token) => token.kind === 'char')
+        ? { kind: 'name', name: segment }
+        : { kind: 'pattern', pattern: segmentPattern(tokens) },
+    );
+  }
+  return parsed;
+}
+
+/** A key of a glob's segments: the same for globs that differ only in `/` or runs of `**`. */
+function globKey(glob: readonly GlobSegment[]): string {
+  return JSON.stringify(glob);
 }
 
 /** Whether one character token matches `char`. */
@@ -325,72 +414,73 @@ function charMatches(token: GlobChar, char: string): boolean {
 }
 
 /**
- * Whether a segment pattern matches a whole name: one pass with one way back to the last `*`, so
- * the work is at most the length of the name times the length of the pattern, never more (no
- * backtracking over several `*`, which made `*a*a*a…c` take exponential time as a RegExp).
+ * The work a step of the exclude test may still do. Once it is spent, every match fails, and the
+ * step gives up (`spent`).
  */
-function segmentMatches(tokens: readonly GlobToken[], name: string): boolean {
-  let token = 0;
-  let at = 0;
-  let star = -1;
-  let starAt = 0;
-  while (at < name.length) {
-    const current = tokens[token];
-    if (
-      current !== undefined &&
-      current.kind !== 'star' &&
-      charMatches(current, name[at] as string)
-    ) {
-      token++;
-      at++;
-    } else if (current?.kind === 'star') {
-      star = token++;
-      starAt = at;
-    } else if (star >= 0) {
-      token = star + 1;
-      at = ++starAt;
-    } else return false;
+class Work {
+  private left = MAX_EXCLUDE_STEP_WORK;
+  get spent(): boolean {
+    return this.left < 0;
   }
-  while (tokens[token]?.kind === 'star') token++;
-  return token === tokens.length;
+  /** Spends `amount`; false once the work is spent. */
+  spend(amount: number): boolean {
+    this.left -= amount;
+    return this.left >= 0;
+  }
+}
+
+/** Whether `piece` matches `name` at `at` (the caller made sure it fits). */
+function pieceAt(piece: GlobPiece, name: string, at: number, work: Work): boolean {
+  if (!work.spend(piece.chars.length)) return false;
+  if (piece.text !== undefined) return name.startsWith(piece.text, at);
+  return piece.chars.every((char, index) => charMatches(char, name[at + index] as string));
+}
+
+/** Where `piece` first matches `name` from `from`, ending by `end`; -1 for nowhere. */
+function pieceFrom(piece: GlobPiece, name: string, from: number, end: number, work: Work): number {
+  const last = end - piece.chars.length;
+  if (last < from) return -1;
+  if (piece.text !== undefined) {
+    if (!work.spend(end - from)) return -1;
+    const found = name.indexOf(piece.text, from);
+    return found >= 0 && found <= last ? found : -1;
+  }
+  for (let at = from; at <= last && !work.spent; at++) {
+    if (pieceAt(piece, name, at, work)) return at;
+  }
+  return -1;
 }
 
 /**
- * Whether a glob's segments match the first segments of a path (one or more): one pass over the
- * path's segments with the set of places in the glob reached so far, so the work is at most the
- * path's segments times the glob's (each match bounded as above).
+ * Whether a segment pattern matches a whole name: the first piece at the start, the last at the
+ * end, the ones between each at the first place it fits. Without regular expressions and without
+ * going back, so the work is at most the name's length times the pattern's (and capped by `work`).
  */
-function prefixMatches(glob: readonly GlobSegment[], parts: readonly string[]): boolean {
-  const size = glob.length;
-  const close = (reached: Uint8Array) => {
-    for (let place = 0; place < size; place++) {
-      if (reached[place] === 1 && glob[place]?.kind === 'globstar') reached[place + 1] = 1;
-    }
-  };
-  let reached = new Uint8Array(size + 1);
-  reached[0] = 1;
-  close(reached);
-  for (const part of parts) {
-    const next = new Uint8Array(size + 1);
-    let any = false;
-    for (let place = 0; place < size; place++) {
-      if (reached[place] !== 1) continue;
-      const segment = glob[place] as GlobSegment;
-      if (segment.kind === 'globstar') next[place] = 1;
-      else if (
-        segment.kind === 'name' ? segment.name === part : segmentMatches(segment.tokens, part)
-      ) {
-        next[place + 1] = 1;
-      } else continue;
-      any = true;
-    }
-    if (!any) return false;
-    close(next);
-    if (next[size] === 1) return true;
-    reached = next;
+function segmentMatches({ pieces, stars }: SegmentPattern, name: string, work: Work): boolean {
+  const first = pieces[0] as GlobPiece;
+  if (!stars) return name.length === first.chars.length && pieceAt(first, name, 0, work);
+  const last = pieces.at(-1) as GlobPiece;
+  const end = name.length - last.chars.length;
+  if (end < first.chars.length || !pieceAt(first, name, 0, work)) return false;
+  if (!pieceAt(last, name, end, work)) return false;
+  let at = first.chars.length;
+  for (let index = 1; index < pieces.length - 1; index++) {
+    const piece = pieces[index] as GlobPiece;
+    const found = pieceFrom(piece, name, at, end, work);
+    if (found < 0) return false;
+    at = found + piece.chars.length;
   }
-  return false;
+  return true;
 }
+
+/** What the exclude test knows after the segments of a folder: hidden, else the places reached. */
+interface GlobState {
+  hidden: boolean;
+  /** The places of the globs reached (indexes into the places of all globs), each once. */
+  live: readonly number[];
+}
+
+const NOTHING_BELOW: GlobState = { hidden: false, live: [] };
 
 /**
  * Glob patterns as `files.exclude` writes them, as one test of a path relative to its workspace
@@ -398,22 +488,127 @@ function prefixMatches(glob: readonly GlobSegment[], parts: readonly string[]): 
  * matches and everything below them. A pattern this cannot read (an open brace) hides nothing.
  *
  * The patterns come from the workspace's settings, which a cloned repository can bring
- * (`.vscode/settings.json`), so the test does bounded work whatever they are: no RegExp, matched one
- * segment at a time (see `segmentMatches`); at most `MAX_EXCLUDE_PATTERNS` patterns of at most
- * `MAX_EXCLUDE_PATTERN_LENGTH` characters and `MAX_GLOB_ALTERNATIVES` alternatives each. Past the
- * caps a pattern hides nothing: the filter is the user's convenience, the hidden, ignored and
- * confined rules do not depend on it.
+ * (`.vscode/settings.json`), with its own file names, so the test does bounded work whatever they
+ * are: no RegExp; all globs advance together one path segment at a time (the places reached in
+ * each glob, each once), and what a folder reached is kept, so the files of a folder cost one step
+ * each (`MAX_EXCLUDE_FOLDERS`); each step's work is capped (`MAX_EXCLUDE_STEP_WORK`). At most
+ * `MAX_EXCLUDE_PATTERNS` patterns of at most `MAX_EXCLUDE_PATTERN_LENGTH` characters and
+ * `MAX_GLOB_ALTERNATIVES` alternatives each are read, and at most `MAX_EXCLUDE_GLOBS` globs of
+ * `MAX_EXCLUDE_GLOB_TEXT` characters together. Past a cap a pattern (or a step) hides nothing: the
+ * filter is the user's convenience, the hidden, ignored and confined rules do not depend on it.
  */
 export function globMatcher(patterns: readonly string[]): (relative: string) => boolean {
-  const globs = patterns.slice(0, MAX_EXCLUDE_PATTERNS).flatMap((pattern) => {
-    if (pattern.length > MAX_EXCLUDE_PATTERN_LENGTH) return [];
+  const globs: GlobSegment[][] = [];
+  const keys = new Set<string>();
+  let text = 0;
+  for (const pattern of patterns.slice(0, MAX_EXCLUDE_PATTERNS)) {
+    if (pattern.length > MAX_EXCLUDE_PATTERN_LENGTH) continue;
     const alternatives = braceAlternatives(pattern.replace(/\\/g, '/').replace(/^\.\//, ''));
-    return (alternatives ?? []).map(globSegments).filter((glob) => glob.length > 0);
-  });
+    if (!alternatives) continue;
+    const fresh = new Map<string, { glob: GlobSegment[]; length: number }>();
+    for (const alternative of alternatives) {
+      const glob = globSegments(alternative);
+      const key = globKey(glob);
+      if (glob.length > 0 && !keys.has(key)) fresh.set(key, { glob, length: alternative.length });
+    }
+    const length = [...fresh.values()].reduce((sum, each) => sum + each.length, 0);
+    // The budget: this pattern and every one after it hide nothing.
+    if (globs.length + fresh.size > MAX_EXCLUDE_GLOBS || text + length > MAX_EXCLUDE_GLOB_TEXT) {
+      break;
+    }
+    text += length;
+    for (const [key, { glob }] of fresh) {
+      keys.add(key);
+      globs.push(glob);
+    }
+  }
   if (globs.length === 0) return () => false;
+
+  // The places of all globs in one list: a glob of n segments has n + 1, the last one its end.
+  const at: (GlobSegment | undefined)[] = [];
+  const starts: number[] = [];
+  for (const glob of globs) {
+    starts.push(at.length);
+    at.push(...glob, undefined);
+  }
+  const marks = new Uint8Array(at.length);
+
+  /** Adds a place and the places a `**` there reaches without a segment; true at a glob's end. */
+  const reach = (place: number, into: number[]): boolean => {
+    let next = place;
+    for (;;) {
+      if (marks[next] === 0) {
+        marks[next] = 1;
+        into.push(next);
+      }
+      const segment = at[next];
+      if (segment === undefined) return true;
+      if (segment.kind !== 'globstar') return false;
+      next++;
+    }
+  };
+  const unmark = (places: readonly number[]) => {
+    for (const place of places) marks[place] = 0;
+  };
+
+  const root: number[] = [];
+  for (const start of starts) reach(start, root);
+  unmark(root);
+  // A glob of `**` alone ends at the start: it hides any path, not the workspace folder.
+  const rootState: GlobState = { hidden: false, live: root.filter((place) => at[place]) };
+
+  /** The state after one more segment. */
+  const step = (state: GlobState, part: string): GlobState => {
+    if (state.hidden || state.live.length === 0) return state.hidden ? state : NOTHING_BELOW;
+    const next: number[] = [];
+    let hidden = false;
+    const work = new Work();
+    for (const place of state.live) {
+      const segment = at[place] as GlobSegment;
+      if (!work.spend(1)) break;
+      if (segment.kind === 'globstar') {
+        // `**` takes this segment and stays.
+        hidden = reach(place, next) || hidden;
+        continue;
+      }
+      const matched =
+        segment.kind === 'name'
+          ? segment.name === part
+          : segmentMatches(segment.pattern, part, work);
+      if (matched) hidden = reach(place + 1, next) || hidden;
+    }
+    unmark(next);
+    // Past the cap the step gives up: it hides nothing, nor anything below it.
+    if (work.spent) return NOTHING_BELOW;
+    return hidden ? { hidden: true, live: [] } : { hidden: false, live: next };
+  };
+
+  /** What the folders reached, by their path relative to the workspace folder. */
+  const folders = new Map<string, GlobState>();
   return (relative) => {
     const parts = segments(relative);
-    return parts.length > 0 && globs.some((glob) => prefixMatches(glob, parts));
+    if (parts.length === 0) return false;
+    const path = parts.join('/');
+    // The ends of the folders above the path, from the outermost.
+    const ends: number[] = [];
+    for (let end = path.indexOf('/'); end >= 0; end = path.indexOf('/', end + 1)) ends.push(end);
+    // The innermost folder already known, else the workspace folder.
+    let depth = ends.length;
+    let state = rootState;
+    for (; depth > 0; depth--) {
+      const known = folders.get(path.slice(0, ends[depth - 1]));
+      if (known) {
+        state = known;
+        break;
+      }
+    }
+    for (; depth < parts.length; depth++) {
+      state = step(state, parts[depth] as string);
+      if (depth === parts.length - 1) break;
+      if (folders.size >= MAX_EXCLUDE_FOLDERS) folders.clear();
+      folders.set(path.slice(0, ends[depth]), state);
+    }
+    return state.hidden;
   };
 }
 
@@ -665,9 +860,14 @@ export class MentionIndex {
   }
 
   /**
-   * Rules 4 and 3 again: the first `max` entries the resolver finds in a workspace folder, in order.
-   * One behind a link is judged by the link and by its target too: a target that is hidden,
-   * excluded or ignored (`notes.txt` -> `.env`, `cfg` -> `.git`) is not offered.
+   * Rules 4 and 3: the first `max` entries the resolver finds in a workspace folder, in order, that
+   * the ignore rules do not match. A target the links on the way lead to that is hidden or excluded
+   * (`notes.txt` -> `.env`, `cfg` -> `.git`) is not offered either.
+   *
+   * Git is asked about paths without a link above them only (files.ts `ignoreCheckPaths`): `git
+   * check-ignore` fails for a path beyond a link, and with it every path asked with it, so one
+   * `link/a.ts` among the candidates would make the ignored `secrets.json` next to it unknown (and
+   * offered).
    */
   private async confined(
     entries: readonly PathEntry[],
@@ -686,14 +886,17 @@ export class MentionIndex {
         slice.map((entry) => check(entry.path, entry.kind).catch(() => undefined)),
       );
       if (signal.aborted) return [];
-      const linked = checked.flatMap((found) =>
-        found !== undefined && found.target !== found.path ? [found.target] : [],
+      const shown = checked.map((found) =>
+        found === undefined || this.hiddenRelative(found.targetRelative) ? undefined : found,
       );
-      const ignored = linked.length > 0 ? await this.ignoredOf(linked) : new Set<string>();
+      const ignored = await this.ignoredOf(
+        shown.flatMap((found) => (found === undefined ? [] : ignoreCheckPaths(found))),
+      );
+      if (signal.aborted) return [];
       slice.forEach((entry, index) => {
-        const found = checked[index];
-        if (found === undefined || this.hiddenRelative(found.targetRelative)) return;
-        if (found.target !== found.path && ignored.has(found.target)) return;
+        const found = shown[index];
+        if (found === undefined || ignoreCheckPaths(found).some((path) => ignored.has(path)))
+          return;
         kept.push(entry);
       });
     }
@@ -721,10 +924,7 @@ export class MentionIndex {
     const candidates =
       fromFinder ?? rank(this.entries(), (entry) => entry.label, query, MAX_MENTION_CANDIDATES);
     if (signal.aborted) return [];
-    const ignored = await this.ignoredOf(candidates.map((entry) => entry.path));
-    if (signal.aborted) return [];
-    const allowed = candidates.filter((entry) => !ignored.has(entry.path));
-    const files = await this.confined(allowed, wanted, signal);
+    const files = await this.confined(candidates, wanted, signal);
     if (signal.aborted) return [];
     const taken = agents.slice(0, MAX_MENTION_RESULTS - files.length);
     return [
@@ -781,6 +981,8 @@ export class MentionSession {
   private waiting: WaitingQuery | undefined;
   private readonly offers = new Map<number, Map<string, MentionTarget>>();
 
+  constructor(private readonly searchTimeoutMs = MENTION_SEARCH_TIMEOUT_MS) {}
+
   /**
    * Answers query `seq` with `search`, or undefined if a newer query came meanwhile (or this one is
    * not newer than the last).
@@ -800,18 +1002,30 @@ export class MentionSession {
     });
   }
 
-  /** Runs the waiting query once no search runs. */
+  /**
+   * Runs the waiting query once no search runs. A search that has not ended after
+   * `searchTimeoutMs` (a file system that hangs) is aborted and given up: the newest query gets no
+   * entries (the popup does not wait for ever), and the next query runs.
+   */
   private next(): void {
     const waiting = this.waiting;
     if (this.running || !waiting) return;
     this.waiting = undefined;
     this.running = true;
-    void this.run(waiting)
-      .then(waiting.answer, () => waiting.answer(undefined))
-      .finally(() => {
-        this.running = false;
-        this.next();
-      });
+    let done = false;
+    const finish = (entries: ViewMention[] | undefined) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      waiting.answer(entries);
+      this.running = false;
+      this.next();
+    };
+    const timer = setTimeout(() => {
+      this.abort?.abort();
+      finish(waiting.seq === this.latest ? [] : undefined);
+    }, this.searchTimeoutMs);
+    void this.run(waiting).then(finish, () => finish(undefined));
   }
 
   private async run({ seq, query, search }: WaitingQuery): Promise<ViewMention[] | undefined> {

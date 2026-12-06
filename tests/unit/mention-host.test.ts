@@ -4,10 +4,16 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiClient } from '../../src/api/client';
 import type { Json } from '../../src/api/json';
-import { IGNORE_CHECK_TIMEOUT_MS } from '../../src/chat/contextCommands';
+import {
+  forgetIgnoreFailures,
+  IGNORE_CHECK_TIMEOUT_MS,
+  IGNORE_FAILURE_RETRY_MS,
+  ignoreStatus,
+  MAX_IGNORE_CHECKS,
+} from '../../src/chat/contextCommands';
 import { finderEntries, MAX_FINDER_PATH_LENGTH, MentionService } from '../../src/chat/mentionHost';
 import type { MentionTarget } from '../../src/chat/mentions';
 import { mock, Uri } from './vscode-mock';
@@ -25,6 +31,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
 
   beforeEach(() => {
     mock.reset();
+    forgetIgnoreFailures();
     root = realpathSync(mkdtempSync(path.join(tmpdir(), 'oc-mentions-')));
     work = path.join(root, 'work');
     mkdirSync(path.join(work, 'src'), { recursive: true });
@@ -54,6 +61,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     service.dispose();
     rmSync(root, { recursive: true, force: true });
   });
@@ -71,16 +79,24 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(mock.gitAsked).toHaveLength(1);
     });
 
-    it('checkIgnore fails: offered, asked again; a later answer applies', async () => {
+    it('checkIgnore fails: offered; not asked again for 30 s, then a later answer applies', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitFails = true;
       expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
-      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
-      expect(mock.gitAsked).toHaveLength(2);
+      // A lasting failure starts no `git` process per keystroke: 10 more queries, no check.
+      for (let count = 0; count < 10; count++) {
+        expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      }
+      expect(mock.gitAsked).toHaveLength(1);
       mock.gitFails = false;
+      vi.setSystemTime(Date.now() + IGNORE_FAILURE_RETRY_MS - 1000);
+      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      expect(mock.gitAsked).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 1000);
       expect(await search('ignored')).toEqual([]);
       expect(await search('ignored')).toEqual([]);
-      expect(mock.gitAsked).toHaveLength(3);
+      expect(mock.gitAsked).toHaveLength(2);
     });
 
     it('no Git extension: nothing is ignored, nothing kept; it is asked again', async () => {
@@ -97,6 +113,94 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       mock.gitHangs = false;
       mock.gitIgnored = new Set([file('ignored.txt')]);
       expect(await search('ignored')).toEqual([]);
+    }, 15_000);
+  });
+
+  describe('the ignore check with a linked folder, failures and a hanging check (review round 2)', () => {
+    it('a linked folder next to an ignored file: that file is not offered, nothing beyond the link is asked', async () => {
+      mkdirSync(file('real'));
+      writeFileSync(file('real', 'data.json'), '{}');
+      writeFileSync(file('secrets.json'), '{}');
+      symlinkSync(file('real'), file('link'));
+      mock.files.push(
+        Uri.file(file('link', 'data.json')),
+        Uri.file(file('real', 'data.json')),
+        Uri.file(file('secrets.json')),
+      );
+      mock.gitIgnored = new Set([file('secrets.json')]);
+      // As `git check-ignore`: a batch with a path beyond a link fails as a whole.
+      const beyond = `${file('link')}${path.sep}`;
+      mock.gitRefuses = (asked) => asked.startsWith(beyond);
+      const found = labels(await search('json'));
+      expect(found).toEqual(expect.arrayContaining(['link/data.json', 'real/data.json']));
+      expect(found).not.toContain('secrets.json');
+      expect(mock.gitAsked.flat().filter((asked) => asked.startsWith(beyond))).toEqual([]);
+      // The answers are kept: the next query asks Git nothing.
+      const calls = mock.gitAsked.length;
+      expect(labels(await search('json'))).not.toContain('secrets.json');
+      expect(mock.gitAsked).toHaveLength(calls);
+    });
+
+    it('a batch with a path Git refuses is asked again by halves: the others get their answers', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const paths = Array.from({ length: 8 }, (_, index) => file(`f${String(index)}.txt`));
+      const refused = paths[2] as string;
+      const ignored = paths[5] as string;
+      mock.gitIgnored = new Set([ignored]);
+      mock.gitRefuses = (asked) => asked === refused;
+      const status = await ignoreStatus(paths);
+      expect([...status.keys()].sort()).toEqual(paths.filter((each) => each !== refused).sort());
+      expect(status.get(ignored)).toBe(true);
+      expect(status.get(paths[0] as string)).toBe(false);
+      // 8 fail; 0-3 fail, 0-1 answer; 2-3 fail, 2 fails, 3 answers; 4-7 answer.
+      expect(mock.gitAsked).toHaveLength(7);
+      // The refused path is not asked again for 30 s.
+      expect((await ignoreStatus([refused])).size).toBe(0);
+      expect(mock.gitAsked).toHaveLength(7);
+      vi.setSystemTime(Date.now() + IGNORE_FAILURE_RETRY_MS);
+      await ignoreStatus([refused]);
+      expect(mock.gitAsked).toHaveLength(8);
+      // 0 paths ask nothing.
+      expect((await ignoreStatus([])).size).toBe(0);
+      expect(mock.gitAsked).toHaveLength(8);
+    });
+
+    it(`Git failing for 200 paths: at most ${String(MAX_IGNORE_CHECKS)} checks, then none for 30 s`, async () => {
+      mock.gitIgnored = new Set();
+      mock.gitFails = true;
+      const many = Array.from({ length: 200 }, (_, index) => file(`m${String(index)}.txt`));
+      expect((await ignoreStatus(many)).size).toBe(0);
+      expect(mock.gitAsked).toHaveLength(MAX_IGNORE_CHECKS);
+      expect((await ignoreStatus(many)).size).toBe(0);
+      expect(mock.gitAsked).toHaveLength(MAX_IGNORE_CHECKS);
+    });
+
+    it('one check per repository at a time; one that hangs starts no second one', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      const [one, two] = await Promise.all([
+        ignoreStatus([file('ignored.txt')]),
+        ignoreStatus([file('src', 'a.ts')]),
+      ]);
+      expect(one.get(file('ignored.txt'))).toBe(true);
+      expect(two.get(file('src', 'a.ts'))).toBe(false);
+      expect(mock.gitAsked).toHaveLength(2);
+      expect(mock.gitMostAtOnce).toBe(1);
+      // A check that hangs: both callers give up after 3 s, the second never starts one.
+      mock.gitCheckHangs = true;
+      const started = Date.now();
+      const hanging = await Promise.all([
+        ignoreStatus([file('x1.txt')]),
+        ignoreStatus([file('x2.txt')]),
+      ]);
+      expect(hanging.map((status) => status.size)).toEqual([0, 0]);
+      expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
+      expect(mock.gitAsked).toHaveLength(3);
+      // While it hangs, a query gives up at once and starts no other check.
+      const again = Date.now();
+      expect((await ignoreStatus([file('x3.txt')])).size).toBe(0);
+      expect(Date.now() - again).toBeLessThan(1000);
+      expect(mock.gitAsked).toHaveLength(3);
+      expect(mock.gitMostAtOnce).toBe(1);
     }, 15_000);
   });
 

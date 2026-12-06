@@ -249,6 +249,16 @@ export const mock = {
   gitFails: false,
   /** The paths `checkIgnore` was asked, one list per call. */
   gitAsked: [] as string[][],
+  /**
+   * `checkIgnore` fails for a batch with a path this says yes to, as `git check-ignore` does for a
+   * path beyond a symbolic link (#169).
+   */
+  gitRefuses: undefined as ((path: string) => boolean) | undefined,
+  /** `checkIgnore` never ends (#169: a `git` process that hangs). */
+  gitCheckHangs: false,
+  /** How many `checkIgnore` calls run now, and the most that ran at once (#169). */
+  gitRunning: 0,
+  gitMostAtOnce: 0,
   /** The Git extension is not active and its activation never ends (#168: the 3 s cap). */
   gitHangs: false,
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
@@ -274,6 +284,11 @@ export const mock = {
     mock.gitNoRepository = false;
     mock.gitFails = false;
     mock.gitAsked = [];
+    mock.gitRefuses = undefined;
+    mock.gitCheckHangs = false;
+    mock.gitRunning = 0;
+    mock.gitMostAtOnce = 0;
+    gitRepository = undefined;
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.groups = [1];
@@ -550,6 +565,9 @@ export const languages = {
   },
 };
 
+/** The repository of the Git extension's stand-in, until `mock.reset`. */
+let gitRepository: { checkIgnore(paths: string[]): Promise<Set<string>> } | undefined;
+
 export const extensions = {
   getExtension: (id: string) => {
     const ignored = mock.gitIgnored;
@@ -557,13 +575,29 @@ export const extensions = {
       return { isActive: false, exports: undefined, activate: () => new Promise(() => undefined) };
     }
     if (id !== 'vscode.git' || !ignored) return undefined;
-    const repository = {
-      checkIgnore: (paths: string[]) => {
+    // One repository, as the Git extension keeps one per folder.
+    gitRepository ??= {
+      checkIgnore: async (paths: string[]) => {
         mock.gitAsked.push([...paths]);
-        if (mock.gitFails) return Promise.reject(new Error('git failed'));
-        return Promise.resolve(new Set(paths.filter((path) => ignored.has(path))));
+        mock.gitRunning++;
+        mock.gitMostAtOnce = Math.max(mock.gitMostAtOnce, mock.gitRunning);
+        try {
+          if (mock.gitCheckHangs) await new Promise(() => undefined);
+          // A `git` process takes a moment: two checks at once overlap.
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          if (mock.gitFails) throw new Error('git failed');
+          const refuses = mock.gitRefuses;
+          if (refuses && paths.some((path) => refuses(path))) {
+            throw new Error('fatal: pathspec is beyond a symbolic link');
+          }
+          const now = mock.gitIgnored ?? new Set<string>();
+          return new Set(paths.filter((path) => now.has(path)));
+        } finally {
+          mock.gitRunning--;
+        }
       },
     };
+    const repository = gitRepository;
     return {
       isActive: true,
       exports: {
