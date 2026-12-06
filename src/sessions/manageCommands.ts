@@ -59,6 +59,9 @@ export const SESSION_ACTIONS: readonly SessionAction[] = [
     label: () => t('Compact'),
     unavailable: (plan) => (plan.busy ? t('Not while the session works') : undefined),
   },
+  // SPEC-PERM-09 (#178): the saved approvals of the project and the grants of this session. Always
+  // offered: without a connection the list still shows the grants and says OpenCode is not connected.
+  { command: COMMANDS.approvalsShow, icon: 'shield', label: () => t('Saved approvals...') },
   { command: COMMANDS.sessionDelete, icon: 'trash', label: () => t('Delete...') },
 ];
 
@@ -248,7 +251,10 @@ async function compact(deps: ManageCommandDeps, target: unknown): Promise<void> 
   else void vscode.window.showErrorMessage(outcome.error);
 }
 
-/** The menu of the chat editor's `...` button (decision 7.1): a Quick Pick of {@link SESSION_ACTIONS}. */
+/**
+ * The menu of the chat editor's `...` button (decision 7.1): a Quick Pick of {@link SESSION_ACTIONS}.
+ * The session ID goes to the chosen command: `opencode.approvals.show` lists for that session.
+ */
 async function showActions(deps: ManageCommandDeps, sessionID: unknown): Promise<void> {
   const id = typeof sessionID === 'string' ? sessionID : deps.activeSessionID();
   const plan = id === undefined ? undefined : deps.manager.plan(id);
