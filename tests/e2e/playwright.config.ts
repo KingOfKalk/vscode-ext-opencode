@@ -1,6 +1,7 @@
 // Playwright (Chromium only) for the E2E tests of the chat editor page (SPEC-DIST-05). Needs
-// `npm run build` first (dist/webview) and a Chromium installed with `npx playwright install
-// chromium`. Output (results, screenshots) goes to e2e-output/, which is not committed.
+// `npm run build` first (dist/webview; the global setup builds dist/webview-e2e, with fake
+// completion sources) and a Chromium installed with `npx playwright install chromium`. Output
+// (results, screenshots) goes to e2e-output/, which is not committed.
 import { defineConfig } from '@playwright/test';
 import { join } from 'node:path';
 
@@ -8,6 +9,8 @@ const OUTPUT = join(__dirname, '..', '..', 'e2e-output');
 
 export default defineConfig({
   testDir: __dirname,
+  // The second bundle, with the fake completion sources (#164).
+  globalSetup: join(__dirname, 'global-setup.ts'),
   testMatch: '*.spec.ts',
   outputDir: join(OUTPUT, 'results'),
   fullyParallel: true,

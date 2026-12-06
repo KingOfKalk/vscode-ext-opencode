@@ -18,6 +18,7 @@ import { chatStrings } from '../../src/chat/strings';
 import { CONTEXT } from '../../src/ids';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 import { start } from '../../src/webview/app';
+import { fakeSources } from './fixtures/completion-sources';
 import { ELEMENT_STATES, type ElementId } from '../../src/webview/elements';
 import { layOut, scrollTo } from './layout';
 
@@ -239,6 +240,16 @@ const expand = (block: string): HostMessage => ({
   block,
 });
 /** Host messages, and what the user does in between. */
+/** Types `text` into the input box: the completion popup of the fake sources opens (#164). */
+const typeInInput = (text: string) => () => {
+  const field = document.querySelector<HTMLTextAreaElement>('[data-oc-id="chat.input"]');
+  if (!field) throw new Error('no input box');
+  field.focus();
+  field.value = text;
+  field.setSelectionRange(text.length, text.length);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
 const FIXTURES: (HostMessage | (() => void))[] = [
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
@@ -440,6 +451,11 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode.
   init({ messages: [], session: session({ approval: 'unattended' }) }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
+  // The completion popup with the fake sources (#164): many entries, groups, none, loading.
+  typeInInput('/500'),
+  typeInInput('Look at @'),
+  typeInInput('/zzz'),
+  typeInInput('/loading'),
   init({ messages: [] }),
   init({ messages: [], session: session({ presence: 'loading' }) }),
   init({ session: session({ presence: 'deleted' }) }),
@@ -462,6 +478,8 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     stop = start(
       { postMessage: () => undefined, getState: () => undefined, setState: () => undefined },
       root,
+      // The release has no completion source: the fake ones show the popup (#164).
+      { sources: () => fakeSources() },
     );
     rendered.clear();
     unnamed.length = 0;

@@ -26,6 +26,7 @@
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
+import { contextItemsOf } from './contextItems';
 import {
   type CommandMessage,
   type FormValue,
@@ -160,15 +161,16 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   const { protocol, sessionID, draft, contextItems } = value;
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) return undefined;
   if (!isSessionID(sessionID) || !isText(draft)) return undefined;
-  // Context chips come with a later sub-issue; until then the list is empty.
-  if (!Array.isArray(contextItems) || contextItems.length > 0) return undefined;
+  // The chips (SPEC-CHAT-09): a list; an item that is none is dropped on its own, as the webview
+  // does when it restores them (contextItems.ts), and at most MAX_CONTEXT_ITEMS stay.
+  if (!Array.isArray(contextItems)) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
   if (anchor === false) return undefined;
   const state: SavedState = {
     protocol,
     sessionID,
     draft,
-    contextItems: [],
+    contextItems: contextItemsOf(contextItems),
   };
   if (anchor) state.scrollAnchor = anchor;
   return state;

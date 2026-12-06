@@ -55,9 +55,6 @@ describe('untrusted sender (overview §3.4)', () => {
       { type: 'openLink', url: `https://a.test/${'x'.repeat(8192)}` },
       { type: 'stateSaved', state: { ...state, draft: 1 } },
       { type: 'stateSaved', state: { ...state, contextItems: {} } },
-      // No context chips yet: a list with items is refused, of any size.
-      { type: 'stateSaved', state: { ...state, contextItems: [{ uri: 'file:///a' }] } },
-      { type: 'stateSaved', state: { ...state, contextItems: new Array(100_000).fill(0) } },
       { type: 'stateSaved', state: { ...state, draft: 'x'.repeat(MAX_TEXT_LENGTH + 1) } },
       { type: 'stateSaved', state: { ...state, scrollAnchor: { messageID: 'm', offset: NaN } } },
       { type: 'stateSaved' },
@@ -772,5 +769,64 @@ describe('parseSavedState (SPEC-CHAT-01)', () => {
     expect(parseSavedState({ ...state, protocol: '1' })).toBeUndefined();
     expect(parseSavedState({ ...state, sessionID: undefined })).toBeUndefined();
     expect(parseSavedState('x')).toBeUndefined();
+  });
+});
+
+describe('parseSavedState: the context items (SPEC-CHAT-09, #164)', () => {
+  const file = (index: number) => ({
+    kind: 'file' as const,
+    uri: `file:///work/src/f${String(index)}.ts`,
+    label: `f${String(index)}.ts`,
+  });
+  const items = (count: number) => Array.from({ length: count }, (_, index) => file(index));
+  const saved = (contextItems: unknown) => parseSavedState({ ...state, contextItems });
+
+  it('0, 1 and 100 items stay, in order; of 101 the first 100', () => {
+    expect(saved([])?.contextItems).toEqual([]);
+    expect(saved(items(1))?.contextItems).toEqual(items(1));
+    expect(saved(items(100))?.contextItems).toEqual(items(100));
+    expect(saved(items(101))?.contextItems).toEqual(items(100));
+    // A stateSaved message with chips passes the shape check.
+    expect(check({ type: 'stateSaved', state: { ...state, contextItems: items(3) } })).toEqual({
+      ok: true,
+      message: { type: 'stateSaved', state: { ...state, contextItems: items(3) } },
+    });
+  });
+
+  it('every kind, as a copy with its known fields only', () => {
+    const kinds = [
+      { kind: 'file', uri: 'file:///a.ts', label: 'a.ts' },
+      { kind: 'folder', uri: 'file:///src', label: 'src' },
+      { kind: 'selection', uri: 'file:///a.ts', label: 'a.ts:3-10', start: 3, end: 10 },
+      { kind: 'agent', name: 'reviewer', label: 'reviewer' },
+    ];
+    const result = saved(kinds.map((item) => ({ ...item, extra: '<b>' })))?.contextItems;
+    expect(result).toEqual(kinds);
+  });
+
+  it('an item that is none is dropped on its own; the others stay', () => {
+    const invalid = [
+      null,
+      0,
+      'file:///a.ts',
+      { kind: 'file', uri: 'file:///a.ts' },
+      { kind: 'file', uri: 'file:///a.ts', label: '' },
+      { kind: 'file', uri: 'https://a.test/a.ts', label: 'a' },
+      { kind: 'file', uri: 'file:', label: 'a' },
+      { kind: 'file', uri: 'file:///', label: 'a' },
+      { kind: 'file', uri: 'file://', label: 'a' },
+      { kind: 'file', uri: `file:///${'x'.repeat(4096)}`, label: 'a' },
+      { kind: 'selection', uri: 'file:///a.ts', label: 'a', start: 5, end: 4 },
+      { kind: 'selection', uri: 'file:///a.ts', label: 'a', start: 0, end: 4 },
+      { kind: 'selection', uri: 'file:///a.ts', label: 'a', start: 1.5, end: 4 },
+      { kind: 'agent', label: 'a' },
+      { kind: 'unknown', uri: 'file:///a.ts', label: 'a' },
+    ];
+    expect(saved([file(1), ...invalid, file(2)])?.contextItems).toEqual([file(1), file(2)]);
+    // 100,000 entries that are none: no item, and the state stays.
+    expect(saved(new Array(100_000).fill(0))?.contextItems).toEqual([]);
+    // Not a list: no saved state.
+    expect(saved({})).toBeUndefined();
+    expect(saved(undefined)).toBeUndefined();
   });
 });

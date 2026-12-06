@@ -9,7 +9,8 @@
 // move, Enter and Space choose, Escape and Tab close it, and the focus goes back to the button. A
 // click outside closes it too. Choosing a mode runs `opencode.session.setApprovalMode` through the
 // host (FR-UI-01), which asks first when unattended would approve pending requests; the picker
-// shows the mode the host sends, so a mode that was not set never shows as set.
+// shows the mode the host sends, so a mode that was not set never shows as set. The list is the
+// shared listbox of the input box (listbox.tsx).
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
@@ -19,6 +20,8 @@ import {
 } from '../chat/protocol';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
+import { type ListMove, moved } from './input/keys';
+import { Listbox } from './listbox';
 import { format, type WebviewApi } from './state';
 
 /** The modes in the order the list shows them. */
@@ -31,6 +34,14 @@ const ICONS: Record<ViewApprovalMode, string> = {
 };
 
 const LIST_ID = 'oc-approval-list';
+
+/** The keys that move in the list (the shared key table of the input box, without the pages). */
+const LIST_MOVES: Record<string, ListMove> = {
+  ArrowDown: 'next',
+  ArrowUp: 'previous',
+  Home: 'first',
+  End: 'last',
+};
 const optionId = (mode: ViewApprovalMode) => `oc-approval-option-${mode}`;
 
 /** The "Unattended" badge of the header, in the warning colour; nothing in the other mode. */
@@ -124,76 +135,68 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
         }}
       >
         <Codicon id="chat.approval-icon" name={ICONS[mode]} />
-        <span {...elementProps('chat.approval-text')}>
+        <span {...elementProps('chat.approval-text')} class="oc-picker-text">
           {format(strings.approval.current, strings.approval.modes[mode])}
         </span>
         <Codicon id="chat.approval-chevron-icon" name="chevron-down" />
       </button>
       {open && (
-        <ul
-          {...elementProps('chat.approval-list')}
-          ref={list}
+        <Listbox
+          ids={{ list: 'chat.approval-list', option: 'chat.approval-option' }}
           id={LIST_ID}
-          class="oc-picker-list"
-          role="listbox"
-          tabIndex={-1}
-          aria-label={strings.approval.label}
-          aria-activedescendant={optionId(activeMode)}
-          onKeyDown={(event) => {
-            switch (event.key) {
-              case 'ArrowDown':
-                setActive((index) => Math.min(MODES.length - 1, index + 1));
-                break;
-              case 'ArrowUp':
-                setActive((index) => Math.max(0, index - 1));
-                break;
-              case 'Home':
-                setActive(0);
-                break;
-              case 'End':
-                setActive(MODES.length - 1);
-                break;
-              case 'Enter':
-              case ' ':
-                choose(activeMode);
-                break;
-              case 'Escape':
-                close();
-                break;
-              case 'Tab':
-                // Shift+Tab goes back to the button; Tab moves on as from any control, and the
-                // list closes as the focus leaves it (onBlur), without choosing (select-only
-                // combobox; no focus trap).
-                if (event.shiftKey) {
+          label={strings.approval.label}
+          listClass="oc-dropdown oc-listbox oc-picker-list"
+          optionClass="oc-listbox-option oc-picker-option"
+          groups={[{ key: 'modes', options: MODES }]}
+          active={active}
+          optionId={optionId}
+          keyOf={(each) => each}
+          selected={(each) => each === mode}
+          onHover={setActive}
+          onChoose={(index) => choose(MODES[index] ?? mode)}
+          focus={{
+            ref: list,
+            onKeyDown: (event) => {
+              switch (event.key) {
+                case 'ArrowDown':
+                case 'ArrowUp':
+                case 'Home':
+                case 'End':
+                  setActive((index) => moved(LIST_MOVES[event.key] ?? 'next', index, MODES.length));
+                  break;
+                case 'Enter':
+                case ' ':
+                  choose(activeMode);
+                  break;
+                case 'Escape':
                   close();
                   break;
-                }
-                return;
-              default:
-                return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
+                case 'Tab':
+                  // Shift+Tab goes back to the button; Tab moves on as from any control, and the
+                  // list closes as the focus leaves it (onBlur), without choosing (select-only
+                  // combobox; no focus trap).
+                  if (event.shiftKey) {
+                    close();
+                    break;
+                  }
+                  return;
+                default:
+                  return;
+              }
+              event.preventDefault();
+              event.stopPropagation();
+            },
+            onBlur: (event) => {
+              // The focus left the picker (another part of the page, or of VS Code): the list
+              // closes.
+              const next = event.relatedTarget;
+              if (next instanceof Node && root.current?.contains(next)) return;
+              setOpen(false);
+            },
           }}
-          onBlur={(event) => {
-            // The focus left the picker (another part of the page, or of VS Code): the list closes.
-            const next = event.relatedTarget;
-            if (next instanceof Node && root.current?.contains(next)) return;
-            setOpen(false);
-          }}
-        >
-          {MODES.map((each, index) => (
-            <li
-              key={each}
-              {...elementProps('chat.approval-option', index === active ? 'active' : undefined)}
-              id={optionId(each)}
-              class="oc-picker-option"
-              role="option"
-              aria-selected={each === mode ? 'true' : 'false'}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => choose(each)}
-            >
-              <span {...elementProps('chat.approval-option-mark')} class="oc-picker-check">
+          render={(each) => (
+            <>
+              <span {...elementProps('chat.approval-option-mark')} class="oc-listbox-mark">
                 {each === mode && <Codicon id="chat.approval-check-icon" name="check" />}
               </span>
               <span {...elementProps('chat.approval-option-text')} class="oc-picker-option-text">
@@ -207,9 +210,9 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
                   {strings.approval.descriptions[each]}
                 </span>
               </span>
-            </li>
-          ))}
-        </ul>
+            </>
+          )}
+        />
       )}
     </div>
   );

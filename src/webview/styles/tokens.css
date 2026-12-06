@@ -125,6 +125,16 @@
   --oc-picker-max-width: calc(100vw - 2 * var(--oc-page-margin));
   --oc-picker-check-size: 16px;
 
+  /*
+   * The completion popup of the input box (SPEC-CHAT-02) shows at most this many rows, then its
+   * list scrolls; in a short window at most this share of its height.
+   */
+  --oc-popup-rows: 10;
+  --oc-popup-max-share: 40vh;
+
+  /* The key hint of the input toolbar; the narrow layout drops it first (below). */
+  --oc-key-hint-display: block;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 
@@ -141,4 +151,14 @@
   --oc-font-size-mono: var(--vscode-editor-font-size);
   --oc-font-size-mono-small: min(var(--vscode-editor-font-size), var(--oc-font-size-small));
   --oc-line-height: 1.5;
+}
+
+/*
+ * The narrow layout of the input toolbar (SPEC-CHAT-02): at 480px and less the key hint goes
+ * first, so the controls and Send keep their room; nothing wraps above 320px.
+ */
+@media (width <= 480px) {
+  :root {
+    --oc-key-hint-display: none;
+  }
 }

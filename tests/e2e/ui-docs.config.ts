@@ -2,9 +2,12 @@
 // fixture states in Dark Modern and writes the labelled screenshots of docs/ui/. Needs
 // `npm run build` first and a Chromium, like the E2E tests; see tests/e2e/ui-docs.gen.ts.
 import { defineConfig } from '@playwright/test';
+import { join } from 'node:path';
 
 export default defineConfig({
   testDir: __dirname,
+  // The second bundle, with the fake completion sources (#164).
+  globalSetup: join(__dirname, 'global-setup.ts'),
   testMatch: 'ui-docs*.gen.ts',
   outputDir: '../../e2e-output/ui-docs-results',
   workers: 1,

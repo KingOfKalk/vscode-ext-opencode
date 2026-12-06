@@ -14,6 +14,7 @@ import type {
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
+import type { Bundle } from './harness';
 import { chatStrings } from '../../src/chat/strings';
 import { viewCommand } from '../../src/chat/view';
 import { shellInputOfCall } from '../../src/permissions/command';
@@ -66,6 +67,8 @@ export interface Fixture {
   name: string;
   /** The first step is an `init`, the others `patch`es or other host messages. */
   steps: Step[];
+  /** The bundle the page loads: the release one, or the one with fake completion sources (#164). */
+  bundle?: Bundle;
 }
 
 const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
@@ -1727,6 +1730,79 @@ const approval: Fixture = {
   ],
 };
 
+/** Types `text` into the input box as the user would, and waits for the popup's `shows`. */
+const typeInto = (text: string) => async (page: Page) => {
+  const input = page.locator('[data-oc-id="chat.input"]');
+  await input.fill('');
+  await input.pressSequentially(text);
+};
+
+/** The popup shows `count` entries (`chat.completion-option`), or none. */
+const showsEntries = (count: number) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.completion-option"]')).toHaveCount(count);
+  if (count > 0) await expect(page.getByRole('combobox')).toHaveAttribute('aria-expanded', 'true');
+};
+
+/** The popup shows its status line in `state`. */
+const showsStatus = (state: 'searching' | 'no-matches' | 'more') => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.completion-status"]')).toHaveAttribute(
+    'data-oc-state',
+    state,
+  );
+};
+
+/**
+ * The input bar foundation (#164, SPEC-CHAT-02): the toolbar with its slots, and the completion
+ * popup with fake sources (the bundle `completion`): 0, 1, 10 and 500 entries (100 shown and "400
+ * more"), loading, groups, and a long description.
+ */
+export const completion: Fixture = {
+  name: 'completion',
+  bundle: 'completion',
+  steps: [
+    {
+      label: 'the toolbar: only the approval mode in its slots, the popup closed',
+      message: init({ session: session({ approval: 'asConfigured' }), messages: [] }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.completion"]')).toHaveCount(0);
+        await expect(page.getByRole('textbox', { name: 'Message to OpenCode' })).toBeVisible();
+      },
+    },
+    {
+      label: '/: five commands, one with a long description',
+      act: typeInto('/'),
+      shows: showsEntries(5),
+    },
+    { label: '0: no matches', act: typeInto('/zzz'), shows: showsStatus('no-matches') },
+    { label: '1: one entry', act: typeInto('/1'), shows: showsEntries(1) },
+    { label: 'n: ten entries, the popup full', act: typeInto('/10'), shows: showsEntries(10) },
+    {
+      label: 'very large: 500 entries, 100 shown, the last one active',
+      act: async (page) => {
+        await typeInto('/500')(page);
+        await page.keyboard.press('End');
+      },
+      shows: async (page) => {
+        await showsEntries(100)(page);
+        await showsStatus('more')(page);
+        await expect(page.getByRole('combobox')).toHaveAttribute(
+          'aria-activedescendant',
+          'oc-completion-option-command-100',
+        );
+      },
+    },
+    { label: 'loading', act: typeInto('/loading'), shows: showsStatus('searching') },
+    {
+      label: '@: files and folders, and subagents, in two groups',
+      act: typeInto('Look at @'),
+      shows: async (page) => {
+        await showsEntries(5)(page);
+        await expect(page.getByRole('group')).toHaveCount(2);
+      },
+    },
+  ],
+};
+
 /**
  * A form of a subagent with every type of field (SPEC-PERM-05), long texts and a long word, 30
  * options; the questions of an earlier call answered in the history, one unanswered.
@@ -2061,4 +2137,5 @@ export const FIXTURES: Fixture[] = [
   colours,
   stepSpacing,
   approval,
+  completion,
 ];

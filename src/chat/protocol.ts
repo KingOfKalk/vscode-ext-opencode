@@ -56,6 +56,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * misread. An older webview drops `paths` (an unknown type) and ignores `file`, so it shows plain
  * text as before; an older host drops `resolvePaths` and the command, so a newer webview links
  * nothing. The saved state is unchanged.
+ * Still 3 with the input bar foundation (`ChatStrings.completion`, the typed `ContextItem` of
+ * `SavedState.contextItems`; #164): no message changes. The completion popup shows only with a
+ * source, which no build of this version has, and the context items stay empty.
  * Still 3 with the link to the saved approvals (`PermissionStrings.saveHint`, `manageSaved`, the
  * action `manageApprovals`; SPEC-PERM-09, #173): both strings are optional, a webview shows the link
  * only when its host sends them, so an older host never gets the command; an older webview ignores
@@ -80,6 +83,20 @@ export interface ApprovalStrings {
   badge: string;
   /** What the badge means: its tooltip and its accessible description. */
   badgeHint: string;
+}
+
+/** The status line of the completion popup of the input box (SPEC-CHAT-02). */
+export interface CompletionStrings {
+  /** "Loading suggestions...": the source has not answered yet. */
+  loading: string;
+  /** "No matches": the source answered with nothing. */
+  empty: string;
+  /** "{0} more. Type on to narrow the list.": the popup shows the first entries only. */
+  more: string;
+  /** "1 suggestion": the polite announcement of a popup with one entry. */
+  one: string;
+  /** "{0} suggestions": the polite announcement of a popup with {0} entries shown (not those cut). */
+  count: string;
 }
 
 // What the webview shows
@@ -212,6 +229,8 @@ export interface ChatStrings {
   recallMessage: string;
   /** "Draft": the announcement when ArrowDown brings the draft back (SPEC-CHAT-18). */
   recallDraft: string;
+  /** The completion popup of the input box (SPEC-CHAT-02): its status line. */
+  completion: CompletionStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -1143,13 +1162,27 @@ export interface ScrollAnchor {
   offset: number;
 }
 
+/**
+ * A context item of the input box (SPEC-CHAT-09): what a chip shows and the prompt carries. A
+ * file, a folder or a line range of a file by its `file:` URI, or a subagent by name; `label` is
+ * what the chip says. The chips row of the input box shows them (SPEC-CHAT-02); the sub-issues of
+ * v0.4.0 that add them (Send to OpenCode, @-mentions) also send them.
+ */
+export type ContextItem =
+  | { kind: 'file' | 'folder'; uri: string; label: string }
+  | { kind: 'selection'; uri: string; label: string; start: number; end: number }
+  | { kind: 'agent'; name: string; label: string };
+
+/** At most this many context items go with one message (SPEC-CHAT-09). */
+export const MAX_CONTEXT_ITEMS = 100;
+
 /** What the webview keeps with `setState` and the serializer gets back (SPEC-CHAT-01, -06). */
 export interface SavedState {
   protocol: number;
   sessionID: string;
   draft: string;
-  /** Context chips (a later sub-issue); empty for now. */
-  contextItems: unknown[];
+  /** The context chips (SPEC-CHAT-09); empty until a sub-issue of v0.4.0 adds them. */
+  contextItems: ContextItem[];
   scrollAnchor?: ScrollAnchor;
 }
 

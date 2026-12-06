@@ -1,0 +1,58 @@
+/*
+ * The completion popup of the input box (input/popup.tsx, SPEC-CHAT-02): above the box, its border
+ * on the edge columns as the box's, one unit of gap between them (#132). The list shows at most
+ * ten rows and scrolls beyond; an entry is one line, its icon on the text column, the label, then
+ * the description, muted, cut with "…". The status line below the list is on the text column.
+ */
+
+.oc-completion {
+  position: absolute;
+  right: calc(-1 * var(--oc-line));
+  bottom: 100%;
+  left: calc(-1 * var(--oc-line));
+  z-index: 10;
+  margin: 0 0 var(--oc-inner-gap);
+  padding: var(--oc-row-reach) 0;
+}
+
+.oc-completion-list {
+  /* Ten rows of an entry: its line, its padding and its border. */
+  max-height: min(
+    calc(var(--oc-popup-rows) * (1lh + 2 * var(--oc-row-reach) + 2 * var(--oc-line))),
+    var(--oc-popup-max-share)
+  );
+  overflow-y: auto;
+}
+
+.oc-completion-option {
+  align-items: center;
+  white-space: nowrap;
+}
+
+.oc-completion-label {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oc-completion-description {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  text-overflow: ellipsis;
+
+  /* On the selection colours the description takes their text colour, readable on them. */
+  [data-oc-state='active'] > & {
+    color: inherit;
+  }
+}
+
+.oc-completion-status {
+  margin: 0;
+  padding: var(--oc-row-reach) var(--oc-box-padding-in-border);
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+}
