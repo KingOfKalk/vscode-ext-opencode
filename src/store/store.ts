@@ -296,6 +296,11 @@ export class SessionStore {
     return this.state.compactions.get(sessionID);
   }
 
+  /** Whether a compaction of the session runs now: the chat editor says "Compacting..." (SPEC-SES-02). */
+  compacting(sessionID: string): boolean {
+    return this.state.compacting.has(sessionID);
+  }
+
   /** Every session below `id`, at any depth, deepest first (SPEC-SUB-05). */
   descendants(id: string): Descendant[] {
     const found: Descendant[] = [];
