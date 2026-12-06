@@ -70,6 +70,10 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the host refuses a send while messages are held, naming how many, and the webview shows the
  * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
  * the `held` choice of a send, whose result then says why.
+ * Still 3 with the session grants button (`ViewSession.grants`, `ChatStrings.grants`, the element
+ * `chat.grants-button` of the action `manageApprovals`; SPEC-PERM-09, #177): the count and the
+ * strings are optional, a webview shows the button only with both, so an older host never gets the
+ * command from it; an older webview ignores them.
  * Still 3 with the `...` button of the header and "Compacting..." (`WEBVIEW_ACTIONS.sessionActions`,
  * `ViewSession.compacting` and `compaction`, `ChatStrings.sessionActions`, `compacting`, `compacted`,
  * `notCompacted`; SPEC-SES-02): all of them are optional. An older webview ignores the new fields
@@ -181,6 +185,16 @@ export interface ApprovalStrings {
   badge: string;
   /** What the badge means: its tooltip and its accessible description. */
   badgeHint: string;
+}
+
+/** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
+export interface GrantsStrings {
+  /** "1 session grant": the button's text for one grant. */
+  one: string;
+  /** "{0} session grants": the same for {0} grants; {0} is a number, or "999+" over 999. */
+  many: string;
+  /** What the button does: its tooltip and accessible description. */
+  hint: string;
 }
 
 /** The status line of the completion popup of the input box (SPEC-CHAT-02). */
@@ -337,6 +351,11 @@ export interface ChatStrings {
   permissionNotes: Record<ViewPermissionNote, string>;
   /** The approval mode picker and the "Unattended" badge (SPEC-PERM-01, -04). */
   approval: ApprovalStrings;
+  /**
+   * The session grants button of the input toolbar (SPEC-PERM-09, #177). Optional: a webview
+   * whose host sends none shows no button.
+   */
+  grants?: GrantsStrings;
   /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
   keyHint: string;
   /** "Message {0} of {1}": the polite announcement of a recalled message (SPEC-CHAT-18), counted from the newest. */
@@ -659,6 +678,12 @@ export interface ViewSession {
    * without approval modes) means no picker and no badge.
    */
   approval?: ViewApprovalMode;
+  /**
+   * How many session grants (patterns, as the list of `opencode.approvals.show` counts them) the
+   * session and its subagent sessions have (SPEC-PERM-09, #177): the toolbar's button shows it.
+   * Never set means 0: no button.
+   */
+  grants?: number;
 }
 
 /** A retry OpenCode scheduled (`session.retry.scheduled`). */
@@ -1609,12 +1634,17 @@ export const WEBVIEW_ACTIONS = {
     run: 'openFile',
   },
   /**
-   * "Manage saved approvals" of a permission card (SPEC-PERM-09, #173): the list of the saved
-   * approvals of the project and the session grants, for the chat editor's session.
+   * "Manage saved approvals" of a permission card (SPEC-PERM-09, #173) and the session grants
+   * button of the toolbar (#177): the list of the saved approvals of the project and the session
+   * grants, for the chat editor's session.
    */
   manageApprovals: {
     command: COMMANDS.approvalsShow,
-    elements: ['chat.permission-manage-saved', 'chat.permission-save-confirm-manage'],
+    elements: [
+      'chat.permission-manage-saved',
+      'chat.permission-save-confirm-manage',
+      'chat.grants-button',
+    ],
     needsSession: true,
   },
   /** Edit of a queued message: removed, its text back in the draft (SPEC-CHAT-05, #167). */

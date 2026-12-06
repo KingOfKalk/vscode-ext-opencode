@@ -463,8 +463,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   { type: 'run', protocol: PROTOCOL, action: 'send' },
   { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
   { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
-  // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode.
-  init({ messages: [], session: session({ approval: 'unattended' }) }),
+  // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode; with
+  // three session grants (issue 177): their button.
+  init({ messages: [], session: session({ approval: 'unattended', grants: 3 }) }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   // The completion popup with the fake sources (#164): many entries, groups, none, loading.
   typeInInput('/500'),

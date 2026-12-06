@@ -421,6 +421,7 @@
   "(no text)": "(no text)",
   "The draft would be too long: {0} characters at most.": "The draft would be too long: {0} characters at most.",
   "The input box is empty.": "The input box is empty.",
+  "Show the session grants of this chat and its subagents, and the saved approvals": "Show the session grants of this chat and its subagents, and the saved approvals",
   "Compaction is taking long; it goes on in OpenCode.": "Compaction is taking long; it goes on in OpenCode.",
   "Compacted.": "Compacted.",
   "Not compacted.": "Not compacted."
