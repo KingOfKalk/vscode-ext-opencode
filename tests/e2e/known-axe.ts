@@ -139,16 +139,21 @@ export interface KnownFocusRing {
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
- * approval mode picker of the input toolbar (#81) takes the second decision over: its toolbar hover
- * background over the input (#3e3f3f), hovered and, since the toolbar controls are light buttons
- * (issue 202), focused too; the `+` of the context chips next to it (issue 168) takes it over too.
- * Queue (issue 193) is next to Send and Stop on the input background. The other three themes reach 3:1
- * everywhere.
+ * approval mode picker of the input toolbar (#81) and the `+` of the context chips next to it
+ * (issue 168) take the first decision over: their ring lies outside the button, also on its toolbar
+ * hover background while it is hovered or focused, next to Send on the input background (owner
+ * decision, issue 202); so does Queue (issue 193). The other three themes reach 3:1 everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
     theme: 'dark-modern',
-    ids: ['chat.send', 'chat.queue-button', 'chat.stop'],
+    ids: [
+      'chat.send',
+      'chat.queue-button',
+      'chat.stop',
+      'chat.approval-picker',
+      'chat.context-add',
+    ],
     ring: '#0078d4',
     against: '#313131',
     reason: 'focusBorder next to input.background (the input box), 2.87:1 (owner decision)',
@@ -170,16 +175,6 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
     reason:
       'focusBorder on toolbar.hoverBackground over a code block (Copy hovered and focused), ' +
       "2.49:1, as on VS Code's toolbar buttons (owner decision)",
-  },
-  {
-    theme: 'dark-modern',
-    ids: ['chat.approval-picker', 'chat.context-add'],
-    ring: '#0078d4',
-    against: '#3e3f3f',
-    reason:
-      'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker or ' +
-      "the + focused, or hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, " +
-      'issues 81 and 202)',
   },
   {
     theme: 'dark-modern',

@@ -246,11 +246,23 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
     // jsdom has no layout, so the growth itself is the browser's: this checks the rule.
     const input = readFileSync(join(DIR, 'styles', 'input.css'), 'utf8');
     const rule = /\n\.oc-input \{([\s\S]*?)\n\}/.exec(input)?.[1] ?? '';
-    const props = new Map(declarations(rule));
+    // The rule's own declarations, before its nested rules (`&:placeholder-shown`, ...).
+    const props = new Map(declarations(rule.split(/\n {2}&/)[0] ?? ''));
     expect(props.get('field-sizing')).toBe('content');
     expect(props.get('max-height')).toContain('var(--oc-input-max-lines) * 1lh');
     expect(props.get('overflow-y')).toBe('auto');
     expect(tokens.get('--oc-input-max-lines')).toBe('10');
+    // Empty, it is one line high whatever its hint, the hint on one line (#202): the hint follows
+    // the state and must not move the layout (the browser check is in session-keys.spec.ts).
+    const empty = new Map(
+      declarations(/\n {2}&:placeholder-shown \{([\s\S]*?)\n {2}\}/.exec(rule)?.[1] ?? ''),
+    );
+    expect(empty.get('field-sizing')).toBe('fixed');
+    expect(empty.get('height')).toBe(props.get('min-height'));
+    const hint = new Map(
+      declarations(/\n {2}&::placeholder \{([\s\S]*?)\n {2}\}/.exec(rule)?.[1] ?? ''),
+    );
+    expect(hint.get('white-space')).toBe('nowrap');
   });
 
   it('shows Copy of a code block on hover and keyboard focus, hidden by opacity only (#44)', () => {

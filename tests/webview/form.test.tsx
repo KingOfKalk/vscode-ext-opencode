@@ -695,7 +695,7 @@ describe('form cards (SPEC-PERM-05)', () => {
       });
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: /^(Message to OpenCode|Queue a message)/ }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
 
@@ -798,7 +798,7 @@ describe('form cards (SPEC-PERM-05)', () => {
       });
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: /^(Message to OpenCode|Queue a message)/ }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
   });

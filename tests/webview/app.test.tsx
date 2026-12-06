@@ -86,7 +86,10 @@ describe('chat editor webview', () => {
   let root: HTMLElement;
 
   const api = {
-    postMessage: (message: unknown) => posted.push(message),
+    // The focus of the page (`pageFocus`, issue 202) has its own tests (toolbar-compact.test.tsx).
+    postMessage: (message: unknown) => {
+      if ((message as { type?: unknown }).type !== 'pageFocus') posted.push(message);
+    },
     getState: () => restored,
     setState: (state: unknown) => saved.push(state),
   };
@@ -134,7 +137,7 @@ describe('chat editor webview', () => {
     ).toBeTruthy();
     expect(within(log).getByRole('button', { name: 'Thought' })).toBeTruthy();
     expect(within(log).getByRole('button', { name: /^read src\/a\.ts/ })).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Message to OpenCode' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Ask OpenCode' })).toBeTruthy();
     // The input box comes after the history: fixed at the bottom by the grid of the page.
     const textbox = screen.getByRole('textbox');
     expect(log.compareDocumentPosition(textbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -150,7 +153,7 @@ describe('chat editor webview', () => {
     const de = read('l10n/bundle.l10n.de.json');
     await run(init({ strings: strings(de), language: 'de', messages: [] }));
     expect(screen.getByRole('log', { name: 'Nachrichten' })).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Nachricht an OpenCode' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Fragen Sie OpenCode' })).toBeTruthy();
     expect(screen.getByText('Noch keine Nachrichten.')).toBeTruthy();
     expect(document.documentElement.lang).toBe('de');
     await host(
@@ -3523,7 +3526,7 @@ describe('chat editor webview', () => {
         'Save for this project is not offered for this request.',
       );
       // Without a focused card nothing is answered: the first card gets the focus.
-      screen.getByRole('textbox', { name: /^(Message to OpenCode|Queue a message)/ }).focus();
+      screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }).focus();
       await runAction('deny');
       expect(posted.filter((message) => (message as { type: string }).type === 'command')).toEqual(
         [],
@@ -3540,7 +3543,7 @@ describe('chat editor webview', () => {
       await pending();
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: /^(Message to OpenCode|Queue a message)/ }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
 
@@ -3709,7 +3712,7 @@ describe('chat editor webview', () => {
       await first();
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: /^(Message to OpenCode|Queue a message)/ }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
 
@@ -4266,7 +4269,7 @@ describe('chat editor webview', () => {
     it('holds the text area and a toolbar in one box: empty slots, the key hint, then Send or Stop', async () => {
       await run();
       const box = byId('chat.input-row')[0] as HTMLElement;
-      const textbox = within(box).getByRole('textbox', { name: 'Message to OpenCode' });
+      const textbox = within(box).getByRole('textbox', { name: 'Ask OpenCode' });
       const toolbar = byId('chat.input-toolbar')[0] as HTMLElement;
       expect(box.contains(toolbar)).toBe(true);
       expect([...toolbar.children].map((child) => child.getAttribute('data-oc-id'))).toEqual([
@@ -4317,7 +4320,7 @@ describe('chat editor webview', () => {
 
     it('starts the text area at one line; the style sheet grows it (no layout in jsdom)', async () => {
       await run();
-      const textbox = screen.getByRole('textbox', { name: 'Message to OpenCode' });
+      const textbox = screen.getByRole('textbox', { name: 'Ask OpenCode' });
       expect(textbox.getAttribute('rows')).toBe('1');
       expect(textbox.getAttribute('style')).toBeNull();
     });

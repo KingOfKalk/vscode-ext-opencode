@@ -38,6 +38,15 @@
   &[data-oc-state='expanded'] {
     background: var(--vscode-toolbar-hoverBackground);
   }
+
+  /*
+   * The focus ring outside the button, on the background of the input box, not on its own fill
+   * (owner decision, issue 202). High contrast draws it inside, clear of the dashed hover line
+   * (button.css).
+   */
+  &:focus-visible {
+    outline-offset: 0;
+  }
 }
 
 /* After listbox.css: the list of the modes above the picker, as wide as its texts. */

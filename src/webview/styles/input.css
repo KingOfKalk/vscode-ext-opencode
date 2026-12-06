@@ -130,8 +130,20 @@
   /* One line, growing with the content up to the maximum, then it scrolls (Chromium 123+). */
   field-sizing: content;
 
+  /*
+   * Empty, the box is one line high whatever its hint (#202): the hint follows the state, and the
+   * longer ones (the session works, messages are held) never move the layout in a narrow editor. A
+   * hint wider than the box is cut at its edge; the whole text is the box's accessible name.
+   */
+  &:placeholder-shown {
+    height: calc(1lh + var(--oc-box-padding-in-border) + var(--oc-inner-gap));
+    field-sizing: fixed;
+  }
+
   &::placeholder {
+    overflow: hidden;
     color: var(--vscode-input-placeholderForeground);
+    white-space: nowrap;
   }
 
   &:focus {

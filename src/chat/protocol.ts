@@ -5,7 +5,7 @@
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
 // `result`, `paths`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`, `inputFocus`, `resolvePaths`.
+// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -93,7 +93,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Still 3 with the compact input toolbar (`ViewSession.provider`, `ChatStrings.toolbar`; SPEC-CHAT-02,
  * SPEC-CFG-07, #202, #193): the provider name and the strings are optional. A webview whose host sends
  * no `toolbar` keeps the placeholder, shows no Queue button and no tooltip on Send; one whose host
- * sends no `provider` shows the model alone; an older webview ignores both.
+ * sends no `provider` shows the model alone; an older webview ignores both. The message `pageFocus`
+ * (issue 202) is new: an older host drops it, an older webview never sends it, and either way the
+ * context key of F2 and Delete stays false, so the keys do nothing in the chat editor.
  * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
  * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
  * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
@@ -267,6 +269,8 @@ export interface ToolbarStrings {
   hintWorking: string;
   /** "Queue a message: it is sent after the held messages": the same while messages are held. */
   hintHeld: string;
+  /** "Enter to queue · Shift+Enter for a new line": the key hint while the session works (Enter queues). */
+  keyHintQueue: string;
   /** "Provider": the screen reader label of the provider in the header. */
   provider: string;
 }
@@ -377,7 +381,7 @@ export interface ChatStrings {
   answerFinishedFiles: string;
   answerFailed: string;
   answerStopped: string;
-  /** Accessible name of the input box. */
+  /** Accessible name of the input box while it does not queue: the text of `placeholder` (#202). */
   input: string;
   /** Placeholder of the input box. */
   placeholder: string;
@@ -1634,6 +1638,15 @@ export interface InputFocusMessage {
   focused: boolean;
 }
 
+/**
+ * The page got or lost the focus outside its fields and lists (webview/page-keys.ts): the host sets
+ * the context key of the keybindings of Rename (F2) and Delete (SPEC-SES-02, issue 202).
+ */
+export interface PageFocusMessage {
+  type: 'pageFocus';
+  focused: boolean;
+}
+
 /** The history was scrolled to the top: the host loads the next older page (SPEC-API-10). */
 export interface LoadOlderMessage {
   type: 'loadOlder';
@@ -1725,6 +1738,7 @@ export type WebviewMessage =
   | StateSavedMessage
   | LoadOlderMessage
   | InputFocusMessage
+  | PageFocusMessage
   | ResolvePathsMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */

@@ -243,6 +243,11 @@ export const CONTEXT = {
    * keybindings of Send (Enter) and Stop (Escape) apply only then.
    */
   chatInputFocused: 'opencode.chat.inputFocused',
+  /**
+   * The page of the active chat editor has the focus outside its fields and lists (SPEC-SES-02,
+   * issue 202): the keybindings of Rename (F2) and Delete act on its session only then.
+   */
+  chatPageFocused: 'opencode.chat.pageFocused',
 } as const;
 
 /** Anchors of docs/user-guide.md that the extension opens. */

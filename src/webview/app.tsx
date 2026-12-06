@@ -30,6 +30,7 @@ import { CODE_OF, FILE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
+import { keepSessionKeys, trackPageFocus } from './page-keys';
 import { HeaderMeta } from './pickers';
 import { InputBox, reportFocus } from './input/inputBox';
 import { removeChip } from './input/chips';
@@ -1127,6 +1128,9 @@ export function start(
   document.addEventListener('visibilitychange', onVisibility);
   const stopLinks = interceptLinks(document, api, state);
   const stopKeys = heldKeys.listen(window);
+  // Delete, Backspace and F2 in a field or a list stay in the page; outside of them they are the
+  // keybindings of the session (issue 202, SPEC-SES-02).
+  const stopSessionKeys = keepSessionKeys(document);
   render(
     <App
       state={state}
@@ -1139,8 +1143,14 @@ export function start(
     root,
   );
   api.postMessage({ type: 'ready' });
+  // After `ready`, which resets the host's context keys.
+  const stopPageFocus = trackPageFocus(window, (focused) =>
+    api.postMessage({ type: 'pageFocus', focused }),
+  );
   return () => {
     clearTimeout(timer);
+    stopPageFocus();
+    stopSessionKeys();
     window.removeEventListener('message', onMessage);
     window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('focus', onWindowFocus);

@@ -15,7 +15,7 @@ import { computed } from '@preact/signals';
 import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useSignalEffect } from '@preact/signals';
-import { WEBVIEW_ACTIONS } from '../../chat/protocol';
+import { type ToolbarStrings, WEBVIEW_ACTIONS } from '../../chat/protocol';
 import { postCommand, stopButton } from '../commands';
 import { elementProps } from '../elements';
 import { type ChatState, format, type WebviewApi } from '../state';
@@ -72,6 +72,16 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
     state.focusHandled = request;
     state.focusLost = false;
     ref.current.focus();
+  });
+  /** Send or Stop: the last button of the toolbar, one element in every state. */
+  const last = useRef<HTMLButtonElement>(null);
+  /** Queue went while it had the focus (the session is done): Send takes it (issue 193). */
+  const queueLost = useRef(false);
+  useLayoutEffect(() => {
+    if (!queueLost.current) return;
+    queueLost.current = false;
+    state.focusLost = false;
+    last.current?.focus();
   });
   // Removed while focused (the session was deleted): the deleted notice takes the focus.
   useLayoutEffect(() => {
@@ -315,30 +325,33 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
           ))}
         </div>
         <span {...elementProps('chat.key-hint')} class="oc-visually-hidden" id={KEY_HINT}>
-          {strings.keyHint}
+          {/* Enter queues while the session works (Queue stands there), else it sends. */}
+          {session?.busy === true && toolbar !== undefined ? toolbar.keyHintQueue : strings.keyHint}
         </span>
         <div {...elementProps('chat.input-status')} class="oc-input-slot">
           {slots.status}
         </div>
         {/* Queue and Stop while the session itself works (issue 193; two plain buttons); its subagents
             alone leave Send here. The last child is one `button` element in all states, so the focus
-            stays when Send turns into Stop. */}
+            stays when Send turns into Stop; Queue hands it to Send when it goes. */}
         {session?.busy === true && toolbar !== undefined && (
-          <button
-            {...elementProps('chat.queue-button')}
-            class="oc-button"
-            type="button"
-            title={toolbar.queueTitle}
-            onClick={send}
-          >
-            {toolbar.queue}
-          </button>
+          <QueueButton
+            strings={toolbar}
+            connected={connected}
+            onQueue={send}
+            focusLost={() => {
+              // If the input box goes too (a deleted session), the deleted notice takes it.
+              state.focusLost = true;
+              queueLost.current = true;
+            }}
+          />
         )}
         {session?.busy ? (
-          stopButton('chat.stop', session, strings, connected, api)
+          stopButton('chat.stop', session, strings, connected, api, last)
         ) : (
           <button
             {...elementProps('chat.send')}
+            ref={last}
             class="oc-button"
             type="button"
             title={toolbar?.sendTitle}
@@ -349,5 +362,48 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Queue beside Stop while the session itself works (issue 193): it runs Send, which queues
+ * (SPEC-CHAT-05). Without a connection it is `aria-disabled` and does nothing, as Stop is. When it
+ * goes while it has the focus (the session is done), it says so: `focusLost`.
+ */
+function QueueButton({
+  strings,
+  connected,
+  onQueue,
+  focusLost,
+}: {
+  strings: ToolbarStrings;
+  connected: boolean;
+  onQueue: () => void;
+  focusLost: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  /** The latest `focusLost`: the cleanup below runs once, when the button goes. */
+  const lost = useRef(focusLost);
+  lost.current = focusLost;
+  useLayoutEffect(() => {
+    const button = ref.current;
+    return () => {
+      if (button !== null && document.activeElement === button) lost.current();
+    };
+  }, []);
+  return (
+    <button
+      {...elementProps('chat.queue-button')}
+      ref={ref}
+      class="oc-button"
+      type="button"
+      title={strings.queueTitle}
+      aria-disabled={connected ? undefined : 'true'}
+      onClick={() => {
+        if (connected) onQueue();
+      }}
+    >
+      {strings.queue}
+    </button>
   );
 }

@@ -40,6 +40,7 @@ const FROM_WEBVIEW = [
   'openLink',
   'loadOlder',
   'inputFocus',
+  'pageFocus',
   'resolvePaths',
 ] as const;
 
@@ -137,6 +138,7 @@ function details(type: string, message: Record<string, unknown>): string[] {
         ...total('paths', message.paths),
       ];
     case 'inputFocus':
+    case 'pageFocus':
       return typeof message.focused === 'boolean' ? [`focused=${String(message.focused)}`] : [];
     default:
       return [];

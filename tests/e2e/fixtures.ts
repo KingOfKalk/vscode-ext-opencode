@@ -1964,7 +1964,7 @@ export const completion: Fixture = {
       message: init({ session: session({ approval: 'asConfigured' }), messages: [] }),
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.completion"]')).toHaveCount(0);
-        await expect(page.getByRole('textbox', { name: 'Message to OpenCode' })).toBeVisible();
+        await expect(page.getByRole('textbox', { name: 'Ask OpenCode' })).toBeVisible();
       },
     },
     {

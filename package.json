@@ -318,13 +318,13 @@
       {
         "command": "opencode.session.rename",
         "key": "f2",
-        "when": "activeWebviewPanelId == 'opencode.chat' && !opencode.chat.inputFocused && !inputFocus && !listFocus"
+        "when": "activeWebviewPanelId == 'opencode.chat' && opencode.chat.pageFocused && !opencode.chat.inputFocused && !inputFocus && !listFocus"
       },
       {
         "command": "opencode.session.delete",
         "key": "delete",
         "mac": "cmd+backspace",
-        "when": "activeWebviewPanelId == 'opencode.chat' && !opencode.chat.inputFocused && !inputFocus && !listFocus"
+        "when": "activeWebviewPanelId == 'opencode.chat' && opencode.chat.pageFocused && !opencode.chat.inputFocused && !inputFocus && !listFocus"
       },
       {
         "command": "opencode.session.rename",

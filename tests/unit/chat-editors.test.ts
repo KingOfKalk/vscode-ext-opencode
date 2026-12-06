@@ -1555,6 +1555,43 @@ describe('ChatEditors', () => {
       ]);
     });
 
+    it('sets the context key of F2 and Delete from the focus of the page; ready, hiding and closing reset both keys (issue 202)', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'pageFocus', focused: true });
+      panel().receive({ type: 'pageFocus', focused: true });
+      panel().receive({ type: 'pageFocus', focused: 'yes' });
+      await settle();
+      expect(mock.executed).toEqual([['setContext', 'opencode.chat.pageFocused', true]]);
+      // The page reloads: nothing of it has the focus until it says so again.
+      panel().receive({ type: 'inputFocus', focused: true });
+      await settle();
+      mock.executed.length = 0;
+      panel().receive({ type: 'ready' });
+      await settle();
+      expect(mock.executed).toEqual([
+        ['setContext', 'opencode.chat.inputFocused', false],
+        ['setContext', 'opencode.chat.pageFocused', false],
+      ]);
+      // Hidden (another tab of its group): no blur of its page comes; shown again, both stay false
+      // until the page reports.
+      panel().receive({ type: 'pageFocus', focused: true });
+      await settle();
+      mock.executed.length = 0;
+      panel().setState({ active: false, visible: false });
+      panel().setState({ active: true, visible: true });
+      await settle();
+      expect(mock.executed).toEqual([['setContext', 'opencode.chat.pageFocused', false]]);
+      // Closed with the focus in its page.
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'pageFocus', focused: true });
+      await settle();
+      mock.executed.length = 0;
+      panel().dispose();
+      await settle();
+      expect(mock.executed).toEqual([['setContext', 'opencode.chat.pageFocused', false]]);
+    });
+
     it('Focus Input Box focuses the input of the active chat editor', async () => {
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });

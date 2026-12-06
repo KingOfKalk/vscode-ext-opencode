@@ -788,6 +788,14 @@ describe('untrusted sender (overview §3.4)', () => {
     expect(check({ type: 'inputFocus', focused: 'true' })).toEqual({ ok: false, reason: 'shape' });
   });
 
+  it('pageFocus (issue 202): a boolean only', () => {
+    expect(check({ type: 'pageFocus', focused: false, extra: 1 })).toEqual({
+      ok: true,
+      message: { type: 'pageFocus', focused: false },
+    });
+    expect(check({ type: 'pageFocus' })).toEqual({ ok: false, reason: 'shape' });
+  });
+
   it('loadOlder (SPEC-API-10): own session, known to the store', () => {
     expect(check({ type: 'loadOlder', sessionID: 'ses_a', cursor: 'x' })).toEqual({
       ok: true,

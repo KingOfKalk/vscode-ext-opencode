@@ -10,6 +10,7 @@ import type { ChatStrings, HostMessage, InitMessage, ViewSession } from '../../s
 import { MAX_PROMPT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
+import { keepsKeys } from '../../src/webview/page-keys';
 import { agentLabel } from '../../src/webview/pickers';
 
 const identity = (key: string, ...args: unknown[]) =>
@@ -170,14 +171,16 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(options[0]?.textContent).toContain('Agent-0');
       posted = [];
       fireEvent.click(options[3] as HTMLElement);
-      expect(posted).toEqual([
-        {
-          type: 'command',
-          command: WEBVIEW_ACTIONS.selectAgent.command,
-          sessionID: 'ses_a',
-          agent: 'agent-3',
-        },
-      ]);
+      expect(posted.filter((message) => (message as { type?: string }).type === 'command')).toEqual(
+        [
+          {
+            type: 'command',
+            command: WEBVIEW_ACTIONS.selectAgent.command,
+            sessionID: 'ses_a',
+            agent: 'agent-3',
+          },
+        ],
+      );
     });
 
     it('the header says provider, model and agent: "Anthropic · Claude Sonnet 5.5 · Build"', async () => {
@@ -215,10 +218,10 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
     const hint = () => field()?.getAttribute('placeholder');
     const name = () => field()?.getAttribute('aria-label');
 
-    it('idle: "Ask OpenCode", named "Message to OpenCode"', async () => {
+    it('idle: "Ask OpenCode", also its name', async () => {
       await open();
       expect(hint()).toBe('Ask OpenCode');
-      expect(name()).toBe('Message to OpenCode');
+      expect(name()).toBe('Ask OpenCode');
     });
 
     it('working: "Queue a message: it is sent when OpenCode is done", also its name', async () => {
@@ -250,7 +253,7 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       delete strings.toolbar;
       await open({ busy: true }, strings);
       expect(hint()).toBe('Ask OpenCode');
-      expect(name()).toBe('Message to OpenCode');
+      expect(name()).toBe('Ask OpenCode');
     });
 
     it('the key hint is no longer drawn: it describes the text box for screen readers', async () => {
@@ -387,6 +390,264 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(byId('chat.stop')[0]).toBe(send);
       expect(document.activeElement).toBe(send);
     });
+
+    it('Queue hands the focus to Send when it goes with the session done', async () => {
+      await open({ busy: true });
+      const queue = byId('chat.queue-button')[0] as HTMLElement;
+      queue.focus();
+      await patch({});
+      expect(byId('chat.queue-button')).toHaveLength(0);
+      expect(document.activeElement).toBe(byId('chat.send')[0]);
+      // Again, and a Queue that goes without the focus leaves it where it is.
+      await patch({ busy: true });
+      field()?.focus();
+      await patch({});
+      expect(document.activeElement).toBe(field());
+    });
+
+    it('Queue hands the focus to Close when the session is deleted', async () => {
+      await open({ busy: true });
+      (byId('chat.queue-button')[0] as HTMLElement).focus();
+      await patch({ busy: true, presence: 'deleted' });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
+    });
+
+    it('Queue without a connection is aria-disabled and does nothing, as Stop', async () => {
+      stop = start(api, root);
+      await host({
+        ...init({ busy: true }),
+        connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true },
+      });
+      const queue = byId('chat.queue-button')[0] as HTMLElement;
+      expect(queue.getAttribute('aria-disabled')).toBe('true');
+      expect(byId('chat.stop')[0]?.getAttribute('aria-disabled')).toBe('true');
+      posted = [];
+      fireEvent.click(queue);
+      expect(posted).toEqual([]);
+      // Connected again: it works.
+      await host({ ...init({ busy: true }) });
+      expect(byId('chat.queue-button')[0]?.getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('the key hint follows the state: Enter queues while the session works, else it sends', async () => {
+      const keyHint = () => byId('chat.key-hint')[0]?.textContent;
+      await open();
+      expect(keyHint()).toBe('Enter to send · Shift+Enter for a new line');
+      await patch({ busy: true });
+      expect(keyHint()).toBe('Enter to queue · Shift+Enter for a new line');
+      // Held and idle, Send stays (it asks first); only subagents working, Send stays too.
+      await patch({ held: true, queue: queued(1) });
+      expect(keyHint()).toBe('Enter to send · Shift+Enter for a new line');
+      await patch({ held: true, queue: queued(30), busy: true, stopping: true });
+      expect(keyHint()).toBe('Enter to queue · Shift+Enter for a new line');
+      await patch({ subagents: 2 });
+      expect(keyHint()).toBe('Enter to send · Shift+Enter for a new line');
+    });
+
+    it('a host without the toolbar strings keeps the key hint of Send while the session works', async () => {
+      const strings = chatStrings(identity);
+      delete strings.toolbar;
+      await open({ busy: true }, strings);
+      expect(byId('chat.key-hint')[0]?.textContent).toBe(
+        'Enter to send · Shift+Enter for a new line',
+      );
+    });
+  });
+
+  describe('F2, Delete and Backspace stay in the fields and lists of the page (review of #202)', () => {
+    /** The keys VS Code's webview host hears: its listener on the window, bubbling. */
+    let heard: string[];
+    const listen = (event: KeyboardEvent) => heard.push(event.key);
+    const SESSION_KEYS = ['Delete', 'Backspace', 'F2'];
+    const press = (target: Element, keys: readonly string[] = SESSION_KEYS) => {
+      heard = [];
+      for (const key of keys) fireEvent.keyDown(target, { key });
+      return heard;
+    };
+
+    beforeEach(() => {
+      heard = [];
+      window.addEventListener('keydown', listen);
+    });
+
+    afterEach(() => {
+      window.removeEventListener('keydown', listen);
+    });
+
+    it('the text box keeps them (also with a very long draft); Enter still reaches VS Code', async () => {
+      await open();
+      const box = field() as HTMLTextAreaElement;
+      expect(press(box)).toEqual([]);
+      fireEvent.input(box, { target: { value: 'x'.repeat(MAX_PROMPT_LENGTH) } });
+      expect(press(box)).toEqual([]);
+      expect(press(box, ['Enter', 'Escape'])).toEqual(['Enter', 'Escape']);
+    });
+
+    it('the history and a button of the page let them through: there they act on the session', async () => {
+      await open();
+      expect(press(screen.getByRole('log'))).toEqual(SESSION_KEYS);
+      expect(press(byId('chat.send')[0] as HTMLElement)).toEqual(SESSION_KEYS);
+      expect(press(document.body)).toEqual(SESSION_KEYS);
+    });
+
+    it('a form card keeps them in its text field and its number field', async () => {
+      await open({
+        busy: true,
+        pending: [
+          {
+            id: 'frm_1',
+            kind: 'question',
+            text: 'Settings',
+            fields: [
+              { type: 'string', key: 'name', title: 'Name' },
+              { type: 'number', key: 'ratio', title: 'Ratio' },
+            ],
+          },
+        ],
+      });
+      const text = byId('chat.form-text')[0] as HTMLElement;
+      const number = byId('chat.form-number')[0] as HTMLElement;
+      expect(text.tagName).toBe('TEXTAREA');
+      expect(number.tagName).toBe('INPUT');
+      expect(press(text)).toEqual([]);
+      expect(press(number)).toEqual([]);
+    });
+
+    it('the reason of a Deny keeps them', async () => {
+      await open({
+        busy: true,
+        pending: [
+          {
+            id: 'per_1',
+            kind: 'permission',
+            text: 'npm test',
+            action: 'shell',
+            targets: ['npm test'],
+          },
+        ],
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Deny...' }));
+      await act(() => undefined);
+      const reason = screen.getByRole('textbox', { name: 'Feedback for the agent (optional)' });
+      expect(press(reason)).toEqual([]);
+    });
+
+    it('the open list of the approval mode picker keeps them', async () => {
+      await open();
+      fireEvent.click(byId('chat.approval-picker')[0] as HTMLElement);
+      await act(() => undefined);
+      const list = screen.getByRole('listbox');
+      expect(document.activeElement).toBe(list);
+      expect(press(list)).toEqual([]);
+      // An option in it too (the target of a click).
+      expect(press(within(list).getAllByRole('option')[0] as HTMLElement)).toEqual([]);
+    });
+
+    it.each([
+      ['1', 1],
+      ['30', 30],
+    ])('the open list of the agent picker with %s agents keeps them', async (_, count) => {
+      await open({
+        agents: Array.from({ length: count }, (__, index) => ({ name: `agent${String(index)}` })),
+      });
+      fireEvent.click(byId('chat.agent-picker')[0] as HTMLElement);
+      await act(() => undefined);
+      const list = screen.getByRole('listbox');
+      expect(within(list).getAllByRole('option')).toHaveLength(count);
+      expect(press(list)).toEqual([]);
+    });
+
+    it('keepsKeys: fields, editable text and lists keep the keys; the rest of the page does not', () => {
+      const make = (html: string) => {
+        const box = document.createElement('div');
+        box.innerHTML = html;
+        document.body.append(box);
+        return box;
+      };
+      const box = make(
+        '<input id="k1"><textarea id="k2"></textarea><select id="k3"></select>' +
+          '<div contenteditable="true"><b id="k4">x</b></div><div contenteditable="false" id="n1"></div>' +
+          '<ul role="listbox"><li role="option" id="k5"></li></ul><div role="menu"><span id="k6"></span></div>' +
+          '<div role="dialog"><button id="k7"></button></div>' +
+          '<button id="n2"></button><div role="log"><p id="n3"></p></div>',
+      );
+      for (const id of ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7']) {
+        expect(keepsKeys(document.getElementById(id)), id).toBe(true);
+      }
+      for (const id of ['n1', 'n2', 'n3']) {
+        expect(keepsKeys(document.getElementById(id)), id).toBe(false);
+      }
+      expect(keepsKeys(document.body)).toBe(false);
+      expect(keepsKeys(null)).toBe(false);
+      expect(keepsKeys(window)).toBe(false);
+      box.remove();
+    });
+  });
+
+  describe('the page tells the host whether it has the focus outside its fields and lists', () => {
+    const reports = () =>
+      posted.filter((message) => (message as { type?: string }).type === 'pageFocus');
+    const page = (focused: boolean) => ({ type: 'pageFocus', focused });
+
+    it('follows the focus: the page, the text box, a button, a list, another part of VS Code', async () => {
+      await open();
+      window.dispatchEvent(new Event('blur'));
+      posted = [];
+      // The focus comes back to the page, on no element (a click on text).
+      window.dispatchEvent(new Event('focus'));
+      expect(reports()).toEqual([page(true)]);
+      field()?.focus();
+      expect(reports()).toEqual([page(true), page(false)]);
+      (byId('chat.send')[0] as HTMLElement).focus();
+      expect(reports()).toEqual([page(true), page(false), page(true)]);
+      // Another button: no change, nothing new.
+      (byId('chat.approval-picker')[0] as HTMLElement).focus();
+      expect(reports()).toHaveLength(3);
+      fireEvent.click(byId('chat.approval-picker')[0] as HTMLElement);
+      await act(() => undefined);
+      expect(document.activeElement?.getAttribute('role')).toBe('listbox');
+      expect(reports()).toEqual([page(true), page(false), page(true), page(false)]);
+      // The Side Bar, the Panel or another webview takes the focus.
+      window.dispatchEvent(new Event('blur'));
+      expect(reports()).toHaveLength(4);
+      // Back on a button of the page, then away again.
+      (byId('chat.send')[0] as HTMLElement).focus();
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('blur'));
+      expect(reports().slice(4)).toEqual([page(true), page(false)]);
+    });
+
+    it('a focus that leaves an element for none counts after the task: the body has it then', async () => {
+      await open();
+      window.dispatchEvent(new Event('focus'));
+      field()?.focus();
+      posted = [];
+      field()?.blur();
+      expect(reports()).toEqual([]);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(reports()).toEqual([page(true)]);
+    });
+
+    it('a focus that leaves the window reports false only, not true in between', async () => {
+      await open();
+      window.dispatchEvent(new Event('focus'));
+      field()?.focus();
+      posted = [];
+      field()?.blur();
+      window.dispatchEvent(new Event('blur'));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(reports()).toEqual([]);
+    });
+
+    it('says nothing more once stopped', async () => {
+      await open();
+      stop?.();
+      stop = undefined;
+      posted = [];
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('blur'));
+      expect(reports()).toEqual([]);
+    });
   });
 
   describe('German', () => {
@@ -405,6 +666,10 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
         'Nachricht einreihen: Sie wird gesendet, sobald OpenCode fertig ist',
       );
       expect(byId('chat.provider-label')[0]?.textContent).toBe('Anbieter ');
+      expect(byId('chat.key-hint')[0]?.textContent).toBe(
+        'Eingabe zum Einreihen · Umschalt+Eingabe für eine neue Zeile',
+      );
+      expect(field()?.getAttribute('aria-label')).toBe(field()?.getAttribute('placeholder'));
     });
   });
 });
