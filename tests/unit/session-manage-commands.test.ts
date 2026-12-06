@@ -537,14 +537,19 @@ describe('session management commands', () => {
   describe('opencode.session.actions: the menu of the `...` button (decision 7.1)', () => {
     beforeEach(() => add('a', 'A'));
 
-    it('lists Rename, Compact and Delete, and runs the one chosen with the session ID', async () => {
-      mock.pick = (items) => items[2];
+    it('lists Rename, Compact, Saved approvals and Delete, and runs the one chosen with the session ID', async () => {
+      mock.pick = (items) => items[3];
       await run('opencode.session.actions', 'a');
       expect(mock.quickPicks).toHaveLength(1);
       expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Session actions' });
       expect(mock.quickPicks[0]?.items).toEqual([
         { label: '$(edit) Rename...', description: undefined, command: 'opencode.session.rename' },
         { label: '$(fold) Compact', description: undefined, command: 'opencode.session.compact' },
+        {
+          label: '$(shield) Saved approvals...',
+          description: undefined,
+          command: 'opencode.approvals.show',
+        },
         { label: '$(trash) Delete...', description: undefined, command: 'opencode.session.delete' },
       ]);
       expect(mock.executed).toEqual([['opencode.session.delete', 'a']]);
@@ -554,6 +559,7 @@ describe('session management commands', () => {
       expect(SESSION_ACTIONS.map((action) => action.command)).toEqual([
         'opencode.session.rename',
         'opencode.session.compact',
+        'opencode.approvals.show',
         'opencode.session.delete',
       ]);
     });
