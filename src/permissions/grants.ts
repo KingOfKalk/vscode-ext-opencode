@@ -25,8 +25,9 @@
 // parts of a command out of `resources` (a `cd`, declarations such as `export X=1;`; 2.4.1–2.4.3,
 // `probes-permissions`), so the command of the tool call (command.ts) must be one resource, the
 // same text, without a shell metacharacter or control character, and without a working directory
-// of its own. If the tool call is not in the store (a session without an open chat editor), the
-// card shows.
+// of its own. The tool call is the one of the store's messages, or the one loaded for a request
+// of a session without an open chat editor (#145, calls.ts), with the same checks; without it
+// the card shows.
 //
 // Cost: `covers` is kept per request until the grants or the request's command change. The worst
 // case of one check is resources × patterns of the action × 4000², bounded by this window's own
@@ -36,7 +37,7 @@
 import type { Json } from '../api/json';
 import type { Message, PermissionRequest, SessionRecord } from '../store/model';
 import type { StoreChange } from '../store/state';
-import { shellInputOf } from './command';
+import { type CallSource, shellInputOf } from './command';
 import {
   coversAll,
   hasUnsafeCharacter,
@@ -238,10 +239,7 @@ export function cardGrantPatterns(requests: readonly PermissionRequest[]): strin
  * its own, not started by a command runner (`env sh p.sh`, `startsWithRunner`). Else OpenCode
  * checked only part of what runs (a `cd`, `export X=1;`, what `env` runs).
  */
-export function isWholeShellCommand(
-  store: { messages(sessionID: string): readonly Message[] },
-  request: PermissionRequest,
-): boolean {
+export function isWholeShellCommand(store: CallSource, request: PermissionRequest): boolean {
   const [resource] = request.resources;
   if (resource === undefined || request.resources.length !== 1) return false;
   const input = shellInputOf(store, request);
@@ -260,6 +258,8 @@ export type GrantOutcome = { ok: true } | { ok: false; reason: 'refused' };
 export interface GrantsStore {
   session(id: string): SessionRecord | undefined;
   messages(sessionID: string): readonly Message[];
+  /** The tool call loaded for a pending shell request of a session not open here (#145). */
+  loadedCall: CallSource['loadedCall'];
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
 }
 

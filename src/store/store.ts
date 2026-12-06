@@ -26,11 +26,13 @@ import {
   parseSession,
   type ServerStatus,
   type SessionRecord,
+  type ToolPart,
 } from './model';
 import { reduce } from './reduce';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
 import {
   type Asker,
+  callKey,
   type Flag,
   type MessageLog,
   noteKey,
@@ -192,6 +194,49 @@ export class SessionStore {
   /** A pending permission request. */
   permission(id: string): PermissionRequest | undefined {
     return this.state.permissions.get(id);
+  }
+
+  /**
+   * The shell call loaded for a pending request whose session's messages the store does not keep
+   * (#145, `setLoadedCalls`): the call of its message with its call ID, while it is pending.
+   */
+  loadedCall(request: PermissionRequest): ToolPart | undefined {
+    const pending = this.state.permissions.get(request.id);
+    const source = pending?.source;
+    if (
+      !pending ||
+      !source ||
+      pending.sessionID !== request.sessionID ||
+      source.messageID !== request.source?.messageID ||
+      source.toolID !== request.source.toolID
+    ) {
+      return undefined;
+    }
+    return this.state.calls.get(callKey(pending.sessionID, source.messageID))?.get(source.toolID);
+  }
+
+  /**
+   * The shell calls of a message, loaded for its pending shell requests (#145,
+   * permissions/calls.ts), the first of each call ID. Kept only if a request of that message is
+   * pending now (a load that ends after they settled changes nothing), and only once per message:
+   * calls loaded before stay as they are. They go when their requests settle. Returns whether
+   * they were kept.
+   */
+  setLoadedCalls(sessionID: string, messageID: string, calls: readonly ToolPart[]): boolean {
+    const { state } = this;
+    const key = callKey(sessionID, messageID);
+    if (state.calls.has(key)) return false;
+    const named = [...state.permissions.values()].some(
+      (request) => request.sessionID === sessionID && request.source?.messageID === messageID,
+    );
+    if (!named) return false;
+    const kept = new Map<string, ToolPart>();
+    for (const call of calls) if (call.id !== '' && !kept.has(call.id)) kept.set(call.id, call);
+    if (kept.size === 0) return false;
+    state.calls.set(key, kept);
+    state.touch('permissions', sessionID);
+    this.flush();
+    return true;
   }
 
   /** A pending form. */

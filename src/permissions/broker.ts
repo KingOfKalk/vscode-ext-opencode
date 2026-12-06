@@ -32,6 +32,7 @@ import type {
   PermissionRequest,
   PermissionSettlement,
   SettledPermission,
+  ToolPart,
 } from '../store/model';
 import type { StoreChange } from '../store/store';
 import { canSaveCommand, SHELL_ACTION, type ShellInput, shellInputOf } from './command';
@@ -212,6 +213,8 @@ export function sameGroup(a: PermissionRequest, b: PermissionRequest): boolean {
 export interface BrokerStore {
   /** The messages of a session: the tool call of a shell request (`canSaveCommand`, #138). */
   messages(sessionID: string): readonly Message[];
+  /** The tool call loaded for a pending shell request of a session not open here (#145). */
+  loadedCall(request: PermissionRequest): ToolPart | undefined;
   permission(id: string): PermissionRequest | undefined;
   permissions(): readonly PermissionRequest[];
   descendants(id: string): { id: string }[];
