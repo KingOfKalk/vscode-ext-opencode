@@ -25,7 +25,7 @@ import {
   prepareContext,
   TextTooLargeError,
 } from './context';
-import { FileResolver, ignoreCheckPaths, isInside } from './files';
+import { FileResolver, ignoreCheckPaths, type IgnoreStatus, isInside } from './files';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
 const t = vscode.l10n.t;
@@ -153,9 +153,14 @@ interface GitRepository {
   checkIgnore(paths: string[]): Promise<Set<string>>;
 }
 interface GitApi {
+  /** `uninitialized` until the Git extension has looked for the repositories of the workspace. */
+  readonly state?: 'uninitialized' | 'initialized';
+  readonly onDidChangeState?: vscode.Event<'uninitialized' | 'initialized'>;
   getRepository(uri: vscode.Uri): GitRepository | null;
 }
 interface GitExtension {
+  /** False while Git is off (`git.enabled`) or not found: `getAPI` then throws. */
+  readonly enabled?: boolean;
   getAPI(version: 1): GitApi;
 }
 
@@ -177,9 +182,25 @@ const failedUntil = new Map<string, number>();
 /** The check that runs per repository, and since when: one at a time (#169). */
 const running = new WeakMap<GitRepository, { since: number; done: Promise<void> }>();
 
+/**
+ * The repositories whose checks failed as a whole (a batch and both its halves) or took longer than
+ * `IGNORE_CHECK_TIMEOUT_MS` (`checkOnce`), and until when Git is not asked about any of their paths
+ * (`IGNORE_FAILURE_RETRY_MS`).
+ */
+let failingUntil = new WeakMap<GitRepository, number>();
+
 /** Forgets the failed checks (the tests; a new window starts without them anyway). */
 export function forgetIgnoreFailures(): void {
   failedUntil.clear();
+  failingUntil = new WeakMap();
+}
+
+function failingRecently(repository: GitRepository, now: number): boolean {
+  const until = failingUntil.get(repository);
+  if (until === undefined) return false;
+  if (until > now) return true;
+  failingUntil.delete(repository);
+  return false;
 }
 
 function rememberFailure(path: string, now: number): void {
@@ -205,11 +226,14 @@ class Deadline {
   get passed(): boolean {
     return Date.now() >= this.at;
   }
-  /** `promise`'s value, or undefined once the deadline passed first. */
-  async before<T>(promise: Promise<T>): Promise<{ value: T } | undefined> {
+  /** `promise`'s value, or undefined once the deadline (or `until`, if sooner) passed first. */
+  async before<T>(promise: Promise<T>, until = this.at): Promise<{ value: T } | undefined> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), Math.max(0, this.at - Date.now()));
+      timer = setTimeout(
+        () => resolve(undefined),
+        Math.max(0, Math.min(this.at, until) - Date.now()),
+      );
     });
     try {
       return await Promise.race([promise.then((value) => ({ value })), late]);
@@ -222,8 +246,11 @@ class Deadline {
 /**
  * One `checkIgnore` of `repository`, after the one that runs for it: never two `git` processes for
  * one repository at a time, as the Git extension cannot stop one that hangs. A check that has run
- * longer than `IGNORE_CHECK_TIMEOUT_MS` is taken to hang: no other one starts while it runs.
- * Undefined if it did not run, or did not end, by the deadline; else its set, or `failed`.
+ * longer than `IGNORE_CHECK_TIMEOUT_MS` is taken to hang: no other one starts while it runs, and
+ * nobody waits for it. One that ends after that long counts as a failure of the repository (a
+ * `.gitignore` too costly to read, #169): Git is not asked about its paths for
+ * `IGNORE_FAILURE_RETRY_MS`, so a slow repository runs one `git` process per 30 s, not one per
+ * query. Undefined if it did not run, or did not end, by the deadline; else its set, or `failed`.
  */
 async function checkOnce(
   repository: GitRepository,
@@ -233,8 +260,10 @@ async function checkOnce(
   for (;;) {
     const busy = running.get(repository);
     if (!busy) break;
-    if (Date.now() - busy.since >= IGNORE_CHECK_TIMEOUT_MS) return undefined;
-    if ((await deadline.before(busy.done)) === undefined) return undefined;
+    const hangs = busy.since + IGNORE_CHECK_TIMEOUT_MS;
+    if (Date.now() >= hangs) return undefined;
+    await deadline.before(busy.done, hangs);
+    if (deadline.passed) return undefined;
   }
   if (deadline.passed) return undefined;
   const check = Promise.resolve().then(() => repository.checkIgnore(paths));
@@ -243,6 +272,10 @@ async function checkOnce(
   running.set(repository, entry);
   void entry.done.then(() => {
     if (running.get(repository) === entry) running.delete(repository);
+    const now = Date.now();
+    if (now - entry.since >= IGNORE_CHECK_TIMEOUT_MS) {
+      failingUntil.set(repository, now + IGNORE_FAILURE_RETRY_MS);
+    }
   });
   const outcome = await deadline.before(
     check.then(
@@ -255,9 +288,12 @@ async function checkOnce(
 
 /**
  * Asks `repository` about `paths` and hands each answer to `answer` as it comes (so a deadline
- * keeps those that came). A batch that fails is asked again by halves, at most `MAX_IGNORE_CHECKS`
- * checks in all; a path that stays without an answer after its check failed is remembered, and Git
- * is not asked about it again for `IGNORE_FAILURE_RETRY_MS`.
+ * keeps those that came). A batch that fails is asked again by halves, one after the other: if both
+ * fail too, the repository is taken to fail as a whole (a broken repository, a `.gitignore` Git
+ * refuses) and Git is not asked about any of its paths for `IGNORE_FAILURE_RETRY_MS`; else the
+ * half that failed is split again, at most `MAX_IGNORE_CHECKS` checks in all. A path that stays
+ * without an answer after its check failed is remembered, and Git is not asked about it again for
+ * `IGNORE_FAILURE_RETRY_MS`.
  */
 async function askRepository(
   repository: GitRepository,
@@ -267,20 +303,16 @@ async function askRepository(
 ): Promise<void> {
   const failed = new Set<string>();
   const answered = new Set<string>();
-  const todo = [paths];
   let checks = 0;
-  while (todo.length > 0 && checks < MAX_IGNORE_CHECKS) {
-    const batch = todo.pop() as string[];
+  /** One check: true if Git answered, false if it failed, undefined if no check is left. */
+  const check = async (batch: string[]): Promise<boolean | undefined> => {
+    if (checks >= MAX_IGNORE_CHECKS) return undefined;
     checks++;
     const result = await checkOnce(repository, batch, deadline);
-    if (result === undefined) break;
+    if (result === undefined) return undefined;
     if (result === 'failed') {
       for (const path of batch) failed.add(path);
-      if (batch.length > 1) {
-        const half = Math.ceil(batch.length / 2);
-        todo.push(batch.slice(half), batch.slice(0, half));
-      }
-      continue;
+      return false;
     }
     const named = [...result];
     for (const path of batch) {
@@ -290,53 +322,115 @@ async function askRepository(
         named.some((each) => samePath(each, path)),
       );
     }
+    return true;
+  };
+  const todo = (await check(paths)) === false && paths.length > 1 ? [paths] : [];
+  split: while (todo.length > 0) {
+    const batch = todo.pop() as string[];
+    const middle = Math.ceil(batch.length / 2);
+    const halves = [batch.slice(0, middle), batch.slice(middle)];
+    const results: boolean[] = [];
+    for (const half of halves) {
+      const result = await check(half);
+      if (result === undefined) break split;
+      results.push(result);
+    }
+    if (results.every((result) => !result)) {
+      failingUntil.set(repository, Date.now() + IGNORE_FAILURE_RETRY_MS);
+      break;
+    }
+    halves.forEach((half, index) => {
+      if (results[index] === false && half.length > 1) todo.push(half);
+    });
   }
   const now = Date.now();
   for (const path of failed) if (!answered.has(path)) rememberFailure(path, now);
 }
 
 /**
+ * The API of the Git extension once it has looked for the repositories of the workspace; undefined
+ * without a Git extension or while Git is off (`git.enabled`, no `git` found: `getAPI` throws). It
+ * waits for the activation and for the first look (`state`), which the caller's deadline ends.
+ */
+async function gitApi(deadline: Deadline): Promise<GitApi | 'starting' | undefined> {
+  const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
+  if (!extension) return undefined;
+  const exports = extension.isActive ? extension.exports : await extension.activate();
+  let api: GitApi;
+  try {
+    if (exports.enabled === false) return undefined;
+    api = exports.getAPI(1);
+  } catch {
+    return undefined;
+  }
+  if (api.state !== 'uninitialized') return api;
+  let subscription: vscode.Disposable | undefined;
+  const initialized = new Promise<void>((resolve) => {
+    subscription = api.onDidChangeState?.((state) => {
+      if (state === 'initialized') resolve();
+    });
+  });
+  try {
+    await deadline.before(initialized);
+  } finally {
+    subscription?.dispose();
+  }
+  return api.state === 'uninitialized' ? 'starting' : api;
+}
+
+/**
  * What the repository's ignore rules say of `paths` (FR-CTX-07), asked of the built-in Git
- * extension: for each path it answered for, whether they match it. A path without an answer is
- * missing, which means unknown: no Git extension, no repository (or not opened yet), an error, or
- * no answer within `IGNORE_CHECK_TIMEOUT_MS` (activating the extension and finding the repositories
- * included). No `git` process of our own: the Git extension honours Workspace Trust, and a `git` run
- * in an untrusted repository can run its configured commands.
+ * extension: each path's `IgnoreStatus` (files.ts). `no-repository`: no Git extension, Git off, or
+ * no repository for the path. `unknown`: a repository (or a Git extension still starting) but no
+ * answer within `IGNORE_CHECK_TIMEOUT_MS` (activating the extension and finding the repositories
+ * included), a failed check, or a path or repository that failed lately. No `git` process of our
+ * own: the Git extension honours Workspace Trust, and a `git` run in an untrusted repository can run
+ * its configured commands.
  *
  * Bounded (#169): one check per repository at a time (`checkOnce`); a failed batch is asked again
  * by halves (`git check-ignore` fails for all when one path is beyond a link), at most
- * `MAX_IGNORE_CHECKS` times; a path whose check failed is not asked again for
- * `IGNORE_FAILURE_RETRY_MS`, so a lasting failure starts no `git` process per keystroke. Callers ask
- * about paths without a link above them (files.ts `ignoreCheckPaths`), so this is the exception.
- * A folder is asked by its path as it is: `git check-ignore` looks up whether it is a folder
- * itself, so a rule for folders only (`build/`) matches it.
+ * `MAX_IGNORE_CHECKS` times, and a repository whose halves fail too is not asked again for
+ * `IGNORE_FAILURE_RETRY_MS`; a path whose check failed is not asked again for that long either, so
+ * a lasting failure starts no `git` process per keystroke. Callers ask about paths without a link
+ * above them (files.ts `ignoreCheckPaths`), so this is the exception. A folder is asked by its
+ * path as it is: `git check-ignore` looks up whether it is a folder itself, so a rule for folders
+ * only (`build/`) matches it.
  */
-export async function ignoreStatus(paths: readonly string[]): Promise<Map<string, boolean>> {
-  const status = new Map<string, boolean>();
-  const now = Date.now();
-  const wanted = [...new Set(paths)].filter((path) => !failedRecently(path, now));
-  if (wanted.length === 0) return status;
+export async function ignoreStatus(paths: readonly string[]): Promise<Map<string, IgnoreStatus>> {
+  const unique = [...new Set(paths)];
+  const status = new Map<string, IgnoreStatus>(unique.map((path) => [path, 'unknown']));
+  if (unique.length === 0) return status;
   const deadline = new Deadline();
   let open = true;
-  const answer = (path: string, ignored: boolean) => {
-    if (open) status.set(path, ignored);
+  const set = (path: string, value: IgnoreStatus) => {
+    if (open) status.set(path, value);
   };
   const ask = async () => {
-    const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
-    if (!extension) return;
-    const exports = extension.isActive ? extension.exports : await extension.activate();
-    const api = exports.getAPI(1);
+    const api = await gitApi(deadline);
+    if (api === 'starting') return;
+    if (!api) {
+      for (const path of unique) set(path, 'no-repository');
+      return;
+    }
+    const now = Date.now();
     const byRepository = new Map<GitRepository, string[]>();
-    for (const path of wanted) {
+    for (const path of unique) {
       const repository = api.getRepository(vscode.Uri.file(path));
-      if (!repository) continue;
+      if (!repository) {
+        set(path, 'no-repository');
+        continue;
+      }
+      // Failed lately: unknown, and Git is not asked.
+      if (failingRecently(repository, now) || failedRecently(path, now)) continue;
       const asked = byRepository.get(repository);
       if (asked) asked.push(path);
       else byRepository.set(repository, [path]);
     }
     await Promise.all(
       [...byRepository].map(([repository, asked]) =>
-        askRepository(repository, asked, deadline, answer),
+        askRepository(repository, asked, deadline, (path, ignored) =>
+          set(path, ignored ? 'ignored' : 'not-ignored'),
+        ),
       ),
     );
   };
@@ -351,12 +445,12 @@ export async function ignoreStatus(paths: readonly string[]): Promise<Map<string
 }
 
 /**
- * The paths the repository's ignore rules match (FR-CTX-07); an unknown one counts as not ignored:
- * the chips' badge then goes without it (`ignoreStatus`).
+ * The paths the repository's ignore rules match (FR-CTX-07): the chips' badge. One without an
+ * answer (`unknown`, `no-repository`) goes without it.
  */
 export async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
   const status = await ignoreStatus(paths);
-  return new Set(paths.filter((path) => status.get(path) === true));
+  return new Set(paths.filter((path) => status.get(path) === 'ignored'));
 }
 
 /**

@@ -259,6 +259,12 @@ export const mock = {
   /** How many `checkIgnore` calls run now, and the most that ran at once (#169). */
   gitRunning: 0,
   gitMostAtOnce: 0,
+  /** How long a `checkIgnore` takes (#169: a `.gitignore` too costly to read), in ms. */
+  gitCheckMs: 1,
+  /** Git is off (`git.enabled`, no `git` found): `enabled` is false and `getAPI` throws. */
+  gitOff: false,
+  /** The API's `state`: `uninitialized` until the Git extension has looked for repositories. */
+  gitState: 'initialized' as 'uninitialized' | 'initialized',
   /** The Git extension is not active and its activation never ends (#168: the 3 s cap). */
   gitHangs: false,
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
@@ -286,9 +292,13 @@ export const mock = {
     mock.gitAsked = [];
     mock.gitRefuses = undefined;
     mock.gitCheckHangs = false;
+    mock.gitCheckMs = 1;
+    mock.gitOff = false;
+    mock.gitState = 'initialized';
     mock.gitRunning = 0;
     mock.gitMostAtOnce = 0;
     gitRepository = undefined;
+    gitStateListeners.clear();
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.groups = [1];
@@ -568,6 +578,18 @@ export const languages = {
 /** The repository of the Git extension's stand-in, until `mock.reset`. */
 let gitRepository: { checkIgnore(paths: string[]): Promise<Set<string>> } | undefined;
 
+/** Who listens to the stand-in's `onDidChangeState`. */
+const gitStateListeners = new Set<(state: 'uninitialized' | 'initialized') => void>();
+
+/** The Git extension's stand-in is done looking for repositories (`state` becomes `initialized`). */
+export function gitInitialized(): void {
+  mock.gitState = 'initialized';
+  for (const listener of [...gitStateListeners]) listener('initialized');
+}
+
+/** How many listen to the stand-in's `onDidChangeState` (none is left behind after a wait). */
+export const gitStateListenerCount = () => gitStateListeners.size;
+
 export const extensions = {
   getExtension: (id: string) => {
     const ignored = mock.gitIgnored;
@@ -584,7 +606,7 @@ export const extensions = {
         try {
           if (mock.gitCheckHangs) await new Promise(() => undefined);
           // A `git` process takes a moment: two checks at once overlap.
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          await new Promise((resolve) => setTimeout(resolve, mock.gitCheckMs));
           if (mock.gitFails) throw new Error('git failed');
           const refuses = mock.gitRefuses;
           if (refuses && paths.some((path) => refuses(path))) {
@@ -601,9 +623,20 @@ export const extensions = {
     return {
       isActive: true,
       exports: {
-        getAPI: () => ({
-          getRepository: () => (mock.gitNoRepository ? null : repository),
-        }),
+        enabled: !mock.gitOff,
+        getAPI: () => {
+          if (mock.gitOff) throw new Error('Git model not found');
+          return {
+            get state() {
+              return mock.gitState;
+            },
+            onDidChangeState: (listener: (state: 'uninitialized' | 'initialized') => void) => {
+              gitStateListeners.add(listener);
+              return { dispose: () => gitStateListeners.delete(listener) };
+            },
+            getRepository: () => (mock.gitNoRepository ? null : repository),
+          };
+        },
       },
       activate: () => Promise.resolve(undefined),
     };

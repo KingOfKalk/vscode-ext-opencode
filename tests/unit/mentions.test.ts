@@ -3,6 +3,7 @@
 // then OpenCode's finder), queries of 256 characters and more, ignored, hidden and excluded files,
 // a path behind a link out of the workspace, 30 subagents, and the newest query only.
 import { describe, expect, it, vi } from 'vitest';
+import type { IgnoreStatus } from '../../src/chat/files';
 import {
   braceAlternatives,
   fuzzyScore,
@@ -12,9 +13,12 @@ import {
   MAX_EXCLUDE_FOLDERS,
   MAX_EXCLUDE_GLOB_TEXT,
   MAX_EXCLUDE_GLOBS,
+  MAX_EXCLUDE_KEPT,
+  MAX_EXCLUDE_LIVE,
   MAX_EXCLUDE_PATTERN_LENGTH,
   MAX_EXCLUDE_PATTERNS,
   MAX_EXCLUDE_STEP_WORK,
+  MAX_EXCLUDE_WORK,
   MAX_GLOB_ALTERNATIVES,
   MAX_INDEX_FILES,
   MAX_KEPT_ANSWERS,
@@ -37,8 +41,11 @@ interface FakeOptions {
   files?: string[];
   agents?: MentionAgent[];
   excluded?: (relative: string) => boolean;
-  /** Ignored paths; 'fails': Git throws; 'unknown': Git gives no answer (not ready, no repository). */
-  ignored?: Set<string> | 'fails' | 'unknown';
+  /**
+   * Ignored paths; 'fails': the host throws; 'unknown': a repository, but Git gives no answer;
+   * 'missing': the answer leaves the paths out; 'no-repository': no Git, or no repository.
+   */
+  ignored?: Set<string> | 'fails' | 'unknown' | 'missing' | 'no-repository';
   /** Paths the resolver refuses (a link out of the workspace). */
   outside?: Set<string>;
   /** Links in the workspace: a relative path and the relative target the resolver walks to. */
@@ -65,10 +72,21 @@ function fakeHost(options: FakeOptions = {}) {
     excluded: (relative) => options.excluded?.(relative) ?? false,
     ignored: (paths) => {
       ignoredAsked.push([...paths]);
-      if (options.ignored === 'fails') return Promise.reject(new Error('no git'));
-      if (options.ignored === 'unknown') return Promise.resolve(new Map<string, boolean>());
-      const ignored = options.ignored ?? new Set();
-      return Promise.resolve(new Map(paths.map((path) => [path, ignored.has(path)])));
+      const value = options.ignored;
+      if (value === 'fails') return Promise.reject(new Error('no git'));
+      if (value === 'missing') return Promise.resolve(new Map<string, IgnoreStatus>());
+      if (value === 'unknown' || value === 'no-repository') {
+        return Promise.resolve(new Map(paths.map((path): [string, IgnoreStatus] => [path, value])));
+      }
+      const ignored = value ?? new Set<string>();
+      return Promise.resolve(
+        new Map(
+          paths.map((path): [string, IgnoreStatus] => [
+            path,
+            ignored.has(path) ? 'ignored' : 'not-ignored',
+          ]),
+        ),
+      );
     },
     checker: () => (path) => {
       checked.push(path);
@@ -193,6 +211,16 @@ describe('hidden and excluded paths', () => {
     expect(excluded('deep/z.ts')).toBe(true);
     expect(excluded('deep/a/b/c/z.ts')).toBe(true);
     expect(excluded('deeper/z.ts')).toBe(false);
+  });
+
+  it('braces, commas and a slash in a class are characters of it, as in VS Code', () => {
+    expect(braceAlternatives('[{,}]x')).toEqual(['[{,}]x']);
+    expect(braceAlternatives('{a,[b,c]}y')?.sort()).toEqual(['[b,c]y', 'ay']);
+    const excluded = globMatcher(['[{,}]x', '{a,[b,c]}y', '[q/r]z']);
+    for (const path of ['{x', ',x', '}x/f', 'ay', 'by', ',y', 'cy', 'qz', 'rz']) {
+      expect(excluded(path)).toBe(true);
+    }
+    for (const path of ['ax', '[x', 'dy', '/z', 'q/rz', 'z']) expect(excluded(path)).toBe(false);
   });
 
   it('1 pattern, and n patterns: any of them hides', () => {
@@ -366,12 +394,108 @@ describe('hidden and excluded paths', () => {
         );
         let hidden = 0;
         const started = performance.now();
-        const excluded = globMatcher(patterns);
+        let time = 0;
+        const excluded = globMatcher(patterns, () => time);
         for (const path of paths) if (excluded(path)) hidden++;
         expect(excluded(attacker)).toBe(false);
-        expect(excluded('x/node_modules/y')).toBe(true);
         expect(performance.now() - started).toBeLessThan(3000);
         expect(hidden).toBe(0);
+        // The work may have run out on the way; 10 s later it is back.
+        time += 10_000;
+        expect(excluded('x/node_modules/y')).toBe(true);
+      }
+    });
+
+    describe(`the work of all tests together: at most ${String(MAX_EXCLUDE_WORK)} at once`, () => {
+      // 32 globs of `**/a/**/a/…/zNN` at the length cap (8,096 characters): every `a` segment
+      // reaches more places, so each folder below costs a step of thousands of places.
+      const chains = Array.from({ length: 32 }, (_, index) =>
+        `${'**/a/'.repeat(50)}z${String(index).padStart(2, '0')}`.slice(0, 256),
+      );
+      const top = Array.from({ length: 60 }, () => 'a').join('/');
+      const bounded = (paths: (index: number) => string, count: number) => {
+        let time = 0;
+        const excluded = globMatcher(['**/node_modules', ...chains], () => time);
+        const started = performance.now();
+        for (let index = 0; index < count; index++) excluded(paths(index));
+        expect(performance.now() - started).toBeLessThan(3000);
+        return {
+          excluded,
+          later: (ms: number) => {
+            time += ms;
+          },
+        };
+      };
+
+      it('50,000 files in one folder 60 deep, in their own folders, under 5 folders each', () => {
+        bounded((index) => `${top}/f${String(index)}`, 50_000);
+        bounded((index) => `${top}/d${String(index)}/f`, 50_000);
+        bounded((index) => `${top}/d${String(index)}/e/f/g/h/f`, 50_000);
+      });
+
+      it('250,000 folders: the work runs out, nothing is hidden, then it comes back', () => {
+        const { excluded, later } = bounded((index) => `${top}/d${String(index)}/f`, 250_000);
+        // Out of work: not even what matches is hidden, and nothing is kept for it.
+        expect(excluded('node_modules/x')).toBe(false);
+        // A tenth comes back per second.
+        later(1000);
+        expect(excluded('node_modules/x')).toBe(true);
+        expect(excluded('b/node_modules/c')).toBe(true);
+      });
+
+      it('3 chains of 2,000 folders, files alternating between them (what is kept starts again)', () => {
+        const deep = ['a', 'b', 'c'].map((head) =>
+          [head, ...Array.from({ length: 1999 }, () => 'a')].join('/'),
+        );
+        bounded((index) => `${deep[index % 3] as string}/f${String(index)}`, 3000);
+      });
+
+      it('0 and 1 path, and a path of 4,000 segments', () => {
+        const { excluded } = bounded(() => '', 0);
+        expect(excluded('')).toBe(false);
+        expect(excluded('node_modules')).toBe(true);
+        const long = Array.from({ length: 4000 }, () => 'q').join('/');
+        expect(excluded(long)).toBe(false);
+        expect(excluded(`${long}/node_modules`)).toBe(true);
+      });
+    });
+
+    it(`a step that reaches more than ${String(MAX_EXCLUDE_LIVE)} places gives up: that path and all below it are not hidden`, () => {
+      const chain = `${'**/a/'.repeat(50)}z`;
+      // One such glob reaches about 100 places at most: matched as usual.
+      const one = globMatcher([chain]);
+      const path = `${Array.from({ length: 50 }, () => 'a').join('/')}/z`;
+      expect(one(path)).toBe(true);
+      expect(one(`x/${path}/y`)).toBe(true);
+      // 32 of them (`zNN`) reach more than 1,024 places after a few `a` segments.
+      const many = globMatcher(
+        Array.from({ length: 32 }, (_, index) => `${chain}${String(index).padStart(2, '0')}`),
+      );
+      expect(many(`${path}00`)).toBe(false);
+      expect(many(`${path}00/y`)).toBe(false);
+      expect(many('a/z00')).toBe(false);
+    });
+
+    it(`keeps at most ${String(MAX_EXCLUDE_KEPT)} places for its folders, then starts again: still right`, () => {
+      // 8 patterns of 32 alternatives: 256 globs `**/aNxM/**/b`, 512 places for every folder.
+      const alternatives = `{${Array.from({ length: 32 }, (_, index) => String(index)).join(',')}}`;
+      const patterns = Array.from(
+        { length: 8 },
+        (_, index) => `**/a${alternatives}x${String(index)}/**/b`,
+      );
+      expect(patterns.every((pattern) => pattern.length <= MAX_EXCLUDE_PATTERN_LENGTH)).toBe(true);
+      let time = 0;
+      const excluded = globMatcher(patterns, () => time);
+      const folders = Math.ceil(MAX_EXCLUDE_KEPT / 512) + 500;
+      for (let index = 0; index < folders; index++) {
+        expect(excluded(`d${String(index)}/f`)).toBe(false);
+        time += 1;
+      }
+      for (const index of [0, 5, folders - 1]) {
+        expect(excluded(`d${String(index)}/a3x2/q/b`)).toBe(true);
+        expect(excluded(`d${String(index)}/a31x7/b/c`)).toBe(true);
+        expect(excluded(`d${String(index)}/a3x8/q/b`)).toBe(false);
+        expect(excluded(`d${String(index)}/c/b`)).toBe(false);
       }
     });
   });
@@ -483,36 +607,61 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       expect(fake.ignoredAsked).toHaveLength(2);
     });
 
-    it('a path Git gives no answer for counts as not ignored, is not kept, and is asked again', async () => {
+    it('a path Git has a repository for but no answer about is not offered (fails closed), not kept, asked again', async () => {
       const options: FakeOptions = { files: ['a.txt', 'ignored.txt'], ignored: 'unknown' };
       const fake = fakeHost(options);
       const index = new MentionIndex(fake.host);
-      expect(labels(await search(index, 'txt'))).toEqual(['a.txt', 'ignored.txt']);
-      expect(labels(await search(index, 'txt'))).toEqual(['a.txt', 'ignored.txt']);
+      expect(await search(index, 'txt')).toEqual([]);
+      expect(await search(index, 'txt')).toEqual([]);
       expect(fake.ignoredAsked).toHaveLength(2);
-      // Git answers later (its repository opened): the answer applies and is kept.
+      // Git answers later: the answers apply and are kept.
       options.ignored = new Set([at('ignored.txt')]);
       expect(labels(await search(index, 'txt'))).toEqual(['a.txt']);
       expect(labels(await search(index, 'txt'))).toEqual(['a.txt']);
       expect(fake.ignoredAsked).toHaveLength(3);
     });
 
-    it('Git failing is no answer either: asked again, then a later answer is kept', async () => {
-      const options: FakeOptions = { files: ['a.txt'], ignored: 'fails' };
+    it('no Git or no repository: offered without an answer, not kept, asked again', async () => {
+      const options: FakeOptions = { files: ['a.txt', 'ignored.txt'], ignored: 'no-repository' };
       const fake = fakeHost(options);
       const index = new MentionIndex(fake.host);
-      expect(labels(await search(index, 'a'))).toEqual(['a.txt']);
-      await search(index, 'a');
+      expect(labels(await search(index, 'txt'))).toEqual(['a.txt', 'ignored.txt']);
+      expect(labels(await search(index, 'txt'))).toEqual(['a.txt', 'ignored.txt']);
       expect(fake.ignoredAsked).toHaveLength(2);
-      options.ignored = new Set([at('a.txt')]);
-      expect(await search(index, 'a')).toEqual([]);
-      expect(await search(index, 'a')).toEqual([]);
-      expect(fake.ignoredAsked).toHaveLength(3);
+      // The repository opened: its answers apply.
+      options.ignored = new Set([at('ignored.txt')]);
+      expect(labels(await search(index, 'txt'))).toEqual(['a.txt']);
+    });
+
+    it('a host that fails, or an answer that leaves paths out, is unknown: nothing offered, asked again', async () => {
+      for (const none of ['fails', 'missing'] as const) {
+        const options: FakeOptions = { files: ['a.txt'], ignored: none };
+        const fake = fakeHost(options);
+        const index = new MentionIndex(fake.host);
+        expect(await search(index, 'a')).toEqual([]);
+        await search(index, 'a');
+        expect(fake.ignoredAsked).toHaveLength(2);
+        options.ignored = new Set();
+        expect(labels(await search(index, 'a'))).toEqual(['a.txt']);
+        expect(labels(await search(index, 'a'))).toEqual(['a.txt']);
+        expect(fake.ignoredAsked).toHaveLength(3);
+      }
+    });
+
+    it('unknown with a repository: 0, 1, 50 and 200 candidates are all withheld, each asked once per query', async () => {
+      for (const count of [0, 1, 50, 200]) {
+        const fake = fakeHost({ files: files(count), ignored: 'unknown' });
+        expect(await search(new MentionIndex(fake.host), 'file')).toEqual([]);
+        // The refused ones make room for the next: every candidate is asked, none twice.
+        const asked = fake.ignoredAsked.flat();
+        expect(asked).toHaveLength(count);
+        expect(new Set(asked).size).toBe(count);
+      }
     });
 
     it('Git is asked only about paths without a link above them: one beyond a link by its target', async () => {
       // `git check-ignore` fails for `lnk/a.ts` (beyond a link), and with it the whole batch: the
-      // ignored secrets.json next to it would be unknown, and offered.
+      // ignored secrets.json next to it would be unknown (and so would every path of the batch).
       const fake = fakeHost({
         files: ['lnk/a.ts', 'notes.txt', 'secrets.json', 'plain.ts'],
         links: { 'lnk/a.ts': 'src/a.ts', 'notes.txt': 'env.txt' },
@@ -579,14 +728,14 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       expect(fake.ignoredAsked.flat()).toContain(at('ignored/old.txt'));
     });
 
-    it('a link whose target Git gives no answer for stays offered, and is asked again', async () => {
+    it('a link whose target Git gives no answer for is not offered, and is asked again', async () => {
       const fake = fakeHost({
         files: ['old.txt'],
         links: { 'old.txt': 'ignored/old.txt' },
         ignored: 'unknown',
       });
       const index = new MentionIndex(fake.host);
-      expect(labels(await search(index, ''))).toEqual(['old.txt']);
+      expect(await search(index, '')).toEqual([]);
       await search(index, '');
       expect(
         fake.ignoredAsked.flat().filter((path) => path === at('ignored/old.txt')),

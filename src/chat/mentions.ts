@@ -19,10 +19,12 @@
 //    bounded work and capped (`globMatcher`).
 // 3. Ignored: the repository's ignore rules, asked of the Git extension (as the chips' badge,
 //    FR-CTX-07) after rule 4, about paths without a link above them (files.ts `ignoreCheckPaths`);
-//    an answer is kept until a `.gitignore` changes. A path Git gives no answer for (not ready yet,
-//    no repository, its time-out, an error) counts as not ignored for that answer only; nothing is
-//    kept for it here (contextCommands.ts `ignoreStatus` does not ask Git again about a path that
-//    failed for 30 s).
+//    an answer is kept until a `.gitignore` changes. It fails closed where a repository exists
+//    (owner decision on #169): a path Git has a repository for but gives no answer about (its check
+//    failed, timed out or hangs; the repository failed lately; Git still starting) is not offered
+//    either, for that answer only; nothing is kept for it here (contextCommands.ts `ignoreStatus`
+//    does not ask Git again about a path or a repository that failed for 30 s). Only without a Git
+//    extension (or with Git off) and outside a repository is a path offered without an answer.
 // 4. Confined: the resolver of the clickable file paths (chat/files.ts) finds it in a workspace
 //    folder as a file or a folder, walked from the folder's real path, a link followed only to a
 //    target in a workspace folder. A file behind a link out of the workspace is never named. A path
@@ -53,7 +55,7 @@ import {
   type ViewMention,
 } from './protocol';
 import { escapeHidden, hasHidden } from '../ui/safeText';
-import { type CheckedPath, ignoreCheckPaths } from './files';
+import { type CheckedPath, ignoreCheckPaths, type IgnoreStatus } from './files';
 
 /** The index holds at most this many files; past it the finder of OpenCode answers. */
 export const MAX_INDEX_FILES = 50_000;
@@ -108,11 +110,10 @@ export interface MentionHost {
   /** Whether `files.exclude` or `search.exclude` hide a path relative to its workspace folder. */
   excluded(relative: string): boolean;
   /**
-   * The answers of the repository's ignore rules: for each of `paths` Git answered for, whether
-   * they match it. A path without an answer (Git not ready, no repository, its time-out, an error)
-   * is missing: unknown, not "not ignored".
+   * What the repository's ignore rules say of each of `paths` (files.ts `IgnoreStatus`). A path
+   * missing from the answer is `unknown`.
    */
-  ignored(paths: readonly string[]): Promise<ReadonlyMap<string, boolean>>;
+  ignored(paths: readonly string[]): Promise<ReadonlyMap<string, IgnoreStatus>>;
   /**
    * The check of one answer: the checked path, and the target its links lead to, if the resolver
    * finds it in a workspace folder as `kind` (chat/files.ts). A new one per answer, so its cache
@@ -245,8 +246,32 @@ export const MAX_EXCLUDE_GLOB_TEXT = 8192;
  */
 export const MAX_EXCLUDE_STEP_WORK = 10_000;
 
+/**
+ * A step that reaches more places of the globs than this gives up as at `MAX_EXCLUDE_STEP_WORK`.
+ * Real patterns reach a few per glob (a `**` and the segment after it).
+ */
+export const MAX_EXCLUDE_LIVE = 1024;
+
+/**
+ * The work of the exclude test in all (the steps' comparisons and places, and the characters of the
+ * paths it reads) is at most this at once, about 0.1 to 0.2 s; then it comes back at
+ * `EXCLUDE_WORK_PER_SECOND`, counted between tests (not while one runs). Without work left a path
+ * is not hidden, and nothing is kept for it, so a listing of 50,000 paths against costly patterns
+ * ends in time. 50,000 paths against the default patterns cost up to about 15 million.
+ */
+export const MAX_EXCLUDE_WORK = 20_000_000;
+
+/** How fast the work of the exclude test comes back after it was spent: a tenth per second. */
+export const EXCLUDE_WORK_PER_SECOND = MAX_EXCLUDE_WORK / 10;
+
 /** The exclude test keeps what it found for at most this many folders, then starts again. */
 export const MAX_EXCLUDE_FOLDERS = 4096;
+
+/**
+ * What the exclude test keeps for its folders holds at most this many places and name characters
+ * together (a few MB), then it starts again.
+ */
+export const MAX_EXCLUDE_KEPT = 1 << 20;
 
 /** One character of a segment pattern: itself, `?`, or `[...]`. */
 type GlobChar =
@@ -287,6 +312,14 @@ type GlobSegment =
  * undefined for an open brace or more than `MAX_GLOB_ALTERNATIVES` alternatives. Each step replaces
  * one text by its alternatives, so the count only grows: past the cap it stops.
  */
+/**
+ * Where the class `[...]` that opens at `index` of `text` ends (its `]`); -1 if none does. Braces,
+ * commas and `/` in a class are characters of it, as in VS Code's globs.
+ */
+function classEnd(text: string, index: number): number {
+  return text[index] === '[' ? text.indexOf(']', index + 1) : -1;
+}
+
 export function braceAlternatives(glob: string): string[] | undefined {
   const done = new Set<string>();
   const seen = new Set([glob]);
@@ -299,6 +332,11 @@ export function braceAlternatives(glob: string): string[] | undefined {
     let close = -1;
     for (let index = 0; index < text.length; index++) {
       const char = text[index];
+      const end = classEnd(text, index);
+      if (end > index) {
+        index = end;
+        continue;
+      }
       if (char === '{') {
         if (depth === 0) open = index;
         depth++;
@@ -329,7 +367,7 @@ export function braceAlternatives(glob: string): string[] | undefined {
   return [...done];
 }
 
-/** The tokens of one segment pattern (no `/`, no braces). */
+/** The tokens of one segment pattern (no braces; a `/` only in a class, where it is dropped). */
 function segmentTokens(segment: string): GlobToken[] {
   const tokens: GlobToken[] = [];
   for (let index = 0; index < segment.length; index++) {
@@ -337,9 +375,12 @@ function segmentTokens(segment: string): GlobToken[] {
     if (char === '*') {
       if (tokens.at(-1)?.kind !== 'star') tokens.push({ kind: 'star' });
     } else if (char === '?') tokens.push({ kind: 'any' });
-    else if (char === '[' && segment.indexOf(']', index + 1) > index) {
-      const close = segment.indexOf(']', index + 1);
-      let body = segment.slice(index + 1, close);
+    else if (classEnd(segment, index) > index) {
+      const close = classEnd(segment, index);
+      let body = segment
+        .slice(index + 1, close)
+        .split('/')
+        .join('');
       const negated = body.startsWith('!') || body.startsWith('^');
       if (negated) body = body.slice(1);
       const ranges: [string, string][] = [];
@@ -379,13 +420,30 @@ function segmentPattern(tokens: readonly GlobToken[]): SegmentPattern {
   return { pieces, stars: pieces.length > 1 };
 }
 
+/** The segments of a glob: split at `/`, but not at one in a class (`[a/b]`). */
+function globParts(glob: string): string[] {
+  const parts: string[] = [];
+  let from = 0;
+  for (let index = 0; index <= glob.length; index++) {
+    const end = classEnd(glob, index);
+    if (end > index) {
+      index = end;
+      continue;
+    }
+    if (index < glob.length && glob[index] !== '/') continue;
+    if (index > from) parts.push(glob.slice(from, index));
+    from = index + 1;
+  }
+  return parts;
+}
+
 /**
  * One alternative of a glob as its segments; `**` alone in a segment is any number of them, and a
  * run of them is one.
  */
 function globSegments(glob: string): GlobSegment[] {
   const parsed: GlobSegment[] = [];
-  for (const segment of segments(glob)) {
+  for (const segment of globParts(glob)) {
     if (segment === '**') {
       if (parsed.at(-1)?.kind !== 'globstar') parsed.push({ kind: 'globstar' });
       continue;
@@ -414,13 +472,26 @@ function charMatches(token: GlobChar, char: string): boolean {
 }
 
 /**
- * The work a step of the exclude test may still do. Once it is spent, every match fails, and the
- * step gives up (`spent`).
+ * The work a step of the exclude test may still do: `MAX_EXCLUDE_STEP_WORK`, or less if the
+ * matcher has less left (`byBudget`). Once it is spent, every match fails, and the step gives up
+ * (`spent`).
  */
 class Work {
-  private left = MAX_EXCLUDE_STEP_WORK;
+  private left: number;
+  private readonly start: number;
+  /** The matcher's work left was less than a step's: running out is not the step's own cost. */
+  readonly byBudget: boolean;
+  constructor(budget: number) {
+    this.start = Math.max(0, Math.min(MAX_EXCLUDE_STEP_WORK, budget));
+    this.left = this.start;
+    this.byBudget = budget < MAX_EXCLUDE_STEP_WORK;
+  }
   get spent(): boolean {
     return this.left < 0;
+  }
+  /** What the step spent. */
+  get used(): number {
+    return this.start - this.left;
   }
   /** Spends `amount`; false once the work is spent. */
   spend(amount: number): boolean {
@@ -477,10 +548,17 @@ function segmentMatches({ pieces, stars }: SegmentPattern, name: string, work: W
 interface GlobState {
   hidden: boolean;
   /** The places of the globs reached (indexes into the places of all globs), each once. */
-  live: readonly number[];
+  live: Int32Array;
 }
 
-const NOTHING_BELOW: GlobState = { hidden: false, live: [] };
+const NOTHING_BELOW: GlobState = { hidden: false, live: new Int32Array(0) };
+const HIDDEN: GlobState = { hidden: true, live: new Int32Array(0) };
+
+/** What the exclude test keeps for a folder: its state, and its subfolders' by their names. */
+interface KeptFolder {
+  state: GlobState;
+  children: Map<string, KeptFolder>;
+}
 
 /**
  * Glob patterns as `files.exclude` writes them, as one test of a path relative to its workspace
@@ -490,14 +568,22 @@ const NOTHING_BELOW: GlobState = { hidden: false, live: [] };
  * The patterns come from the workspace's settings, which a cloned repository can bring
  * (`.vscode/settings.json`), with its own file names, so the test does bounded work whatever they
  * are: no RegExp; all globs advance together one path segment at a time (the places reached in
- * each glob, each once), and what a folder reached is kept, so the files of a folder cost one step
- * each (`MAX_EXCLUDE_FOLDERS`); each step's work is capped (`MAX_EXCLUDE_STEP_WORK`). At most
- * `MAX_EXCLUDE_PATTERNS` patterns of at most `MAX_EXCLUDE_PATTERN_LENGTH` characters and
- * `MAX_GLOB_ALTERNATIVES` alternatives each are read, and at most `MAX_EXCLUDE_GLOBS` globs of
- * `MAX_EXCLUDE_GLOB_TEXT` characters together. Past a cap a pattern (or a step) hides nothing: the
- * filter is the user's convenience, the hidden, ignored and confined rules do not depend on it.
+ * each glob, each once, at most `MAX_EXCLUDE_LIVE`), and what a folder reached is kept, by its
+ * names from the workspace folder down, so the files of a folder cost one step each
+ * (`MAX_EXCLUDE_FOLDERS`, `MAX_EXCLUDE_KEPT`); each step's work is capped (`MAX_EXCLUDE_STEP_WORK`),
+ * and so is the work of all tests together (`MAX_EXCLUDE_WORK`, coming back at
+ * `EXCLUDE_WORK_PER_SECOND`). At most `MAX_EXCLUDE_PATTERNS` patterns of at most
+ * `MAX_EXCLUDE_PATTERN_LENGTH` characters and `MAX_GLOB_ALTERNATIVES` alternatives each are read,
+ * and at most `MAX_EXCLUDE_GLOBS` globs of `MAX_EXCLUDE_GLOB_TEXT` characters together. Past a cap
+ * a pattern (or a step, or a path without work left) hides nothing: the filter is the user's
+ * convenience, the hidden, ignored and confined rules do not depend on it.
+ *
+ * `now` (milliseconds) is the clock the work comes back by.
  */
-export function globMatcher(patterns: readonly string[]): (relative: string) => boolean {
+export function globMatcher(
+  patterns: readonly string[],
+  now: () => number = () => performance.now(),
+): (relative: string) => boolean {
   const globs: GlobSegment[][] = [];
   const keys = new Set<string>();
   let text = 0;
@@ -555,60 +641,140 @@ export function globMatcher(patterns: readonly string[]): (relative: string) => 
   for (const start of starts) reach(start, root);
   unmark(root);
   // A glob of `**` alone ends at the start: it hides any path, not the workspace folder.
-  const rootState: GlobState = { hidden: false, live: root.filter((place) => at[place]) };
+  const rootState: GlobState = {
+    hidden: false,
+    live: Int32Array.from(root.filter((place) => at[place])),
+  };
 
-  /** The state after one more segment. */
-  const step = (state: GlobState, part: string): GlobState => {
-    if (state.hidden || state.live.length === 0) return state.hidden ? state : NOTHING_BELOW;
+  // The work left (`MAX_EXCLUDE_WORK`), and when the last test ended: it comes back between tests.
+  let budget = MAX_EXCLUDE_WORK;
+  let ended = now();
+
+  /** Whether the glob at `place` ends there, or after a `**` only. */
+  const endsAt = (place: number): boolean => {
+    for (let next = place; ; next++) {
+      const segment = at[next];
+      if (segment === undefined) return true;
+      if (segment.kind !== 'globstar') return false;
+    }
+  };
+
+  /** Whether `segment` takes the path segment `part`; `**` takes any. */
+  const takes = (segment: GlobSegment, part: string, work: Work): boolean =>
+    segment.kind === 'globstar' ||
+    (segment.kind === 'name' ? segment.name === part : segmentMatches(segment.pattern, part, work));
+
+  /**
+   * The state after one more segment, a folder; undefined if the matcher's work ran out on the way.
+   */
+  const step = (state: GlobState, part: string): GlobState | undefined => {
+    if (state.hidden || state.live.length === 0) return state;
     const next: number[] = [];
     let hidden = false;
-    const work = new Work();
+    const work = new Work(budget);
+    // A step makes a list of places and keeps it: about as much as 32 places.
+    work.spend(32);
+    for (const place of state.live) {
+      const segment = at[place] as GlobSegment;
+      // A place costs its comparison and the places it reaches.
+      if (!work.spend(2)) break;
+      // `**` takes this segment and stays; another segment that takes it moves on.
+      if (takes(segment, part, work)) {
+        hidden = reach(segment.kind === 'globstar' ? place : place + 1, next);
+      }
+      // A glob's end hides this path and all below it: the other places do not matter.
+      if (hidden || next.length > MAX_EXCLUDE_LIVE) break;
+    }
+    unmark(next);
+    budget -= work.used;
+    if (work.spent) return work.byBudget ? undefined : NOTHING_BELOW;
+    if (hidden) return HIDDEN;
+    // Past a cap the step gives up: it hides nothing, nor anything below it.
+    if (next.length > MAX_EXCLUDE_LIVE) return NOTHING_BELOW;
+    return { hidden: false, live: Int32Array.from(next) };
+  };
+
+  /**
+   * Whether the last segment of a path ends a glob: `step` without the places it reaches.
+   * Undefined if the matcher's work ran out on the way.
+   */
+  const ends = (state: GlobState, part: string): boolean | undefined => {
+    if (state.hidden || state.live.length === 0) return state.hidden;
+    const work = new Work(budget);
+    let hidden = false;
     for (const place of state.live) {
       const segment = at[place] as GlobSegment;
       if (!work.spend(1)) break;
-      if (segment.kind === 'globstar') {
-        // `**` takes this segment and stays.
-        hidden = reach(place, next) || hidden;
-        continue;
+      if (takes(segment, part, work)) {
+        hidden = endsAt(segment.kind === 'globstar' ? place : place + 1);
+        if (hidden) break;
       }
-      const matched =
-        segment.kind === 'name'
-          ? segment.name === part
-          : segmentMatches(segment.pattern, part, work);
-      if (matched) hidden = reach(place + 1, next) || hidden;
     }
-    unmark(next);
-    // Past the cap the step gives up: it hides nothing, nor anything below it.
-    if (work.spent) return NOTHING_BELOW;
-    return hidden ? { hidden: true, live: [] } : { hidden: false, live: next };
+    budget -= work.used;
+    if (work.spent) return work.byBudget ? undefined : false;
+    return hidden;
   };
 
-  /** What the folders reached, by their path relative to the workspace folder. */
-  const folders = new Map<string, GlobState>();
-  return (relative) => {
+  /** What the folders reached, by their names from the workspace folder down. */
+  let kept: KeptFolder = { state: rootState, children: new Map() };
+  let keptFolders = 0;
+  let keptSize = 0;
+  /** Keeps `state` for the folder `name` in `parent`; undefined if it starts again instead. */
+  const keep = (parent: KeptFolder, name: string, state: GlobState): KeptFolder | undefined => {
+    const size = state.live.length + name.length;
+    if (keptFolders >= MAX_EXCLUDE_FOLDERS || keptSize + size > MAX_EXCLUDE_KEPT) {
+      kept = { state: rootState, children: new Map() };
+      keptFolders = 0;
+      keptSize = 0;
+      return undefined;
+    }
+    const folder: KeptFolder = { state, children: new Map() };
+    parent.children.set(name, folder);
+    keptFolders++;
+    keptSize += size;
+    return folder;
+  };
+
+  const test = (relative: string): boolean => {
+    // Reading the path and looking up its folders cost about its length.
+    if (budget <= 0) return false;
+    budget -= 1 + 2 * relative.length;
     const parts = segments(relative);
-    if (parts.length === 0) return false;
-    const path = parts.join('/');
-    // The ends of the folders above the path, from the outermost.
-    const ends: number[] = [];
-    for (let end = path.indexOf('/'); end >= 0; end = path.indexOf('/', end + 1)) ends.push(end);
-    // The innermost folder already known, else the workspace folder.
-    let depth = ends.length;
+    const name = parts.pop();
+    if (name === undefined) return false;
+    let folder: KeptFolder | undefined = kept;
     let state = rootState;
-    for (; depth > 0; depth--) {
-      const known = folders.get(path.slice(0, ends[depth - 1]));
+    for (const part of parts) {
+      if (state.hidden || state.live.length === 0) return state.hidden;
+      const known: KeptFolder | undefined = folder?.children.get(part);
       if (known) {
-        state = known;
-        break;
+        folder = known;
+        state = known.state;
+        continue;
       }
+      const reached = step(state, part);
+      // Out of work: not hidden, and nothing kept, so it is tested again once the work came back.
+      if (!reached) return false;
+      state = reached;
+      // Once the kept folders started again, nothing below is kept for this path.
+      if (folder) folder = keep(folder, part, state);
     }
-    for (; depth < parts.length; depth++) {
-      state = step(state, parts[depth] as string);
-      if (depth === parts.length - 1) break;
-      if (folders.size >= MAX_EXCLUDE_FOLDERS) folders.clear();
-      folders.set(path.slice(0, ends[depth]), state);
+    // The last segment may be a file: not kept, and the places it reaches are not needed.
+    const known = folder?.children.get(name);
+    if (known) return known.state.hidden;
+    return ends(state, name) === true;
+  };
+
+  return (relative) => {
+    budget = Math.min(
+      MAX_EXCLUDE_WORK,
+      budget + ((now() - ended) * EXCLUDE_WORK_PER_SECOND) / 1000,
+    );
+    try {
+      return test(relative);
+    } finally {
+      ended = now();
     }
-    return state.hidden;
   };
 }
 
@@ -841,33 +1007,43 @@ export class MentionIndex {
   }
 
   /**
-   * Rule 3: the paths of `paths` the ignore rules match, asking only for those without a kept
-   * answer. A path Git gave no answer for (not ready, no repository, its time-out, an error) counts
-   * as not ignored for this answer and is not kept, so the next query asks again.
+   * Rule 3: the paths of `paths` not offered, asking only for those without a kept answer: those
+   * the ignore rules match, and those Git has (or may have) a repository for but gave no answer
+   * about (`unknown`; fails closed). Only Git's answers are kept; an unknown path, and one without
+   * a repository (`no-repository`, offered), are asked again by the next query.
    */
-  private async ignoredOf(paths: readonly string[]): Promise<Set<string>> {
-    const unknown = [...new Set(paths)].filter((path) => !this.ignoreCache.has(path));
-    let answers: ReadonlyMap<string, boolean> = new Map();
-    if (unknown.length > 0) {
-      answers = await this.host.ignored(unknown).catch(() => new Map<string, boolean>());
-      for (const [path, ignored] of answers) {
-        if (unknown.includes(path)) this.ignoreCache.set(path, ignored);
+  private async withheldOf(paths: readonly string[]): Promise<Set<string>> {
+    const asked = [...new Set(paths)].filter((path) => !this.ignoreCache.has(path));
+    let answers: ReadonlyMap<string, IgnoreStatus> = new Map();
+    if (asked.length > 0) {
+      answers = await this.host.ignored(asked).catch(() => new Map<string, IgnoreStatus>());
+      const wanted = new Set(asked);
+      for (const [path, status] of answers) {
+        if (!wanted.has(path)) continue;
+        if (status === 'ignored' || status === 'not-ignored') {
+          this.ignoreCache.set(path, status === 'ignored');
+        }
       }
     }
     return new Set(
-      paths.filter((path) => (this.ignoreCache.get(path) ?? answers.get(path)) === true),
+      paths.filter((path) => {
+        const kept = this.ignoreCache.get(path);
+        if (kept !== undefined) return kept;
+        const status = answers.get(path) ?? 'unknown';
+        return status === 'ignored' || status === 'unknown';
+      }),
     );
   }
 
   /**
    * Rules 4 and 3: the first `max` entries the resolver finds in a workspace folder, in order, that
-   * the ignore rules do not match. A target the links on the way lead to that is hidden or excluded
-   * (`notes.txt` -> `.env`, `cfg` -> `.git`) is not offered either.
+   * the ignore rules do not match, and that Git did not leave unknown (`withheldOf`). A target the
+   * links on the way lead to that is hidden or excluded (`notes.txt` -> `.env`, `cfg` -> `.git`) is
+   * not offered either.
    *
    * Git is asked about paths without a link above them only (files.ts `ignoreCheckPaths`): `git
    * check-ignore` fails for a path beyond a link, and with it every path asked with it, so one
-   * `link/a.ts` among the candidates would make the ignored `secrets.json` next to it unknown (and
-   * offered).
+   * `link/a.ts` among the candidates would make every path next to it unknown (and withheld).
    */
   private async confined(
     entries: readonly PathEntry[],
@@ -889,13 +1065,13 @@ export class MentionIndex {
       const shown = checked.map((found) =>
         found === undefined || this.hiddenRelative(found.targetRelative) ? undefined : found,
       );
-      const ignored = await this.ignoredOf(
+      const withheld = await this.withheldOf(
         shown.flatMap((found) => (found === undefined ? [] : ignoreCheckPaths(found))),
       );
       if (signal.aborted) return [];
       slice.forEach((entry, index) => {
         const found = shown[index];
-        if (found === undefined || ignoreCheckPaths(found).some((path) => ignored.has(path)))
+        if (found === undefined || ignoreCheckPaths(found).some((path) => withheld.has(path)))
           return;
         kept.push(entry);
       });

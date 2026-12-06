@@ -16,7 +16,7 @@ import {
 } from '../../src/chat/contextCommands';
 import { finderEntries, MAX_FINDER_PATH_LENGTH, MentionService } from '../../src/chat/mentionHost';
 import type { MentionTarget } from '../../src/chat/mentions';
-import { mock, Uri } from './vscode-mock';
+import { gitInitialized, gitStateListenerCount, mock, Uri } from './vscode-mock';
 
 const labels = (targets: readonly MentionTarget[]) =>
   targets.map((target) => (target.kind === 'agent' ? `@${target.name}` : target.label));
@@ -66,7 +66,7 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  describe('ignored files: an unknown answer is not kept (finding 2)', () => {
+  describe('ignored files: fails closed where a repository exists (finding 2, owner decision of round 3)', () => {
     it('no repository yet: offered, asked again; once Git answers, dropped and kept', async () => {
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitNoRepository = true;
@@ -79,44 +79,97 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       expect(mock.gitAsked).toHaveLength(1);
     });
 
-    it('checkIgnore fails: offered; not asked again for 30 s, then a later answer applies', async () => {
+    it('checkIgnore fails: nothing of the repository is offered; one batch of checks, none for 30 s, then a later answer applies', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       mock.gitIgnored = new Set([file('ignored.txt')]);
       mock.gitFails = true;
-      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      expect(await search('')).toEqual([]);
+      // The batch, then its two halves: the repository fails as a whole.
+      expect(mock.gitAsked).toHaveLength(3);
       // A lasting failure starts no `git` process per keystroke: 10 more queries, no check.
-      for (let count = 0; count < 10; count++) {
-        expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
-      }
-      expect(mock.gitAsked).toHaveLength(1);
+      for (let count = 0; count < 10; count++) expect(await search('')).toEqual([]);
+      expect(mock.gitAsked).toHaveLength(3);
       mock.gitFails = false;
       vi.setSystemTime(Date.now() + IGNORE_FAILURE_RETRY_MS - 1000);
-      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
-      expect(mock.gitAsked).toHaveLength(1);
+      expect(await search('a.ts')).toEqual([]);
+      expect(mock.gitAsked).toHaveLength(3);
       vi.setSystemTime(Date.now() + 1000);
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
       expect(await search('ignored')).toEqual([]);
-      expect(await search('ignored')).toEqual([]);
-      expect(mock.gitAsked).toHaveLength(2);
+      expect(mock.gitAsked).toHaveLength(5);
     });
 
-    it('no Git extension: nothing is ignored, nothing kept; it is asked again', async () => {
+    it('no Git extension: offered without an answer, nothing kept; it is asked again', async () => {
       expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
       mock.gitIgnored = new Set([file('ignored.txt')]);
       expect(await search('ignored')).toEqual([]);
     });
 
-    it('the Git extension does not answer in 3 s: offered this time, asked again next time', async () => {
+    it('Git off (`git.enabled`, no `git` found): offered as without a Git extension', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.gitOff = true;
+      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      expect(mock.gitAsked).toEqual([]);
+      mock.gitOff = false;
+      expect(await search('ignored')).toEqual([]);
+    });
+
+    it('the Git extension does not answer in 3 s (activating): not offered this time, asked again next time', async () => {
       mock.gitHangs = true;
       const started = Date.now();
-      expect(labels(await search('ignored'))).toEqual(['ignored.txt']);
+      expect(await search('')).toEqual([]);
       expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
       mock.gitHangs = false;
       mock.gitIgnored = new Set([file('ignored.txt')]);
       expect(await search('ignored')).toEqual([]);
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
+    }, 15_000);
+
+    it('Git still looking for its repositories: not offered until it is done; no listener left behind', async () => {
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.gitState = 'uninitialized';
+      const started = Date.now();
+      expect(await search('a.ts')).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
+      expect(mock.gitAsked).toEqual([]);
+      expect(gitStateListenerCount()).toBe(0);
+      // Done while a query waits: it gets the answer.
+      setTimeout(gitInitialized, 50);
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
+      expect(await search('ignored')).toEqual([]);
+      expect(gitStateListenerCount()).toBe(0);
+    }, 15_000);
+
+    it('a .gitignore too costly to read (a check of 3.5 s): nothing offered in about 3 s, then no check for 30 s', async () => {
+      // 120 more files: more candidates than one batch of the resolver, so the search asks Git
+      // several times; only the first one waits.
+      for (let index = 0; index < 120; index++) {
+        writeFileSync(file('src', `m${String(index)}.txt`), '');
+        mock.files.push(Uri.file(file('src', `m${String(index)}.txt`)));
+      }
+      mock.gitIgnored = new Set([file('ignored.txt')]);
+      mock.gitCheckMs = IGNORE_CHECK_TIMEOUT_MS + 500;
+      const started = Date.now();
+      expect(await search('m')).toEqual([]);
+      expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 1500);
+      expect(mock.gitAsked).toHaveLength(1);
+      expect(mock.gitMostAtOnce).toBe(1);
+      // Once the slow check ended, the repository counts as failing: answered at once, no check.
+      while (mock.gitRunning > 0) await new Promise((resolve) => setTimeout(resolve, 50));
+      const again = Date.now();
+      expect(await search('m')).toEqual([]);
+      expect(Date.now() - again).toBeLessThan(1000);
+      expect(mock.gitAsked).toHaveLength(1);
+      // 30 s later Git is asked again, and answers in time now.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + IGNORE_FAILURE_RETRY_MS);
+      mock.gitCheckMs = 1;
+      expect(labels(await search('a.ts'))).toEqual(['src/a.ts']);
+      expect(await search('ignored')).toEqual([]);
     }, 15_000);
   });
 
-  describe('the ignore check with a linked folder, failures and a hanging check (review round 2)', () => {
+  describe('the ignore check with a linked folder, failures and a hanging check (review rounds 2 and 3)', () => {
     it('a linked folder next to an ignored file: that file is not offered, nothing beyond the link is asked', async () => {
       mkdirSync(file('real'));
       writeFileSync(file('real', 'data.json'), '{}');
@@ -149,30 +202,64 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
       mock.gitIgnored = new Set([ignored]);
       mock.gitRefuses = (asked) => asked === refused;
       const status = await ignoreStatus(paths);
-      expect([...status.keys()].sort()).toEqual(paths.filter((each) => each !== refused).sort());
-      expect(status.get(ignored)).toBe(true);
-      expect(status.get(paths[0] as string)).toBe(false);
-      // 8 fail; 0-3 fail, 0-1 answer; 2-3 fail, 2 fails, 3 answers; 4-7 answer.
+      expect([...status.keys()].sort()).toEqual([...paths].sort());
+      expect(status.get(refused)).toBe('unknown');
+      expect(status.get(ignored)).toBe('ignored');
+      expect(status.get(paths[0] as string)).toBe('not-ignored');
+      expect([...status.values()].filter((each) => each === 'not-ignored')).toHaveLength(6);
+      // 8 fail; 0-3 fail, 4-7 answer; 0-1 answer, 2-3 fail; 2 fails, 3 answers.
       expect(mock.gitAsked).toHaveLength(7);
-      // The refused path is not asked again for 30 s.
-      expect((await ignoreStatus([refused])).size).toBe(0);
+      // The refused path is not asked again for 30 s; the repository is not failing.
+      expect(await ignoreStatus([refused])).toEqual(new Map([[refused, 'unknown']]));
       expect(mock.gitAsked).toHaveLength(7);
+      expect((await ignoreStatus([paths[0] as string])).get(paths[0] as string)).toBe(
+        'not-ignored',
+      );
+      expect(mock.gitAsked).toHaveLength(8);
       vi.setSystemTime(Date.now() + IGNORE_FAILURE_RETRY_MS);
       await ignoreStatus([refused]);
-      expect(mock.gitAsked).toHaveLength(8);
-      // 0 paths ask nothing.
-      expect((await ignoreStatus([])).size).toBe(0);
-      expect(mock.gitAsked).toHaveLength(8);
+      expect(mock.gitAsked).toHaveLength(9);
     });
 
-    it(`Git failing for 200 paths: at most ${String(MAX_IGNORE_CHECKS)} checks, then none for 30 s`, async () => {
+    it('0, 1, 200 and 10,000 paths: one check each; without a repository none, all offered', async () => {
+      mock.gitIgnored = new Set([file('m1.txt')]);
+      expect((await ignoreStatus([])).size).toBe(0);
+      expect(mock.gitAsked).toHaveLength(0);
+      expect(await ignoreStatus([file('m1.txt')])).toEqual(new Map([[file('m1.txt'), 'ignored']]));
+      for (const count of [200, 10_000]) {
+        const many = Array.from({ length: count }, (_, index) => file(`m${String(index)}.txt`));
+        const status = await ignoreStatus(many);
+        expect(status.size).toBe(count);
+        expect([...status.values()].filter((each) => each === 'ignored')).toHaveLength(1);
+      }
+      expect(mock.gitAsked.map((asked) => asked.length)).toEqual([1, 200, 10_000]);
+      mock.gitNoRepository = true;
+      const status = await ignoreStatus([file('a.txt'), file('b.txt')]);
+      expect([...status.values()]).toEqual(['no-repository', 'no-repository']);
+      expect(mock.gitAsked).toHaveLength(3);
+    });
+
+    it('Git failing for 1, 200 and 10,000 paths: the batch and its halves (3 checks), then none for 30 s', async () => {
       mock.gitIgnored = new Set();
       mock.gitFails = true;
-      const many = Array.from({ length: 200 }, (_, index) => file(`m${String(index)}.txt`));
-      expect((await ignoreStatus(many)).size).toBe(0);
-      expect(mock.gitAsked).toHaveLength(MAX_IGNORE_CHECKS);
-      expect((await ignoreStatus(many)).size).toBe(0);
-      expect(mock.gitAsked).toHaveLength(MAX_IGNORE_CHECKS);
+      expect(await ignoreStatus([file('one.txt')])).toEqual(
+        new Map([[file('one.txt'), 'unknown']]),
+      );
+      expect(mock.gitAsked).toHaveLength(1);
+      for (const count of [200, 10_000]) {
+        forgetIgnoreFailures();
+        mock.gitAsked = [];
+        const many = Array.from({ length: count }, (_, index) => file(`m${String(index)}.txt`));
+        const status = await ignoreStatus(many);
+        expect(new Set(status.values())).toEqual(new Set(['unknown']));
+        expect(mock.gitAsked.map((asked) => asked.length)).toEqual([count, count / 2, count / 2]);
+        expect((await ignoreStatus(many)).size).toBe(count);
+        expect(await ignoreStatus([file('other.txt')])).toEqual(
+          new Map([[file('other.txt'), 'unknown']]),
+        );
+        expect(mock.gitAsked).toHaveLength(3);
+      }
+      expect(MAX_IGNORE_CHECKS).toBeGreaterThanOrEqual(3);
     });
 
     it('one check per repository at a time; one that hangs starts no second one', async () => {
@@ -181,8 +268,8 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
         ignoreStatus([file('ignored.txt')]),
         ignoreStatus([file('src', 'a.ts')]),
       ]);
-      expect(one.get(file('ignored.txt'))).toBe(true);
-      expect(two.get(file('src', 'a.ts'))).toBe(false);
+      expect(one.get(file('ignored.txt'))).toBe('ignored');
+      expect(two.get(file('src', 'a.ts'))).toBe('not-ignored');
       expect(mock.gitAsked).toHaveLength(2);
       expect(mock.gitMostAtOnce).toBe(1);
       // A check that hangs: both callers give up after 3 s, the second never starts one.
@@ -192,12 +279,12 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
         ignoreStatus([file('x1.txt')]),
         ignoreStatus([file('x2.txt')]),
       ]);
-      expect(hanging.map((status) => status.size)).toEqual([0, 0]);
+      expect(hanging.map((status) => [...status.values()])).toEqual([['unknown'], ['unknown']]);
       expect(Date.now() - started).toBeLessThan(IGNORE_CHECK_TIMEOUT_MS + 2000);
       expect(mock.gitAsked).toHaveLength(3);
       // While it hangs, a query gives up at once and starts no other check.
       const again = Date.now();
-      expect((await ignoreStatus([file('x3.txt')])).size).toBe(0);
+      expect(await ignoreStatus([file('x3.txt')])).toEqual(new Map([[file('x3.txt'), 'unknown']]));
       expect(Date.now() - again).toBeLessThan(1000);
       expect(mock.gitAsked).toHaveLength(3);
       expect(mock.gitMostAtOnce).toBe(1);

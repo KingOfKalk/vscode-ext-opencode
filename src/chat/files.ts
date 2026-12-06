@@ -88,6 +88,19 @@ export interface CheckedPath {
 }
 
 /**
+ * What the repository's ignore rules say of a path (FR-CTX-07, #169), asked of the Git extension:
+ * - `ignored`, `not-ignored`: Git answered.
+ * - `unknown`: Git has a repository for the path, or may have one, but no answer came: its check
+ *   failed, timed out or hangs, the repository failed lately, or the Git extension is still starting
+ *   (activating, or not done finding the repositories).
+ * - `no-repository`: there is no Git extension, Git is off (`git.enabled`, no `git` found), or Git
+ *   has no repository for the path.
+ * The @-mentions offer a path only for `not-ignored` and `no-repository` (owner decision on #169:
+ * fail closed when a repository exists); the chips' badge shows only for `ignored`.
+ */
+export type IgnoreStatus = 'ignored' | 'not-ignored' | 'unknown' | 'no-repository';
+
+/**
  * The paths of a checked path that the ignore rules are asked about (FR-CTX-07, #169): only paths
  * without a link above them, as `git check-ignore` fails for a path beyond a link ("is beyond a
  * symbolic link"), and with it every path asked with it. The target the links lead to (the walk
@@ -95,6 +108,8 @@ export interface CheckedPath {
  * the last segment is one (`notes.txt` -> `.env`), whose own name the rules may match. A path beyond
  * a link (`link/a.ts`) is judged by its target only. A folder whose written path differs from where
  * the walk went has a link in it (equal would need a link to itself, which the walk refuses).
+ * Each of them is judged on its own (`IgnoreStatus`): one in a repository that cannot answer
+ * withholds the entry from the @-mentions, whatever the other says.
  */
 export function ignoreCheckPaths(
   found: Pick<CheckedPath, 'path' | 'target'>,
