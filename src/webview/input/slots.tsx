@@ -8,6 +8,7 @@ import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
 import { AgentPicker, ModelPicker } from '../pickers';
 import { UsageIndicator } from '../metrics';
+import { AddContextButton, ContextChips } from './chips';
 import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
@@ -60,7 +61,8 @@ export interface InputSlots {
 export type SlotsFactory = (context: SlotContext) => InputSlots;
 
 /**
- * The slots of the input box as this version fills them: the agent, model and approval pickers, the
+ * The slots of the input box as this version fills them: the `+` and the chips of the context
+ * (SPEC-CHAT-09), when the host sends their strings, the agent, model and approval pickers, the
  * session grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
 export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
@@ -68,6 +70,10 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
     <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
   ),
   toolbar: {
+    // SPEC-CHAT-09: the Quick Pick of what to add, for a known session.
+    context: session?.presence === 'known' && strings.context && (
+      <AddContextButton state={state} api={api} strings={strings.context} />
+    ),
     // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
     agent: session?.presence === 'known' && (
       <AgentPicker state={state} session={session} strings={strings} api={api} />
@@ -84,6 +90,7 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
       <GrantsButton session={session} strings={strings} api={api} />
     ),
   },
+  chips: strings.context && <ContextChips state={state} api={api} strings={strings.context} />,
 });
 
 /** Makes the completion sources of a chat editor; `start` takes another for the tests. */

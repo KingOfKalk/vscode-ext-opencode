@@ -2,6 +2,7 @@
 // controller sends them, over what exists on `main`. Later sub-issues add their states here.
 import { expect, type Page } from '@playwright/test';
 import type {
+  ContextItem,
   HostMessage,
   InitMessage,
   PatchMessage,
@@ -14,7 +15,7 @@ import type {
   ViewSession,
   ViewTool,
 } from '../../src/chat/protocol';
-import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
+import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import type { Bundle } from './harness';
 import { chatStrings } from '../../src/chat/strings';
 import { viewCommand } from '../../src/chat/view';
@@ -2413,9 +2414,77 @@ const filePaths: Fixture = {
   ],
 };
 
+/** SPEC-CHAT-09 (#168): context chips, as Send to OpenCode and the `+` add them. */
+const fileUri = (path: string) => `file:///work/app/${encodeURI(path)}`;
+const chip = (path: string, extra: Partial<ContextItem> = {}): ContextItem =>
+  ({ kind: 'file', uri: fileUri(path), label: path, ...extra }) as ContextItem;
+export const CONTEXT_CHIPS: ContextItem[] = [
+  chip('src/build.ts'),
+  chip('src', { kind: 'folder', label: 'src/' }),
+  { kind: 'selection', uri: fileUri('src/my file.ts'), label: 'src/my file.ts', start: 3, end: 10 },
+  chip('.env', { ignored: true }),
+  chip('docs/Übersicht.md', { unsaved: true }),
+  { kind: 'agent', name: 'explore', label: 'explore' },
+];
+/** Very large: the most chips one message takes, one with a label of 600 characters. */
+export const MANY_CHIPS: ContextItem[] = Array.from({ length: MAX_CONTEXT_ITEMS }, (_, index) =>
+  index === 0 ? chip(`src/${'deep/'.repeat(119)}x.ts`) : chip(`src/part-${String(index)}.ts`),
+);
+const addContext = (items: ContextItem[], text?: string): HostMessage => ({
+  type: 'addContext',
+  protocol: PROTOCOL,
+  items,
+  ...(text === undefined ? {} : { text }),
+});
+const expectChips = (count: number) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.context-chip"]')).toHaveCount(count);
+};
+
+export const contextChips: Fixture = {
+  name: 'context-chips',
+  steps: [
+    {
+      label: '0: no chips, the + in the toolbar',
+      message: init({ messages: [user('msg_1', 'Fix the build')] }),
+      shows: async (page) => {
+        await expectChips(0)(page);
+        await expect(page.locator('[data-oc-id="chat.context-add"]')).toBeVisible();
+      },
+    },
+    {
+      label: '1: one file',
+      message: addContext([chip('src/build.ts')]),
+      shows: expectChips(1),
+    },
+    {
+      label: 'n: a file, a folder, lines, an ignored and an unsaved file, a subagent; Fix: text',
+      message: addContext(CONTEXT_CHIPS, 'Fix: Cannot find name build.'),
+      shows: async (page) => {
+        await expectChips(CONTEXT_CHIPS.length)(page);
+        await expect(page.locator('[data-oc-id="chat.context-chip-badge"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.input"]')).toHaveValue(
+          'Fix: Cannot find name build.',
+        );
+      },
+    },
+    {
+      label: 'very large: 100 chips, one with a label of 600 characters; one more is refused',
+      message: addContext(MANY_CHIPS),
+      act: async (page) => {
+        await page.locator('[data-oc-id="chat.context-chip-remove"]').first().focus();
+      },
+      shows: async (page) => {
+        await expectChips(MAX_CONTEXT_ITEMS)(page);
+        await expect(page.locator('[data-oc-id="chat.action-error"]')).toBeVisible();
+      },
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
+  contextChips,
   pending,
   forms,
   manyPending,

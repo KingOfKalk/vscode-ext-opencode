@@ -19,7 +19,9 @@
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
 //    types against the form, permissions/forms.ts).
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
-// passed to OpenCode as it is and never logged; so are a form's answer and a dismiss reason.
+// passed to OpenCode as it is and never logged; so are a form's answer and a dismiss reason. Its
+// context items (SPEC-CHAT-09) are at most `MAX_CONTEXT_ITEMS`, each a context item, or the send is
+// dropped; what they name is checked again before it is sent (chat/context.ts).
 // 4. Link: only http and https URLs open (SPEC-CHAT-11). A file link (`openFile` with `path`) and
 //    the candidates of a message (`resolvePaths`: 1 to `MAX_PATH_CANDIDATES` of at most
 //    `MAX_PATH_LENGTH` characters, for a message of the chat editor's session) are only checked for
@@ -28,7 +30,7 @@
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
-import { contextItemsOf } from './contextItems';
+import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
   type CommandMessage,
   type FormValue,
@@ -169,12 +171,16 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   if (!Array.isArray(contextItems)) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
   if (anchor === false) return undefined;
+  // The number of the last add the webview applied (SPEC-CHAT-09): absent, or a safe integer from 0.
+  const { contextSeq } = value;
+  if (contextSeq !== undefined && !isContextSeq(contextSeq)) return undefined;
   const state: SavedState = {
     protocol,
     sessionID,
     draft,
     contextItems: contextItemsOf(contextItems),
   };
+  if (contextSeq !== undefined) state.contextSeq = contextSeq;
   if (anchor) state.scrollAnchor = anchor;
   return state;
 }
@@ -185,13 +191,23 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
   switch (raw.type) {
     case 'ready':
       return { type: 'ready' };
-    case 'send':
-      return isSessionID(raw.sessionID) &&
-        typeof raw.text === 'string' &&
-        raw.text.length <= MAX_PROMPT_LENGTH &&
-        raw.text.trim() !== ''
-        ? { type: 'send', sessionID: raw.sessionID, text: raw.text }
-        : undefined;
+    case 'send': {
+      if (
+        !isSessionID(raw.sessionID) ||
+        typeof raw.text !== 'string' ||
+        raw.text.length > MAX_PROMPT_LENGTH ||
+        raw.text.trim() === ''
+      ) {
+        return undefined;
+      }
+      // SPEC-CHAT-09: all of them items, or the send is none. Their shape only: the host sends only
+      // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
+      const items = sentContextItems(raw.contextItems);
+      if (!items) return undefined;
+      return items.length > 0
+        ? { type: 'send', sessionID: raw.sessionID, text: raw.text, contextItems: items }
+        : { type: 'send', sessionID: raw.sessionID, text: raw.text };
+    }
     case 'inputFocus':
       return typeof raw.focused === 'boolean'
         ? { type: 'inputFocus', focused: raw.focused }

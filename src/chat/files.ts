@@ -1,7 +1,8 @@
 // Which file a path in model output names (SPEC-CHAT-12, FR-UI-04, overview §3.4): the host's
 // decision, for the candidates of a message (`resolvePaths`) and again on every click
 // (`opencode.chat.openFile`). The candidate comes from the webview, which renders model output: it
-// is untrusted, and so is anything the webview says about it.
+// is untrusted, and so is anything the webview says about it. Send to OpenCode (SPEC-CHAT-09, #168)
+// checks the files and folders of its chips with the same rules (`check`, chat/context.ts).
 //
 // A candidate names a file only if all of this holds (decision 8.1 of issue 172: an existing file
 // outside the workspace folders stays plain text):
@@ -153,7 +154,21 @@ export class FileResolver {
     return found === undefined ? undefined : { ...location, file: found };
   }
 
-  private async lookUp(written: string): Promise<string | undefined> {
+  /**
+   * The checked path of a file or folder by its absolute path (Send to OpenCode, SPEC-CHAT-09,
+   * #168): rules 1 to 3 as for a candidate, then rule 4 for `file`, or a folder for `folder`, where a
+   * workspace folder itself counts. No line or column is read from the path: it is a file system
+   * path, not text of model output. Never throws.
+   */
+  async check(written: string, kind: 'file' | 'folder'): Promise<string | undefined> {
+    if (!this.path.isAbsolute(written)) return undefined;
+    return this.lookUp(written, kind).catch(() => undefined);
+  }
+
+  private async lookUp(
+    written: string,
+    kind: 'file' | 'folder' = 'file',
+  ): Promise<string | undefined> {
     if (refused(written, this.windows)) return undefined;
     const { path } = this;
     const folders = await this.folders();
@@ -164,14 +179,24 @@ export class FileResolver {
           .filter((base): base is string => base !== undefined && path.isAbsolute(base))
           .map((base) => path.resolve(base, written));
     for (const joined of new Set(bases)) {
+      // A workspace folder itself, as VS Code shows it or as its real path: a folder (#168).
+      const root = folders.find(
+        (each) =>
+          path.relative(each.shown, joined) === '' || path.relative(each.real, joined) === '',
+      );
+      if (root) {
+        if (kind === 'folder') return root.shown;
+        continue;
+      }
       // Rule 2: by its text in a workspace folder, as VS Code shows it or as its real path.
       const shown = folders.find((each) => isInside(path, each.shown, joined));
       const folder = shown ?? folders.find((each) => isInside(path, each.real, joined));
       if (!folder) continue;
       const relative = path.relative(shown ? folder.shown : folder.real, joined);
-      // Rules 3 and 4.
+      // Rules 3 and 4 (a folder for `folder`).
       const node = await this.walk(path.resolve(folder.real, relative), 0);
-      if (node?.kind.isFile()) return path.resolve(folder.shown, relative);
+      const found = kind === 'file' ? node?.kind.isFile() : node?.kind.isDirectory();
+      if (found === true) return path.resolve(folder.shown, relative);
     }
     return undefined;
   }

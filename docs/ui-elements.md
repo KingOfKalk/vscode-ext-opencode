@@ -491,15 +491,35 @@ The draft, the approval mode picker, the key hint and Send.
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
+| `chat.input-row` | Input row | input area, bottom | one box: the context chips, the input box, and the input toolbar below it | – |
 | `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint. While the completion popup is open it is the popup's combobox (`role="combobox"`, `aria-expanded`, `aria-controls`, `aria-activedescendant` naming the active entry) and keeps the focus; the keys follow the order of SPEC-CHAT-02 | – |
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the controls, the key hint, the status slot, and Send or Stop at the right; one line, nothing wraps above 320 px | – |
-| `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the agent, model and approval mode pickers of a known session only | – |
+| `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the `+` and the agent, model and approval mode pickers of a known session only | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound); the narrow layout (480 px and less) drops it first, it still describes the input box | – |
 | `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot: the usage of the session once it has an answer (SPEC-CHAT-14), later the running subagents (v0.6.0); empty before | – |
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
+
+### Context chips
+
+What goes with the next message (SPEC-CHAT-09, FR-CTX-05, #168): files, folders and lines that Send to OpenCode, Fix with OpenCode and the `+` added, and subagents. The host checks each one when it adds it and again when the message is sent; a sent message takes them along and the row empties.
+
+![The input box with chips of every kind, two with a badge, and the text Fix with OpenCode put in the draft; the focus on a remove button](ui/context-chips.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.context-chips` | Context chips | input row, above the input box, while there are chips | a toolbar named "Context" of at most 100 chips, wrapping onto more rows, described by its keys (so a screen reader passes the arrow keys through); its remove buttons are one tab stop: the arrow keys move between them, Home and End go to the first and last, Delete or Backspace removes the chip | – |
+| `chat.context-chips-keys` | Chips keys | context chips, for screen readers only | "Arrow keys move between the items; Delete removes one.": the description of the toolbar; not there when the host sends no such string (an older host) | – |
+| `chat.context-chip-hint` | Badge meaning | context chips, for screen readers only, once per badge in the row | what a badge means, as its tooltip says it: the description of the remove buttons of the chips with that badge, so it is heard without hovering | `ignored`, `unsaved` |
+| `chat.context-chip` | Context chip | context chips, one per item | one item: its icon (its kind), its label, its badges and its remove button; the whole label as its tooltip | – |
+| `chat.context-chip-icon` | Chip icon | context chip, first | the kind: `file`, `folder`, `list-selection` (lines) or `hubot` (a subagent); hidden from screen readers | – |
+| `chat.context-chip-label` | Chip label | context chip | the path relative to its workspace folder (a folder ends with `/`, lines follow as `:3-10`), `@name` for a subagent; cut with "…" where the row is too narrow | – |
+| `chat.context-chip-badge` | Chip badge | context chip, after the label | "ignored": the ignore rules of the repository match it, it is sent because you added it (FR-CTX-07); "unsaved": its editor had unsaved changes, the text of the editor is sent. The meaning as its tooltip | `ignored`, `unsaved` |
+| `chat.context-chip-remove` | Remove chip | context chip, last | "Remove src/a.ts, lines 3 to 10", with the badges ("Remove .env, ignored"), described by what the badges mean: runs `opencode.chat.removeContext` for this chip (named by a digest of what it names, not by its place in the row); the focus goes to the next chip's remove button, else the one before, else the input box | – |
+| `chat.context-chip-remove-icon` | Remove icon | remove chip | the cross (`close`), hidden from screen readers | – |
+| `chat.context-add` | Add context | input controls, first, of a known session | "Add Context...": runs `opencode.chat.addContext`, a Quick Pick of "Files and Folders...", "Selection" and "Open Editors..." | – |
+| `chat.context-add-icon` | Add context icon | add context | the plus (`add`), hidden from screen readers | – |
 
 ### Model and agent
 
@@ -707,6 +727,11 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.selectAgent` | OpenCode: Select Agent | Command Palette in a chat editor, the agent picker | opens the agent picker of the chat editor; with `{agent}` (the picker's option) switches the session to that agent of the list; applies from the next model step (SPEC-CFG-07) | – |
 | `command.opencode.session.cycleAgent` | OpenCode: Switch to Next Agent | Command Palette in a chat editor, Ctrl+. / Cmd+. | switches the session to the next agent of the picker's list, Build and Plan by default, wrapping round (SPEC-CFG-07) | – |
 | `command.opencode.approvals.show` | OpenCode: Show Saved Approvals and Session Grants | Command Palette, Manage saved approvals of a permission card, "Saved approvals..." in the `...` menu of the chat editor header | a Quick Pick of the saved approvals of the project and the session grants, in groups with their counts: each entry shows its pattern, its tool, a warning for a pattern that allows every request of its tool, and when it was saved; filter, select and press Enter, or the trash button of an entry, or Remove all in the title bar, remove them after a modal that names the count; saved approvals go with progress and Cancel, and the user is told "N removed, M failed" (SPEC-PERM-09) | – |
+| `command.opencode.sendSelection` | OpenCode: Send Selection to OpenCode | Command Palette in a text editor of a file, editor context menu with a selection, Ctrl+Alt+O (Cmd+Alt+O on macOS) | adds the selections of the active editor, else its file, as chips of the most recently active chat editor; without one a new session opens (SPEC-CHAT-09) | – |
+| `command.opencode.sendToOpenCode` | OpenCode: Send to OpenCode | Command Palette in a text editor of a file, Explorer context menu, editor tab context menu, editor context menu without a selection | adds the files and folders selected in the Explorer, or the file of the tab or editor, as chips (at most 100) | – |
+| `command.opencode.fixWithOpenCode` | OpenCode: Fix with OpenCode | Command Palette in a text editor of a file, quick fix (light bulb) of a diagnostic | adds the lines of the diagnostics as a chip and puts "Fix: " and their messages into the draft; sends nothing (SPEC-CHAT-19) | – |
+| `command.opencode.chat.addContext` | OpenCode: Add Context to Message | Command Palette in a chat editor, `+` of the input box | a Quick Pick of "Files and Folders...", "Selection" (of the text editor last active) and "Open Editors..."; the chosen ones become chips of the chat editor | – |
+| `command.opencode.chat.removeContext` | OpenCode: Remove Context Item | Command Palette in a chat editor, remove button of a chip | removes a chip; from the Command Palette the one whose remove button has the focus, else the last | – |
 
 ## Settings
 

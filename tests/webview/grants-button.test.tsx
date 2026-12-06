@@ -77,7 +77,8 @@ describe('the session grants button (SPEC-PERM-09, #177)', () => {
   it('is hidden at 0, with no count, and with a count that is none', async () => {
     await open(view());
     expect(button()).toBeNull();
-    expect(controls()).toEqual(['chat.approval']);
+    // The `+` of the context chips (#168) comes first in the toolbar.
+    expect(controls()).toEqual(['chat.context-add', 'chat.approval']);
     for (const grants of [0, -1, 1.5, Number.NaN]) {
       await host({ type: 'patch', protocol: PROTOCOL, session: view({ grants }) });
       expect(button(), String(grants)).toBeNull();
@@ -86,7 +87,7 @@ describe('the session grants button (SPEC-PERM-09, #177)', () => {
 
   it('says "1 session grant" for one, next to the approval mode', async () => {
     await open(view({ grants: 1 }));
-    expect(controls()).toEqual(['chat.approval', 'chat.grants']);
+    expect(controls()).toEqual(['chat.context-add', 'chat.approval', 'chat.grants']);
     const found = screen.getByRole('button', { name: '1 session grant' });
     expect(found).toBe(button());
     expect(found.getAttribute('title')).toBe(strings.grants?.hint);

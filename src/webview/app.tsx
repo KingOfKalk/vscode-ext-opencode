@@ -32,6 +32,7 @@ import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
 import { HeaderMeta } from './pickers';
 import { InputBox, reportFocus } from './input/inputBox';
+import { removeChip } from './input/chips';
 import type { CompletionSource } from './input/completion';
 import {
   completionSources,
@@ -967,6 +968,10 @@ function run(
       }
       return;
     }
+    // SPEC-CHAT-09: a chip goes from the chips row.
+    case 'removeContext':
+      removeChip(state, root, typeof message.block === 'string' ? message.block : undefined);
+      return;
     case 'send': {
       // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
       const send = state.takeSend(MAX_PROMPT_LENGTH);
@@ -1044,7 +1049,10 @@ export function start(
   };
   const onMessage = (event: MessageEvent) => {
     if (isRun(event.data)) {
+      const items = state.contextItems.peek();
       run(event.data, state, api, root, controls.current);
+      // A removed chip leaves the kept state at once, as a changed draft does (SPEC-CHAT-09).
+      if (state.contextItems.peek() !== items) changed();
       return;
     }
     const drafts = state.formDrafts.peek();
@@ -1057,7 +1065,7 @@ export function start(
     const type = (event.data as { type?: unknown }).type;
     // The serializer restores a chat editor by the session ID in the saved state, and a draft
     // handed over from another chat editor must survive a reload: keep both at once.
-    if (known && (type === 'init' || type === 'addDraft')) save();
+    if (known && (type === 'init' || type === 'addDraft' || type === 'addContext')) save();
     // After a send the history follows the answer, and the cleared draft is kept at once.
     if (known && type === 'result') {
       const result = event.data as { action?: unknown; ok?: unknown };

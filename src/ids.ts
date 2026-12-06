@@ -171,6 +171,33 @@ export const COMMANDS = {
    * it, the active chat editor's session, else the workspace). A modal names the count first.
    */
   approvalsShow: 'opencode.approvals.show',
+  /**
+   * SPEC-CHAT-09 (FR-CTX-01), SPEC-CHAT-19: the selections of the active text editor as chips of the
+   * most recently active chat editor (a new session's without one); without a selection, the file.
+   * Default keybinding Ctrl+Alt+O / Cmd+Alt+O in a text editor.
+   */
+  sendSelection: 'opencode.sendSelection',
+  /**
+   * SPEC-CHAT-19 (FR-UI-03): files and folders as chips (arguments: the URI the Explorer or an editor
+   * tab passes, and the URIs of a multi-selection); without them, the file of the active editor.
+   */
+  sendToOpenCode: 'opencode.sendToOpenCode',
+  /**
+   * SPEC-CHAT-19 (FR-UI-03): the quick fix "Fix with OpenCode" of a diagnostic (arguments: the file's
+   * URI, the first and last line, the diagnostics' messages): the lines as a chip and "Fix: …" in
+   * the draft, not sent; without arguments, the selection of the active editor and its diagnostics.
+   */
+  fixWithOpenCode: 'opencode.fixWithOpenCode',
+  /**
+   * SPEC-CHAT-09: the `+` of a chat editor's input box (argument: its session ID), else of the active
+   * one: a Quick Pick of files and folders, the selection and the open editors, added as chips.
+   */
+  chatAddContext: 'opencode.chat.addContext',
+  /**
+   * SPEC-CHAT-09: removes a chip of a chat editor (arguments: the session ID and `{block}`, the chip's
+   * index); without them, the chip that has the focus in the active chat editor, else its last one.
+   */
+  chatRemoveContext: 'opencode.chat.removeContext',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
@@ -245,6 +272,12 @@ export const WORKSPACE_STATE = {
    * Session IDs and times only.
    */
   interruptedSessions: 'opencode.interruptedSessions',
+  /**
+   * The context items the host added to the chips row of each chat editor (SPEC-CHAT-09,
+   * chat/contextGrants.ts): all a send may carry, so the chips restored after a reload still send.
+   * Session IDs and items (checked paths as `file:` URIs), capped.
+   */
+  contextGrants: 'opencode.chat.contextGrants',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

@@ -235,6 +235,31 @@
         "command": "opencode.approvals.show",
         "title": "%command.approvals.show.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.sendSelection",
+        "title": "%command.sendSelection.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.sendToOpenCode",
+        "title": "%command.sendToOpenCode.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.fixWithOpenCode",
+        "title": "%command.fixWithOpenCode.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.addContext",
+        "title": "%command.chat.addContext.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.removeContext",
+        "title": "%command.chat.removeContext.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -276,6 +301,12 @@
         "args": {
           "selected": true
         }
+      },
+      {
+        "command": "opencode.sendSelection",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o",
+        "when": "editorTextFocus && resourceScheme == file"
       }
     ],
     "configuration": {
@@ -465,6 +496,26 @@
         {
           "command": "opencode.session.actions",
           "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.sendSelection",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "opencode.sendToOpenCode",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "opencode.fixWithOpenCode",
+          "when": "editorIsOpen && resourceScheme == file"
+        },
+        {
+          "command": "opencode.chat.addContext",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.removeContext",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ],
       "view/item/context": [
@@ -487,6 +538,32 @@
           "command": "opencode.session.delete",
           "when": "view == opencode.sessions && viewItem =~ /^session/",
           "group": "1_modification@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "opencode.sendSelection",
+          "when": "editorHasSelection && resourceScheme == file",
+          "group": "opencode@1"
+        },
+        {
+          "command": "opencode.sendToOpenCode",
+          "when": "!editorHasSelection && resourceScheme == file",
+          "group": "opencode@1"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "opencode.sendToOpenCode",
+          "when": "resourceScheme == file",
+          "group": "opencode@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "opencode.sendToOpenCode",
+          "when": "resourceScheme == file",
+          "group": "opencode@1"
         }
       ]
     }

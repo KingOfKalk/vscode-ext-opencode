@@ -6,12 +6,14 @@ import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
 import type { Json } from '../api/json';
 import type { Translate } from '../instance/messages';
-import type { Message, ServerStatus, TurnOutcome } from '../store/model';
+import type { Message, ServerStatus, TurnOutcome, UserMessage } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
 import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
+import type { PreparedContext } from './context';
+import { storedContextItems } from './context';
 import { ABORTED } from './errors';
-import { MAX_PROMPT_LENGTH } from './protocol';
+import { type ContextItem, MAX_PROMPT_LENGTH } from './protocol';
 
 export type ActionOutcome = { ok: true } | { ok: false; error: string };
 
@@ -44,12 +46,32 @@ export interface ActionStore {
  */
 export const CONTINUE_PROMPT = 'Continue where you left off.';
 
+/**
+ * The check of the context items of a message (chat/context.ts `prepareContext`, SPEC-CHAT-09):
+ * the text to send, the files and the agents, or why they cannot go. `inline`: files with unsaved
+ * changes go as text (a send), not by URI (a Retry sends what the message had).
+ */
+export type ContextPreparer = (
+  text: string,
+  items: readonly ContextItem[],
+  options: { inline: boolean },
+) => Promise<PreparedContext>;
+
 export interface ActionDeps {
   store: ActionStore;
   /** The client of the running instance, if it is connected (`Connection.status`). */
   client(): ActionClient | undefined;
   log: { debug(message: string): void; warn(message: string): void };
   t: Translate;
+  /** The check of context items; without it a message with items is refused. */
+  context?: ContextPreparer;
+}
+
+/** The body of a prompt: the text, the files by URI and the agents (SPEC-CHAT-05, -09). */
+interface PromptParts {
+  text: string;
+  files?: { uri: string }[];
+  agents?: { name: string }[];
 }
 
 const OK: ActionOutcome = { ok: true };
@@ -127,11 +149,16 @@ export class ChatActionRunner {
   }
 
   /**
-   * SPEC-CHAT-05: `POST /api/session/{sessionID}/prompt` with the text. Only when connected and the
-   * session itself is idle (queueing comes with v0.4.0); otherwise the draft stays. Subagents that
-   * still work in the background do not block it: OpenCode starts a parent turn, and they run on.
+   * SPEC-CHAT-05: `POST /api/session/{sessionID}/prompt` with the text, and the files and agents of
+   * the context items, each checked again (SPEC-CHAT-09). Only when connected and the session itself
+   * is idle (queueing comes with v0.4.0); otherwise the draft stays. Subagents that still work in the
+   * background do not block it: OpenCode starts a parent turn, and they run on.
    */
-  async send(sessionID: string, text: string): Promise<ActionOutcome> {
+  async send(
+    sessionID: string,
+    text: string,
+    items: readonly ContextItem[] = [],
+  ): Promise<ActionOutcome> {
     const { t } = this.deps;
     if (text.trim() === '') return { ok: false, error: t('The message is empty.') };
     if (text.length > MAX_PROMPT_LENGTH) {
@@ -143,8 +170,34 @@ export class ChatActionRunner {
     return this.exclusive(sessionID, 'message', async () => {
       const ready = this.ready(sessionID, t('Not connected to OpenCode. Your message is kept.'));
       if (!ready.ok) return ready.outcome;
-      return this.prompt(ready.client, sessionID, { text });
+      const parts = await this.withContext(text, items, true);
+      if ('ok' in parts) return parts;
+      return this.prompt(ready.client, sessionID, parts);
     });
+  }
+
+  /**
+   * The prompt of `text` with context items (SPEC-CHAT-09): checked by `ActionDeps.context`; without
+   * items the text alone. Logs the count, never a path.
+   */
+  private async withContext(
+    text: string,
+    items: readonly ContextItem[],
+    inline: boolean,
+  ): Promise<PromptParts | ActionOutcome> {
+    if (items.length === 0) return { text };
+    const { t, context } = this.deps;
+    if (!context) return { ok: false, error: t('Context items cannot be sent from here.') };
+    const prepared = await context(text, items, { inline });
+    if (!prepared.ok) {
+      this.deps.log.debug(`A message with ${String(items.length)} context items was not sent`);
+      return { ok: false, error: prepared.error };
+    }
+    return {
+      text: prepared.text,
+      ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
+      ...(prepared.agents.length > 0 ? { agents: prepared.agents } : {}),
+    };
   }
 
   /**
@@ -192,13 +245,23 @@ export class ChatActionRunner {
    * Without a message, the last failed answer of the session.
    */
   async retry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
-    const text = this.retryText(sessionID, messageID);
-    if (typeof text !== 'string') return text;
+    const message = this.retryMessage(sessionID, messageID);
+    if (!('kind' in message)) return message;
     return this.exclusive(sessionID, 'message', async () => {
       const ready = this.ready(sessionID, this.notConnectedRetry());
       if (!ready.ok) return ready.outcome;
-      return this.prompt(ready.client, sessionID, { text });
+      const parts = await this.resent(message);
+      if ('ok' in parts) return parts;
+      return this.prompt(ready.client, sessionID, parts);
     });
+  }
+
+  /**
+   * The prompt of a user message sent again (SPEC-CHAT-16, F11): its text, and its files and agents,
+   * checked again as a send's are, but by URI: OpenCode reads the files as they are now.
+   */
+  private resent(message: UserMessage): Promise<PromptParts | ActionOutcome> {
+    return this.withContext(message.text, storedContextItems(message.files, message.agents), false);
   }
 
   /**
@@ -222,9 +285,14 @@ export class ChatActionRunner {
    */
   async compactAndRetry(sessionID: string, messageID: string | undefined): Promise<ActionOutcome> {
     const { t } = this.deps;
-    const text = this.retryText(sessionID, messageID);
-    if (typeof text !== 'string') return text;
+    const message = this.retryMessage(sessionID, messageID);
+    if (!('kind' in message)) return message;
     return this.exclusive(sessionID, 'compaction', async () => {
+      const ready = this.ready(sessionID, this.notConnectedRetry(), true);
+      if (!ready.ok) return ready.outcome;
+      // Files that cannot go again stop it before the compaction; they are checked again after it.
+      const before = await this.resent(message);
+      if ('ok' in before) return before;
       const compacted = await this.compactNow(
         sessionID,
         t('The session was not compacted, so the message was not sent again.'),
@@ -232,7 +300,9 @@ export class ChatActionRunner {
       if (!compacted.ok) return compacted;
       const after = this.ready(sessionID, this.notConnectedRetry());
       if (!after.ok) return after.outcome;
-      return this.prompt(after.client, sessionID, { text });
+      const parts = await this.resent(message);
+      if ('ok' in parts) return parts;
+      return this.prompt(after.client, sessionID, parts);
     });
   }
 
@@ -318,7 +388,7 @@ export class ChatActionRunner {
   private async prompt(
     client: ActionClient,
     sessionID: string,
-    body: { text: string },
+    body: PromptParts,
   ): Promise<ActionOutcome> {
     const { t } = this.deps;
     // A message the user sends is wanted: a cancel still watching the session lets it run.
@@ -405,10 +475,13 @@ export class ChatActionRunner {
   }
 
   /**
-   * The text of the user message that a failed answer answered: the last one before it within its
-   * turn. An answer to a subagent's result or after the end of a turn has none.
+   * The user message that a failed answer answered: the last one before it within its turn. An
+   * answer to a subagent's result or after the end of a turn has none.
    */
-  private retryText(sessionID: string, messageID: string | undefined): string | ActionOutcome {
+  private retryMessage(
+    sessionID: string,
+    messageID: string | undefined,
+  ): UserMessage | ActionOutcome {
     const { t } = this.deps;
     const messages = this.deps.store.messages(sessionID);
     let index = -1;
@@ -423,7 +496,7 @@ export class ChatActionRunner {
     }
     for (let i = index - 1; index >= 0 && i >= 0; i--) {
       const message = messages[i];
-      if (message?.kind === 'user') return message.text;
+      if (message?.kind === 'user') return message;
       if (message?.kind === 'other' && TURN_BOUNDARIES.has(message.type)) break;
     }
     return { ok: false, error: t('There is no message to send again.') };

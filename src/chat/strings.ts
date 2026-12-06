@@ -238,6 +238,26 @@ export function chatStrings(t: Translate): ChatStrings {
       one: t('1 suggestion'),
       count: t('{0} suggestions', '{0}'),
     },
+    context: {
+      add: t('Add Context...'),
+      list: t('Context'),
+      keys: t('Arrow keys move between the items; Delete removes one.'),
+      remove: t('Remove {0}', '{0}'),
+      lines: t('{0}, lines {1} to {2}', '{0}', '{1}', '{2}'),
+      line: t('{0}, line {1}', '{0}', '{1}'),
+      agent: t('subagent {0}', '{0}'),
+      ignored: t('ignored'),
+      ignoredHint: t('Ignored by the ignore rules of the repository; sent because you added it.'),
+      unsaved: t('unsaved'),
+      unsavedHint: t('Has unsaved changes: the text of its editor is sent, not the file on disk.'),
+      added: t('Context added: {0}', '{0}'),
+      addedCount: t('{0} context items added', '{0}'),
+      tooMany: t(
+        'At most {0} context items go with one message; {1} were not added.',
+        '{0}',
+        '{1}',
+      ),
+    },
     // The model and agent pickers (SPEC-CFG-07).
     pickers: {
       modelCurrent: t('Model: {0}', '{0}'),

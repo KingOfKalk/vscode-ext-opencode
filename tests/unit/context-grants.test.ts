@@ -1,0 +1,388 @@
+// SPEC-CHAT-09 (#168, security review): a send carries only the context items the host added to that
+// chat editor itself; the webview's saved state never adds one. 0, 1, 100 and 200+ items, 50+
+// sessions, a restore from the workspace state.
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ContextGrants,
+  type GrantPersistence,
+  MAX_GRANT_SESSIONS,
+  MAX_GRANTS,
+  workspacePersistence,
+} from '../../src/chat/contextGrants';
+import { type ContextItem, MAX_CONTEXT_ITEMS } from '../../src/chat/protocol';
+
+const file = (index: number, extra: Partial<ContextItem> = {}): ContextItem =>
+  ({
+    kind: 'file',
+    uri: `file:///work/f${String(index)}.ts`,
+    label: `f${String(index)}.ts`,
+    ...extra,
+  }) as ContextItem;
+const files = (count: number, from = 0) =>
+  Array.from({ length: count }, (_, index) => file(from + index));
+const agent: ContextItem = { kind: 'agent', name: 'explore', label: 'explore' };
+
+/** A workspace state: what was saved last, as JSON (as VS Code keeps it). */
+function memory(initial?: unknown): GrantPersistence & { value: unknown; saves: number } {
+  const store = {
+    value: initial === undefined ? undefined : (JSON.parse(JSON.stringify(initial)) as unknown),
+    saves: 0,
+    load: () => store.value,
+    save: (value: unknown) => {
+      store.saves++;
+      store.value = JSON.parse(JSON.stringify(value)) as unknown;
+    },
+  };
+  return store;
+}
+
+describe('ContextGrants (SPEC-CHAT-09)', () => {
+  it('0 items: a send without chips goes; any file item is refused', () => {
+    const grants = new ContextGrants();
+    expect(grants.check('ses_a', [])).toEqual({ ok: true, items: [] });
+    expect(grants.check('ses_a', [file(1)])).toEqual({ ok: false, item: file(1) });
+  });
+
+  it('1 item: what the host added goes, by the host’s copy; a forged one is refused', () => {
+    const grants = new ContextGrants();
+    grants.add('ses_a', [file(1)]);
+    // The webview's copy with another label and a badge: the same item, the host's copy goes.
+    expect(grants.check('ses_a', [file(1, { label: 'evil', ignored: true })])).toEqual({
+      ok: true,
+      items: [file(1)],
+    });
+    // Another path, the same path with lines, the same path as a folder, another session.
+    for (const forged of [
+      file(2),
+      { kind: 'file', uri: 'file:///etc/passwd', label: 'f1.ts' } as ContextItem,
+      {
+        kind: 'selection',
+        uri: 'file:///work/f1.ts',
+        label: 'f1.ts',
+        start: 1,
+        end: 2,
+      } as ContextItem,
+      { kind: 'folder', uri: 'file:///work/f1.ts', label: 'f1.ts' } as ContextItem,
+    ]) {
+      expect(grants.check('ses_a', [file(1), forged])).toEqual({ ok: false, item: forged });
+    }
+    expect(grants.check('ses_b', [file(1)]).ok).toBe(false);
+  });
+
+  it('lets agent chips pass: they name no path', () => {
+    const grants = new ContextGrants();
+    expect(grants.check('ses_a', [agent])).toEqual({ ok: true, items: [agent] });
+    grants.add('ses_a', [agent]);
+    expect(grants.size('ses_a')).toBe(0);
+  });
+
+  it('100 items: all go; a send that worked takes them out', () => {
+    const grants = new ContextGrants();
+    grants.add('ses_a', files(MAX_CONTEXT_ITEMS));
+    expect(grants.check('ses_a', files(MAX_CONTEXT_ITEMS))).toEqual({
+      ok: true,
+      items: files(MAX_CONTEXT_ITEMS),
+    });
+    grants.sent('ses_a', files(60));
+    expect(grants.size('ses_a')).toBe(40);
+    expect(grants.check('ses_a', [file(0)]).ok).toBe(false);
+    expect(grants.check('ses_a', [file(99)]).ok).toBe(true);
+  });
+
+  it('a saved state never adds an item; one that drops an item it listed removes it', () => {
+    const grants = new ContextGrants();
+    // The webview's saved state lists what the host never added: nothing changes.
+    grants.listed('ses_a', [file(1)]);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+    grants.add('ses_a', files(3));
+    // A saved state on its way before the webview had them: nothing is taken out.
+    grants.listed('ses_a', []);
+    expect(grants.size('ses_a')).toBe(3);
+    grants.listed('ses_a', [...files(3), file(7)]);
+    expect(grants.check('ses_a', [file(7)]).ok).toBe(false);
+    // Chip 1 removed.
+    grants.listed('ses_a', [file(0), file(2)]);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+    expect(grants.check('ses_a', [file(0), file(2)]).ok).toBe(true);
+    // Added again after the removal: it goes again, and a stale saved state does not take it out.
+    grants.add('ses_a', [file(1)]);
+    grants.listed('ses_a', [file(0), file(2)]);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(true);
+  });
+
+  it(`keeps at most ${String(MAX_GRANTS)} items a session: the oldest never listed go first`, () => {
+    const grants = new ContextGrants();
+    grants.add('ses_a', files(MAX_CONTEXT_ITEMS));
+    grants.listed('ses_a', files(MAX_CONTEXT_ITEMS));
+    // A chip removed that the host has not heard of yet: the new one still finds room.
+    grants.add('ses_a', [file(500)]);
+    expect(grants.check('ses_a', [file(500), file(0)]).ok).toBe(true);
+    // 1000 more that the full row dropped: the listed ones stay, the newest of the rest too.
+    grants.add('ses_a', files(1000, 1000));
+    expect(grants.size('ses_a')).toBe(MAX_GRANTS);
+    expect(grants.check('ses_a', files(MAX_CONTEXT_ITEMS)).ok).toBe(true);
+    expect(grants.check('ses_a', [file(1999)]).ok).toBe(true);
+    expect(grants.check('ses_a', [file(1000)]).ok).toBe(false);
+  });
+
+  it('is kept in the workspace state: the chips restored after a reload still send', () => {
+    const state = memory();
+    const before = new ContextGrants(state);
+    before.add('ses_a', [
+      file(1),
+      { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
+    ]);
+    before.listed('ses_a', [file(1)]);
+    const after = new ContextGrants(state);
+    expect(
+      after.check('ses_a', [
+        file(1),
+        { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
+      ]).ok,
+    ).toBe(true);
+    // Listed before the reload: a restored state without it takes it out.
+    after.listed('ses_a', []);
+    expect(after.check('ses_a', [file(1)]).ok).toBe(false);
+    expect(
+      after.check('ses_a', [
+        { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 3, end: 10 },
+      ]).ok,
+    ).toBe(true);
+  });
+
+  it('reads only what it wrote from the workspace state; anything else is dropped', () => {
+    for (const value of [undefined, null, 'x', 5, {}, [null, 'x', { sessionID: 1 }]]) {
+      expect(new ContextGrants(memory(value)).size('ses_a'), JSON.stringify(value)).toBe(0);
+    }
+    const grants = new ContextGrants(
+      memory([
+        {
+          sessionID: 'ses_a',
+          items: [
+            { item: file(1), listed: true },
+            { item: { kind: 'file', uri: 'https://x/a.ts', label: 'a' }, listed: false },
+            { item: agent, listed: false },
+            'x',
+          ],
+        },
+        { sessionID: 'x'.repeat(300), items: [{ item: file(2), listed: false }] },
+      ]),
+    );
+    expect(grants.size('ses_a')).toBe(1);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(true);
+    const throwing = new ContextGrants({
+      load: () => {
+        throw new Error('broken');
+      },
+      save: () => undefined,
+    });
+    expect(throwing.size('ses_a')).toBe(0);
+  });
+
+  it(`keeps at most ${String(MAX_GRANT_SESSIONS)} sessions, the least recently changed go first`, () => {
+    const state = memory();
+    const grants = new ContextGrants(state);
+    for (let index = 0; index <= MAX_GRANT_SESSIONS; index++) {
+      grants.add(`ses_${String(index)}`, [file(index)]);
+    }
+    expect(grants.size('ses_0')).toBe(0);
+    expect(grants.size(`ses_${String(MAX_GRANT_SESSIONS)}`)).toBe(1);
+    expect(state.value).toHaveLength(MAX_GRANT_SESSIONS);
+    expect(new ContextGrants(state).size('ses_1')).toBe(1);
+  });
+
+  it('saves only on a change', () => {
+    const state = memory();
+    const grants = new ContextGrants(state);
+    grants.listed('ses_a', files(3));
+    grants.sent('ses_a', files(3));
+    expect(state.saves).toBe(0);
+    grants.add('ses_a', files(2));
+    grants.listed('ses_a', files(2));
+    grants.listed('ses_a', files(2));
+    expect(state.saves).toBe(2);
+  });
+});
+
+describe('ContextGrants: numbered adds (SPEC-CHAT-09, verification review)', () => {
+  /** A clock that the test moves; the numbers of the adds come from it, and rise past it. */
+  const clock = (start = 1000) => {
+    let now = start;
+    return Object.assign(() => now, {
+      set: (value: number) => {
+        now = value;
+      },
+    });
+  };
+
+  it('a full row: of 90 chips and 30 more, the 20 the row did not take are refused', () => {
+    const grants = new ContextGrants(undefined, clock());
+    const first = grants.add('ses_a', files(90));
+    grants.listed('ses_a', files(90), first);
+    const second = grants.add('ses_a', files(30, 90));
+    expect(second).toBeGreaterThan(first);
+    // The webview merged 10 of them (the row holds 100) and echoes the add it applied.
+    grants.listed('ses_a', files(MAX_CONTEXT_ITEMS), second);
+    expect(grants.size('ses_a')).toBe(MAX_CONTEXT_ITEMS);
+    expect(grants.check('ses_a', files(MAX_CONTEXT_ITEMS)).ok).toBe(true);
+    for (const index of [100, 110, 119]) {
+      expect(grants.check('ses_a', [file(index)]), String(index)).toEqual({
+        ok: false,
+        item: file(index),
+      });
+    }
+  });
+
+  it('a chip removed before the first saved state (inside the 300 ms) goes with that saved state', () => {
+    const grants = new ContextGrants(undefined, clock());
+    const seq = grants.add('ses_a', files(3));
+    grants.listed('ses_a', [file(0), file(2)], seq);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+    expect(grants.check('ses_a', [file(0), file(2)]).ok).toBe(true);
+  });
+
+  it('an add the webview has not applied yet stays; once applied and not listed, it goes', () => {
+    const grants = new ContextGrants(undefined, clock());
+    const first = grants.add('ses_a', [file(1)]);
+    grants.add('ses_a', [file(2)]);
+    // A saved state written between the two: the second add is on its way.
+    grants.listed('ses_a', [file(1)], first);
+    expect(grants.check('ses_a', [file(1), file(2)]).ok).toBe(true);
+    // Echoes of an older add (a stale saved state) take nothing out either.
+    grants.listed('ses_a', [], first - 1);
+    expect(grants.check('ses_a', [file(2)]).ok).toBe(true);
+  });
+
+  it('a saved state of an older webview (no number) works as before: only a chip listed once goes', () => {
+    const grants = new ContextGrants(undefined, clock());
+    grants.add('ses_a', files(3));
+    grants.listed('ses_a', []);
+    expect(grants.size('ses_a')).toBe(3);
+    grants.listed('ses_a', files(3));
+    grants.listed('ses_a', [file(0)]);
+    expect(grants.check('ses_a', [file(0)]).ok).toBe(true);
+    expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+    // Nothing to drop, no session: no error.
+    expect(() => grants.listed('ses_x', [], undefined)).not.toThrow();
+    expect(() => grants.listed('ses_x', [], 5)).not.toThrow();
+  });
+
+  it('an add of agents only grants nothing and keeps the last number', () => {
+    const grants = new ContextGrants(undefined, clock());
+    const seq = grants.add('ses_a', [file(1)]);
+    expect(grants.add('ses_a', [agent])).toBe(seq);
+    expect(grants.add('ses_b', [])).toBe(seq);
+    expect(grants.size('ses_b')).toBe(0);
+  });
+
+  it('the numbers rise, also after a reload and with a clock that went back', () => {
+    const state = memory();
+    const time = clock(5000);
+    const before = new ContextGrants(state, time);
+    const first = before.add('ses_a', [file(1)]);
+    // The same millisecond: still a new number.
+    const second = before.add('ses_a', [file(2)]);
+    expect(first).toBe(5000);
+    expect(second).toBe(5001);
+    time.set(10);
+    const after = new ContextGrants(state, time);
+    expect(after.add('ses_a', [file(3)])).toBe(5002);
+    // A clock that is no number: the count alone.
+    expect(new ContextGrants(undefined, () => Number.NaN).add('ses_a', [file(4)])).toBe(1);
+    // The number is kept with each item: an echo of the first add after the reload covers file 1.
+    after.listed('ses_a', [file(2)], first);
+    expect(after.check('ses_a', [file(1)]).ok).toBe(false);
+    expect(after.check('ses_a', [file(2), file(3)]).ok).toBe(true);
+  });
+
+  it('an item kept without a number (an older build) goes with the first echo that does not list it', () => {
+    const grants = new ContextGrants(
+      memory([
+        {
+          sessionID: 'ses_a',
+          items: [
+            { item: file(1), listed: false },
+            { item: file(2), listed: false, seq: -3 },
+            { item: file(3), listed: true, seq: 'x' },
+          ],
+        },
+      ]),
+      clock(),
+    );
+    expect(grants.size('ses_a')).toBe(3);
+    grants.listed('ses_a', [file(3)], 0);
+    expect(grants.check('ses_a', [file(3)]).ok).toBe(true);
+    expect(grants.size('ses_a')).toBe(1);
+  });
+
+  it('a chat editor closed: the items it never listed go, the listed ones stay; 0 and 1000 items', () => {
+    const state = memory();
+    const grants = new ContextGrants(state, clock());
+    // 0: nothing to do, nothing saved.
+    grants.closed('ses_a');
+    expect(state.saves).toBe(0);
+    const seq = grants.add('ses_a', files(2));
+    grants.listed('ses_a', files(2), seq);
+    // Waiting for `init`, or added in the last 300 ms.
+    grants.add('ses_a', files(1000, 100));
+    grants.closed('ses_a');
+    expect(grants.size('ses_a')).toBe(2);
+    expect(grants.check('ses_a', files(2)).ok).toBe(true);
+    expect(grants.check('ses_a', [file(1099)]).ok).toBe(false);
+    // All unlisted: the session goes.
+    grants.add('ses_b', [file(1)]);
+    grants.closed('ses_b');
+    expect(grants.size('ses_b')).toBe(0);
+    expect(new ContextGrants(state).size('ses_a')).toBe(2);
+  });
+
+  it('trimming never drops an item the row lists: 100 listed and 1000 more in 10 adds', () => {
+    const grants = new ContextGrants(undefined, clock());
+    const seq = grants.add('ses_a', files(MAX_CONTEXT_ITEMS));
+    grants.listed('ses_a', files(MAX_CONTEXT_ITEMS), seq);
+    for (let batch = 0; batch < 10; batch++) grants.add('ses_a', files(100, 1000 + batch * 100));
+    expect(grants.size('ses_a')).toBe(MAX_GRANTS);
+    expect(grants.check('ses_a', files(MAX_CONTEXT_ITEMS)).ok).toBe(true);
+    // The newest of the rest stay.
+    expect(grants.check('ses_a', [file(1999)]).ok).toBe(true);
+    expect(grants.check('ses_a', [file(1000)]).ok).toBe(false);
+  });
+});
+
+describe('workspacePersistence (SPEC-CHAT-09)', () => {
+  it('reads and writes the key; a write that fails is logged, not an unhandled rejection', async () => {
+    const warn = vi.fn();
+    const writes: [string, unknown][] = [];
+    let fail = false;
+    const memento = {
+      get: (key: string) => (key === 'k' ? 'kept' : undefined),
+      update: (key: string, value: unknown) => {
+        writes.push([key, value]);
+        return fail ? Promise.reject(new Error('/home/user/secret disk full')) : Promise.resolve();
+      },
+    };
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const persist = workspacePersistence(memento, 'k', { warn });
+      expect(persist.load()).toBe('kept');
+      persist.save([1]);
+      fail = true;
+      persist.save([2]);
+      persist.save([3]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(writes).toEqual([
+        ['k', [1]],
+        ['k', [2]],
+        ['k', [3]],
+      ]);
+      expect(warn.mock.calls).toEqual([
+        ['Could not keep the context items in the workspace state'],
+        ['Could not keep the context items in the workspace state'],
+      ]);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+});

@@ -418,9 +418,16 @@ const REDUCERS: Record<string, Reducer> = {
       context.state.stale.add(sessionID);
     } else if (item.type === 'user' && item.text !== undefined) {
       // 2.4.x has no message event: the delivered inbox item is the user message, same ID.
-      context.state
-        .messageLog(sessionID)
-        .set({ kind: 'user', id: inboxID, text: item.text, time: { created: context.now } });
+      // The files and agents go with it (F11), for Retry.
+      const { files, agents } = item;
+      context.state.messageLog(sessionID).set({
+        kind: 'user',
+        id: inboxID,
+        text: item.text,
+        time: { created: context.now },
+        ...(files ? { files } : {}),
+        ...(agents ? { agents } : {}),
+      });
       context.state.touch('messages', sessionID);
     }
   }),
