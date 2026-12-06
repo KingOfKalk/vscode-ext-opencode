@@ -18,6 +18,7 @@ import {
 } from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
 import { SessionOpeners } from '../sessions/actions';
+import { modelLimits } from '../store/model';
 import { SessionStore } from '../store/store';
 import { StatusBar } from '../ui/statusBar';
 import {
@@ -120,6 +121,8 @@ export class InstanceHost implements vscode.Disposable {
       store: this.store,
       directory: () => this.rootFolder(),
       log: this.logger,
+      // The usage indicator of the chat editor needs the context window of a model (SPEC-CHAT-14).
+      onCatalog: (catalog) => this.store.setModelLimits(modelLimits(catalog.models)),
     });
     this.statusBar = new StatusBar({
       connection: this.connection,

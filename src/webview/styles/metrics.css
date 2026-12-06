@@ -1,0 +1,120 @@
+/*
+ * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+ * FR-CHAT-23). A time is muted small text: in the empty line above the box of a user message, at
+ * the right end of its row in a tool call or Thinking, and in a line of its own under an answer
+ * text, beside its duration. The footer is one muted line under the last step of an answer, a
+ * button that expands it. The usage indicator sits in the input toolbar before Send.
+ */
+
+.oc-time {
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  font-style: normal;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A user message: its time in the empty line above the box, at the end of the text column. */
+.oc-message-user {
+  position: relative;
+
+  & > .oc-time {
+    position: absolute;
+    top: 0;
+    right: var(--oc-indent);
+    line-height: var(--oc-block-gap);
+  }
+}
+
+/* A row of a tool call or Thinking: the time ends it, after the status and the duration. */
+.oc-reasoning .oc-disclosure > .oc-time,
+.oc-reasoning-row > .oc-time {
+  margin-left: auto;
+}
+
+/* An answer text: the time and the duration in a line under it, at the end of the text column. */
+.oc-markdown > .oc-step-time {
+  display: flex;
+  gap: var(--oc-control-gap);
+  justify-content: flex-end;
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-duration {
+  white-space: nowrap;
+}
+
+/*
+ * The footer of an answer: one line under the last step, on the text column, a button like the
+ * rows of the tool calls. The line is cut with "…", never wider than the page.
+ */
+.oc-metrics {
+  min-width: 0;
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-metrics-toggle {
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-metrics-line {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Expanded: the figures as a list of labels and values, one unit below the line. */
+.oc-metrics-details {
+  margin-top: var(--oc-inner-gap);
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+}
+
+.oc-metrics-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 var(--oc-block-gap);
+  margin: 0;
+}
+
+.oc-metrics-row {
+  display: contents;
+
+  & > dt {
+    overflow-wrap: anywhere;
+  }
+
+  & > dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.oc-metrics-steps {
+  margin: 0;
+}
+
+/*
+ * The usage indicator: "12.6k tokens · $0.0116 · context 34 %", cut with "…" when the toolbar is
+ * short. The narrow layout (tokens.css) keeps only what is not `oc-usage-extra`: "34 %".
+ */
+.oc-usage {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.oc-usage-extra {
+  display: var(--oc-usage-extra-display);
+}

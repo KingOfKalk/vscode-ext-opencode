@@ -116,6 +116,9 @@ const PLACES: Place[] = [
   ),
   { id: 'chat.unknown-json', left: { box: 'text', content: 'inside' } },
   { id: 'chat.question-list', left: { box: 'text' } },
+  // The footer of an answer (SPEC-CHAT-15): a row on the text column, its line cut inside it.
+  { id: 'chat.metrics', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.metrics-toggle', left: { content: 'text' }, right: { content: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -664,6 +667,7 @@ const CASES: Case[] = [
     'chat.queue-held-step',
     'chat.queue (stack)',
   ]),
+  fixture('metrics', ['chat.metrics', 'chat.metrics-toggle']),
   fixture('completion', [
     'chat.completion',
     'chat.completion-option-mark',

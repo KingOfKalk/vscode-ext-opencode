@@ -62,7 +62,14 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     expect(store.messages(id).map((message) => message.kind)).toEqual(['user', 'assistant']);
     expect(store.messages(id)[0]).toMatchObject({ kind: 'user', text: 'HELLO secret plan' });
     expect(lastView(setup, id)?.parts).toEqual([
-      { kind: 'text', text: 'Hello there.', state: 'done' },
+      {
+        kind: 'text',
+        text: 'Hello there.',
+        state: 'done',
+        // The clock time and duration of the step, from the events it was written by (SPEC-CHAT-15).
+        at: expect.any(Number),
+        duration: expect.any(Number),
+      },
     ]);
     expect(setup.lines.join('\n')).not.toMatch(/secret plan/);
     actions.dispose();
@@ -424,7 +431,14 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
       () => idle(setup, id)() && lastAssistant(setup, id).id !== failed?.id,
     );
     expect(lastView(setup, id)?.parts).toEqual([
-      { kind: 'text', text: 'Now it works.', state: 'done' },
+      {
+        kind: 'text',
+        text: 'Now it works.',
+        state: 'done',
+        // The clock time and duration of the step, from the events it was written by (SPEC-CHAT-15).
+        at: expect.any(Number),
+        duration: expect.any(Number),
+      },
     ]);
     expect(store.messages(id).filter((message) => message.kind === 'user')).toEqual([
       expect.objectContaining({ text: 'KEY' }),
@@ -451,7 +465,14 @@ describe.each(TARGETS)('OpenCode $version: send, stop and retry', ({ binary, ver
     expect(store.retryOf(id)).toBeUndefined();
     expect(store.displayStatus(id)).not.toBe('error');
     expect(lastView(setup, id)?.parts).toEqual([
-      { kind: 'text', text: 'After the retry.', state: 'done' },
+      {
+        kind: 'text',
+        text: 'After the retry.',
+        state: 'done',
+        // The clock time and duration of the step, from the events it was written by (SPEC-CHAT-15).
+        at: expect.any(Number),
+        duration: expect.any(Number),
+      },
     ]);
     actions.dispose();
   });

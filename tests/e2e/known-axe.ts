@@ -307,6 +307,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   ],
   // The queue (SPEC-CHAT-05, -07): the card's heading, each message's Edit and Remove.
   queue: ['chat.queue-edit-icon', 'chat.queue-icon', 'chat.queue-remove-icon', 'chat.status-icon'],
+  metrics: [
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
   buttons: [
     'chat.approval-chevron-icon',
     'chat.approval-icon',

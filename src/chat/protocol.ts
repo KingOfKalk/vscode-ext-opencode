@@ -70,6 +70,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the host refuses a send while messages are held, naming how many, and the webview shows the
  * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
  * the `held` choice of a send, whose result then says why.
+ * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
+ * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
+ * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
+ * shows a time, a footer or the indicator only where its host sent the data and the strings, so an
+ * older host shows none; an older webview ignores them.
  * Still 3 with the session grants button (`ViewSession.grants`, `ChatStrings.grants`, the element
  * `chat.grants-button` of the action `manageApprovals`; SPEC-PERM-09, #177): the count and the
  * strings are optional, a webview shows the button only with both, so an older host never gets the
@@ -378,6 +383,56 @@ export interface ChatStrings {
    * queue either.
    */
   queue?: QueueStrings;
+  /**
+   * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, -15). Never
+   * set (an older host): the webview shows none of them.
+   */
+  metrics?: MetricsStrings;
+}
+
+/** The texts of the metrics (SPEC-CHAT-14, -15). `{0}` and on are filled in by the webview. */
+export interface MetricsStrings {
+  /** "at {0}": how a screen reader reads a clock time ("at 09:41"); the visible text is "09:41". */
+  at: string;
+  /** "on {0}": the date a screen reader reads before a time that is not today ("on Dec 5, 2026"); the visible text shows the time only. */
+  on: string;
+  /** "{0} min {1} s": a duration from one minute, and "{0} h {1} min": from one hour. */
+  minutesSeconds: string;
+  hoursMinutes: string;
+  /** "{0} %": a share of the context window. */
+  percent: string;
+  /** "{0} tokens": the tokens of the session, {0} the count ("12.6k"). */
+  tokens: string;
+  /** "context {0}": the context fill ("context 34 %"), and "context n/a" while the limit is unknown. */
+  context: string;
+  contextUnknown: string;
+  /** "Session usage": the accessible name of the usage indicator. */
+  usage: string;
+  /** "this session": the heading of its breakdown (the tree total comes with v0.6.0). */
+  thisSession: string;
+  /** The labels of the token kinds and of the cost in a breakdown. */
+  input: string;
+  output: string;
+  reasoning: string;
+  cacheRead: string;
+  cacheWrite: string;
+  cost: string;
+  /** "{0} of {1} tokens": the context used and the context window of the model. */
+  contextOf: string;
+  /** "{0} in" and "{0} out": the input and output tokens in the collapsed footer. */
+  tokensIn: string;
+  tokensOut: string;
+  /** "Answer metrics": the accessible name of the footer and its toggle. */
+  footer: string;
+  /** "Model" and "Models": the model or models of an answer (switched in the middle of a turn). */
+  model: string;
+  models: string;
+  /** "Time to first output" and "Total response time". */
+  firstOutput: string;
+  totalTime: string;
+  /** "{0} answer steps": how many steps the answer took, "1 answer step". */
+  steps: string;
+  stepsOne: string;
 }
 
 /** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
@@ -684,6 +739,36 @@ export interface ViewSession {
    * Never set means 0: no button.
    */
   grants?: number;
+  /**
+   * What the session used so far, for the usage indicator in the input toolbar (SPEC-CHAT-14).
+   * Never set means nothing to show: no answer yet.
+   */
+  usage?: ViewUsage;
+}
+
+/** Tokens by kind (SPEC-CHAT-14, -15). */
+export interface ViewTokens {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/**
+ * The usage of the session itself, as OpenCode reports it (`Session.tokens`, `Session.cost`),
+ * without its subagents: the tree total comes with v0.6.0 (decision 1b.1 of #166).
+ */
+export interface ViewUsage {
+  tokens: ViewTokens;
+  /** In US dollars. */
+  cost: number;
+  /**
+   * The context fill: the tokens of the session's latest answer step that has any, and the
+   * context window of its model; `limit` unknown while the catalog does not list the model. Never
+   * set means no answer step with tokens yet.
+   */
+  context?: { used: number; limit?: number };
 }
 
 /** A retry OpenCode scheduled (`session.retry.scheduled`). */
@@ -1004,6 +1089,8 @@ export interface ViewTool {
    * busy to its idle time, once the child ended.
    */
   duration?: number;
+  /** When the call began (epoch ms), for its clock time (FR-CHAT-23). Never set means unknown. */
+  at?: number;
   /** The streamed input lacks its beginning (SPEC-API-09). */
   gap?: true;
   /**
@@ -1043,8 +1130,10 @@ export type ViewPart =
       state: 'streaming' | 'done' | 'incomplete';
       /** The text lacks its beginning (SPEC-API-09): it shows a leading "…". */
       gap?: true;
-      /** Reasoning only: milliseconds from its start to its end, once it ended and both are known. */
+      /** Milliseconds from its start to its end, once it ended and both are known. */
       duration?: number;
+      /** When it started (epoch ms), for its clock time (FR-CHAT-23). Never set means unknown. */
+      at?: number;
     }
   | ViewTool
   | { kind: 'unknown'; type: string; json: string };
@@ -1066,6 +1155,30 @@ export interface ViewMessage {
   error?: ViewError;
   /** The step was stopped (an interrupt, SPEC-CHAT-07): "Cancelled". Never with `error`. */
   cancelled?: true;
+  /**
+   * A user message: when it was sent (epoch ms), for its clock time (FR-CHAT-23) and as the start
+   * of the answer's times (SPEC-CHAT-15). Never set means unknown.
+   */
+  at?: number;
+  /** An assistant message: what its step used and took, which the footer of the answer sums up. */
+  step?: ViewStep;
+}
+
+/**
+ * What one step of an answer used and took (SPEC-CHAT-15): the data the footer of the answer sums
+ * up; the webview does it, so a step that changes never leaves a stale footer in another message.
+ */
+export interface ViewStep {
+  /** The ID of the model that answered. */
+  model?: string;
+  /** When the step began, when its first output came and when it ended (epoch ms). */
+  created?: number;
+  firstToken?: number;
+  completed?: number;
+  /** Known once the step ended. */
+  tokens?: ViewTokens;
+  /** In US dollars, known once the step ended. */
+  cost?: number;
 }
 
 /** The paging of the history (SPEC-API-10). */

@@ -328,6 +328,96 @@ export const REASONING: Step[] = [
   ),
 ];
 
+/** 09:41:03 UTC on 6 December 2026. */
+const AT = Date.UTC(2026, 11, 6, 9, 41, 3);
+
+/** An answer step with its times and metrics (SPEC-CHAT-15, FR-CHAT-23). */
+const timedStep = (
+  id: string,
+  at: number,
+  step: NonNullable<ViewMessage['step']>,
+  answer: string,
+): ViewMessage =>
+  assistant(
+    id,
+    [
+      { kind: 'reasoning', text: 'Look at the build script.', state: 'done', at, duration: 900 },
+      { ...readTool, id: `call_${id}`, at: at + 1000 },
+      { kind: 'text', text: answer, state: 'done', at: at + 2000, duration: 3000 },
+    ],
+    { step },
+  );
+
+/** Two answers with their clock times and footers: the first collapsed, the last one expanded. */
+export const METRICS: Step[] = [
+  send(
+    'two answers, the second with a model switched',
+    init({
+      messages: [
+        { ...user('msg_1', 'Why does the build fail?'), at: AT },
+        timedStep(
+          'msg_2',
+          AT + 500,
+          {
+            model: 'claude-sonnet-4',
+            created: AT + 100,
+            firstToken: AT + 1200,
+            completed: AT + 9800,
+            tokens: { input: 2100, output: 380, reasoning: 20, cacheRead: 0, cacheWrite: 0 },
+            cost: 0.004,
+          },
+          'The bundle option is off.',
+        ),
+        { ...user('msg_3', 'Fix it.'), at: AT + 60_000 },
+        timedStep(
+          'msg_4',
+          AT + 60_500,
+          {
+            model: 'claude-sonnet-4',
+            created: AT + 60_100,
+            firstToken: AT + 61_000,
+            completed: AT + 62_000,
+            tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 5, cacheWrite: 1 },
+            cost: 0.001,
+          },
+          'Fixed.',
+        ),
+        timedStep(
+          'msg_5',
+          AT + 63_000,
+          {
+            model: 'gpt-5',
+            created: AT + 62_500,
+            firstToken: AT + 63_000,
+            completed: AT + 66_000,
+            tokens: { input: 300, output: 40, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            cost: 0,
+          },
+          'The build passes.',
+        ),
+      ],
+    }),
+  ),
+  { label: 'the last footer open', act: (page) => expand(page, 'chat.metrics-toggle', 1) },
+];
+
+/** The usage of the session in the input toolbar, with the context fill. */
+export const USAGE: Step[] = [
+  send(
+    'the usage of a session',
+    init({
+      session: session({
+        usage: {
+          tokens: { input: 10_000, output: 2000, reasoning: 600, cacheRead: 0, cacheWrite: 0 },
+          cost: 0.0116,
+          context: { used: 34_000, limit: 100_000 },
+        },
+      }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+    }),
+  ),
+];
+
 /** The tool calls closed, in the states a call can have. */
 export const TOOLS: Step[] = [
   send(

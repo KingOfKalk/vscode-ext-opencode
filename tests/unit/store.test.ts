@@ -171,7 +171,13 @@ describe('a full turn (SPEC-API-03)', () => {
             state: 'done',
             time: { created: anyNumber, completed: anyNumber },
           },
-          { kind: 'text', ordinal: 0, text: 'Hello there.', state: 'done' },
+          {
+            kind: 'text',
+            ordinal: 0,
+            text: 'Hello there.',
+            state: 'done',
+            time: { created: anyNumber, completed: anyNumber },
+          },
         ],
         time: {
           created: 2_000,
@@ -1132,7 +1138,13 @@ describe('several sessions at once (SPEC-API-07 AC-1)', () => {
       const messages = store.messages(id);
       expect(messages).toHaveLength(2);
       expect((messages[1] as AssistantMessage).parts).toEqual([
-        { kind: 'text', ordinal: 0, text, state: 'done' },
+        {
+          kind: 'text',
+          ordinal: 0,
+          text,
+          state: 'done',
+          time: { created: anyNumber, completed: anyNumber },
+        },
       ]);
       expect(store.displayStatus(id)).toBe('done');
     }
@@ -1377,6 +1389,105 @@ describe('a snapshot replaces the server state (SPEC-API-05)', () => {
     });
   });
 
+  describe('the times of a text part (SPEC-CHAT-15, FR-CHAT-23)', () => {
+    const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
+    const start = () =>
+      apply(
+        create('ses_1'),
+        ev('session.execution.started', { sessionID: 'ses_1' }),
+        ev('session.step.started', { sessionID: 'ses_1', assistantMessageID: 'msg_a', started: 5 }),
+      );
+    const snapshotWith = (content: Json[], id = 'msg_a') =>
+      store.applySnapshot(
+        emptySnapshot({
+          sessions: [sessionJson('ses_1', { outcome: 'succeeded' })],
+          messages: new Map([
+            [
+              'ses_1',
+              [
+                {
+                  id,
+                  type: 'assistant',
+                  time: { created: 5, completed: 9 },
+                  content,
+                  finish: 'stop',
+                },
+              ],
+            ],
+          ]),
+        }),
+      );
+
+    it('takes the times of its started and ended events', () => {
+      start();
+      apply(
+        ev('session.text.started', base, 5_100),
+        ev('session.text.delta', { ...base, delta: 'Hi' }, 5_200),
+        ev('session.text.ended', { ...base, text: 'Hi there' }, 5_300),
+      );
+      expect(textPart().time).toEqual({ created: 5_100, completed: 5_300 });
+    });
+
+    it('ends a part whose end was missed with its step, so it still has a duration', () => {
+      start();
+      apply(
+        ev('session.text.started', base, 6_000),
+        ev('session.text.delta', { ...base, delta: 'Hi' }, 6_100),
+        ev(
+          'session.step.ended',
+          { sessionID: 'ses_1', assistantMessageID: 'msg_a', finish: 'stop' },
+          6_500,
+        ),
+      );
+      expect(textPart()).toMatchObject({
+        state: 'done',
+        time: { created: 6_000, completed: 6_500 },
+      });
+    });
+
+    it('survives a resync: the saved text has no time, so the part keeps the one this window saw', () => {
+      start();
+      apply(
+        ev('session.text.started', base, 5_100),
+        ev('session.text.ended', { ...base, text: 'Hi there' }, 5_300),
+      );
+      snapshotWith([{ type: 'text', text: 'Hi there' }]);
+      expect(textPart()).toMatchObject({
+        text: 'Hi there',
+        time: { created: 5_100, completed: 5_300 },
+      });
+    });
+
+    it('fills in what a resync lacks: the saved start gets the end this window saw', () => {
+      start();
+      apply(
+        ev('session.text.started', base, 5_100),
+        ev('session.text.ended', { ...base, text: 'Hi' }, 5_300),
+      );
+      snapshotWith([{ type: 'text', text: 'Hi', time: { created: 7 } }]);
+      expect(textPart().time).toEqual({ created: 7, completed: 5_300 });
+    });
+
+    it('fills in what a resync lacks: a part this window saw start only gets the saved end', () => {
+      start();
+      apply(ev('session.text.started', base, 6_100));
+      snapshotWith([{ type: 'text', text: 'Hi', time: { completed: 6_900 } }]);
+      expect(textPart().time).toEqual({ created: 6_100, completed: 6_900 });
+    });
+
+    it('prefers a time OpenCode saved, and has none for a text this window never saw', () => {
+      start();
+      apply(ev('session.text.started', base, 5_100));
+      snapshotWith([{ type: 'text', text: 'Saved', time: { created: 7, completed: 8 } }]);
+      expect(textPart().time).toEqual({ created: 7, completed: 8 });
+      snapshotWith([{ type: 'text', text: 'Never seen' }], 'msg_b');
+      const unseen = store
+        .messages('ses_1')
+        .find((message) => message.id === 'msg_b' && message.kind === 'assistant');
+      expect(unseen?.kind === 'assistant' ? unseen.parts[0] : undefined).not.toHaveProperty('time');
+    });
+  });
+
   it('after a gap, drops the text that streamed before it: later deltas must not be glued to it', () => {
     const base = { sessionID: 'ses_1', assistantMessageID: 'msg_a', ordinal: 0 };
     apply(
@@ -1416,7 +1527,14 @@ describe('a snapshot replaces the server state (SPEC-API-05)', () => {
     expect(textPart()).toMatchObject({ text: 'ld', state: 'streaming', gap: true });
     // The end of the part brings the whole text and clears the gap.
     apply(ev('session.text.ended', { ...base, text: 'Hello world' }));
-    expect(textPart()).toEqual({ kind: 'text', ordinal: 0, text: 'Hello world', state: 'done' });
+    // The part started in this window: the snapshot part (no time saved) keeps its times.
+    expect(textPart()).toEqual({
+      kind: 'text',
+      ordinal: 0,
+      text: 'Hello world',
+      state: 'done',
+      time: { created: anyNumber, completed: anyNumber },
+    });
   });
 
   it('after a gap, an interrupted turn shows the rest only, marked, never glued text', () => {
@@ -2075,7 +2193,13 @@ describe('reasoning without text (SPEC-CHAT-04, #44)', () => {
         state: 'done',
         time: { created: 1_010, completed: 5_240 },
       },
-      { kind: 'text', ordinal: 0, text: 'Done.', state: 'done' },
+      {
+        kind: 'text',
+        ordinal: 0,
+        text: 'Done.',
+        state: 'done',
+        time: { created: 5_250, completed: 5_300 },
+      },
     ]);
     // Nothing of it is dropped or unknown.
     expect(log.warn).not.toHaveBeenCalled();
@@ -2146,7 +2270,7 @@ describe('reasoning without text (SPEC-CHAT-04, #44)', () => {
     expect(textPart()).toMatchObject({ text: 'rest', state: 'done', gap: true });
   });
 
-  it('reads the times of a reasoning part from its record, and only of reasoning', () => {
+  it('reads the times of a text or reasoning part from its record, when it has them (SPEC-CHAT-15)', () => {
     apply(create('ses_1'));
     store.applyHistory(
       'ses_1',
@@ -2173,7 +2297,13 @@ describe('reasoning without text (SPEC-CHAT-04, #44)', () => {
         time: { created: 6, completed: 8 },
       },
       { kind: 'reasoning', ordinal: 1, text: 'R', state: 'done', time: { created: 8 } },
-      { kind: 'text', ordinal: 0, text: 'Answer', state: 'done' },
+      {
+        kind: 'text',
+        ordinal: 0,
+        text: 'Answer',
+        state: 'done',
+        time: { created: 8, completed: 9 },
+      },
     ]);
   });
 });

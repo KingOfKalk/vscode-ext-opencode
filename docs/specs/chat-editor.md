@@ -11,8 +11,8 @@ language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
-traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CHAT-24, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
-extension_points: [FR-CHAT-09, FR-CHAT-15, FR-CHAT-18, FR-CHAT-19, FR-CHAT-23, FR-CTX-03, FR-CTX-04, FR-CTX-06]
+traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CHAT-23, FR-CHAT-24, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
+extension_points: [FR-CHAT-09, FR-CHAT-15, FR-CHAT-18, FR-CHAT-19, FR-CTX-03, FR-CTX-04, FR-CTX-06]
 relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-modes.md, subagents.md, adr/webview-stack.md, state-machines.md]
 ---
 
@@ -394,32 +394,43 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 
 **Traces:** FR-CHAT-08
 
-- **Totals including subagents:** two recursive sums, `tokens(s) = s.tokens + sum(tokens(c) for every child c of s)` (summed per token kind) and `cost(s) = s.cost + sum(cost(c) for every child c of s)`, using `Session.tokens` and `Session.cost` as reported by OpenCode (not re-summed from messages; spike F4). Live updates on `session.usage.updated` for any session in the tree.
-- **Displayed tokens:** input, output, reasoning, cache read, cache write; the usage indicator in the input bar (placement per SPEC-CHAT-02) shows the sum as "12.6k tokens", cost as "$0.0116".
-- **Context fill (own session only):** tokens of the session's last assistant message (input + output + reasoning + cache read + cache write) divided by `limit.context` of that message's model (`GET /api/model`), shown as "context 34 %". Unknown limit: "context n/a".
-- Tooltip: breakdown "this session" vs "subagents (n)", per token kind.
+- **This session only (owner decision, v0.4.0):** the usage indicator shows `Session.tokens` (per token kind) and `Session.cost` of the session in the chat editor, as OpenCode reports them (not re-summed from messages; spike F4), and updates on `session.usage.updated` for that session. The totals including subagents, `tokens(s) = s.tokens + sum(tokens(c) for every child c of s)` (summed per token kind) and `cost(s) = s.cost + sum(cost(c) for every child c of s)`, are the tree total of the subagents block (v0.6.0, SPEC-SUB-02); the tooltip's "this session" vs "subagents (n)" split comes with it.
+- **Displayed tokens:** input, output, reasoning, cache read, cache write; the usage indicator in the status slot of the input toolbar (before Send or Stop, placement per SPEC-CHAT-02) shows the sum as "12.6k tokens" (compact: `k`, `M`, `B`, `T`; above 999T ">999T") and the cost as "$0.0116" (US dollars, two to four decimals; a cost of 0 shows "$0.00", below $0.0001 "<$0.0001"). The indicator shows once the session has tokens, a cost or a context fill; before the first answer the slot is empty.
+- **Context fill (own session only):** tokens of the session's last assistant message that has tokens (input + output + reasoning + cache read + cache write) divided by `limit.context` of that message's model (`GET /api/model`, read with the provider check, SPEC-CFG-09, and keyed by provider and model ID), shown as "context 34 %" (a whole percent, ">999 %" beyond). Unknown limit (model not in the catalog, the catalog not read yet, no positive `limit.context`): "context n/a". The fill reads the latest message that has tokens, so a step that failed before it reported any does not empty it.
+- **Hover and description:** the title of the indicator and a visually hidden text in it (read once; the group has no `aria-describedby` for it) list the breakdown by token kind in full ("Input tokens: 10,000" and so on), the cost, and the fill as "context 34,000 of 100,000 tokens".
+- **Narrow layout** (480 px and less, SPEC-CHAT-02): the indicator keeps the context fill only ("34 %"), or the tokens while the limit is unknown, so Send keeps its room; nothing wraps above 320 px.
+- **How v0.4.0 builds it** (`src/chat/view.ts`, `src/webview/metrics.tsx`): the host sends `ViewSession.usage` (`tokens`, `cost`, `context {used, limit?}`) in the patch of the session; the numbers are written in the webview with `Intl` in the display language of VS Code. The limits come from `Model.Info` (`limit.context`) of the catalog the provider check reads, kept in the store (`setModelLimits`); an empty catalog never clears known limits, and a change of the limits repaints every open chat editor. An older host sends no usage and no strings, and the webview shows no indicator.
 - Extension points: FR-CHAT-18 (Should) warns at a threshold from the same fill value; FR-CHAT-19 (Could) uses `/api/experimental/session/stats`.
 
 **Acceptance criteria**
 
-- AC-1 Given a parent with own totals 8600/393 tokens and one child with 4056/331, then the header shows the tree total and the tooltip shows both parts (spike F4 numbers as a fixture test).
+- AC-1 Given a session with own totals 8600/393 tokens, then the indicator shows the tokens and cost of that session, and a child's usage is not added (spike F4 numbers as a fixture test).
+- AC-2 Given a latest answer of 34,000 tokens and a model with `limit.context` 100,000, then the indicator shows "context 34 %"; given a model without a limit, "context n/a".
+- AC-3 Given no answer yet, then the slot is empty; given 10⁹ tokens, a cost of 0 or an unknown cost, then the indicator shows "1B tokens", "$0.00" or no cost, and never throws.
 
 ## SPEC-CHAT-15 Metrics per answer
 
-**Traces:** FR-CHAT-17
+**Traces:** FR-CHAT-17, FR-CHAT-23
 
 - One "answer" = all assistant messages and steps of one user message (a turn).
-- Footer under each answer, collapsed to one line ("mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s"), expandable to:
-  - model(s) used (more than one if switched mid-turn),
+- Footer under each answer (owner decision, v0.4.0: a muted line, expandable), under its last step, collapsed to one line ("mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s"), expandable to:
+  - model(s) used (more than one if switched mid-turn, in the order they answered),
   - input, output, reasoning, cache read, cache write tokens (sums of the turn's steps),
   - cost (sum),
   - time to first output = first `time.firstToken` of the turn minus the user message's `time.created`,
-  - total response time = last `time.completed` of the turn minus the user message's `time.created`.
-- Extension point FR-CHAT-23 (Should, planned for v0.4.0 with this footer): the clock time of every user message and answer step, HH:MM in the VSCode locale, with the full date and seconds on hover.
+  - total response time = last `time.completed` of the turn minus the user message's `time.created`,
+  - the number of steps.
+- **When it shows:** once the answer is done: not under a step that still streams, and the newest answer only while the session does not work. A cost of 0 shows beside tokens (a free model); a cost that is unknown is left out; without tokens a cost of 0 is left out; times are never negative (a clock that went back shows 0); without the user message (an older page not loaded) the times are left out. A turn that crosses midnight is a difference of two times and needs no special case.
+- **Clock times (FR-CHAT-23, owner decision: `HH:MM` only):** every user message and every answer step shows its time as `HH:MM` in the display language of VS Code ("09:41", in English "09:41 AM"), right of the message or step, next to its duration: in the empty line above the box of a user message, at the end of the row of a tool call or Thinking, and in a line below an answer text with its duration. The full date and time with seconds is the hover text (`title`); the element is a `time` with a `datetime`, and a screen reader reads "at 09:41" (the visible text is hidden from it), with the date before it ("on Dec 5, 2026 at 09:41") when the time is not today. A tool call's accessible name ends with the clock as it is written ("read a.ts, Done, 0.12 s, 09:41 AM"; the name holds the visible text, WCAG 2.5.3; the date follows it when the time is not today), as does the name of a Thinking button; the footer is a group named "Answer metrics" and its button's name starts with its visible line, without the group's name again.
+- **Where the times come from:** the user message's `time.created`; the `time` of reasoning and tool parts as OpenCode saves them; the text parts' times from the live events (`session.text.started` and `.ended`) of this window. OpenCode 2.4.1 to 2.4.3 save no `time` with a text part, so a text part this window did not see stream (a session opened later) shows the clock time of its step (`time.created`) and no duration; a resync keeps the times its events gave it, and fills in the start or the end the record lacks.
+- **How v0.4.0 builds it** (`src/chat/metrics.ts`, `src/webview/metrics.tsx`, `src/webview/history.tsx`): the host sends the times with each message (`at`, `step`) and no sums; the webview computes the footers from the messages it holds (`turnFooters`), keeps one object per unchanged footer, and passes it to the one message it belongs to, so a step that changes renders its own message and no other. The first-output and end times of a step are sent when the step is complete, so a first token costs no extra patch.
 
 **Acceptance criteria**
 
 - AC-1 Given a turn with three steps, then the footer sums their tokens and cost, and both times are computed as above (fixture test).
+- AC-2 Given a turn with 1 step, 50 steps, a model switched mid-turn, 10⁹ tokens, a cost of 0 or an unknown cost, then the footer shows each as above; given no answer yet, then there is no footer.
+- AC-3 Given a user message at 09:41 and an answer step at 09:42, then each shows its time next to it in the display language ("09:41 AM" in English, "09:41" in German), with the full date and seconds on hover; a turn across midnight shows the times of both days.
+- AC-4 Given 500 messages, when the last step gets its tokens, then only its message renders again.
 
 ## SPEC-CHAT-16 Errors and retry
 

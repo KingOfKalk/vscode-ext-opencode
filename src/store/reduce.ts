@@ -128,17 +128,16 @@ function endExecution(outcome: TurnOutcome): Reducer {
 }
 
 /**
- * Parts that were streaming are final once their step is over. A reasoning part that never got
- * its `.ended` (missed) ends with the step, so it still says how long it took (SPEC-CHAT-04).
- * OpenCode 2.4.3 sends `.ended` before `step.failed` on a Stop, so this is only the fallback.
+ * Parts that were streaming are final once their step is over. A text or reasoning part that
+ * never got its `.ended` (missed) ends with the step, so it still says how long it took
+ * (SPEC-CHAT-04, SPEC-CHAT-15). OpenCode 2.4.3 sends `.ended` before `step.failed` on a Stop, so
+ * this is only the fallback.
  */
 function finishParts(message: ReturnType<StoreState['assistant']>, now: number): void {
   for (const part of message.parts) {
     if (!('state' in part) || part.state !== 'streaming') continue;
     part.state = 'done';
-    if (part.kind === 'reasoning' && part.time?.created !== undefined) {
-      part.time.completed ??= now;
-    }
+    if (part.kind !== 'tool' && part.time?.created !== undefined) part.time.completed ??= now;
   }
 }
 
@@ -165,10 +164,8 @@ function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'end
     const ordinal = need(context, 'ordinal', num(context.data.ordinal));
     const part = context.state.textPart(message, kind, ordinal, stage === 'delta');
     if (stage === 'started') {
-      // The times of a reasoning part are those of its events, as in its record (SPEC-CHAT-04).
-      if (kind === 'reasoning') {
-        part.time = { ...part.time, created: part.time?.created ?? context.now };
-      }
+      // The times of a part are those of its events, as in its record (SPEC-CHAT-04, -15).
+      part.time = { ...part.time, created: part.time?.created ?? context.now };
     } else if (stage === 'delta') {
       const delta = need(context, 'delta', str(context.data.delta));
       // A part that ended (a snapshot may have it already) takes no more deltas.
@@ -182,9 +179,7 @@ function textEvent(kind: 'text' | 'reasoning', stage: 'started' | 'delta' | 'end
         delete part.gap;
       }
       part.state = 'done';
-      if (kind === 'reasoning') {
-        part.time = { ...part.time, completed: part.time?.completed ?? context.now };
-      }
+      part.time = { ...part.time, completed: part.time?.completed ?? context.now };
     }
   });
 }

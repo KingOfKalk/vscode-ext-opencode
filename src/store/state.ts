@@ -32,7 +32,9 @@ export type ChangeKind =
   | 'forms'
   | 'flags'
   /** Providers, models or credentials changed: the catalog of OpenCode has to be read again. */
-  | 'catalog';
+  | 'catalog'
+  /** The context limits of the models changed (`SessionStore.setModelLimits`, SPEC-CHAT-14). */
+  | 'models';
 
 /** What changed, for the views: a batch of changes is reported once. */
 export interface StoreChange {
@@ -159,6 +161,8 @@ export class StoreState {
   readonly stale = new Set<string>();
   /** The cursor of the next older page of a session's history, while there is one (SPEC-API-10). */
   readonly older = new Map<string, string>();
+  /** The context limits of the models (`GET /api/model`), by `modelKey` (SPEC-CHAT-14). */
+  limits: ReadonlyMap<string, number> = new Map();
   /** The retry OpenCode scheduled for a session, until the next step or the end (SPEC-CHAT-16). */
   readonly retries = new Map<string, RetryInfo>();
   /** Sessions whose running execution had a compaction fail (OS-3: a context overflow follows). */
@@ -594,6 +598,20 @@ function settle(message: AssistantMessage, running: boolean): AssistantMessage {
 }
 
 /**
+ * OpenCode saves no time with a text part (2.4.1-2.4.3), so the durable part of a text this window
+ * saw stream takes the times of its events (SPEC-CHAT-15): a resync or a reload of the history
+ * keeps the clock time and the duration of the step. A text it did not see has none. A time the
+ * durable part has wins (it is the record's); the kept time fills in what it lacks, so a part that
+ * the record has only started still gets the end its events saw, and one the window saw only start
+ * gets the end of the record.
+ */
+function inheritTime(part: Part, kept: Part | undefined): void {
+  if (part.kind === 'tool' || part.kind === 'unknown') return;
+  if (kept?.kind !== part.kind || !kept.time) return;
+  part.time = { ...kept.time, ...part.time };
+}
+
+/**
  * The durable message wins once it is complete. While it is not, each part is merged with the
  * local one as described at `replaceMessages`.
  */
@@ -603,8 +621,11 @@ function mergeAssistant(
   running: boolean,
   lost: boolean,
 ): AssistantMessage {
-  if (durable.complete) return durable;
   const localParts = new Map(local.parts.map((part) => [partKey(part), part]));
+  if (durable.complete) {
+    for (const part of durable.parts) inheritTime(part, localParts.get(partKey(part)));
+    return durable;
+  }
   const used = new Set<string>();
   const parts: Part[] = durable.parts.map((part) => {
     const key = partKey(part);
@@ -613,7 +634,9 @@ function mergeAssistant(
     used.add(key);
     if (part.kind === 'tool' && kept.kind === 'tool') return mergeTool(part, kept, lost);
     if (part.kind !== 'tool' && part.kind !== 'unknown' && kept.kind === part.kind) {
-      return mergeText(part, kept, lost);
+      const merged = mergeText(part, kept, lost);
+      inheritTime(merged, kept);
+      return merged;
     }
     return part;
   });

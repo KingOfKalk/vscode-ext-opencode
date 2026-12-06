@@ -240,6 +240,38 @@ const init = (extra: Partial<InitMessage>): InitMessage => ({
   messages: MESSAGES,
   ...extra,
 });
+/** 09:41:03 UTC on 6 December 2026. */
+const AT = Date.UTC(2026, 11, 6, 9, 41, 3);
+/** The times, and the footer of an answer of two steps (SPEC-CHAT-15, FR-CHAT-23). */
+const METRICS: ViewMessage[] = [
+  { id: 'msg_m1', role: 'user', text: 'Why does the build fail?', at: AT },
+  assistant('msg_m2', {
+    parts: [
+      { kind: 'reasoning', text: 'Look at the build.', state: 'done', at: AT + 500, duration: 900 },
+      tool('call_m', 'completed', { at: AT + 1500, duration: 40 }),
+      { kind: 'text', text: 'Found it.', state: 'done', at: AT + 2000, duration: 3000 },
+    ],
+    step: {
+      model: 'model-x',
+      created: AT + 100,
+      firstToken: AT + 600,
+      completed: AT + 5000,
+      tokens: { input: 2100, output: 380, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+      cost: 0.004,
+    },
+  }),
+  assistant('msg_m3', {
+    parts: [{ kind: 'text', text: 'Fixed.', state: 'done', at: AT + 6000, duration: 1000 }],
+    step: {
+      model: 'model-y',
+      created: AT + 5500,
+      firstToken: AT + 6000,
+      completed: AT + 7000,
+      tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: 0,
+    },
+  }),
+];
 const STATUSES = ELEMENT_STATES['chat.status'];
 const expand = (block: string): HostMessage => ({
   type: 'run',
@@ -467,6 +499,30 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // three session grants (issue 177): their button.
   init({ messages: [], session: session({ approval: 'unattended', grants: 3 }) }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
+  // The times, the footer of an answer expanded, and the usage of the session (SPEC-CHAT-14, -15).
+  init({
+    messages: METRICS,
+    session: session({
+      usage: {
+        tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+        cost: 0.004,
+        context: { used: 2526, limit: 100_000 },
+      },
+    }),
+  }),
+  expand('msg_m3/metrics/0'),
+  // The same without the limit of the model: "context n/a".
+  {
+    type: 'patch',
+    protocol: PROTOCOL,
+    session: session({
+      usage: {
+        tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+        cost: 0.004,
+        context: { used: 2526 },
+      },
+    }),
+  },
   // The completion popup with the fake sources (#164): many entries, groups, none, loading.
   typeInInput('/500'),
   typeInInput('Look at @'),
