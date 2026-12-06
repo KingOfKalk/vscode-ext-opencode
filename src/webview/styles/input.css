@@ -135,6 +135,22 @@
   }
 }
 
+/*
+ * A hidden copy of the text in the input box, laid out to find the line of the caret
+ * (input/recallField.ts, SPEC-CHAT-18): out of the flow, never seen, gone again at once. The script
+ * adds the field's font and its width; the text wraps as the field's does.
+ */
+.oc-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  visibility: hidden;
+}
+
 /* The toolbar: its controls one unit inside the box, below the text. */
 .oc-input-toolbar {
   display: flex;

@@ -199,6 +199,10 @@ export interface ChatStrings {
   approval: ApprovalStrings;
   /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
   keyHint: string;
+  /** "Message {0} of {1}": the polite announcement of a recalled message (SPEC-CHAT-18), counted from the newest. */
+  recallMessage: string;
+  /** "Draft": the announcement when ArrowDown brings the draft back (SPEC-CHAT-18). */
+  recallDraft: string;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
