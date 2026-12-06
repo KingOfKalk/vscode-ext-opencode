@@ -1,0 +1,56 @@
+/*
+ * The queue of the pending area (SPEC-CHAT-05, -07): a card after the permission and form cards,
+ * with the card's padding and parts (permission.css). Each queued message is one row: its text cut
+ * with an ellipsis (the whole text is its tooltip and the description of its buttons), how many
+ * files and subagents it carries, and Edit and Remove as icon buttons a list row high. After a few
+ * rows the list scrolls inside the card, so a queue of 200 is as high as one of 5 and the buttons of
+ * the card stay in view.
+ */
+.oc-queue-list {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--oc-card-list-max-lines) * var(--oc-row-height));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+  scroll-padding: var(--oc-focus-scroll-room);
+}
+
+.oc-queue-item {
+  display: flex;
+  gap: var(--oc-control-gap);
+  align-items: center;
+  min-width: 0;
+
+  /* An Edit or Remove is on its way: the row greys until it goes. */
+  &[data-oc-state='removing'] {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  & .oc-icon-button[aria-disabled='true'] {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+/* One line: a message of 262,144 characters or a long path never widens the card. */
+.oc-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.oc-queue-meta {
+  flex: 0 0 auto;
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+}
+
+/* The heading of the queue is the card's title, not a warning: the foreground colour. */
+.oc-queue-heading {
+  color: var(--vscode-foreground);
+}

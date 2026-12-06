@@ -186,6 +186,12 @@ describe('commands', () => {
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
       ['opencode.chat.continueInterrupted', 'Continue Interrupted Session', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
+      ['opencode.queue.edit', 'Edit Queued Message', 'OpenCode'],
+      ['opencode.queue.remove', 'Remove Queued Message', 'OpenCode'],
+      ['opencode.queue.removeAll', 'Remove All Queued Messages', 'OpenCode'],
+      ['opencode.queue.sendNow', 'Send Queue Now', 'OpenCode'],
+      ['opencode.queue.sendAll', 'Send Held Messages and Draft', 'OpenCode'],
+      ['opencode.queue.removeHeldAndSend', 'Remove Held Messages and Send Draft', 'OpenCode'],
     ]);
   });
 
@@ -212,6 +218,12 @@ describe('commands', () => {
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
       { command: COMMANDS.chatContinueInterrupted, when: inChat },
+      { command: COMMANDS.queueEdit, when: inChat },
+      { command: COMMANDS.queueRemove, when: inChat },
+      { command: COMMANDS.queueRemoveAll, when: inChat },
+      { command: COMMANDS.queueSendNow, when: inChat },
+      { command: COMMANDS.queueSendAll, when: inChat },
+      { command: COMMANDS.queueRemoveHeldAndSend, when: inChat },
     ]);
   });
 

@@ -3,7 +3,12 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
-import { PROTOCOL } from '../../src/chat/protocol';
+import {
+  MAX_PROMPT_LENGTH,
+  PROTOCOL,
+  QUEUE_LIST_LENGTH,
+  QUEUE_TEXT_LENGTH,
+} from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import {
   hasContent,
@@ -14,6 +19,7 @@ import {
   viewHistory,
   viewMessage,
   viewMessages,
+  viewQueue,
   viewSession,
   type ViewState,
 } from '../../src/chat/view';
@@ -1840,5 +1846,90 @@ describe('form cards (SPEC-PERM-05, SPEC-SUB-03)', () => {
     store.applyEvent(ev('form.replied', { id: 'frm_1', sessionID: 'ses_a', answer: { q0: 'B' } }));
     expect(store.formPending('msg_2', 'call_1')).toBe(false);
     expect(viewSession(store, input).pending).toBeUndefined();
+  });
+});
+
+describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
+  const enqueue = (store: SessionStore, id: string, item: Json) =>
+    store.applyEvent(ev('session.inbox.enqueued', { sessionID: 'ses_a', inboxID: id, item }));
+  const user = (text: string, payload: Json = {}): Json => ({
+    type: 'user',
+    payload: { text, ...payload },
+    delivery: 'queue',
+  });
+  const view = (store: SessionStore) =>
+    viewSession(store, { sessionID: 'ses_a', deleted: false, folder: undefined, t: format });
+  const working = (store: SessionStore) =>
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+
+  it('0: no queue', () => {
+    const store = storeWith();
+    working(store);
+    expect(view(store)).not.toHaveProperty('queue');
+    expect(viewQueue(store, 'ses_a', false)).toEqual({});
+  });
+
+  it('1: a queued message while the session works, with its attachments; not held', () => {
+    const store = storeWith();
+    working(store);
+    enqueue(
+      store,
+      'msg_q1',
+      user('also add tests', {
+        files: [{ mime: 'text/plain', name: 'a.ts', source: { type: 'uri', uri: 'file:///a.ts' } }],
+        agents: [{ name: 'explore' }],
+      }),
+    );
+    // OpenCode's own items (a subagent result, a compaction) are no messages of the user.
+    enqueue(store, 'msg_s1', { type: 'synthetic', payload: { text: 'result' }, delivery: 'steer' });
+    expect(viewQueue(store, 'ses_a', false)).toEqual({
+      queue: [{ id: 'msg_q1', text: 'also add tests', attachments: 2 }],
+    });
+    expect(view(store).queue).toEqual([{ id: 'msg_q1', text: 'also add tests', attachments: 2 }]);
+  });
+
+  it('held while the session is idle, or while a Stop is under way', () => {
+    const store = storeWith();
+    working(store);
+    enqueue(store, 'msg_q1', user('one'));
+    expect(viewQueue(store, 'ses_a', true).held).toBe(true);
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+    expect(viewQueue(store, 'ses_a', false).held).toBe(true);
+  });
+
+  it('n: lists the first 200 of 1000, oldest first, and how many more', () => {
+    const store = storeWith();
+    working(store);
+    for (let index = 1; index <= 1000; index++) {
+      enqueue(store, `msg_q${String(index).padStart(4, '0')}`, user(`message ${String(index)}`));
+    }
+    const queue = viewQueue(store, 'ses_a', false);
+    expect(queue.queue).toHaveLength(QUEUE_LIST_LENGTH);
+    expect(queue.queue?.[0]).toEqual({ id: 'msg_q0001', text: 'message 1' });
+    expect(queue.queue?.at(-1)?.id).toBe('msg_q0200');
+    expect(queue.moreQueued).toBe(800);
+  });
+
+  it('very large: a message of 262,144 characters is cut to 200, never inside a surrogate pair', () => {
+    const store = storeWith();
+    working(store);
+    enqueue(store, 'msg_q1', user('x'.repeat(MAX_PROMPT_LENGTH)));
+    enqueue(store, 'msg_q2', user(`${'y'.repeat(QUEUE_TEXT_LENGTH - 2)}😀😀`));
+    const [long, emoji] = viewQueue(store, 'ses_a', false).queue ?? [];
+    expect(long?.text).toBe(`${'x'.repeat(QUEUE_TEXT_LENGTH - 1)}…`);
+    expect(emoji?.text).toBe(`${'y'.repeat(QUEUE_TEXT_LENGTH - 2)}…`);
+    // An empty text (files only) is an empty row, not undefined.
+    enqueue(store, 'msg_q3', { type: 'user', payload: {}, delivery: 'queue' });
+    expect(viewQueue(store, 'ses_a', false).queue?.[2]).toEqual({ id: 'msg_q3', text: '' });
+  });
+
+  it('a delivered or removed message leaves the queue', () => {
+    const store = storeWith();
+    working(store);
+    enqueue(store, 'msg_q1', user('one'));
+    enqueue(store, 'msg_q2', user('two'));
+    store.applyEvent(ev('session.inbox.delivered', { sessionID: 'ses_a', inboxID: 'msg_q1' }));
+    store.applyEvent(ev('session.inbox.cancelled', { sessionID: 'ses_a', inboxID: 'msg_q2' }));
+    expect(viewQueue(store, 'ses_a', false)).toEqual({});
   });
 });

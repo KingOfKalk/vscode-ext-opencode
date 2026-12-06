@@ -58,8 +58,82 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * action `manageApprovals`; SPEC-PERM-09, #173): both strings are optional, a webview shows the link
  * only when its host sends them, so an older host never gets the command; an older webview ignores
  * them.
+ * Still 3 with the message queue (`ViewSession.queue`, `moreQueued`, `held`, `ChatStrings.queue`,
+ * `SendMessage.held`, `CommandMessage.item`, the result `queue` and `ResultMessage.held`, `queued`,
+ * `AddDraftMessage.contextItems`, the runs `sendAll` and `removeHeldAndSend`; SPEC-CHAT-05, -07,
+ * #167): all optional fields and new strings. An older webview shows no queue and sends as before:
+ * the host refuses a send while messages are held, naming how many, and the webview shows the
+ * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
+ * the `held` choice of a send, whose result then says why.
  */
 export const PROTOCOL = 3;
+
+/**
+ * What happens to the held messages when the user sends while some are held (SPEC-CHAT-07,
+ * decision 2.1 of #15): `send` sends them first, in order, then the new one; `remove` removes them,
+ * then sends the new one.
+ */
+export type HeldChoice = 'send' | 'remove';
+
+/** The texts of the queue in the pending area (SPEC-CHAT-05, -07). */
+export interface QueueStrings {
+  /** "1 queued message": the queue's heading and accessible name while the session works. */
+  one: string;
+  /** "{0} queued messages". */
+  count: string;
+  /** "1 queued message held": after a Stop, until it is sent or removed. */
+  heldOne: string;
+  /** "{0} queued messages held". */
+  heldCount: string;
+  /** What happens to queued messages: one turn each after the current answer, oldest first. */
+  queuedHint: string;
+  /** What happens to held messages: they wait until the user sends or removes them. */
+  heldHint: string;
+  /** Held while a subagent works: its result sends them (probe P2). */
+  heldBySubagent: string;
+  /** "1 attachment": a message with one file or subagent. */
+  attachment: string;
+  /** "{0} attachments". */
+  attachments: string;
+  /** "Edit": the message goes back to the input box. */
+  edit: string;
+  /** "Remove". */
+  remove: string;
+  /** "Send queue now": the held messages go, oldest first. */
+  sendNow: string;
+  /** "Remove all". */
+  removeAll: string;
+  /** "and {0} more": the queue lists the first messages only. */
+  more: string;
+  /** "1 held message will be sent first.": a send while messages are held asks first. */
+  questionOne: string;
+  /** "{0} held messages will be sent first." */
+  question: string;
+  /** "Send all": the held messages, then the new one. */
+  sendAll: string;
+  /** "Remove held and send". */
+  removeHeldAndSend: string;
+  /** "Cancel": the question closes, the draft stays. */
+  cancel: string;
+  /** "Message queued.": said once a message went to the queue. */
+  queued: string;
+}
+
+/** A queued or held message (SPEC-CHAT-05, -07): a user message of the session's inbox. */
+export interface ViewQueued {
+  /** The inbox ID, which the delivered message keeps. */
+  id: string;
+  /** The text, cut to `QUEUE_TEXT_LENGTH`; one line on screen. */
+  text: string;
+  /** How many files and subagents it carries; never set means none. */
+  attachments?: number;
+}
+
+/** The queue lists this many messages at most, then "and N more" (SPEC-CHAT-05). */
+export const QUEUE_LIST_LENGTH = 200;
+
+/** A queued message shows this many characters of its text at most (in UTF-16 units). */
+export const QUEUE_TEXT_LENGTH = 200;
 
 /** The approval mode of a session (SPEC-PERM-04): `ApprovalMode` of permissions/modes.ts. */
 export type ViewApprovalMode = 'asConfigured' | 'unattended';
@@ -233,6 +307,11 @@ export interface ChatStrings {
   agent: string;
   /** The state in words of an answer text that is being written (its dot is colour only). */
   writing: string;
+  /**
+   * The queue of the pending area (SPEC-CHAT-05, -07, #167). An older host sends none, and never a
+   * queue either.
+   */
+  queue?: QueueStrings;
 }
 
 /** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
@@ -503,6 +582,20 @@ export interface ViewSession {
    * card per permission request (SPEC-PERM-02) and per form or set of questions (SPEC-PERM-05).
    */
   pending?: ViewPending[];
+  /**
+   * The messages waiting in the session's inbox (SPEC-CHAT-05, -07), oldest first: the user's, sent
+   * while the session worked, from here or another client. At most `QUEUE_LIST_LENGTH`; never set
+   * means none.
+   */
+  queue?: ViewQueued[];
+  /** How many queued messages there are beyond `queue`; never set means none. */
+  moreQueued?: number;
+  /**
+   * The queued messages are held (SPEC-CHAT-07): the session itself is idle (after a Stop), or a
+   * Stop is under way. A message sent now would release them first, so the user chooses
+   * (decision 2.1 of #15). Never set means they go on their own after the running turn.
+   */
+  held?: true;
   /**
    * The approval mode of the session (SPEC-PERM-01, -04): the picker in the input toolbar shows
    * it, and `unattended` the badge in the header. Never set (a session not known yet, or a host
@@ -947,6 +1040,11 @@ export interface AddDraftMessage {
   type: 'addDraft';
   protocol: number;
   text: string;
+  /**
+   * The files and subagents of a queued message that Edit put back (SPEC-CHAT-05): added to the
+   * context items of the draft, as a chip each. An older webview keeps the text only.
+   */
+  contextItems?: ContextItem[];
 }
 
 /**
@@ -955,7 +1053,9 @@ export interface AddDraftMessage {
  * to the next pending card (SPEC-PLAT-02). `allowOnce`, `allowForSession`, `allowAndSave`, `deny`,
  * `submitForm`,
  * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
- * focused card, the first card gets the focus and nothing is answered.
+ * focused card, the first card gets the focus and nothing is answered. `sendAll`,
+ * `removeHeldAndSend`: the webview posts its draft as `send` with the `held` choice `send` or
+ * `remove` (SPEC-CHAT-07, decision 2.1 of #15).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -969,7 +1069,9 @@ export type WebviewRunAction =
   | 'allowAndSave'
   | 'deny'
   | 'submitForm'
-  | 'dismissForm';
+  | 'dismissForm'
+  | 'sendAll'
+  | 'removeHeldAndSend';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -989,7 +1091,8 @@ export interface RunMessage {
 }
 
 /** What a `result` reports on. */
-export type ResultAction = 'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form';
+export type ResultAction =
+  'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form' | 'queue';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -1012,6 +1115,13 @@ export interface ResultMessage {
   form?: string;
   /** Of a form answer OpenCode refused: the field it named; the card shows `error` there. */
   field?: string;
+  /**
+   * Of a send that was not sent because messages are held (SPEC-CHAT-07): how many. The webview
+   * asks what happens to them (decision 2.1 of #15) instead of showing `error`.
+   */
+  held?: number;
+  /** Of a send that worked: the message waits in the queue (SPEC-CHAT-05); the webview says so. */
+  queued?: true;
 }
 
 export type HostMessage =
@@ -1032,12 +1142,14 @@ export interface ReadyMessage {
 
 /**
  * Send a message (SPEC-CHAT-05): not empty, at most `MAX_PROMPT_LENGTH` long. Context items and
- * agents come with a later sub-issue.
+ * agents come with a later sub-issue. While the session works it is queued.
  */
 export interface SendMessage {
   type: 'send';
   sessionID: string;
   text: string;
+  /** What happens to the held messages, if there are any (SPEC-CHAT-07, decision 2.1 of #15). */
+  held?: HeldChoice;
 }
 
 export interface CancelMessage {
@@ -1094,6 +1206,11 @@ export interface CommandMessage {
   answer?: Record<string, FormValue>;
   /** Dismiss: the reason for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   reason?: string;
+  /**
+   * Edit or Remove of a queued message (SPEC-CHAT-05): its inbox ID; it must be queued in the
+   * chat editor's session.
+   */
+  item?: string;
 }
 
 /**
@@ -1186,9 +1303,10 @@ export interface WebviewAction {
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
    * mode chosen (`mode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
-   * and an optional `reason`).
+   * and an optional `reason`), or a queued message (`item`).
    */
-  arg?: 'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal';
+  arg?:
+    'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal' | 'item';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -1372,6 +1490,46 @@ export const WEBVIEW_ACTIONS = {
     command: COMMANDS.approvalsShow,
     elements: ['chat.permission-manage-saved', 'chat.permission-save-confirm-manage'],
     needsSession: true,
+  },
+  /** Edit of a queued message: removed, its text back in the draft (SPEC-CHAT-05, #167). */
+  editQueued: {
+    command: COMMANDS.queueEdit,
+    elements: ['chat.queue-edit'],
+    needsSession: true,
+    arg: 'item',
+  },
+  /** Remove of a queued message (SPEC-CHAT-05). */
+  removeQueued: {
+    command: COMMANDS.queueRemove,
+    elements: ['chat.queue-remove'],
+    needsSession: true,
+    arg: 'item',
+  },
+  /** "Remove all" of the queue (SPEC-CHAT-05). */
+  removeAllQueued: {
+    command: COMMANDS.queueRemoveAll,
+    elements: ['chat.queue-remove-all'],
+    needsSession: true,
+  },
+  /** "Send queue now" of held messages: the oldest is steered, all go (SPEC-CHAT-07, probe P1). */
+  sendQueueNow: {
+    command: COMMANDS.queueSendNow,
+    elements: ['chat.queue-send-now'],
+    needsSession: true,
+  },
+  /** "Send all" of the question: the held messages first, then the draft (decision 2.1). */
+  sendAll: {
+    command: COMMANDS.queueSendAll,
+    elements: ['chat.queue-send-all'],
+    needsSession: true,
+    run: 'sendAll',
+  },
+  /** "Remove held and send" of the question (decision 2.1). */
+  removeHeldAndSend: {
+    command: COMMANDS.queueRemoveHeldAndSend,
+    elements: ['chat.queue-remove-held'],
+    needsSession: true,
+    run: 'removeHeldAndSend',
   },
 } as const satisfies Record<string, WebviewAction>;
 

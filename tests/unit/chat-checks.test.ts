@@ -215,6 +215,65 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
+  it('send (SPEC-CHAT-07): the choice for held messages is `send` or `remove` only', () => {
+    const send = (held: unknown) => check({ type: 'send', sessionID: 'ses_a', text: 'hi', held });
+    expect(send('send')).toEqual({
+      ok: true,
+      message: { type: 'send', sessionID: 'ses_a', text: 'hi', held: 'send' },
+    });
+    expect(send('remove')).toMatchObject({ ok: true, message: { held: 'remove' } });
+    for (const held of ['steer', '', 1, true, null, { held: 'send' }]) {
+      expect(send(held), JSON.stringify(held)).toEqual({ ok: false, reason: 'shape' });
+    }
+  });
+
+  it('the queue (SPEC-CHAT-05): `{item}` with Edit and Remove only, a message queued in the session', () => {
+    const withQueue: SenderContext = {
+      ...sender,
+      hasQueued: (id: string, item: string) => id === 'ses_a' && item === 'msg_q1',
+    };
+    const queue = (extra: Record<string, unknown>, context: SenderContext = withQueue) =>
+      checkWebviewMessage({ type: 'command', sessionID: 'ses_a', ...extra }, context);
+    for (const command of [COMMANDS.queueEdit, COMMANDS.queueRemove]) {
+      expect(queue({ command, item: 'msg_q1' })).toEqual({
+        ok: true,
+        message: { type: 'command', sessionID: 'ses_a', command, item: 'msg_q1' },
+      });
+      expect(queue({ command })).toMatchObject({ ok: true });
+      expect(queue({ command, item: 'msg_q2' })).toEqual({ ok: false, reason: 'unknown-item' });
+      expect(queue({ command, item: 'msg_q1' }, sender)).toEqual({
+        ok: false,
+        reason: 'unknown-item',
+      });
+      for (const item of [5, '', 'x'.repeat(257), ['msg_q1']]) {
+        expect(queue({ command, item }), JSON.stringify(item).slice(0, 20)).toEqual({
+          ok: false,
+          reason: 'shape',
+        });
+      }
+    }
+    for (const command of [
+      COMMANDS.queueRemoveAll,
+      COMMANDS.queueSendNow,
+      COMMANDS.queueSendAll,
+      COMMANDS.queueRemoveHeldAndSend,
+      COMMANDS.chatRetry,
+    ]) {
+      expect(queue({ command, item: 'msg_q1' }), command).toEqual({
+        ok: false,
+        reason: 'argument-not-allowed',
+      });
+    }
+    for (const command of [
+      COMMANDS.queueRemoveAll,
+      COMMANDS.queueSendNow,
+      COMMANDS.queueSendAll,
+      COMMANDS.queueRemoveHeldAndSend,
+    ]) {
+      expect(queue({ command }).ok, command).toBe(true);
+    }
+  });
+
   it('retry (SPEC-CHAT-16): the message must be one of the session in the store', () => {
     const withMessages = {
       ...sender,

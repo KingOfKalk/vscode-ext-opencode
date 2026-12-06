@@ -15,9 +15,11 @@
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
-//    types against the form, permissions/forms.ts).
-// A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long; its text is
-// passed to OpenCode as it is and never logged; so are a form's answer and a dismiss reason.
+//    types against the form, permissions/forms.ts); a message to edit or remove must be queued in
+//    the chat editor's session (SPEC-CHAT-05).
+// A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
+// held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
+// logged; so are a form's answer and a dismiss reason.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
@@ -62,6 +64,7 @@ export type DropReason =
   | 'unknown-session'
   | 'unknown-message'
   | 'unknown-request'
+  | 'unknown-item'
   | 'command-not-allowed'
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
@@ -83,6 +86,8 @@ export interface SenderContext {
   hasRequest?(sessionID: string, requestID: string): boolean;
   /** Whether the form is pending in the session tree of the chat editor (SPEC-PERM-05). */
   hasForm?(sessionID: string, formID: string): boolean;
+  /** Whether the message is queued in the chat editor's session (SPEC-CHAT-05). */
+  hasQueued?(sessionID: string, inboxID: string): boolean;
 }
 
 const isId = (value: unknown): value is string =>
@@ -173,13 +178,21 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
   switch (raw.type) {
     case 'ready':
       return { type: 'ready' };
-    case 'send':
-      return isSessionID(raw.sessionID) &&
-        typeof raw.text === 'string' &&
-        raw.text.length <= MAX_PROMPT_LENGTH &&
-        raw.text.trim() !== ''
-        ? { type: 'send', sessionID: raw.sessionID, text: raw.text }
+    case 'send': {
+      if (
+        !isSessionID(raw.sessionID) ||
+        typeof raw.text !== 'string' ||
+        raw.text.length > MAX_PROMPT_LENGTH ||
+        raw.text.trim() === ''
+      ) {
+        return undefined;
+      }
+      // The choice for held messages (SPEC-CHAT-07, decision 2.1): `send` or `remove` only.
+      if (raw.held === undefined) return { type: 'send', sessionID: raw.sessionID, text: raw.text };
+      return raw.held === 'send' || raw.held === 'remove'
+        ? { type: 'send', sessionID: raw.sessionID, text: raw.text, held: raw.held }
         : undefined;
+    }
     case 'inputFocus':
       return typeof raw.focused === 'boolean'
         ? { type: 'inputFocus', focused: raw.focused }
@@ -252,6 +265,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         }
         command.reason = raw.reason;
       }
+      if (raw.item !== undefined) {
+        if (!isId(raw.item)) return undefined;
+        command.item = raw.item;
+      }
       return command;
     }
     case 'loadOlder':
@@ -315,7 +332,10 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const form = message.form !== undefined;
         const answer = message.answer !== undefined;
         const reason = message.reason !== undefined;
+        // A queued message goes with its Edit and Remove only.
+        const item = message.item !== undefined;
         if (
+          (item && action.arg !== 'item') ||
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
           (retried && action.arg !== 'message') ||
@@ -358,6 +378,13 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         !(sender.hasForm?.(message.sessionID, message.form) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
+      }
+      if (
+        message.type === 'command' &&
+        message.item !== undefined &&
+        !(sender.hasQueued?.(message.sessionID, message.item) ?? false)
+      ) {
+        return { ok: false, reason: 'unknown-item' };
       }
       // Of a card's requests, those settled meanwhile are skipped (the broker), but one must wait.
       if (

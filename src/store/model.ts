@@ -166,6 +166,21 @@ export interface InboxItem {
   delivery: Delivery;
   /** The text of a user message. */
   text?: string;
+  /**
+   * The files of a user message as it was sent (`payload.files`, SPEC-CHAT-05 probe P3): their URI,
+   * name and type only, never their content, which OpenCode keeps in the item. Edit puts them back
+   * as context items.
+   */
+  files?: InboxFile[];
+  /** The names of the subagents a user message mentions (`payload.agents`). */
+  agents?: string[];
+}
+
+/** A file of a queued message: what it was sent as, not its content. */
+export interface InboxFile {
+  uri: string;
+  name?: string;
+  mime?: string;
 }
 
 export interface PermissionRequest {
@@ -403,6 +418,23 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
   };
   const text = str(payload.text);
   if (text !== undefined) parsed.text = text;
+  // The URI, name and type of each file; its content (`data`, base64) stays in OpenCode.
+  const files: InboxFile[] = [];
+  for (const raw of records(payload.files)) {
+    const uri = isRecord(raw.source) ? str(raw.source.uri) : undefined;
+    if (uri === undefined) continue;
+    const file: InboxFile = { uri };
+    const name = str(raw.name);
+    if (name !== undefined) file.name = name;
+    const mime = str(raw.mime);
+    if (mime !== undefined) file.mime = mime;
+    files.push(file);
+  }
+  if (files.length > 0) parsed.files = files;
+  const agents = records(payload.agents)
+    .map((raw) => str(raw.name))
+    .filter((name): name is string => name !== undefined);
+  if (agents.length > 0) parsed.agents = agents;
   return parsed;
 }
 

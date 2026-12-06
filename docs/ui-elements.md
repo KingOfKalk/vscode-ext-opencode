@@ -271,10 +271,10 @@ The count and the cards of the requests that wait (30 here: the cards scroll).
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.pending-area` | Pending area | input area, top, while OpenCode retries or waits for the user | the retry countdown, the count and the requests the session or its subagents wait for; at most 16 lines high, less in a short window, so no card or button is ever under the input box; in a window too short for its parts the whole area scrolls, its cards keeping 3 lines (#98) | – |
+| `chat.pending-area` | Pending area | input area, top, while OpenCode retries, waits for the user or has queued messages | the retry countdown, the count, the requests the session or its subagents wait for and the queue; at most 16 lines high, less in a short window, so no card or button is ever under the input box; in a window too short for its parts the whole area scrolls, its cards keeping 3 lines (#98) | – |
 | `chat.retrying` | Retry countdown | pending area | "Retrying in N s (attempt n)" while OpenCode retries by itself (SPEC-CHAT-16) | – |
 | `chat.pending-count` | Pending count | pending area, top, from four requests on (a card of several counts each) | "N requests are waiting"; stays in view while the cards scroll (SPEC-PERM-08) | – |
-| `chat.pending-cards` | Pending cards | pending area, below the count | the permission and form cards; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
+| `chat.pending-cards` | Pending cards | pending area, below the count | the permission and form cards, then the queue; scrolls, and a card that gets the focus is scrolled into view (#98) | – |
 
 ### Permission cards
 
@@ -422,6 +422,40 @@ The questions of the `question` tool while OpenCode retries by itself, a form of
 | `chat.form-dismiss-cancel` | Cancel | dismiss step actions | closes the dismiss step, the focus back on Dismiss...; nothing goes to the host | – |
 | `chat.form-sending` | Sending | form card, while its answer is on its way | "Sending..."; no live region, the card is `aria-busy` | – |
 
+### Queue
+
+Messages sent while the session works wait in OpenCode's queue; after a Stop they are held until sent or removed (SPEC-CHAT-05, -07). Here three held messages, one with attachments, of more than the queue lists, and the question a send asks while messages are held.
+
+![Three held messages after a Stop, one with attachments](ui/queue-held.png)
+
+![A send while messages are held: the question whether they go first](ui/queue-question.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.queue` | Queue | pending cards, last, while the session has queued or held messages (from this chat editor, the TUI or any other client) | a group named by its title; the messages OpenCode delivers one turn each after the running one, oldest first. When it goes with the focus in it, the input box takes the focus. State: the messages are held (after a Stop, also while it is under way) | `held` |
+| `chat.queue-heading` | Queue heading | queue | the icon and the title | – |
+| `chat.queue-icon` | Queue icon | queue heading | a numbered list while queued, pause while held; hidden from screen readers | – |
+| `chat.queue-title` | Queue title | queue heading | "N queued messages", or "N held messages"; names the queue | – |
+| `chat.queue-hint` | Queue hint | queue, below the heading | what happens to them: "Sent after the current answer, oldest first, one turn each.", "Held after Stop: they wait until you send or remove them.", or, while a subagent still works, that its result sends them | – |
+| `chat.queue-actions` | Queue actions | queue, while messages are held or from two messages, while the question is not open | Send queue now and Remove all | – |
+| `chat.queue-send-now` | Send queue now | queue actions, while held | OpenCode delivers the held messages, oldest first, one turn each: runs `opencode.queue.sendNow`; inert while a Stop is under way or not connected | – |
+| `chat.queue-remove-all` | Remove all | queue actions, from two messages | removes every queued message, also those the queue does not list: runs `opencode.queue.removeAll`; says how many were not removed | – |
+| `chat.queue-list` | Queue list | queue | the first 200 messages, oldest first; scrolls after five rows | – |
+| `chat.queue-item` | Queued message | queue list | one row: its text, its attachments, Edit and Remove. When it goes with the focus on its Edit or Remove, the same button of the next message takes the focus, else of the one before, else the input box. State: its Edit or Remove is on its way; its buttons wait | `removing` |
+| `chat.queue-text` | Message text | queued message | the text on one line, cut with an ellipsis (the first 200 characters; the tooltip has them); describes Edit and Remove | – |
+| `chat.queue-attachments` | Attachments | queued message, if it has files or subagents | "1 attachment", "N attachments" | – |
+| `chat.queue-edit` | Edit | queued message | removes the message from the queue and puts its text, files and subagents back in the draft, the focus in the input box: runs `opencode.queue.edit`; if OpenCode delivered it first, the action error says so and nothing is added | – |
+| `chat.queue-edit-icon` | Edit icon | Edit | a pencil, hidden from screen readers | – |
+| `chat.queue-remove` | Remove | queued message | removes the message from the queue: runs `opencode.queue.remove` | – |
+| `chat.queue-remove-icon` | Remove icon | Remove | a cross, hidden from screen readers | – |
+| `chat.queue-more` | More | queue, below the list | "and N more": the messages the queue does not list | – |
+| `chat.queue-held-step` | Held question | queue, in place of the queue actions, after Send or Enter while messages are held | a group named by its heading; "Send all" takes the focus when it opens; Cancel or Escape closes it, the draft kept, the focus back in the input box (decision 2.1 of #15) | – |
+| `chat.queue-held-heading` | Held question heading | held question | "N held messages will be sent first."; names the step | – |
+| `chat.queue-held-actions` | Held question actions | held question | Send all, Remove held and send, Cancel | – |
+| `chat.queue-send-all` | Send all | held question actions | sends the held messages, then the draft, each in its own turn: runs `opencode.queue.sendAll` | – |
+| `chat.queue-remove-held` | Remove held and send | held question actions | removes the held messages, then sends the draft; if one is not removed, nothing is sent and the action error says how many: runs `opencode.queue.removeHeldAndSend` | – |
+| `chat.queue-held-cancel` | Cancel | held question actions | closes the question; nothing goes to the host | – |
+
 ### Hints and errors above the input box
 
 Everything the input area can say at once: no provider, not connected, a failed send and a draft that is too long.
@@ -464,7 +498,7 @@ The draft, the approval mode picker, the key hint and Send.
 | `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the approval mode picker of a known session only | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound); the narrow layout (480 px and less) drops it first, it still describes the input box | – |
 | `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot, empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
-| `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
+| `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05); while messages are held the queue asks first whether they go first (SPEC-CHAT-07). While the session works, Enter and the command put the draft in the queue | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
 
@@ -603,7 +637,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
-| `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor | – |
+| `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor; while the session works it goes to the queue, and while messages are held the queue asks first (SPEC-CHAT-05, -07) | – |
 | `command.opencode.chat.cancel` | OpenCode: Stop | Command Palette in a chat editor, Escape in the input box, Stop | stops the session and its working subagents (SPEC-SUB-05) | – |
 | `command.opencode.chat.focusInput` | OpenCode: Focus Input Box | Command Palette in a chat editor | puts the focus into the input box | – |
 | `command.opencode.chat.retry` | OpenCode: Retry Message | Command Palette in a chat editor, Retry of an error block | sends the message of a failed answer again; from the Command Palette the last failed one | – |
@@ -618,6 +652,12 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.pending.dismissForm` | OpenCode: Dismiss Question | Command Palette in a chat editor, Dismiss of a form card | dismisses the form with the reason typed, if any, as its Dismiss does; from the Command Palette the focused card's, else it focuses the first card (SPEC-PERM-05) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
 | `command.opencode.approvals.show` | OpenCode: Show Saved Approvals and Session Grants | Command Palette, Manage saved approvals of a permission card | a Quick Pick of the saved approvals of the project and the session grants, in groups with their counts: each entry shows its pattern, its tool, a warning for a pattern that allows every request of its tool, and when it was saved; filter, select and press Enter, or the trash button of an entry, or Remove all in the title bar, remove them after a modal that names the count; saved approvals go with progress and Cancel, and the user is told "N removed, M failed" (SPEC-PERM-09) | – |
+| `command.opencode.queue.edit` | OpenCode: Edit Queued Message | Command Palette in a chat editor, Edit of a queued message | removes a queued or held message and puts its text, files and subagents back in the draft; from the Command Palette the newest (SPEC-CHAT-05) | – |
+| `command.opencode.queue.remove` | OpenCode: Remove Queued Message | Command Palette in a chat editor, Remove of a queued message | removes a queued or held message; from the Command Palette the newest (SPEC-CHAT-05) | – |
+| `command.opencode.queue.removeAll` | OpenCode: Remove All Queued Messages | Command Palette in a chat editor, Remove all of the queue | removes every queued or held message of the session (SPEC-CHAT-05) | – |
+| `command.opencode.queue.sendNow` | OpenCode: Send Queue Now | Command Palette in a chat editor, Send queue now of the queue | OpenCode delivers the held messages, oldest first, one turn each; only while the session does not work (SPEC-CHAT-07) | – |
+| `command.opencode.queue.sendAll` | OpenCode: Send Held Messages and Draft | Command Palette in a chat editor, Send all of the held question | sends the held messages, then the draft (SPEC-CHAT-07) | – |
+| `command.opencode.queue.removeHeldAndSend` | OpenCode: Remove Held Messages and Send Draft | Command Palette in a chat editor, Remove held and send of the held question | removes the held messages, then sends the draft (SPEC-CHAT-07) | – |
 
 ## Settings
 

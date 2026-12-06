@@ -144,6 +144,14 @@ const QUESTIONS: ViewPending = {
   questions: true,
   fields: [{ type: 'string', key: 'q0', description: 'Which one?', options: [], custom: true }],
 };
+/** Two queued messages, one with attachments, of five (SPEC-CHAT-05). */
+const QUEUE: Partial<ViewSession> = {
+  queue: [
+    { id: 'msg_q1', text: 'Then run the tests', attachments: 2 },
+    { id: 'msg_q2', text: 'And fix the lint' },
+  ],
+  moreQueued: 3,
+};
 const MESSAGES: ViewMessage[] = [
   { id: 'msg_u', role: 'user', text: 'Hi' },
   assistant('msg_s', {
@@ -444,6 +452,13 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   },
   { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, stopping: true }) },
+  // The queue (SPEC-CHAT-05, -07): queued while the session works, a Remove on its way
+  // (removing), then held after a Stop (held), and a send that asks about them first.
+  { type: 'patch', protocol: PROTOCOL, session: session({ busy: true, ...QUEUE }) },
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.queue-remove"]')?.click(),
+  { type: 'patch', protocol: PROTOCOL, session: session({ held: true, ...QUEUE }) },
+  { type: 'addDraft', protocol: PROTOCOL, text: 'After the held ones' },
+  { type: 'run', protocol: PROTOCOL, action: 'send' },
   { type: 'addDraft', protocol: PROTOCOL, text: 'x'.repeat(MAX_PROMPT_LENGTH + 1) },
   { type: 'result', protocol: PROTOCOL, action: 'send', ok: false, error: 'Not sent.' },
   // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode.

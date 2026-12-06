@@ -2028,6 +2028,71 @@ export const STOPPING: HostMessage = patch({
   }),
 });
 
+/** `n` queued messages (SPEC-CHAT-05): every third with attachments. */
+export const queued = (n: number, from = 1) =>
+  Array.from({ length: n }, (_, index) => ({
+    id: `msg_q${String(from + index)}`,
+    text: `Queued message ${String(from + index)}: run the next check`,
+    ...(index % 3 === 0 ? { attachments: 1 + (index % 4) } : {}),
+  }));
+
+/**
+ * The queue (SPEC-CHAT-05, -07): 0, 1, 30 and 200 queued messages (of 1000) while the session
+ * works, the longest message cut to one line, then held after a Stop, and a send that asks first
+ * whether the held messages go first.
+ */
+const queue: Fixture = {
+  name: 'queue',
+  steps: [
+    {
+      label: '0: the session works, nothing queued',
+      message: init({
+        session: session({ ...WORKING }),
+        messages: [user('msg_1', 'Refactor the store')],
+      }),
+    },
+    {
+      label: '1: one queued message',
+      message: patch({ session: session({ ...WORKING, queue: queued(1) }) }),
+    },
+    {
+      label: 'n: 30 queued messages, the list scrolls',
+      message: patch({ session: session({ ...WORKING, queue: queued(30) }) }),
+    },
+    {
+      label: 'very large: 200 of 1000 listed, a message of 262,144 characters cut to one line',
+      message: patch({
+        session: session({
+          ...WORKING,
+          queue: [
+            // As the host cuts it (QUEUE_TEXT_LENGTH): 200 characters, the last an ellipsis.
+            { id: 'msg_long', text: `${'A long message. '.repeat(13).slice(0, 199)}…` },
+            ...queued(199),
+          ],
+          moreQueued: 800,
+        }),
+      }),
+    },
+    {
+      label: '3 messages held after a Stop',
+      message: patch({ session: session({ held: true, queue: queued(3) }) }),
+    },
+    {
+      label: 'Send while messages are held: the question',
+      act: async (page) => {
+        await page.getByRole('textbox', { name: 'Message to OpenCode' }).fill('Also the docs');
+      },
+    },
+    {
+      label: 'the question is open, Send all has the focus',
+      message: { type: 'run', protocol: PROTOCOL, action: 'send' },
+      shows: async (page) => {
+        await expect(page.getByRole('button', { name: 'Send all' })).toBeVisible();
+      },
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   pending,
@@ -2044,4 +2109,5 @@ export const FIXTURES: Fixture[] = [
   stepSpacing,
   approval,
   completion,
+  queue,
 ];

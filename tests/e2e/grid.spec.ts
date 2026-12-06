@@ -196,6 +196,18 @@ const PLACES: Place[] = [
   { id: 'chat.send', right: { box: 'text' } },
   { id: 'chat.stop', right: { box: 'text' } },
   { id: 'chat.jump-to-latest', right: { box: 'text' } },
+  // The queue (SPEC-CHAT-05, -07): a card of the pending area, its question a step as the cards'.
+  { id: 'chat.queue', left: { content: 'text' }, right: { box: 'edge', content: 'text' } },
+  ...['chat.queue-heading', 'chat.queue-actions'].map((id): Place => ({
+    id,
+    left: { box: 'text' },
+  })),
+  { id: 'chat.queue-list', left: { box: 'text' }, right: { box: 'text' } },
+  {
+    id: 'chat.queue-held-step',
+    left: { box: 'text', content: 'inside' },
+    right: { box: 'text', content: 'inside' },
+  },
 ];
 
 /**
@@ -226,6 +238,8 @@ const STACKS: { id: string; ends?: false }[] = [
   { id: 'chat.permission-allow-confirm' },
   { id: 'chat.permission-save-confirm' },
   { id: 'chat.form-dismiss-step' },
+  { id: 'chat.queue' },
+  { id: 'chat.queue-held-step' },
 ];
 
 /**
@@ -252,6 +266,8 @@ const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
     'chat.permission-save-confirm',
     'chat.form-dismiss-step',
   ].map((outer) => ({ outer, sides: ALL_SIDES })),
+  { outer: 'chat.queue', sides: ['top', 'right', 'bottom'] },
+  { outer: 'chat.queue-held-step', sides: ALL_SIDES },
 ];
 
 /** Controls keep VS Code's sizes: rows and buttons a list row high or more, checkboxes 16 px. */
@@ -629,6 +645,13 @@ const CASES: Case[] = [
   fixture('shell-pending', ['chat.permission-command-text']),
   fixture('shell-pending-1000', ['chat.permission-command-text']),
   fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.approval-icon']),
+  fixture('queue', [
+    'chat.queue',
+    'chat.queue-heading',
+    'chat.queue-list',
+    'chat.queue-held-step',
+    'chat.queue (stack)',
+  ]),
   fixture('completion', [
     'chat.completion',
     'chat.completion-option-mark',
@@ -672,6 +695,7 @@ const WIDE = [
   'steps, tools and a subagent mixed',
   'the forms fixture',
   'the completion fixture',
+  'the queue fixture',
 ];
 const WIDTHS = [320, 1600];
 
