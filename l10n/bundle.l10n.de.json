@@ -147,6 +147,8 @@
   "Model": "Modell",
   "Agent": "Agent",
   "Being written": "Wird geschrieben",
+  "Open {0}": "{0} öffnen",
+  "This file is not in a workspace folder, or it no longer exists.": "Diese Datei liegt in keinem Arbeitsbereichsordner, oder es gibt sie nicht mehr.",
   "Working...": "Arbeitet...",
   "Waiting for you": "Wartet auf Sie",
   "{0} requests are waiting": "{0} Anfragen warten",

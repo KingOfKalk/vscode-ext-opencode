@@ -105,7 +105,8 @@ From top to bottom:
 
 | Tool | Target shown |
 | --- | --- |
-| `read`, `edit`, `write`, `list` | path (clickable, SPEC-CHAT-12) |
+| `read`, `edit`, `write` | path (a file link, SPEC-CHAT-12) |
+| `list` | path |
 | `patch` | number of files and first path |
 | `shell` / `bash` | command (first line) |
 | `grep`, `glob` | pattern and path |
@@ -284,15 +285,25 @@ connect-src 'none';
 
 **Traces:** FR-UI-04
 
-- In rendered text and inline code, the webview detects path candidates: relative or absolute paths with a file extension or a slash, optionally followed by `:line` or `:line:col` or `#Lline`.
-- Candidates are sent to the host in one batch per message; the host resolves them against the session folder and returns those that exist. Only existing paths become links (no broken links).
-- Click: `vscode.open` with `selection` at the line (and column), in the editor group beside the chat editor if the chat editor is in the only group, else in the last active text editor group.
-- Tool block targets (SPEC-CHAT-04) are links by the same rule.
+- Candidates: in rendered text and inline code (not in code blocks, not inside a link), relative or absolute paths with a slash or a file extension, optionally followed by `:line`, `:line:col`, `#Lline` or `#LlineCcol`; the target of a Markdown link that is a path, not a URL; and the file of a tool row (`read`, `edit`, `write`, the first file of `patch`; `list` names a folder). An inline code span is one candidate, spaces included; in running text white space ends a candidate. A candidate is at most 4,096 characters; a message asks for at most its first 500.
+- The webview asks the host in one batch per message (`resolvePaths`), once the message has ended and again when the turn ends (busy to idle), so a file the agent writes later in the turn gets its link (decision 8.2 of issue 172). It asks again only when the turn or the candidates changed. The host checks one batch at a time per chat editor and keeps only the newest batch per message; the answer (`paths`) names the candidates that are files, and replaces the earlier answer for that message.
+- The host decides what is a file, never the webview (decision 8.1 of issue 172):
+  1. Refused before any file system access: `~` paths, UNC and device paths (`\\server`, `//server`, `\\?\`), URLs, control characters and, on Windows, a colon after the drive (an alternate data stream, a drive-relative path).
+  2. A relative path is tried against the session folder, then each workspace folder; an absolute path as it is. Each try must lie inside a workspace folder (or its real path) by path, not by text, before it is looked up; `..` that leaves the folders is never looked up.
+  3. Its real path (`realpath`, links followed) must lie inside the real path of a workspace folder, and be a file (not a folder). A link out of the workspace is no file of it; an existing path outside the workspace folders stays plain text.
+  4. Without a workspace folder nothing is a file.
+- Only those paths become links (`chat.file-link`, `chat.tool-file-link`); no broken links. A link is a real link: focusable, Enter opens it. The path never goes into an `href`; the link carries no URL.
+- Click, Enter, or `opencode.chat.openFile` from the Command Palette (the file link with the focus): the host checks the path again by the same rules, then opens the real path with `vscode.open`, as a preview, with `selection` at the line (and column); in the last active text editor group if it is not the chat editor's and still exists, else beside the chat editor. A path that is no file any more shows an error ("This file is not in a workspace folder, or it no longer exists."); the log names no path.
+- The webview is an untrusted sender (overview §3.4): `resolvePaths` only for a message of its own session, 1 to 500 strings of 1 to 4,096 characters; `command` carries a `path` only for `opencode.chat.openFile`.
+- Accepted: the file may change between the check and the open (it is checked on each click); a path through a linked workspace folder opens at its real path.
 
 **Acceptance criteria**
 
 - AC-1 Given the answer contains `src/app.ts:42`, when the user clicks it, then `src/app.ts` opens with the cursor on line 42.
 - AC-2 Given the answer contains `src/missing.ts`, which does not exist, then it is plain text.
+- AC-3 Given the answer contains `../../etc/passwd`, `~/.ssh/id_rsa`, or a link in the workspace to a file outside it, then each is plain text, and the first two are never looked up.
+- AC-4 Given the answer names `src/new.ts` before the agent writes it in the same turn, when the turn ends, then `src/new.ts` is a link.
+- AC-5 Given a file link whose file was deleted, when the user clicks it, then nothing opens and an error says so.
 
 ## SPEC-CHAT-13 Todo list
 

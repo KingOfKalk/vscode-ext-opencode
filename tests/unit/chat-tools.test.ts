@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   type SubagentSource,
+  toolFile,
   toolIcon,
   toolOutput,
   toolTarget,
@@ -97,6 +98,8 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
       status: 'error',
       icon: 'file',
       target: 'missing.txt',
+      // A candidate of a file link (SPEC-CHAT-12): whether it is one, the host decides.
+      file: 'missing.txt',
       input: '{\n  "path": "missing.txt"\n}',
       error: 'File not found: missing.txt',
       duration: 250,
@@ -125,6 +128,24 @@ describe('tool blocks (SPEC-CHAT-04)', () => {
       input: '{"pa',
       gap: true,
     });
+  });
+});
+
+describe('the file of a tool row (SPEC-CHAT-12)', () => {
+  it('is the file of read, edit, write and the first of patch; none of list or other tools', () => {
+    expect(toolFile('read', { filePath: 'src/a.ts' })).toBe('src/a.ts');
+    expect(toolFile('edit', { path: 'src/my file.ts' })).toBe('src/my file.ts');
+    expect(toolFile('write', { file: 'C:\\work\\a.ts' })).toBe('C:\\work\\a.ts');
+    expect(
+      toolFile('patch', {
+        patchText: '*** Begin Patch\n*** Update File: a.ts\n*** Add File: b.ts',
+      }),
+    ).toBe('a.ts');
+    expect(toolFile('patch', { files: [] })).toBeUndefined();
+    expect(toolFile('list', { path: 'src' })).toBeUndefined();
+    expect(toolFile('bash', { command: 'cat a.ts' })).toBeUndefined();
+    expect(toolFile('read', undefined)).toBeUndefined();
+    expect(toolFile('read', { filePath: 42 })).toBeUndefined();
   });
 });
 
