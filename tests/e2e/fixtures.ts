@@ -1787,7 +1787,7 @@ export const completion: Fixture = {
         await showsStatus('more')(page);
         await expect(page.getByRole('combobox')).toHaveAttribute(
           'aria-activedescendant',
-          'oc-completion-option-99',
+          'oc-completion-option-command-100',
         );
       },
     },

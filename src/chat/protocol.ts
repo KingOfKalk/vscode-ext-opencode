@@ -84,6 +84,10 @@ export interface CompletionStrings {
   empty: string;
   /** "{0} more. Type on to narrow the list.": the popup shows the first entries only. */
   more: string;
+  /** "1 suggestion": the polite announcement of a popup with one entry. */
+  one: string;
+  /** "{0} suggestions": the polite announcement of a popup with {0} entries shown (not those cut). */
+  count: string;
 }
 
 // What the webview shows

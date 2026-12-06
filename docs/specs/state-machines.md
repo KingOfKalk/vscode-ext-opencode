@@ -1,4 +1,4 @@
----
+| `open` | "Loading suggestions..." or "No matches" above the input box; the text area is a combobox that is not expanded; Escape closes; Enter, Tab, Home and End as when `closed` |---
 title: "State machines of the extension"
 doc_type: spec
 version: "0.1"
@@ -671,7 +671,7 @@ A hidden tab keeps no page; when it shows again it gets everything anew from the
 
 ### The popup of the input box
 
-`src/webview/input/inputBox.tsx`, `keys.ts`, `completion.ts` (SPEC-CHAT-02, v0.4.0). The `/` and `@` lists open above the input box while the user types a token. The code has no named state variable: the popup is `closed` without a token, `open` with a token and no entry to accept (loading, no matches), and `active` with an active entry (`InputKey.popup`). While it is not `closed`, `ChatState.listOpen` is set and the recall (SPEC-CHAT-18) stands back.
+`src/webview/input/inputBox.tsx`, `keys.ts`, `completion.ts` (SPEC-CHAT-02, v0.4.0). The `/` and `@` lists open above the input box while the user types a token. The code has no named state variable: the popup is `closed` without a token (or when its source declines it, `none`), `open` with a token and no entry to accept (loading, no matches), and `active` with an active entry (`InputKey.popup`). While it is not `closed`, `ChatState.listOpen` is set and the recall (SPEC-CHAT-18) stands back.
 
 ```mermaid
 stateDiagram-v2
@@ -681,7 +681,7 @@ stateDiagram-v2
   open --> active: typed on, entries found
   active --> open: typed on, nothing found
   active --> active: Up/Down/Home/End/PageUp/PageDown, hover
-  active --> closed: Enter, Tab or a click accepts (a folder opens it again)
+  active --> closed: Enter, Tab or a click accepts (a folder opens it again, an entry that changes nothing does not)
   open --> closed: Escape, blur, the token ends or the caret leaves it
   active --> closed: Escape, blur, the token ends or the caret leaves it
 ```

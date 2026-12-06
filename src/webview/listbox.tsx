@@ -8,9 +8,28 @@
 // its text area names the active option). A click on an option chooses it; with `keepFocus` the
 // press does not take the focus from that combobox. The list scrolls its active option into view,
 // itself only: nothing around it moves.
-import type { ComponentChildren, Ref, TargetedFocusEvent, TargetedKeyboardEvent } from 'preact';
+import {
+  type ComponentChildren,
+  Fragment,
+  type Ref,
+  type TargetedFocusEvent,
+  type TargetedKeyboardEvent,
+} from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { type ElementId, elementProps } from './elements';
+
+/**
+ * A part of a DOM `id` made from any key: letters, digits and `-` stay, every other character
+ * becomes `_` and its code point in hex and `_`, so two keys never give one `id` (a key with a
+ * space or a slash breaks no `aria-labelledby` or `aria-activedescendant`).
+ */
+export function idPart(key: string): string {
+  let part = '';
+  for (const char of key) {
+    part += /[A-Za-z0-9-]/.test(char) ? char : `_${(char.codePointAt(0) ?? 0).toString(16)}_`;
+  }
+  return part;
+}
 
 /** Options under a heading; without a label the options stand in the list itself. */
 export interface ListboxGroup<T> {
@@ -47,7 +66,10 @@ interface ListboxProps<T> {
   selected: (option: T, index: number) => boolean;
   /** What an option shows. */
   render: (option: T, index: number) => ComponentChildren;
-  /** The pointer is over an option: it becomes active. */
+  /**
+   * The pointer moved over an option: it becomes active. Only a real move counts: a list that
+   * opens or scrolls under a resting pointer leaves the active option where it is.
+   */
   onHover: (index: number) => void;
   /** An option was clicked. */
   onChoose: (index: number) => void;
@@ -95,13 +117,17 @@ export function Listbox<T>(props: ListboxProps<T>) {
     const at = index++;
     return (
       <li
-        key={props.keyOf(each)}
+        key={`o:${props.keyOf(each)}`}
         {...elementProps(ids.option, at === active ? 'active' : undefined)}
         id={optionId(each)}
         class={props.optionClass}
         role="option"
         aria-selected={props.selected(each, at) ? 'true' : 'false'}
-        onMouseEnter={() => props.onHover(at)}
+        onMouseMove={(event) => {
+          // A move the browser makes up after a scroll or a layout change has no distance.
+          if (event.movementX === 0 && event.movementY === 0) return;
+          if (at !== active) props.onHover(at);
+        }}
         onMouseDown={props.keepFocus ? (event) => event.preventDefault() : undefined}
         onClick={() => props.onChoose(at)}
       >
@@ -130,12 +156,12 @@ export function Listbox<T>(props: ListboxProps<T>) {
     >
       {groups.map((group) => {
         if (group.label === undefined || !ids.group || !ids.groupLabel || !ids.groupOptions) {
-          return group.options.map(option);
+          return <Fragment key={`g:${group.key}`}>{group.options.map(option)}</Fragment>;
         }
-        const labelId = `${props.id}-group-${group.key}`;
+        const labelId = `${props.id}-group-${idPart(group.key)}`;
         return (
           <li
-            key={group.key}
+            key={`g:${group.key}`}
             {...elementProps(ids.group)}
             class="oc-listbox-group"
             role="group"

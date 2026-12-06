@@ -224,6 +224,8 @@ export function chatStrings(t: Translate): ChatStrings {
       loading: t('Loading suggestions...'),
       empty: t('No matches'),
       more: t('{0} more. Type on to narrow the list.', '{0}'),
+      one: t('1 suggestion'),
+      count: t('{0} suggestions', '{0}'),
     },
     workingOn: t('Working: {0}', '{0}'),
     model: t('Model'),

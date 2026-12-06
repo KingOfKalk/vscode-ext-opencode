@@ -5,17 +5,19 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import {
-  accept,
   type CompletionEntry,
   type CompletionGroup,
   findToken,
+  insertedRange,
   MAX_ENTRIES,
+  MIN_GROUP_ENTRIES,
   MAX_QUERY_LENGTH,
   sameToken,
   shownEntries,
 } from '../../src/webview/input/completion';
 import { type InputKey, inputKey, moved, PAGE_ROWS } from '../../src/webview/input/keys';
-import { contextItemOf, restoredContextItems } from '../../src/webview/input/contextItems';
+import { contextItemOf, contextItemsOf as restoredContextItems } from '../../src/chat/contextItems';
+import { idPart } from '../../src/webview/listbox';
 
 /** The token of `text` with the caret at `|` (removed). */
 const at = (text: string) => {
@@ -121,6 +123,16 @@ describe('the token at the caret (completion.ts)', () => {
     );
   });
 
+  it('a full-width ＠ is a trigger, and a full-width （ a boundary; the trigger is `@`', () => {
+    expect(at('＠sr|')).toEqual({ trigger: '@', start: 0, end: 3, caret: 3, query: 'sr' });
+    expect(at('見て ＠a|')?.start).toBe(3);
+    expect(at('（@a|')?.query).toBe('a');
+    expect(at('（＠a|')?.query).toBe('a');
+    // The ideographic space ends a token too.
+    expect(at('@a　b|')).toBeUndefined();
+    expect(at('x＠a|')).toBeUndefined();
+  });
+
   it('sameToken: the same trigger at the same place, whatever is typed after it', () => {
     expect(sameToken(at('@a|'), at('@ab|'))).toBe(true);
     expect(sameToken(at('@a|'), at('x @a|'))).toBe(false);
@@ -149,20 +161,44 @@ describe('the entries the popup shows', () => {
   it(`very large: at most ${String(MAX_ENTRIES)} entries over all groups, the rest counted`, () => {
     const shown = shownEntries([group('a', 60), group('b', 60), group('c', 380)]);
     expect(shown.flat).toHaveLength(MAX_ENTRIES);
+    // Every group its first five, then the rest in order.
     expect(shown.groups.map((each) => [each.key, each.entries.length])).toEqual([
       ['a', 60],
-      ['b', 40],
+      ['b', 35],
+      ['c', 5],
     ]);
     expect(shown.more).toBe(400);
   });
 
-  it('accepting puts the insert in place of the whole token, the caret after it', () => {
-    const value = 'see @sr|c/a.ts now'.replace('|', '');
+  it('256 files do not hide the subagents after them; a small group shows whole', () => {
+    const shown = shownEntries([group('files', 256), group('agents', 2)]);
+    expect(shown.groups.map((each) => [each.key, each.entries.length])).toEqual([
+      ['files', 98],
+      ['agents', 2],
+    ]);
+    expect(shown.more).toBe(158);
+    // The order stays: the files first.
+    expect(shown.flat[0]?.key).toBe('files-0');
+    expect(shown.flat[98]?.key).toBe('agents-0');
+  });
+
+  it('50 groups: the first 20 show their first five each, the rest are counted', () => {
+    const groups = Array.from({ length: 50 }, (_, index) => group(`g${String(index)}`, 10));
+    const shown = shownEntries(groups);
+    expect(shown.flat).toHaveLength(MAX_ENTRIES);
+    expect(shown.groups).toHaveLength(MAX_ENTRIES / MIN_GROUP_ENTRIES);
+    expect(shown.groups.every((each) => each.entries.length === MIN_GROUP_ENTRIES)).toBe(true);
+    expect(shown.more).toBe(400);
+  });
+
+  it('accepting puts the insert in place of the whole token: its range, the caret at its end', () => {
+    const value = 'see @src/a.ts now';
     const token = findToken(value, 7);
     if (!token) throw new Error('no token');
-    expect(accept(value, token, { key: 'x', label: 'x', insert: '@src/a.ts ' })).toEqual({
-      text: 'see @src/a.ts  now',
-      caret: 14,
+    expect(token.end).toBe(13);
+    expect(insertedRange(token, { key: 'x', label: 'x', insert: '@src/a.ts ' })).toEqual({
+      start: 4,
+      end: 14,
     });
   });
 });
@@ -202,12 +238,16 @@ describe('the key order of the input box (keys.ts)', () => {
     expect(inputKey(press('Escape', active))).toEqual({ kind: 'close' });
   });
 
-  it('2: an open popup without an entry (loading, no matches): Enter sends, Tab moves on', () => {
+  it("2: an open popup without an entry (loading, no matches): the keys are the text's", () => {
     const open = { popup: 'open' as const };
     expect(inputKey(press('Enter', open))).toEqual({ kind: 'send' });
     expect(inputKey(press('Tab', open))).toEqual({ kind: 'default' });
     expect(inputKey(press('Escape', open))).toEqual({ kind: 'close' });
-    expect(inputKey(press('ArrowDown', open))).toEqual({ kind: 'move', move: 'next' });
+    // Home and End move the caret; Up and Down go on to the recall, which stands back.
+    expect(inputKey(press('Home', open))).toEqual({ kind: 'default' });
+    expect(inputKey(press('End', open))).toEqual({ kind: 'default' });
+    expect(inputKey(press('PageDown', open))).toEqual({ kind: 'default' });
+    expect(inputKey(press('ArrowDown', open))).toEqual({ kind: 'recall' });
   });
 
   it('2: with a modifier the popup takes nothing: Shift+Tab goes back, Shift+Enter is a newline', () => {
@@ -295,5 +335,18 @@ describe('context items (SPEC-CHAT-09): typed, validated when restored', () => {
     const kept = restoredContextItems(many);
     expect(kept).toHaveLength(100);
     expect(kept[99]).toMatchObject({ name: 'a99' });
+  });
+});
+
+describe('DOM ids from keys (listbox.tsx)', () => {
+  it('letters, digits and - stay; any other character is escaped, so two keys never meet', () => {
+    expect(idPart('command-10')).toBe('command-10');
+    expect(idPart('src/a.ts')).toBe('src_2f_a_2e_ts');
+    expect(idPart('a b')).toBe('a_20_b');
+    expect(idPart('a_20_b')).not.toBe(idPart('a b'));
+    expect(idPart('😀')).toBe('_1f600_');
+    expect(idPart('')).toBe('');
+    const long = idPart('x'.repeat(4096));
+    expect(long).toHaveLength(4096);
   });
 });

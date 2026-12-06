@@ -1,21 +1,26 @@
 // The completion popup of the input box (SPEC-CHAT-02): above the box, as wide as it, the entries
 // of a source for the token being typed (completion.ts) in the shared list (listbox.tsx), at most
 // ten rows high (it scrolls beyond), in groups when the source gives them; a status line says
-// "Loading suggestions...", "No matches" or how many more there are. The focus stays in the text
+// "Loading suggestions...", "No matches" or how many more there are; it is no live region: the
+// input box says these through the polite announcer (inputBox.tsx). The focus stays in the text
 // area, which is the combobox of the list (ARIA 1.2: `aria-activedescendant` names the active
 // entry; inputBox.tsx); a press on an entry does not take the focus from it.
 import type { CompletionStrings } from '../../chat/protocol';
 import { Codicon } from '../codicon';
 import { elementProps } from '../elements';
-import { Listbox } from '../listbox';
+import { idPart, Listbox } from '../listbox';
 import { format } from '../state';
 import type { CompletionEntry, CompletionResults, ShownEntries } from './completion';
 
 /** The DOM `id` of the popup's list, for `aria-controls`. */
 export const COMPLETION_LIST_ID = 'oc-completion-list';
 
-/** The DOM `id` of the entry at `index`, for `aria-activedescendant`. */
-export const completionOptionId = (index: number) => `oc-completion-option-${String(index)}`;
+/**
+ * The DOM `id` of an entry, for `aria-activedescendant`: made from its key, so that it changes when
+ * another entry becomes the active one at the same place (typing narrows the list).
+ */
+export const completionOptionId = (entry: CompletionEntry) =>
+  `oc-completion-option-${idPart(entry.key)}`;
 
 /** An entry and where it is in the popup. */
 interface Placed {
@@ -26,7 +31,8 @@ interface Placed {
 interface PopupProps {
   /** The accessible name of the list (the source's). */
   label: string;
-  results: CompletionResults;
+  /** What the source has; never `none` (the popup is closed then). */
+  results: Exclude<CompletionResults, { status: 'none' }>;
   shown: ShownEntries | undefined;
   active: number;
   strings: CompletionStrings;
@@ -48,11 +54,13 @@ export function CompletionPopup(props: PopupProps) {
   const status: { state: 'searching' | 'no-matches' | 'more'; text: string } | undefined =
     results.status === 'loading'
       ? { state: 'searching', text: strings.loading }
-      : count === 0
-        ? { state: 'no-matches', text: strings.empty }
-        : more > 0
-          ? { state: 'more', text: format(strings.more, more.toLocaleString(props.language)) }
-          : undefined;
+      : count === 0 && results.pending === true
+        ? { state: 'searching', text: strings.loading }
+        : count === 0
+          ? { state: 'no-matches', text: strings.empty }
+          : more > 0
+            ? { state: 'more', text: format(strings.more, more.toLocaleString(props.language)) }
+            : undefined;
   return (
     // A press in the popup (an entry, its scroll bar) leaves the focus in the text area.
     <div
@@ -75,7 +83,7 @@ export function CompletionPopup(props: PopupProps) {
           optionClass="oc-listbox-option oc-completion-option"
           groups={groups}
           active={props.active}
-          optionId={(placed) => completionOptionId(placed.index)}
+          optionId={(placed) => completionOptionId(placed.entry)}
           keyOf={(placed) => placed.entry.key}
           selected={(_, at) => at === props.active}
           onHover={props.onHover}
@@ -104,11 +112,7 @@ export function CompletionPopup(props: PopupProps) {
         />
       )}
       {status && (
-        <p
-          {...elementProps('chat.completion-status', status.state)}
-          class="oc-completion-status"
-          role="status"
-        >
+        <p {...elementProps('chat.completion-status', status.state)} class="oc-completion-status">
           {status.text}
         </p>
       )}

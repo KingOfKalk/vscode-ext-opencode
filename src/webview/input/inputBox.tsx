@@ -4,22 +4,25 @@
 // which VS Code's keybindings act on (Enter sends, Escape stops).
 //
 // The popup opens when typing makes a token at the caret (`/` at the start, `@` after white space;
-// completion.ts) for which there is a source, and stays open while that token is typed on. It
-// closes when the token ends, the caret leaves it, the focus leaves the text area, an entry is
-// accepted, or on Escape. While it is open the text area is an ARIA 1.2 combobox of its list: role
-// `combobox`, `aria-expanded`, `aria-controls` and `aria-activedescendant` naming the active entry;
-// the focus never leaves the text area. Outside of it the text area is a plain text box.
+// completion.ts) for which there is a source that does not decline it, and stays open while that
+// token is typed on. It closes when the token ends, the caret leaves it, the focus leaves the text
+// area, an entry is accepted, or on Escape. While it is open the text area is an ARIA 1.2 combobox
+// of its list: role `combobox`, `aria-expanded`, `aria-controls` and `aria-activedescendant`
+// naming the active entry; the focus never leaves the text area. Outside of it the text area is a
+// plain text box. What the popup shows ("12 suggestions", "No matches", "Loading
+// suggestions...") is said through the polite announcer, as the recall's position is.
+import { computed } from '@preact/signals';
 import { Fragment } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useSignalEffect } from '@preact/signals';
 import { WEBVIEW_ACTIONS } from '../../chat/protocol';
 import { postCommand, stopButton } from '../commands';
 import { elementProps } from '../elements';
-import type { ChatState, WebviewApi } from '../state';
+import { type ChatState, format, type WebviewApi } from '../state';
 import {
-  accept,
   type CompletionSource,
   findToken,
+  insertedRange,
   sameToken,
   shownEntries,
   type Token,
@@ -28,7 +31,7 @@ import { replaceRange } from './field';
 import { inputKey, moved } from './keys';
 import { COMPLETION_LIST_ID, CompletionPopup, completionOptionId } from './popup';
 import { recallFromKey } from './recallField';
-import { type InputHandle, inputSlots, TOOLBAR_SLOTS } from './slots';
+import { type InputHandle, type SlotsFactory, TOOLBAR_SLOTS } from './slots';
 
 /** Tells the host whether the input box has the focus: the context key of Enter and Escape. */
 export function reportFocus(api: WebviewApi, state: ChatState, focused: boolean): void {
@@ -46,6 +49,7 @@ interface InputBoxProps {
   /** Called after any change of the view state: the draft. */
   changed: () => void;
   sources: readonly CompletionSource[];
+  slots: SlotsFactory;
 }
 
 /** Keeps a key from the text area's default and from VS Code's keybindings (keys.ts). */
@@ -54,7 +58,7 @@ function keep(event: KeyboardEvent): void {
   event.stopPropagation();
 }
 
-export function InputBox({ state, api, changed, sources }: InputBoxProps) {
+export function InputBox({ state, api, changed, sources, slots: fill }: InputBoxProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   /** The token the popup is open for; undefined while it is closed. */
   const [token, setToken] = useState<Token | undefined>(undefined);
@@ -101,6 +105,8 @@ export function InputBox({ state, api, changed, sources }: InputBoxProps) {
     replace: (start, end, text) => {
       const field = ref.current;
       if (!field) return;
+      // Undo keeps a change only of a focused field, and the popup it may open is the field's.
+      field.focus();
       replaceRange(field, start, end, text);
       state.draft.value = field.value;
       changed();
@@ -112,11 +118,34 @@ export function InputBox({ state, api, changed, sources }: InputBoxProps) {
   const found = token ? findToken(draft, token.caret) : undefined;
   const live = sameToken(found, token) ? found : undefined;
   const source = live && sources.find((each) => each.trigger === live.trigger);
-  const results = live && source ? source.results(live.query) : undefined;
-  const shown = results?.status === 'ready' ? shownEntries(results.groups) : undefined;
+  const query = live && source ? live.query : undefined;
+  // The source is asked once per query, in a computed signal: again only when a signal it read
+  // changes (its results from the host), not on every render.
+  const asked = useMemo(
+    () => (source && query !== undefined ? computed(() => source.results(query)) : undefined),
+    [source, query],
+  );
+  const answer = asked?.value;
+  // A source that declines the query (`none`) opens no popup.
+  const results = answer && answer.status !== 'none' ? answer : undefined;
+  const shown = useMemo(
+    () => (results?.status === 'ready' ? shownEntries(results.groups) : undefined),
+    [results],
+  );
   const count = shown?.flat.length ?? 0;
   const activeIndex = Math.min(active, Math.max(0, count - 1));
   const popup = !results ? 'closed' : count > 0 ? 'active' : 'open';
+  /** The source whose popup is open: it hears when it closes. */
+  const shownSource = results ? source : undefined;
+  useEffect(() => {
+    if (!shownSource) return;
+    return () => shownSource.closed?.();
+  }, [shownSource]);
+  // A token that no longer stands in the text closes the popup for good: no old token comes back.
+  const stale = token !== undefined && live === undefined;
+  useEffect(() => {
+    if (stale) open(undefined);
+  }, [stale]);
   // The recall stands back while the popup takes the arrow keys (SPEC-CHAT-18).
   useLayoutEffect(() => {
     state.listOpen = popup !== 'closed';
@@ -124,29 +153,54 @@ export function InputBox({ state, api, changed, sources }: InputBoxProps) {
       state.listOpen = false;
     };
   }, [state, popup]);
+  // What the popup shows, said through the polite announcer (its debounce: app.tsx), once per
+  // change: a list cut to 100 entries says "100 suggestions" once, not on every keystroke.
+  const said = !results
+    ? undefined
+    : results.status === 'loading'
+      ? strings?.completion.loading
+      : results.pending === true
+        ? undefined
+        : count === 0
+          ? strings?.completion.empty
+          : count === 1
+            ? strings?.completion.one
+            : strings &&
+              format(strings.completion.count, count.toLocaleString(state.language.value));
+  const lastSaid = useRef<string | undefined>(undefined);
+  const closed = results === undefined;
+  useEffect(() => {
+    if (closed) lastSaid.current = undefined;
+    if (said === undefined || said === lastSaid.current) return;
+    lastSaid.current = said;
+    state.inputSaid.value = { text: said, count: state.inputSaid.peek().count + 1 };
+  }, [state, said, closed]);
 
   if (!strings) return null;
   const connected = state.connection.value?.state === 'connected';
-  const slots = inputSlots({ state, api, session, strings, connected, input: handle });
+  const slots = fill({ state, api, session, strings, connected, input: handle });
 
   /** Puts the entry at `index` in place of the token. */
   const acceptAt = (index: number) => {
     const field = ref.current;
     const entry = shown?.flat[index];
     if (!field || !entry || !live || !source) return;
-    const done = accept(field.value, live, entry);
+    const before = field.value;
+    const inserted = insertedRange(live, entry);
     replaceRange(field, live.start, live.end, entry.insert);
-    field.setSelectionRange(done.caret, done.caret);
+    field.setSelectionRange(inserted.end, inserted.end);
     state.draft.value = field.value;
     changed();
     open(undefined);
-    // An entry that leaves a token (a folder, `@src/`) opens the popup for it again.
-    follow(field, true);
-    source.accepted?.(entry, live);
+    // An entry that leaves a token (a folder, `@src/`) opens the popup for it again; one that
+    // changed nothing (the source offers what is typed) does not, so the next Tab moves on.
+    if (field.value !== before) follow(field, true);
+    source.accepted?.(entry, live, inserted);
   };
 
   /** The popup is open with entries: the text area controls its list. */
   const expanded = popup === 'active';
+  const activeEntry = expanded ? shown?.flat[activeIndex] : undefined;
 
   return (
     <div {...elementProps('chat.input-row')} class="oc-input-box">
@@ -171,7 +225,7 @@ export function InputBox({ state, api, changed, sources }: InputBoxProps) {
         aria-autocomplete={popup === 'closed' ? undefined : 'list'}
         aria-expanded={popup === 'closed' ? undefined : expanded ? 'true' : 'false'}
         aria-controls={expanded ? COMPLETION_LIST_ID : undefined}
-        aria-activedescendant={expanded ? completionOptionId(activeIndex) : undefined}
+        aria-activedescendant={activeEntry ? completionOptionId(activeEntry) : undefined}
         ref={ref}
         class="oc-input"
         // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).

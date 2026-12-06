@@ -32,7 +32,12 @@ import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
 import { InputBox, reportFocus } from './input/inputBox';
 import type { CompletionSource } from './input/completion';
-import { completionSources, type SourcesFactory } from './input/slots';
+import {
+  completionSources,
+  inputSlots,
+  type SlotsFactory,
+  type SourcesFactory,
+} from './input/slots';
 import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
@@ -65,6 +70,8 @@ interface Props {
   controls: { current: HistoryControls };
   /** The completion sources of the input box (input/slots.tsx). */
   sources: readonly CompletionSource[];
+  /** Fills the slots of the input box (input/slots.tsx). */
+  slots: SlotsFactory;
 }
 
 function Header({ state, api }: Props) {
@@ -222,7 +229,8 @@ function Announcer({ state }: { state: ChatState }) {
     }
   });
   // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
-  // once the keys rest: a key held down says only where it stopped. It is a paragraph of its own
+  // and SPEC-CHAT-02 what its popup shows ("12 suggestions"), once the keys rest: a key held down
+  // or a word typed fast says only where it stopped. It is a paragraph of its own
   // next to the answer's, so that it never replaces an announcement that is not read yet.
   const [recalled, setRecalled] = useState({ text: '', count: 0 });
   useSignalEffect(() => {
@@ -698,7 +706,13 @@ function InputArea(props: Props) {
           {error}
         </p>
       )}
-      <InputBox state={state} api={api} changed={changed} sources={props.sources} />
+      <InputBox
+        state={state}
+        api={api}
+        changed={changed}
+        sources={props.sources}
+        slots={props.slots}
+      />
     </footer>
   );
 }
@@ -950,12 +964,13 @@ const isRun = (value: unknown): value is RunMessage =>
 /**
  * Starts the app in `root`: restores the view state VS Code kept, listens to the host, and tells
  * it that it is ready. Returns a function that stops it (for the tests). `options.sources` makes
- * the completion sources of the input box; the tests give fake ones (input/slots.tsx).
+ * the completion sources of the input box, `options.slots` fills its slots; the tests give fake
+ * ones (input/slots.tsx).
  */
 export function start(
   api: WebviewApi,
   root: HTMLElement,
-  options: { sources?: SourcesFactory } = {},
+  options: { sources?: SourcesFactory; slots?: SlotsFactory } = {},
 ): () => void {
   const state = new ChatState(restoredState(api.getState()));
   const sources = (options.sources ?? completionSources)(state, api);
@@ -1029,7 +1044,14 @@ export function start(
   const stopLinks = interceptLinks(document, api);
   const stopKeys = heldKeys.listen(window);
   render(
-    <App state={state} api={api} changed={changed} controls={controls} sources={sources} />,
+    <App
+      state={state}
+      api={api}
+      changed={changed}
+      controls={controls}
+      sources={sources}
+      slots={options.slots ?? inputSlots}
+    />,
     root,
   );
   api.postMessage({ type: 'ready' });

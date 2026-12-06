@@ -146,6 +146,8 @@
   "Loading suggestions...": "Vorschläge werden geladen...",
   "No matches": "Keine Treffer",
   "{0} more. Type on to narrow the list.": "{0} weitere. Tippen Sie weiter, um die Liste einzugrenzen.",
+  "1 suggestion": "1 Vorschlag",
+  "{0} suggestions": "{0} Vorschläge",
   "Working: {0}": "In Arbeit: {0}",
   "Model": "Modell",
   "Agent": "Agent",

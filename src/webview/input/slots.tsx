@@ -14,7 +14,9 @@ export interface InputHandle {
   focus(): void;
   /**
    * Puts `text` in place of `start` to `end` of the text as typing would (undo brings the text
-   * back), the caret after it, and opens the popup for a token it makes (`/` at the start).
+   * back), the caret after it, and opens the popup for a token it makes (`/` at the start). It
+   * focuses the text area first: the browser keeps the change for undo only in a focused field,
+   * and the popup it opens is the text area's.
    */
   replace(start: number, end: number, text: string): void;
 }
@@ -43,17 +45,18 @@ export interface InputSlots {
   chips?: ComponentChildren;
 }
 
+/** Fills the slots of the input box; `start` takes another for the tests. */
+export type SlotsFactory = (context: SlotContext) => InputSlots;
+
 /** The slots of the input box as this version fills them: the approval mode picker only. */
-export function inputSlots({ session, strings, api }: SlotContext): InputSlots {
-  return {
-    toolbar: {
-      // SPEC-PERM-01: the approval mode of a known session.
-      approval: session?.presence === 'known' && (
-        <ApprovalPicker session={session} strings={strings} api={api} />
-      ),
-    },
-  };
-}
+export const inputSlots: SlotsFactory = ({ session, strings, api }) => ({
+  toolbar: {
+    // SPEC-PERM-01: the approval mode of a known session.
+    approval: session?.presence === 'known' && (
+      <ApprovalPicker session={session} strings={strings} api={api} />
+    ),
+  },
+});
 
 /** Makes the completion sources of a chat editor; `start` takes another for the tests. */
 export type SourcesFactory = (state: ChatState, api: WebviewApi) => readonly CompletionSource[];

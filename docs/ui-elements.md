@@ -507,7 +507,7 @@ The popup of the input box for a `/` command or an `@` mention being typed (SPEC
 | `chat.completion-option-icon` | Entry icon | entry icon column, if the source gives one | a codicon of the kind of entry, hidden from screen readers | – |
 | `chat.completion-option-label` | Entry label | entry | the command, the file, the subagent; cut with "…" | – |
 | `chat.completion-option-description` | Entry description | entry, if the source gives one | a second, muted text after the label, cut with "…" | – |
-| `chat.completion-status` | Status line | completion popup, below the list | a polite live region (`role="status"`): "Loading suggestions..." until the source answers, "No matches", or "N more. Type on to narrow the list." past 100 entries | `searching`, `no-matches`, `more` |
+| `chat.completion-status` | Status line | completion popup, below the list | "Loading suggestions..." until the source answers (also while newer entries load and none is shown), "No matches", or "N more. Type on to narrow the list." past 100 entries; no live region: the input box says what the popup shows through the polite announcer | `searching`, `no-matches`, `more` |
 
 ### Deleted session
 

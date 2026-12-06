@@ -123,4 +123,34 @@ test.describe('the completion popup, in the browser (SPEC-CHAT-02)', () => {
     expect((await chat.forwarded()).filter(isKey)).toEqual(['Enter']);
     expect(await value(page)).toBe('/');
   });
+
+  test('only a real pointer move makes an entry active: not opening or scrolling under it', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN, 'completion');
+    await chat.send(init);
+    await page.locator(FIELD).focus();
+    await page.keyboard.type('/100');
+    const option = page.locator('[data-oc-id="chat.completion-option"]');
+    const box = await option.nth(3).boundingBox();
+    expect(box).toBeTruthy();
+    if (!box) return;
+    await page.keyboard.press('Escape');
+    await expect(page.locator(POPUP)).toHaveCount(0);
+    // The pointer rests where the fourth entry will be; typing opens the popup under it.
+    await page.mouse.move(box.x + 20, box.y + box.height / 2);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('0');
+    await expect(option).toHaveCount(100);
+    await page.waitForTimeout(200);
+    await expect(option.nth(0)).toHaveAttribute('data-oc-state', 'active');
+    // A move of the pointer makes the entry under it active.
+    await page.mouse.move(box.x + 24, box.y + box.height / 2);
+    await expect(option.nth(3)).toHaveAttribute('data-oc-state', 'active');
+    // Scrolling the list under the resting pointer leaves it so.
+    await page.mouse.wheel(0, box.height * 3);
+    await page.waitForTimeout(200);
+    await expect(option.nth(3)).toHaveAttribute('data-oc-state', 'active');
+    expect(chat.errors).toEqual([]);
+  });
 });

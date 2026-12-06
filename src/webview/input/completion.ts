@@ -4,7 +4,7 @@
 // the token at the caret, asks the source of its trigger, shows its entries in the popup
 // (popup.tsx), and puts the accepted entry in place of the token.
 
-/** The characters that start a token. */
+/** The characters that start a token. A full-width `＠` (U+FF20) is an `@` too. */
 export type Trigger = '/' | '@';
 
 /** The text typed after the trigger is at most this long (UTF-16 code units); longer is no token. */
@@ -12,6 +12,9 @@ export const MAX_QUERY_LENGTH = 256;
 
 /** The popup shows at most this many entries; it says how many more there are. */
 export const MAX_ENTRIES = 100;
+
+/** Each group shows at least this many of its entries before the others fill the rest. */
+export const MIN_GROUP_ENTRIES = 5;
 
 /** A command or mention being typed: the trigger, where it is, and what is typed after it. */
 export interface Token {
@@ -26,12 +29,18 @@ export interface Token {
   query: string;
 }
 
-/** White space ends a token: a space, a tab, a line break. */
+/** White space ends a token: a space (also the ideographic one), a tab, a line break. */
 const SPACE = /\s/;
 
-/** The characters after which `@` starts a mention: white space or an opening parenthesis. */
+/** `@` and the full-width `＠` (U+FF20) of East Asian input methods. */
+const isAt = (char: string) => char === '@' || char === '＠';
+
+/**
+ * The characters after which `@` starts a mention: white space or an opening parenthesis, also the
+ * full-width `（` (U+FF08).
+ */
 const isMentionBoundary = (char: string | undefined) =>
-  char === undefined || char === '(' || SPACE.test(char);
+  char === undefined || char === '(' || char === '（' || SPACE.test(char);
 
 /**
  * The token at the caret of a field holding `value`, if one is being typed there: `/` at the very
@@ -55,7 +64,7 @@ export function findToken(
   for (let index = caret - 1; index >= limit; index--) {
     const char = value[index] as string;
     if (SPACE.test(char)) return undefined;
-    if (char === '@' && isMentionBoundary(value[index - 1])) {
+    if (isAt(char) && isMentionBoundary(value[index - 1])) {
       start = index;
       break;
     }
@@ -72,7 +81,7 @@ export function findToken(
     if (end - start - 1 > MAX_QUERY_LENGTH) return undefined;
   }
   return {
-    trigger: value[start] as Trigger,
+    trigger: value[start] === '/' ? '/' : '@',
     start,
     end,
     caret,
@@ -86,7 +95,7 @@ export const sameToken = (a: Token | undefined, b: Token | undefined): boolean =
 
 /** An entry of the popup. */
 export interface CompletionEntry {
-  /** Unique among the entries the source gives at once. */
+  /** Unique among the entries the source gives at once; the option's DOM `id` is made from it. */
   key: string;
   /** What the entry says: the command, the path, the subagent. */
   label: string;
@@ -100,27 +109,50 @@ export interface CompletionEntry {
 
 /** Entries under one heading ("Files and folders", "Subagents"); without a label, none shows. */
 export interface CompletionGroup {
+  /** Unique among the groups; the heading's DOM `id` is made from it. */
   key: string;
   label?: string;
   entries: readonly CompletionEntry[];
 }
 
-/** What a source has for a query: still loading, or its entries in groups (none: "No matches"). */
+/**
+ * What a source has for a query:
+ * - `none`: the source declines it (`/usr/lib` typed as text): no popup;
+ * - `loading`: nothing yet ("Loading suggestions...");
+ * - `ready`: its entries in groups (none: "No matches"). With `pending`, newer ones are on their
+ *   way: the popup keeps showing these meanwhile, instead of a blank "Loading" on each keystroke.
+ */
 export type CompletionResults =
-  { status: 'loading' } | { status: 'ready'; groups: readonly CompletionGroup[] };
+  | { status: 'none' }
+  | { status: 'loading' }
+  | { status: 'ready'; groups: readonly CompletionGroup[]; pending?: boolean };
+
+/** Where the accepted entry's text is now (UTF-16 code units, `end` exclusive). */
+export interface InsertedRange {
+  start: number;
+  end: number;
+}
 
 /**
- * A source of entries for one trigger. `results` is called while rendering: a source that reads
- * signals (results from the host) makes the popup render again when they change; it may post a
- * query to the host then and say `loading` until the answer comes.
+ * A source of entries for one trigger.
+ *
+ * `results` must be cheap and idempotent: the input box calls it when the query changes, inside a
+ * computed signal, so it is called again only when the query or a signal it read changes (results
+ * from the host). A source that asks the host posts the query then and answers `loading` (or its
+ * last entries with `pending`) until the answer comes.
  */
 export interface CompletionSource {
   readonly trigger: Trigger;
   /** The accessible name of the popup's list ("Commands", "Mentions"). */
   readonly label: string;
   results(query: string): CompletionResults;
-  /** The entry was accepted and is in the text now: e.g. a chip goes with it (SPEC-CHAT-09). */
-  accepted?(entry: CompletionEntry, token: Token): void;
+  /**
+   * The entry was accepted and is in the text now, at `inserted`: e.g. a chip goes with it
+   * (SPEC-CHAT-09).
+   */
+  accepted?(entry: CompletionEntry, token: Token, inserted: InsertedRange): void;
+  /** The popup of this source closed: a search on its way may be dropped. */
+  closed?(): void;
 }
 
 /** The entries of `results` as the popup shows them: groups cut to `MAX_ENTRIES` in all. */
@@ -132,17 +164,33 @@ export interface ShownEntries {
   more: number;
 }
 
-/** The groups of ready results cut to `max` entries in all; empty groups are left out. */
+/**
+ * The groups of ready results cut to `max` entries in all; empty groups are left out. Every group
+ * first gets up to `minimum` of its entries, in order, then the rest fills in order: 256 files do
+ * not hide the subagents after them.
+ */
 export function shownEntries(
   groups: readonly CompletionGroup[],
   max: number = MAX_ENTRIES,
+  minimum: number = MIN_GROUP_ENTRIES,
 ): ShownEntries {
+  const counts = groups.map(() => 0);
+  let room = max;
+  for (const [index, group] of groups.entries()) {
+    const take = Math.min(group.entries.length, minimum, room);
+    counts[index] = take;
+    room -= take;
+  }
+  for (const [index, group] of groups.entries()) {
+    const take = Math.min(group.entries.length - (counts[index] ?? 0), room);
+    counts[index] = (counts[index] ?? 0) + take;
+    room -= take;
+  }
   const shown: CompletionGroup[] = [];
   const flat: CompletionEntry[] = [];
   let more = 0;
-  for (const group of groups) {
-    const room = Math.max(0, max - flat.length);
-    const entries = group.entries.slice(0, room);
+  for (const [index, group] of groups.entries()) {
+    const entries = group.entries.slice(0, counts[index]);
     more += group.entries.length - entries.length;
     if (entries.length === 0) continue;
     shown.push({ ...group, entries });
@@ -151,14 +199,7 @@ export function shownEntries(
   return { groups: shown, flat, more };
 }
 
-/** The text after accepting `entry` for `token`, and where the caret goes: after the insert. */
-export function accept(
-  value: string,
-  token: Token,
-  entry: CompletionEntry,
-): { text: string; caret: number } {
-  return {
-    text: value.slice(0, token.start) + entry.insert + value.slice(token.end),
-    caret: token.start + entry.insert.length,
-  };
+/** Where `entry` goes in place of `token`: the caret goes to its end. */
+export function insertedRange(token: Token, entry: CompletionEntry): InsertedRange {
+  return { start: token.start, end: token.start + entry.insert.length };
 }

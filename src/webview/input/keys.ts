@@ -3,7 +3,7 @@
 //
 // | # | State        | Keys                                        | Effect                                  |
 // | 1 | IME composes | all                                         | left to the IME                         |
-// | 2 | popup open   | Up, Down, Home, End, PageUp, PageDown       | move in the list                        |
+// | 2 | popup open   | Up, Down, Home, End, PageUp, PageDown (an entry) | move in the list                   |
 // |   |              | Enter, Tab (an entry is active)             | accept it: no send, no newline          |
 // |   |              | Escape                                      | close the popup only, no Stop           |
 // | 3 | recall       | Up on the first line, Down on the last      | previous / next own message (#59)       |
@@ -64,10 +64,11 @@ export function inputKey(press: InputKey): KeyDecision {
   if (press.composing) return { kind: 'ime' };
   const modified = press.shiftKey || press.altKey || press.ctrlKey || press.metaKey;
   if (press.popup !== 'closed' && !modified) {
-    const move = MOVES[press.key];
-    if (move) return { kind: 'move', move };
     if (press.key === 'Escape') return { kind: 'close' };
-    // With nothing to accept, Enter sends and Tab moves on, as without the popup.
+    // With no entry (loading, no matches) the keys are the text's: Home and End move the caret,
+    // Enter sends and Tab moves on, as without the popup.
+    const move = MOVES[press.key];
+    if (move && press.popup === 'active') return { kind: 'move', move };
     if ((press.key === 'Enter' || press.key === 'Tab') && press.popup === 'active') {
       return { kind: 'accept' };
     }

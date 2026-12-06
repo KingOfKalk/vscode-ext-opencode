@@ -17,7 +17,7 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
-import { restoredContextItems } from './input/contextItems';
+import { contextItemsOf } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
@@ -50,7 +50,7 @@ export function restoredState(value: unknown): Partial<KeptState> {
   }
   // The chips of the input box (SPEC-CHAT-09): only those that are context items.
   if (value.contextItems !== undefined) {
-    restored.contextItems = restoredContextItems(value.contextItems);
+    restored.contextItems = contextItemsOf(value.contextItems);
   }
   if (isRecord(value.forms)) {
     const forms: Record<string, FormDraft> = {};

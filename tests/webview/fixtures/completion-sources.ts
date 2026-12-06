@@ -5,6 +5,8 @@
 // What the query asks for:
 // - a number `n` (`/10`, `@500`): n entries, in one group for `/`, in two groups for `@`;
 // - `loading`: the source has not answered;
+// - `pending` (`@`): the fixed files, with newer entries on their way; `pending0`: none yet;
+// - a `/` in a command (`/usr/lib`): the source declines it, no popup;
 // - anything else: the fixed entries whose label starts with it (`/com` finds `/compact`); none
 //   gives "No matches".
 import type {
@@ -12,6 +14,7 @@ import type {
   CompletionGroup,
   CompletionResults,
   CompletionSource,
+  InsertedRange,
   Token,
 } from '../../../src/webview/input/completion';
 
@@ -77,6 +80,8 @@ const numbered = (count: number, make: (index: number) => CompletionEntry) =>
 /** The entries of `/`. */
 export function commandResults(query: string): CompletionResults {
   if (query === 'loading') return { status: 'loading' };
+  // A path typed as text, not a command.
+  if (query.includes('/')) return { status: 'none' };
   if (/^\d+$/.test(query)) {
     const entries = numbered(Number(query), (index) => ({
       key: `command-${String(index)}`,
@@ -99,6 +104,8 @@ export function mentionResults(query: string): CompletionResults {
       { key: 'files', label: 'Files and folders', entries: files },
       { key: 'agents', label: 'Subagents', entries: agents },
     ] satisfies CompletionGroup[];
+  if (query === 'pending') return { status: 'ready', groups: groups(FILES, []), pending: true };
+  if (query === 'pending0') return { status: 'ready', groups: [], pending: true };
   if (/^\d+$/.test(query)) {
     const count = Number(query);
     const files = numbered(Math.ceil(count / 2), (index) => ({
@@ -116,22 +123,45 @@ export function mentionResults(query: string): CompletionResults {
     }));
     return { status: 'ready', groups: groups(files, agents) };
   }
-  const match = (entry: CompletionEntry) => entry.label.startsWith(query);
+  // By its label, or by what it inserts: `@src/` offers the folder `src/` it names.
+  const match = (entry: CompletionEntry) =>
+    entry.label.startsWith(query) || entry.insert === `@${query}`;
   return { status: 'ready', groups: groups(FILES.filter(match), AGENTS.filter(match)) };
 }
 
-/** What was accepted, in order: the entry's key and the token's query. */
+/** What was accepted, in order: the entry's key, the token's query, where its text is now. */
 export interface Accepted {
   key: string;
   query: string;
+  inserted: InsertedRange;
+}
+
+/** What else the sources tell: the queries they were asked, and that their popup closed. */
+export interface SourceEvents {
+  asked?: (trigger: string, query: string) => void;
+  closed?: (trigger: string) => void;
 }
 
 /** The fake sources of `/` and `@`; `accepted` hears of every accepted entry. */
-export function fakeSources(accepted?: (entry: Accepted) => void): CompletionSource[] {
-  const tell = (entry: CompletionEntry, token: Token) =>
-    accepted?.({ key: entry.key, query: token.query });
-  return [
-    { trigger: '/', label: 'Commands', results: commandResults, accepted: tell },
-    { trigger: '@', label: 'Mentions', results: mentionResults, accepted: tell },
-  ];
+export function fakeSources(
+  accepted?: (entry: Accepted) => void,
+  events: SourceEvents = {},
+): CompletionSource[] {
+  const tell = (entry: CompletionEntry, token: Token, inserted: InsertedRange) =>
+    accepted?.({ key: entry.key, query: token.query, inserted });
+  const source = (
+    trigger: '/' | '@',
+    label: string,
+    results: (query: string) => CompletionResults,
+  ): CompletionSource => ({
+    trigger,
+    label,
+    results: (query) => {
+      events.asked?.(trigger, query);
+      return results(query);
+    },
+    accepted: tell,
+    closed: () => events.closed?.(trigger),
+  });
+  return [source('/', 'Commands', commandResults), source('@', 'Mentions', mentionResults)];
 }
