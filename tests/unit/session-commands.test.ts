@@ -107,6 +107,16 @@ describe('session commands', () => {
       expect(mock.notifications).toEqual([]);
     });
 
+    it('a second New Session while one is on its way joins it: one session (SPEC-CHAT-09, #168)', async () => {
+      const results = await Promise.all([run('opencode.session.new'), run('opencode.session.new')]);
+      expect(results).toEqual(['ses_new', 'ses_new']);
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(opened).toEqual(['ses_new']);
+      // Once it is done, the next one creates another.
+      await run('opencode.session.new');
+      expect(createSession).toHaveBeenCalledTimes(2);
+    });
+
     it('does nothing without an instance (untrusted workspace, failed start)', async () => {
       ensureInstance.mockResolvedValue(undefined);
       await run('opencode.session.new');

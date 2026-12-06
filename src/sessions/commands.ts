@@ -36,10 +36,28 @@ export function escapeCodicons(text: string): string {
   return text.replace(/\$\(/g, '\\$(');
 }
 
-export function registerSessionCommands(deps: SessionCommandDeps): vscode.Disposable[] {
-  const creating = { active: false };
+/**
+ * SPEC-SES-02 "New session" as a function: resolves to the ID of the session once its chat editor is
+ * open, undefined when none was created. A call while one is on its way (a double click on `+`, or
+ * Send to OpenCode twice without a chat editor, SPEC-CHAT-09) gets that one: it would create a second
+ * session.
+ */
+export function sessionCreator(deps: SessionCommandDeps): () => Promise<string | undefined> {
+  let creating: Promise<string | undefined> | undefined;
+  return () => {
+    creating ??= newSession(deps).finally(() => {
+      creating = undefined;
+    });
+    return creating;
+  };
+}
+
+export function registerSessionCommands(
+  deps: SessionCommandDeps,
+  create: () => Promise<string | undefined> = sessionCreator(deps),
+): vscode.Disposable[] {
   return [
-    vscode.commands.registerCommand(COMMANDS.sessionNew, () => newSession(deps, creating)),
+    vscode.commands.registerCommand(COMMANDS.sessionNew, () => create()),
     vscode.commands.registerCommand(COMMANDS.sessionOpen, (sessionID?: unknown) =>
       openSession(deps, sessionID),
     ),
@@ -55,22 +73,14 @@ export function registerSessionCommands(deps: SessionCommandDeps): vscode.Dispos
 /**
  * SPEC-SES-02 "New session": `POST /api/session` in the session root folder, then the chat editor
  * opens (through the `SessionOpeners` seam). An error from OpenCode is shown as a Notification
- * with its type and message (overview §6), never only logged. A second call while the first still
- * starts the instance or waits for OpenCode (a double click on `+`) is ignored: it would create a
- * second session.
+ * with its type and message (overview §6), never only logged. `sessionCreator` joins a second
+ * call to the first.
  */
-async function newSession(deps: SessionCommandDeps, creating: { active: boolean }): Promise<void> {
-  if (creating.active) return;
-  creating.active = true;
-  let created: CreateOutcome;
-  try {
-    const instance = await deps.ensureInstance();
-    const client = deps.connection.client;
-    if (!instance || !client) return;
-    created = await createSession(client, deps.rootFolder());
-  } finally {
-    creating.active = false;
-  }
+async function newSession(deps: SessionCommandDeps): Promise<string | undefined> {
+  const instance = await deps.ensureInstance();
+  const client = deps.connection.client;
+  if (!instance || !client) return undefined;
+  const created: CreateOutcome = await createSession(client, deps.rootFolder());
   if (!created.ok) {
     const type = safeType(created.type);
     deps.logger.warn(`Creating a session failed: ${type}`);
@@ -78,10 +88,10 @@ async function newSession(deps: SessionCommandDeps, creating: { active: boolean 
     void vscode.window.showErrorMessage(
       t('The session could not be created: {0} ({1})', notifyText(created.message), type),
     );
-    return;
+    return undefined;
   }
   deps.logger.info('Created a session');
-  await deps.openers.open(created.id);
+  return (await deps.openers.open(created.id)) ? created.id : undefined;
 }
 
 /**

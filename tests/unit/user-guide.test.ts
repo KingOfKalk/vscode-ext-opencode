@@ -91,6 +91,31 @@ describe('docs/user-guide.md: chat editors (SPEC-CHAT-01, SPEC-INST-09)', () => 
   });
 });
 
+describe('docs/user-guide.md: files, folders and lines as context (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
+  it('names the commands, the keys, the +, the badges and the caps', () => {
+    for (const key of [
+      'command.sendSelection.title',
+      'command.sendToOpenCode.title',
+      'command.fixWithOpenCode.title',
+    ]) {
+      expect(guide, key).toContain(`**${nls[key] ?? ''}**`);
+    }
+    for (const phrase of [
+      'Ctrl+Alt+O',
+      '**Files and Folders...**',
+      '**Open Editors...**',
+      '**ignored**',
+      '**unsaved**',
+      'sends nothing',
+      'at most 100 chips',
+      'at most 1 MB',
+      '10,000 entries',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+  });
+});
+
 describe('docs/user-guide.md: recalling earlier messages (SPEC-CHAT-18)', () => {
   it('explains the keys, the draft, the lines, the exceptions and the announcement', () => {
     for (const phrase of [

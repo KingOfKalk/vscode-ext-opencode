@@ -221,12 +221,15 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
       error: 'Messages are held in this session. Choose whether they are sent first.',
       held: 3,
     });
-    expect(await setup.actions.send(first, 'NEW-END', 'send')).toEqual({ ok: true, queued: true });
+    expect(await setup.actions.send(first, 'NEW-END', [], 'send')).toEqual({
+      ok: true,
+      queued: true,
+    });
     await until('all are delivered', () => userTexts(setup, first).length === 5, 60_000);
     expect(userTexts(setup, first)).toEqual(['BUSY', ...texts(3), 'NEW-END']);
 
     const second = await stop();
-    expect(await setup.actions.send(second, 'ALONE-END', 'remove')).toEqual({ ok: true });
+    expect(await setup.actions.send(second, 'ALONE-END', [], 'remove')).toEqual({ ok: true });
     await until('the new one is delivered', () => userTexts(setup, second).includes('ALONE-END'));
     await until('the turn ended', idle(setup, second));
     await sleep(500);

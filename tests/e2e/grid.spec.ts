@@ -192,7 +192,8 @@ const PLACES: Place[] = [
   { id: 'chat.input-row', left: { box: 'edge' }, right: { box: 'edge' } },
   { id: 'chat.input', left: { content: 'text' }, right: { content: 'text' } },
   { id: 'chat.input-toolbar', left: { content: 'text' }, right: { content: 'text' } },
-  { id: 'chat.approval-icon', left: { box: 'text' } },
+  // The first control of the toolbar, the `+` of the context chips (#168): its icon on the text column.
+  { id: 'chat.context-add-icon', left: { box: 'text' } },
   { id: 'chat.approval-list', left: { box: 'edge' } },
   { id: 'chat.approval-option-mark', left: { box: 'text' } },
   // The completion popup (#164): its border on the edge columns as the input box's, its icons,
@@ -263,7 +264,10 @@ const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
   { outer: 'chat.unknown-json', sides: ALL_SIDES },
   { outer: 'chat.code-block', inner: 'chat.code-header', sides: ['left', 'top', 'right'] },
   { outer: 'chat.code-block', inner: 'chat.code-gutter', sides: ['left', 'bottom'] },
-  { outer: 'chat.input-row', inner: 'chat.input', sides: ['left', 'top', 'right'] },
+  // The context chips (#168) above the text, when there are any: the input box's top is theirs.
+  // Not the right side: past four rows of chips the row scrolls, its scroll bar on the right.
+  { outer: 'chat.input-row', inner: 'chat.context-chips', sides: ['left', 'top'] },
+  { outer: 'chat.input-row', inner: 'chat.input', sides: ['left', 'right'] },
   { outer: 'chat.input-row', inner: 'chat.input-toolbar', sides: ['left', 'right', 'bottom'] },
   // A card's left padding is the unit less the area's bar, which is outside the card.
   { outer: 'chat.permission-card', sides: ['top', 'right', 'bottom'] },
@@ -659,13 +663,19 @@ const CASES: Case[] = [
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
   fixture('shell-pending', ['chat.permission-command-text']),
   fixture('shell-pending-1000', ['chat.permission-command-text']),
-  fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.approval-icon']),
+  fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.context-add-icon']),
   fixture('queue', [
     'chat.queue',
     'chat.queue-heading',
     'chat.queue-list',
     'chat.queue-held-step',
     'chat.queue (stack)',
+  ]),
+  fixture('context-chips', [
+    'chat.input-row > chat.context-chips (padding)',
+    'native size',
+    'chat.input-row (stack)',
+    'chat.context-add-icon',
   ]),
   fixture('metrics', ['chat.metrics', 'chat.metrics-toggle']),
   fixture('completion', [
@@ -712,6 +722,7 @@ const WIDE = [
   'the forms fixture',
   'the completion fixture',
   'the queue fixture',
+  'the context-chips fixture',
 ];
 const WIDTHS = [320, 1600];
 

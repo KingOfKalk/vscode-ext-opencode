@@ -5,8 +5,10 @@ import { batch, signal } from '@preact/signals';
 import {
   type ChatStrings,
   type ContextItem,
+  type ContextStrings,
   type HeldChoice,
   type HostMessage,
+  MAX_CONTEXT_ITEMS,
   MAX_FEEDBACK_LENGTH,
   PROTOCOL,
   type ResolvePathsMessage,
@@ -19,7 +21,13 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
-import { contextItemsOf } from '../chat/contextItems';
+import {
+  contextItemOf,
+  contextItemsOf,
+  contextKey,
+  isContextSeq,
+  mergeContextItems,
+} from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 import { fingerprint, messageCandidates } from './paths';
 
@@ -55,6 +63,8 @@ export function restoredState(value: unknown): Partial<KeptState> {
   if (value.contextItems !== undefined) {
     restored.contextItems = contextItemsOf(value.contextItems);
   }
+  // The number of the last add of the host applied, echoed to it (SPEC-CHAT-09).
+  if (isContextSeq(value.contextSeq)) restored.contextSeq = value.contextSeq;
   if (isRecord(value.forms)) {
     const forms: Record<string, FormDraft> = {};
     for (const [id, raw] of Object.entries(value.forms)) {
@@ -136,6 +146,11 @@ export class ChatState {
   readonly draft = signal('');
   /** The chips of the input box (SPEC-CHAT-09), kept with the draft. */
   readonly contextItems = signal<readonly ContextItem[]>([]);
+  /**
+   * The `seq` of the last `addContext` applied (SPEC-CHAT-09): the saved state echoes it, so the host
+   * drops the items of that add and earlier that the row does not hold. Undefined before the first.
+   */
+  contextSeq: number | undefined = undefined;
   /** Where to scroll to once the history has rendered; taken by the history. */
   readonly scrollAnchor = signal<ScrollAnchor | undefined>(undefined);
   /** The host asked for focus in the input box (`focusInput`), maybe before it exists. */
@@ -164,6 +179,13 @@ export class ChatState {
    * or reloaded since still takes it out of the draft.
    */
   sentText: string | undefined;
+  /** The context items of that `send` (SPEC-CHAT-09); the `result` names them too. */
+  sentItems: readonly ContextItem[] = [];
+  /**
+   * A chip was removed while its remove button had the focus: the index of the chip that takes it
+   * (the next one, else the one before), or -1 for the text area (SPEC-CHAT-09).
+   */
+  readonly chipFocus = signal<{ index: number; count: number } | undefined>(undefined);
   /** Why the last send, stop or retry failed, until the next one works. */
   readonly actionError = signal<string | undefined>(undefined);
   /** OpenCode's refusal of the answer to a form field (SPEC-PERM-05): its card shows it there. */
@@ -227,6 +249,7 @@ export class ChatState {
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
     this.contextItems.value = saved.contextItems ?? [];
+    this.contextSeq = saved.contextSeq;
     this.scrollAnchor.value = saved.scrollAnchor;
     this.formDrafts.value = new Map(Object.entries(saved.forms ?? {}));
     this.feedbackDrafts.value = new Map(Object.entries(saved.feedback ?? {}));
@@ -246,6 +269,7 @@ export class ChatState {
       draft: this.draft.value,
       contextItems: [...this.contextItems.value],
     };
+    if (this.contextSeq !== undefined) state.contextSeq = this.contextSeq;
     if (anchor) state.scrollAnchor = anchor;
     if (forms && this.formDrafts.value.size > 0) {
       state.forms = Object.fromEntries(this.formDrafts.value);
@@ -352,6 +376,7 @@ export class ChatState {
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
             this.contextItems.value = [];
+            this.contextSeq = undefined;
             this.recall = NOT_RECALLING;
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();
@@ -409,20 +434,59 @@ export class ChatState {
         return true;
       case 'addDraft':
         if (typeof typed.text !== 'string' || typed.text === '') return false;
-        // An unedited recalled message shows: the text goes after the draft it kept, and the
-        // recall ends (SPEC-CHAT-18).
-        if (this.recalling()) {
-          const kept = this.recall.draft;
-          this.recall = NOT_RECALLING;
-          this.draft.value = kept === '' ? typed.text : `${kept}\n\n${typed.text}`;
-          return true;
-        }
-        this.draft.value =
-          this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
+        this.appendDraft(typed.text);
         return true;
+      case 'addContext': {
+        // SPEC-CHAT-09: the host checked them; the webview takes only items, and each once.
+        if (!Array.isArray(typed.items)) return false;
+        const added = (typed.items as unknown[])
+          .map(contextItemOf)
+          .filter((item): item is ContextItem => item !== undefined);
+        batch(() => {
+          const before = this.contextItems.peek();
+          const { items, dropped } = mergeContextItems(before, added);
+          if (items.length !== before.length) this.contextItems.value = items;
+          // Applied: the saved state tells the host so, with the row as it is now.
+          if (isContextSeq(typed.seq)) this.contextSeq = typed.seq;
+          if (typeof typed.text === 'string' && typed.text !== '') this.appendDraft(typed.text);
+          const strings = this.strings.peek()?.context;
+          if (dropped > 0 && strings) {
+            this.actionError.value = format(
+              strings.tooMany,
+              MAX_CONTEXT_ITEMS.toLocaleString(this.language.peek()),
+              dropped.toLocaleString(this.language.peek()),
+            );
+          }
+          const shown = items.slice(before.length);
+          if (shown.length > 0 && strings) {
+            // Up to three by name; more by count, so 100 chips are no long announcement.
+            const text =
+              shown.length <= 3
+                ? format(
+                    strings.added,
+                    shown.map((item) => chipSpoken(item, strings, this.language.peek())).join('; '),
+                  )
+                : format(strings.addedCount, shown.length.toLocaleString(this.language.peek()));
+            this.inputSaid.value = { text, count: this.inputSaid.peek().count + 1 };
+          }
+        });
+        return true;
+      }
       case 'result':
         batch(() => {
           if (typed.action === 'send') {
+            // SPEC-CHAT-09: the chips that went with it leave the chips row, after a send that worked.
+            const items = Array.isArray(typed.contextItems)
+              ? contextItemsOf(typed.contextItems)
+              : this.sentItems;
+            if (typed.ok && items.length > 0) {
+              const sentKeys = new Set(items.map(contextKey));
+              const kept = this.contextItems
+                .peek()
+                .filter((item) => !sentKeys.has(contextKey(item)));
+              if (kept.length !== this.contextItems.peek().length) this.contextItems.value = kept;
+            }
+            this.sentItems = [];
             // SPEC-CHAT-06: the draft loses the text sent, only after a send that worked.
             const sent = typeof typed.text === 'string' ? typed.text : this.sentText;
             if (typed.ok && sent !== undefined) {
@@ -499,6 +563,39 @@ export class ChatState {
     return this.recalling() ? this.recall.draft : this.draft.peek();
   }
 
+  /** Text the host hands over goes after the draft (`addDraft`, Fix with OpenCode). */
+  private appendDraft(text: string): void {
+    // An unedited recalled message shows: the text goes after the draft it kept, and the recall
+    // ends (SPEC-CHAT-18).
+    if (this.recalling()) {
+      const kept = this.recall.draft;
+      this.recall = NOT_RECALLING;
+      this.draft.value = kept === '' ? text : `${kept}\n\n${text}`;
+      return;
+    }
+    this.draft.value = this.draft.value === '' ? text : `${this.draft.value}\n\n${text}`;
+  }
+
+  /**
+   * Drops the chip at `index` (SPEC-CHAT-09); `focused`: its remove button had the focus, which
+   * goes to the next chip's, else the one before, else the text area.
+   */
+  removeContextAt(index: number, focused: boolean): boolean {
+    const items = this.contextItems.peek();
+    if (!Number.isSafeInteger(index) || index < 0 || index >= items.length) return false;
+    const kept = items.filter((_, at) => at !== index);
+    batch(() => {
+      this.contextItems.value = kept;
+      if (focused) {
+        this.chipFocus.value = {
+          index: kept.length === 0 ? -1 : Math.min(index, kept.length - 1),
+          count: (this.chipFocus.peek()?.count ?? 0) + 1,
+        };
+      }
+    });
+    return true;
+  }
+
   /** An unedited recalled message shows in the input box (SPEC-CHAT-18). */
   private recalling(): boolean {
     return this.recall.position >= 0 && this.draft.peek() === this.recall.shown;
@@ -536,9 +633,17 @@ export class ChatState {
       this.heldQuestion.value = false;
     });
     this.sentText = text;
-    return held === undefined
-      ? { type: 'send', sessionID, text }
-      : { type: 'send', sessionID, text, held };
+    // SPEC-CHAT-09: the chips go with it, also to the queue (SPEC-CHAT-05); the host checks each
+    // again. They leave the row only once the result says the send (or the queueing) worked.
+    const items = [...this.contextItems.peek()];
+    this.sentItems = items;
+    return {
+      type: 'send',
+      sessionID,
+      text,
+      ...(held === undefined ? {} : { held }),
+      ...(items.length > 0 ? { contextItems: items } : {}),
+    };
   }
 
   /** An Edit or Remove of the queued message `id` is on its way (SPEC-CHAT-05). */
@@ -601,6 +706,41 @@ export interface SendRequest {
   sessionID: string;
   text: string;
   held?: HeldChoice;
+  /** The chips of the row (SPEC-CHAT-09); none when the row is empty. */
+  contextItems?: ContextItem[];
+}
+
+/**
+ * What a chip names, as the chip shows it: the label, a selection's lines after it (`src/a.ts:3-10`,
+ * one line `src/a.ts:3`), an agent with `@` (SPEC-CHAT-09).
+ */
+export function chipText(item: ContextItem): string {
+  if (item.kind === 'agent') return `@${item.label}`;
+  if (item.kind !== 'selection') return item.label;
+  return item.start === item.end
+    ? `${item.label}:${String(item.start)}`
+    : `${item.label}:${String(item.start)}-${String(item.end)}`;
+}
+
+/**
+ * What a chip names in words: the accessible name of its remove button ("Remove {0}") and the
+ * announcement when it is added. A selection by its lines, an agent as a subagent, then its badges,
+ * so a screen reader hears them too: ".env, ignored", "a.ts, lines 3 to 10, unsaved".
+ */
+export function chipSpoken(item: ContextItem, strings: ContextStrings, language: string): string {
+  if (item.kind === 'agent') return format(strings.agent, item.label);
+  const number = (value: number) => value.toLocaleString(language);
+  const named =
+    item.kind !== 'selection'
+      ? item.label
+      : item.start === item.end
+        ? format(strings.line, item.label, number(item.start))
+        : format(strings.lines, item.label, number(item.start), number(item.end));
+  const badges = [
+    ...(item.ignored === true ? [strings.ignored] : []),
+    ...(item.unsaved === true ? [strings.unsaved] : []),
+  ];
+  return [named, ...badges].join(', ');
 }
 
 /**

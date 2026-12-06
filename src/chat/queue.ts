@@ -13,8 +13,9 @@ export function queuedItems(inbox: readonly InboxItem[]): InboxItem[] {
 }
 
 /**
- * How many files, subagents and skills a queued message carries. Edit refuses a message that has any: it
- * would lose them (no send path takes context items yet), so such a message can only be removed.
+ * How many files, subagents and skills a queued message carries, chips sent with it included
+ * (SPEC-CHAT-09). Edit refuses a message that has any: it would lose them (Edit gives back the text
+ * only; chips need the host's grant, SPEC-CHAT-09), so such a message can only be removed.
  */
 export function attachmentCount(item: InboxItem): number {
   return item.attachments ?? 0;

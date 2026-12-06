@@ -570,7 +570,7 @@ describe('the inbox, permissions and forms', () => {
     expect(store.messages('ses_1')).toMatchObject([{ kind: 'user', id: 'i1', text: 'LATER 1' }]);
   });
 
-  it('counts the files and subagents of an inbox item, of any kind, and keeps none of them', () => {
+  it('counts the files and subagents of an inbox item, of any kind, and keeps no content', () => {
     apply(create('ses_1'));
     const enqueue = (id: string, payload: Json) =>
       ev('session.inbox.enqueued', {
@@ -656,6 +656,52 @@ describe('the inbox, permissions and forms', () => {
     expect(store.inbox('ses_1').map((item) => item.id)).toEqual(['i1', 'i3']);
     store.withdrawInbox('ses_1', ['i1', 'i3'], []);
     expect(store.inbox('ses_1')).toEqual([]);
+  });
+
+  it('keeps the files (by URI) and agents of a delivered message, not their content (F11, #168)', () => {
+    apply(create('ses_1'));
+    const file = (index: number) => ({
+      data: 'QUJD',
+      mime: 'text/plain',
+      name: `f${String(index)}.ts`,
+      source: { type: 'uri', uri: `file:///work/f${String(index)}.ts` },
+    });
+    const enqueue = (id: string, payload: Json) =>
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_1',
+        inboxID: id,
+        item: { type: 'user', payload, delivery: 'steer' },
+      });
+    apply(
+      // 0: none, 1 file and an agent, n with inline files left out, very large: 150 files.
+      enqueue('i0', { text: 'zero', files: [] }),
+      enqueue('i1', { text: 'one', files: [file(1)], agents: [{ name: 'explore' }] }),
+      enqueue('i2', {
+        text: 'n',
+        files: [file(1), { data: 'QQ==', mime: 'text/plain', name: 'inline' }, file(2), 'x'],
+        agents: [{}, { name: '' }, { name: 'a'.repeat(5000) }],
+      }),
+      enqueue('i3', {
+        text: 'huge',
+        files: Array.from({ length: 150 }, (_, index) => file(index)),
+      }),
+      ...['i0', 'i1', 'i2', 'i3'].map((id) =>
+        ev('session.inbox.delivered', { sessionID: 'ses_1', inboxID: id }),
+      ),
+    );
+    const [zero, one, n, huge] = store.messages('ses_1') as unknown as {
+      files?: unknown[];
+      agents?: string[];
+    }[];
+    expect(zero?.files).toBeUndefined();
+    expect(one).toMatchObject({
+      files: [{ uri: 'file:///work/f1.ts', name: 'f1.ts', mime: 'text/plain' }],
+      agents: ['explore'],
+    });
+    expect(JSON.stringify(one)).not.toContain('QUJD');
+    expect(n?.files).toHaveLength(2);
+    expect(n?.agents).toBeUndefined();
+    expect(huge?.files).toHaveLength(100);
   });
 
   it('marks a session whose delivered message it never saw enqueued', () => {

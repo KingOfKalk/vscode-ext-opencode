@@ -145,11 +145,71 @@ export interface AssistantMessage {
   ended?: true;
 }
 
+/**
+ * A file a user message carries by its URI (F11, SPEC-CHAT-09): what OpenCode stored as
+ * `source.uri`, with the name and type it found. The content OpenCode stored with it is not kept.
+ */
+export interface UserFile {
+  uri: string;
+  name?: string;
+  mime?: string;
+}
+
 export interface UserMessage {
   kind: 'user';
   id: string;
   text: string;
   time: { created: number };
+  /**
+   * The files sent by URI and the agents named (F11): Retry sends them again (SPEC-CHAT-16). At most
+   * `MAX_MESSAGE_ATTACHMENTS` each; none, not an empty list, when it has none.
+   */
+  files?: UserFile[];
+  agents?: string[];
+}
+
+/** A user message keeps at most this many files and agents (`MAX_CONTEXT_ITEMS` of a send). */
+export const MAX_MESSAGE_ATTACHMENTS = 100;
+
+/** A file URI, name or type, or an agent name, longer than this is not kept. */
+const MAX_ATTACHMENT_FIELD = 4096;
+
+const field = (value: unknown): string | undefined => {
+  const text = str(value);
+  return text !== undefined && text !== '' && text.length <= MAX_ATTACHMENT_FIELD
+    ? text
+    : undefined;
+};
+
+/**
+ * The files (by URI) and agents of a user message or its inbox item (`files`, `agents` of
+ * OpenCode's user payload): an inline file, a file without a URI and an agent without a name are
+ * left out, the rest kept up to `MAX_MESSAGE_ATTACHMENTS` each.
+ */
+export function attachmentsOf(raw: Json): { files?: UserFile[]; agents?: string[] } {
+  const files: UserFile[] = [];
+  for (const file of Array.isArray(raw.files) ? (raw.files as unknown[]) : []) {
+    if (files.length >= MAX_MESSAGE_ATTACHMENTS) break;
+    if (!isRecord(file) || !isRecord(file.source) || file.source.type !== 'uri') continue;
+    const uri = field(file.source.uri);
+    if (uri === undefined) continue;
+    const kept: UserFile = { uri };
+    const name = field(file.name);
+    if (name !== undefined) kept.name = name;
+    const mime = field(file.mime);
+    if (mime !== undefined) kept.mime = mime;
+    files.push(kept);
+  }
+  const agents: string[] = [];
+  for (const agent of Array.isArray(raw.agents) ? (raw.agents as unknown[]) : []) {
+    if (agents.length >= MAX_MESSAGE_ATTACHMENTS) break;
+    const name = isRecord(agent) ? field(agent.name) : undefined;
+    if (name !== undefined) agents.push(name);
+  }
+  return {
+    ...(files.length > 0 ? { files } : {}),
+    ...(agents.length > 0 ? { agents } : {}),
+  };
 }
 
 /** Any other durable message (the end-of-turn marker, compaction, shell, ...): kept as received. */
@@ -175,10 +235,17 @@ export interface InboxItem {
   /**
    * How many files, subagents and skills a user message carries (`payload.files`, `payload.agents` and `payload.skills`, and every item of any other array of the payload,
    * SPEC-CHAT-05 probe P3), of any kind (a `file:` URI, an `http` one, inline data): never set means
-   * none. Their content stays in OpenCode; the queue only counts them, and Edit refuses a message
-   * that has any.
+   * none. The queue shows only this count, and Edit refuses a message that has any (a chip sent
+   * with it included, SPEC-CHAT-09).
    */
   attachments?: number;
+  /**
+   * The files (by URI) and agents of a user message (F11), at most `MAX_MESSAGE_ATTACHMENTS` each:
+   * they go with the user message once it is delivered, for Retry. `attachments` counts them all,
+   * also those left out here (inline files, skills, past the cap).
+   */
+  files?: UserFile[];
+  agents?: string[];
 }
 
 export interface PermissionRequest {
@@ -316,7 +383,13 @@ export function parseMessage(raw: Json): Message | undefined {
   const created = num(time.created) ?? 0;
   switch (str(raw.type)) {
     case 'user':
-      return { kind: 'user', id, text: str(raw.text) ?? '', time: { created } };
+      return {
+        kind: 'user',
+        id,
+        text: str(raw.text) ?? '',
+        time: { created },
+        ...attachmentsOf(raw),
+      };
     case 'assistant':
       return parseAssistant(id, raw, time);
     default:
@@ -427,7 +500,8 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
     if (key !== 'text' && key !== 'metadata' && Array.isArray(value)) attachments += value.length;
   }
   if (attachments > 0) parsed.attachments = attachments;
-  return parsed;
+  // The files and agents themselves are kept too (F11), for the user message once it is delivered.
+  return { ...parsed, ...attachmentsOf(payload) };
 }
 
 const stringList = (value: unknown): string[] =>

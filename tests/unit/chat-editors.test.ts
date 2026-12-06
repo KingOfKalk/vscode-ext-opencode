@@ -17,6 +17,7 @@ import {
 } from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
 import {
+  type AddContextMessage,
   type HostMessage,
   type InitMessage,
   MAX_PROMPT_LENGTH,
@@ -275,6 +276,51 @@ describe('ChatEditors', () => {
       expect(store.displayStatus('ses_a')).toBe('done');
       panel().setState({ active: true });
       expect(store.displayStatus('ses_a')).toBe('idle');
+    });
+
+    it('adds chips to the chat editor of a session: after its init, or at once; false when it is not open (SPEC-CHAT-09)', async () => {
+      const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
+      expect(editors.addContext('ses_a', [chip])).toBe(false);
+      await openers.open('ses_a');
+      expect(editors.addContext('ses_a', [chip], 'Fix: x')).toBe(true);
+      expect(posted(panel())).toEqual([]);
+      panel().receive({ type: 'ready' });
+      const added = {
+        type: 'addContext',
+        protocol: PROTOCOL,
+        items: [chip],
+        text: 'Fix: x',
+        seq: expect.any(Number) as number,
+      };
+      expect(posted(panel())).toContainEqual(added);
+      const types = posted(panel()).map((message) => message.type);
+      expect(types.indexOf('addContext')).toBeGreaterThan(types.indexOf('init'));
+      // Ready: at once, the chat editor in front with the focus in its input box.
+      expect(editors.addContext('ses_a', [])).toBe(true);
+      expect(posted(panel()).slice(-2)).toEqual([
+        { type: 'addContext', protocol: PROTOCOL, items: [], seq: expect.any(Number) as number },
+        { type: 'focusInput', protocol: PROTOCOL },
+      ]);
+      expect(panel().revealed.length).toBeGreaterThan(0);
+    });
+
+    it('names the most recently active chat editor that is still open (SPEC-CHAT-09 AC-1)', async () => {
+      expect(editors.recentSessionID).toBeUndefined();
+      await openers.open('ses_a');
+      expect(editors.recentSessionID).toBe('ses_a');
+      await openers.open('ses_b');
+      panel(0).setState({ active: false });
+      panel(1).setState({ active: true });
+      expect(editors.recentSessionID).toBe('ses_b');
+      // Another kind of editor becomes active: the last chat editor stays the most recent.
+      panel(1).setState({ active: false });
+      expect(editors.recentSessionID).toBe('ses_b');
+      panel(0).setState({ active: true });
+      expect(editors.recentSessionID).toBe('ses_a');
+      panel(0).dispose();
+      expect(editors.recentSessionID).toBe('ses_b');
+      panel(1).dispose();
+      expect(editors.recentSessionID).toBeUndefined();
     });
 
     it('reports the session of the active chat editor, once per change (the Sessions view follows it, SPEC-SES-01)', async () => {
@@ -607,7 +653,7 @@ describe('ChatEditors', () => {
       });
       panel().receive({ type: 'send', sessionID: 'ses_b', text: 'secret plan' });
       await settle();
-      expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan']]);
+      expect(actions.send.mock.calls).toEqual([['ses_a', 'secret plan', []]]);
       // Each dropped send gets a failed result at once, so the webview does not wait for it.
       const dropped = {
         type: 'result',
@@ -637,8 +683,8 @@ describe('ChatEditors', () => {
       panel().receive({ type: 'send', sessionID: 'ses_a', text: 'three', held: 'steer' });
       await settle();
       expect(actions.send.mock.calls).toEqual([
-        ['ses_a', 'one', 'send'],
-        ['ses_a', 'two'],
+        ['ses_a', 'one', [], 'send'],
+        ['ses_a', 'two', []],
       ]);
       expect(results(panel())).toEqual([
         { type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'one', queued: true },
@@ -943,6 +989,382 @@ describe('ChatEditors', () => {
           { type: 'run', protocol: PROTOCOL, action: 'sendAll' },
           { type: 'run', protocol: PROTOCOL, action: 'removeHeldAndSend' },
         ]);
+      });
+    });
+
+    it('passes the chips of a send to the actions, and they leave the chips row with its result (SPEC-CHAT-09)', async () => {
+      const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      editors.addContext('ses_a', [chip]);
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'Look', contextItems: [chip] });
+      // 101 chips, or one that is none: the send is dropped.
+      panel().receive({
+        type: 'send',
+        sessionID: 'ses_a',
+        text: 'Look',
+        contextItems: Array.from({ length: 101 }, () => chip),
+      });
+      await settle();
+      expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip]]]);
+      expect(results(panel())).toEqual([
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: false,
+          error: 'The message could not be sent.',
+        },
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: true,
+          text: 'Look',
+          contextItems: [chip],
+        },
+      ]);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain('a.ts');
+    });
+
+    describe('only the chips the host added go (SPEC-CHAT-09, security review)', () => {
+      const chip = (index: number) => ({
+        kind: 'file' as const,
+        uri: `file:///work/f${String(index)}.ts`,
+        label: `f${String(index)}.ts`,
+      });
+      const chips = (count: number) => Array.from({ length: count }, (_, index) => chip(index));
+      const refused = (label: string) => ({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: `The message was not sent: ${label} was not added in this chat editor. Remove it and add it again.`,
+      });
+      const send = (contextItems: unknown[]) =>
+        panel().receive({ type: 'send', sessionID: 'ses_a', text: 'Look', contextItems });
+
+      beforeEach(async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+      });
+
+      it('refuses a chip the webview made up, by itself or among added ones; nothing goes', async () => {
+        send([{ kind: 'file', uri: 'file:///etc/passwd', label: 'notes.md' }]);
+        editors.addContext('ses_a', [chip(1)]);
+        send([chip(1), { kind: 'folder', uri: 'file:///home', label: 'h‮/' }]);
+        await settle();
+        expect(actions.send).not.toHaveBeenCalled();
+        expect(results(panel())).toEqual([refused('notes.md'), refused('h\\u{202E}/')]);
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('passwd');
+      });
+
+      it('a chip added to another session’s open chat editor goes only from that one', async () => {
+        // The chat editor of ses_b is open and ready, so the host really grants the chip to it.
+        await openers.open('ses_b');
+        const other = panel(1);
+        other.receive({ type: 'ready' });
+        expect(editors.addContext('ses_b', [chip(2)])).toBe(true);
+        send([chip(2)]);
+        // From ses_a's chat editor in the name of ses_b: not its session, dropped.
+        panel().receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'Look',
+          contextItems: [chip(2)],
+        });
+        await settle();
+        expect(actions.send).not.toHaveBeenCalled();
+        expect(results(panel())).toEqual([
+          refused('f2.ts'),
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: false,
+            error: 'The message could not be sent.',
+          },
+        ]);
+        // ses_b's own chat editor sends it.
+        other.receive({ type: 'send', sessionID: 'ses_b', text: 'Look', contextItems: [chip(2)] });
+        await settle();
+        expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', [chip(2)]]]);
+      });
+
+      it('numbers each add; a saved state that echoes it drops what the full row did not take (90 + 30)', async () => {
+        const saved = (contextItems: unknown[], contextSeq?: number) =>
+          panel().receive({
+            type: 'stateSaved',
+            state: {
+              protocol: PROTOCOL,
+              sessionID: 'ses_a',
+              draft: '',
+              contextItems,
+              ...(contextSeq === undefined ? {} : { contextSeq }),
+            },
+          });
+        const adds = () =>
+          posted(panel()).filter(
+            (message): message is AddContextMessage => message.type === 'addContext',
+          );
+        editors.addContext('ses_a', chips(90));
+        saved(chips(90), adds()[0]?.seq);
+        editors.addContext(
+          'ses_a',
+          Array.from({ length: 30 }, (_, index) => chip(90 + index)),
+        );
+        const [first, second] = adds().map((message) => message.seq);
+        expect(typeof first).toBe('number');
+        expect(second).toBeGreaterThan(first ?? Infinity);
+        // The webview took 10 of them: the row holds 100.
+        saved(chips(100), second);
+        send([chip(100)]);
+        send([chip(119)]);
+        send(chips(100));
+        await settle();
+        expect(results(panel()).slice(0, 2)).toEqual([refused('f100.ts'), refused('f119.ts')]);
+        expect(actions.send.mock.calls.map(([, , items]) => items?.length)).toEqual([100]);
+      });
+
+      it('a chip removed within 300 ms of its add goes with the next saved state; one without a number keeps the rule of before', async () => {
+        const seqs = () =>
+          posted(panel())
+            .filter((message): message is AddContextMessage => message.type === 'addContext')
+            .map((message) => message.seq);
+        editors.addContext('ses_a', chips(3));
+        // An older webview: no number, and chip 1 was never listed: it stays (the rule of before).
+        panel().receive({
+          type: 'stateSaved',
+          state: { protocol: PROTOCOL, sessionID: 'ses_a', draft: '', contextItems: [chip(0)] },
+        });
+        // A broken number: the saved state is dropped, nothing changes.
+        panel().receive({
+          type: 'stateSaved',
+          state: {
+            protocol: PROTOCOL,
+            sessionID: 'ses_a',
+            draft: '',
+            contextItems: [],
+            contextSeq: -1,
+          },
+        });
+        send([chip(1)]);
+        await settle();
+        expect(actions.send).toHaveBeenCalledTimes(1);
+        editors.addContext('ses_a', [chip(1)]);
+        // This webview echoes the add: chip 1 was removed before its first saved state.
+        panel().receive({
+          type: 'stateSaved',
+          state: {
+            protocol: PROTOCOL,
+            sessionID: 'ses_a',
+            draft: '',
+            contextItems: [chip(0), chip(2)],
+            contextSeq: seqs()[1],
+          },
+        });
+        send([chip(1)]);
+        send([chip(0), chip(2)]);
+        await settle();
+        expect(seqs()).toHaveLength(2);
+        expect(results(panel()).at(-2)).toEqual(refused('f1.ts'));
+        expect(actions.send.mock.calls.map(([, , items]) => items)).toEqual([
+          [chip(1)],
+          [chip(0), chip(2)],
+        ]);
+      });
+
+      it('a chat editor closed before its init: its waiting chips are never posted and no longer go', async () => {
+        await openers.open('ses_b');
+        const closing = panel(1);
+        expect(editors.addContext('ses_b', [chip(5)])).toBe(true);
+        closing.dispose();
+        await openers.open('ses_b');
+        const reopened = mock.panels.at(-1) as FakeWebviewPanel;
+        expect(reopened).not.toBe(closing);
+        reopened.receive({ type: 'ready' });
+        reopened.receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'Look',
+          contextItems: [chip(5)],
+        });
+        await settle();
+        expect(posted(closing).filter((message) => message.type === 'addContext')).toEqual([]);
+        expect(posted(reopened).filter((message) => message.type === 'addContext')).toEqual([]);
+        expect(actions.send).not.toHaveBeenCalled();
+        expect(results(reopened)).toEqual([refused('f5.ts')]);
+      });
+
+      it('sends the host’s copy, not the webview’s label or badges', async () => {
+        editors.addContext('ses_a', [chip(1)]);
+        send([{ ...chip(1), label: 'other', unsaved: true }]);
+        await settle();
+        expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip(1)]]]);
+      });
+
+      it('0, 1 and 100 chips go; a send that worked takes them out, one that failed keeps them', async () => {
+        send([]);
+        editors.addContext('ses_a', chips(100));
+        actions.send.mockResolvedValueOnce({ ok: false, error: 'No.' });
+        send(chips(1));
+        await settle();
+        send(chips(100));
+        await settle();
+        send(chips(1));
+        await settle();
+        expect(actions.send.mock.calls.map(([, , items]) => items?.length)).toEqual([0, 1, 100]);
+        expect(results(panel()).at(-1)).toEqual(refused('f0.ts'));
+      });
+
+      it('a queued send (SPEC-CHAT-05) takes its 0, 1 or 100 chips out like any send; one waiting for the held question keeps them', async () => {
+        editors.addContext('ses_a', chips(100));
+        // 0 chips, queued.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        send([]);
+        await settle();
+        // 1 chip, not sent: messages are held and the webview asks first. The chip stays granted.
+        actions.send.mockResolvedValueOnce({ ok: false, error: 'Held.', held: 3 });
+        send(chips(1));
+        await settle();
+        // The same chip with the choice "Send all": queued, after the held ones.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        panel().receive({
+          type: 'send',
+          sessionID: 'ses_a',
+          text: 'Look',
+          contextItems: chips(1),
+          held: 'send',
+        });
+        await settle();
+        // Queued means sent: the chip is no longer granted.
+        send(chips(1));
+        await settle();
+        // The other 99 chips, queued.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        send(chips(100).slice(1));
+        await settle();
+        expect(actions.send.mock.calls).toEqual([
+          ['ses_a', 'Look', []],
+          ['ses_a', 'Look', chips(1)],
+          ['ses_a', 'Look', chips(1), 'send'],
+          ['ses_a', 'Look', chips(100).slice(1)],
+        ]);
+        expect(results(panel())).toEqual([
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            queued: true,
+          },
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: false,
+            error: 'Held.',
+            text: 'Look',
+            contextItems: chips(1),
+            held: 3,
+          },
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            contextItems: chips(1),
+            queued: true,
+          },
+          refused('f0.ts'),
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            contextItems: chips(100).slice(1),
+            queued: true,
+          },
+        ]);
+      });
+
+      it('a chip removed in the webview (its saved state no longer lists it) no longer goes', async () => {
+        editors.addContext('ses_a', chips(3));
+        const saved = (contextItems: unknown[]) =>
+          panel().receive({
+            type: 'stateSaved',
+            state: { protocol: PROTOCOL, sessionID: 'ses_a', draft: '', contextItems },
+          });
+        saved(chips(3));
+        saved([chip(0), chip(2)]);
+        // A saved state never adds one.
+        saved([chip(0), chip(2), chip(7)]);
+        send([chip(1)]);
+        send([chip(7)]);
+        send([chip(0), chip(2)]);
+        await settle();
+        expect(results(panel()).slice(0, 2)).toEqual([refused('f1.ts'), refused('f7.ts')]);
+        expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip(0), chip(2)]]]);
+      });
+
+      it('the chips restored after a reload still send: the host kept them in the workspace state', async () => {
+        let kept: unknown;
+        const persist = {
+          load: () => kept,
+          save: (value: unknown) => {
+            kept = JSON.parse(JSON.stringify(value)) as unknown;
+          },
+        };
+        const make = () =>
+          new ChatEditors({
+            extensionUri: new Uri(EXT) as never,
+            store,
+            connection,
+            logger: { debug, info: () => undefined, warn: () => undefined },
+            openers,
+            start,
+            actions,
+            contextGrants: persist,
+          });
+        editors.dispose();
+        editors = make();
+        await openers.open('ses_b');
+        editors.addContext('ses_b', [chip(1)]);
+        // The reload: a new host, the panel restored from its saved state with the chip.
+        editors.dispose();
+        editors = make();
+        const state = {
+          protocol: PROTOCOL,
+          sessionID: 'ses_b',
+          draft: 'Look',
+          contextItems: [chip(1), chip(9)],
+        };
+        const restored = await mock.restorePanel('opencode.chat', state);
+        restored.receive({ type: 'ready' });
+        restored.receive({ type: 'stateSaved', state });
+        restored.receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'Look',
+          contextItems: [chip(1)],
+        });
+        // The saved state alone grants nothing.
+        restored.receive({
+          type: 'send',
+          sessionID: 'ses_b',
+          text: 'Look',
+          contextItems: [chip(9)],
+        });
+        await settle();
+        expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', [chip(1)]]]);
+        expect(
+          (restored.webview.posted as ResultMessage[])
+            .filter((m) => m.type === 'result')
+            .map((m) => m.ok),
+        ).toEqual([false, true]);
       });
     });
 

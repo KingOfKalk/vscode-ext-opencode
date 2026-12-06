@@ -21,7 +21,9 @@
 //    the chat editor's session (SPEC-CHAT-05).
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
 // held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
-// logged; so are a form's answer and a dismiss reason.
+// logged; so are a form's answer and a dismiss reason. Its context items (SPEC-CHAT-09) are at most
+// `MAX_CONTEXT_ITEMS`, each a context item, or the send is dropped; what they name is checked again
+// before it is sent (chat/context.ts), also when it is queued.
 // 4. Link: only http and https URLs open (SPEC-CHAT-11). A file link (`openFile` with `path`) and
 //    the candidates of a message (`resolvePaths`: 1 to `MAX_PATH_CANDIDATES` of at most
 //    `MAX_PATH_LENGTH` characters, for a message of the chat editor's session) are only checked for
@@ -30,7 +32,7 @@
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
-import { contextItemsOf } from './contextItems';
+import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
   type CommandMessage,
   type FormValue,
@@ -175,12 +177,16 @@ export function parseSavedState(value: unknown): SavedState | undefined {
   if (!Array.isArray(contextItems)) return undefined;
   const anchor = scrollAnchor(value.scrollAnchor);
   if (anchor === false) return undefined;
+  // The number of the last add the webview applied (SPEC-CHAT-09): absent, or a safe integer from 0.
+  const { contextSeq } = value;
+  if (contextSeq !== undefined && !isContextSeq(contextSeq)) return undefined;
   const state: SavedState = {
     protocol,
     sessionID,
     draft,
     contextItems: contextItemsOf(contextItems),
   };
+  if (contextSeq !== undefined) state.contextSeq = contextSeq;
   if (anchor) state.scrollAnchor = anchor;
   return state;
 }
@@ -201,10 +207,19 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         return undefined;
       }
       // The choice for held messages (SPEC-CHAT-07, decision 2.1): `send` or `remove` only.
-      if (raw.held === undefined) return { type: 'send', sessionID: raw.sessionID, text: raw.text };
-      return raw.held === 'send' || raw.held === 'remove'
-        ? { type: 'send', sessionID: raw.sessionID, text: raw.text, held: raw.held }
-        : undefined;
+      const held = raw.held === 'send' || raw.held === 'remove' ? raw.held : undefined;
+      if (raw.held !== undefined && held === undefined) return undefined;
+      // SPEC-CHAT-09: all of them items, or the send is none. Their shape only: the host sends only
+      // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
+      const items = sentContextItems(raw.contextItems);
+      if (!items) return undefined;
+      return {
+        type: 'send',
+        sessionID: raw.sessionID,
+        text: raw.text,
+        ...(held === undefined ? {} : { held }),
+        ...(items.length > 0 ? { contextItems: items } : {}),
+      };
     }
     case 'inputFocus':
       return typeof raw.focused === 'boolean'

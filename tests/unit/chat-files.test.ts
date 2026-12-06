@@ -243,6 +243,55 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
     huge[4999] = 'src/sub/b.ts';
     expect(await resolvedCandidates(huge, resolver())).toEqual(['src/sub/b.ts']);
   }, 30_000);
+
+  describe('check: the files and folders of Send to OpenCode (SPEC-CHAT-09, #168)', () => {
+    it('checks a file or a folder by its absolute path, a workspace folder itself as a folder', async () => {
+      const resolver = new FileResolver({ folders: [work] });
+      const file = path.join(work, 'src', 'my file.ts');
+      expect(await resolver.check(file, 'file')).toBe(file);
+      expect(await resolver.check(path.join(work, 'src'), 'folder')).toBe(path.join(work, 'src'));
+      expect(await resolver.check(work, 'folder')).toBe(work);
+      expect(await resolver.check(path.join(work, '.env'), 'file')).toBe(path.join(work, '.env'));
+      expect(await resolver.check(path.join(work, 'src', 'Übersicht 数据.md'), 'file')).toBe(
+        path.join(work, 'src', 'Übersicht 数据.md'),
+      );
+    });
+
+    it('refuses the wrong kind, a missing path, a relative one and a workspace folder as a file', async () => {
+      const resolver = new FileResolver({ folders: [work] });
+      expect(await resolver.check(path.join(work, 'src'), 'file')).toBeUndefined();
+      expect(await resolver.check(path.join(work, 'src', 'app.ts'), 'folder')).toBeUndefined();
+      expect(await resolver.check(path.join(work, 'none.ts'), 'file')).toBeUndefined();
+      expect(await resolver.check('src/app.ts', 'file')).toBeUndefined();
+      expect(await resolver.check(work, 'file')).toBeUndefined();
+    });
+
+    it('reads no line from the path: a name with a colon and digits is that name', async () => {
+      writeFileSync(path.join(work, 'src', 'a.ts:3'), '');
+      const resolver = new FileResolver({ folders: [work] });
+      expect(await resolver.check(path.join(work, 'src', 'a.ts:3'), 'file')).toBe(
+        path.join(work, 'src', 'a.ts:3'),
+      );
+    });
+
+    it('refuses a link out of the workspace, to a file or a folder, without touching its target', async () => {
+      const fs = counting();
+      const resolver = new FileResolver({ folders: [work] }, fs);
+      expect(await resolver.check(path.join(work, 'leak.txt'), 'file')).toBeUndefined();
+      expect(await resolver.check(path.join(work, 'outdir'), 'folder')).toBeUndefined();
+      expect(await resolver.check(path.join(work, 'outdir', 'secret.txt'), 'file')).toBeUndefined();
+      expect(await resolver.check(path.join(outside, 'secret.txt'), 'file')).toBeUndefined();
+      expect(notInside(fs.asked)).toEqual([]);
+    });
+
+    it('checks in a multi-root workspace, in each folder', async () => {
+      const resolver = new FileResolver({ folders: [work, outside] });
+      expect(await resolver.check(path.join(outside, 'secret.txt'), 'file')).toBe(
+        path.join(outside, 'secret.txt'),
+      );
+      expect(await resolver.check(outside, 'folder')).toBe(outside);
+    });
+  });
 });
 
 /** What `lstat` says: a stand-in for a file, a folder or a link. */

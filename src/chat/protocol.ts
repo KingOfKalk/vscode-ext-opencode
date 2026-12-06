@@ -2,7 +2,8 @@
 // (overview §3.4, SPEC-CHAT): typed messages, versioned with `PROTOCOL`. Shared by both sides, so
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
-// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`, `result`, `paths`.
+// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
+// `result`, `paths`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
 // `loadOlder`, `inputFocus`, `resolvePaths`.
 // The host treats every webview message as untrusted (chat/checks.ts).
@@ -70,6 +71,19 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * the host refuses a send while messages are held, naming how many, and the webview shows the
  * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
  * the `held` choice of a send, whose result then says why.
+ * Still 3 with the context chips of Send to OpenCode (`ChatStrings.context`, the message
+ * `addContext`, `SendMessage.contextItems`, `ResultMessage.contextItems`, the flags `ignored` and
+ * `unsaved` of `ContextItem`, the actions `addContext` and `removeContext`; SPEC-CHAT-09, #168):
+ * all optional or new. A webview shows the `+` button and the chips only when its host sends
+ * `context`, so an older host never gets their commands; an older webview drops `addContext` and
+ * sends no items. Only a newer host sends `addContext`, so items reach a send of an older host only
+ * from a saved state of a newer build, and that host sends the text alone.
+ * Still 3 with the numbered adds of the context chips (`AddContextMessage.seq`,
+ * `SavedState.contextSeq`; SPEC-CHAT-09, #168 verification review): both optional. A webview echoes
+ * the number of the last `addContext` it applied, and the host then drops the items of that add and
+ * earlier that the saved state does not list. An older webview ignores `seq` and echoes none: the host
+ * keeps its rule of before (an item goes once a saved state no longer lists it). An older host sends
+ * no number, so a newer webview echoes none and the host of before ignores the field.
  * Still 3 with the model and agent pickers (`ViewSession.modelLabel`, `agents`, `moreAgents`, `ChatStrings.pickers`,
  * `CommandMessage.agent`, the actions `selectModel` and `selectAgent`, the run action `selectAgent`, the
  * results `model` and `agent`; SPEC-CFG-07, #165): all of them optional or new strings. A webview whose
@@ -196,6 +210,42 @@ export interface ApprovalStrings {
   badge: string;
   /** What the badge means: its tooltip and its accessible description. */
   badgeHint: string;
+}
+
+/** The context chips of the input box and its `+` button (SPEC-CHAT-09). */
+export interface ContextStrings {
+  /** "Add Context...": the accessible name and tooltip of the `+` button. */
+  add: string;
+  /** "Context": the accessible name of the chips row. */
+  list: string;
+  /**
+   * "Arrow keys move between the items; Delete removes one.": the description of the chips row (a
+   * toolbar). Optional: an older host sends none.
+   */
+  keys?: string;
+  /** "Remove {0}": the accessible name of a chip's remove button, {0} what the chip names. */
+  remove: string;
+  /** "{0}, lines {1} to {2}": a selection chip in words; "{0}, line {1}" for one line. */
+  lines: string;
+  line: string;
+  /** "subagent {0}": an agent chip in words. */
+  agent: string;
+  /** "ignored": the badge of a file the repository's ignore rules match (FR-CTX-07). */
+  ignored: string;
+  /** Its tooltip: why it is sent all the same. */
+  ignoredHint: string;
+  /** "unsaved": the badge of a file with unsaved changes. */
+  unsaved: string;
+  /** Its tooltip: the editor's text is sent, not the file on disk. */
+  unsavedHint: string;
+  /**
+   * "Context added: {0}": the polite announcement when Send to OpenCode adds up to three chips, {0}
+   * what they name; "{0} context items added" for more.
+   */
+  added: string;
+  addedCount: string;
+  /** "At most {0} context items go with one message; {1} were not added." */
+  tooMany: string;
 }
 
 /**
@@ -396,6 +446,11 @@ export interface ChatStrings {
   recallDraft: string;
   /** The completion popup of the input box (SPEC-CHAT-02): its status line. */
   completion: CompletionStrings;
+  /**
+   * The context chips and the `+` button (SPEC-CHAT-09, #168); optional: without them the input box
+   * shows neither.
+   */
+  context?: ContextStrings;
   /** The model and agent pickers (SPEC-CFG-07); none: no pickers. */
   pickers?: PickerStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
@@ -1306,7 +1361,9 @@ export interface AddDraftMessage {
  * `dismissForm`: the card that has the focus answers as if its button was clicked; without a
  * focused card, the first card gets the focus and nothing is answered. `sendAll`,
  * `removeHeldAndSend`: the webview posts its draft as `send` with the `held` choice `send` or
- * `remove` (SPEC-CHAT-07, decision 2.1 of #15).
+ * `remove` (SPEC-CHAT-07, decision 2.1 of #15). `removeContext`: the chip `block` names (its
+ * `chipID`, a digest of its `contextKey`) goes from the chips row; without it the chip that has the
+ * focus, else the last one (SPEC-CHAT-09).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1321,6 +1378,7 @@ export type WebviewRunAction =
   | 'deny'
   | 'submitForm'
   | 'dismissForm'
+  | 'removeContext'
   | 'selectAgent'
   | 'openFile'
   | 'sendAll'
@@ -1374,6 +1432,11 @@ export interface ResultMessage {
    * still clears it from its draft (SPEC-CHAT-06).
    */
   text?: string;
+  /**
+   * Of a send: the context items that went with it (SPEC-CHAT-09), so that the chat editor takes
+   * them from its chips row, also one that was hidden or reloaded meanwhile.
+   */
+  contextItems?: ContextItem[];
   /** Of a form answer (`form`): the form (SPEC-PERM-05). */
   form?: string;
   /** Of a form answer OpenCode refused: the field it named; the card shows `error` there. */
@@ -1400,6 +1463,23 @@ export interface ResultMessage {
 }
 
 /**
+ * Send to OpenCode (SPEC-CHAT-09, #168): context items for the chips row, checked by the host, and
+ * for Fix with OpenCode a text for the draft (appended as `addDraft` does). Items the chips row has
+ * already are not added twice; past `MAX_CONTEXT_ITEMS` none are added, and the webview says so.
+ */
+export interface AddContextMessage {
+  type: 'addContext';
+  protocol: number;
+  items: ContextItem[];
+  text?: string;
+  /**
+   * The number of this add (rising): the webview echoes the last one it applied in
+   * `SavedState.contextSeq`. Optional: an older host sends none.
+   */
+  seq?: number;
+}
+
+/**
  * The answer to `resolvePaths` (SPEC-CHAT-12): of the candidates the webview sent for a message,
  * those that name a file in a workspace folder, as sent. The webview links these and no others; a
  * later answer for the same message replaces this one.
@@ -1417,6 +1497,7 @@ export type HostMessage =
   | ThemeMessage
   | FocusInputMessage
   | AddDraftMessage
+  | AddContextMessage
   | RunMessage
   | ResultMessage
   | PathsMessage;
@@ -1429,8 +1510,9 @@ export interface ReadyMessage {
 }
 
 /**
- * Send a message (SPEC-CHAT-05): not empty, at most `MAX_PROMPT_LENGTH` long. Context items and
- * agents come with a later sub-issue. While the session works it is queued.
+ * Send a message (SPEC-CHAT-05): not empty, at most `MAX_PROMPT_LENGTH` long, with the context items
+ * of the chips row (SPEC-CHAT-09), at most `MAX_CONTEXT_ITEMS`; the host checks each again. While
+ * the session works it is queued, with its items (SPEC-CHAT-05, -09).
  */
 export interface SendMessage {
   type: 'send';
@@ -1438,6 +1520,7 @@ export interface SendMessage {
   text: string;
   /** What happens to the held messages, if there are any (SPEC-CHAT-07, decision 2.1 of #15). */
   held?: HeldChoice;
+  contextItems?: ContextItem[];
 }
 
 export interface CancelMessage {
@@ -1547,12 +1630,22 @@ export interface ScrollAnchor {
 /**
  * A context item of the input box (SPEC-CHAT-09): what a chip shows and the prompt carries. A
  * file, a folder or a line range of a file by its `file:` URI, or a subagent by name; `label` is
- * what the chip says. The chips row of the input box shows them (SPEC-CHAT-02); the sub-issues of
- * v0.4.0 that add them (Send to OpenCode, @-mentions) also send them.
+ * what the chip says (a selection's lines follow it). The chips row of the input box shows them
+ * (SPEC-CHAT-02); Send to OpenCode (#168) and the @-mentions add them. `ignored`: the repository's
+ * ignore rules match the file (FR-CTX-07); `unsaved`: its editor had unsaved changes when it was
+ * added. Both are what the host found then, for the chip's badge; the host checks again at send.
  */
 export type ContextItem =
-  | { kind: 'file' | 'folder'; uri: string; label: string }
-  | { kind: 'selection'; uri: string; label: string; start: number; end: number }
+  | { kind: 'file' | 'folder'; uri: string; label: string; ignored?: true; unsaved?: true }
+  | {
+      kind: 'selection';
+      uri: string;
+      label: string;
+      start: number;
+      end: number;
+      ignored?: true;
+      unsaved?: true;
+    }
   | { kind: 'agent'; name: string; label: string };
 
 /** At most this many context items go with one message (SPEC-CHAT-09). */
@@ -1565,6 +1658,11 @@ export interface SavedState {
   draft: string;
   /** The context chips (SPEC-CHAT-09); empty until a sub-issue of v0.4.0 adds them. */
   contextItems: ContextItem[];
+  /**
+   * The `seq` of the last `addContext` the webview applied (SPEC-CHAT-09): the host drops the items
+   * of that add and earlier that `contextItems` does not list. Absent before the first numbered add.
+   */
+  contextSeq?: number;
   scrollAnchor?: ScrollAnchor;
 }
 
@@ -1877,6 +1975,23 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.queue-remove-held'],
     needsSession: true,
     run: 'removeHeldAndSend',
+  },
+  /**
+   * The `+` of the input toolbar (SPEC-CHAT-09, #168): a Quick Pick of "Files and Folders...",
+   * "Selection" and "Open Editors..." whose choice the host adds to the chat editor's chips.
+   */
+  addContext: {
+    command: COMMANDS.chatAddContext,
+    elements: ['chat.context-add'],
+    needsSession: true,
+  },
+  /** The remove button of a chip (SPEC-CHAT-09): the chat editor drops the chip (`run`). */
+  removeContext: {
+    command: COMMANDS.chatRemoveContext,
+    elements: ['chat.context-chip-remove'],
+    needsSession: false,
+    arg: 'block',
+    run: 'removeContext',
   },
   /**
    * The model picker (SPEC-CFG-07, decision 1a.1): the toolbar button and the model in the header

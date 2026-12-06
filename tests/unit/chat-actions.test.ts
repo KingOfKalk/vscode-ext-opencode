@@ -7,12 +7,13 @@ import type { Json } from '../../src/api/json';
 import {
   type ActionClient,
   ChatActionRunner,
+  type ContextPreparer,
   COMPACTION_TIMEOUT_MS,
   CONTINUE_PROMPT,
 } from '../../src/chat/actions';
 import { errorCause, viewError } from '../../src/chat/errors';
 import { RECHECK_MS } from '../../src/chat/cancel';
-import { MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
+import { type ContextItem, MAX_PROMPT_LENGTH } from '../../src/chat/protocol';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -201,6 +202,121 @@ describe('ChatActionRunner', () => {
   it('sends the text as it is with POST /prompt (SPEC-CHAT-05)', async () => {
     expect(await actions.send('ses_a', '  Fix the build\n')).toEqual({ ok: true });
     expect(calls).toEqual([['prompt', 'ses_a', { text: '  Fix the build\n' }]]);
+  });
+
+  describe('context items (SPEC-CHAT-09, #168)', () => {
+    const a: ContextItem = { kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts' };
+    const agent: ContextItem = { kind: 'agent', name: 'explore', label: 'explore' };
+    let asked: { text: string; items: readonly ContextItem[]; inline: boolean }[];
+    let answer: Awaited<ReturnType<ContextPreparer>>;
+    const withContext = () =>
+      new ChatActionRunner({
+        store,
+        client: () => client,
+        log: { debug: () => undefined, warn },
+        t: format,
+        context: (text, items, { inline }) => {
+          asked.push({ text, items, inline });
+          return Promise.resolve(answer);
+        },
+      });
+
+    beforeEach(() => {
+      asked = [];
+      answer = {
+        ok: true,
+        text: 'Look\n\nb.ts (unsaved)',
+        files: [{ uri: 'file:///work/a.ts' }],
+        agents: [{ name: 'explore' }],
+      };
+    });
+
+    it('sends the checked files and agents with the text, unsaved text inline', async () => {
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [a, agent])).toEqual({ ok: true });
+      expect(asked).toEqual([{ text: 'Look', items: [a, agent], inline: true }]);
+      expect(calls).toEqual([
+        [
+          'prompt',
+          'ses_a',
+          {
+            text: 'Look\n\nb.ts (unsaved)',
+            files: [{ uri: 'file:///work/a.ts' }],
+            agents: [{ name: 'explore' }],
+          },
+        ],
+      ]);
+      runner.dispose();
+    });
+
+    it('sends 0 items as the text alone, without asking the check', async () => {
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [])).toEqual({ ok: true });
+      expect(asked).toEqual([]);
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'Look' }]]);
+      runner.dispose();
+    });
+
+    it('sends nothing when the check refuses an item, and says why; nothing without a check', async () => {
+      answer = { ok: false, error: 'a.ts is no file or folder in the workspace.' };
+      const runner = withContext();
+      expect(await runner.send('ses_a', 'Look', [a])).toEqual({
+        ok: false,
+        error: 'a.ts is no file or folder in the workspace.',
+      });
+      expect(await actions.send('ses_a', 'Look', [a])).toEqual({
+        ok: false,
+        error: 'Context items cannot be sent from here.',
+      });
+      expect(calls).toEqual([]);
+      runner.dispose();
+    });
+
+    it('Retry sends the stored files and agents again, by URI, checked again (F11)', async () => {
+      store.applyHistory(
+        'ses_a',
+        [
+          {
+            id: 'msg_4',
+            type: 'assistant',
+            time: { created: 4, completed: 5 },
+            error: { type: 'provider.auth', message: 'Invalid API key' },
+          },
+          {
+            id: 'msg_3',
+            type: 'user',
+            text: 'Fix it',
+            time: { created: 3 },
+            files: [
+              {
+                data: 'QQ==',
+                mime: 'text/plain',
+                name: 'a.ts',
+                source: { type: 'uri', uri: 'file:///work/a.ts?start=2&end=4' },
+              },
+            ],
+            agents: [{ name: 'explore' }],
+          },
+        ],
+        [],
+      );
+      const runner = withContext();
+      expect(await runner.retry('ses_a', 'msg_4')).toEqual({ ok: true });
+      expect(asked).toEqual([
+        {
+          text: 'Fix it',
+          items: [
+            { kind: 'selection', uri: 'file:///work/a.ts', label: 'a.ts', start: 2, end: 4 },
+            agent,
+          ],
+          inline: false,
+        },
+      ]);
+      answer = { ok: false, error: 'gone' };
+      expect(await runner.retry('ses_a', 'msg_4')).toEqual({ ok: false, error: 'gone' });
+      expect(calls.filter(([name]) => name === 'prompt')).toHaveLength(1);
+      runner.dispose();
+    });
   });
 
   it('refuses an empty or too long text, a deleted session and no connection; the draft stays', async () => {
@@ -626,7 +742,7 @@ describe('ChatActionRunner', () => {
 
     it('"Send all": the message is queued after the held ones, so they go first', async () => {
       held(3);
-      expect(await actions.send('ses_a', 'next', 'send')).toEqual({ ok: true, queued: true });
+      expect(await actions.send('ses_a', 'next', [], 'send')).toEqual({ ok: true, queued: true });
       expect(calls).toEqual([['prompt', 'ses_a', { text: 'next', delivery: 'queue' }]]);
     });
 
@@ -634,7 +750,7 @@ describe('ChatActionRunner', () => {
       '"Remove held and send" with %i held: removes them, then sends the message alone',
       async (n) => {
         held(n);
-        expect(await actions.send('ses_a', 'next', 'remove')).toEqual({ ok: true });
+        expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true });
         expect(calls.filter(([name]) => name === 'cancelInbox')).toHaveLength(n);
         expect(calls.at(-1)).toEqual(['prompt', 'ses_a', { text: 'next' }]);
         expect(actions.held('ses_a')).toEqual([]);
@@ -644,7 +760,7 @@ describe('ChatActionRunner', () => {
     it('"Remove held and send" sends nothing when a held message is not removed', async () => {
       held(3);
       failIds.add('msg_q2');
-      expect(await actions.send('ses_a', 'next', 'remove')).toEqual({
+      expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({
         ok: false,
         error: '1 of 3 held messages were not removed, so the message was not sent.',
       });
@@ -652,6 +768,149 @@ describe('ChatActionRunner', () => {
       expect(warn.mock.calls).toEqual([
         ['Removing queued messages failed for 1 of 3: server.error'],
       ]);
+    });
+
+    describe('a queued send with context chips (SPEC-CHAT-05, -09)', () => {
+      const chip = (index: number) => ({
+        kind: 'file' as const,
+        uri: `file:///work/f${String(index)}.ts`,
+        label: `f${String(index)}.ts`,
+      });
+      const chips = (n: number) => Array.from({ length: n }, (_, index) => chip(index));
+      let asked: number[];
+      let refuse: string | undefined;
+      let runner: ChatActionRunner;
+
+      beforeEach(() => {
+        asked = [];
+        refuse = undefined;
+        runner = new ChatActionRunner({
+          store,
+          client: () => client,
+          log: { debug: () => undefined, warn },
+          t: format,
+          // The check passes each file by its URI, or refuses the whole message.
+          context: (text, items) => {
+            asked.push(items.length);
+            return Promise.resolve(
+              refuse === undefined
+                ? {
+                    ok: true,
+                    text,
+                    files: items.flatMap((item) =>
+                      item.kind === 'agent' ? [] : [{ uri: item.uri }],
+                    ),
+                    agents: [],
+                  }
+                : { ok: false, error: refuse },
+            );
+          },
+        });
+      });
+
+      afterEach(() => runner.dispose());
+
+      it.each([0, 1, 20, 100])(
+        'queues the message with its %i chips: the checked files go with delivery "queue"',
+        async (n) => {
+          working();
+          expect(await runner.send('ses_a', 'Look', chips(n))).toEqual({ ok: true, queued: true });
+          // 0 chips: the text alone, the check is not asked.
+          expect(asked).toEqual(n === 0 ? [] : [n]);
+          expect(calls).toEqual([
+            [
+              'prompt',
+              'ses_a',
+              n === 0
+                ? { text: 'Look', delivery: 'queue' }
+                : {
+                    text: 'Look',
+                    files: chips(n).map((item) => ({ uri: item.uri })),
+                    delivery: 'queue',
+                  },
+            ],
+          ]);
+        },
+      );
+
+      it('a chip the check refuses refuses the queued send: nothing is sent or queued', async () => {
+        working();
+        refuse = 'f0.ts is no file or folder in the workspace.';
+        expect(await runner.send('ses_a', 'Look', chips(1))).toEqual({ ok: false, error: refuse });
+        expect(calls).toEqual([]);
+      });
+
+      it('with held messages, the chips are checked first, then the choice is asked; "Send all" queues them after the held ones', async () => {
+        held(3);
+        expect(await runner.send('ses_a', 'Look', chips(2))).toEqual({
+          ok: false,
+          error: 'Messages are held in this session. Choose whether they are sent first.',
+          held: 3,
+        });
+        expect(calls).toEqual([]);
+        expect(await runner.send('ses_a', 'Look', chips(2), 'send')).toEqual({
+          ok: true,
+          queued: true,
+        });
+        expect(asked).toEqual([2, 2]);
+        expect(calls).toEqual([
+          [
+            'prompt',
+            'ses_a',
+            {
+              text: 'Look',
+              files: [{ uri: chip(0).uri }, { uri: chip(1).uri }],
+              delivery: 'queue',
+            },
+          ],
+        ]);
+      });
+
+      it('"Remove held and send" with a refused chip removes no held message', async () => {
+        held(3);
+        refuse = 'f0.ts is larger than 1 MB. Send some lines of it instead.';
+        expect(await runner.send('ses_a', 'Look', chips(1), 'remove')).toEqual({
+          ok: false,
+          error: refuse,
+        });
+        expect(calls).toEqual([]);
+        expect(runner.held('ses_a')).toHaveLength(3);
+        // Checked: the held ones go first, then the message alone with its chip.
+        refuse = undefined;
+        expect(await runner.send('ses_a', 'Look', chips(1), 'remove')).toEqual({ ok: true });
+        expect(calls.filter(([name]) => name === 'cancelInbox')).toHaveLength(3);
+        expect(calls.at(-1)).toEqual([
+          'prompt',
+          'ses_a',
+          { text: 'Look', files: [{ uri: chip(0).uri }] },
+        ]);
+      });
+
+      it.each([1, 100])(
+        'Edit refuses a queued message sent with %i chips, as OpenCode stores it: it can only be removed',
+        async (n) => {
+          working();
+          expect(await runner.send('ses_a', 'Look', chips(n))).toEqual({ ok: true, queued: true });
+          // OpenCode keeps each file with its content in the inbox item (probe of SPEC-CHAT-09).
+          enqueue('msg_q1', 'Look', {
+            files: chips(n).map((item) => ({
+              data: 'QUJD',
+              mime: 'text/plain',
+              name: item.label,
+              source: { type: 'uri', uri: item.uri },
+            })),
+          });
+          expect(store.inbox('ses_a')[0]?.attachments).toBe(n);
+          calls = [];
+          expect(await runner.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: 'A message with attachments can only be removed for now, not edited.',
+            item: 'msg_q1',
+          });
+          expect(calls).toEqual([]);
+          expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+        },
+      );
     });
 
     it('Remove: DELETE of the item, of the newest without an ID; an unknown one is no longer queued', async () => {

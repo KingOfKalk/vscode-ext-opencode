@@ -17,6 +17,7 @@ import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
 import {
+  CONTEXT_CHIPS,
   expandTools,
   hostCommand,
   LONG_TAIL_COMMAND,
@@ -1153,6 +1154,26 @@ export const INPUT_BAR: Step[] = [
     label: 'a draft',
     act: async (page) => {
       await page.locator('[data-oc-id="chat.input"]').fill('Run the tests again');
+    },
+  },
+];
+
+/**
+ * The context chips (SPEC-CHAT-09, #168): a file, a folder, lines, an ignored and an unsaved file
+ * and a subagent, after Fix with OpenCode put its text in the draft; the focus on a remove button.
+ */
+export const CONTEXT: Step[] = [
+  ...INPUT_BAR.slice(0, 1),
+  send('chips added', {
+    type: 'addContext',
+    protocol: PROTOCOL,
+    items: CONTEXT_CHIPS,
+    text: 'Fix: Cannot find name build.',
+  }),
+  {
+    label: 'the focus on the remove button of the lines',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.context-chip-remove"]').nth(2).focus();
     },
   },
 ];
