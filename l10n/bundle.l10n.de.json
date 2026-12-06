@@ -384,6 +384,7 @@
   "Revoke the grant of {0}": "Die Freigabe von {0} widerrufen",
   "Revoke all {0} grants of {1}": "Alle {0} Freigaben von {1} widerrufen",
   "Remove all listed entries, also those the filter hides: {0}?": "Alle aufgeführten Einträge entfernen, auch die vom Filter ausgeblendeten: {0}?",
+  "Show the session grants of this chat and its subagents, and the saved approvals": "Sitzungsfreigaben dieses Chats und seiner Subagenten sowie die gespeicherten Freigaben anzeigen",
   "Compaction is taking long; it goes on in OpenCode.": "Das Komprimieren dauert lange; es läuft in OpenCode weiter.",
   "Compacted.": "Komprimiert.",
   "Not compacted.": "Nicht komprimiert."
