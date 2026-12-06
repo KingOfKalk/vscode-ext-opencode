@@ -94,7 +94,7 @@ function Header({ state, api }: Props) {
         <UnattendedBadge session={session} strings={strings} />
         {/* SPEC-CHAT-02, SPEC-CFG-07: "model · agent", buttons that open the pickers. */}
         <HeaderMeta state={state} session={session} strings={strings} api={api} />
-        {/* SPEC-SES-02, decision 7.1: Rename, Compact and Delete; the host shows the menu. */}
+        {/* SPEC-SES-02, decision 7.1: Rename, Compact, Saved approvals and Delete; the host shows the menu. */}
         {session.presence === 'known' && strings.sessionActions !== undefined && (
           <button
             {...elementProps('chat.session-actions')}

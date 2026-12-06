@@ -161,7 +161,7 @@ export const COMMANDS = {
   sessionCompact: 'opencode.session.compact',
   /**
    * SPEC-SES-02, SPEC-CHAT-02: the `...` button of the chat editor's header: a Quick Pick of the
-   * session actions (Rename, Compact, Delete) for the session of a chat editor (argument: its ID),
+   * session actions (Rename, Compact, Saved approvals, Delete) for the session of a chat editor (argument: its ID),
    * else the active one.
    */
   sessionActions: 'opencode.session.actions',
