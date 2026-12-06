@@ -247,7 +247,8 @@ Goal: every edit-tool call waits for the user, without weakening any deny rule.
 - **Not connected, unknown project, failed load:** a warning names it (with the error's type); the grants are still listed; the command does not start OpenCode.
 - **From the card** (#173, 9.3): the save hint of a card that offers Save for this project, and of its Save confirmation step, reads "Saved approvals apply to every session of the project." with a link-style button "Manage saved approvals" (`chat.permission-manage-saved`, `chat.permission-save-confirm-manage`) that runs the command for the chat editor's session (`WEBVIEW_ACTIONS.manageApprovals`). It is inert while the card is.
 - **Logs** name counts, project and approval IDs and error types, never a pattern, a resource or a title.
-- **Not in this version:** a toolbar button "N session grants" in the chat editor (#177, after the input bar rework) and an entry in the chat editor's header menu (#178).
+- **From the header menu** (#178): the `...` menu of the chat editor's header has the entry "Saved approvals..." (`SESSION_ACTIONS`, `src/sessions/manageCommands.ts`), which runs the command with the chat editor's session ID, like the card link. It is offered always, also without a connection and for a session without grants or saved approvals (then the command says "There are no saved approvals for this project and no session grants."). The entry is a Quick Pick item of the host, not a webview element: no `data-oc-id`, no screenshot.
+- **Not in this version:** a toolbar button "N session grants" in the chat editor (#177, after the input bar rework).
 
 **Acceptance criteria**
 
@@ -259,3 +260,4 @@ Goal: every edit-tool call waits for the user, without weakening any deny rule.
 - AC-6 Given session grants of a session and its subagent, when the user removes one, then it no longer answers a request and the other stays.
 - AC-7 Given 10,000 grants of a session, when the user picks "Revoke all 10000 grants of <title>" and confirms, then the session has none left.
 - AC-8 Given an error message `[x](command:y)` from the server, when the warning shows it, then no link is drawn and at most 200 characters of it show.
+- AC-9 Given a chat editor of a session with 0, 1 or many grants and 0, 1 or many saved approvals of its project, when the user chooses "Saved approvals..." in the `...` menu of its header, then the list for that session opens with the groups that have entries and their counts; with neither, the command says so; without a connection the grants are listed with the warning that OpenCode is not connected (#178).

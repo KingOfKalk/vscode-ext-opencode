@@ -333,6 +333,7 @@
   "The session was not deleted. OpenCode reported: {0}": "The session was not deleted. OpenCode reported: {0}",
   "Rename...": "Rename...",
   "Compact": "Compact",
+  "Saved approvals...": "Saved approvals...",
   "Delete...": "Delete...",
   "Not while the session works": "Not while the session works",
   "Select a session to rename": "Select a session to rename",

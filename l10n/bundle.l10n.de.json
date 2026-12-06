@@ -333,6 +333,7 @@
   "The session was not deleted. OpenCode reported: {0}": "Die Sitzung wurde nicht gelöscht. OpenCode meldet: {0}",
   "Rename...": "Umbenennen...",
   "Compact": "Komprimieren",
+  "Saved approvals...": "Gespeicherte Freigaben...",
   "Delete...": "Löschen...",
   "Not while the session works": "Nicht, solange die Sitzung arbeitet",
   "Select a session to rename": "Wählen Sie eine Sitzung zum Umbenennen aus",
