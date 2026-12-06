@@ -223,6 +223,34 @@ export interface OtherMessage {
 
 export type Message = AssistantMessage | UserMessage | OtherMessage;
 
+/**
+ * What a compaction that ended well left of the context (#192, SPEC-CHAT-14): the tokens of its
+ * summary (`tokens.output` of OpenCode's compaction record, 0 when it reports none), and when it
+ * happened (ms), to tell it from the answer steps before and after it.
+ */
+export interface CompactedContext {
+  at: number;
+  used: number;
+  model?: ModelRef;
+}
+
+/**
+ * A compaction record of the history (`type: "compaction"`, `status: "completed"`, 2.4.1-2.4.3) as
+ * what it left of the context; undefined for any other message, and for a compaction that runs or
+ * failed (the context is as it was).
+ */
+export function compactedOf(message: Message): CompactedContext | undefined {
+  if (message.kind !== 'other' || message.type !== 'compaction') return undefined;
+  if (message.raw.status !== 'completed') return undefined;
+  const context: CompactedContext = {
+    at: message.time.created,
+    used: tokensOf(message.raw.tokens)?.output ?? 0,
+  };
+  const model = modelOf(message.raw.model);
+  if (model) context.model = model;
+  return context;
+}
+
 export type Delivery = 'steer' | 'queue';
 
 export interface InboxItem {

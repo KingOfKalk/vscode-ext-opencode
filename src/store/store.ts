@@ -12,6 +12,7 @@
 import type { ApiEvent } from '../api/events';
 import { isRecord, type Json, str } from '../api/json';
 import {
+  type CompactedContext,
   type FormRequest,
   type InboxItem,
   markOverflow,
@@ -296,6 +297,14 @@ export class SessionStore {
    */
   compactionOf(sessionID: string): 'ended' | 'failed' | undefined {
     return this.state.compactions.get(sessionID);
+  }
+
+  /**
+   * What the latest compaction that ended well left of the session's context (#192), seen live in
+   * this window; the history has its own record (`compactedOf`). Undefined if none.
+   */
+  compactedContext(sessionID: string): CompactedContext | undefined {
+    return this.state.compacted.get(sessionID);
   }
 
   /**
