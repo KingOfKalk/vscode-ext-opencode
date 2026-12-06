@@ -338,12 +338,24 @@ const timedStep = (
   at: number,
   step: NonNullable<ViewMessage['step']>,
   answer: string,
+  /** Without the Thinking row and the tool call: a short step, to keep the picture small. */
+  short = false,
 ): ViewMessage =>
   assistant(
     id,
     [
-      { kind: 'reasoning', text: 'Look at the build script.', state: 'done', at, duration: 900 },
-      { ...readTool, id: `call_${id}`, at: at + 1000 },
+      ...(short
+        ? []
+        : [
+            {
+              kind: 'reasoning' as const,
+              text: 'Look at the build script.',
+              state: 'done' as const,
+              at,
+              duration: 900,
+            },
+            { ...readTool, id: `call_${id}`, at: at + 1000 },
+          ]),
       { kind: 'text', text: answer, state: 'done', at: at + 2000, duration: 3000 },
     ],
     { step },
@@ -382,6 +394,7 @@ export const METRICS: Step[] = [
             cost: 0.001,
           },
           'Fixed.',
+          true,
         ),
         timedStep(
           'msg_5',
@@ -395,6 +408,7 @@ export const METRICS: Step[] = [
             cost: 0,
           },
           'The build passes.',
+          true,
         ),
       ],
     }),

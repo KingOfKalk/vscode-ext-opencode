@@ -1818,6 +1818,37 @@ test.describe('the whole command of a shell card (#138)', () => {
   });
 });
 
+test.describe('times and answer details (issue 203)', () => {
+  test('copying an answer copies the visible text only, and Enter on ⓘ asks for the details', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    const first = FIXTURES.find((fixture) => fixture.name === 'metrics')?.steps[0]?.message;
+    if (!first) throw new Error('no metrics fixture');
+    await chat.send(first);
+    await settle(page);
+    const answer = page.locator('[data-oc-id="chat.assistant-message"]').first();
+    const copied = await answer.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      return selection?.toString() ?? '';
+    });
+    // The time once, as written; no "at 09:41" of a screen reader behind it.
+    expect(copied).toMatch(/Done\s*9\.8 s\s*\d\d:\d\d [AP]M/);
+    expect(copied).not.toMatch(/\bat \d\d:\d\d/);
+    const toggle = answer.locator('[data-oc-id="chat.metrics-toggle"]');
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    const posted = await chat.posted();
+    expect(posted).toContainEqual(
+      expect.objectContaining({ command: 'opencode.chat.toggleBlock', block: 'msg_t2/metrics/0' }),
+    );
+  });
+});
+
 test.describe('pending area layout (#98)', () => {
   for (const viewport of [
     { width: 800, height: 1000 },

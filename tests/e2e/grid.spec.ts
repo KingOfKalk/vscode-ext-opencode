@@ -116,9 +116,14 @@ const PLACES: Place[] = [
   ),
   { id: 'chat.unknown-json', left: { box: 'text', content: 'inside' } },
   { id: 'chat.question-list', left: { box: 'text' } },
-  // The footer of an answer (SPEC-CHAT-15): a row on the text column, its line cut inside it.
+  // The status row of an answer (SPEC-CHAT-15): a row on the text column; the end of every row
+  // (issue 203: status · duration · ⓘ · time) ends on the right text column, the time last.
   { id: 'chat.metrics', left: { box: 'text' }, right: { box: 'text' } },
-  { id: 'chat.metrics-toggle', left: { content: 'text' }, right: { content: 'text' } },
+  { id: 'chat.answer-status', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.row-meta', parent: 'chat.answer-status', right: { box: 'text' } },
+  { id: 'chat.row-meta', parent: 'chat.reasoning-toggle', right: { box: 'text' } },
+  { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
+  { id: 'chat.metrics-details', left: { box: 'text' }, right: { box: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -677,7 +682,7 @@ const CASES: Case[] = [
     'chat.input-row (stack)',
     'chat.context-add-icon',
   ]),
-  fixture('metrics', ['chat.metrics', 'chat.metrics-toggle']),
+  fixture('metrics', ['chat.metrics', 'chat.answer-status', 'chat.metrics-details']),
   fixture('completion', [
     'chat.completion',
     'chat.completion-option-mark',

@@ -23,7 +23,8 @@ import type { TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
-import { AnswerFooter, Stamp, stampDate, stampText, StepTime } from './metrics';
+import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
+import * as fmt from './format';
 import { format } from './state';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
@@ -165,8 +166,13 @@ const SUBAGENT_ICONS: Record<ViewSubagentStatus, string> = {
   interrupted: 'circle-slash',
 };
 
-/** A duration in seconds with two significant digits, in the display language: "0.32 s". */
+/**
+ * A duration in the one format of the chat editor (issue 203): "0.32 s" up to a minute, "1 min 7 s" up to
+ * an hour, "1 h 3 min" beyond. An older host without the metrics strings has "0.32 s" only.
+ */
 function seconds(ms: number, context: PartsContext): string {
+  const metrics = context.strings.metrics;
+  if (metrics) return fmt.duration(ms, context.strings.seconds, metrics, context.language);
   let number: string;
   try {
     number = new Intl.NumberFormat(context.language, { maximumSignificantDigits: 2 }).format(
@@ -247,12 +253,14 @@ function ToolBlock({
   const { subagent } = part;
   const status =
     subagent === undefined ? strings.toolStatus[part.status] : strings.subagentStatus[subagent];
-  // "read src/a.ts, Done, 0.1 s": what the block shows, as one name (SPEC-PLAT-03).
+  const stamp = stampText(part.at, context.language, strings);
+  // "read src/a.ts, Done, 0.1 s, 09:41 AM": what the block shows, as one name (SPEC-PLAT-03); the
+  // date of a time that is not today follows it.
   const label = [
     part.target === undefined ? part.name : `${part.name} ${part.target}`,
     status,
     duration,
-    stampText(part.at, context.language, strings),
+    stamp,
     stampDate(part.at, context.language, strings),
   ]
     .filter((piece) => piece !== undefined)
@@ -272,29 +280,30 @@ function ToolBlock({
           {part.target}
         </span>
       )}
-      <span
-        {...elementProps(
-          'chat.tool-status',
-          subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
-        )}
-        class="oc-tool-status"
-      >
-        {' '}
-        <Codicon
-          id="chat.tool-status-icon"
-          name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
-        />{' '}
-        {status}
-      </span>
-      {duration !== undefined && (
-        <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
-          {' '}
-          {duration}
+      {/* One format at the right end (issue 203): status · duration · time, the time last. */}
+      <RowMeta>
+        <span
+          {...elementProps(
+            'chat.tool-status',
+            subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
+          )}
+          class="oc-tool-status"
+        >
+          <Codicon
+            id="chat.tool-status-icon"
+            name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
+          />{' '}
+          {status}
         </span>
-      )}
-      {/* A space before the time: the visible text then holds "0.04 s 09:41 AM", as the name does. */}
-      {stampText(part.at, context.language, strings) !== undefined && ' '}
-      <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
+        {duration !== undefined && (
+          <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
+            {duration}
+          </span>
+        )}
+        {stamp !== undefined && (
+          <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
+        )}
+      </RowMeta>
     </Disclosure>
   );
   return (
@@ -423,25 +432,31 @@ function PartView({
             gap={part.gap ? strings.gap : undefined}
             links={links}
           />
-          <StepTime
-            // A text OpenCode saved without a time (2.4.x) shows the time of its step, no duration.
-            at={part.at ?? message.step?.created}
-            duration={part.duration}
-            language={context.language}
-            strings={strings}
-          />
         </div>
       );
     case 'reasoning': {
-      // "Thought for 4.2 s" once it ended, "Thought" without a duration (SPEC-CHAT-04).
-      const ended =
-        part.duration === undefined
-          ? strings.thought
-          : format(strings.thoughtFor, seconds(part.duration, context));
-      // The time is read as it is written, after a space (the plain row below reads "at 09:41" too).
+      // "Thought" on the left, "0.8 s · 09:41 AM" on the right (issue 203, SPEC-CHAT-04): the duration
+      // once it ended, the time as it is written (the plain row below reads "at 09:41" too).
+      const ended = strings.thought;
       const date = stampDate(part.at, context.language, strings);
       const stamp = stampText(part.at, context.language, strings);
-      const stamped = stamp !== undefined;
+      const took =
+        part.state === 'streaming' || part.duration === undefined
+          ? undefined
+          : seconds(part.duration, context);
+      const hasMeta = took !== undefined || stamp !== undefined;
+      const meta = (spoken: boolean) => (
+        <RowMeta>
+          {took !== undefined && (
+            <span {...elementProps('chat.step-duration')} class="oc-duration">
+              {took}
+            </span>
+          )}
+          {stamp !== undefined && (
+            <Stamp at={part.at} language={context.language} strings={strings} spoken={spoken} />
+          )}
+        </RowMeta>
+      );
       const head = part.state === 'streaming' ? strings.thinking : ended;
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
@@ -451,8 +466,8 @@ function PartView({
             <StepDot state={REASONING_DOTS[part.state]} />
             <p {...elementProps('chat.reasoning-row')} class="oc-part-label oc-reasoning-row">
               {part.state === 'streaming' ? strings.thinkingNow : ended}
-              {stamped && ' '}
-              <Stamp at={part.at} language={context.language} strings={strings} />
+              {hasMeta && ' '}
+              {meta(true)}
             </p>
           </div>
         );
@@ -475,15 +490,15 @@ function PartView({
               block={block}
               context={context}
               label={
-                stamp === undefined
+                took === undefined && stamp === undefined
                   ? undefined
-                  : [`${head} ${stamp}`, date].filter((piece) => piece !== undefined).join(', ')
+                  : [head, took, stamp, date].filter((piece) => piece !== undefined).join(', ')
               }
             >
               {head}
-              {stamped && ' '}
-              {/* No hidden "at 09:41" in the button: its name is the visible text as it is (Label in Name). */}
-              <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
+              {hasMeta && ' '}
+              {/* No "at 09:41 AM" for a screen reader in the button: its name is the visible text as it is (Label in Name). */}
+              {meta(false)}
             </Disclosure>
           </h3>
           {open && (
@@ -550,6 +565,21 @@ interface MessageViewProps extends MessageProps {
  */
 const continuedBy = (next: ViewMessage | undefined): 'step' | 'tool' | undefined =>
   next?.role !== 'assistant' ? undefined : next.parts?.[0]?.kind === 'tool' ? 'tool' : 'step';
+
+/** How an answer ended, for its status row: as a tool row says it (issue 203). */
+function answerStatus(message: ViewMessage, strings: ChatStrings): AnswerStatus {
+  if (message.error) {
+    return { icon: STATUS_ICONS.error, text: strings.toolStatus.error, state: 'failed' };
+  }
+  if (message.cancelled || message.incomplete) {
+    return {
+      icon: STATUS_ICONS.interrupted,
+      text: strings.toolStatus.interrupted,
+      state: 'interrupted',
+    };
+  }
+  return { icon: STATUS_ICONS.completed, text: strings.toolStatus.completed, state: 'done' };
+}
 
 /**
  * One message (SPEC-PLAT-03): an `article` with its heading. Rendered again only when the message
@@ -646,6 +676,7 @@ export class MessageView extends Component<MessageViewProps> {
         {this.props.footer && (
           <AnswerFooter
             metrics={this.props.footer}
+            status={answerStatus(message, strings)}
             strings={strings}
             language={context.language}
             open={context.expanded.get(blockKey(message.id, 'metrics', 0)) ?? false}

@@ -311,7 +311,7 @@ export interface ChatStrings {
   thinkingNow: string;
   /** "Thought": a reasoning part that ended, its duration unknown. */
   thought: string;
-  /** "Thought for {0}": a reasoning part that ended, {0} its duration ("4.2 s"). */
+  /** "Thought for {0}": no longer shown since issue 203 (the duration is at the right end of the row); still sent for an older webview. */
   thoughtFor: string;
   /** A part of a type the chat editor does not know: "Unknown content: {0}" (SPEC-API-08). */
   unknownPart: string;

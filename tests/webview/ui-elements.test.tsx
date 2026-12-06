@@ -272,6 +272,23 @@ const METRICS: ViewMessage[] = [
     },
   }),
 ];
+/** A failed answer and an interrupted one: the status row says so (issue 203). */
+const FAILED_TURN: ViewMessage[] = [
+  { id: 'msg_m4', role: 'user', text: 'Again.', at: AT + 20_000 },
+  assistant('msg_m5', {
+    parts: [{ kind: 'text', text: 'Half.', state: 'done' }],
+    error: { cause: 'Network failure or timeout', message: 'closed', type: 'provider.transport' },
+    step: { model: 'model-x', created: AT + 20_500, completed: AT + 21_000 },
+  }),
+];
+const STOPPED_TURN: ViewMessage[] = [
+  { id: 'msg_m6', role: 'user', text: 'Stop.', at: AT + 40_000 },
+  assistant('msg_m7', {
+    parts: [{ kind: 'text', text: 'Stopped.', state: 'done' }],
+    cancelled: true,
+    step: { model: 'model-x', created: AT + 40_500, completed: AT + 41_000 },
+  }),
+];
 const STATUSES = ELEMENT_STATES['chat.status'];
 const expand = (block: string): HostMessage => ({
   type: 'run',
@@ -524,6 +541,8 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   }),
   expand('msg_m3/metrics/0'),
+  init({ messages: FAILED_TURN }),
+  init({ messages: STOPPED_TURN }),
   // The same without the limit of the model: "context n/a".
   {
     type: 'patch',

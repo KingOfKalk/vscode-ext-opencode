@@ -1764,7 +1764,7 @@ const approval: Fixture = {
 /** 09:41:03 UTC on 6 December 2026. */
 const METRICS_AT = Date.UTC(2026, 11, 6, 9, 41, 3);
 
-/** Opens the footer of the last answer, through the host, as a click does. */
+/** Opens the metrics of the last answer, through the host, as a click on ⓘ does. */
 async function expandFooter(page: Page): Promise<void> {
   const toggle = page.locator('[data-oc-id="chat.metrics-toggle"]').last();
   const block = await toggle.getAttribute('data-block');
@@ -1800,8 +1800,8 @@ const metricsStep = (
 });
 
 /**
- * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
- * FR-CHAT-23): a footer collapsed and expanded, two models, a name and numbers that do not fit the
+ * The clock times, the status row of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+ * FR-CHAT-23): a status row with its details closed and open, two models, a name and numbers that do not fit the
  * line, the usage with and without the limit of the model, and an answer still being written.
  */
 const metrics: Fixture = {
@@ -1846,6 +1846,47 @@ const metrics: Fixture = {
             },
             'Fixed.',
           ),
+        ],
+      }),
+    },
+    {
+      label: 'a failed answer and an interrupted one: the status row says so',
+      message: patch({
+        messages: [
+          { id: 'msg_f1', role: 'user', text: 'Try again.', at: METRICS_AT + 120_000 },
+          {
+            ...metricsStep(
+              'msg_f2',
+              METRICS_AT + 120_500,
+              {
+                model: 'claude-sonnet-4',
+                created: METRICS_AT + 120_100,
+                completed: METRICS_AT + 121_000,
+              },
+              'Half an answer.',
+            ),
+            error: {
+              cause: 'Network failure or timeout',
+              message: 'closed',
+              type: 'provider.transport',
+            },
+          },
+          { id: 'msg_f3', role: 'user', text: 'Stop.', at: METRICS_AT + 180_000 },
+          {
+            ...metricsStep(
+              'msg_f4',
+              METRICS_AT + 180_500,
+              {
+                model: 'claude-sonnet-4',
+                created: METRICS_AT + 180_100,
+                completed: METRICS_AT + 181_000,
+                tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 5, cacheWrite: 1 },
+                cost: 0.001,
+              },
+              'Stopped.',
+            ),
+            cancelled: true,
+          },
         ],
       }),
     },
@@ -1904,7 +1945,7 @@ const metrics: Fixture = {
       }),
     },
     {
-      label: 'an answer still being written: no footer yet',
+      label: 'an answer still being written: no status row yet',
       message: patch({
         session: session({ ...WORKING }),
         messages: [

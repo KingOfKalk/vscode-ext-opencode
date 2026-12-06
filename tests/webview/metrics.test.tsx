@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPEC-CHAT-14, SPEC-CHAT-15, FR-CHAT-23: the clock times, the footer of an answer and the usage
 // indicator as a user and a screen reader get them, driven by host messages, queried by role first.
-import { act, fireEvent, screen, within } from '@testing-library/preact';
+import { act, fireEvent, screen } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   HostMessage,
@@ -137,7 +137,13 @@ describe('metrics, clock times and the usage indicator', () => {
   });
 
   describe('clock times (FR-CHAT-23)', () => {
-    it('shows "09:41 AM" right of a user message and answer step, read as "at 09:41 AM", with the full time on hover', async () => {
+    /** The pieces of the end of a row, in order,. */
+    const pieces = (row: Element | null | undefined) =>
+      Array.from(row?.querySelectorAll('[data-oc-id="chat.row-meta"] > *') ?? []).map((node) =>
+        node.getAttribute('data-oc-id'),
+      );
+
+    it('shows "09:41 AM" right of a user message and at the end of an answer, read as "at 09:41 AM", with the full time on hover', async () => {
       await show([
         user('msg_u', AT),
         answer('msg_a', {
@@ -146,38 +152,37 @@ describe('metrics, clock times and the usage indicator', () => {
         }),
       ]);
       const stamps = byID('chat.time');
+      // The user message and the status row of the answer; the text has none of its own.
       expect(stamps).toHaveLength(2);
       for (const stamp of stamps) {
         expect(stamp.tagName).toBe('TIME');
-        expect(stamp.getAttribute('datetime')).toMatch(/^2026-12-06T09:41:0[34]\.000Z$/);
+        expect(stamp.getAttribute('datetime')).toMatch(/^2026-12-06T09:41:0[38]\.000Z$/);
         expect(stamp.querySelector('[data-oc-id="chat.time-text"]')?.getAttribute('title')).toMatch(
-          /Dec 6, 2026.*9:41:0[34]\sAM/,
+          /Dec 6, 2026.*9:41:0[38]\sAM/,
         );
         expect(stamp.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:41 AM');
-        expect(stamp.querySelector('[aria-hidden="true"]')).not.toBeNull();
-        expect(stamp.querySelector('[data-oc-id="chat.time-spoken"]')?.textContent).toBe(
-          'at 09:41 AM',
-        );
+        // One text node, no hidden text: the spoken form is its name.
+        expect(stamp.textContent).toBe('09:41 AM');
+        expect(stamp.getAttribute('aria-label')).toBe('at 09:41 AM');
       }
-      // The duration sits next to the time of the answer step.
-      const step = byID('chat.step-time')[0] as HTMLElement;
-      expect(within(step).getByText('4 s')).toBeTruthy();
+      expect(byID('chat.time-spoken')).toHaveLength(0);
+      expect(byID('chat.step-time')).toHaveLength(0);
     });
 
     it('writes the time as the display language does: 24 hours in German, read as "um 09:41 Uhr"', async () => {
       await show([user('msg_u', AT)], { language: 'de' });
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
-      expect(byID('chat.time-spoken')[0]?.textContent).toBe('um 09:41 Uhr');
+      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('um 09:41 Uhr');
       expect(byID('chat.time-text')[0]?.getAttribute('title')).toMatch(/06\.12\.2026, 09:41:03/);
     });
 
-    it('a turn across midnight: each step shows its own clock time', async () => {
+    it('a turn across midnight: each time is its own clock time, the duration the difference', async () => {
       const before = Date.UTC(2026, 11, 6, 23, 59, 50);
       const after = Date.UTC(2026, 11, 7, 0, 0, 10);
       await show([
         user('msg_u', before),
         answer('msg_a', {
-          parts: [text('Late', { at: after, duration: 20_000 })],
+          parts: [text('Late')],
           step: { created: before, completed: after },
         }),
       ]);
@@ -186,6 +191,7 @@ describe('metrics, clock times and the usage indicator', () => {
         '12:00 AM',
       ]);
       expect(byID('chat.time-text')[1]?.getAttribute('title')).toMatch(/Dec 7, 2026/);
+      expect(byID('chat.step-duration')[0]?.textContent).toBe('20 s');
     });
 
     it('0: shows no time without one, and none for a value that is no date', async () => {
@@ -193,13 +199,14 @@ describe('metrics, clock times and the usage indicator', () => {
         user('msg_u'),
         answer('msg_a', {
           parts: [text('x', { at: Number.NaN }), text('y', { at: 8.64e15 + 1 })],
+          step: { completed: Number.NaN },
         }),
       ]);
       expect(byID('chat.time')).toHaveLength(0);
-      expect(byID('chat.step-time')).toHaveLength(0);
+      expect(byID('chat.metrics')).toHaveLength(0);
     });
 
-    it('an older host sends no strings: no time, no footer, no indicator', async () => {
+    it('an older host sends no strings: no time, no status row, no indicator', async () => {
       await show(
         [
           user('msg_u', AT),
@@ -214,7 +221,7 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(byID('chat.usage')).toHaveLength(0);
     });
 
-    it('the time of a tool call is part of its name, the stamp is inside when it is open', async () => {
+    it('a tool row ends in "Done · 0.12 s · 09:41 AM", the time last; its name has the same figures', async () => {
       await show([
         answer('msg_a', {
           parts: [
@@ -233,24 +240,61 @@ describe('metrics, clock times and the usage indicator', () => {
           ],
         }),
       ]);
-      const button = screen.getByRole('button', { name: /read.*09:41 AM/i });
+      const button = screen.getByRole('button', { name: 'read a.ts, Done, 0.12 s, 09:41 AM' });
       expect(button.getAttribute('aria-expanded')).toBe('false');
+      const meta = byID('chat.row-meta')[0] as HTMLElement;
+      expect(meta.textContent?.replace(/\s+/g, ' ').trim()).toBe('Done 0.12 s 09:41 AM');
+      expect(pieces(button)).toEqual(['chat.tool-status', 'chat.tool-duration', 'chat.time']);
+      expect(byID('chat.time')).toHaveLength(1);
+      // Inside the button its name says it: no extra "at 09:41 AM".
+      expect(byID('chat.time')[0]?.hasAttribute('aria-label')).toBe(false);
       await click(button);
       expect(byID('chat.time')).toHaveLength(1);
     });
 
-    it('a thought with a time: the name of its button holds the visible text as it is (Label in Name)', async () => {
+    it('a duration is written in the one format: 63 s is "1 min 3 s" in a tool row, as in the answer', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [
+            {
+              kind: 'tool',
+              id: 'call_1',
+              name: 'subagent',
+              status: 'completed',
+              icon: 'tools',
+              input: '{}',
+              duration: 63_000,
+              at: AT,
+            },
+          ],
+        }),
+      ]);
+      expect(byID('chat.tool-duration')[0]?.textContent).toBe('1 min 3 s');
+    });
+
+    it('a thought: "Thought" on the left, "0.9 s · 09:41 AM" on the right; its name holds the same words (Label in Name)', async () => {
       await show([
         answer('msg_a', {
           parts: [{ kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 900 }],
         }),
       ]);
       const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
-      const visible = toggle.textContent;
-      expect(visible).toBe('Thought for 0.9 s 09:41 AM');
+      expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thought 0.9 s 09:41 AM');
+      expect(pieces(toggle)).toEqual(['chat.step-duration', 'chat.time']);
       // No hidden "at 09:41 AM" in the button: the name would read "…0.9 s at 09:41 AM".
-      expect(toggle.querySelector('[data-oc-id="chat.time-spoken"]')).toBeNull();
-      expect(screen.getByRole('button', { name: visible })).toBe(toggle);
+      expect(toggle.querySelector('[aria-label]')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Thought, 0.9 s, 09:41 AM' })).toBe(toggle);
+    });
+
+    it('a thought that streams shows its time and no duration', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: 'Look.', state: 'streaming', at: AT }],
+        }),
+      ]);
+      const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
+      expect(pieces(toggle)).toEqual(['chat.time']);
+      expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thinking 09:41 AM');
     });
 
     it('a thought of another day is read with its date, the visible text stays the time', async () => {
@@ -261,56 +305,95 @@ describe('metrics, clock times and the usage indicator', () => {
         }),
       ]);
       const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
-      expect(toggle.textContent).toBe('Thought for 0.9 s 09:41 AM');
-      const name = screen.getByRole('button', { name: /^Thought for 0\.9 s 09:41 AM/ });
-      expect(name).toBe(toggle);
-      expect(toggle.getAttribute('aria-label')).toBe('Thought for 0.9 s 09:41 AM, on Dec 6, 2026');
+      expect(toggle.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thought 0.9 s 09:41 AM');
+      expect(toggle.getAttribute('aria-label')).toBe('Thought, 0.9 s, 09:41 AM, on Dec 6, 2026');
+    });
+
+    it('a thought without text is a plain row with the same end', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: '', state: 'done', at: AT, duration: 800 }],
+        }),
+      ]);
+      const row = byID('chat.reasoning-row')[0] as HTMLElement;
+      expect(row.textContent?.replace(/\s+/g, ' ').trim()).toBe('Thought 0.8 s 09:41 AM');
+      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('at 09:41 AM');
     });
 
     it('the spoken time of another day has its date, in English and German; today it has none', async () => {
       await show([user('msg_u', AT)]);
-      expect(byID('chat.time-spoken')[0]?.textContent).toBe('at 09:41 AM');
+      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('at 09:41 AM');
       stop?.();
       root.replaceChildren();
       vi.setSystemTime(AT + 2 * 86_400_000);
       await show([user('msg_u', AT)]);
-      expect(byID('chat.time-spoken')[0]?.textContent).toBe('on Dec 6, 2026 at 09:41 AM');
+      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('on Dec 6, 2026 at 09:41 AM');
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41 AM');
       stop?.();
       root.replaceChildren();
       await show([user('msg_u', AT)], { language: 'de' });
-      expect(byID('chat.time-spoken')[0]?.textContent).toBe('am 06.12.2026 um 09:41 Uhr');
+      expect(byID('chat.time')[0]?.getAttribute('aria-label')).toBe('am 06.12.2026 um 09:41 Uhr');
       expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
     });
 
-    it('a text without a time (OpenCode 2.4.x saves none) shows the time of its step, no duration', async () => {
+    it('a text has no time or duration of its own, saved with one or not', async () => {
       await show([
         user('msg_u', AT),
-        answer('msg_a', { step: { created: AT + 60_000 }, parts: [text('Saved text')] }),
+        answer('msg_a', {
+          step: { created: AT + 60_000 },
+          parts: [text('Hello', { at: AT + 120_000, duration: 4000 }), text('Saved text')],
+        }),
       ]);
-      const line = byID('chat.step-time')[0] as HTMLElement;
-      expect(line.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:42 AM');
-      expect(byID('chat.step-duration')).toHaveLength(0);
-    });
-
-    it('a text without a time and a step without one: no time line', async () => {
-      await show([user('msg_u'), answer('msg_a', { parts: [text('Saved text')] })]);
+      const texts = byID('chat.text-part');
+      expect(texts).toHaveLength(2);
+      for (const part of texts) {
+        expect(part.querySelector('[data-oc-id="chat.time"]')).toBeNull();
+        expect(part.querySelector('[data-oc-id="chat.step-duration"]')).toBeNull();
+      }
+      // The user message only; the answer has no known end, so no status row.
+      expect(byID('chat.time')).toHaveLength(1);
       expect(byID('chat.step-time')).toHaveLength(0);
     });
 
-    it('a text with its own time keeps it, not the time of its step', async () => {
+    it('copying an answer copies what is visible: no screen-reader text of the times', async () => {
       await show([
+        user('msg_u', AT),
         answer('msg_a', {
-          step: { created: AT },
-          parts: [text('Hello', { at: AT + 120_000, duration: 4000 })],
+          step: { model: 'm', created: AT, completed: AT + 67_000, tokens: TOKENS },
+          parts: [
+            { kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 800 },
+            {
+              kind: 'tool',
+              id: 'call_1',
+              name: 'read',
+              status: 'completed',
+              icon: 'file',
+              target: 'a.ts',
+              input: '{}',
+              duration: 120,
+              at: AT,
+            },
+            text('Hello'),
+          ],
         }),
       ]);
-      expect(byID('chat.time-text')[0]?.textContent).toBe('09:43 AM');
-      expect(byID('chat.step-duration')[0]?.textContent).toBe('4 s');
+      const article = root.querySelectorAll('article')[1];
+      if (!article) throw new Error('no answer');
+      const range = document.createRange();
+      range.selectNodeContents(article);
+      const copied = range.toString().replace(/\s+/g, ' ');
+      expect(copied).toContain('Done 1 min 7 s');
+
+      // "09:41 AMat 09:41 AM" was the sound of the time twice.
+      expect(copied).not.toMatch(/\bat \d/);
+      expect(copied.match(/09:41 AM/g)).toHaveLength(2);
+      expect(copied).toContain('09:42 AM');
+      for (const stamp of byID('chat.time')) expect(stamp.textContent).toMatch(/^09:4[12] AM$/);
+      expect(root.querySelectorAll('time .oc-visually-hidden')).toHaveLength(0);
     });
   });
 
-  describe('the footer of an answer (SPEC-CHAT-15)', () => {
+  describe('the status row of an answer (SPEC-CHAT-15)', () => {
     const first = (extra: Partial<ViewMessage> = {}) =>
       answer('msg_a', {
         step: {
@@ -323,13 +406,33 @@ describe('metrics, clock times and the usage indicator', () => {
         },
         ...extra,
       });
+    /** What the row shows, ⓘ written as "ⓘ" (an icon has no text). */
+    const rowText = () => {
+      const row = byID('chat.answer-status')[0]?.cloneNode(true) as HTMLElement | undefined;
+      row?.querySelector('[data-oc-id="chat.metrics-toggle"]')?.replaceChildren('ⓘ');
+      return row?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    };
 
-    it('shows a muted line under the answer and expands it to the figures (AC-1)', async () => {
+    it('ends the answer with "Done · 9.8 s · ⓘ · 09:41 AM", the time last, and opens the figures as a panel (AC-1)', async () => {
       await show([user('msg_u', AT), first()]);
       const toggle = byID('chat.metrics-toggle')[0] as HTMLElement;
-      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
-        'mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s',
-      );
+      expect(rowText()).toBe('Done 9.8 s ⓘ 09:41 AM');
+      expect(
+        Array.from(
+          byID('chat.answer-status')[0]?.querySelectorAll('[data-oc-id="chat.row-meta"] > *') ?? [],
+        )
+          .map((node) => node.getAttribute('data-oc-id'))
+          .filter((id) => id !== null),
+      ).toEqual([
+        'chat.answer-status-text',
+        'chat.step-duration',
+        'chat.metrics-toggle',
+        'chat.time',
+      ]);
+      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('done');
+      expect(byID('chat.metrics-line')).toHaveLength(0);
+      expect(toggle.tagName).toBe('BUTTON');
+      expect(toggle.getAttribute('aria-label')).toBe('Answer metrics');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(byID('chat.metrics-details')).toHaveLength(0);
       await click(toggle);
@@ -342,6 +445,7 @@ describe('metrics, clock times and the usage indicator', () => {
         },
       ]);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(toggle.getAttribute('aria-controls')).toBe(byID('chat.metrics-details')[0]?.id);
       const labels = byID('chat.metrics-label').map((node) => node.textContent);
       expect(labels).toEqual([
         'Model',
@@ -370,29 +474,12 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(byID('chat.metrics-details')).toHaveLength(0);
     });
 
-    it('is announced once: the group has the name, the button the figures, which hold its visible line (Label in Name)', async () => {
-      await show([user('msg_u', AT), first()]);
-      const group = screen.getByRole('group', { name: 'Answer metrics' });
-      const toggle = byID('chat.metrics-toggle')[0] as HTMLElement;
-      expect(group.contains(toggle)).toBe(true);
-      const visible = byID('chat.metrics-line')[0]?.textContent ?? '';
-      expect(toggle.getAttribute('aria-label')).toBe(
-        `${visible}. Time to first output 1.2 s, Total response time 9.8 s`,
-      );
-      expect(toggle.getAttribute('aria-label')).not.toContain('Answer metrics');
-      expect(within(group).getByRole('button', { name: (name) => name.startsWith(visible) })).toBe(
-        toggle,
-      );
-    });
-
-    it('the German footer reads in German, with decimal commas', async () => {
+    it('the German row reads in German, with decimal commas, and the time in 24 hours', async () => {
       await show([user('msg_u', AT), first()], { language: 'de' });
-      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
-        'mistral-large · 2,1k Eingabe · 380 Ausgabe · 0,004\u00a0$ · 1,2 s / 9,8 s',
-      );
+      expect(rowText()).toBe(`${DE['Done'] ?? ''} 9,8 s ⓘ 09:41`);
     });
 
-    it('n: 50 steps, a switch of the model and the sums in one footer under the last step', async () => {
+    it('n: 50 steps, a switch of the model and the sums in one row under the last step', async () => {
       const steps = Array.from({ length: 50 }, (_, index) =>
         answer(`s${String(index)}`, {
           step: {
@@ -406,36 +493,97 @@ describe('metrics, clock times and the usage indicator', () => {
       );
       await show([user('msg_u', AT), ...steps]);
       expect(byID('chat.metrics')).toHaveLength(1);
-      expect(byID('chat.metrics-line')[0]?.textContent).toBe(
-        'small, large · 50B in · 19k out · $50.00 · 1 min 0 s',
-      );
+      expect(rowText()).toBe('Done 1 min 0 s ⓘ 09:42 AM');
       await click(byID('chat.metrics-toggle')[0] as HTMLElement);
       expect(byID('chat.metrics-label')[0]?.textContent).toBe('Models');
       expect(byID('chat.metrics-steps')[0]?.textContent).toBe('50 answer steps');
+      expect(byID('chat.metrics-value')[0]?.textContent).toBe('small, large');
       expect(byID('chat.metrics-value')[1]?.textContent).toBe('50,000,000,000');
+      expect(byID('chat.metrics-value')[6]?.textContent).toBe('$50.00');
     });
 
-    it('cost 0 is shown beside tokens, unknown cost is left out, and a step with nothing known has no footer', async () => {
+    it('a duration of 1 min 7 s and one of over an hour read in the one format', async () => {
+      await show([
+        user('msg_u', AT),
+        answer('msg_a', { step: { created: AT, completed: AT + 67_000 } }),
+        user('msg_u2', AT + 100_000),
+        answer('msg_b', { step: { created: AT + 100_000, completed: AT + 100_000 + 3_780_000 } }),
+      ]);
+      const durations = byID('chat.step-duration').map((node) => node.textContent);
+      expect(durations).toEqual(['1 min 7 s', '1 h 3 min']);
+    });
+
+    it('the cost shows only when above 0: a free model and an unknown cost have no Cost row', async () => {
       await show([user('msg_u', AT), first({ step: { model: 'free', tokens: TOKENS, cost: 0 } })]);
-      expect(byID('chat.metrics-line')[0]?.textContent).toBe('free · 2.1k in · 380 out · $0.00');
+      await click(byID('chat.metrics-toggle')[0] as HTMLElement);
+      expect(byID('chat.metrics-label').map((node) => node.textContent)).not.toContain('Cost');
+      expect(byID('chat.metrics-label').map((node) => node.textContent)).toContain('Input tokens');
       await patch([first({ step: { model: 'free', tokens: TOKENS } })]);
-      expect(byID('chat.metrics-line')[0]?.textContent).toBe('free · 2.1k in · 380 out');
+      expect(byID('chat.metrics-label').map((node) => node.textContent)).not.toContain('Cost');
+      await patch([first({ step: { model: 'paid', tokens: TOKENS, cost: 0.0001 } })]);
+      expect(byID('chat.metrics-label').map((node) => node.textContent)).toContain('Cost');
+      // A step that knows nothing has no row at all.
       await patch([first({ step: {} })]);
       expect(byID('chat.metrics')).toHaveLength(0);
     });
 
-    it('waits while the session works, and appears when it is idle', async () => {
+    it('a step without times: the row has the status and ⓘ, no duration, no time', async () => {
+      await show([user('msg_u', AT), first({ step: { model: 'm', tokens: TOKENS } })]);
+      expect(rowText()).toBe('Done ⓘ');
+      expect(byID('chat.metrics-toggle')).toHaveLength(1);
+      expect(byID('chat.step-duration')).toHaveLength(0);
+      expect(byID('chat.time')).toHaveLength(1 /* the user message */);
+    });
+
+    it('without the user message (an older page not loaded) the row has the time and no duration', async () => {
+      await show([first()]);
+      expect(rowText()).toBe('Done ⓘ 09:41 AM');
+    });
+
+    it('failed, cancelled and incomplete answers say so in the row', async () => {
+      await show([
+        user('msg_u', AT),
+        first({ error: { cause: 'Network failure', message: 'x', type: 'provider.transport' } }),
+      ]);
+      expect(rowText()).toBe('Failed 9.8 s ⓘ 09:41 AM');
+      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('failed');
+      await patch([first({ cancelled: true })]);
+      expect(rowText()).toBe('Interrupted 9.8 s ⓘ 09:41 AM');
+      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('interrupted');
+      await patch([first({ incomplete: true })]);
+      expect(byID('chat.answer-status')[0]?.getAttribute('data-oc-state')).toBe('interrupted');
+    });
+
+    it('an answer that still runs has no row, so no ⓘ; it appears when the session is idle', async () => {
       await show([user('msg_u', AT), first()], { session: session(undefined, true) });
       expect(byID('chat.metrics')).toHaveLength(0);
+      expect(byID('chat.metrics-toggle')).toHaveLength(0);
       await host({
         type: 'patch',
         protocol: PROTOCOL,
         session: session(undefined),
       });
       expect(byID('chat.metrics')).toHaveLength(1);
+      expect(byID('chat.metrics-toggle')).toHaveLength(1);
     });
 
-    it('no answer yet: a lone user message has no footer', async () => {
+    it('a step that still streams has no row, an earlier answer keeps its own', async () => {
+      await show(
+        [
+          user('msg_u', AT),
+          first(),
+          user('msg_u2', AT + 20_000),
+          answer('msg_b', { streaming: true, step: { created: AT + 20_000 } }),
+        ],
+        { session: session(undefined, true) },
+      );
+      expect(byID('chat.metrics')).toHaveLength(1);
+      expect(byID('chat.metrics')[0]?.closest('article')?.getAttribute('data-message-id')).toBe(
+        'msg_a',
+      );
+    });
+
+    it('0: no answer yet, a lone user message has no row', async () => {
       await show([user('msg_u', AT)]);
       expect(byID('chat.metrics')).toHaveLength(0);
     });

@@ -1,9 +1,8 @@
 /*
- * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
- * FR-CHAT-23). A time is muted small text: in the empty line above the box of a user message, at
- * the right end of its row in a tool call or Thinking, and in a line of its own under an answer
- * text, beside its duration. The footer is one muted line under the last step of an answer, a
- * button that expands it. The usage indicator sits in the input toolbar before Send.
+ * The clock times, the status row of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+ * FR-CHAT-23). A time is muted small text: in the empty line above the box of a user message and at
+ * the right end of the row of a tool call, Thinking and an answer (.oc-row-meta). The usage
+ * indicator sits in the input toolbar before Send.
  */
 
 .oc-time {
@@ -27,20 +26,25 @@
   }
 }
 
-/* A row of a tool call or Thinking: the time ends it, after the status and the duration. */
-.oc-reasoning .oc-disclosure > .oc-time,
-.oc-reasoning-row > .oc-time {
-  margin-left: auto;
-}
-
-/* An answer text: the time and the duration in a line under it, at the end of the text column. */
-.oc-markdown > .oc-step-time {
-  display: flex;
+/*
+ * The end of a row (issue 203): status icon · duration · (ⓘ) · time, right-aligned, the time last, so all
+ * times end on one edge: in a tool call, Thinking and the status row of an answer.
+ */
+.oc-row-meta {
+  display: inline-flex;
+  flex: none;
   gap: var(--oc-control-gap);
-  justify-content: flex-end;
-  margin: 0;
+  align-items: center;
+  margin-left: auto;
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+}
+
+/* The "·" between two pieces: generated content with an empty alternative text. */
+.oc-row-meta > * + *::before {
+  margin-right: var(--oc-control-gap);
+  content: '·' / '';
 }
 
 .oc-duration {
@@ -48,29 +52,51 @@
 }
 
 /*
- * The footer of an answer: one line under the last step, on the text column, a button like the
- * rows of the tool calls. The line is cut with "…", never wider than the page.
+ * The status row at the end of an answer, on the text column: as high as a row of a tool call, its
+ * end the same as theirs. Failed and interrupted take the colours of a tool row's status.
  */
 .oc-metrics {
   min-width: 0;
   margin-top: var(--oc-inner-gap);
 }
 
+.oc-answer-status {
+  display: flex;
+  align-items: center;
+  min-height: var(--oc-row-height);
+}
+
+.oc-answer-status-text {
+  display: inline-flex;
+  gap: var(--oc-control-gap-tight);
+  align-items: center;
+}
+
+.oc-answer-status[data-oc-state='failed'] .oc-answer-status-text {
+  color: var(--vscode-list-errorForeground, var(--vscode-errorForeground));
+}
+
+/* ⓘ: the icon button of the row. Its "·" sits in the gap before it, outside its hover and focus ring. */
 .oc-metrics-toggle {
-  font-size: var(--oc-font-size-small);
+  position: relative;
+  flex: none;
+
+  &::before {
+    position: absolute;
+    right: 100%;
+    margin-right: 0;
+  }
 }
 
-.oc-metrics-line {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* Expanded: the figures as a list of labels and values, one unit below the line. */
+/*
+ * Expanded: the figures as a panel under the row, a box on the text column with a list of labels
+ * and values, one unit in.
+ */
 .oc-metrics-details {
   margin-top: var(--oc-inner-gap);
+  padding: var(--oc-box-padding-in-border);
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
 }

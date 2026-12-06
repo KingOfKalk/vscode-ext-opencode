@@ -292,6 +292,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
       cost: 0.004,
       firstOutput: 1200,
       total: 9800,
+      endedAt: 10_800,
       steps: 1,
     });
   });
@@ -304,7 +305,13 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     ]);
     expect(metrics?.tokens).toMatchObject({ input: 60, output: 6 });
     expect(metrics?.cost).toBeCloseTo(0.6);
-    expect(metrics).toMatchObject({ firstOutput: 500, total: 3000, steps: 3, models: ['m'] });
+    expect(metrics).toMatchObject({
+      firstOutput: 500,
+      total: 3000,
+      endedAt: 4000,
+      steps: 3,
+      models: ['m'],
+    });
   });
 
   it('very large: 50 steps and 10⁹ tokens each', () => {
@@ -319,7 +326,13 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     );
     const metrics = turnMetrics(user(1000), steps);
     expect(metrics?.tokens?.input).toBe(50_000_000_000);
-    expect(metrics).toMatchObject({ cost: 50, steps: 50, models: ['a', 'b'], total: 2049 });
+    expect(metrics).toMatchObject({
+      cost: 50,
+      steps: 50,
+      models: ['a', 'b'],
+      total: 2049,
+      endedAt: 3049,
+    });
   });
 
   it('a model switched in the middle of the turn lists both, in the order they answered', () => {
@@ -331,8 +344,8 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     expect(metrics?.models).toEqual(['small', 'large']);
   });
 
-  it('cost 0 is shown beside tokens, cost unknown is left out, a cost without tokens stays', () => {
-    expect(turnMetrics(user(1000), [step('a', { tokens: T(5), cost: 0 })])?.cost).toBe(0);
+  it('the cost shows only when above 0: a free model and an unknown cost have none (issue 203)', () => {
+    expect(turnMetrics(user(1000), [step('a', { tokens: T(5), cost: 0 })])?.cost).toBeUndefined();
     expect(turnMetrics(user(1000), [step('a', { tokens: T(5) })])?.cost).toBeUndefined();
     expect(
       turnMetrics(user(1000), [step('a', { cost: 0, completed: 2000 })])?.cost,
@@ -345,7 +358,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
 
   it('has no times without the message of the user (an older page not loaded), and never a negative one', () => {
     const steps = [step('a', { model: 'm', firstToken: 2000, completed: 3000 })];
-    expect(turnMetrics(undefined, steps)).toEqual({ models: ['m'], steps: 1 });
+    expect(turnMetrics(undefined, steps)).toEqual({ models: ['m'], endedAt: 3000, steps: 1 });
     // A clock that went back.
     expect(turnMetrics(user(9000), steps)).toMatchObject({ firstOutput: 0, total: 0 });
     expect(turnMetrics(user(1000), [step('a', { firstToken: Number.NaN })])).toBeUndefined();
