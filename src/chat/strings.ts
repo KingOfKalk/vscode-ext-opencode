@@ -67,6 +67,8 @@ export function chatStrings(t: Translate): ChatStrings {
     stop: t('Stop'),
     stopping: t('Stopping...'),
     compacting: t('Compacting...'),
+    compacted: t('Compacted.'),
+    notCompacted: t('Not compacted.'),
     sessionActions: t('Session actions'),
     subagentWorking: t('1 subagent is working'),
     subagentsWorking: t('{0} subagents are working', '{0}'),

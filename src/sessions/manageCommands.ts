@@ -7,8 +7,16 @@ import type { ActionOutcome } from '../chat/actions';
 import { COMMANDS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { SessionRow } from '../ui/sessionRows';
+import { notifyText } from '../ui/safeText';
 import { escapeCodicons } from './commands';
-import { checkTitle, MAX_TITLE_LENGTH, type SessionManager, type SessionPlan } from './manage';
+import {
+  checkTitle,
+  cleanTitle,
+  MAX_TITLE_LENGTH,
+  SHOWN_TITLE_LENGTH,
+  type SessionManager,
+  type SessionPlan,
+} from './manage';
 
 const t = vscode.l10n.t;
 
@@ -140,6 +148,8 @@ async function rename(deps: ManageCommandDeps, target: unknown): Promise<void> {
   });
   // Escape: nothing changes.
   if (input === undefined) return;
+  // An untouched title sends nothing: it could undo a rename made in the TUI while the box was open.
+  if (cleanTitle(input) === cleanTitle(value)) return;
   const outcome = await deps.manager.rename(id, input);
   if (outcome.ok) deps.logger.info('Renamed a session');
   else void vscode.window.showErrorMessage(outcome.error);
@@ -159,6 +169,17 @@ function deleteDetail(plan: SessionPlan): string {
   return plan.busy ? `${detail}\n\n${t('The session is working. It is stopped first.')}` : detail;
 }
 
+/** The delete modal of a plan: whether the user confirmed. */
+async function confirmDelete(plan: SessionPlan): Promise<boolean> {
+  const label = plan.busy ? t('Stop and Delete') : t('Delete');
+  const answer = await vscode.window.showWarningMessage(
+    t('Delete the session "{0}"?', plan.title),
+    { modal: true, detail: deleteDetail(plan) },
+    label,
+  );
+  return answer === label;
+}
+
 /**
  * SPEC-SES-02 Delete (FR-SES-11): a modal that names the title and the number of child sessions;
  * "Stop and Delete" while the session works (decision 7.2). The chat editors of the session and of
@@ -167,18 +188,23 @@ function deleteDetail(plan: SessionPlan): string {
 async function remove(deps: ManageCommandDeps, target: unknown): Promise<void> {
   const id = await targetOf(deps, target, t('Select a session to delete'));
   if (id === undefined) return;
-  const plan = deps.manager.plan(id);
+  let plan = deps.manager.plan(id);
   if (plan === undefined) {
     gone();
     return;
   }
-  const label = plan.busy ? t('Stop and Delete') : t('Delete');
-  const answer = await vscode.window.showWarningMessage(
-    t('Delete the session "{0}"?', plan.title),
-    { modal: true, detail: deleteDetail(plan) },
-    label,
-  );
-  if (answer !== label) return;
+  if (!(await confirmDelete(plan))) return;
+  // The modal may have stood open for a while: a session that began to work or got other child
+  // sessions meanwhile is asked about once more, with the numbers as they are now.
+  const now = deps.manager.plan(id);
+  if (now === undefined) {
+    gone();
+    return;
+  }
+  if (now.busy !== plan.busy || now.children !== plan.children) {
+    plan = now;
+    if (!(await confirmDelete(plan))) return;
+  }
   const outcome = await deps.manager.delete(id);
   if (!outcome.ok) {
     void vscode.window.showErrorMessage(outcome.error);
@@ -213,7 +239,8 @@ async function compact(deps: ManageCommandDeps, target: unknown): Promise<void> 
   const outcome = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: t('Compacting "{0}"...', plan.title),
+      // A title is text from outside: no link, no icon, no hidden character in the Notification.
+      title: t('Compacting "{0}"...', notifyText(plan.title, SHOWN_TITLE_LENGTH)),
     },
     () => deps.compact(id),
   );

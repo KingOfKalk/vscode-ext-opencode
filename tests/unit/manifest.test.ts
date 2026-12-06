@@ -247,14 +247,14 @@ describe('commands', () => {
       {
         command: COMMANDS.sessionRename,
         key: 'f2',
-        when: `focusedView == ${VIEWS.sessions}`,
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
         args: { selected: true },
       },
       {
         command: COMMANDS.sessionDelete,
         key: 'delete',
         mac: 'cmd+backspace',
-        when: `focusedView == ${VIEWS.sessions}`,
+        when: `focusedView == ${VIEWS.sessions} && listFocus && !inputFocus`,
         args: { selected: true },
       },
     ]);

@@ -528,7 +528,7 @@ describe('ChatActionRunner', () => {
     await vi.advanceTimersByTimeAsync(COMPACTION_TIMEOUT_MS);
     expect(await outcome).toEqual({
       ok: false,
-      error: 'The session was not compacted, so the message was not sent again.',
+      error: 'Compaction is taking long; it goes on in OpenCode.',
     });
     expect(calls).toEqual([['compact', 'ses_a']]);
   });
@@ -625,7 +625,7 @@ describe('ChatActionRunner', () => {
       });
       expect(await actions.send('ses_a', 'Meanwhile')).toEqual({
         ok: false,
-        error: 'A message to this session is already on its way.',
+        error: 'A compaction of this session is already on its way.',
       });
       store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
       store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
@@ -638,7 +638,44 @@ describe('ChatActionRunner', () => {
       history();
       const outcome = actions.compact('ses_a');
       await vi.advanceTimersByTimeAsync(COMPACTION_TIMEOUT_MS);
-      expect(await outcome).toEqual({ ok: false, error: 'The session was not compacted.' });
+      // Its own outcome, not "not compacted": the compaction may still end well in OpenCode.
+      expect(await outcome).toEqual({
+        ok: false,
+        error: 'Compaction is taking long; it goes on in OpenCode.',
+      });
+      // The wait is over: the next Compact is not refused as "already on its way".
+      expect(store.compacting('ses_a')).toBe(false);
+    });
+
+    it('shows the message of OpenCode as plain text, and logs only a plain error type', async () => {
+      history();
+      fail.compact = new OpenCodeError(
+        400,
+        'bad [x](command:y)',
+        'busy [x](command:y) $(zap) \u202e',
+        undefined,
+      );
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error:
+          'The session was not compacted. OpenCode reported: busy ［x］(command:y) \\$(zap) \\u{202E}',
+      });
+      expect(warn.mock.calls).toEqual([['Compacting a session failed: Error']]);
+    });
+
+    it('a message during a compaction is told about the compaction, and Compact during a send about the message', async () => {
+      history();
+      let release = () => undefined as void;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const sending = actions.send('ses_a', 'First');
+      expect(await actions.compact('ses_a')).toEqual({
+        ok: false,
+        error: 'A message to this session is already on its way.',
+      });
+      release();
+      expect(await sending).toEqual({ ok: true });
     });
   });
 });

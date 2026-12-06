@@ -392,7 +392,14 @@ describe('Stop, errors and waiting requests (SPEC-CHAT-07, -16, SPEC-SUB-05)', (
     store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'manual' }));
     expect(viewSession(store, input)).toMatchObject({ busy: true, compacting: true });
     expect(viewSession(store, { ...input, deleted: true })).not.toHaveProperty('compacting');
+    expect(viewSession(store, input)).not.toHaveProperty('compaction');
     store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+    expect(viewSession(store, input)).not.toHaveProperty('compacting');
+    // How it went, for the announcer; a failed one says so.
+    expect(viewSession(store, input)).toMatchObject({ compaction: 'ended' });
+    store.applyEvent(ev('session.compaction.started', { sessionID: 'ses_a', reason: 'auto' }));
+    store.applyEvent(ev('session.compaction.failed', { sessionID: 'ses_a' }));
+    expect(viewSession(store, input)).toMatchObject({ compaction: 'failed' });
     expect(viewSession(store, input)).not.toHaveProperty('compacting');
   });
 

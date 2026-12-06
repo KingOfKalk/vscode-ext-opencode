@@ -323,7 +323,6 @@
   "The title is too long: {0} characters, {1} at most.": "The title is too long: {0} characters, {1} at most.",
   "The session was not renamed. OpenCode reported: {0}": "The session was not renamed. OpenCode reported: {0}",
   "This session is being deleted already.": "This session is being deleted already.",
-  "The session was not deleted. {0}": "The session was not deleted. {0}",
   "The session was not deleted. OpenCode reported: {0}": "The session was not deleted. OpenCode reported: {0}",
   "Rename...": "Rename...",
   "Compact": "Compact",
@@ -376,5 +375,8 @@
   "Manage saved approvals": "Manage saved approvals",
   "Revoke the grant of {0}": "Revoke the grant of {0}",
   "Revoke all {0} grants of {1}": "Revoke all {0} grants of {1}",
-  "Remove all listed entries, also those the filter hides: {0}?": "Remove all listed entries, also those the filter hides: {0}?"
+  "Remove all listed entries, also those the filter hides: {0}?": "Remove all listed entries, also those the filter hides: {0}?",
+  "Compaction is taking long; it goes on in OpenCode.": "Compaction is taking long; it goes on in OpenCode.",
+  "Compacted.": "Compacted.",
+  "Not compacted.": "Not compacted."
 }

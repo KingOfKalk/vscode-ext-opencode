@@ -1088,6 +1088,48 @@ describe('chat editor webview', () => {
       expect(said()?.textContent).toBe('Stopping...');
     });
 
+    it('SPEC-SES-02, SPEC-PLAT-03: a compaction says "Compacting..." when it starts and "Compacted." or "Not compacted." when it ends, whoever started it', async () => {
+      await run(init({ messages: [] }));
+      const said = () => root.querySelector('[data-oc-id="chat.announcement"]')?.textContent;
+      const idle = init().session;
+      // Nothing for the state the editor opened with.
+      expect(said()).toBeUndefined();
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      expect(said()).toBe('Compacting...');
+      const announcement = root.querySelector('[data-oc-id="chat.announcement"]');
+      // The same state again: nothing new.
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...idle, compacting: true, statusText: 'Still' },
+      });
+      expect(root.querySelector('[data-oc-id="chat.announcement"]')).toBe(announcement);
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compaction: 'ended' } });
+      expect(said()).toBe('Compacted.');
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      expect(said()).toBe('Compacting...');
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compaction: 'failed' } });
+      expect(said()).toBe('Not compacted.');
+      // A compaction that ended without an event (the execution ended): not said as a success.
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle, compacting: true } });
+      await host({ type: 'patch', protocol: PROTOCOL, session: { ...idle } });
+      expect(said()).toBe('Not compacted.');
+    });
+
+    it('SPEC-SES-02: an editor that opens while a compaction runs says nothing, and the end of it is said', async () => {
+      await run(
+        init({ messages: [], session: { ...init().session, busy: true, compacting: true } }),
+      );
+      const said = () => root.querySelector('[data-oc-id="chat.announcement"]')?.textContent;
+      expect(said()).toBeUndefined();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, compaction: 'ended' },
+      });
+      expect(said()).toBe('Compacted.');
+    });
+
     it('SPEC-PLAT-03, SPEC-CHAT-07: "Stopping..." and the end of the answer in one patch are both said', async () => {
       await run(init({ messages: [] }));
       await host({

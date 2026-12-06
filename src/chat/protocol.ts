@@ -164,8 +164,11 @@ export interface ChatStrings {
   stop: string;
   /** A Stop is under way: the label of the Stop buttons, and its announcement (SPEC-CHAT-07). */
   stopping: string;
-  /** "Compacting...": the activity row while the session compacts (SPEC-SES-02). */
+  /** "Compacting...": the activity row while the session compacts (SPEC-SES-02), and its announcement. */
   compacting: string;
+  /** "Compacted." and "Not compacted.": the announcements of the end of a compaction (SPEC-SES-02, SPEC-PLAT-03). */
+  compacted: string;
+  notCompacted: string;
   /** The accessible name and the tooltip of the `...` button of the header (SPEC-SES-02). */
   sessionActions: string;
   /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
@@ -489,6 +492,11 @@ export interface ViewSession {
    * OpenCode itself): the activity row says "Compacting..." (SPEC-SES-02). Never set means no.
    */
   compacting?: true;
+  /**
+   * How the last compaction of the running or last execution went, once it is over (`ended` or
+   * `failed`); the announcer says it when `compacting` ends (SPEC-SES-02). Absent before one.
+   */
+  compaction?: 'ended' | 'failed';
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
   retry?: ViewRetry;
   /**

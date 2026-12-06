@@ -237,7 +237,7 @@
       {
         "command": "opencode.session.rename",
         "key": "f2",
-        "when": "focusedView == opencode.sessions",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
         "args": {
           "selected": true
         }
@@ -246,7 +246,7 @@
         "command": "opencode.session.delete",
         "key": "delete",
         "mac": "cmd+backspace",
-        "when": "focusedView == opencode.sessions",
+        "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
         "args": {
           "selected": true
         }

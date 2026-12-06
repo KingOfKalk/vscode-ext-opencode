@@ -224,6 +224,22 @@ describe('session management commands', () => {
       expect(updateSession).not.toHaveBeenCalled();
     });
 
+    it('an untouched title sends nothing, so it cannot undo a rename made in the TUI meanwhile', async () => {
+      // The user opens the box, the TUI renames the session, the user presses Enter unchanged.
+      mock.input = (options) => {
+        add('a', 'Renamed in the TUI');
+        return options.value;
+      };
+      await run('opencode.session.rename', 'a');
+      expect(updateSession).not.toHaveBeenCalled();
+      expect(mock.notifications).toEqual([]);
+      // The same title written differently (control characters) is untouched too.
+      add('a', 'Fix the build');
+      mock.input = () => ' Fix the\nbuild ';
+      await run('opencode.session.rename', 'a');
+      expect(updateSession).not.toHaveBeenCalled();
+    });
+
     it('refuses empty input as typed (0), accepts one character (1), refuses 201 (n) and 10,000 (very large)', async () => {
       let validate: ((value: string) => unknown) | undefined;
       mock.input = (options) => {
@@ -360,6 +376,68 @@ describe('session management commands', () => {
       expect(closed).toEqual([['a', 'b']]);
     });
 
+    it('asks once more, with the new numbers, when the session began to work while the modal stood open', async () => {
+      add('a', 'A');
+      const asked: string[] = [];
+      mock.answer = (_message, items) => {
+        const [detail, ...buttons] = items;
+        asked.push(
+          `${String((detail as unknown as { detail: string }).detail)} | ${buttons.join(',')}`,
+        );
+        if (asked.length === 1) add('a', 'A', [], true);
+        return buttons[0];
+      };
+      await run('opencode.session.delete', 'a');
+      expect(asked).toEqual([
+        'Its messages are deleted too. Files are not changed. | Delete',
+        'Its messages are deleted too. Files are not changed.\n\nThe session is working. It is stopped first. | Stop and Delete',
+      ]);
+      expect(order.slice(0, 2)).toEqual(['stop a', 'delete a']);
+    });
+
+    it('asks once more when child sessions came meanwhile, and Cancel on the second modal deletes nothing', async () => {
+      add('a', 'A');
+      let calls = 0;
+      mock.answer = (_message, items) => {
+        calls++;
+        if (calls === 1) {
+          add('a', 'A', ['b', 'c']);
+          add('b', 'B');
+          add('c', 'C');
+          return items[1];
+        }
+        return undefined;
+      };
+      await run('opencode.session.delete', 'a');
+      expect(calls).toBe(2);
+      expect(mock.notifications[1]?.items[0]).toEqual({
+        modal: true,
+        detail: 'Its messages and its 2 child sessions are deleted too. Files are not changed.',
+      });
+      expect(deleteSession).not.toHaveBeenCalled();
+    });
+
+    it('asks only once when nothing changed, and says so when the session was deleted meanwhile', async () => {
+      add('a', 'A', ['b']);
+      add('b', 'B');
+      answerWith('Delete');
+      await run('opencode.session.delete', 'a');
+      expect(mock.notifications).toHaveLength(1);
+      mock.notifications.length = 0;
+      deleteSession.mockClear();
+      add('x', 'X');
+      mock.answer = (_message, items) => {
+        sessions.delete('x');
+        return items[1];
+      };
+      await run('opencode.session.delete', 'x');
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'info',
+        message: 'This session was deleted.',
+      });
+      expect(deleteSession).not.toHaveBeenCalled();
+    });
+
     it('a working session: Cancel stops and deletes nothing', async () => {
       add('a', 'A', [], true);
       answerWith(undefined);
@@ -378,6 +456,20 @@ describe('session management commands', () => {
         `Delete the session "${'x'.repeat(80)}…"?`,
         'Delete the session "a bc d"?',
       ]);
+    });
+
+    it('shows the message of an error as plain text: a link, an icon and U+202E in it do not work', async () => {
+      add('a', 'A');
+      answerWith('Delete');
+      deleteSession.mockRejectedValue(
+        new OpenCodeError(500, 'UnknownError', 'boom [x](command:y) $(zap) \u202e', {}),
+      );
+      await run('opencode.session.delete', 'a');
+      expect(mock.notifications.at(-1)).toMatchObject({
+        kind: 'error',
+        message:
+          'The session was not deleted. OpenCode reported: boom ［x］(command:y) \\$(zap) \\u{202E}',
+      });
     });
 
     it('shows an error as a Notification, and closes no chat editor', async () => {
@@ -404,6 +496,16 @@ describe('session management commands', () => {
       expect(compact).toHaveBeenCalledExactlyOnceWith('a');
       expect(mock.notifications).toEqual([]);
       expect(logger.info).toHaveBeenCalledExactlyOnceWith('Compacted a session');
+    });
+
+    it('shows a title with a link, an icon and U+202E in the progress Notification as plain text, cut', async () => {
+      add('a', 'x [x](command:y) $(zap) \u202e');
+      add('b', `${'y'.repeat(10_000)}[x](command:y)`);
+      await run('opencode.session.compact', 'a');
+      await run('opencode.session.compact', 'b');
+      const titles = mock.progress.map((entry) => (entry.options as { title: string }).title);
+      expect(titles[0]).toBe('Compacting "x ［x］(command:y) \\$(zap)"...');
+      expect(titles[1]).toBe(`Compacting "${'y'.repeat(80)}…"...`);
     });
 
     it('refuses while the session or a subagent works, and sends nothing', async () => {

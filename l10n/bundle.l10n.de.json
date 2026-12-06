@@ -323,7 +323,6 @@
   "The title is too long: {0} characters, {1} at most.": "Der Titel ist zu lang: {0} Zeichen, höchstens {1}.",
   "The session was not renamed. OpenCode reported: {0}": "Die Sitzung wurde nicht umbenannt. OpenCode meldet: {0}",
   "This session is being deleted already.": "Diese Sitzung wird bereits gelöscht.",
-  "The session was not deleted. {0}": "Die Sitzung wurde nicht gelöscht. {0}",
   "The session was not deleted. OpenCode reported: {0}": "Die Sitzung wurde nicht gelöscht. OpenCode meldet: {0}",
   "Rename...": "Umbenennen...",
   "Compact": "Komprimieren",
@@ -376,5 +375,8 @@
   "Manage saved approvals": "Gespeicherte Freigaben verwalten",
   "Revoke the grant of {0}": "Die Freigabe von {0} widerrufen",
   "Revoke all {0} grants of {1}": "Alle {0} Freigaben von {1} widerrufen",
-  "Remove all listed entries, also those the filter hides: {0}?": "Alle aufgeführten Einträge entfernen, auch die vom Filter ausgeblendeten: {0}?"
+  "Remove all listed entries, also those the filter hides: {0}?": "Alle aufgeführten Einträge entfernen, auch die vom Filter ausgeblendeten: {0}?",
+  "Compaction is taking long; it goes on in OpenCode.": "Das Komprimieren dauert lange; es läuft in OpenCode weiter.",
+  "Compacted.": "Komprimiert.",
+  "Not compacted.": "Nicht komprimiert."
 }

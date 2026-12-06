@@ -4,8 +4,9 @@
 // a title is the user's text and never goes into the log (SPEC-PLAT-04).
 import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
-import type { Translate } from '../instance/messages';
 import type { ActionOutcome } from '../chat/actions';
+import type { Translate } from '../instance/messages';
+import { notifyText, safeType } from '../ui/safeText';
 
 /**
  * A title is at most this many characters (code points) long. OpenCode takes any length (probed
@@ -19,11 +20,24 @@ export const SHOWN_TITLE_LENGTH = 80;
 /**
  * Characters that are invisible or that change the order of the text: the bidirectional controls
  * (a title could show other text than it holds), the zero-width space and joiners other than the
- * ones emoji sequences need, the word joiner, the BOM and the other format characters.
+ * ones emoji sequences need, the word joiner, the BOM, the other format characters and the other
+ * default-ignorable ones (the Hangul fillers U+3164, U+115F, U+1160 and U+FFA0 draw nothing: a
+ * title of only those is empty).
  */
-const FORMAT_CHARACTERS = /[\p{Cf}]/gu;
-/** The joiners of emoji sequences and of some scripts: kept. */
-const KEEP = new Set(['\u200c', '\u200d']);
+const FORMAT_CHARACTERS = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/**
+ * Kept although they are default-ignorable: the joiners of emoji sequences and of some scripts, and
+ * the variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF: text or emoji style, CJK variants).
+ */
+function kept(character: string): boolean {
+  const code = character.codePointAt(0) ?? 0;
+  return (
+    code === 0x200c ||
+    code === 0x200d ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
+  );
+}
 /** Lone surrogates are no text; JSON would carry them as escapes. */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 /** Controls (tab, newline, escape, NUL, C1), the line and paragraph separators and every white space. */
@@ -37,7 +51,7 @@ const BREAKS = /[\p{Cc}\p{Zl}\p{Zp}\s]+/gu;
 export function cleanTitle(raw: string): string {
   return raw
     .replace(LONE_SURROGATE, '\ufffd')
-    .replace(FORMAT_CHARACTERS, (character) => (KEEP.has(character) ? character : ''))
+    .replace(FORMAT_CHARACTERS, (character) => (kept(character) ? character : ''))
     .replace(BREAKS, ' ')
     .trim();
 }
@@ -47,11 +61,32 @@ export function lengthOf(text: string): number {
   return [...text].length;
 }
 
-/** The first `max` characters (code points) of `text`, and "…" when it was longer. */
+/** The grapheme clusters of a text, or undefined where `Intl.Segmenter` is not available. */
+function graphemes(text: string): string[] | undefined {
+  if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return undefined;
+  return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map(
+    (part) => part.segment,
+  );
+}
+
+/**
+ * The first `max` characters (code points) of `text`, and "…" when it was longer. The cut falls
+ * between grapheme clusters where the runtime knows them (an emoji with its joiners, a letter with
+ * its accents stays whole); a single cluster longer than `max` is cut by code points.
+ */
 export function cutTitle(text: string, max: number): string {
   if (text.length <= max) return text;
   const characters = [...text];
-  return characters.length <= max ? text : `${characters.slice(0, max).join('')}…`;
+  if (characters.length <= max) return text;
+  let shown = '';
+  let count = 0;
+  for (const cluster of graphemes(text) ?? characters) {
+    const size = lengthOf(cluster);
+    if (count + size > max) break;
+    shown += cluster;
+    count += size;
+  }
+  return `${shown === '' ? characters.slice(0, max).join('') : shown}…`;
 }
 
 export type TitleCheck =
@@ -117,10 +152,18 @@ export type DeleteOutcome =
   /** `ids`: the session and the sessions below it, to close their chat editors. */
   { ok: true; ids: string[] } | { ok: false; error: string };
 
-/** OpenCode's error, or the network error, for the user and for the log (type only). */
+/**
+ * OpenCode's error, or the network error, for a notification and for the log: the type is a plain
+ * one (`safeType`), the message has no link, no icon and no hidden character (`notifyText`).
+ */
 function describe(error: unknown): { type: string; message: string } {
-  if (error instanceof OpenCodeError) return { type: error.type, message: error.message };
-  return { type: 'Error', message: error instanceof Error ? error.message : String(error) };
+  if (error instanceof OpenCodeError) {
+    return { type: safeType(error.type), message: notifyText(error.message) };
+  }
+  return {
+    type: 'Error',
+    message: notifyText(error instanceof Error ? error.message : String(error)),
+  };
 }
 
 export class SessionManager {
@@ -190,7 +233,9 @@ export class SessionManager {
    * is stopped first, with its subagents (decision 7.2, SPEC-SUB-05), then `DELETE
    * /api/session/{sessionID}` deletes it and every session below it (probed: one `session.deleted`
    * each). A session that is gone already (404: deleted from the TUI meanwhile) counts as deleted.
-   * A Stop that fails deletes nothing. One Delete per session at a time.
+   * A Stop that fails is logged and the Delete goes on: OpenCode interrupts a working session by
+   * itself when it deletes it (probe P7, 204), so the Stop only makes it orderly. One Delete per
+   * session at a time.
    */
   async delete(sessionID: string): Promise<DeleteOutcome> {
     const { store, t } = this.deps;
@@ -205,9 +250,7 @@ export class SessionManager {
       const ids = [sessionID, ...store.descendants(sessionID).map((child) => child.id)];
       if (store.treeBusy(sessionID)) {
         const stopped = await this.deps.stop(sessionID);
-        if (!stopped.ok) {
-          return { ok: false, error: t('The session was not deleted. {0}', stopped.error) };
-        }
+        if (!stopped.ok) this.deps.log.warn('Stopping a session before its Delete failed');
       }
       // The connection may have dropped while the modal or the Stop took its time.
       const client = this.deps.client();

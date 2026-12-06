@@ -46,6 +46,20 @@ describe('cleanTitle (SPEC-SES-02)', () => {
     expect(cleanTitle('a\u200cb')).toBe('a\u200cb');
   });
 
+  it('removes the other default-ignorable characters: a title of only a Hangul filler (U+3164) is empty', () => {
+    expect(cleanTitle('\u3164')).toBe('');
+    expect(cleanTitle('\u115f\u1160\uffa0')).toBe('');
+    expect(cleanTitle('a\u3164b\u00adc\u034fd')).toBe('abcd');
+    expect(checkTitle('\u3164\u3164')).toEqual({ ok: false, problem: 'empty' });
+  });
+
+  it('keeps the variation selectors (U+FE00 to U+FE0F, U+E0100 to U+E01EF) and the joiners', () => {
+    expect(cleanTitle('\u2764\ufe0f')).toBe('\u2764\ufe0f');
+    expect(cleanTitle('\u8fbb\u{e0100}')).toBe('\u8fbb\u{e0100}');
+    expect(cleanTitle('\u{e01ef}')).toBe('\u{e01ef}');
+    expect(cleanTitle('a\u200db\u200cc')).toBe('a\u200db\u200cc');
+  });
+
   it('replaces a lone surrogate, which is no text', () => {
     expect(cleanTitle('a\ud800b')).toBe('a�b');
     expect(cleanTitle('a\udc00b')).toBe('a�b');
@@ -107,6 +121,18 @@ describe('lengthOf and cutTitle', () => {
     expect(cutTitle('short', 80)).toBe('short');
     expect(cutTitle('😀'.repeat(5), 3)).toBe('😀😀😀…');
     expect(cutTitle('x'.repeat(10_000), 80)).toBe(`${'x'.repeat(80)}…`);
+  });
+
+  it('cuts between grapheme clusters: a letter with its accent, an emoji sequence stay whole', () => {
+    const accented = 'e\u0301'.repeat(5);
+    expect(cutTitle(accented, 3)).toBe('e\u0301…');
+    const family = '👨\u200d👩\u200d👧';
+    expect(cutTitle(`${family}${family}`, 7)).toBe(`${family}…`);
+    expect(cutTitle(`ab${family}`, 3)).toBe('ab…');
+  });
+
+  it('cuts by code points when one cluster alone is longer than the cap', () => {
+    expect(cutTitle(`a${'\u0301'.repeat(50)}`, 10)).toBe(`a${'\u0301'.repeat(9)}…`);
   });
 
   it('names a session without a title, and cuts and cleans one for a modal', () => {
@@ -316,18 +342,37 @@ describe('SessionManager.delete (SPEC-SES-02, FR-SES-11, decision 7.2)', () => {
     expect(calls).toEqual(['stop a', 'delete a']);
   });
 
-  it('deletes nothing when the Stop failed', async () => {
-    const { manager, add, calls, stop } = setup();
-    add('a', 'A', [], true);
+  it('a Stop that failed is logged and the Delete goes on: OpenCode interrupts a working session by itself (probe P7)', async () => {
+    const { manager, add, calls, stop, log } = setup();
+    add('a', 'Secret plan', [], true);
     stop.mockResolvedValue({
       ok: false,
       error: 'The session was not stopped. OpenCode reported: x',
     });
+    expect(await manager.delete('a')).toEqual({ ok: true, ids: ['a'] });
+    expect(stop).toHaveBeenCalledExactlyOnceWith('a');
+    expect(calls).toEqual(['delete a']);
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('Stopping a session before its Delete failed');
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('Secret');
+  });
+
+  it('shows a message from OpenCode as plain text: no link, no icon, no hidden character; its type only when plain', async () => {
+    const { manager, add, deleteSession, updateSession, log } = setup();
+    add('a', 'A');
+    const hostile = 'see [x](command:y) $(zap) \u202e';
+    const shown = 'see ［x］(command:y) \\$(zap) \\u{202E}';
+    deleteSession.mockRejectedValue(new OpenCodeError(500, 'Evil [x](command:y)', hostile, {}));
     expect(await manager.delete('a')).toEqual({
       ok: false,
-      error: 'The session was not deleted. The session was not stopped. OpenCode reported: x',
+      error: `The session was not deleted. OpenCode reported: ${shown}`,
     });
-    expect(calls).toEqual([]);
+    expect(log.warn).toHaveBeenLastCalledWith('Deleting a session failed: Error');
+    updateSession.mockRejectedValue(new OpenCodeError(400, 'InvalidRequestError', hostile, {}));
+    expect(await manager.rename('a', 'New')).toEqual({
+      ok: false,
+      error: `The session was not renamed. OpenCode reported: ${shown}`,
+    });
+    expect(log.warn).toHaveBeenLastCalledWith('Renaming a session failed: InvalidRequestError');
   });
 
   it('counts a session that is gone already (404) as deleted, and says nothing else', async () => {
