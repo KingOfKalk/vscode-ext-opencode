@@ -1,7 +1,11 @@
-// The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+// The clock times, the status row of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
 // FR-CHAT-23). Each shows only where the host sent its data and its strings (`ChatStrings.metrics`):
 // an older host shows none. The numbers are written with `Intl` in the display language
 // (format.ts); the words come from the host.
+//
+// One format for the right end of every row (issue 203): status icon · duration · (ⓘ) · time, the time
+// always last, so all times end on one edge. A part of it that is not known is left out.
+import { Fragment, type ComponentChildren, toChildArray } from 'preact';
 import type { ChatStrings, MetricsStrings, ViewUsage } from '../chat/protocol';
 import { totalTokens, type TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
@@ -12,6 +16,11 @@ import { format } from './state';
 /**
  * The clock time of a step: "09:41", its full date and time with seconds on hover, and read as "at
  * 09:41". A time that is none (not sent, or out of range) shows nothing.
+ *
+ * The visible time is `aria-hidden`; a visually hidden text says it ("at 09:41", with the date for
+ * another day). It is not an `aria-label` of the `time`: browse mode of NVDA and JAWS often skips
+ * the label of an element that is not interactive, and the date would be lost. The hidden text has
+ * `user-select: none` (metrics.css), so copying the page copies what is visible (issue 203).
  */
 export function Stamp({
   at,
@@ -44,7 +53,7 @@ export function Stamp({
         {text}
       </span>
       {spoken && (
-        <span {...elementProps('chat.time-spoken')} class="oc-visually-hidden">
+        <span {...elementProps('chat.time-spoken')} class="oc-visually-hidden oc-time-spoken">
           {spokenText}
         </span>
       )}
@@ -82,95 +91,36 @@ export function stampDate(
   return day === '' || fmt.sameDay(at, Date.now()) ? undefined : format(metrics.on, day);
 }
 
-/** The line under an answer text: its clock time and how long it took (SPEC-CHAT-15). */
-export function StepTime({
-  at,
-  duration,
-  language,
-  strings,
-}: {
-  at: number | undefined;
-  duration: number | undefined;
-  language: string;
-  strings: ChatStrings;
-}) {
-  const metrics = strings.metrics;
-  if (!metrics || at === undefined || fmt.clock(at, language) === '') return null;
+/**
+ * The end of a row (issue 203): its pieces, right-aligned, with a "·" between them. `null` and
+ * `false` are no piece, so a part that is not known leaves no stray separator; nothing at all
+ * renders nothing. The "·" is drawn by the style sheet (metrics.css) with an empty alternative
+ * text, not written as text: axe cannot decide the contrast of a one-character text, a screen
+ * reader would read it, and copying the row copies the words only.
+ */
+export function RowMeta({ children }: { children: ComponentChildren }) {
+  const pieces = toChildArray(children);
+  if (pieces.length === 0) return null;
   return (
-    <div {...elementProps('chat.step-time')} class="oc-step-time">
-      <Stamp at={at} language={language} strings={strings} />
-      {duration !== undefined && (
-        <span {...elementProps('chat.step-duration')} class="oc-duration">
-          {fmt.duration(duration, strings.seconds, metrics, language)}
-        </span>
-      )}
-    </div>
+    <span {...elementProps('chat.row-meta')} class="oc-row-meta">
+      {pieces.map((piece, index) => (
+        <Fragment key={index}>
+          {index > 0 && ' '}
+          {piece}
+        </Fragment>
+      ))}
+    </span>
   );
 }
 
-/** The text of the footer's collapsed line and its accessible name, from the same figures. */
-function summary(
+/** The text of the details' labels and values, from the same figures. */
+function detailRows(
   metrics: TurnMetrics,
   text: MetricsStrings,
   seconds: string,
   language: string,
-): { line: string; name: string } {
-  const line: string[] = [];
-  if (metrics.models.length > 0) line.push(metrics.models.join(', '));
-  if (metrics.tokens) {
-    const input = format(text.tokensIn, fmt.tokens(metrics.tokens.input, language));
-    const output = format(text.tokensOut, fmt.tokens(metrics.tokens.output, language));
-    line.push(input, output);
-  }
-  if (metrics.cost !== undefined) {
-    const cost = fmt.cost(metrics.cost, language);
-    line.push(cost);
-  }
-  const first =
-    metrics.firstOutput === undefined
-      ? undefined
-      : fmt.duration(metrics.firstOutput, seconds, text, language);
-  const total =
-    metrics.total === undefined ? undefined : fmt.duration(metrics.total, seconds, text, language);
-  const times = [first, total].filter((time): time is string => time !== undefined);
-  if (times.length > 0) line.push(times.join(' / '));
-  // The name holds the visible line as it is (WCAG 2.5.3 Label in Name), then says which time is
-  // which. It has no "Answer metrics" in front: the group around the button has that name.
-  const words: string[] = [];
-  if (first !== undefined) words.push(`${text.firstOutput} ${first}`);
-  if (total !== undefined) words.push(`${text.totalTime} ${total}`);
-  const shown = line.join(' · ');
-  const name = `${shown === '' ? text.footer : shown}${words.length > 0 ? `. ${words.join(', ')}` : ''}`;
-  return { line: shown, name };
-}
-
-/**
- * The footer of an answer (SPEC-CHAT-15, decision 1b.2 a): one muted line under its last step,
- * "mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s", a button that expands it to the
- * models, the tokens by kind, the cost and the two times. Expanding is a command of its own
- * (`toggleBlock`, FR-UI-01), as for every block.
- */
-export function AnswerFooter({
-  metrics,
-  strings,
-  language,
-  open,
-  block,
-  detailsID,
-  toggle,
-}: {
-  metrics: TurnMetrics;
-  strings: ChatStrings;
-  language: string;
-  open: boolean;
-  block: string;
-  detailsID: string;
-  toggle: () => void;
-}) {
-  const text = strings.metrics;
-  if (!text) return null;
-  const { line, name } = summary(metrics, text, strings.seconds, language);
-  const seconds = (ms: number) => fmt.duration(ms, strings.seconds, text, language);
+): { id: 'models' | 'tokens' | 'cost' | 'time'; label: string; value: string }[] {
+  const duration = (ms: number) => fmt.duration(ms, seconds, text, language);
   const rows: { id: 'models' | 'tokens' | 'cost' | 'time'; label: string; value: string }[] = [];
   if (metrics.models.length > 0) {
     rows.push({
@@ -190,34 +140,85 @@ export function AnswerFooter({
       { id: 'tokens', label: text.cacheWrite, value: count(tokens.cacheWrite) },
     );
   }
+  // The cost only when above 0 (`turnMetrics` leaves it out otherwise).
   if (metrics.cost !== undefined) {
     rows.push({ id: 'cost', label: text.cost, value: fmt.cost(metrics.cost, language) });
   }
   if (metrics.firstOutput !== undefined) {
-    rows.push({ id: 'time', label: text.firstOutput, value: seconds(metrics.firstOutput) });
+    rows.push({ id: 'time', label: text.firstOutput, value: duration(metrics.firstOutput) });
   }
   if (metrics.total !== undefined) {
-    rows.push({ id: 'time', label: text.totalTime, value: seconds(metrics.total) });
+    rows.push({ id: 'time', label: text.totalTime, value: duration(metrics.total) });
   }
+  return rows;
+}
+
+/** How an answer ended, for its status row: the icon and the word, as a tool row says it. */
+export interface AnswerStatus {
+  icon: string;
+  text: string;
+  state: 'done' | 'failed' | 'cancelled' | 'interrupted';
+}
+
+/**
+ * The status row at the end of an answer (SPEC-CHAT-15, issue 203): "✓ Done · 1 min 7 s · ⓘ · 05:58 PM",
+ * right-aligned, the time last. ⓘ is a button that opens the metrics (the models, the tokens by
+ * kind, the cost when above 0, the two times, the steps) as a panel under the row; opening is a
+ * command of its own (`toggleBlock`, FR-UI-01), as for every block. It shows only for an answer
+ * that is done: none while the answer is written, so there is no ⓘ either.
+ */
+export function AnswerFooter({
+  metrics,
+  status,
+  strings,
+  language,
+  open,
+  block,
+  detailsID,
+  toggle,
+}: {
+  metrics: TurnMetrics;
+  status: AnswerStatus;
+  strings: ChatStrings;
+  language: string;
+  open: boolean;
+  block: string;
+  detailsID: string;
+  toggle: () => void;
+}) {
+  const text = strings.metrics;
+  if (!text) return null;
+  const rows = detailRows(metrics, text, strings.seconds, language);
   const steps =
     metrics.steps === 1 ? text.stepsOne : format(text.steps, fmt.exact(metrics.steps, language));
+  const stamp = stampText(metrics.endedAt, language, strings) !== undefined;
   return (
-    <div {...elementProps('chat.metrics')} class="oc-metrics" role="group" aria-label={text.footer}>
-      <button
-        {...elementProps('chat.metrics-toggle', open ? 'expanded' : undefined)}
-        class="oc-disclosure oc-metrics-toggle"
-        type="button"
-        aria-label={name}
-        aria-expanded={open ? 'true' : 'false'}
-        aria-controls={open ? detailsID : undefined}
-        data-block={block}
-        onClick={toggle}
-      >
-        <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
-        <span {...elementProps('chat.metrics-line')} class="oc-metrics-line">
-          {line === '' ? text.footer : line}
-        </span>
-      </button>
+    <div {...elementProps('chat.metrics')} class="oc-metrics">
+      <div {...elementProps('chat.answer-status', status.state)} class="oc-answer-status">
+        <RowMeta>
+          <span {...elementProps('chat.answer-status-text')} class="oc-answer-status-text">
+            <Codicon id="chat.answer-status-icon" name={status.icon} /> {status.text}
+          </span>
+          {metrics.total !== undefined && (
+            <span {...elementProps('chat.step-duration')} class="oc-duration">
+              {fmt.duration(metrics.total, strings.seconds, text, language)}
+            </span>
+          )}
+          <button
+            {...elementProps('chat.metrics-toggle', open ? 'expanded' : undefined)}
+            class="oc-icon-button oc-metrics-toggle"
+            type="button"
+            aria-label={text.footer}
+            aria-expanded={open ? 'true' : 'false'}
+            aria-controls={open ? detailsID : undefined}
+            data-block={block}
+            onClick={toggle}
+          >
+            <Codicon id="chat.metrics-icon" name="info" />
+          </button>
+          {stamp && <Stamp at={metrics.endedAt} language={language} strings={strings} />}
+        </RowMeta>
+      </div>
       {open && (
         <div {...elementProps('chat.metrics-details')} class="oc-metrics-details" id={detailsID}>
           <dl {...elementProps('chat.metrics-list')} class="oc-metrics-list">

@@ -114,7 +114,7 @@ describe(`a recorded turn of OpenCode ${fixture.opencode}`, () => {
     expect(sawThinkingOpen).toBe(true);
     expect(
       screen
-        .getByRole('button', { name: /^Thought for [\d.]+ s [\d:]+ [AP]M/ })
+        .getByRole('button', { name: /^Thought, [\d.]+ s, [\d:]+ [AP]M/ })
         .getAttribute('aria-expanded'),
     ).toBe('false');
     // One block per call, collapsed, with its target, status and duration (SPEC-CHAT-04 AC-1).

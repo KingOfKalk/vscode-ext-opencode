@@ -338,21 +338,33 @@ const timedStep = (
   at: number,
   step: NonNullable<ViewMessage['step']>,
   answer: string,
+  /** Without the Thinking row and the tool call: a short step, to keep the picture small. */
+  short = false,
 ): ViewMessage =>
   assistant(
     id,
     [
-      { kind: 'reasoning', text: 'Look at the build script.', state: 'done', at, duration: 900 },
-      { ...readTool, id: `call_${id}`, at: at + 1000 },
+      ...(short
+        ? []
+        : [
+            {
+              kind: 'reasoning' as const,
+              text: 'Look at the build script.',
+              state: 'done' as const,
+              at,
+              duration: 900,
+            },
+            { ...readTool, id: `call_${id}`, at: at + 1000 },
+          ]),
       { kind: 'text', text: answer, state: 'done', at: at + 2000, duration: 3000 },
     ],
     { step },
   );
 
-/** Two answers with their clock times and footers: the first collapsed, the last one expanded. */
+/** Two answers with their clock times and footers: the first collapsed, the last one (stopped) expanded. */
 export const METRICS: Step[] = [
   send(
-    'two answers, the second with a model switched',
+    'two answers, the second with a model switched and stopped',
     init({
       messages: [
         { ...user('msg_1', 'Why does the build fail?'), at: AT },
@@ -382,24 +394,33 @@ export const METRICS: Step[] = [
             cost: 0.001,
           },
           'Fixed.',
+          true,
         ),
-        timedStep(
-          'msg_5',
-          AT + 63_000,
-          {
-            model: 'gpt-5',
-            created: AT + 62_500,
-            firstToken: AT + 63_000,
-            completed: AT + 66_000,
-            tokens: { input: 300, output: 40, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
-            cost: 0,
-          },
-          'The build passes.',
-        ),
+        {
+          // Stopped by the user: its status row says "Cancelled" (the model switched before).
+          ...timedStep(
+            'msg_5',
+            AT + 63_000,
+            {
+              model: 'gpt-5',
+              created: AT + 62_500,
+              firstToken: AT + 63_000,
+              completed: AT + 66_000,
+              tokens: { input: 300, output: 40, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+              cost: 0,
+            },
+            'The build is running.',
+            true,
+          ),
+          cancelled: true,
+        },
       ],
     }),
   ),
-  { label: 'the last footer open', act: (page) => expand(page, 'chat.metrics-toggle', 1) },
+  {
+    label: 'the last footer open',
+    act: (page) => expand(page, 'chat.metrics-toggle', 1),
+  },
 ];
 
 /** The usage of the session in the input toolbar, with the context fill. */

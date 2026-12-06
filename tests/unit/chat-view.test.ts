@@ -451,6 +451,9 @@ describe('incomplete messages (SPEC-API-09)', () => {
     const view = viewMessages(store.messages('ses_a'), format).at(-1);
     expect(view).toMatchObject({ incomplete: true, parts: [{ status: 'interrupted' }] });
     expect(view?.streaming).toBeUndefined();
+    // No end was saved: its time is the last part's, else the step's start (issue 203).
+    expect(view?.step?.completed).toBeGreaterThanOrEqual(view?.step?.created ?? 0);
+    expect(view?.step?.completed).toBeDefined();
   });
 
   it('keeps it ended after the next message: no streaming, no note, Thinking not open (#63)', () => {

@@ -340,7 +340,10 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.stop-icon',
   ],
   metrics: [
+    'chat.answer-status-icon',
     'chat.disclosure-icon',
+    'chat.error-icon',
+    'chat.metrics-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',

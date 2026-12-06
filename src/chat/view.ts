@@ -6,18 +6,20 @@ import type { ConnectionStatus } from '../api/connection';
 import { modelLabel, type PickAgent, type PickModel, providerLabel } from '../api/pickers';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
-import type {
-  AssistantMessage,
-  FormRequest,
-  InboxItem,
-  Message,
-  ModelRef,
-  Part,
-  PermissionRequest,
-  RetryInfo,
-  ServerStatus,
-  Tokens,
-  ToolPart,
+import {
+  compactedOf,
+  type CompactedContext,
+  type AssistantMessage,
+  type FormRequest,
+  type InboxItem,
+  type Message,
+  type ModelRef,
+  type Part,
+  type PermissionRequest,
+  type RetryInfo,
+  type ServerStatus,
+  type Tokens,
+  type ToolPart,
 } from '../store/model';
 import type { DisplayStatus } from '../store/status';
 import { statusIcon, statusLabel } from '../ui/sessionRows';
@@ -83,6 +85,8 @@ export interface ViewSource {
     | undefined;
   /** The context window of a model (`SessionStore.modelLimit`, SPEC-CHAT-14). */
   modelLimit?(model: ModelRef): number | undefined;
+  /** What the latest compaction left of the context of a session (`SessionStore.compactedContext`, #192). */
+  compactedContext?(sessionID: string): CompactedContext | undefined;
   displayStatus(id: string): DisplayStatus;
   messages(sessionID: string): readonly Message[];
   serverStatus(id: string): ServerStatus;
@@ -521,7 +525,10 @@ export const tokenTotal = (tokens: ViewTokens | Tokens): number =>
  * What the session used (SPEC-CHAT-14): its own totals as OpenCode reports them, not re-summed
  * from its messages, not including its subagents (decision 1b.1 of #166), and the context fill:
  * the tokens of its latest answer step that has any, over the context window of that step's
- * model. Undefined while there is nothing to show: no tokens, no cost.
+ * model. A compaction newer than that step (#192) replaces it: the fill is the summary it left,
+ * not the whole old context the step held, until the next answer says more; a summary of unknown
+ * size (no tokens) shows no fill rather than the old one. Undefined while there is nothing to
+ * show: no tokens, no cost.
  */
 export function viewUsage(
   source: ViewSource,
@@ -530,24 +537,30 @@ export function viewUsage(
 ): ViewUsage | undefined {
   const tokens = record.tokens ? viewTokens(record.tokens) : undefined;
   const cost = record.cost ?? 0;
-  const last = source
-    .messages(sessionID)
-    .findLast(
-      (message) =>
-        message.kind === 'assistant' &&
-        message.tokens !== undefined &&
-        tokenTotal(message.tokens) > 0,
-    );
+  const messages = source.messages(sessionID);
+  const last = messages.findLast(
+    (message) =>
+      message.kind === 'assistant' &&
+      message.tokens !== undefined &&
+      tokenTotal(message.tokens) > 0,
+  );
   const step = last?.kind === 'assistant' ? last : undefined;
-  const used = step?.tokens ? tokenTotal(step.tokens) : 0;
+  // The newest compaction that ended well: seen live (the store) or in the history it loaded.
+  const recorded = messages.findLast((message) => compactedOf(message) !== undefined);
+  const history = recorded ? compactedOf(recorded) : undefined;
+  const live = source.compactedContext?.(sessionID);
+  const compaction = live && (!history || live.at > history.at) ? live : history;
+  const compacted = compaction !== undefined && (!step || compaction.at > step.time.created);
+  const used = compacted ? compaction.used : step?.tokens ? tokenTotal(step.tokens) : 0;
   if ((tokens === undefined || tokenTotal(tokens) === 0) && cost <= 0 && used === 0)
     return undefined;
   const usage: ViewUsage = {
     tokens: tokens ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
     cost,
   };
-  if (step && used > 0) {
-    const limit = step.model ? source.modelLimit?.(step.model) : undefined;
+  if (used > 0) {
+    const model = compacted ? compaction.model : step?.model;
+    const limit = model ? source.modelLimit?.(model) : undefined;
     usage.context = limit === undefined ? { used } : { used, limit };
   }
   return usage;
@@ -685,6 +698,21 @@ function viewPart(
   }
 }
 
+/** The latest time any part of the message started, ran or ended; none if no part has one. */
+function lastPartTime(message: AssistantMessage): number | undefined {
+  let latest: number | undefined;
+  const see = (at: number | undefined) => {
+    if (at !== undefined && at > 0 && (latest === undefined || at > latest)) latest = at;
+  };
+  for (const part of message.parts) {
+    if (part.kind === 'unknown') continue;
+    see(part.time?.created);
+    see(part.time?.completed);
+    if (part.kind === 'tool') see(part.time.ran);
+  }
+  return latest;
+}
+
 /**
  * What a step used and took (SPEC-CHAT-15): its model, its start and, once it ended, its first
  * output, its end, its tokens and its cost. Undefined when it knows none of them. What changes
@@ -697,6 +725,12 @@ function viewStep(message: AssistantMessage): ViewStep | undefined {
   if (message.complete) {
     if (message.time.firstToken !== undefined) step.firstToken = message.time.firstToken;
     if (message.time.completed !== undefined) step.completed = message.time.completed;
+  } else if (message.incomplete) {
+    // The instance ended first (SPEC-API-09): no end was saved, so the answer ends with its last
+    // part, else with the step's start (issue 203): its time is always the last of the answer.
+    const ended =
+      lastPartTime(message) ?? (message.time.created > 0 ? message.time.created : undefined);
+    if (ended !== undefined) step.completed = ended;
   }
   if (message.tokens) step.tokens = viewTokens(message.tokens);
   if (message.cost !== undefined) step.cost = message.cost;

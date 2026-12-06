@@ -579,7 +579,7 @@ describe('history rendering', () => {
       await patch([
         assistant('msg_1', [reasoning('done'), text('Answer', 'streaming')], { streaming: true }),
       ]);
-      const thought = () => screen.getByRole('button', { name: 'Thought for 4.2 s' });
+      const thought = () => screen.getByRole('button', { name: 'Thought, 4.2 s' });
       expect(thought().getAttribute('aria-expanded')).toBe('true');
       await patch([assistant('msg_1', [reasoning('done'), text('Answer')])]);
       expect(thought().getAttribute('aria-expanded')).toBe('false');
@@ -635,9 +635,9 @@ describe('history rendering', () => {
           streaming: true,
         }),
       ]);
-      expect(row()).toEqual({ ...plain, state: 'done', text: 'Thought for 12 s' });
+      expect(row()).toEqual({ ...plain, state: 'done', text: 'Thought 12 s' });
       await patch([assistant('msg_1', [empty('done', 12_400), text('Answer')])]);
-      expect(row()).toEqual({ ...plain, state: 'done', text: 'Thought for 12 s' });
+      expect(row()).toEqual({ ...plain, state: 'done', text: 'Thought 12 s' });
       expect(screen.queryByRole('button', { name: /Thinking|Thought/ })).toBeNull();
       // Without its times (a part a snapshot brought without them): just "Thought".
       await patch([assistant('msg_1', [empty('done'), text('Answer')])]);

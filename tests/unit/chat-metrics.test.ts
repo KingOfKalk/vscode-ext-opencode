@@ -125,6 +125,172 @@ describe('the usage indicator (SPEC-CHAT-14)', () => {
   });
 });
 
+describe('the context fill after a compaction (SPEC-CHAT-14, #192)', () => {
+  /** OpenCode's compaction record of the history (2.4.1-2.4.3). */
+  const compaction = (id: string, created: number, extra: Json = {}): Json => ({
+    id,
+    type: 'compaction',
+    time: { created },
+    status: 'completed',
+    reason: 'manual',
+    model: MODEL,
+    summary: '## Objective\nDo the thing.',
+    cost: 0.0055,
+    // The whole old context in, the summary out.
+    tokens: { input: 5100, output: 40, reasoning: 3, cache: { read: 0, write: 0 } },
+    ...extra,
+  });
+  /** `session.compaction.ended` as the live stream brings it. */
+  const ended = (created: number, data: Json = {}) => ({
+    type: 'session.compaction.ended',
+    id: `evt_${String(created)}`,
+    created,
+    data: {
+      sessionID: 'ses_a',
+      reason: 'manual',
+      model: MODEL,
+      text: '## Objective\nDo the thing.',
+      tokens: { input: 5100, output: 40, reasoning: 3, cache: { read: 0, write: 0 } },
+      ...data,
+    },
+    raw: {},
+  });
+  const big = { ...TOKENS, input: 5000 };
+
+  it('0 compactions: the latest answer is the fill', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('1: a compaction as the latest step reads as the summary, not the old context', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20),
+    ]);
+    store.setModelLimits(new Map([[modelKey(MODEL), 200_000]]));
+    // 40 tokens of summary: output only, the reasoning of the summary step is not context.
+    expect(view(store).usage?.context).toEqual({ used: 40, limit: 200_000 });
+  });
+
+  it('1: the same from the live event, before any history is loaded', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    store.applyEvent(ended(20));
+    expect(view(store).usage?.context).toEqual({ used: 40 });
+    expect(store.compactedContext('ses_a')).toEqual({ at: 20, used: 40, model: MODEL });
+  });
+
+  it('the next answer after it is the fill again', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20),
+      answer('msg_3', 30, { tokens: { ...TOKENS, input: 300 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 335 });
+  });
+
+  it('the next answer after a live compaction is the fill again', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10, { tokens: big })]);
+    store.applyEvent(ended(20));
+    store.applyEvent({
+      type: 'session.step.started',
+      id: 'evt_s',
+      created: 30,
+      data: { sessionID: 'ses_a', assistantMessageID: 'msg_2', agent: 'build', model: MODEL },
+      raw: {},
+    });
+    store.applyEvent({
+      type: 'session.step.ended',
+      id: 'evt_e',
+      created: 40,
+      data: {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_2',
+        finish: 'stop',
+        tokens: TOKENS,
+        cost: 0,
+      },
+      raw: {},
+    });
+    expect(view(store).usage?.context).toEqual({ used: 135 });
+  });
+
+  it('3 compactions: the newest one counts, also with answers between them', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { tokens: { input: 5000, output: 40 } }),
+      answer('msg_3', 30, { tokens: big }),
+      compaction('msg_4', 40, { tokens: { input: 6000, output: 50 } }),
+      answer('msg_5', 50, { tokens: big }),
+      compaction('msg_6', 60, { tokens: { input: 7000, output: 60 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 60 });
+    // The answer after the newest one wins again.
+    const after = storeWith({ cost: 1 }, [
+      compaction('msg_2', 20),
+      compaction('msg_4', 40, { tokens: { input: 6000, output: 50 } }),
+      answer('msg_5', 50, { tokens: big }),
+    ]);
+    expect(view(after).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('a live compaction newer than the history record wins, an older one does not', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10), compaction('msg_2', 20)]);
+    store.applyEvent(ended(15, { tokens: { input: 1, output: 7 } }));
+    expect(view(store).usage?.context).toEqual({ used: 40 });
+    store.applyEvent(ended(25, { tokens: { input: 1, output: 9 } }));
+    expect(view(store).usage?.context).toEqual({ used: 9 });
+  });
+
+  it('a compaction that reports no tokens leaves no fill, not the old one', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { tokens: undefined }),
+    ]);
+    expect(view(store).usage?.context).toBeUndefined();
+    // The totals stay: the usage shows the tokens and cost without a fill.
+    expect(view(store).usage?.cost).toBe(1);
+  });
+
+  it('a compaction that failed or still runs changes nothing', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10, { tokens: big }),
+      compaction('msg_2', 20, { status: 'failed', tokens: undefined, summary: undefined }),
+      compaction('msg_3', 30, { status: 'running', tokens: undefined }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+    store.applyEvent({
+      type: 'session.compaction.failed',
+      id: 'evt_f',
+      created: 40,
+      data: { sessionID: 'ses_a', error: { type: 'compaction.failed', message: 'x' } },
+      raw: {},
+    });
+    expect(store.compactedContext('ses_a')).toBeUndefined();
+    expect(view(store).usage?.context).toEqual({ used: 5035 });
+  });
+
+  it('very large: a summary of 10⁹ tokens keeps its number', () => {
+    const store = storeWith({ cost: 1 }, [
+      answer('msg_1', 10),
+      compaction('msg_2', 20, { tokens: { input: 1, output: 1_000_000_000 } }),
+    ]);
+    expect(view(store).usage?.context).toEqual({ used: 1_000_000_000 });
+  });
+
+  it('is forgotten with the session', () => {
+    const store = storeWith({ cost: 1 }, [answer('msg_1', 10)]);
+    store.applyEvent(ended(20));
+    store.applyEvent({
+      type: 'session.deleted',
+      id: 'evt_d',
+      created: 30,
+      data: { sessionID: 'ses_a' },
+      raw: {},
+    });
+    expect(store.compactedContext('ses_a')).toBeUndefined();
+  });
+});
+
 describe('the context limits of the models (SPEC-CHAT-14)', () => {
   it('reads limit.context by provider and model, and skips what is no limit', () => {
     const limits = modelLimits([
@@ -292,6 +458,7 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
       cost: 0.004,
       firstOutput: 1200,
       total: 9800,
+      endedAt: 10_800,
       steps: 1,
     });
   });
@@ -304,7 +471,13 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     ]);
     expect(metrics?.tokens).toMatchObject({ input: 60, output: 6 });
     expect(metrics?.cost).toBeCloseTo(0.6);
-    expect(metrics).toMatchObject({ firstOutput: 500, total: 3000, steps: 3, models: ['m'] });
+    expect(metrics).toMatchObject({
+      firstOutput: 500,
+      total: 3000,
+      endedAt: 4000,
+      steps: 3,
+      models: ['m'],
+    });
   });
 
   it('very large: 50 steps and 10⁹ tokens each', () => {
@@ -319,7 +492,13 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     );
     const metrics = turnMetrics(user(1000), steps);
     expect(metrics?.tokens?.input).toBe(50_000_000_000);
-    expect(metrics).toMatchObject({ cost: 50, steps: 50, models: ['a', 'b'], total: 2049 });
+    expect(metrics).toMatchObject({
+      cost: 50,
+      steps: 50,
+      models: ['a', 'b'],
+      total: 2049,
+      endedAt: 3049,
+    });
   });
 
   it('a model switched in the middle of the turn lists both, in the order they answered', () => {
@@ -331,8 +510,8 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     expect(metrics?.models).toEqual(['small', 'large']);
   });
 
-  it('cost 0 is shown beside tokens, cost unknown is left out, a cost without tokens stays', () => {
-    expect(turnMetrics(user(1000), [step('a', { tokens: T(5), cost: 0 })])?.cost).toBe(0);
+  it('the cost shows only when above 0: a free model and an unknown cost have none (issue 203)', () => {
+    expect(turnMetrics(user(1000), [step('a', { tokens: T(5), cost: 0 })])?.cost).toBeUndefined();
     expect(turnMetrics(user(1000), [step('a', { tokens: T(5) })])?.cost).toBeUndefined();
     expect(
       turnMetrics(user(1000), [step('a', { cost: 0, completed: 2000 })])?.cost,
@@ -345,10 +524,32 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
 
   it('has no times without the message of the user (an older page not loaded), and never a negative one', () => {
     const steps = [step('a', { model: 'm', firstToken: 2000, completed: 3000 })];
-    expect(turnMetrics(undefined, steps)).toEqual({ models: ['m'], steps: 1 });
+    expect(turnMetrics(undefined, steps)).toEqual({ models: ['m'], endedAt: 3000, steps: 1 });
     // A clock that went back.
     expect(turnMetrics(user(9000), steps)).toMatchObject({ firstOutput: 0, total: 0 });
     expect(turnMetrics(user(1000), [step('a', { firstToken: Number.NaN })])).toBeUndefined();
+  });
+
+  it('an answer cut off ends where its last step began, never with an earlier step (issue 203)', () => {
+    const steps = [
+      step('a', { model: 'm', created: 2000, completed: 3000 }),
+      step('b', { model: 'm', created: 5000 }, { incomplete: true }),
+    ];
+    expect(turnMetrics(user(1000), steps)).toMatchObject({ endedAt: 5000, total: 4000, steps: 2 });
+    // An end the host did send wins; so does a later end of an earlier step.
+    const ended = [
+      step('a', { created: 2000, completed: 3000 }),
+      step('b', { created: 4000, completed: 4500 }, { incomplete: true }),
+    ];
+    expect(turnMetrics(user(1000), ended)).toMatchObject({ endedAt: 4500, total: 3500 });
+    expect(
+      turnMetrics(user(1000), [
+        step('a', { created: 2000, completed: 9000 }),
+        step('b', { created: 5000 }, { incomplete: true }),
+      ]),
+    ).toMatchObject({ endedAt: 9000 });
+    // Not cut off and without an end: the answer has none yet (the footer is not shown while it streams).
+    expect(turnMetrics(user(1000), [step('a', { created: 2000 })])).toBeUndefined();
   });
 
   it('a turn across midnight: the times are differences, whatever the clock says', () => {
