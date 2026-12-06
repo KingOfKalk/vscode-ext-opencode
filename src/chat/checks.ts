@@ -27,6 +27,10 @@
 //    `MAX_PATH_LENGTH` characters, for a message of the chat editor's session) are only checked for
 //    their shape here: whether a path names a file in a workspace folder, the host decides itself,
 //    for each batch and again on every click (chat/files.ts, SPEC-CHAT-12).
+// 5. Mention: a query (`mentionQuery`) is at most `MAX_MENTION_QUERY_LENGTH` characters with a
+//    rising number, a pick (`mentionPick`) names an entry of an answer by its key, for the chat
+//    editor's session (SPEC-CHAT-09, #169). What a query finds and what a pick adds, the host decides
+//    from what it offered itself (chat/mentions.ts); a pick never names a path.
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
@@ -40,6 +44,8 @@ import {
   MAX_FEEDBACK_LENGTH,
   MAX_FORM_FIELDS,
   MAX_FORM_OPTIONS,
+  MAX_MENTION_KEY_LENGTH,
+  MAX_MENTION_QUERY_LENGTH,
   MAX_PROMPT_LENGTH,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -113,6 +119,13 @@ const isSessionID = (value: unknown): value is string =>
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
+
+/** The number of a mention query or answer (SPEC-CHAT-09): a safe integer from 0. */
+const isMentionSeq = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+/** The key of a mention entry: what the host made it (`MentionSession`), `0-9` and `a-z`. */
+const MENTION_KEY = new RegExp(`^[0-9a-z]{1,${String(MAX_MENTION_KEY_LENGTH)}}$`);
 
 /** A candidate of a file link (SPEC-CHAT-12): 1 to `MAX_PATH_LENGTH` characters. */
 const isPath = (value: unknown): value is string =>
@@ -325,6 +338,21 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       const state = parseSavedState(raw.state);
       return state ? { type: 'stateSaved', state } : undefined;
     }
+    // SPEC-CHAT-09 (#169): a longer query is refused, not cut: the webview never sends one.
+    case 'mentionQuery':
+      return isSessionID(raw.sessionID) &&
+        isMentionSeq(raw.seq) &&
+        typeof raw.query === 'string' &&
+        raw.query.length <= MAX_MENTION_QUERY_LENGTH
+        ? { type: 'mentionQuery', sessionID: raw.sessionID, seq: raw.seq, query: raw.query }
+        : undefined;
+    case 'mentionPick':
+      return isSessionID(raw.sessionID) &&
+        isMentionSeq(raw.seq) &&
+        typeof raw.key === 'string' &&
+        MENTION_KEY.test(raw.key)
+        ? { type: 'mentionPick', sessionID: raw.sessionID, seq: raw.seq, key: raw.key }
+        : undefined;
     default:
       return undefined;
   }
@@ -441,6 +469,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       return sender.hasMessage?.(message.sessionID, message.messageID) === true
         ? { ok: true, message }
         : { ok: false, reason: 'unknown-message' };
+    case 'mentionQuery':
+    case 'mentionPick':
+      if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
+      return sender.exists(message.sessionID)
+        ? { ok: true, message }
+        : { ok: false, reason: 'unknown-session' };
     case 'openLink':
       return externalUrl(message.url) === undefined
         ? { ok: false, reason: 'scheme-not-allowed' }

@@ -79,13 +79,28 @@ const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
 /** The agents of `GET /api/agent` that the agent picker offers, in the order OpenCode lists them. */
 export function agentsOf(listed: readonly Json[]): { agents: PickAgent[]; more: number } {
+  return agentsOfMode(listed, 'primary');
+}
+
+/**
+ * The subagents of `GET /api/agent` that the @-mentions offer (SPEC-CHAT-09, FR-SUB-06, #169): mode
+ * `subagent` or `all`, not hidden, in the order OpenCode lists them.
+ */
+export function subagentsOf(listed: readonly Json[]): { agents: PickAgent[]; more: number } {
+  return agentsOfMode(listed, 'subagent');
+}
+
+function agentsOfMode(
+  listed: readonly Json[],
+  mode: 'primary' | 'subagent',
+): { agents: PickAgent[]; more: number } {
   const agents: PickAgent[] = [];
   const seen = new Set<string>();
   let more = 0;
   for (const entry of listed) {
     const name = str(entry.id);
     if (name === undefined || name === '' || name.length > MAX_NAME_LENGTH) continue;
-    if (entry.mode !== 'primary' && entry.mode !== 'all') continue;
+    if (entry.mode !== mode && entry.mode !== 'all') continue;
     if (entry.hidden === true || seen.has(name)) continue;
     seen.add(name);
     if (agents.length >= MAX_AGENTS) {
@@ -195,6 +210,11 @@ export interface PickerState {
   agents: readonly PickAgent[];
   /** Agents left out because of `MAX_AGENTS`. */
   moreAgents: number;
+  /**
+   * The subagents the @-mentions offer (`subagentsOf`, at most `MAX_AGENTS`; #169). Never set: none
+   * read yet.
+   */
+  subagents?: readonly PickAgent[];
   models: PickModels;
   /** At least one read ended, the lists are what OpenCode answered (they may be empty). */
   loaded: boolean;
@@ -317,7 +337,8 @@ export class PickerCatalog {
         if (run !== this.run) return;
         const { agents, more } = agentsOf(listed);
         const models = modelsOf(catalog);
-        this.set({ agents, moreAgents: more, models, loaded: true });
+        const subagents = subagentsOf(listed).agents;
+        this.set({ agents, moreAgents: more, subagents, models, loaded: true });
         // Both lists there: done. One empty: the catalog may still be loading.
         if (agents.length > 0 && models.models.length > 0) return;
       } catch (error) {

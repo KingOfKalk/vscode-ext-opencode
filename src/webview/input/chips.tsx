@@ -31,7 +31,11 @@ const ICONS: Record<ContextItem['kind'], string> = {
 
 /** The element IDs of the descriptions: the keys of the row, the meaning of each badge. */
 const KEYS_ID = 'oc-chips-keys';
-const HINT_IDS = { ignored: 'oc-chip-hint-ignored', unsaved: 'oc-chip-hint-unsaved' } as const;
+const HINT_IDS = {
+  ignored: 'oc-chip-hint-ignored',
+  unsaved: 'oc-chip-hint-unsaved',
+  agent: 'oc-chip-hint-agent',
+} as const;
 
 /** A chip's name in a `removeContext` (its `block`): 1 to 11 of `0-9` and `a-z`. */
 const CHIP_ID = /^[0-9a-z]{1,11}$/;
@@ -121,6 +125,7 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
     }
     event.preventDefault();
   };
+  const agentHint = strings.agentHint;
   const badged = (badge: 'ignored' | 'unsaved') =>
     items.some((item) => item.kind !== 'agent' && item[badge] === true);
   return (
@@ -156,6 +161,16 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
           {strings.unsavedHint}
         </span>
       )}
+      {/* What an agent chip does (issue 169): OpenCode only stores it with the message. */}
+      {agentHint !== undefined && items.some((item) => item.kind === 'agent') && (
+        <span
+          {...elementProps('chat.context-chip-hint', 'agent')}
+          class="oc-visually-hidden"
+          id={HINT_IDS.agent}
+        >
+          {agentHint}
+        </span>
+      )}
       {items.map((item, index) => {
         const text = chipText(item);
         const spoken = chipSpoken(item, strings, language);
@@ -164,12 +179,14 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
         const hints: string[] = [];
         if (ignored) hints.push(HINT_IDS.ignored);
         if (unsaved) hints.push(HINT_IDS.unsaved);
+        const agent = item.kind === 'agent' && agentHint !== undefined;
+        if (agent) hints.push(HINT_IDS.agent);
         return (
           <div
             {...elementProps('chat.context-chip')}
             key={contextKey(item)}
             class="oc-chip"
-            title={text}
+            title={agent ? `${text}\n${agentHint}` : text}
           >
             <Codicon id="chat.context-chip-icon" name={ICONS[item.kind]} />
             <span {...elementProps('chat.context-chip-label')} class="oc-chip-label">

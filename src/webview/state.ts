@@ -9,6 +9,9 @@ import {
   type HostMessage,
   MAX_CONTEXT_ITEMS,
   MAX_FEEDBACK_LENGTH,
+  MAX_MENTION_DESCRIPTION_LENGTH,
+  MAX_MENTION_KEY_LENGTH,
+  MAX_MENTION_RESULTS,
   PROTOCOL,
   type ResolvePathsMessage,
   type SavedState,
@@ -16,6 +19,7 @@ import {
   type ThemeKind,
   type ViewConnection,
   type ViewHistory,
+  type ViewMention,
   type ViewMessage,
   type ViewSession,
 } from '../chat/protocol';
@@ -124,6 +128,31 @@ export interface FormError {
   count: number;
 }
 
+/** A mention's label (a path, a name) longer than this is none of the host's. */
+const MAX_MENTION_LABEL_LENGTH = 4096;
+
+/** The key of a mention entry, as the host makes it. */
+const MENTION_KEY = new RegExp(`^[0-9a-z]{1,${String(MAX_MENTION_KEY_LENGTH)}}$`);
+
+/** A mention entry of the host (SPEC-CHAT-09, issue 169), a copy of its known fields; undefined if none. */
+export function viewMentionOf(value: unknown): ViewMention | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, kind, label, description } = value;
+  if (typeof key !== 'string' || !MENTION_KEY.test(key)) return undefined;
+  if (kind !== 'file' && kind !== 'folder' && kind !== 'agent') return undefined;
+  if (typeof label !== 'string' || label === '' || label.length > MAX_MENTION_LABEL_LENGTH) {
+    return undefined;
+  }
+  return typeof description === 'string' && description !== ''
+    ? {
+        key,
+        kind,
+        label,
+        description: description.slice(0, MAX_MENTION_DESCRIPTION_LENGTH),
+      }
+    : { key, kind, label };
+}
+
 /** `{0}` and on in a text of `ChatStrings`. */
 export function format(template: string, ...args: string[]): string {
   return template.replace(/\{(\d+)\}/g, (match, index: string) => args[Number(index)] ?? match);
@@ -207,6 +236,13 @@ export class ChatState {
   readonly inputSaid = signal({ text: '', count: 0 });
   /** The display language, for `lang`. */
   readonly language = signal('en');
+  /**
+   * The host's last answer to an @-mention query (SPEC-CHAT-09, issue 169): the mention source applies it
+   * only if `seq` is its newest query's (input/mentions.ts).
+   */
+  readonly mentionResults = signal<{ seq: number; entries: readonly ViewMention[] } | undefined>(
+    undefined,
+  );
 
   /**
    * What the user did on the form cards that wait, by form ID (SPEC-PERM-05): kept by `setState`,
@@ -506,6 +542,23 @@ export class ChatState {
           (typed.paths as unknown[]).filter((path): path is string => typeof path === 'string'),
         );
         this.fileLinks.value = new Map(this.fileLinks.value).set(typed.messageID, paths);
+        return true;
+      }
+      case 'mentionResults': {
+        // SPEC-CHAT-09 (issue 169): the entries that are entries, at most `MAX_MENTION_RESULTS`.
+        const seq: unknown = typed.seq;
+        if (
+          typeof seq !== 'number' ||
+          !Number.isSafeInteger(seq) ||
+          !Array.isArray(typed.entries)
+        ) {
+          return false;
+        }
+        const entries = (typed.entries as unknown[])
+          .slice(0, MAX_MENTION_RESULTS)
+          .map(viewMentionOf)
+          .filter((entry): entry is ViewMention => entry !== undefined);
+        this.mentionResults.value = { seq, entries };
         return true;
       }
       default:
