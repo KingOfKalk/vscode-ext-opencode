@@ -124,6 +124,10 @@ export class CommandCatalog {
   private debounce: ReturnType<typeof setTimeout> | undefined;
   /** When the first `command.updated` of the burst not read yet came. */
   private burst: number | undefined;
+  /** A request of the current read is on its way to OpenCode. */
+  private requesting = false;
+  /** A burst ended while a request was on its way: read again once it is back. */
+  private again = false;
   private readonly listeners = new Set<() => void>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
@@ -177,13 +181,23 @@ export class CommandCatalog {
     clearTimeout(this.debounce);
     this.debounce = undefined;
     this.burst = undefined;
+    this.requesting = false;
+    this.again = false;
     this.abort.abort();
     this.abort = new AbortController();
   }
 
+  /** Starts a new read; one still on its way is dropped. */
+  private restart(): void {
+    this.cancel();
+    void this.read(this.run, this.abort.signal);
+  }
+
   /**
    * One read per burst of `command.updated`: after `debounceMs` without an event, and at the latest
-   * `maxWaitMs` after the first event of the burst, so a stream of events never holds it off.
+   * `maxWaitMs` after the first event of the burst, so a stream of events never holds it off. A
+   * request on its way is not dropped for it (under a steady stream a slow OpenCode would never
+   * answer one): the read runs again once it is back.
    */
   private schedule(): void {
     const now = Date.now();
@@ -194,8 +208,12 @@ export class CommandCatalog {
     this.debounce = setTimeout(
       () => {
         this.debounce = undefined;
-        this.cancel();
-        void this.read(this.run, this.abort.signal);
+        if (this.requesting) {
+          this.again = true;
+          this.burst = undefined;
+          return;
+        }
+        this.restart();
       },
       Math.max(0, Math.min(wait, latest - now)),
     );
@@ -206,21 +224,31 @@ export class CommandCatalog {
     for (let attempt = 0; ; attempt++) {
       const client = this.options.connection.client;
       if (!client) return;
+      let listed: readonly Json[];
+      this.requesting = true;
       try {
-        const listed = await client.commands(this.options.directory(), signal);
-        if (run !== this.run) return;
-        const { commands, more } = commandsOf(listed);
-        this.set({ commands, more, loaded: true });
-        if (more > 0) this.options.log.debug(`${String(more)} commands are not offered`);
-        // OpenCode always has built-in commands: an empty list is a catalog still loading.
-        if (commands.length > 0) return;
+        listed = await client.commands(this.options.directory(), signal);
       } catch (error) {
         if (run !== this.run) return;
+        this.requesting = false;
         this.options.log.warn(
           `Reading the commands failed: ${error instanceof OpenCodeError ? `${error.type} (${String(error.status)})` : String(error)}`,
         );
+        if (this.again) this.restart();
         return;
       }
+      if (run !== this.run) return;
+      this.requesting = false;
+      const { commands, more } = commandsOf(listed);
+      this.set({ commands, more, loaded: true });
+      if (more > 0) this.options.log.debug(`${String(more)} commands are not offered`);
+      // Events came while it was on its way: what it read may be old.
+      if (this.again) {
+        this.restart();
+        return;
+      }
+      // OpenCode always has built-in commands: an empty list is a catalog still loading.
+      if (commands.length > 0) return;
       const delay = delays[attempt];
       if (delay === undefined) return;
       await abortableSleep(delay, signal);

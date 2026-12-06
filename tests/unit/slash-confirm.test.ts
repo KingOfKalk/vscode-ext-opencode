@@ -63,7 +63,7 @@ const ok = (answer: Confirmation) => {
   if (answer.ok) answer.done();
 };
 const projectFile = (content: string, path = '/work/.opencode/commands/review.md') => ({
-  files: [{ path, content }],
+  files: [{ path, content, defines: true }],
 });
 
 beforeEach(() => {
@@ -184,12 +184,23 @@ describe('the argument (B1): `!`` refused, shell characters always asked', () =>
     click('Run');
     const { confirm } = confirmer();
     ok(await confirm(run('review')));
-    const special = [';', '|', '&', '$', '`', '<', '>', '(', ')', '{', '}', '\n', '\r'];
+    const special = [
+      ...[';', '|', '&', '$', '`', '<', '>', '(', ')', '{', '}', '\n', '\r'],
+      // Round 3: quotes, escapes, globs and the rest a shell reads, tabs, typographic quotes.
+      ...["'", '"', '\\', '*', '?', '[', ']', '~', '#', '!', '%', '^', '\t'],
+      ...['‘', '’', '‚', '“', '”', '„', '‹', '›'],
+    ];
     for (const char of special) {
       expect(SHELL_CHARACTERS.test(`a${char}b`), JSON.stringify(char)).toBe(true);
       ok(await confirm(run('review', `src${char}x`)));
     }
-    expect(mock.notifications).toHaveLength(1 + special.length);
+    // The case of the review: a quote closes the template's own quotes.
+    ok(await confirm(run('review', "x' --pre=sh '")));
+    expect(detail()).toContain('The text has characters a shell reads');
+    expect(mock.notifications).toHaveLength(2 + special.length);
+    for (const plain of ['src', 'src/a.ts', 'a-b_c.d', 'x=1', '@me', 'a,b:c', '+1']) {
+      expect(SHELL_CHARACTERS.test(plain), plain).toBe(false);
+    }
     ok(await confirm(run('review', 'src; rm -rf ~')));
     expect(detail()).toContain('With the text: src; rm -rf ~');
     expect(detail()).toContain('The text has characters a shell reads');
@@ -197,7 +208,7 @@ describe('the argument (B1): `!`` refused, shell characters always asked', () =>
     expect(detail()).toContain('With the text: one\\ntwo');
     // The answer stays per command: plain words still run without asking.
     ok(await confirm(run('review', 'plain')));
-    expect(mock.notifications).toHaveLength(3 + special.length);
+    expect(mock.notifications).toHaveLength(4 + special.length);
   });
 
   it('shows an argument of 10,000 characters cut in the middle, with its length', async () => {
@@ -261,12 +272,14 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
   it('names n defining files, and a path outside the folder whole', async () => {
     sources.set('/work|review', {
       files: [
-        { path: '/work/.opencode/commands/review.md', content: 'a' },
-        { path: '/opencode.json', content: 'b' },
-        { path: '/work/opencode.json', content: 'c' },
+        { path: '/work/.opencode/commands/review.md', content: 'a', defines: true },
+        { path: '/opencode.json', content: 'b', defines: false },
+        { path: '/work/opencode.json', content: 'c', defines: true },
       ],
     });
-    sources.set('/work|up', { files: [{ path: '/repo/.opencode/command/up.md', content: 'u' }] });
+    sources.set('/work|up', {
+      files: [{ path: '/repo/.opencode/command/up.md', content: 'u', defines: true }],
+    });
     click(undefined);
     const { confirm } = confirmer();
     await confirm(run('review'));
@@ -286,6 +299,59 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
     expect(saved).toBeUndefined();
   });
 
+  it('Open File opens the file a JSON entry pulls its template from, else the file that defines it', async () => {
+    sources.set('/work|review', {
+      files: [
+        { path: '/work/opencode.jsonc', content: 'x', defines: false },
+        {
+          path: '/work/opencode.json',
+          content: 'y',
+          defines: true,
+          open: '/work/prompts/review.md',
+        },
+      ],
+    });
+    click('Open File');
+    const { confirm } = confirmer();
+    await confirm(run('review'));
+    expect(detail()).toContain('Defined in opencode.json and 1 more files.');
+    expect(mock.shownDocuments).toEqual([
+      expect.objectContaining({ fsPath: '/work/prompts/review.md' }),
+    ]);
+  });
+
+  it("never calls a command OpenCode's own while a configuration file of the folder may define it (round 3)", async () => {
+    const configs: CommandSource = {
+      files: [
+        { path: '/work/opencode.json', content: 'a', defines: false },
+        { path: '/opencode.jsonc', content: 'b', defines: false },
+      ],
+    };
+    sources.set('/work|review', configs);
+    click('Run');
+    const { confirm } = confirmer();
+    ok(await confirm(run('review')));
+    expect(detail()).toContain(
+      'Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but 2 OpenCode configuration files there may define it, the nearest opencode.json.',
+    );
+    expect(detail()).not.toContain('a command of OpenCode itself');
+    expect(detail()).toContain(
+      'Run is kept for this command in this folder until a file that defines it changes.',
+    );
+    expect(buttons()).toEqual(['Do Not Run', 'Run', 'Open File']);
+    // Kept per folder and files, not per name: the name alone still asks.
+    ok(await confirm(run('review')));
+    expect(mock.notifications).toHaveLength(1);
+    sources.set('/work|review', {
+      files: [{ path: '/work/opencode.json', content: 'changed', defines: false }],
+    });
+    ok(await confirm(run('review')));
+    expect(mock.notifications).toHaveLength(2);
+    sources.delete('/work|review');
+    ok(await confirm(run('review')));
+    expect(mock.notifications).toHaveLength(3);
+  });
+
   it('fails closed on a file it cannot read: asks every time and keeps nothing', async () => {
     sources.set('/work|review', { files: [], failed: '/work/opencode.jsonc' });
     click('Run');
@@ -293,7 +359,12 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
     ok(await confirm(run('review')));
     ok(await confirm(run('review')));
     expect(mock.notifications).toHaveLength(2);
-    expect(detail()).toContain('A file that may define it could not be read: opencode.jsonc.');
+    expect(detail()).toContain(
+      'A file that may define it could not be read or checked: opencode.jsonc. You are asked each time.',
+    );
+    // Neither called OpenCode's own nor said to be kept (round 3).
+    expect(detail()).not.toContain('a command of OpenCode itself');
+    expect(detail()).not.toContain('Run is kept');
     expect(saved).toBeUndefined();
   });
 
@@ -448,5 +519,41 @@ describe('slashCommandSetup: the wiring of `activate`', () => {
     again.disposable.dispose();
     expect(mock.commands.has(COMMANDS.resetAllowedCommands)).toBe(false);
     setup.disposable.dispose();
+  });
+
+  it('two windows on one workspace state: a Reset in one is not undone by a Run in the other (round 3)', async () => {
+    const state = new Map<string, unknown>();
+    const memento = {
+      get: (key: string) => state.get(key),
+      update: (key: string, value: unknown) => {
+        state.set(key, value);
+        return Promise.resolve();
+      },
+    };
+    const confirmers = [0, 1].map(() =>
+      commandConfirmer({
+        persist: {
+          load: () => memento.get(WORKSPACE_STATE.allowedCommands),
+          save: (digests) => void memento.update(WORKSPACE_STATE.allowedCommands, digests),
+        },
+        rootFolder: () => '/root',
+        source,
+      }),
+    );
+    const [a, b] = confirmers as [(typeof confirmers)[0], (typeof confirmers)[0]];
+    click('Run');
+    ok(await a.confirm(run('review')));
+    ok(await b.confirm(run('init')));
+    // Each window sees the other's Run.
+    expect(a.allowed.size).toBe(2);
+    expect(b.allowed.allowed('review')).toBe(true);
+    expect(mock.notifications).toHaveLength(2);
+    a.allowed.clear();
+    // Window B's next Run keeps only its own answer; what A reset asks again in B too.
+    ok(await b.confirm(run('ship')));
+    expect(state.get(WORKSPACE_STATE.allowedCommands)).toEqual([sha256('ship')]);
+    ok(await b.confirm(run('review')));
+    expect(mock.notifications).toHaveLength(4);
+    expect(b.allowed.size).toBe(2);
   });
 });

@@ -526,7 +526,7 @@
   "Commands": "Commands",
   "Slash Commands": "Slash Commands",
   "Chat": "Chat",
-  "A file that may define it could not be read: {0}. You are asked each time until it can be read.": "A file that may define it could not be read: {0}. You are asked each time until it can be read.",
+  "A file that may define it could not be read or checked: {0}. You are asked each time.": "A file that may define it could not be read or checked: {0}. You are asked each time.",
   "Another command waits for your answer. Answer it first, then send this again.": "Another command waits for your answer. Answer it first, then send this again.",
   "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command (!`…`) while it prepares the message, with the text after the command in them, without a permission request, even when shell commands are set to ask or deny. Run it only if you trust where it comes from.": "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command (!`…`) while it prepares the message, with the text after the command in them, without a permission request, even when shell commands are set to ask or deny. Run it only if you trust where it comes from.",
   "Defined in {0} and {1} more files.": "Defined in {0} and {1} more files.",
@@ -535,6 +535,7 @@
   "Each command of OpenCode asks again before it runs.": "Each command of OpenCode asks again before it runs.",
   "No slash commands are allowed in this workspace.": "No slash commands are allowed in this workspace.",
   "Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.": "Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.",
+  "Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but {0} OpenCode configuration files there may define it, the nearest {1}.": "Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but {0} OpenCode configuration files there may define it, the nearest {1}.",
   "Open File": "Open File",
   "Reset": "Reset",
   "Reset the allowed slash command of this workspace?": "Reset the allowed slash command of this workspace?",
@@ -546,7 +547,7 @@
   "The command was not run: a file that defines it changed while you were asked. Send it again.": "The command was not run: a file that defines it changed while you were asked. Send it again.",
   "The name has characters outside ASCII: /{0}": "The name has characters outside ASCII: /{0}",
   "The name has {0} characters; the middle is not shown (SHA-256 {1}).": "The name has {0} characters; the middle is not shown (SHA-256 {1}).",
-  "The text has characters a shell reads (; | & $ ` < > ( ) { } or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "The text has characters a shell reads (; | & $ ` < > ( ) { } or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.",
+  "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.",
   "With the text ({0} characters, the middle not shown): {1}": "With the text ({0} characters, the middle not shown): {1}",
   "With the text: {0}": "With the text: {0}"
 }

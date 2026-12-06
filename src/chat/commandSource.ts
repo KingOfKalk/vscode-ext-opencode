@@ -1,66 +1,157 @@
 // Where one of OpenCode's commands is defined for a folder (SPEC-CHAT-08, #170 owner decisions 2
-// and B1 of 2026-12-06): the files of the project that OpenCode reads a command's template from, so
-// that the answer of the modal is kept per command and template, and a template changed later (by
-// a pull) asks again. No VS Code API: the unit tests drive it with real temporary folders.
+// and B1 of 2026-12-06, security review of PR #198): the files of the project that OpenCode reads a
+// command's template from, so that the answer of the modal is kept per command and those files, and
+// a file changed later (by a pull) asks again. No VS Code API: the unit tests drive it with real
+// temporary folders.
 //
 // OpenCode 2.4.1 (`packages/core/src/config/discovery.ts`, `config.ts`, `plugin/command.ts`,
 // `variable.ts`, `normalize.ts`) walks from the session's folder up to the root of the file system
 // and reads in every folder `opencode.json` and `opencode.jsonc`, and in its `.opencode` folder
 // `opencode.json`, `opencode.jsonc` and the Markdown files `command/**/*.md` and `commands/**/*.md`
 // (the path below `command/` or `commands/`, without `.md`, is the name). A JSON(C) file defines a
-// command under `command.<name>` (the old key) or `commands.<name>`, and may pull in a file with
-// `{file:path}` (relative to the JSON file, `~/` the home folder). The global configuration
-// (`~/.config/opencode`), the system one and plugins are not of the project: such a command, and
-// OpenCode's own, has no file here and stays allowed per name.
-import { readFile, stat } from 'node:fs/promises';
+// command under `command.<name>` (the old key) or `commands.<name>`. Before it parses a JSON(C)
+// file, OpenCode replaces every `{env:NAME}` of the raw text with the variable, then every
+// `{file:path}` (`/\{file:[^}]+\}/g`, not on a line that starts with `//`) with the text of that
+// file, relative to the JSON file's folder (`~/` the home folder), read as written (no JSON
+// escapes): so a `{file:}` may be anywhere, in a key too, and a key `__proto__` hands its object to
+// `normalize` as inherited settings.
+//
+// So what counts is the whole raw text of every `opencode.json(c)` of the walk (whether or not the
+// command shows in it) with every file its `{file:}`s pull in, and every Markdown file of the name.
+// It fails closed (the command asks every time, nothing is kept) where the extension cannot see
+// what OpenCode reads: a file it cannot read or parse, a path through `/proc`, `/dev` or `/sys` (the
+// extension host's `/proc/self` is not OpenCode's), a `{file:}` that is no regular file, a
+// `{file:}` that `{env:}` forms or changes, more than `MAX_FILE_REFERENCES` of them, and a key
+// `__proto__`, `constructor` or `prototype`. A command without any such file (OpenCode's own, its
+// global configuration's or a plugin's) stays allowed per name.
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readlink, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, parse, resolve, sep } from 'node:path';
 
 /** A larger file is not read: the command asks every time (fail closed). */
 export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+/** A JSON(C) file with more `{file:}`s fails closed. */
+export const MAX_FILE_REFERENCES = 100;
 
-/** A file of the project that defines the command, and what of it counts for the allowance. */
+/** A file of the project that counts for a command, and what of it counts for the allowance. */
 export interface SourceFile {
   /** The absolute path. */
   path: string;
-  /** A Markdown file: its whole text; a JSON(C) file: the entry of the command and its `{file:}`s. */
+  /**
+   * A Markdown file: its whole text; a JSON(C) file: its whole raw text and the path and SHA-256
+   * of every file its `{file:}`s pull in.
+   */
   content: string;
+  /** It defines the command: a Markdown file of the name, a JSON(C) file with its entry. */
+  defines: boolean;
+  /** What "Open File" opens instead of `path`: the file the entry's `{file:}` template is. */
+  open?: string;
 }
 
 /** Where a command is defined for a folder. */
 export interface CommandSource {
   /**
-   * The files of the project that define it, the one OpenCode loads last (which wins) first; none:
-   * one of OpenCode's own, of its global configuration or of a plugin.
+   * The Markdown files of the name and every `opencode.json(c)` of the walk, the one OpenCode loads
+   * last (which wins) first; none: no project file can define it (one of OpenCode's own, of its
+   * global configuration or of a plugin).
    */
   files: SourceFile[];
   /**
-   * A file that may define it could not be read or parsed (too large, no access, invalid JSON):
-   * an answer is not kept, the command asks every time.
+   * A file that may define it cannot be read or checked (see the file comment): an answer is not
+   * kept, the command asks every time.
    */
   failed?: string;
 }
 
 /** What the lookup reads; the tests may replace it. */
 export interface SourceReader {
-  /** The text of a file; undefined if there is none (or it is no file). Throws when it fails. */
+  /**
+   * The text of a regular file; undefined if there is none. Throws `NotAFile` for a directory, any
+   * other kind of file and a path through `/proc`, `/dev` or `/sys`; throws when it fails.
+   */
   read: (path: string) => Promise<string | undefined>;
   home: () => string;
+  /** The environment `{env:}` reads (OpenCode inherits the extension host's); default its own. */
+  env?: () => Readonly<Record<string, string | undefined>>;
+}
+
+/** A path that is no regular file the extension sees as OpenCode does. */
+export class NotAFile extends Error {
+  constructor(
+    readonly path: string,
+    readonly directory: boolean,
+  ) {
+    super(path);
+  }
 }
 
 const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 
+const isMissing = (error: unknown): boolean =>
+  MISSING.has((error as NodeJS.ErrnoException | undefined)?.code ?? '');
+
+/**
+ * Whether a path is one whose file depends on the process that reads it, or is a device: under
+ * `/proc`, `/dev` or `/sys`, or on Windows in the device namespace (`\\.\`, `\\?\`).
+ */
+export function specialPath(path: string, separator: string = sep): boolean {
+  if (separator === '\\') return /^[\\/]{2}[.?][\\/]/.test(path);
+  return ['/proc', '/dev', '/sys'].some((root) => path === root || path.startsWith(`${root}/`));
+}
+
+/** Symbolic links followed at most; a longer chain fails closed. */
+const MAX_LINKS = 40;
+
+/**
+ * Whether `path`, or any link on the way to it, goes through a `specialPath`. Walks the path one
+ * part at a time and follows every symbolic link itself: `realpath` would resolve
+ * `/proc/self/cwd` to the extension host's own folder. A missing part ends the walk; the rest is
+ * checked as written.
+ */
+export async function throughSpecial(path: string): Promise<boolean> {
+  let target = resolve(path);
+  if (specialPath(target)) return true;
+  let { root } = parse(target);
+  let rest = target.slice(root.length).split(sep).filter(Boolean);
+  let current = root;
+  let links = 0;
+  while (rest.length > 0) {
+    const next = join(current, rest.shift() ?? '');
+    if (specialPath(next)) return true;
+    let link: string | undefined;
+    try {
+      if ((await lstat(next)).isSymbolicLink()) link = await readlink(next);
+    } catch {
+      return specialPath(join(next, ...rest));
+    }
+    if (link === undefined) {
+      current = next;
+      continue;
+    }
+    if (++links > MAX_LINKS) return true;
+    target = resolve(current, link);
+    if (specialPath(target)) return true;
+    root = parse(target).root;
+    rest = [...target.slice(root.length).split(sep).filter(Boolean), ...rest];
+    current = root;
+  }
+  return specialPath(current);
+}
+
 export const fileReader: SourceReader = {
   async read(path) {
+    if (await throughSpecial(path)) throw new NotAFile(path, false);
+    let info;
     try {
-      const info = await stat(path);
-      if (!info.isFile()) return undefined;
-      if (info.size > MAX_SOURCE_BYTES) throw new Error('too large');
-      return await readFile(path, 'utf8');
+      info = await stat(path);
     } catch (error) {
-      if (MISSING.has((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+      if (isMissing(error)) return undefined;
       throw error;
     }
+    if (!info.isFile()) throw new NotAFile(path, info.isDirectory());
+    if (info.size > MAX_SOURCE_BYTES) throw new Error('too large');
+    return await readFile(path, 'utf8');
   },
   home: () => homedir(),
 };
@@ -154,59 +245,164 @@ export function parseJsonc(text: string): unknown {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The `{file:path}` tokens of every string in `value`. */
-function fileTokens(value: unknown, into: string[] = []): string[] {
-  if (typeof value === 'string') {
-    for (const match of value.matchAll(/\{file:([^}]+)\}/g)) into.push(match[1] ?? '');
-  } else if (Array.isArray(value)) {
-    for (const item of value) fileTokens(item, into);
-  } else if (isRecord(value)) {
-    for (const item of Object.values(value)) fileTokens(item, into);
+/** Keys that reach a prototype: `normalize` of OpenCode would read their object's settings. */
+const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Whether a parsed JSON value has a key of `PROTOTYPE_KEYS` at any depth (no recursion). */
+export function hasPrototypeKey(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (Array.isArray(item)) {
+      for (const entry of item as unknown[]) pending.push(entry);
+    } else if (isRecord(item)) {
+      for (const key of Object.keys(item)) {
+        if (PROTOTYPE_KEYS.has(key)) return true;
+        pending.push(item[key]);
+      }
+    }
   }
-  return into;
+  return false;
 }
 
-/** Thrown for a file that may define the command but cannot be read or parsed. */
+/** `{file:path}` as OpenCode's `substituteFiles` finds it in the raw text. */
+const FILE_TOKEN = /\{file:[^}]+\}/g;
+
+/**
+ * The `{file:}`s OpenCode reads in a text, in order: the `path` as written, where the token starts
+ * and ends. Like OpenCode, not one on a line whose text before it starts with `//`.
+ */
+export function fileReferences(text: string): { path: string; start: number; end: number }[] {
+  const references: { path: string; start: number; end: number }[] = [];
+  for (const match of text.matchAll(FILE_TOKEN)) {
+    const start = match.index;
+    const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+    if (text.slice(lineStart, start).trimStart().startsWith('//')) continue;
+    references.push({
+      path: match[0].slice('{file:'.length, -1),
+      start,
+      end: start + match[0].length,
+    });
+  }
+  return references;
+}
+
+/** OpenCode's `{env:NAME}`: the variable, or empty; JSON-escaped when `escape`. */
+function withEnv(
+  text: string,
+  env: Readonly<Record<string, string | undefined>>,
+  escape: boolean,
+): string {
+  return text.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
+    const value = env[name] || '';
+    return escape ? JSON.stringify(value).slice(1, -1) : value;
+  });
+}
+
+/** The file a `{file:path}` of the JSON(C) file `config` reads, as OpenCode resolves it. */
+function referencedFile(config: string, path: string, home: string): string {
+  return resolve(dirname(config), path.startsWith('~/') ? join(home, path.slice(2)) : path);
+}
+
+/** `text` with each `{file:}` replaced by the file's trimmed text, JSON-escaped (OpenCode's). */
+function withFiles(text: string, file: (path: string) => string): string {
+  let out = '';
+  let cursor = 0;
+  for (const reference of fileReferences(text)) {
+    out += text.slice(cursor, reference.start);
+    out += JSON.stringify(file(reference.path).trim()).slice(1, -1);
+    cursor = reference.end;
+  }
+  return out + text.slice(cursor);
+}
+
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** Thrown for a file that may define the command but cannot be read or checked. */
 class Unreadable extends Error {
   constructor(readonly path: string) {
     super(path);
   }
 }
 
-async function readOrFail(reader: SourceReader, path: string): Promise<string | undefined> {
+/** A file of the walk: undefined if there is none (a folder of the name is none either). */
+async function readWalked(reader: SourceReader, path: string): Promise<string | undefined> {
   try {
     return await reader.read(path);
+  } catch (error) {
+    if (error instanceof NotAFile && error.directory) return undefined;
+    throw new Unreadable(error instanceof NotAFile ? error.path : path);
+  }
+}
+
+/** A file a `{file:}` pulls in: empty if there is none (as OpenCode makes it), else a regular file. */
+async function readPulled(reader: SourceReader, path: string): Promise<string> {
+  try {
+    return (await reader.read(path)) ?? '';
   } catch {
     throw new Unreadable(path);
   }
 }
 
-/**
- * The entry of `name` in a JSON(C) file (`command.<name>`, `commands.<name>`), with the text of the
- * files its `{file:}`s pull in (a missing one is empty, as OpenCode makes it); undefined if it has
- * none.
- */
-async function configEntry(
+/** The `opencode.json(c)` at `path` with its raw text: what counts of it (see the file comment). */
+async function configFile(
   reader: SourceReader,
   path: string,
-  text: string,
+  raw: string,
   name: string,
-): Promise<string | undefined> {
-  const parsed = parseJsonc(text);
-  if (!isRecord(parsed)) throw new Unreadable(path);
-  const entries: unknown[] = [];
-  for (const key of ['command', 'commands']) {
-    const map = parsed[key];
-    if (isRecord(map) && Object.hasOwn(map, name)) entries.push({ [key]: map[name] });
+): Promise<SourceFile> {
+  const env = reader.env?.() ?? process.env;
+  const home = reader.home();
+  const references = fileReferences(raw).map((reference) => reference.path);
+  const hasEnv = raw.includes('{env:');
+  if (hasEnv) {
+    // A `{file:}` that `{env:}` forms or changes depends on a variable: OpenCode's may differ.
+    const same = (text: string) => {
+      const found = fileReferences(text).map((reference) => reference.path);
+      return found.length === references.length && found.every((at, i) => at === references[i]);
+    };
+    if (![withEnv(raw, {}, false), withEnv(raw, env, false), withEnv(raw, env, true)].every(same)) {
+      throw new Unreadable(path);
+    }
   }
-  if (entries.length === 0) return undefined;
-  const pulled: { file: string; text: string }[] = [];
-  for (const token of fileTokens(entries)) {
-    const expanded = token.startsWith('~/') ? join(reader.home(), token.slice(2)) : token;
-    const file = resolve(dirname(path), expanded);
-    pulled.push({ file, text: (await readOrFail(reader, file)) ?? '' });
+  if (references.length > MAX_FILE_REFERENCES) throw new Unreadable(path);
+  const pulled = new Map<string, string>();
+  for (const reference of references) {
+    const file = referencedFile(path, reference, home);
+    if (!pulled.has(file)) pulled.set(file, await readPulled(reader, file));
   }
-  return JSON.stringify(pulled.length > 0 ? { entries, pulled } : { entries });
+  const text = (escape: boolean) =>
+    withFiles(
+      hasEnv ? withEnv(raw, env, escape) : raw,
+      (at) => pulled.get(referencedFile(path, at, home)) ?? '',
+    );
+  // OpenCode escapes the variables only when the text does not parse without.
+  let parsed = parseJsonc(text(false));
+  if (parsed === undefined && hasEnv) parsed = parseJsonc(text(true));
+  const plain = parseJsonc(raw);
+  if (!isRecord(parsed) || hasPrototypeKey(parsed) || hasPrototypeKey(plain)) {
+    throw new Unreadable(path);
+  }
+  const entryOf = (settings: unknown, key: string): unknown =>
+    isRecord(settings) && isRecord(settings[key]) && Object.hasOwn(settings[key], name)
+      ? settings[key][name]
+      : undefined;
+  const defines = ['command', 'commands'].some((key) => entryOf(parsed, key) !== undefined);
+  // "Open File" opens the file of a template that is one `{file:}` as written, if any.
+  let open: string | undefined;
+  for (const key of ['commands', 'command']) {
+    const entry = entryOf(plain, key);
+    const template = isRecord(entry) ? entry.template : undefined;
+    const match = typeof template === 'string' ? /^\s*\{file:([^}]+)\}\s*$/.exec(template) : null;
+    if (defines && match?.[1] !== undefined && references.includes(match[1])) {
+      open ??= referencedFile(path, match[1], home);
+    }
+  }
+  const content = JSON.stringify({
+    text: raw,
+    pulled: [...pulled].map(([file, pulledText]) => [file, sha256(pulledText)]),
+  });
+  return open === undefined ? { path, content, defines } : { path, content, defines, open };
 }
 
 /** The paths OpenCode may read the command `name` from, the one it loads last first. */
@@ -241,14 +437,13 @@ export async function commandSource(
   let failed: string | undefined;
   for (const { path, kind } of sourcePaths(folder, name)) {
     try {
-      const text = await readOrFail(reader, path);
+      const text = await readWalked(reader, path);
       if (text === undefined) continue;
-      if (kind === 'md') {
-        files.push({ path, content: text });
-        continue;
-      }
-      const entry = await configEntry(reader, path, text, name);
-      if (entry !== undefined) files.push({ path, content: entry });
+      files.push(
+        kind === 'md'
+          ? { path, content: text, defines: true }
+          : await configFile(reader, path, text, name),
+      );
     } catch (error) {
       failed ??= error instanceof Unreadable ? error.path : path;
     }

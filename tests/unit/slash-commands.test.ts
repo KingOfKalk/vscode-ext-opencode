@@ -282,6 +282,47 @@ describe('CommandCatalog (SPEC-CHAT-08, F5)', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(connection.commands).toHaveBeenCalledTimes(before + 1);
   });
+
+  it('lets a slow read finish under a steady stream of `command.updated`, then reads again (round 3)', async () => {
+    connection.commands.mockResolvedValue(builtIns);
+    await connect();
+    // Each read takes 5 s, longer than COMMAND_MAX_WAIT_MS, and finds one more command.
+    let served = 0;
+    let aborted = 0;
+    connection.commands.mockImplementation(
+      (_directory: string, signal?: AbortSignal) =>
+        new Promise<Json[]>((resolve, reject) => {
+          let done = false;
+          const timer = setTimeout(() => {
+            done = true;
+            served++;
+            resolve([...builtIns, ...many(served)]);
+          }, 5_000);
+          signal?.addEventListener('abort', () => {
+            if (done) return;
+            aborted++;
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          });
+        }),
+    );
+    for (let elapsed = 0; elapsed < 20_000; elapsed += 100) {
+      store.applyEvent({ type: 'command.updated', data: {}, raw: {} });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(aborted).toBe(0);
+    expect(served).toBeGreaterThanOrEqual(3);
+    expect(catalog.state.commands.length).toBeGreaterThan(builtIns.length);
+    // The stream ends: the read on its way and one more, then quiet.
+    await vi.advanceTimersByTimeAsync(20_000);
+    const calls = connection.commands.mock.calls.length;
+    expect(served).toBe(calls - 1);
+    expect(catalog.state.commands).toHaveLength(builtIns.length + served);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(connection.commands.mock.calls.length).toBe(calls);
+    expect(aborted).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('splitSlash and slashCall (SPEC-CHAT-08): which command a text that is sent names', () => {
@@ -470,5 +511,19 @@ describe('AllowedCommands (#170): the custom commands allowed in this workspace'
     expect(allowed.allowed('c1')).toBe(false);
     expect(saved).toEqual([]);
     expect(new AllowedCommands(persist, sha256).size).toBe(0);
+  });
+
+  it('keeps no copy: two instances on one state see each other, a clear is not written back (round 3)', () => {
+    const one = new AllowedCommands(persist, sha256);
+    const two = new AllowedCommands(persist, sha256);
+    one.allow('a');
+    two.allow('b');
+    expect(one.allowed('b')).toBe(true);
+    expect(saved).toEqual([sha256('a'), sha256('b')]);
+    one.clear();
+    expect(two.allowed('a')).toBe(false);
+    expect(two.size).toBe(0);
+    two.allow('c');
+    expect(saved).toEqual([sha256('c')]);
   });
 });

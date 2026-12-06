@@ -10,11 +10,12 @@
 //   it) and only then runs every `` !`…` `` of the result (`evaluateTemplate` of OpenCode 2.4.1,
 //   `packages/core/src/config/plugin/command.ts`). An argument with `` !` `` would be a shell
 //   command of its own: it is refused before any question. One with a character a shell reads
-//   (`SHELL_CHARACTERS`) can change a shell command of the template (`` !`git diff $ARGUMENTS` ``):
-//   it is always asked for, with the argument shown.
-// - A Run is kept per command name and, for a project command, the session folder and the content
-//   of the files that define it (`commandSource.ts`): a template changed later asks again. Kept only
-//   once the command was delivered.
+//   (`SHELL_CHARACTERS`: operators, quotes, escapes, globs) can change a shell command of the
+//   template (`` !`git diff $ARGUMENTS` ``): it is always asked for, with the argument shown. Known
+//   limit: plain words still reach such a shell command, as options too (`--pre=sh`).
+// - A Run is kept per command name and, for a folder with project files, the session folder and
+//   the content of the files that count (`commandSource.ts`): a template changed later asks again.
+//   Kept only once the command was delivered.
 // - One question at a time per window: while it is open, every other command send is refused.
 import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -45,8 +46,13 @@ export function refusedArgument(argument: string): boolean {
   return argument.includes('!`') || (argument.includes('!') && argument.includes('`'));
 }
 
-/** The characters a shell reads, and line breaks: an argument with one is always asked for. */
-export const SHELL_CHARACTERS = /[;|&$`<>(){}\n\r\u0085\u2028\u2029]/;
+/**
+ * The characters a shell reads (operators, quotes, escapes, globs, `~`, `#`, `!`, `%`, `^`), tabs,
+ * line breaks, and typographic quotes (a text copied from a document may have them for plain
+ * ones): an argument with one is always asked for.
+ */
+export const SHELL_CHARACTERS =
+  /[;|&$`<>(){}'"\\*?[\]~#!%^\t\n\r\u0085\u2028\u2029\u2018\u2019\u201A\u201C\u201D\u201E\u2039\u203A]/;
 
 /** What a command send asks for. */
 export interface CommandRun {
@@ -153,7 +159,8 @@ function modalDetail(
       ),
     );
   }
-  const winner = source.files[0];
+  const winner = source.files.find((file) => file.defines);
+  const nearest = source.files[0];
   if (winner) {
     const where = notifyText(shownPath(run.folder, winner.path), 300);
     lines.push(
@@ -161,7 +168,17 @@ function modalDetail(
         ? t('Defined in {0}.', where)
         : t('Defined in {0} and {1} more files.', where, source.files.length - 1),
     );
-  } else {
+  } else if (nearest) {
+    // A configuration file can define it in ways a lookup by name does not see: never "OpenCode's".
+    lines.push(
+      t(
+        'Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but {0} OpenCode configuration files there may define it, the nearest {1}.',
+        source.files.length,
+        notifyText(shownPath(run.folder, nearest.path), 300),
+      ),
+    );
+  } else if (source.failed === undefined) {
+    // Only with no project file at all: one that failed may define it.
     lines.push(
       t(
         'Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.',
@@ -171,7 +188,7 @@ function modalDetail(
   if (source.failed !== undefined) {
     lines.push(
       t(
-        'A file that may define it could not be read: {0}. You are asked each time until it can be read.',
+        'A file that may define it could not be read or checked: {0}. You are asked each time.',
         notifyText(shownPath(run.folder, source.failed), 300),
       ),
     );
@@ -191,7 +208,7 @@ function modalDetail(
   if (special) {
     lines.push(
       t(
-        'The text has characters a shell reads (; | & $ ` < > ( ) { } or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.',
+        'The text has characters a shell reads (; | & $ ` < > ( ) { } \' " \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.',
       ),
     );
   }
@@ -200,11 +217,14 @@ function modalDetail(
       'Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command (!`…`) while it prepares the message, with the text after the command in them, without a permission request, even when shell commands are set to ask or deny. Run it only if you trust where it comes from.',
     ),
   );
-  lines.push(
-    winner
-      ? t('Run is kept for this command in this folder until a file that defines it changes.')
-      : t('Run is kept for this command in this workspace.'),
-  );
+  // A failed lookup keeps nothing: its line says so.
+  if (source.failed === undefined) {
+    lines.push(
+      nearest
+        ? t('Run is kept for this command in this folder until a file that defines it changes.')
+        : t('Run is kept for this command in this workspace.'),
+    );
+  }
   return lines.join('\n\n');
 }
 
@@ -253,7 +273,7 @@ export function commandConfirmer(options: ConfirmerOptions): {
     const dontRun: vscode.MessageItem = { title: t('Do Not Run') };
     const runItem: vscode.MessageItem = { title: t('Run') };
     const openItem: vscode.MessageItem = { title: t('Open File') };
-    const winner = source.files[0];
+    const winner = source.files.find((file) => file.defines) ?? source.files[0];
     let answer: vscode.MessageItem | undefined;
     try {
       answer = await vscode.window.showWarningMessage(
@@ -267,7 +287,9 @@ export function commandConfirmer(options: ConfirmerOptions): {
       asking = false;
     }
     if (answer === openItem && winner) {
-      void vscode.window.showTextDocument(vscode.Uri.file(winner.path), { preview: true });
+      void vscode.window.showTextDocument(vscode.Uri.file(winner.open ?? winner.path), {
+        preview: true,
+      });
       return notRun;
     }
     if (answer !== runItem) return notRun;

@@ -97,16 +97,20 @@ const DIGEST = /^[0-9a-f]{64}$/;
  * name, or for a project command the name, the folder and its files (`allowanceKey` of
  * `slashCommands.ts`), as a SHA-256, at most `MAX_ALLOWED_COMMANDS`. A no is not kept: the next run
  * asks again.
+ *
+ * No copy in memory: every check, count and Run reads the workspace state again, so a Reset in
+ * another window is not written back by this one's next Run (security review of PR #198).
  */
 export class AllowedCommands {
-  private readonly digests: string[];
-
   constructor(
     private readonly persist: AllowedPersistence,
     private readonly digest: Digest,
-  ) {
-    const loaded = persist.load();
-    this.digests = Array.isArray(loaded)
+  ) {}
+
+  /** The digests kept now: only valid ones, at most `MAX_ALLOWED_COMMANDS`, the newest last. */
+  private load(): string[] {
+    const loaded = this.persist.load();
+    return Array.isArray(loaded)
       ? loaded
           .filter((value): value is string => typeof value === 'string' && DIGEST.test(value))
           .slice(-MAX_ALLOWED_COMMANDS)
@@ -115,29 +119,24 @@ export class AllowedCommands {
 
   /** How many answers are kept. */
   get size(): number {
-    return this.digests.length;
+    return this.load().length;
   }
 
   /** Whether the user allowed the command of `key` in this workspace. */
   allowed(key: string): boolean {
-    return this.digests.includes(this.digest(key));
+    return this.load().includes(this.digest(key));
   }
 
   /** Keeps the user's yes for `key`; the newest last, the oldest dropped past the limit. */
   allow(key: string): void {
     const digest = this.digest(key);
-    const at = this.digests.indexOf(digest);
-    if (at >= 0) this.digests.splice(at, 1);
-    this.digests.push(digest);
-    if (this.digests.length > MAX_ALLOWED_COMMANDS) {
-      this.digests.splice(0, this.digests.length - MAX_ALLOWED_COMMANDS);
-    }
-    this.persist.save([...this.digests]);
+    const digests = this.load().filter((kept) => kept !== digest);
+    digests.push(digest);
+    this.persist.save(digests.slice(-MAX_ALLOWED_COMMANDS));
   }
 
   /** Forgets every answer ("OpenCode: Reset Allowed Slash Commands"). */
   clear(): void {
-    this.digests.length = 0;
     this.persist.save([]);
   }
 }

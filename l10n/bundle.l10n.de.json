@@ -526,7 +526,7 @@
   "Commands": "Befehle",
   "Slash Commands": "Slash-Befehle",
   "Chat": "Chat",
-  "A file that may define it could not be read: {0}. You are asked each time until it can be read.": "Eine Datei, die ihn definieren könnte, konnte nicht gelesen werden: {0}. Sie werden jedes Mal gefragt, bis sie gelesen werden kann.",
+  "A file that may define it could not be read or checked: {0}. You are asked each time.": "Eine Datei, die ihn definieren könnte, konnte nicht gelesen oder geprüft werden: {0}. Sie werden jedes Mal gefragt.",
   "Another command waits for your answer. Answer it first, then send this again.": "Ein anderer Befehl wartet auf Ihre Antwort. Beantworten Sie zuerst diese Frage und senden Sie diesen Befehl dann erneut.",
   "Custom commands can run shell commands without asking: OpenCode runs the shell commands of a command (!`…`) while it prepares the message, with the text after the command in them, without a permission request, even when shell commands are set to ask or deny. Run it only if you trust where it comes from.": "Benutzerdefinierte Befehle können Shell-Befehle ohne Nachfrage ausführen: OpenCode führt die Shell-Befehle eines Befehls (!`…`) aus, während es die Nachricht vorbereitet, mit dem Text nach dem Befehl darin, ohne Berechtigungsanfrage, auch wenn Shell-Befehle auf Nachfragen oder Ablehnen eingestellt sind. Führen Sie ihn nur aus, wenn Sie seiner Herkunft vertrauen.",
   "Defined in {0} and {1} more files.": "Definiert in {0} und {1} weiteren Dateien.",
@@ -535,6 +535,7 @@
   "Each command of OpenCode asks again before it runs.": "Jeder Befehl von OpenCode fragt wieder, bevor er ausgeführt wird.",
   "No slash commands are allowed in this workspace.": "In diesem Arbeitsbereich sind keine Slash-Befehle erlaubt.",
   "Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.": "Nicht im Ordner .opencode oder in der opencode.json dieses oder eines übergeordneten Ordners definiert: ein Befehl von OpenCode selbst, seiner globalen Konfiguration oder eines Plug-ins.",
+  "Not named in the .opencode folder or the opencode.json of this folder or a folder above it, but {0} OpenCode configuration files there may define it, the nearest {1}.": "Nicht im Ordner .opencode oder in der opencode.json dieses oder eines übergeordneten Ordners genannt, aber {0} OpenCode-Konfigurationsdateien dort können ihn definieren, die nächste ist {1}.",
   "Open File": "Datei öffnen",
   "Reset": "Zurücksetzen",
   "Reset the allowed slash command of this workspace?": "Den erlaubten Slash-Befehl dieses Arbeitsbereichs zurücksetzen?",
@@ -546,7 +547,7 @@
   "The command was not run: a file that defines it changed while you were asked. Send it again.": "Der Befehl wurde nicht ausgeführt: Eine Datei, die ihn definiert, hat sich geändert, während Sie gefragt wurden. Senden Sie ihn erneut.",
   "The name has characters outside ASCII: /{0}": "Der Name enthält Zeichen außerhalb von ASCII: /{0}",
   "The name has {0} characters; the middle is not shown (SHA-256 {1}).": "Der Name hat {0} Zeichen; die Mitte wird nicht angezeigt (SHA-256 {1}).",
-  "The text has characters a shell reads (; | & $ ` < > ( ) { } or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "Der Text enthält Zeichen, die eine Shell auswertet (; | & $ ` < > ( ) { } oder einen Zeilenumbruch): Ein Shell-Befehl der Vorlage, der den Text aufnimmt, führt sie aus. Bei einem solchen Text werden Sie jedes Mal gefragt.",
+  "The text has characters a shell reads (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, a tab, a typographic quote or a line break): a shell command of the template that takes the text runs them. You are asked each time for such a text.": "Der Text enthält Zeichen, die eine Shell auswertet (; | & $ ` < > ( ) { } ' \" \\ * ? [ ] ~ # ! % ^, einen Tabulator, ein typografisches Anführungszeichen oder einen Zeilenumbruch): Ein Shell-Befehl der Vorlage, der den Text aufnimmt, führt sie aus. Bei einem solchen Text werden Sie jedes Mal gefragt.",
   "With the text ({0} characters, the middle not shown): {1}": "Mit dem Text ({0} Zeichen, die Mitte nicht angezeigt): {1}",
   "With the text: {0}": "Mit dem Text: {0}"
 }

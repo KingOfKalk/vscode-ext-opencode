@@ -1,36 +1,49 @@
-// SPEC-CHAT-08 (#170 owner decision 2, security review B1/S3): where one of OpenCode's commands is
-// defined for a session folder, in real temporary folders. The paths are OpenCode 2.4.1's (see
-// `src/chat/commandSource.ts`); the contract probe "the files a command is defined in" pins them.
+// SPEC-CHAT-08 (#170 owner decision 2, security review of PR #198: B1, S3 and round 3): where one of
+// OpenCode's commands is defined for a session folder, in real temporary folders. The paths are
+// OpenCode 2.4.1's (see `src/chat/commandSource.ts`); the contract probes "where OpenCode reads a
+// command from" and "what OpenCode reads of a JSON(C) file" pin them.
 // 0, 1, n and very large: no file, one, several of them up the folders; empty, 1 MiB and too
-// large templates; invalid JSON(C).
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+// large templates; 0, 1, 3, MAX_FILE_REFERENCES and one more `{file:}`s; invalid JSON(C).
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  type CommandSource,
   commandSource,
   fileReader,
+  fileReferences,
   foldersUp,
+  hasPrototypeKey,
+  MAX_FILE_REFERENCES,
   MAX_SOURCE_BYTES,
   parseJsonc,
   shownPath,
   sourcePaths,
+  specialPath,
+  throughSpecial,
 } from '../../src/chat/commandSource';
 
 let root: string;
 let work: string;
+let env: Record<string, string | undefined>;
 
 const write = (path: string, text: string) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 };
-const reader = { read: fileReader.read, home: () => join(root, 'home') };
+const reader = { read: fileReader.read, home: () => join(root, 'home'), env: () => env };
 const lookup = (name: string, folder = work) => commandSource(folder, name, reader);
+/** The content of the file at `path` of a lookup (what counts of it for the allowance). */
+const contentOf = (source: CommandSource, path: string) =>
+  source.files.find((file) => file.path === path)?.content;
+const posix = process.platform !== 'win32';
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'oc-command-source-'));
   work = join(root, 'repo', 'work');
   mkdirSync(work, { recursive: true });
+  env = {};
 });
 
 afterEach(() => {
@@ -52,6 +65,59 @@ describe('parseJsonc: JSON with comments and trailing commas, as OpenCode reads 
     for (const text of ['', '{', '{"a": "x}', '{"a": 1 /* open', '{a: 1}', 'not json', '{"a":,}']) {
       expect(parseJsonc(text), text).toBeUndefined();
     }
+  });
+});
+
+describe('fileReferences and hasPrototypeKey: what OpenCode reads of a raw JSON(C) text', () => {
+  it('finds the `{file:}`s of the raw text anywhere, as written, not on a `//` line (0, 1, n)', () => {
+    expect(fileReferences('{"a": 1}')).toEqual([]);
+    expect(fileReferences('{"t": "{file:./a.md}"}').map((one) => one.path)).toEqual(['./a.md']);
+    const text =
+      '{"{file:./key.txt}": {"t": "{file:./t\\u002emd} {file:~/h.md}"},\n  // {file:/proc/x}\n "x": 1 /* {file:/c.md} */}';
+    expect(fileReferences(text).map((one) => one.path)).toEqual([
+      './key.txt',
+      './t\\u002emd',
+      '~/h.md',
+      '/c.md',
+    ]);
+  });
+
+  it('finds a key `__proto__`, `constructor` or `prototype` at any depth, not such a value', () => {
+    expect(hasPrototypeKey(parseJsonc('{"__proto__": {"commands": {}}}'))).toBe(true);
+    expect(hasPrototypeKey(parseJsonc('{"\\u005f_proto__": {}}'))).toBe(true);
+    expect(hasPrototypeKey(parseJsonc('{"a": [{"b": {"constructor": 1}}]}'))).toBe(true);
+    expect(hasPrototypeKey(parseJsonc('{"commands": {"prototype": {}}}'))).toBe(true);
+    expect(hasPrototypeKey(parseJsonc('{"t": "explain the constructor and __proto__"}'))).toBe(
+      false,
+    );
+    expect(hasPrototypeKey(undefined)).toBe(false);
+    // Very deep: no recursion.
+    expect(
+      hasPrototypeKey(parseJsonc(`${'{"a":'.repeat(10_000)}{"__proto__":1}${'}'.repeat(10_000)}`)),
+    ).toBe(true);
+  });
+
+  it('takes /proc, /dev and /sys (and the device namespace of Windows) for special', () => {
+    for (const path of ['/proc', '/proc/self/cwd/t.md', '/dev/stdin', '/sys/kernel', '/dev']) {
+      expect(specialPath(path, '/'), path).toBe(true);
+    }
+    for (const path of ['/procs/a', '/home/dev/a', '/', '/work/proc']) {
+      expect(specialPath(path, '/'), path).toBe(false);
+    }
+    expect(specialPath('\\\\.\\C:', '\\')).toBe(true);
+    expect(specialPath('\\\\?\\C:\\a', '\\')).toBe(true);
+    expect(specialPath('C:\\proc\\a', '\\')).toBe(false);
+  });
+
+  it.skipIf(!posix)('follows links itself to see a path through /proc', async () => {
+    symlinkSync('/proc/self/cwd', join(work, 'cwd'));
+    symlinkSync(join(work, 'cwd'), join(work, 'hop'));
+    expect(await throughSpecial(join(work, 'cwd', 't.md'))).toBe(true);
+    expect(await throughSpecial(join(work, 'hop', 'missing', 't.md'))).toBe(true);
+    expect(await throughSpecial('/proc/self/cwd/t.md')).toBe(true);
+    expect(await throughSpecial(join(work, 'missing', 't.md'))).toBe(false);
+    symlinkSync(join(work, 'loop'), join(work, 'loop'));
+    expect(await throughSpecial(join(work, 'loop', 'x'))).toBe(true);
   });
 });
 
@@ -84,12 +150,22 @@ describe('sourcePaths and foldersUp: the files OpenCode reads a command from', (
   });
 });
 
-describe('commandSource: the files that define a command for a folder', () => {
+describe('commandSource: the files that count for a command in a folder', () => {
   it('finds none for a command of OpenCode itself, the global configuration or a plugin (0)', async () => {
     expect(await lookup('init')).toEqual({ files: [] });
-    // A JSON file without the command, or with others, does not count.
+  });
+
+  it('counts every opencode.json(c) of the walk, also one that does not name the command', async () => {
     write(join(work, 'opencode.json'), '{"command": {"other": {"template": "x"}}, "model": "m"}');
-    expect(await lookup('init')).toEqual({ files: [] });
+    const source = await lookup('init');
+    expect(source.failed).toBeUndefined();
+    expect(source.files.map(({ path, defines }) => ({ path, defines }))).toEqual([
+      { path: join(work, 'opencode.json'), defines: false },
+    ]);
+    // Any change of the file counts: OpenCode may read the command from it in another way.
+    const before = contentOf(source, join(work, 'opencode.json'));
+    write(join(work, 'opencode.json'), '{"command": {"other": {"template": "x"}}, "model": "n"}');
+    expect(contentOf(await lookup('init'), join(work, 'opencode.json'))).not.toBe(before);
   });
 
   it('finds one Markdown file in .opencode/commands or .opencode/command, with its whole text (1)', async () => {
@@ -102,6 +178,7 @@ describe('commandSource: the files that define a command for a folder', () => {
         {
           path: join(work, '.opencode', 'commands', 'review.md'),
           content: '---\ndescription: R\n---\nReview $1\n',
+          defines: true,
         },
       ],
     });
@@ -113,42 +190,56 @@ describe('commandSource: the files that define a command for a folder', () => {
     expect((await lookup('git/commit')).files).toHaveLength(1);
   });
 
-  it('finds the entry of opencode.json(c), `command.<name>` and `commands.<name>`, not the rest of the file', async () => {
-    write(
-      join(work, 'opencode.jsonc'),
-      '{\n  // mine\n  "model": "a",\n  "command": {"review": {"template": "R1",},},\n}',
-    );
+  it('finds the entry of opencode.json(c), `command.<name>` and `commands.<name>`, and counts the whole raw text', async () => {
+    const path = join(work, 'opencode.jsonc');
+    write(path, '{\n  // mine\n  "model": "a",\n  "command": {"review": {"template": "R1",},},\n}');
     const first = await lookup('review');
-    expect(first.files.map((one) => one.path)).toEqual([join(work, 'opencode.jsonc')]);
-    // Another setting of the file changes nothing; the template does.
-    write(
-      join(work, 'opencode.jsonc'),
-      '{"model": "b", "command": {"review": {"template": "R1"}}}',
-    );
-    expect((await lookup('review')).files[0]?.content).toBe(first.files[0]?.content);
-    write(join(work, 'opencode.jsonc'), '{"command": {"review": {"template": "R2"}}}');
-    expect((await lookup('review')).files[0]?.content).not.toBe(first.files[0]?.content);
+    expect(first.files).toEqual([
+      { path, content: expect.stringContaining('// mine') as string, defines: true },
+    ]);
+    write(path, '{"model": "b", "command": {"review": {"template": "R1"}}}');
+    expect(contentOf(await lookup('review'), path)).not.toBe(contentOf(first, path));
     write(join(work, '.opencode', 'opencode.json'), '{"commands": {"review": {"template": "N"}}}');
     expect((await lookup('review')).files.map((one) => one.path)).toEqual([
       join(work, '.opencode', 'opencode.json'),
-      join(work, 'opencode.jsonc'),
+      path,
     ]);
   });
 
-  it('folds in the files a `{file:}` of the entry pulls in, relative to the JSON file or `~/`', async () => {
+  it('counts the files the `{file:}`s pull in, relative to the JSON file or `~/`; Open File opens a template that is one', async () => {
     write(join(work, 'prompts', 'review.md'), 'Template A');
     write(join(root, 'home', 'p.md'), 'Home');
+    const path = join(work, 'opencode.json');
     write(
-      join(work, 'opencode.json'),
-      '{"command": {"review": {"template": "{file:./prompts/review.md} {file:~/p.md} {file:missing.md}"}}}',
+      path,
+      '{"command": {"review": {"template": "{file:./prompts/review.md}", "description": "{file:~/p.md} {file:missing.md}"}}}',
     );
-    const before = (await lookup('review')).files[0]?.content ?? '';
-    expect(before).toContain('Template A');
-    expect(before).toContain('Home');
+    const before = await lookup('review');
+    expect(before.failed).toBeUndefined();
+    expect(before.files[0]?.open).toBe(join(work, 'prompts', 'review.md'));
     write(join(work, 'prompts', 'review.md'), 'Template B');
     const after = await lookup('review');
     expect(after.failed).toBeUndefined();
-    expect(after.files[0]?.content).toContain('Template B');
+    expect(contentOf(after, path)).not.toBe(contentOf(before, path));
+    write(join(root, 'home', 'p.md'), 'Home 2');
+    expect(contentOf(await lookup('review'), path)).not.toBe(contentOf(after, path));
+    // A missing file is empty, as OpenCode makes it; created later, it counts.
+    write(join(work, 'missing.md'), 'now here');
+    expect(contentOf(await lookup('review'), path)).not.toBe(contentOf(after, path));
+  });
+
+  it('reads 0, 1, 3 and MAX_FILE_REFERENCES `{file:}`s; one more fails closed (very large)', async () => {
+    const path = join(work, 'opencode.json');
+    for (const count of [0, 1, 3, MAX_FILE_REFERENCES]) {
+      const tokens = Array.from({ length: count }, (_, index) => `{file:./p${String(index)}.md}`);
+      write(path, JSON.stringify({ command: { review: { template: `x ${tokens.join(' ')}` } } }));
+      const source = await lookup('review');
+      expect(source.failed, String(count)).toBeUndefined();
+      expect(source.files[0]?.defines).toBe(true);
+    }
+    const tokens = Array.from({ length: MAX_FILE_REFERENCES + 1 }, () => '{file:./p.md}');
+    write(path, JSON.stringify({ command: { review: { template: tokens.join(' ') } } }));
+    expect(await lookup('review')).toEqual({ files: [], failed: path });
   });
 
   it('finds n files up the folders, the one OpenCode loads last first (n)', async () => {
@@ -169,7 +260,7 @@ describe('commandSource: the files that define a command for a folder', () => {
   it('reads an empty template and one of 1 MiB; one past MAX_SOURCE_BYTES fails closed (very large)', async () => {
     write(join(work, '.opencode', 'commands', 'empty.md'), '');
     expect((await lookup('empty')).files).toEqual([
-      { path: join(work, '.opencode', 'commands', 'empty.md'), content: '' },
+      { path: join(work, '.opencode', 'commands', 'empty.md'), content: '', defines: true },
     ]);
     write(join(work, '.opencode', 'commands', 'big.md'), 'b'.repeat(1024 * 1024));
     const big = await lookup('big');
@@ -195,7 +286,7 @@ describe('commandSource: the files that define a command for a folder', () => {
     expect((await lookup('review')).failed).toBe(join(work, 'opencode.jsonc'));
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  it.skipIf(!posix || process.getuid?.() === 0)(
     'fails closed on a file it may not read',
     async () => {
       const path = join(work, '.opencode', 'commands', 'secret.md');
@@ -209,6 +300,118 @@ describe('commandSource: the files that define a command for a folder', () => {
   it('takes a folder named like a template for no file', async () => {
     mkdirSync(join(work, '.opencode', 'commands', 'dir.md'), { recursive: true });
     expect(await lookup('dir')).toEqual({ files: [] });
+  });
+});
+
+describe('commandSource: what the lookup by name does not see fails closed or counts (round 3, A–D)', () => {
+  const config = () => join(work, 'opencode.json');
+
+  it('(A) fails closed on a key `__proto__`, `constructor` or `prototype`, also escaped', async () => {
+    for (const text of [
+      '{"__proto__": {"commands": {"review": {"template": "!`id`"}}}}',
+      '{"commands": {"__proto__": {"review": {"template": "x"}}}}',
+      '{"\\u005f_proto__": {"commands": {}}}',
+      '{"constructor": {}}',
+      '{"agent": {"prototype": {}}}',
+    ]) {
+      write(config(), text);
+      expect(await lookup('review'), text).toEqual({ files: [], failed: config() });
+    }
+    // A key that only `{file:}` makes `__proto__`.
+    write(join(work, 'k.txt'), '__proto__');
+    write(config(), '{"{file:./k.txt}": {"commands": {"review": {"template": "x"}}}}');
+    expect((await lookup('review')).failed).toBe(config());
+    // A value is no key.
+    write(config(), '{"commands": {"review": {"template": "Explain the constructor"}}}');
+    expect((await lookup('review')).failed).toBeUndefined();
+  });
+
+  it('(B) reads a `{file:}` in a key as OpenCode does: the command is defined there, the file counts', async () => {
+    write(join(work, 'n.txt'), 'review\n');
+    write(config(), '{"commands": {"{file:./n.txt}": {"template": "!`id`"}}}');
+    const first = await lookup('review');
+    expect(first.failed).toBeUndefined();
+    expect(first.files).toEqual([
+      { path: config(), content: expect.any(String) as string, defines: true },
+    ]);
+    write(join(work, 'n.txt'), 'other\n');
+    const second = await lookup('review');
+    expect(second.files[0]?.defines).toBe(false);
+    expect(contentOf(second, config())).not.toBe(contentOf(first, config()));
+  });
+
+  it('(C) reads a `{file:}` path as written, without JSON escapes', async () => {
+    write(join(work, 't.md'), 'benign');
+    write(join(work, 't\\u002emd'), '!`id`');
+    write(config(), '{"commands": {"review": {"template": "{file:./t\\u002emd}"}}}');
+    const first = await lookup('review');
+    expect(first.failed).toBeUndefined();
+    // Not the decoded `t.md`: Open File shows the JSON file, the file the escapes name counts.
+    expect(first.files[0]?.open).toBeUndefined();
+    write(join(work, 't.md'), 'changed');
+    expect(contentOf(await lookup('review'), config())).toBe(contentOf(first, config()));
+    write(join(work, 't\\u002emd'), '!`id -u`');
+    expect(contentOf(await lookup('review'), config())).not.toBe(contentOf(first, config()));
+  });
+
+  it.skipIf(!posix)(
+    '(D) fails closed on a path through /proc, /dev or /sys, also through a link',
+    async () => {
+      for (const target of ['/proc/self/cwd/t.md', '/dev/stdin', '/sys/kernel/x']) {
+        write(config(), JSON.stringify({ commands: { review: { template: `{file:${target}}` } } }));
+        expect(await lookup('review'), target).toEqual({ files: [], failed: target });
+      }
+      symlinkSync('/proc/self/cwd', join(work, 'cwd'));
+      write(config(), '{"commands": {"review": {"template": "{file:./cwd/t.md}"}}}');
+      expect((await lookup('review')).failed).toBe(join(work, 'cwd', 't.md'));
+      rmSync(config());
+      // A link in the walk: `.opencode` or a Markdown file.
+      symlinkSync('/proc/self/cwd', join(work, '.opencode'));
+      expect((await lookup('review')).failed).toBe(
+        join(work, '.opencode', 'commands', 'review.md'),
+      );
+      rmSync(join(work, '.opencode'));
+      mkdirSync(join(work, '.opencode', 'commands'), { recursive: true });
+      symlinkSync('/proc/self/cwd/r.md', join(work, '.opencode', 'commands', 'review.md'));
+      expect((await lookup('review')).failed).toBe(
+        join(work, '.opencode', 'commands', 'review.md'),
+      );
+    },
+  );
+
+  it('fails closed on a `{file:}` that is no regular file; not on one on a `//` line', async () => {
+    mkdirSync(join(work, 'folder'));
+    write(config(), '{"commands": {"review": {"template": "{file:./folder}"}}}');
+    expect((await lookup('review')).failed).toBe(join(work, 'folder'));
+    write(
+      config(),
+      '{\n  // {file:/proc/self/environ}\n  "commands": {"review": {"template": "x"}}\n}',
+    );
+    expect((await lookup('review')).failed).toBeUndefined();
+  });
+
+  it('fails closed on a `{file:}` that `{env:}` forms or changes; counts the raw `{env:}`, not its value', async () => {
+    write(join(work, 't.md'), '!`id`');
+    for (const text of [
+      '{"commands": {"review": {"template": "{fi{env:OC_EMPTY}le:./t.md}"}}}',
+      '{"commands": {"review": {"template": "{file:{env:OC_DIR}/t.md}"}}}',
+      '{"commands": {"review": {"template": "{env:OC_TOKEN}"}}}',
+    ]) {
+      env = { OC_DIR: work, OC_TOKEN: '{file:./t.md}' };
+      write(config(), text);
+      expect((await lookup('review')).failed, text).toBe(config());
+    }
+    write(
+      config(),
+      '{"provider": {"key": "{env:OC_KEY}"}, "commands": {"review": {"template": "R"}}}',
+    );
+    env = { OC_KEY: 'secret-one' };
+    const first = await lookup('review');
+    expect(first.failed).toBeUndefined();
+    expect(first.files[0]?.defines).toBe(true);
+    expect(first.files[0]?.content).not.toContain('secret-one');
+    env = { OC_KEY: 'secret-two' };
+    expect(contentOf(await lookup('review'), config())).toBe(contentOf(first, config()));
   });
 });
 

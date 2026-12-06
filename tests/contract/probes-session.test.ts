@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { commandSource } from '../../src/chat/commandSource';
 import {
   cleanUp,
   createSession,
@@ -1407,6 +1408,70 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         await waitIdle(instance, id);
         expect(lastUserText(mock.turns().at(-1)!), name).toContain(text);
       }
+    });
+
+    // Security review of PR #198, round 3: OpenCode replaces `{file:}` in the raw text and parses
+    // after; `commandSource.ts` must count what it reads, or fail closed.
+    it('SPEC-CHAT-08 (round 3): what OpenCode reads of a JSON(C) file: a command under a key `__proto__` (A), a `{file:}` in a key (B), a `{file:}` path as written, without JSON escapes (C), a `{file:}` through /proc/self of OpenCode (D); the extension fails closed on A and D and counts the files of B and C', async () => {
+      const { mock, sandbox } = await prepare();
+      const folder = (name: string, files: Record<string, string>) => {
+        const dir = join(sandbox.work, name);
+        mkdirSync(dir, { recursive: true });
+        for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+        return dir;
+      };
+      const a = folder('a', {
+        'opencode.json': '{"__proto__": {"commands": {"protoa": {"template": "PROTO TEMPLATE"}}}}',
+      });
+      const b = folder('b', {
+        'opencode.json': '{"commands": {"{file:./n.txt}": {"template": "KEY TEMPLATE"}}}',
+        'n.txt': 'fromkey\n',
+      });
+      const c = folder('c', {
+        'opencode.json': '{"commands": {"escaped": {"template": "{file:./t\\u002emd}"}}}',
+        't.md': 'DECODED NAME\n',
+        't\\u002emd': 'LITERAL NAME\n',
+      });
+      const d = folder('d', {
+        'opencode.json':
+          '{"commands": {"procd": {"template": "{file:/proc/self/cwd/marker.txt}"}}}',
+      });
+      // OpenCode runs in the workspace folder: its /proc/self/cwd.
+      writeFileSync(join(sandbox.work, 'marker.txt'), 'PROC CWD MARKER\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const cases = [
+        { dir: a, name: 'protoa', text: 'PROTO TEMPLATE' },
+        { dir: b, name: 'fromkey', text: 'KEY TEMPLATE' },
+        { dir: c, name: 'escaped', text: 'LITERAL NAME' },
+        { dir: d, name: 'procd', text: 'PROC CWD MARKER' },
+      ];
+      for (const { dir, name, text } of cases) {
+        await eventually(`${name} is listed`, async () => {
+          const found = await instance.api('GET', `/api/command${at(dir)}`);
+          const names = (found.body.data as { name: string }[]).map((command) => command.name);
+          return names.includes(name) ? true : undefined;
+        });
+        const id = (await createSession(instance, dir)).id as string;
+        const from = stream.mark();
+        expect((await post(instance, id, { name, text: '' })).status, name).toBe(204);
+        await executionEnd(stream, id, { from });
+        await waitIdle(instance, id);
+        const sent = lastUserText(mock.turns().at(-1)!);
+        expect(sent, name).toContain(text);
+        expect(sent, name).not.toContain('DECODED NAME');
+      }
+      // What the extension makes of the same folders.
+      expect((await commandSource(a, 'protoa')).failed).toBe(join(a, 'opencode.json'));
+      const fromKey = await commandSource(b, 'fromkey');
+      expect(fromKey.failed).toBeUndefined();
+      expect(fromKey.files[0]).toMatchObject({ path: join(b, 'opencode.json'), defines: true });
+      expect(fromKey.files[0]?.content).toContain(JSON.stringify(join(b, 'n.txt')));
+      const escaped = await commandSource(c, 'escaped');
+      expect(escaped.failed).toBeUndefined();
+      expect(escaped.files[0]?.content).toContain(JSON.stringify(join(c, 't\\u002emd')));
+      expect(escaped.files[0]?.content).not.toContain(JSON.stringify(join(c, 't.md')));
+      expect((await commandSource(d, 'procd')).failed).toBe('/proc/self/cwd/marker.txt');
     });
   });
 

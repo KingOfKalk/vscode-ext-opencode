@@ -3574,8 +3574,15 @@ describe('ChatEditors', () => {
               ) as unknown as string,
             );
         });
+      // The answers live in the state only (no copy in memory).
+      let kept: unknown;
       const real = commandConfirmer({
-        persist: { load: () => undefined, save: () => undefined },
+        persist: {
+          load: () => kept,
+          save: (digests) => {
+            kept = [...digests];
+          },
+        },
         rootFolder: () => '/root',
         source: () => Promise.resolve({ files: [] }),
       });
