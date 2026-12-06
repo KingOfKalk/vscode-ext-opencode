@@ -12,7 +12,7 @@ export function postCommand(
   api: WebviewApi,
   sessionID: string,
   action: WebviewAction,
-  args: { text?: string; block?: string; message?: string } = {},
+  args: { text?: string; block?: string; message?: string; path?: string } = {},
 ): void {
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
 }

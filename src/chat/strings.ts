@@ -243,5 +243,6 @@ export function chatStrings(t: Translate): ChatStrings {
     model: t('Model'),
     agent: t('Agent'),
     writing: t('Being written'),
+    openFile: t('Open {0}', '{0}'),
   };
 }

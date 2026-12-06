@@ -2123,8 +2123,102 @@ const pickers: Fixture = {
   ],
 };
 
+/** SPEC-CHAT-12: an answer naming files in text, inline code, a Markdown link and tool rows. */
+const LINKED_TEXT = [
+  'I fixed the bundle option in src/build.ts:7 and `src/my file.ts`.',
+  '',
+  'The [build notes](docs/Übersicht.md#L3) still name lib/old.js, which is gone.',
+].join('\n');
+const LINKED_TOOLS = [
+  tool({ ...readTool, id: 'call_read', file: 'src/build.ts' }),
+  tool({
+    id: 'call_write',
+    name: 'write',
+    status: 'completed',
+    icon: 'new-file',
+    target: 'src/my file.ts',
+    file: 'src/my file.ts',
+    input: '{"filePath": "src/my file.ts"}',
+    duration: 12,
+  }),
+];
+/** Very large: 30 files in a list, and a path of 600 characters that wraps. */
+const MANY_FILES = Array.from({ length: 30 }, (_, index) => `src/part-${String(index)}.ts`);
+const LONG_FILE = LONG_WORD.slice(1);
+const fileLinks = (messageID: string, paths: string[]): HostMessage => ({
+  type: 'paths',
+  protocol: PROTOCOL,
+  messageID,
+  paths,
+});
+const expectFileLinks = (count: number) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.file-link"]')).toHaveCount(count);
+};
+
+/** SPEC-CHAT-12, issue 172: file paths the host found are links; the others stay text. */
+const filePaths: Fixture = {
+  name: 'file-links',
+  steps: [
+    {
+      label: '0: paths in an answer, no file links yet',
+      message: init({
+        session: session({ status: 'done', statusText: 'Done', icon: 'check' }),
+        messages: [
+          user('msg_1', 'Fix the build'),
+          {
+            id: 'msg_2',
+            role: 'assistant',
+            parts: [...LINKED_TOOLS, { kind: 'text', text: LINKED_TEXT, state: 'done' }],
+          },
+          user('msg_3', 'Which files are left?'),
+          {
+            id: 'msg_4',
+            role: 'assistant',
+            parts: [
+              {
+                kind: 'text',
+                text: `These:\n\n${MANY_FILES.map((file) => `- ${file}`).join('\n')}\n\nAnd ${LONG_FILE}.`,
+                state: 'done',
+              },
+            ],
+          },
+        ],
+      }),
+      shows: expectFileLinks(0),
+    },
+    {
+      label: '1: one file link',
+      message: fileLinks('msg_2', ['src/build.ts:7']),
+      shows: expectFileLinks(1),
+    },
+    {
+      label:
+        'n: links in text, inline code, a Markdown link and tool rows; a missing file stays text',
+      message: fileLinks('msg_2', [
+        'src/build.ts:7',
+        'src/my file.ts',
+        'docs/Übersicht.md#L3',
+        'src/build.ts',
+      ]),
+      shows: async (page) => {
+        await expectFileLinks(3)(page);
+        await expect(page.locator('[data-oc-id="chat.tool-file-link"]')).toHaveCount(2);
+      },
+    },
+    {
+      label: 'very large: 30 links in a list and a path of 600 characters, focused',
+      message: fileLinks('msg_4', [...MANY_FILES, LONG_FILE]),
+      act: async (page) => {
+        await page.locator('[data-oc-id="chat.file-link"]').last().focus();
+      },
+      shows: expectFileLinks(3 + 31),
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
+  filePaths,
   pending,
   forms,
   manyPending,

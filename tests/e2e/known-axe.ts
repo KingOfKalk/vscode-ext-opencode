@@ -207,6 +207,13 @@ export const KNOWN_ICONS: KnownIcon[] = [];
  * icon the check stops finding (an icon element that gets a child, a renamed icon font) fails.
  */
 export const EXPECTED_ICONS: Record<string, string[]> = {
+  'file-links': [
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.tool-file-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
   turn: [
     'chat.disclosure-icon',
     'chat.status-icon',
