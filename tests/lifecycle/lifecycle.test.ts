@@ -11,7 +11,12 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { checkBinary, type Command, launchCommand } from '../../src/instance/binary';
+import {
+  checkBinary,
+  type Command,
+  launchCommand,
+  terminalLaunch,
+} from '../../src/instance/binary';
 import { InstanceManager } from '../../src/instance/manager';
 import {
   type RunningInstance,
@@ -641,6 +646,52 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       expect(existsSync(join(process.cwd(), 'marker'))).toBe(false);
     });
 
+    it('the login terminal: the command line of terminalLaunch reaches the shim as one string (issue #155)', async () => {
+      const { sandbox } = await prepare();
+      // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      mkdirSync(dir, { recursive: true });
+      // The body of a .cmd is read in the OEM code page: it names only ASCII paths (the shim's own
+      // folder, which is the point of the test, is in its file name).
+      const plain = join(sandbox.root, 'login-args');
+      mkdirSync(plain, { recursive: true });
+      const script = join(plain, 'args.cjs');
+      writeFileSync(
+        script,
+        "require('node:fs').writeFileSync(process.env.ARGS_OUT, JSON.stringify(process.argv.slice(2)));\n",
+      );
+      const shim = join(dir, 'opencode.cmd');
+      writeFileSync(shim, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`);
+      const cases = [
+        [],
+        ['auth'],
+        ['auth', 'login', '--server', 'http://127.0.0.1:51234'],
+        Array.from({ length: 30 }, (_, index) => `--arg${String(index)}`),
+      ];
+      for (const args of cases) {
+        const launch = terminalLaunch({ path: shim, shell: true }, args);
+        // Not the shim, and one string: VS Code and node-pty append it to the executable as it is,
+        // which is what `windowsVerbatimArguments` does for Node's spawn. (VS Code itself does not
+        // run in this job.)
+        expect(launch.shellPath).toMatch(/\\System32\\cmd\.exe$/i);
+        expect(typeof launch.shellArgs).toBe('string');
+        const out = join(plain, `args-${String(args.length)}.json`);
+        const exit = await new Promise<number | null>((resolve, reject) => {
+          const child = spawn(launch.shellPath, [launch.shellArgs as string], {
+            cwd: dir,
+            env: { ...process.env, ARGS_OUT: out },
+            stdio: 'ignore',
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+          });
+          child.once('error', reject);
+          child.once('exit', resolve);
+        });
+        expect(exit, `exit code for ${String(args.length)} arguments`).toBe(0);
+        expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(args);
+      }
+    });
+
     it('is found on PATH, checked, started, stopped and restarted through cmd.exe', async () => {
       const { mock, sandbox } = await prepare();
       const dir = join(sandbox.root, 'npm global – Größe 日本語');
@@ -711,10 +762,17 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       await startsAndStops(sandbox, join(sandbox.root, 'Mein Projekt – Größe 日本語 ✓'));
     });
 
-    // Just below MAX_PATH (260) of Windows.
     it('starts, opens a session and stops in a path of 240 characters', async () => {
       const { sandbox } = await prepare();
       await startsAndStops(sandbox, deepFolder(sandbox.root, 240));
+    });
+
+    // The longest working directory Windows accepts: 258 characters (SPEC-INST-15). Observed on
+    // windows-2025 with LongPathsEnabled=1: 258 starts, 259 fails, with or without a trailing
+    // backslash counted in.
+    it('starts, opens a session and stops in a path of 258 characters (the Windows limit)', async () => {
+      const { sandbox } = await prepare();
+      await startsAndStops(sandbox, deepFolder(sandbox.root, 258));
     });
 
     it.skipIf(WINDOWS)(
@@ -725,13 +783,14 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       },
     );
 
-    // Windows starts no process in a folder past MAX_PATH (CreateProcess): the start fails as
-    // spawnFailed, without an uncaught error and without a process left (issue #85).
-    it.runIf(WINDOWS)(
-      'fails to start as spawnFailed in a path of 400 characters (Windows, MAX_PATH)',
-      async () => {
+    // Windows starts no process in a folder past the limit (CreateProcess): the start fails as
+    // pathTooLong (not as "spawn … ENOENT", issue #124), without an uncaught error and without a
+    // process left (issue #85).
+    it.runIf(WINDOWS).each([259, 260, 261, 400])(
+      'fails to start as pathTooLong in a path of %i characters (Windows, MAX_PATH)',
+      async (length) => {
         const { sandbox } = await prepare();
-        const work = deepFolder(sandbox.root, 400);
+        const work = deepFolder(sandbox.root, length);
         mkdirSync(work, { recursive: true });
         const error = await start(spawnOptions(sandbox, work)).then(
           () => undefined,
@@ -740,9 +799,9 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         expect(error).toBeInstanceOf(StartError);
         const failure = (error as StartError).failure;
         console.log(
-          `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
+          `${process.platform}: a ${String(length)}-character workspace path: ${JSON.stringify(failure)}`,
         );
-        expect(failure.kind).toBe('spawnFailed');
+        expect(failure).toEqual({ kind: 'pathTooLong', length, limit: 258 });
         // The earlier tests ended their instances in afterEach: no OpenCode of this binary runs.
         expect(await processesWith(binary)).toEqual([]);
       },

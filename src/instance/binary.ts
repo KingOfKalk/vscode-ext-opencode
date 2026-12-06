@@ -189,6 +189,39 @@ export function launchCommand(
   };
 }
 
+/** What `vscode.window.createTerminal` takes to start a command: `shellPath` and `shellArgs`. */
+export interface TerminalLaunch {
+  shellPath: string;
+  /** A string is a Windows command line that VS Code appends to `shellPath` as it is. */
+  shellArgs: string[] | string;
+}
+
+/**
+ * How to start `<binary> <args>` in a VS Code terminal (SPEC-INST-01). A native binary is the
+ * `shellPath` with the arguments as an array. A Windows `.cmd` or `.bat` never is the `shellPath`:
+ * that would leave the quoting to VS Code (it hands an array to node-pty, which quotes it like the
+ * C runtime does, and `cmd.exe` parses the result differently). The `shellPath` is `cmd.exe`
+ * (launchCommand) and `shellArgs` the one command line launchCommand built, as a string: on
+ * Windows VS Code and node-pty append a string to the executable unchanged, so `cmd.exe` gets
+ * exactly `/d /s /v:off /c "..."` with every word quoted by cmdQuote. VS Code also replaces
+ * `${...}` variables in `shellPath` and in a string `shellArgs`; in a shim's command line that
+ * could put text from the environment into the quotes, so a `${` there throws. Throws for
+ * whatever launchCommand throws.
+ */
+export function terminalLaunch(
+  binary: Command,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): TerminalLaunch {
+  const launch = launchCommand(binary, args, env);
+  if (!launch.windowsVerbatimArguments) return { shellPath: launch.file, shellArgs: launch.args };
+  const line = launch.args.join(' ');
+  if (line.includes('${')) {
+    throw new Error('The command line contains "${", which VS Code would replace');
+  }
+  return { shellPath: launch.file, shellArgs: line };
+}
+
 export type VersionRun =
   | { ok: true; output: string }
   | { ok: false; timeout: true }
