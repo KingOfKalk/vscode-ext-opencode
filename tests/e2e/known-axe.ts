@@ -290,6 +290,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-status-icon',
     'chat.unattended-icon',
   ],
+  // The input bar foundation (#164): the toolbar's approval mode, the icons of the popup's entries.
+  completion: [
+    'chat.approval-chevron-icon',
+    'chat.approval-icon',
+    'chat.completion-option-icon',
+    'chat.status-icon',
+  ],
   buttons: [
     'chat.approval-chevron-icon',
     'chat.approval-icon',

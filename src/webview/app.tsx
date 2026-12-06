@@ -6,7 +6,7 @@
 // state (elements.ts, docs/ui-elements.md); classes are for styling only, prefixed `oc-`, and
 // never name a state.
 import { useSignalEffect } from '@preact/signals';
-import { type Ref, render } from 'preact';
+import { render } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   type ChatStrings,
@@ -22,14 +22,22 @@ import {
   type WebviewAction,
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
-import { ApprovalPicker, UnattendedBadge } from './approval';
+import { UnattendedBadge } from './approval';
+import { postCommand, stopButton } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
-import { recallFromKey } from './input/recallField';
+import { InputBox, reportFocus } from './input/inputBox';
+import type { CompletionSource } from './input/completion';
+import {
+  completionSources,
+  inputSlots,
+  type SlotsFactory,
+  type SourcesFactory,
+} from './input/slots';
 import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
@@ -60,52 +68,10 @@ interface Props {
   changed: () => void;
   /** What the app can do with the history: jump to the latest, read the scroll anchor. */
   controls: { current: HistoryControls };
-}
-
-/** Posts the command message of a button (FR-UI-01), with the argument of its action. */
-function postCommand(
-  api: WebviewApi,
-  sessionID: string,
-  action: WebviewAction,
-  args: { text?: string; block?: string; message?: string } = {},
-): void {
-  api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
-}
-/** The Stop buttons: in the input toolbar and in the activity row. */
-type StopId = 'chat.stop' | 'chat.activity-stop';
-
-/**
- * A Stop button (SPEC-CHAT-07): runs `opencode.chat.cancel`, which stops the session and its
- * subagents (SPEC-SUB-05). While a Stop is under way it says "Stopping..." and does nothing, and
- * so it does while not connected; `aria-disabled` keeps it focusable, so the focus stays on it. A
- * function, not a component: in the input toolbar, Stop and Send are then one `button` element,
- * which keeps the focus when the one turns into the other.
- */
-function stopButton(
-  id: StopId,
-  session: ViewSession,
-  strings: ChatStrings,
-  connected: boolean,
-  api: WebviewApi,
-  ref?: Ref<HTMLButtonElement>,
-) {
-  const stopping = session.stopping === true;
-  const disabled = stopping || !connected;
-  return (
-    <button
-      {...elementProps(id, stopping ? 'stopping' : undefined)}
-      ref={ref}
-      class="oc-button oc-stop-button"
-      type="button"
-      aria-disabled={disabled ? 'true' : undefined}
-      onClick={() => {
-        if (!disabled) postCommand(api, session.id, WEBVIEW_ACTIONS.cancel);
-      }}
-    >
-      <Codicon id="chat.stop-icon" name="debug-stop" />
-      {stopping ? strings.stopping : strings.stop}
-    </button>
-  );
+  /** The completion sources of the input box (input/slots.tsx). */
+  sources: readonly CompletionSource[];
+  /** Fills the slots of the input box (input/slots.tsx). */
+  slots: SlotsFactory;
 }
 
 function Header({ state, api }: Props) {
@@ -292,7 +258,8 @@ function Announcer({ state }: { state: ChatState }) {
     }
   });
   // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
-  // once the keys rest: a key held down says only where it stopped. It is a paragraph of its own
+  // and SPEC-CHAT-02 what its popup shows ("12 suggestions"), once the keys rest: a key held down
+  // or a word typed fast says only where it stopped. It is a paragraph of its own
   // next to the answer's, so that it never replaces an announcement that is not read yet.
   const [recalled, setRecalled] = useState({ text: '', count: 0 });
   useSignalEffect(() => {
@@ -738,38 +705,13 @@ function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
   );
 }
 
-/** Tells the host whether the input box has the focus: the context key of Enter and Escape. */
-function reportFocus(api: WebviewApi, state: ChatState, focused: boolean): void {
-  if (state.inputFocused === focused) return;
-  state.inputFocused = focused;
-  api.postMessage({ type: 'inputFocus', focused });
-}
-
-/** The `id` of the key hint, which describes the input box. */
-const KEY_HINT = 'oc-key-hint';
-
-function Input(props: Props) {
+/**
+ * The input area (SPEC-CHAT-02): the activity row, the pending area, the hints, and the input box
+ * (input/inputBox.tsx).
+ */
+function InputArea(props: Props) {
   const { state, changed, api } = props;
-  const ref = useRef<HTMLTextAreaElement>(null);
   const strings = state.strings.value;
-  const session = state.session.value;
-  useSignalEffect(() => {
-    const request = state.focusRequest.value;
-    if (request <= state.focusHandled || !ref.current) return;
-    state.focusHandled = request;
-    state.focusLost = false;
-    ref.current.focus();
-  });
-  // Removed while focused (the session was deleted): the deleted notice takes the focus.
-  useLayoutEffect(() => {
-    const input = ref.current;
-    return () => {
-      if (input !== null && document.activeElement === input) {
-        state.focusLost = true;
-        reportFocus(api, state, false);
-      }
-    };
-  }, [state, api]);
   if (!strings) return null;
   const connected = state.connection.value?.state === 'connected';
   const tooLong = state.draft.value.length > MAX_PROMPT_LENGTH;
@@ -795,71 +737,13 @@ function Input(props: Props) {
           {error}
         </p>
       )}
-      {/* One box: the text area, and below it the toolbar with the key hint and Send or Stop. */}
-      <div {...elementProps('chat.input-row')} class="oc-input-box">
-        <textarea
-          {...elementProps('chat.input')}
-          ref={ref}
-          class="oc-input"
-          // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
-          rows={1}
-          aria-label={strings.input}
-          aria-describedby={KEY_HINT}
-          placeholder={strings.placeholder}
-          value={state.draft.value}
-          onInput={(event) => {
-            state.draft.value = event.currentTarget.value;
-            changed();
-          }}
-          onFocus={() => reportFocus(api, state, true)}
-          onBlur={() => reportFocus(api, state, false)}
-          onKeyDown={(event) => {
-            // An IME composes: its keys (Enter picks a candidate, Escape drops the composition)
-            // belong to it; none sends, stops or reaches VS Code.
-            if (event.isComposing || event.keyCode === 229) {
-              event.stopPropagation();
-              return;
-            }
-            // Next to the IME and an open list (`state.listOpen`), which take their keys first:
-            // ArrowUp and ArrowDown recall earlier messages (SPEC-CHAT-18).
-            if (recallFromKey(event, state, changed)) return;
-            if (event.key !== 'Enter') return;
-            // Shift+Enter (and the other modifiers) insert a newline as usual. Plain Enter inserts
-            // none: VS Code's keybinding of `opencode.chat.send` sends (SPEC-CHAT-05, SPEC-SES-06).
-            if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-            event.preventDefault();
-          }}
-        />
-        <div {...elementProps('chat.input-toolbar')} class="oc-input-toolbar">
-          {/* The approval mode on the left (SPEC-PERM-01); later versions add model, agent,
-              context and commands there, and usage and running subagents before Send. */}
-          <div {...elementProps('chat.input-controls')} class="oc-input-slot">
-            {session && session.presence === 'known' && (
-              <ApprovalPicker session={session} strings={strings} api={api} />
-            )}
-          </div>
-          <span {...elementProps('chat.key-hint')} class="oc-key-hint" id={KEY_HINT}>
-            {strings.keyHint}
-          </span>
-          <div {...elementProps('chat.input-status')} class="oc-input-slot" />
-          {/* Stop while the session itself works; its subagents alone leave Send here. */}
-          {session?.busy ? (
-            stopButton('chat.stop', session, strings, connected, api)
-          ) : (
-            <button
-              {...elementProps('chat.send')}
-              class="oc-button"
-              type="button"
-              onClick={() => {
-                const sessionID = state.sessionID.peek();
-                if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
-              }}
-            >
-              {strings.send}
-            </button>
-          )}
-        </div>
-      </div>
+      <InputBox
+        state={state}
+        api={api}
+        changed={changed}
+        sources={props.sources}
+        slots={props.slots}
+      />
     </footer>
   );
 }
@@ -973,7 +857,7 @@ export function App(props: Props) {
           <p {...elementProps('chat.loading')} class="oc-loading" role="status">
             {strings.loading}
           </p>
-          <Input {...props} />
+          <InputArea {...props} />
         </>
       ) : (
         <>
@@ -984,7 +868,7 @@ export function App(props: Props) {
             controls={props.controls}
             context={context}
           />
-          <Input {...props} />
+          <InputArea {...props} />
         </>
       )}
       <Announcer state={state} />
@@ -1110,10 +994,17 @@ const isRun = (value: unknown): value is RunMessage =>
 
 /**
  * Starts the app in `root`: restores the view state VS Code kept, listens to the host, and tells
- * it that it is ready. Returns a function that stops it (for the tests).
+ * it that it is ready. Returns a function that stops it (for the tests). `options.sources` makes
+ * the completion sources of the input box, `options.slots` fills its slots; the tests give fake
+ * ones (input/slots.tsx).
  */
-export function start(api: WebviewApi, root: HTMLElement): () => void {
+export function start(
+  api: WebviewApi,
+  root: HTMLElement,
+  options: { sources?: SourcesFactory; slots?: SlotsFactory } = {},
+): () => void {
   const state = new ChatState(restoredState(api.getState()));
+  const sources = (options.sources ?? completionSources)(state, api);
   const controls: Props['controls'] = {
     current: { jump: () => undefined, anchor: () => undefined },
   };
@@ -1183,7 +1074,17 @@ export function start(api: WebviewApi, root: HTMLElement): () => void {
   document.addEventListener('visibilitychange', onVisibility);
   const stopLinks = interceptLinks(document, api);
   const stopKeys = heldKeys.listen(window);
-  render(<App state={state} api={api} changed={changed} controls={controls} />, root);
+  render(
+    <App
+      state={state}
+      api={api}
+      changed={changed}
+      controls={controls}
+      sources={sources}
+      slots={options.slots ?? inputSlots}
+    />,
+    root,
+  );
   api.postMessage({ type: 'ready' });
   return () => {
     clearTimeout(timer);

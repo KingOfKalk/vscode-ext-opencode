@@ -1106,6 +1106,45 @@ export const APPROVAL: Step[] = [
   },
 ];
 
+/** Types into the input box as the user would, and waits for the completion popup. */
+const typeCompletion = (text: string) => async (page: Page) => {
+  await page.locator('[data-oc-id="chat.input"]').pressSequentially(text);
+  await expect(page.locator('[data-oc-id="chat.completion"]')).toBeVisible();
+};
+
+/**
+ * The completion popup of the input box (#164, SPEC-CHAT-02), with the fake sources of the tests
+ * (the bundle `completion`): ten commands, the popup full.
+ */
+export const COMPLETION: Step[] = [
+  send(
+    'an idle session',
+    init({
+      session: session({ approval: 'asConfigured' }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+    }),
+  ),
+  { label: 'ten commands', act: typeCompletion('/10') },
+];
+
+/** The completion popup with groups: files and folders, and subagents (fake sources). */
+export const COMPLETION_GROUPS: Step[] = [
+  send(
+    'an idle session',
+    init({
+      session: session({ approval: 'asConfigured' }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+    }),
+  ),
+  { label: 'a mention', act: typeCompletion('Look at @') },
+];
+
+/** The completion popup's status line: nothing matches (fake sources). */
+export const COMPLETION_STATUS: Step[] = [
+  send('an idle session', init({ session: session({ approval: 'asConfigured' }), messages: [] })),
+  { label: 'no matches', act: typeCompletion('/zzz') },
+];
+
 /** A session that worked when OpenCode ended (SPEC-INST-07): the notice with Continue. */
 export const INTERRUPTED: Step[] = [
   send(

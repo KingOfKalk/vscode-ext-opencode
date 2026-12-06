@@ -633,7 +633,7 @@ class Icons {
 for (const fixture of FIXTURES) {
   for (const theme of THEMES) {
     test(`${fixture.name} in ${theme.name}`, async ({ page }) => {
-      const chat = await openChat(page, theme);
+      const chat = await openChat(page, theme, fixture.bundle);
       const inScope = <T extends { theme: string; fixture: string }>(entry: T) =>
         entry.theme === theme.slug && entry.fixture === fixture.name;
       const known = KNOWN_FINDINGS.filter(inScope);
