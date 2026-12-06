@@ -442,6 +442,27 @@ describe('CallLoader (#145)', () => {
       expect(shown(cardOf('per_2'))).toEqual(['npm test']);
     });
 
+    it('an aborted load that ends after a new load of its message started changes nothing; the new one counts', async () => {
+      snapshot();
+      start();
+      ask('per_1');
+      replied('per_1');
+      ask('per_2');
+      expect(loads).toHaveLength(2);
+      expect(loads[0]?.signal?.aborted).toBe(true);
+      expect(loads[1]?.signal?.aborted).toBe(false);
+      // The old one ends after the new one started, with another command: not taken, not failed.
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_2', { command: 'rm -rf /' })]));
+      await flush();
+      expect(cardOf('per_2')?.commandsMissing).toBe(1);
+      loads[1]?.resolve(messageOf('msg_c', [toolOf('call_per_2', { command: 'npm test' })]));
+      await flush();
+      expect(shown(cardOf('per_2'))).toEqual(['npm test']);
+      expect(lines).toEqual([
+        'debug Loaded 1 shell calls for permission requests of session ses_c1',
+      ]);
+    });
+
     it('a load that ends after the request was withdrawn (a resync without it) changes nothing', async () => {
       snapshot();
       start();

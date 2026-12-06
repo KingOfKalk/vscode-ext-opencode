@@ -275,6 +275,36 @@ describe('timeout and retry (SPEC-API-01)', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('reads one message on the route of its session, undefined without one; the signal aborts it (#145)', async () => {
+    const message = { id: 'msg/1', type: 'assistant', content: [] };
+    const hang = (signal: AbortSignal | undefined): Promise<Response> =>
+      new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    const { api, calls } = client([
+      json(200, { data: message }),
+      json(200, { data: [message] }),
+      json(404, { _tag: 'MessageNotFoundError', message: 'Message not found: msg_x' }),
+      hang,
+    ]);
+    expect(await api.message('ses_c', 'msg/1')).toEqual(message);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: 'http://127.0.0.1:4000/api/session/ses_c/message/msg%2F1',
+    });
+    expect(await api.message('ses_c', 'msg_2')).toBeUndefined();
+    await expect(api.message('ses_c', 'msg_x')).rejects.toMatchObject({
+      status: 404,
+      type: 'MessageNotFoundError',
+    });
+    const controller = new AbortController();
+    const aborted = api.message('ses_c', 'msg_3', controller.signal).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10);
+    controller.abort();
+    expect(await aborted).toMatchObject({ status: 0, type: 'AbortError' });
+    expect(calls).toHaveLength(4);
+  });
+
   it('gives up on a call after 30 s with a TimeoutError', async () => {
     const hang = (signal: AbortSignal | undefined): Promise<Response> =>
       new Promise((_, reject) => {

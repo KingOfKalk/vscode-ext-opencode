@@ -1044,7 +1044,7 @@ describe('PermissionBroker', () => {
       // One: `cd sub` runs besides `npm test`.
       ask('per_1', { resources: ['npm test'] }, { input: { command: 'cd sub && npm test' } });
       expect(await broker.reply('ses_a', 'per_1', 'always')).toEqual(refused);
-      // Without its tool call (a subagent's, or not in the store): not available.
+      // Without its tool call (a subagent's that could not be loaded, #145): not available.
       ask('per_2', { source: { type: 'tool', messageID: 'msg_2', id: 'c2' } }, { call: false });
       expect(await broker.reply('ses_a', 'per_2', 'always')).toEqual(refused);
       ask('per_3', { sessionID: 'ses_c', source: { type: 'tool', messageID: 'msg_3', id: 'c3' } });

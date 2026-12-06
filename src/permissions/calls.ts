@@ -130,7 +130,11 @@ export class CallLoader {
     for (const key of [...this.loads.keys()]) {
       if (named.has(key)) continue;
       this.loads.delete(key);
-      this.running.get(key)?.abort();
+      // Aborted, and no longer the message's load: a new request of it loads it anew.
+      const controller = this.running.get(key);
+      if (controller === undefined) continue;
+      this.running.delete(key);
+      controller.abort();
     }
     this.pump();
   }
@@ -175,10 +179,12 @@ export class CallLoader {
           : 'Error';
     } finally {
       clearTimeout(timer);
-      if (this.running.get(key) === controller) this.running.delete(key);
     }
-    // Its requests settled meanwhile (the load was aborted, or forgotten): nothing changes.
-    if (this.disposed || this.loads.get(key) !== 'running') {
+    // Its requests settled meanwhile (`scan` aborted and forgot it, and may have started another
+    // load of the message since), or the loader was disposed: nothing changes.
+    const current = !this.disposed && this.running.get(key) === controller;
+    if (current) this.running.delete(key);
+    if (!current) {
       this.pump();
       return;
     }
