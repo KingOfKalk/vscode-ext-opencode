@@ -432,11 +432,16 @@ function measureGrid(spec: {
   }
 
   // Native sizes: every button and text field at least a row high (but the link buttons, Show
-  // all, which are text), every checkbox 16 px.
+  // all and Manage saved approvals, which are text), every checkbox 16 px.
+  const textButtons = new Set([
+    'chat.tool-show-all',
+    'chat.permission-manage-saved',
+    'chat.permission-save-confirm-manage',
+  ]);
   document
     .querySelectorAll('button, input:not([type="checkbox"], [type="radio"]), textarea')
     .forEach((element, index) => {
-      if (!shown(element) || element.getAttribute('data-oc-id') === 'chat.tool-show-all') return;
+      if (!shown(element) || textButtons.has(element.getAttribute('data-oc-id') ?? '')) return;
       if (element.getAttribute('data-oc-id') === 'chat.input') return;
       count('native size');
       const height = element.getBoundingClientRect().height;

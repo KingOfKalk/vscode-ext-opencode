@@ -1,0 +1,307 @@
+// SPEC-PERM-09, FR-PERM-13 (#173): which saved approvals count, what an entry of the list shows,
+// what a removal covers, and the removal of saved approvals one `DELETE` each, at most 4 at a time,
+// with a failure halfway, Cancel and an entry another client removed meanwhile.
+import { describe, expect, it } from 'vitest';
+import { OpenCodeError } from '../../src/api/errors';
+import {
+  DISPLAY_LENGTH,
+  entryText,
+  grantEntries,
+  type Listed,
+  MAX_SAVED,
+  outcomeText,
+  parseSaved,
+  pickText,
+  removalOf,
+  removalPhrase,
+  removeSaved,
+  savedEntries,
+} from '../../src/permissions/approvals';
+import { format } from './l10n-format';
+
+const PROJECT = 'prj_a';
+
+const raw = (i: number, extra: Record<string, unknown> = {}) => ({
+  id: `psv_${String(i).padStart(5, '0')}`,
+  projectID: PROJECT,
+  action: 'shell',
+  resource: `cmd${String(i)} *`,
+  time: { created: 1_000 + i, updated: 1_000 + i },
+  ...extra,
+});
+
+const many = (count: number) => Array.from({ length: count }, (_, i) => raw(i));
+
+describe('parseSaved', () => {
+  it.each([0, 1, 30, 500, 2000])('lists %i saved approvals of the project, newest first', (n) => {
+    const { approvals, ignored, unread } = parseSaved(many(n), PROJECT);
+    expect({ count: approvals.length, ignored, unread }).toEqual({
+      count: n,
+      ignored: 0,
+      unread: 0,
+    });
+    if (n > 0) {
+      expect(approvals[0]).toEqual({
+        id: raw(n - 1).id,
+        action: 'shell',
+        resource: `cmd${String(n - 1)} *`,
+        created: 1_000 + n - 1,
+      });
+      expect(approvals.at(-1)?.id).toBe(raw(0).id);
+    }
+  });
+
+  it('reads only the first MAX_SAVED and counts the rest', () => {
+    const { approvals, unread } = parseSaved(many(MAX_SAVED + 5), PROJECT);
+    expect(approvals).toHaveLength(MAX_SAVED);
+    expect(unread).toBe(5);
+  });
+
+  it('ignores entries of another project, without a plain ID, action or resource, and a second entry of an ID', () => {
+    const { approvals, ignored } = parseSaved(
+      [
+        raw(1),
+        raw(2, { projectID: 'prj_b' }),
+        raw(3, { projectID: undefined }),
+        raw(4, { id: 'psv/../x' }),
+        raw(5, { id: 42 }),
+        raw(6, { id: 'x'.repeat(129) }),
+        raw(7, { action: 'sh ell' }),
+        raw(8, { action: undefined }),
+        raw(9, { resource: '' }),
+        raw(10, { resource: ['a'] }),
+        raw(1, { resource: 'duplicate' }),
+      ],
+      PROJECT,
+    );
+    expect(approvals.map((approval) => approval.id)).toEqual([raw(1).id]);
+    expect(ignored).toBe(10);
+  });
+
+  it('keeps an approval without a time, after those with one', () => {
+    const { approvals } = parseSaved([raw(1, { time: undefined }), raw(2)], PROJECT);
+    expect(approvals.map((approval) => approval.created)).toEqual([1_002, undefined]);
+  });
+});
+
+describe('pickText', () => {
+  it('shows a short text as it is', () => {
+    expect(pickText('npm test *')).toEqual({ text: 'npm test *', cut: 0 });
+    expect(pickText('')).toEqual({ text: '', cut: 0 });
+  });
+
+  it('escapes the codicon syntax, also one already escaped, and leaves other $( alone', () => {
+    expect(pickText('$(x) and $(sync~spin)').text).toBe('\\$(x) and \\$(sync~spin)');
+    expect(pickText('\\$(x)').text).toBe('\\\\$(x)');
+    expect(pickText('echo $(rm -rf ~)').text).toBe('echo $(rm -rf ~)');
+  });
+
+  it('shows control, format and bidi characters as escapes', () => {
+    expect(pickText('a\nb\tc‮d​e\u0000').text).toBe('a\\nb\\tc\\u{202E}d\\u{200B}e\\u{0000}');
+    // An escape never forms an icon.
+    expect(pickText('‮$(x)').text).toBe('\\u{202E}\\$(x)');
+  });
+
+  it('cuts a 10,000-character pattern and says how much is not shown', () => {
+    const { text, cut } = pickText('a'.repeat(10_000));
+    expect(text).toBe(`${'a'.repeat(DISPLAY_LENGTH)}…`);
+    expect(cut).toBe(10_000 - DISPLAY_LENGTH);
+  });
+
+  it('never cuts a surrogate pair', () => {
+    const text = `${'a'.repeat(DISPLAY_LENGTH - 1)}😀b`;
+    expect(pickText(text)).toEqual({ text: `${'a'.repeat(DISPLAY_LENGTH - 1)}…`, cut: 3 });
+  });
+});
+
+describe('entryText', () => {
+  const time = (ms: number) => `T${String(ms)}`;
+  const saved = (pattern: string): Listed => ({
+    kind: 'saved',
+    key: 'saved psv_1',
+    id: 'psv_1',
+    action: 'read',
+    pattern,
+    created: 5,
+  });
+
+  it('shows the pattern, the action and the time it was saved', () => {
+    expect(entryText(saved('src/*'), format, time)).toEqual({
+      label: 'src/*',
+      description: 'read',
+      detail: 'Saved T5',
+    });
+  });
+
+  it('warns of a pattern that allows every request of its action', () => {
+    expect(entryText(saved('*'), format, time)).toEqual({
+      label: '$(warning) *',
+      description: 'read',
+      detail: 'Saved T5 · Allows every read request',
+    });
+  });
+
+  it('names how much of a long pattern is not shown; a grant has no time', () => {
+    const [entry] = grantEntries([
+      { sessionID: 'ses_a', action: 'shell', patterns: [`${'x'.repeat(9_999)}$`] },
+    ]);
+    expect(entryText(entry as Listed, format, time)).toEqual({
+      label: `${'x'.repeat(DISPLAY_LENGTH)}…`,
+      description: 'shell',
+      detail: `${String(10_000 - DISPLAY_LENGTH)} more characters are not shown`,
+    });
+  });
+
+  it('never draws an icon or a hidden character of a pattern', () => {
+    const { label } = entryText(saved('$(check) ‮txt.exe'), format, time);
+    expect(label).toBe('\\$(check) \\u{202E}txt.exe');
+  });
+});
+
+describe('removalOf and removalPhrase', () => {
+  const grants = grantEntries([
+    { sessionID: 'ses_a', action: 'shell', patterns: ['npm test *', 'git status *'] },
+    { sessionID: 'ses_a', action: 'read', patterns: ['src/*'] },
+    { sessionID: 'ses_b', action: 'shell', patterns: ['npm test *'] },
+  ]);
+  const saved = savedEntries(parseSaved(many(3), PROJECT).approvals);
+
+  it('names nothing for no entries', () => {
+    const removal = removalOf([]);
+    expect(removal).toEqual({ saved: [], grants: new Map(), grantCount: 0 });
+  });
+
+  it('groups grant patterns per session and action, each once', () => {
+    const removal = removalOf([...grants, ...grants, ...saved, ...saved]);
+    expect(removal.saved).toHaveLength(3);
+    expect(removal.grantCount).toBe(4);
+    expect(removal.grants).toEqual(
+      new Map([
+        [
+          'ses_a',
+          [
+            { action: 'shell', patterns: ['npm test *', 'git status *'] },
+            { action: 'read', patterns: ['src/*'] },
+          ],
+        ],
+        ['ses_b', [{ action: 'shell', patterns: ['npm test *'] }]],
+      ]),
+    );
+    expect(removalPhrase(removal, format)).toBe('3 saved approvals and 4 session grants');
+  });
+
+  it('says one and many', () => {
+    expect(removalPhrase(removalOf(saved.slice(0, 1)), format)).toBe('1 saved approval');
+    expect(removalPhrase(removalOf(grants.slice(0, 1)), format)).toBe('1 session grant');
+    expect(removalPhrase(removalOf(grants), format)).toBe('4 session grants');
+    expect(
+      removalPhrase(removalOf(savedEntries(parseSaved(many(2000), PROJECT).approvals)), format),
+    ).toBe('2000 saved approvals');
+  });
+
+  it('lists a grant of 50 actions with 200 patterns each', () => {
+    const entries = grantEntries(
+      Array.from({ length: 50 }, (_, a) => ({
+        sessionID: 'ses_a',
+        action: `tool${String(a)}`,
+        patterns: Array.from({ length: 200 }, (_, p) => `p${String(p)}`),
+      })),
+    );
+    expect(entries).toHaveLength(10_000);
+    expect(new Set(entries.map((entry) => entry.key)).size).toBe(10_000);
+    expect(removalOf(entries).grantCount).toBe(10_000);
+  });
+});
+
+describe('removeSaved', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `psv_${String(i)}`);
+
+  /** A server whose DELETEs end when the test lets them; `fail` names the IDs that fail. */
+  function server(fail: (id: string) => Error | undefined = () => undefined) {
+    const calls: string[] = [];
+    let running = 0;
+    let most = 0;
+    return {
+      calls,
+      get most() {
+        return most;
+      },
+      remove: async (id: string) => {
+        calls.push(id);
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        const error = fail(id);
+        if (error !== undefined) throw error;
+      },
+    };
+  }
+
+  it('removes nothing for no IDs', async () => {
+    const fake = server();
+    const outcome = await removeSaved([], { remove: fake.remove, cancelled: () => false });
+    expect(outcome).toEqual({ removed: [], failed: [], cancelled: [] });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each([1, 30, 500])('removes %i, one DELETE each, at most 4 at a time, in order', async (n) => {
+    const fake = server();
+    const done: number[] = [];
+    const outcome = await removeSaved(ids(n), {
+      remove: fake.remove,
+      cancelled: () => false,
+      progress: (count) => done.push(count),
+    });
+    expect(outcome.removed.sort()).toEqual(ids(n).sort());
+    expect(fake.calls).toEqual(ids(n));
+    expect(fake.most).toBe(Math.min(4, n));
+    expect(done).toEqual(Array.from({ length: n }, (_, i) => i + 1));
+  });
+
+  it('goes on after a failure halfway and names the failed ones; a 404 counts as removed', async () => {
+    const fake = server((id) => {
+      const i = Number(id.slice(4));
+      if (i >= 15 && i < 18) return new OpenCodeError(500, 'UnknownError', 'boom', undefined);
+      if (i === 20) return new OpenCodeError(0, 'NetworkError', 'gone', undefined);
+      if (i === 21) return new OpenCodeError(404, 'PermissionSavedNotFoundError', 'x', undefined);
+      return undefined;
+    });
+    const outcome = await removeSaved(ids(30), { remove: fake.remove, cancelled: () => false });
+    expect(outcome.removed).toHaveLength(26);
+    expect(outcome.removed).toContain('psv_21');
+    expect(outcome.failed.sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: 'psv_15', type: 'UnknownError' },
+      { id: 'psv_16', type: 'UnknownError' },
+      { id: 'psv_17', type: 'UnknownError' },
+      { id: 'psv_20', type: 'NetworkError' },
+    ]);
+    expect(outcomeText(outcome, 0, format)).toBe('26 removed, 4 failed.');
+  });
+
+  it('starts no further DELETE after Cancel; those on their way end', async () => {
+    const fake = server();
+    let cancelled = false;
+    const outcome = await removeSaved(ids(2000), {
+      remove: fake.remove,
+      cancelled: () => cancelled,
+      progress: (done) => {
+        if (done === 10) cancelled = true;
+      },
+    });
+    // The 10th ended while 3 others were on their way: they end, nothing else starts.
+    expect(outcome.removed.length).toBeGreaterThanOrEqual(10);
+    expect(outcome.removed.length).toBeLessThanOrEqual(13);
+    expect(fake.calls).toHaveLength(outcome.removed.length);
+    expect(outcome.cancelled).toEqual(ids(2000).slice(fake.calls.length));
+    expect(outcomeText(outcome, 2, format)).toBe(
+      `${String(outcome.removed.length + 2)} removed, 0 failed, ${String(outcome.cancelled.length)} not removed (cancelled).`,
+    );
+  });
+
+  it('says what went', () => {
+    expect(outcomeText({ removed: ['a'], failed: [], cancelled: [] }, 3, format)).toBe(
+      '4 removed.',
+    );
+    expect(outcomeText({ removed: [], failed: [], cancelled: [] }, 0, format)).toBe('0 removed.');
+  });
+});

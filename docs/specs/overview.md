@@ -157,7 +157,7 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `POST /api/session/{sessionID}/synthetic` | Tell the agent about a discard | CHG | |
 | `GET /api/permission/request` | All pending permissions (resync) | API | `{location, data: [<request as in permission.asked>]}`; per session `GET /api/session/{sessionID}/permission` gives `{data: [...]}` (2.4.1–2.4.3, `baseline` "asks for permissions and takes replies (SPEC-PERM)") |
 | `GET /api/session/{sessionID}/permission`, `POST .../permission/{requestID}/reply` | Permission prompts | PERM | Reply body `{decision: "once" \| "always" \| "reject", message?}`. The assistant message ID is `source.messageID` in `permission.asked`. There is no `permission.rejected` event: a reject is `permission.replied` with `reply: "reject"` (2.4.1–2.4.3, `probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected") |
-| `GET/DELETE /api/permission/saved` | Detect and show saved approvals | PERM | |
+| `GET /api/permission/saved?projectID=`, `DELETE /api/permission/saved/{id}`, `GET /api/location` | List and remove saved approvals; the project of a folder | PERM | One project per list, all in one response; no bulk delete; DELETE answers 204 also for an ID that is gone; no events (2.4.1–2.4.3, `saved-approvals` "SPEC-PERM-09 (P6): …") |
 | `GET /api/form`, `/api/session/{sessionID}/form[/{formID}[/reply]]` | Questions and forms | PERM | |
 | `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | |

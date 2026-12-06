@@ -10,7 +10,7 @@ updated: 2026-12-06
 language: en
 license: MIT
 requirements:
-  functional: 131
+  functional: 132
   rejected: 1
   areas: [CON, CHAT, CTX, CHG, PERM, SES, CFG, UI, SUB, WT]
 reviews:
@@ -123,11 +123,11 @@ v1 delivers an OpenCode view container with a Sessions view and native, streamin
 
 **After v1:** Should and Could requirements unless listed above, including quality-of-life features (NG-6) such as Git worktrees for parallel agents (WT).
 
-**Pulled in and planned (owner decisions 2026-12-02 and 2026-12-03):** NFR-DOC-03 and NFR-ENV-04 are delivered with v0.2.0 (the example DevContainer in `docs/examples/devcontainer.json`, PR #39); FR-CFG-05 (provider login) is done by the guided login `opencode.auth.login` (SPEC-INST-03, SPEC-CFG-09); FR-UI-03 and the new FR-CHAT-23 (clock times, Should) and FR-CHAT-24 (recall of earlier messages, Should) are planned for v0.4.0 (#15); NFR-REL-06 is planned for v1.0.0 (#20). NFR-REL-05 is not planned.
+**Pulled in and planned (owner decisions 2026-12-02 and 2026-12-03):** NFR-DOC-03 and NFR-ENV-04 are delivered with v0.2.0 (the example DevContainer in `docs/examples/devcontainer.json`, PR #39); FR-CFG-05 (provider login) is done by the guided login `opencode.auth.login` (SPEC-INST-03, SPEC-CFG-09); FR-UI-03 and the new FR-CHAT-23 (clock times, Should), FR-CHAT-24 (recall of earlier messages, Should) and FR-PERM-13 (list and remove saved approvals and session grants, Should; owner decision 2026-12-06) are planned for v0.4.0 (#15); NFR-REL-06 is planned for v1.0.0 (#20). NFR-REL-05 is not planned.
 
 ## Functional requirements
 
-131 requirements in 10 areas (1 rejected). "The extension" = the VSCode extension to be built, "OpenCode" = the OpenCode instance it works with.
+132 requirements in 10 areas (1 rejected). "The extension" = the VSCode extension to be built, "OpenCode" = the OpenCode instance it works with.
 
 ### CON - Connection to OpenCode
 
@@ -231,6 +231,7 @@ v1 delivers an OpenCode view container with a Sessions view and native, streamin
 | FR-PERM-10 | Must | IF a permission request or question is answered in another client, THEN the extension SHALL withdraw its own prompt for it. |
 | FR-PERM-11 | Must | WHILE several permission requests are pending, the extension SHALL show all of them and let the user answer each one individually; IF denying one also rejects other pending requests of the same agent step, THEN the extension SHALL say so before the user confirms. |
 | FR-PERM-12 | Should | WHERE the user has installed the optional companion OpenCode plugin shipped with the extension, the extension SHALL offer a third approval mode "ask always" that asks before every tool call OpenCode would otherwise allow, while deny rules stay final. |
+| FR-PERM-13 | Should | The extension SHALL list the saved approvals of the project and the session grants ("allow always" for the current session, FR-PERM-01) with the tool and the pattern of each, and SHALL let the user remove one, several or all of them, after a confirmation that names how many; a request they allowed SHALL ask again. |
 
 ### SES - Sessions
 
