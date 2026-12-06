@@ -3051,7 +3051,7 @@ describe('chat editor webview', () => {
       expect(agentPicker().textContent).toBe('Agent: build');
       expect(agentPicker().getAttribute('aria-haspopup')).toBe('listbox');
       expect(agentPicker().getAttribute('aria-expanded')).toBe('false');
-      expect(agentPicker().title).toBe('Applies from the next model step.');
+      expect(agentPicker().title).toBe('build\nApplies from the next model step.');
       expect(modelPicker().textContent).toBe('Model: Model One (high)');
       expect(modelPicker().title).toContain('Applies from the next model step.');
       // A session without a model or an agent yet: the default.
@@ -3117,7 +3117,7 @@ describe('chat editor webview', () => {
     it('with no agents (0) the picker says so and does not open; with one (1) it lists it', async () => {
       await run(known({ agents: [] }));
       expect(agentPicker().getAttribute('aria-disabled')).toBe('true');
-      expect(agentPicker().title).toBe('No agents available.');
+      expect(agentPicker().title).toBe('build\nNo agents available.');
       fireEvent.click(agentPicker());
       await act(() => undefined);
       expect(screen.queryByRole('listbox')).toBeNull();
@@ -3139,9 +3139,53 @@ describe('chat editor webview', () => {
       expect(options).toHaveLength(200);
       expect(options[0]?.getAttribute('aria-selected')).toBe('true');
       expect(list.textContent).toContain('1000 more agents are not shown.');
+      // The note is no option: the list is described by it, so a screen reader announces it.
+      const note = document.getElementById(list.getAttribute('aria-describedby') ?? 'none');
+      expect(note?.textContent).toBe('1000 more agents are not shown.');
+      expect(options.every((option) => !note?.contains(option))).toBe(true);
       keys('End');
       await act(() => undefined);
       expect(list.getAttribute('aria-activedescendant')).toBe(options[199]?.id);
+    });
+
+    it('a list without a note has no description; the focus goes back to the button that opened it', async () => {
+      await run(known());
+      const header = root.querySelector<HTMLElement>('button[data-oc-id="chat.agent"]');
+      header?.focus();
+      fireEvent.click(header as HTMLElement);
+      await act(() => undefined);
+      expect(screen.getByRole('listbox').getAttribute('aria-describedby')).toBeNull();
+      keys('Escape');
+      await act(() => undefined);
+      expect(document.activeElement).toBe(header);
+      // From the toolbar button it goes back to the toolbar button.
+      agentPicker().focus();
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      keys('Escape');
+      await act(() => undefined);
+      expect(document.activeElement).toBe(agentPicker());
+    });
+
+    it('keeps the active agent in the list when it shrinks while the list is open', async () => {
+      await run(known({ agents: agentsOf(5) }));
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      keys('End');
+      await act(() => undefined);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...known().session, agents: [{ name: 'only' }] },
+      });
+      const list = screen.getByRole('listbox');
+      const options = within(list).getAllByRole('option');
+      expect(options).toHaveLength(1);
+      expect(list.getAttribute('aria-activedescendant')).toBe(options[0]?.id);
+      posted = [];
+      keys('Enter');
+      await act(() => undefined);
+      expect(posted).toEqual([command('only')]);
     });
 
     it('closes the list when the host sends no agents any more, while it is open', async () => {

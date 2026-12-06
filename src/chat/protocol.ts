@@ -515,8 +515,9 @@ export interface ViewSession {
   /** The codicon of the status as in the Sessions view (SPEC-SES-01), with `~spin` while working. */
   icon: string;
   /**
-   * The model the session uses (its ID), shown read-only in the header until the pickers of
-   * v0.4.0: the session's selection, else the model of its latest answer. Never set means unknown.
+   * The model the session uses (its ID), shown in the header and switched by the model picker
+   * (SPEC-CFG-07): the session's selection, else the model of its latest answer. Never set means
+   * unknown.
    */
   model?: string;
   /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */

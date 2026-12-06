@@ -129,7 +129,8 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
         },
       ],
       notSetUp: [],
-      more: 0,
+      moreModels: 0,
+      moreProviders: 0,
     });
   });
 
@@ -137,7 +138,8 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
     expect(modelsOf({ models: [], providers: [], integrations: [] })).toEqual({
       models: [],
       notSetUp: [],
-      more: 0,
+      moreModels: 0,
+      moreProviders: 0,
     });
   });
 
@@ -262,13 +264,16 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
     expect(byId.get('mid')).toBe('m'.repeat(200));
   });
 
-  it('lists 500 models in full and cuts a list beyond MAX_MODELS, counting what it leaves out', () => {
+  it('lists 500 models and 10 000 in full, and cuts a list beyond MAX_MODELS (20 000), counting what it leaves out', () => {
     const five = Array.from({ length: 500 }, (_, index) => model(`m${String(index)}`));
     expect(modelsOf(catalog({ models: five })).models).toHaveLength(500);
+    const many = Array.from({ length: 10_000 }, (_, index) => model(`m${String(index)}`));
+    expect(modelsOf(catalog({ models: many })).models).toHaveLength(10_000);
     const huge = Array.from({ length: MAX_MODELS + 25 }, (_, index) => model(`m${String(index)}`));
     const picks = modelsOf(catalog({ models: huge }));
     expect(picks.models).toHaveLength(MAX_MODELS);
-    expect(picks.more).toBe(25);
+    expect(picks.moreModels).toBe(25);
+    expect(picks.moreProviders).toBe(0);
   });
 
   it('cuts the providers that are not set up at MAX_PROVIDERS', () => {
@@ -284,7 +289,8 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
     });
     expect(picks.models).toEqual([]);
     expect(picks.notSetUp).toHaveLength(MAX_PROVIDERS);
-    expect(picks.more).toBe(5);
+    expect(picks.moreProviders).toBe(5);
+    expect(picks.moreModels).toBe(0);
   });
 });
 

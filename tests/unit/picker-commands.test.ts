@@ -52,6 +52,11 @@ describe('modelDescription and the number formats (SPEC-CFG-07)', () => {
     expect(formatPrice(3, 'en')).toBe('$3');
     expect(formatPrice(0.075, 'en')).toBe('$0.075');
     expect(formatPrice(3, 'not a language tag!')).toBe('$3');
+    // Below the 4 decimals shown, a price that is not 0 is not written as $0.
+    expect(formatPrice(0, 'en')).toBe('$0');
+    expect(formatPrice(0.0001, 'en')).toBe('$0.0001');
+    expect(formatPrice(0.00004, 'en')).toBe('< $0.0001');
+    expect(formatPrice(1e-9, 'en')).toBe('< $0.0001');
   });
 
   it('puts current, context and price together, and says free for 0 / 0', () => {
@@ -74,7 +79,7 @@ describe('modelDescription and the number formats (SPEC-CFG-07)', () => {
 });
 
 describe('modelItems (SPEC-CFG-07)', () => {
-  const empty: PickModels = { models: [], notSetUp: [], more: 0 };
+  const empty: PickModels = { models: [], notSetUp: [], moreModels: 0, moreProviders: 0 };
 
   it('has no item for no model', () => {
     expect(modelItems(empty, undefined, 'en')).toEqual([]);
@@ -122,7 +127,12 @@ describe('modelItems (SPEC-CFG-07)', () => {
 
   it('lists the providers that are not set up last; picking one is a login', () => {
     const items = modelItems(
-      { models: [pickModel('a')], notSetUp: [{ providerID: 'later', name: 'Later' }], more: 0 },
+      {
+        models: [pickModel('a')],
+        notSetUp: [{ providerID: 'later', name: 'Later' }],
+        moreModels: 0,
+        moreProviders: 0,
+      },
       undefined,
       'en',
     ) as Item[];
@@ -142,7 +152,8 @@ describe('modelItems (SPEC-CFG-07)', () => {
           }),
         ],
         notSetUp: [{ providerID: 'l', name: '$(y) [b](command:evil)' }],
-        more: 0,
+        moreModels: 0,
+        moreProviders: 0,
       },
       undefined,
       'en',
@@ -161,7 +172,11 @@ describe('modelItems (SPEC-CFG-07)', () => {
         providerName: `P${String(index % 10)}`,
       }),
     ).sort((a, b) => a.providerName.localeCompare(b.providerName));
-    const items = modelItems({ models, notSetUp: [], more: 0 }, undefined, 'en');
+    const items = modelItems(
+      { models, notSetUp: [], moreModels: 0, moreProviders: 0 },
+      undefined,
+      'en',
+    );
     expect(
       items.filter((item) => (item.kind as number) === QuickPickItemKind.Separator),
     ).toHaveLength(10);
@@ -202,7 +217,12 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     state = {
       agents: agents('build', 'plan'),
       moreAgents: 0,
-      models: { models: [pickModel('a'), pickModel('b')], notSetUp: [], more: 0 },
+      models: {
+        models: [pickModel('a'), pickModel('b')],
+        notSetUp: [],
+        moreModels: 0,
+        moreProviders: 0,
+      },
       loaded: true,
     };
     record = { agent: 'build', model: { providerID: 'acme', id: 'a' } };
@@ -287,7 +307,12 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     it('opens the login for a provider that is not set up, and switches nothing', async () => {
       state = {
         ...state,
-        models: { models: [], notSetUp: [{ providerID: 'later', name: 'Later' }], more: 0 },
+        models: {
+          models: [],
+          notSetUp: [{ providerID: 'later', name: 'Later' }],
+          moreModels: 0,
+          moreProviders: 0,
+        },
       };
       mock.pick = (items) => (items as Item[]).find((item) => item.login);
       await run(COMMANDS.sessionSelectModel);
@@ -296,7 +321,7 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     });
 
     it('says so, and offers the login, when OpenCode lists no model at all (0)', async () => {
-      state = { ...state, models: { models: [], notSetUp: [], more: 0 } };
+      state = { ...state, models: { models: [], notSetUp: [], moreModels: 0, moreProviders: 0 } };
       mock.answer = (_message, items) => items[0];
       await run(COMMANDS.sessionSelectModel);
       expect(mock.quickPicks).toEqual([]);
@@ -305,7 +330,10 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     });
 
     it('works with one model (1)', async () => {
-      state = { ...state, models: { models: [pickModel('only')], notSetUp: [], more: 0 } };
+      state = {
+        ...state,
+        models: { models: [pickModel('only')], notSetUp: [], moreModels: 0, moreProviders: 0 },
+      };
       mock.pick = (items) => (items as Item[]).find((item) => item.model);
       await run(COMMANDS.sessionSelectModel);
       expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
@@ -314,11 +342,27 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       });
     });
 
-    it('names the models left out of a very large list (5000+)', async () => {
-      state = { ...state, models: { ...state.models, more: 25 } };
+    it('says what a very large list leaves out in the title: models and providers counted apart', async () => {
       await run(COMMANDS.sessionSelectModel);
-      const items = mock.quickPicks[0]?.items as Item[];
-      expect(items.at(-1)?.label).toContain('25 more are not listed');
+      expect((mock.quickPicks[0]?.options as { title?: string }).title).toBeUndefined();
+      state = { ...state, models: { ...state.models, moreModels: 25 } };
+      await run(COMMANDS.sessionSelectModel);
+      const first = mock.quickPicks[1];
+      expect((first?.options as { title?: string }).title).toBe('25 more models are not listed.');
+      // No note item: a trailing separator is never drawn, and the filter cannot reach what is cut.
+      expect((first?.items as Item[]).every((item) => !item.label.includes('not listed'))).toBe(
+        true,
+      );
+      state = { ...state, models: { ...state.models, moreModels: 0, moreProviders: 3 } };
+      await run(COMMANDS.sessionSelectModel);
+      expect((mock.quickPicks[2]?.options as { title?: string }).title).toBe(
+        '3 more providers that are not set up are not listed.',
+      );
+      state = { ...state, models: { ...state.models, moreModels: 1, moreProviders: 1 } };
+      await run(COMMANDS.sessionSelectModel);
+      expect((mock.quickPicks[3]?.options as { title?: string }).title).toBe(
+        '1 more models are not listed. 1 more providers that are not set up are not listed.',
+      );
     });
 
     it('reports a failure with the text of OpenCode made plain', async () => {
@@ -441,6 +485,38 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       clock += 500;
       await run(COMMANDS.sessionCycleAgent);
       expect(switchAgent.mock.calls.map((call) => call[1])).toEqual(['b', 'c']);
+    });
+
+    it('serializes presses that are not awaited between them: b, then c, in order', async () => {
+      state = { ...state, agents: agents('a', 'b', 'c') };
+      record = { agent: 'a' };
+      const press = mock.commands.get(COMMANDS.sessionCycleAgent);
+      if (!press) throw new Error('no command');
+      // A switch that takes a moment: the second press would see the same agent without the queue.
+      const gates: (() => void)[] = [];
+      switchAgent.mockImplementation(() => new Promise<void>((resolve) => gates.push(resolve)));
+      const first = press();
+      const second = press();
+      await flush();
+      expect(switchAgent.mock.calls.map((call) => call[1])).toEqual(['b']);
+      gates[0]?.();
+      await flush();
+      expect(switchAgent.mock.calls.map((call) => call[1])).toEqual(['b', 'c']);
+      gates[1]?.();
+      await Promise.all([first, second]);
+      expect(reported.map((one) => one.outcome)).toEqual([{ ok: true }, { ok: true }]);
+    });
+
+    it('goes on with the next press after a press that failed', async () => {
+      state = { ...state, agents: agents('a', 'b', 'c') };
+      record = { agent: 'a' };
+      switchAgent.mockRejectedValueOnce(new Error('boom'));
+      const press = mock.commands.get(COMMANDS.sessionCycleAgent);
+      if (!press) throw new Error('no command');
+      const both = [press(), press()];
+      await flush();
+      await Promise.all(both);
+      expect(switchAgent.mock.calls.map((call) => call[1])).toEqual(['b', 'b']);
     });
 
     it('goes back to the store once it shows the switch, or after 3 s', async () => {

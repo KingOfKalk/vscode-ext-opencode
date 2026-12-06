@@ -58,6 +58,9 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   const button = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  // What had the focus when the list opened (the header's agent or the toolbar button): the focus
+  // goes back there.
+  const opener = useRef<HTMLElement | null>(null);
   const agents = session.agents;
   const request = state.agentPickerRequest.value;
   const seen = useRef(request);
@@ -86,6 +89,8 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
       button.current?.focus();
       return;
     }
+    const from = document.activeElement;
+    opener.current = from instanceof HTMLElement && from !== document.body ? from : button.current;
     setActive(
       Math.max(
         0,
@@ -101,6 +106,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   if (agents === undefined || strs === undefined) return null;
   const show = () => {
     if (none) return;
+    opener.current = button.current;
     setActive(
       Math.max(
         0,
@@ -111,7 +117,9 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   };
   const close = () => {
     setOpen(false);
-    button.current?.focus();
+    const back = opener.current?.isConnected ? opener.current : button.current;
+    opener.current = null;
+    back?.focus();
   };
   const choose = (agent: ViewAgent | undefined) => {
     close();
@@ -124,6 +132,8 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
       agent: agent.name,
     });
   };
+  // The list shrank while open (an update with fewer agents): the active one stays in it.
+  const at = Math.min(active, Math.max(0, agents.length - 1));
   const label = current ?? strs.noAgent;
   const hint = none ? strs.noAgents : strs.appliesLater;
   return (
@@ -137,7 +147,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
         aria-expanded={open ? 'true' : 'false'}
         aria-controls={open ? LIST_ID : undefined}
         aria-disabled={none ? 'true' : undefined}
-        title={hint}
+        title={`${label}\n${hint}`}
         onClick={() => (open ? close() : show())}
         onKeyDown={(event) => {
           if (open) return;
@@ -161,7 +171,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
           listClass="oc-dropdown oc-listbox oc-picker-list"
           optionClass="oc-listbox-option oc-picker-option"
           groups={[{ key: 'agents', options: agents }]}
-          active={active}
+          active={at}
           optionId={(agent) => optionId(agent, agents)}
           keyOf={(agent) => agent.name}
           selected={(agent) => agent.name === current}
@@ -183,13 +193,11 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
                 case 'ArrowUp':
                 case 'Home':
                 case 'End':
-                  setActive((index) =>
-                    moved(LIST_MOVES[event.key] ?? 'next', index, agents.length),
-                  );
+                  setActive(moved(LIST_MOVES[event.key] ?? 'next', at, agents.length));
                   break;
                 case 'Enter':
                 case ' ':
-                  choose(agents[active]);
+                  choose(agents[at]);
                   break;
                 case 'Escape':
                   close();

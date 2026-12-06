@@ -81,14 +81,20 @@ export function formatContext(tokens: number, language: string): string {
   return numberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(tokens);
 }
 
-/** "$3", "$0.15", "$0.075": USD, as many decimals as the price has (at most 4). */
+const PRICE_DECIMALS = 4;
+/** The smallest price the display shows; a smaller one that is not 0 reads "< $0.0001". */
+const SMALLEST_PRICE = 10 ** -PRICE_DECIMALS;
+
+/** "$3", "$0.15", "$0.075": USD, as many decimals as the price has (at most 4); "< $0.0001" below. */
 export function formatPrice(usd: number, language: string): string {
-  return numberFormat(language, {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 4,
-  }).format(usd);
+  const format = (value: number) =>
+    numberFormat(language, {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: PRICE_DECIMALS,
+    }).format(value);
+  return usd > 0 && usd < SMALLEST_PRICE ? t('< {0}', format(SMALLEST_PRICE)) : format(usd);
 }
 
 /** The description of a model: "current", "200K context", "$3 in, $15 out per 1M tokens". */
@@ -154,10 +160,26 @@ export function modelItems(
   return items;
 }
 
+/**
+ * The title of the model Quick Pick when the lists were cut (`MAX_MODELS`, `MAX_PROVIDERS`): what
+ * is left out, models and providers counted apart. A separator at the end is never drawn, and the
+ * filter does not reach what is not in the items, so this says only what is missing.
+ */
+export function leftOut(picks: PickModels): string | undefined {
+  const parts: string[] = [];
+  if (picks.moreModels > 0) parts.push(t('{0} more models are not listed.', picks.moreModels));
+  if (picks.moreProviders > 0) {
+    parts.push(t('{0} more providers that are not set up are not listed.', picks.moreProviders));
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
 export class ModelAgentCommands implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[];
   /** The agent the last switch of each session wants, and when. */
   private readonly intents = new Map<string, { agent: string; at: number }>();
+  /** The last `cycleAgent` of each session that runs or waits: presses go one after the other. */
+  private readonly cycles = new Map<string, Promise<void>>();
   private picking = false;
 
   constructor(private readonly deps: PickerCommandsDeps) {
@@ -181,6 +203,7 @@ export class ModelAgentCommands implements vscode.Disposable {
   dispose(): void {
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.intents.clear();
+    this.cycles.clear();
   }
 
   private now(): number {
@@ -253,14 +276,9 @@ export class ModelAgentCommands implements vscode.Disposable {
       }
       const current = sessionChoice(this.deps.store, sessionID).model;
       const items = modelItems(picks, current, this.deps.language());
-      if (picks.more > 0) {
-        items.push({
-          label: t('{0} more are not listed. Type to narrow the list.', picks.more),
-          kind: vscode.QuickPickItemKind.Separator,
-        });
-      }
       const picked = await vscode.window.showQuickPick(items, {
         placeHolder: t('Select a model. It applies from the next model step.'),
+        title: leftOut(picks),
         matchOnDescription: true,
         matchOnDetail: true,
       });
@@ -322,6 +340,20 @@ export class ModelAgentCommands implements vscode.Disposable {
       t('Open the chat editor of a session to switch its agent.'),
     );
     if (sessionID === undefined) return;
+    // One press after the other: a press that starts before the switch of the one before has set
+    // its intent would pick the same next agent (two quick presses of Ctrl+.).
+    const run = (this.cycles.get(sessionID) ?? Promise.resolve()).then(() =>
+      this.cycleOnce(sessionID),
+    );
+    const tail = run.catch(() => undefined);
+    this.cycles.set(sessionID, tail);
+    void tail.then(() => {
+      if (this.cycles.get(sessionID) === tail) this.cycles.delete(sessionID);
+    });
+    return run;
+  }
+
+  private async cycleOnce(sessionID: string): Promise<void> {
     if (!this.deps.client()) {
       this.notConnected(sessionID, 'agent');
       return;

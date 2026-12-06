@@ -26,8 +26,8 @@ import { abortableSleep, modelUsable, RETRY_DELAYS_MS } from './providers';
 export const MAX_NAME_LENGTH = 256;
 /** The agent picker offers at most this many agents; more are no list a person picks from. */
 export const MAX_AGENTS = 200;
-/** The model picker offers at most this many models; the Quick Pick filters what it has. */
-export const MAX_MODELS = 5000;
+/** The model picker offers at most this many models (the Quick Pick filters natively and handles 10k+). */
+export const MAX_MODELS = 20_000;
 /** The not-set-up providers the model picker names at most. */
 export const MAX_PROVIDERS = 50;
 /** A description, a name or a label from OpenCode is cut after this many characters. */
@@ -63,8 +63,10 @@ export interface PickModels {
   models: PickModel[];
   /** Providers with models that are not set up, by name. */
   notSetUp: PickProvider[];
-  /** Models and providers left out of the lists above because of `MAX_MODELS` and `MAX_PROVIDERS`. */
-  more: number;
+  /** Usable models left out of `models` because of `MAX_MODELS`. */
+  moreModels: number;
+  /** Providers left out of `notSetUp` because of `MAX_PROVIDERS`. */
+  moreProviders: number;
 }
 
 /** `text` cut to `max` characters (code points), the last of them "…". */
@@ -149,9 +151,12 @@ export function modelsOf(catalog: Catalog): PickModels {
       collator.compare(a.id, b.id),
   );
   const notSetUp = [...missing.values()].sort((a, b) => collator.compare(a.name, b.name));
-  const more =
-    Math.max(0, models.length - MAX_MODELS) + Math.max(0, notSetUp.length - MAX_PROVIDERS);
-  return { models: models.slice(0, MAX_MODELS), notSetUp: notSetUp.slice(0, MAX_PROVIDERS), more };
+  return {
+    models: models.slice(0, MAX_MODELS),
+    notSetUp: notSetUp.slice(0, MAX_PROVIDERS),
+    moreModels: Math.max(0, models.length - MAX_MODELS),
+    moreProviders: Math.max(0, notSetUp.length - MAX_PROVIDERS),
+  };
 }
 
 /**
@@ -216,7 +221,7 @@ export const PICKER_DEBOUNCE_MS = 300;
 const EMPTY: PickerState = {
   agents: [],
   moreAgents: 0,
-  models: { models: [], notSetUp: [], more: 0 },
+  models: { models: [], notSetUp: [], moreModels: 0, moreProviders: 0 },
   loaded: false,
 };
 
