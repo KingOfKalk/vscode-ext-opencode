@@ -3,7 +3,7 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { type Command, shellPathProblem } from './binary';
+import { type Command, launchCommand, shellPathProblem } from './binary';
 
 /** The first stdout line must arrive within this time (SPEC-INST-03). */
 export const READY_TIMEOUT_MS = 15_000;
@@ -215,24 +215,22 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   if (problem) throw new StartError({ kind: 'spawnFailed', detail: problem });
   let child: ChildProcessWithoutNullStreams;
   try {
-    child = spawn(
-      options.binary.shell ? `"${options.binary.path}"` : options.binary.path,
-      [...SERVE_ARGS],
-      {
-        cwd: options.cwd,
-        env: instanceEnvironment(options.env, {
-          password,
-          db: options.db,
-          logLevel: options.logLevel,
-        }),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        shell: options.binary.shell,
-        // Own process group on Linux and macOS, for killTree. The lease does not depend on it:
-        // stdin is a pipe that closes when the extension host ends, however it ends.
-        detached: platform !== 'win32',
-      },
-    );
+    const env = instanceEnvironment(options.env, {
+      password,
+      db: options.db,
+      logLevel: options.logLevel,
+    });
+    const launch = launchCommand(options.binary, SERVE_ARGS, env);
+    child = spawn(launch.file, launch.args, {
+      cwd: options.cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
+      // Own process group on Linux and macOS, for killTree. The lease does not depend on it:
+      // stdin is a pipe that closes when the extension host ends, however it ends.
+      detached: platform !== 'win32',
+    });
   } catch (error) {
     throw new StartError({
       kind: 'spawnFailed',

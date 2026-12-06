@@ -5,13 +5,13 @@
 // nor anything it started may run (SPEC-INST-03, -05, -08, SPEC-INST-01 `.cmd`, SPEC-INST-15,
 // FR-CON-07, NFR-REL-07.1, NFR-ENV-02).
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { checkBinary, type Command } from '../../src/instance/binary';
+import { checkBinary, type Command, launchCommand } from '../../src/instance/binary';
 import { InstanceManager } from '../../src/instance/manager';
 import {
   type RunningInstance,
@@ -561,6 +561,86 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
   });
 
   describe.runIf(WINDOWS)('SPEC-INST-01: a .cmd shim (Windows)', () => {
+    // Issue #125: the shim starts through `cmd.exe /d /s /v:off /c "..."`, not `shell: true` plus
+    // args. Node emits DEP0190 once per process, at the first such spawn.
+    const deprecations: string[] = [];
+    const onWarning = (warning: Error & { code?: string }) => {
+      if (warning.code === 'DEP0190') deprecations.push(`${warning.code}: ${warning.message}`);
+    };
+    beforeAll(() => {
+      process.on('warning', onWarning);
+    });
+    afterAll(() => {
+      process.off('warning', onWarning);
+    });
+
+    it('no DEP0190 warning, and a path full of cmd.exe syntax and spaces works', async () => {
+      const { mock, sandbox } = await prepare();
+      // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      const shim = writeShim(dir);
+      const manager = managerFor(sandbox, shim);
+      const instance = await manager.start();
+      if (!instance?.pid) throw new Error('no instance');
+      expect(manager.checkedBinary).toMatchObject({ path: shim, shell: true, version });
+      expect((await api(instance, 'GET', '/api/info')).status).toBe(200);
+      const shell = sleeper();
+      await runShell(instance, mock, sandbox.work, shell, 1);
+      const processes = await tree(instance.pid);
+      await manager.stop();
+      await expectGone(processes, 'Stop');
+      // Give the warning (emitted on the next tick of the spawn) every chance to show.
+      await sleep(500);
+      expect(deprecations).toEqual([]);
+    });
+
+    it('arguments with cmd.exe syntax reach the program unchanged, and nothing runs', async () => {
+      const { sandbox } = await prepare();
+      const dir = join(sandbox.root, 'args dir & (x)');
+      mkdirSync(dir, { recursive: true });
+      // A stand-in for OpenCode behind the shim: writes the arguments it got to a file.
+      const script = join(dir, 'args.cjs');
+      writeFileSync(
+        script,
+        "require('node:fs').writeFileSync(process.env.ARGS_OUT, JSON.stringify(process.argv.slice(2)));\n",
+      );
+      const shim = join(dir, 'args.cmd');
+      writeFileSync(shim, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`);
+      const out = join(dir, 'args.json');
+      const args = [
+        'a&b',
+        'x|y',
+        '(z)',
+        'a b',
+        '^c',
+        '',
+        '<in >out',
+        'p;q,r=s',
+        "it's",
+        '& echo pwned>marker',
+        '| echo pwned>marker',
+        '&& echo pwned>marker',
+        '^& echo pwned>marker',
+      ];
+      const launch = launchCommand({ path: shim, shell: true }, args);
+      const exit = await new Promise<number | null>((resolve, reject) => {
+        const child = spawn(launch.file, launch.args, {
+          cwd: dir,
+          env: { ...process.env, ARGS_OUT: out },
+          stdio: 'ignore',
+          windowsHide: true,
+          windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        });
+        child.once('error', reject);
+        child.once('exit', resolve);
+      });
+      expect(exit).toBe(0);
+      expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(args);
+      // `>marker` would have written a file `marker` (here, or in the folder of the tests).
+      expect(existsSync(join(dir, 'marker'))).toBe(false);
+      expect(existsSync(join(process.cwd(), 'marker'))).toBe(false);
+    });
+
     it('is found on PATH, checked, started, stopped and restarted through cmd.exe', async () => {
       const { mock, sandbox } = await prepare();
       const dir = join(sandbox.root, 'npm global – Größe 日本語');
