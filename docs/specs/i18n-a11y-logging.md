@@ -29,6 +29,7 @@ What the live regions announce on each change of a session's status: [state-mach
 - Webview strings are resolved by the host and sent in `init` (SPEC-CHAT-17); the webview has no own language logic. Dates and numbers use `Intl` with the display language.
 - Not translated: model output, OpenCode error messages (shown as received, with a translated lead-in), the model-facing client instructions.
 - A test fails if a key exists in one bundle but not the other.
+- A test fails if a key occurs twice in one file of either kind (a raw-text scan: `JSON.parse` keeps the last one and hides the rest).
 
 **Acceptance criteria**
 
