@@ -112,6 +112,10 @@ export function chatStrings(t: Translate): ChatStrings {
       sessionHint: t(
         'For this session until it ends: other sessions, its subagents included, still ask.',
       ),
+      sessionHintSubagent: t(
+        'For the session of subagent {0} until it ends: other sessions, its parent included, still ask.',
+        '{0}',
+      ),
       sessionArguments: t('A pattern that ends in * allows the command with any arguments.'),
       sessionNotOffered: t('Allow for this session is not offered for this request.'),
       allowedForSession: t('Allowed for this session: {0}', '{0}'),
@@ -214,6 +218,8 @@ export function chatStrings(t: Translate): ChatStrings {
       ),
     },
     keyHint: t('Enter to send · Shift+Enter for a new line'),
+    recallMessage: t('Message {0} of {1}', '{0}', '{1}'),
+    recallDraft: t('Draft'),
     workingOn: t('Working: {0}', '{0}'),
     model: t('Model'),
     agent: t('Agent'),

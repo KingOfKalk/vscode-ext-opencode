@@ -471,9 +471,9 @@ export const TOOLS_MANY: Step[] = [
 ];
 
 /**
- * A card with every part: a subagent asks. Its tool call is not in the store (only open chat
- * editors' sessions are), so the card says the command is not available and offers no Save
- * (#138); "Allow for this session" stays.
+ * A card with every part: a subagent asks. Its tool call could not be loaded (#145; the store has
+ * the messages of open chat editors' sessions only), so the card says the command is not
+ * available and offers no Save (#138); "Allow for this session" stays.
  */
 export const PERMISSION_CARD: Step[] = [
   send(

@@ -17,10 +17,37 @@ export const STDERR_TAIL_LINES = 20;
 /** The values of `OPENCODE_LOG_LEVEL` that OpenCode 2.4.x accepts (SPEC-INST-13). */
 export type OpencodeLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
+/**
+ * `MAX_PATH` of Windows: 260 characters, the terminating null included (Microsoft Learn, "Maximum
+ * Path Length Limitation": "the maximum length for a path is MAX_PATH, which is defined as 260
+ * characters"). The working directory of a process is shorter still: `SetCurrentDirectory` adds a
+ * backslash and the null ("specify MAX_PATH-2 characters for the path unless you include the
+ * trailing backslash"), and "setting a current directory longer than MAX_PATH causes
+ * CreateProcessW to fail". Node reports the failed spawn as `ENOENT` (libuv, `src/win/process.c`:
+ * a `cwd` of `MAX_PATH` or more is shortened with `GetShortPathNameW` first). Observed on
+ * windows-2025 with LongPathsEnabled=1 and Node 26 (lifecycle test): 258 characters start, 259
+ * fail, with or without a trailing backslash counted in. SPEC-INST-15.
+ */
+export const WINDOWS_MAX_PATH = 260;
+
+/** The longest working directory Windows starts a process in, in UTF-16 code units. */
+export const WINDOWS_MAX_CWD = WINDOWS_MAX_PATH - 2;
+
+/**
+ * Whether `cwd` is past what a spawn on Windows takes (SPEC-INST-15). Only used to explain a
+ * failed spawn: a long path may start on a machine with long path support, so it is no reason to
+ * refuse the spawn up front.
+ */
+export function cwdTooLongForWindows(cwd: string, platform: NodeJS.Platform): boolean {
+  return platform === 'win32' && cwd.length > WINDOWS_MAX_CWD;
+}
+
 export const SERVE_ARGS = ['serve', '--stdio', '--port', '0', '--print-logs'] as const;
 
 export type StartFailure =
   | { kind: 'spawnFailed'; detail: string }
+  /** Windows, a working directory past MAX_PATH, and the spawn says `ENOENT` (SPEC-INST-15). */
+  | { kind: 'pathTooLong'; length: number; limit: number }
   | { kind: 'startTimeout'; stderrTail: string[] }
   | { kind: 'exitedEarly'; code: number | null; signal: string | null; stderrTail: string[] }
   | { kind: 'badUrlLine'; stderrTail: string[] }
@@ -146,6 +173,23 @@ export function parseUrlLine(line: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The failure for a spawn error. In a working directory past MAX_PATH Windows reports `ENOENT`
+ * (libuv cannot shorten the directory and stops with "file not found"), which reads like a missing
+ * binary. The binary was checked before the spawn, so there that error is about the path. Any
+ * other error, and `ENOENT` in a short path, stays `spawnFailed` with Node's text.
+ */
+function spawnFailure(
+  error: { message: string; code?: unknown },
+  cwd: string,
+  platform: NodeJS.Platform,
+): StartFailure {
+  if (error.code === 'ENOENT' && cwdTooLongForWindows(cwd, platform)) {
+    return { kind: 'pathTooLong', length: cwd.length, limit: WINDOWS_MAX_CWD };
+  }
+  return { kind: 'spawnFailed', detail: error.message };
+}
+
 /** `GET /api/info` with Basic auth; the reported version, or a StartFailure text. */
 async function readInfo(
   origin: string,
@@ -171,7 +215,9 @@ async function readInfo(
  * Ends the process and what it started. On Linux and macOS the instance leads its own process
  * group (`detached`), and the whole group gets the signal, so a wrapper (a launcher script) cannot
  * leave the real OpenCode behind. On Windows `taskkill /T /F` ends the tree, e.g. `cmd.exe` and
- * its child for a `.cmd`. Nothing left to signal is fine.
+ * its child for a `.cmd`; it leaves out a process created before the process its parent PID
+ * names, so a reused parent PID adds no unrelated process (SPEC-INST-05, issue #144). Nothing
+ * left to signal is fine.
  */
 function killTree(
   child: ChildProcessWithoutNullStreams,
@@ -181,6 +227,9 @@ function killTree(
   const { pid } = child;
   if (pid === undefined) return;
   if (platform === 'win32') {
+    // After the exit Node has closed its handle of the process, and Windows may already have given
+    // the PID to another process: `taskkill /PID` would end that one and its tree (issue #144).
+    if (child.exitCode !== null || child.signalCode !== null) return;
     execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined);
     return;
   }
@@ -227,10 +276,11 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
       detached: platform !== 'win32',
     });
   } catch (error) {
-    throw new StartError({
-      kind: 'spawnFailed',
-      detail: error instanceof Error ? error.message : String(error),
-    });
+    throw new StartError(
+      error instanceof Error
+        ? spawnFailure(error, options.cwd, platform)
+        : { kind: 'spawnFailed', detail: String(error) },
+    );
   }
   // The lease: stdin stays open and is never written to. A closed pipe must not throw.
   child.stdin.on('error', () => undefined);
@@ -267,8 +317,10 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
     });
   });
   // `spawn` reports a missing binary as `error`, without `exit`.
-  const spawnError = new Promise<string>((resolveError) => {
-    child.once('error', (error) => resolveError(error.message));
+  const spawnError = new Promise<StartFailure>((resolveError) => {
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      resolveError(spawnFailure(error, options.cwd, platform));
+    });
   });
 
   const fail = async (failure: StartFailure): Promise<never> => {
@@ -280,36 +332,33 @@ export async function spawnInstance(options: SpawnOptions): Promise<RunningInsta
   };
 
   const stdout = createInterface({ input: child.stdout }).on('error', streamError('stdout'));
-  const first = await new Promise<{ line: string } | { failure: StartFailure } | { error: string }>(
-    (resolveFirst) => {
-      const timer = setTimeout(() => {
-        resolveFirst({ failure: { kind: 'startTimeout', stderrTail: [...tail] } });
-      }, options.readyTimeoutMs ?? READY_TIMEOUT_MS);
-      const onAbort = () => resolveFirst({ failure: { kind: 'aborted' } });
-      options.signal?.addEventListener('abort', onAbort, { once: true });
-      const done = () => {
-        clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onAbort);
-      };
-      stdout.once('line', (line) => {
-        done();
-        stdout.on('line', (rest) => options.onLine?.(rest, 'stdout'));
-        resolveFirst({ line });
+  const first = await new Promise<{ line: string } | { failure: StartFailure }>((resolveFirst) => {
+    const timer = setTimeout(() => {
+      resolveFirst({ failure: { kind: 'startTimeout', stderrTail: [...tail] } });
+    }, options.readyTimeoutMs ?? READY_TIMEOUT_MS);
+    const onAbort = () => resolveFirst({ failure: { kind: 'aborted' } });
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    stdout.once('line', (line) => {
+      done();
+      stdout.on('line', (rest) => options.onLine?.(rest, 'stdout'));
+      resolveFirst({ line });
+    });
+    void spawnError.then((failure) => {
+      done();
+      resolveFirst({ failure });
+    });
+    void exited.then(({ code, signal }) => {
+      done();
+      // Let the last stderr lines arrive first.
+      setImmediate(() => {
+        resolveFirst({ failure: { kind: 'exitedEarly', code, signal, stderrTail: [...tail] } });
       });
-      void spawnError.then((message) => {
-        done();
-        resolveFirst({ error: message });
-      });
-      void exited.then(({ code, signal }) => {
-        done();
-        // Let the last stderr lines arrive first.
-        setImmediate(() => {
-          resolveFirst({ failure: { kind: 'exitedEarly', code, signal, stderrTail: [...tail] } });
-        });
-      });
-    },
-  );
-  if ('error' in first) return fail({ kind: 'spawnFailed', detail: first.error });
+    });
+  });
   if ('failure' in first) return fail(first.failure);
 
   const url = parseUrlLine(first.line);

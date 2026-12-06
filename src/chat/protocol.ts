@@ -199,6 +199,10 @@ export interface ChatStrings {
   approval: ApprovalStrings;
   /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
   keyHint: string;
+  /** "Message {0} of {1}": the polite announcement of a recalled message (SPEC-CHAT-18), counted from the newest. */
+  recallMessage: string;
+  /** "Draft": the announcement when ArrowDown brings the draft back (SPEC-CHAT-18). */
+  recallDraft: string;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -257,6 +261,11 @@ export interface PermissionStrings {
   sessionTooltip: string;
   /** The visible hint of "Allow for this session": for how long, and who still asks. */
   sessionHint: string;
+  /**
+   * The hint on a subagent's card (#145): the grant is of the subagent's own session, `{0}` its
+   * name; its parent and other sessions still ask.
+   */
+  sessionHintSubagent: string;
   /** Added to the hint where a shell pattern ends in ` *`: the command with any arguments. */
   sessionArguments: string;
   /**

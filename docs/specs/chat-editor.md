@@ -6,12 +6,12 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-04
+updated: 2026-12-06
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
-traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
+traces: [FR-CHAT-01, FR-CHAT-02, FR-CHAT-03, FR-CHAT-04, FR-CHAT-05, FR-CHAT-06, FR-CHAT-07, FR-CHAT-08, FR-CHAT-10, FR-CHAT-11, FR-CHAT-12, FR-CHAT-13, FR-CHAT-16, FR-CHAT-17, FR-CHAT-20, FR-CHAT-21, FR-CHAT-22, FR-CHAT-24, FR-CTX-01, FR-CTX-02, FR-CTX-05, FR-CTX-07, FR-SES-10, FR-UI-02, FR-UI-04, FR-CON-05, NFR-SEC-06]
 extension_points: [FR-CHAT-09, FR-CHAT-15, FR-CHAT-18, FR-CHAT-19, FR-CHAT-23, FR-CTX-03, FR-CTX-04, FR-CTX-06]
 relates_to: [overview.md, api-client-state.md, changes-review.md, permissions-modes.md, subagents.md, adr/webview-stack.md, state-machines.md]
 ---
@@ -398,3 +398,41 @@ Enabling the tool is specified in SPEC-CFG-01 and SPEC-CFG-02.
 
 - AC-1 Given the user changes the color theme or editor font size, then open chat editors update without reopening.
 - AC-2 Given any state of the chat editor at font size 13 or 16, in a narrow or a wide window, then the edges of its text and blocks lie on the columns of the grid and its vertical gaps are multiples of the unit (± 1 px), and its controls keep their native sizes (issue #132, `tests/e2e/grid.spec.ts`).
+
+## SPEC-CHAT-18 Recalling earlier messages
+
+**Traces:** FR-CHAT-24
+
+- ArrowUp in the input box shows the previous message of the session, ArrowUp again the one before it; ArrowDown goes forward and, past the newest, brings back the draft the user had. The source is the text of the session's user messages, newest first. A message without text is skipped. Only loaded messages count: the newest page and the older pages the user scrolled to (SPEC-API-10). A key press never asks the host for an older page; recall reaches back as far as the history shows.
+- The keys are the recall's only when all of these hold; otherwise they keep their default, the caret moves:
+  - no modifier key is down (Shift, Alt, Ctrl, Meta) and the text has no selection;
+  - no IME composes (`isComposing`, keyCode 229): its keys belong to it;
+  - no list of the input box is open: the slash command and @-mention lists (SPEC-CHAT-08, SPEC-CHAT-09) take the arrow keys while open (`ChatState.listOpen`, which those lists set; nothing sets it yet);
+  - ArrowUp: the caret is on the first line, ArrowDown: on the last, and only while a recalled message shows. The first line and the last are those the user sees: a line that wraps counts as several, and a line break is a line break. How it is measured is described below;
+  - there is an earlier message in that direction: at the oldest, ArrowUp moves the caret; with the draft showing, ArrowDown does.
+- The caret goes to the start of the recalled text after ArrowUp and to its end after ArrowDown, so that the same key goes on through a message of several lines and then to the next message.
+- The draft is kept in the first recall and restored, text and all, past the newest message. A text typed into a recalled message makes the whole text the draft (the recall starts again from it); so does any change of the field the recall did not make. The recalled text is the draft as far as the view state goes: it is saved and restored with the draft (SPEC-CHAT-06) and sent as it stands by Send. What else keeps or loses the kept draft:
+  - **Hide and reload:** the kept draft, the shown text and its position are in the view state the webview keeps with `setState` (`recall`, validated when it is read back, not reported to the host); after a restore, ArrowDown on a field that still holds the shown text brings the draft back.
+  - **A message arrives** while an unedited recalled message shows: the draft stays, and the shown message is looked up in the list again (a shown text that is no longer in the list is left by ArrowDown to the draft).
+  - **The recalled message is sent unchanged:** the kept draft comes back into the field. An edited one, once sent, leaves the field empty: the edited text was the draft.
+  - **Text is added** (`addDraft`, SPEC-CHAT-01) while an unedited recalled message shows: it goes after the kept draft, separated by an empty line, and the recall ends; to an edited text it is added as to any draft.
+  - **Undo:** the text is put into the field the way typing does (`insertText`, a deletion for an empty text; the value is set if the browser refuses), so Ctrl+Z brings back what the field held: ArrowUp by mistake and one keystroke do not lose the draft.
+- A message sent again and again shows once in the list: messages with the same text that follow one another among the user messages are one entry (the count in the announcement is of entries).
+- Announcement (SPEC-PLAT-03, the polite announcer): "Message 2 of 5", counted from 1 at the newest, and "Draft" when the draft comes back, said 150 ms after the last arrow key, so a key held down says only where it stopped. It is a paragraph of its own in the announcer, next to the answer's, so it never replaces an answer announcement that is not read yet. The text of the message is not read: the text area holds it.
+- **How v0.4.0 builds it** (`src/webview/input/`, wired into `Input` in `src/webview/app.tsx` with one call in its `keydown` handler, after the IME check): `recall.ts` is pure (the state, `recallTexts`, `recallKey`: the key, the field and two questions about the lines in, a decision out; no DOM); `recallField.ts` reads the key and the field, measures the lines and writes the result back. The state `ChatState.recall` is kept in the view state (above). The key order of the input box is: IME composing, an open list, recall, the plain keys; the popups of v0.4.0 take the second place.
+  - **Measuring** is done only when no line break is in the way, and never at the very start (up) or the very end (down), which are the first and the last line. The hidden copy (`.oc-measure` in `input.css`: out of the flow, hidden; the script adds the field's font, wrapping and padding properties and its content width) holds only the logical line that has the caret: the first one for ArrowUp, the last one for ArrowDown. The caret's marker wraps the character after it, so a caret at a wrap point counts for the line it is drawn on, the next one. At 262,144 characters on one line a press takes under 20 ms (E2E, Chromium).
+  - After a recall the text area shows the end the caret is at: at the top after ArrowUp, scrolled down after ArrowDown, also for a text of more than ten lines.
+
+**Acceptance criteria**
+
+- AC-1 Given 0 earlier messages, when the user presses ArrowUp or ArrowDown, then the caret moves as usual.
+- AC-2 Given 5 earlier messages and the draft "my draft", when the user presses ArrowUp, then the input shows the newest message and a screen reader hears "Message 1 of 5"; when the user presses ArrowDown, then the draft "my draft" is back.
+- AC-3 Given a draft of several lines and the caret on its second line, when the user presses ArrowUp, then the caret moves up and nothing is recalled; on its first line, the newest message is recalled.
+- AC-4 Given a draft that wraps over several lines, when the user presses ArrowUp with the caret on its last line, then the caret moves up a line; from its first line the newest message is recalled.
+- AC-5 Given a recalled message the user edited, when the user presses ArrowUp and then ArrowDown, then the edited text comes back, not the first draft.
+- AC-6 Given an IME composition, or a modifier key, or a selection, then no key is the recall's.
+- AC-7 Given 1000 earlier messages, or a message of 262,144 characters, then ArrowUp and ArrowDown recall and restore as with one.
+- AC-8 Given a recalled message and the draft "my draft", when the window reloads, then the restored chat editor shows the recalled message, and ArrowDown brings "my draft" back.
+- AC-9 Given a recalled message that the user sends unchanged, then the draft the recall kept is in the input box again.
+- AC-10 Given ArrowUp by mistake and one keystroke, when the user presses Ctrl+Z, then the draft is back.
+- AC-11 Given the same message sent three times in a row, then ArrowUp shows it once.

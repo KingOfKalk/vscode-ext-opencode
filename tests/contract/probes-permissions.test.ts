@@ -299,6 +299,87 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
   });
 
+  it("SPEC-PERM-02 (#145): while a subagent's shell request is pending, `GET /api/session/{sessionID}/message/{messageID}` has its tool call, `running`, with the decoded input, each call `called` before its request is asked; the route of another session or an unknown message is 404", async () => {
+    const { mock, sandbox, instance, stream } = await start({
+      permissions: [rule('shell', '*', 'ask')],
+    });
+    const parent = await createSession(instance, sandbox.work);
+    const calls = [shell('export X=1; npm test'), shell('cd sub && ls')];
+    mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('PARENT'), notAfterTool),
+        calls: [
+          {
+            name: 'subagent',
+            args: { agent: 'general', description: 'Child task', prompt: 'CHILD' },
+          },
+        ],
+      },
+      { kind: 'text', when: both(fromUser('PARENT'), afterTool), text: 'Started.' },
+      { kind: 'text', when: fromUser('background-result'), text: 'Noted.' },
+      { kind: 'tools', when: both(fromUser('CHILD'), notAfterTool), calls },
+      { kind: 'text', when: both(fromUser('CHILD'), afterTool), text: 'Child done.' },
+    );
+    await prompt(instance, parent.id, { text: 'PARENT' });
+    const requests = await eventually("the child's two requests", () => {
+      const found = stream.events.filter(
+        (event) => event.type === 'permission.asked' && event.data.sessionID !== parent.id,
+      );
+      return found.length === 2 ? found.map((event) => event.data) : undefined;
+    });
+    const [first] = requests;
+    const child = first.sessionID as string;
+    const messageID = first.source.messageID as string;
+    // One step: the requests share the assistant message, each names its own call.
+    expect(requests.map((request) => request.source.messageID)).toEqual([messageID, messageID]);
+    const path = `/api/session/${child}/message/${messageID}`;
+    const got = await instance.api('GET', path);
+    expect(got.status).toBe(200);
+    expect(got.body.data).toMatchObject({ id: messageID, type: 'assistant' });
+    const tools = (got.body.data.content as any[]).filter((part) => part.type === 'tool');
+    for (const request of requests) {
+      const tool = tools.find((part) => part.id === request.source.id);
+      const whole = request.resources[0] === 'npm test' ? 'export X=1; npm test' : 'cd sub && ls';
+      expect(tool).toMatchObject({
+        name: 'shell',
+        state: { status: 'running', input: { command: whole } },
+      });
+    }
+    // The requests are still pending: the load does not answer them.
+    expect((await instance.api('GET', '/api/permission/request')).body.data).toHaveLength(2);
+    // Each call of the step, the second one too, is called (`running`, its input whole) before
+    // its permission is asked: a load once its request is there finds its call.
+    const order = stream.events.filter((event) => event.data?.sessionID === child);
+    for (const request of requests) {
+      const called = order.findIndex(
+        (event) => event.type === 'session.tool.called' && event.data.id === request.source.id,
+      );
+      const asked = order.findIndex(
+        (event) => event.type === 'permission.asked' && event.data.id === request.id,
+      );
+      expect(called).toBeGreaterThanOrEqual(0);
+      expect(called).toBeLessThan(asked);
+    }
+    // The message belongs to its session: another session's route, the parent's too, has none.
+    const notFound = (sessionID: string, id: string) => ({
+      status: 404,
+      body: {
+        _tag: 'MessageNotFoundError',
+        sessionID,
+        messageID: id,
+        message: `Message not found: ${id}`,
+      },
+    });
+    expect(
+      await instance.api('GET', `/api/session/${parent.id as string}/message/${messageID}`),
+    ).toEqual(notFound(parent.id, messageID));
+    expect(await instance.api('GET', `/api/session/${child}/message/msg_unknown`)).toEqual(
+      notFound(child, 'msg_unknown'),
+    );
+    await instance.api('POST', `/api/session/${parent.id as string}/interrupt`);
+  });
+
   it('SPEC-PERM-02 (#86): a command runner is one resource with arity 1: `env sh x` asks for `env sh x`, saved as `env *`', async () => {
     const { mock, sandbox, instance, stream } = await start({
       permissions: [rule('shell', '*', 'ask')],

@@ -16,6 +16,7 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
+import { NOT_RECALLING, type Recall } from './input/recall';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -70,6 +71,17 @@ export function restoredState(value: unknown): Partial<KeptState> {
     }
     restored.feedback = feedback;
   }
+  const recall = value.recall;
+  if (
+    isRecord(recall) &&
+    typeof recall.position === 'number' &&
+    Number.isSafeInteger(recall.position) &&
+    recall.position >= 0 &&
+    typeof recall.draft === 'string' &&
+    typeof recall.shown === 'string'
+  ) {
+    restored.recall = { position: recall.position, draft: recall.draft, shown: recall.shown };
+  }
   return restored;
 }
 
@@ -82,6 +94,8 @@ export function restoredState(value: unknown): Partial<KeptState> {
 export type KeptState = SavedState & {
   forms?: Record<string, FormDraft>;
   feedback?: Record<string, string>;
+  /** The recall of earlier messages while one shows: the draft it keeps (SPEC-CHAT-18). */
+  recall?: Recall;
 };
 
 /** OpenCode refused the answer to a field of a form (`result` of `form` with `field`). */
@@ -146,6 +160,15 @@ export class ChatState {
   readonly continuing = signal(false);
   /** The input box has the focus, as last told to the host (`inputFocus`). */
   inputFocused = false;
+  /** The recall of earlier messages with the arrow keys (SPEC-CHAT-18); not part of the saved view state. */
+  recall: Recall = NOT_RECALLING;
+  /**
+   * A list of the input box (slash commands, mentions) is open and takes the arrow keys: the recall
+   * stands back (SPEC-CHAT-18). Nothing sets it yet; the lists of v0.4.0 do.
+   */
+  listOpen = false;
+  /** What the input box tells a screen reader through the polite announcer; `count` counts. */
+  readonly inputSaid = signal({ text: '', count: 0 });
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -166,6 +189,7 @@ export class ChatState {
     this.scrollAnchor.value = saved.scrollAnchor;
     this.formDrafts.value = new Map(Object.entries(saved.forms ?? {}));
     this.feedbackDrafts.value = new Map(Object.entries(saved.feedback ?? {}));
+    this.recall = saved.recall ?? NOT_RECALLING;
   }
 
   /**
@@ -188,6 +212,8 @@ export class ChatState {
     if (forms && this.feedbackDrafts.value.size > 0) {
       state.feedback = Object.fromEntries(this.feedbackDrafts.value);
     }
+    // The draft a recalled message replaced is the user's text too: a reload keeps it (SPEC-CHAT-18).
+    if (forms && this.recall.position >= 0) state.recall = this.recall;
     return state;
   }
 
@@ -254,6 +280,7 @@ export class ChatState {
           // Another session's view state is not this one's (a panel only ever shows one).
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
+            this.recall = NOT_RECALLING;
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();
             this.showAll.value = new Set();
@@ -299,6 +326,14 @@ export class ChatState {
         return true;
       case 'addDraft':
         if (typeof typed.text !== 'string' || typed.text === '') return false;
+        // An unedited recalled message shows: the text goes after the draft it kept, and the
+        // recall ends (SPEC-CHAT-18).
+        if (this.recalling()) {
+          const kept = this.recall.draft;
+          this.recall = NOT_RECALLING;
+          this.draft.value = kept === '' ? typed.text : `${kept}\n\n${typed.text}`;
+          return true;
+        }
         this.draft.value =
           this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
         return true;
@@ -307,8 +342,15 @@ export class ChatState {
           if (typed.action === 'send') {
             // SPEC-CHAT-06: the draft loses the text sent, only after a send that worked.
             const sent = typeof typed.text === 'string' ? typed.text : this.sentText;
-            if (typed.ok && sent !== undefined)
+            if (typed.ok && sent !== undefined) {
+              // A recalled message sent unchanged: the draft it replaced comes back (SPEC-CHAT-18).
+              const kept = this.recalling() && this.draft.peek() === sent ? this.recall : undefined;
               this.draft.value = withoutSent(this.draft.value, sent);
+              if (kept) {
+                this.draft.value = kept.draft;
+                this.recall = NOT_RECALLING;
+              }
+            }
             this.sending.value = false;
             this.sentText = undefined;
           }
@@ -336,6 +378,11 @@ export class ChatState {
       default:
         return false;
     }
+  }
+
+  /** An unedited recalled message shows in the input box (SPEC-CHAT-18). */
+  private recalling(): boolean {
+    return this.recall.position >= 0 && this.draft.peek() === this.recall.shown;
   }
 
   /**

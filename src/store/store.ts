@@ -26,11 +26,13 @@ import {
   parseSession,
   type ServerStatus,
   type SessionRecord,
+  type ToolPart,
 } from './model';
 import { reduce } from './reduce';
 import { type DisplayStatus, displayStatus, WAITING_STATUSES } from './status';
 import {
   type Asker,
+  callKey,
   type Flag,
   type MessageLog,
   noteKey,
@@ -192,6 +194,55 @@ export class SessionStore {
   /** A pending permission request. */
   permission(id: string): PermissionRequest | undefined {
     return this.state.permissions.get(id);
+  }
+
+  /**
+   * The shell call loaded for a pending request whose session's messages the store does not keep
+   * (#145, `setLoadedCalls`): the call of its message with its call ID, while it is pending.
+   */
+  loadedCall(request: PermissionRequest): ToolPart | undefined {
+    const pending = this.state.permissions.get(request.id);
+    const source = pending?.source;
+    if (
+      !pending ||
+      !source ||
+      pending.sessionID !== request.sessionID ||
+      source.messageID !== request.source?.messageID ||
+      source.toolID !== request.source.toolID
+    ) {
+      return undefined;
+    }
+    return this.state.calls.get(callKey(pending.sessionID, source.messageID))?.get(source.toolID);
+  }
+
+  /**
+   * The shell calls of a message, loaded for its pending shell requests (#145,
+   * permissions/calls.ts). Kept only if a request of that message is pending now (a load that ends
+   * after they settled changes nothing). A call ID that `calls` has more than once is kept for
+   * none of them. A reload of the message only adds: a call ID kept before stays as it is, never
+   * replaced. They go when their requests settle. Returns how many calls were added.
+   */
+  setLoadedCalls(sessionID: string, messageID: string, calls: readonly ToolPart[]): number {
+    const { state } = this;
+    const named = [...state.permissions.values()].some(
+      (request) => request.sessionID === sessionID && request.source?.messageID === messageID,
+    );
+    if (!named) return 0;
+    const counts = new Map<string, number>();
+    for (const call of calls) counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
+    const key = callKey(sessionID, messageID);
+    const kept = state.calls.get(key) ?? new Map<string, ToolPart>();
+    let added = 0;
+    for (const call of calls) {
+      if (call.id === '' || counts.get(call.id) !== 1 || kept.has(call.id)) continue;
+      kept.set(call.id, call);
+      added++;
+    }
+    if (added === 0) return 0;
+    state.calls.set(key, kept);
+    state.touch('permissions', sessionID);
+    this.flush();
+    return added;
   }
 
   /** A pending form. */

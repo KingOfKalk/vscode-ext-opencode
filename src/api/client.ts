@@ -318,6 +318,26 @@ export class ApiClient {
     );
   }
 
+  /**
+   * `GET /api/session/{sessionID}/message/{messageID}`: one message as the history lists it, or
+   * undefined if the body has none. A pending shell request's message has its tool calls with
+   * their decoded input (2.4.1–2.4.3, `probes-permissions` "SPEC-PERM-02 (#145): …"). The message
+   * is user content: the API log names the route only.
+   */
+  async message(
+    sessionID: string,
+    messageID: string,
+    signal?: AbortSignal,
+  ): Promise<Json | undefined> {
+    const body = await this.request(
+      'GET',
+      `/api/session/${encodeURIComponent(sessionID)}/message/${encodeURIComponent(messageID)}`,
+      { signal },
+    );
+    const message = dataOf(body);
+    return isRecord(message) ? message : undefined;
+  }
+
   /** `GET /api/session/{sessionID}/message`: the latest page, newest first (SPEC-API-10). */
   async messages(sessionID: string, signal?: AbortSignal): Promise<Json[]> {
     return (await this.messagePage(sessionID, { signal })).messages;

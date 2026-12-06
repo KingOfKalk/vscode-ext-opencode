@@ -1036,7 +1036,15 @@ export function PermissionCard({
           </button>
           {item.canGrant && (
             <p {...elementProps('chat.permission-session-hint')} class="oc-note" id={sessionHintID}>
-              {anyArguments ? `${texts.sessionHint} ${texts.sessionArguments}` : texts.sessionHint}
+              {/* A subagent's card names the subagent whose session the grant is of (issue 145). */}
+              <Visible
+                text={[
+                  item.subagent === undefined
+                    ? texts.sessionHint
+                    : format(texts.sessionHintSubagent, item.subagent),
+                  ...(anyArguments ? [texts.sessionArguments] : []),
+                ].join(' ')}
+              />
             </p>
           )}
         </div>

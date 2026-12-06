@@ -43,6 +43,12 @@ export function failureMessage(failure: InstanceFailure, t: Translate, withLog =
       );
     case 'spawnFailed':
       return t('OpenCode could not be started: {0}', failure.detail);
+    case 'pathTooLong':
+      return t(
+        'The workspace path is {0} characters long, but Windows starts OpenCode in a folder of at most {1} characters (MAX_PATH). Move the workspace to a shorter path.',
+        failure.length,
+        failure.limit,
+      );
     case 'startTimeout':
       return `${t('OpenCode did not start within 15 s.')}${tail(failure.stderrTail)}`;
     case 'exitedEarly':

@@ -762,10 +762,17 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       await startsAndStops(sandbox, join(sandbox.root, 'Mein Projekt – Größe 日本語 ✓'));
     });
 
-    // Just below MAX_PATH (260) of Windows.
     it('starts, opens a session and stops in a path of 240 characters', async () => {
       const { sandbox } = await prepare();
       await startsAndStops(sandbox, deepFolder(sandbox.root, 240));
+    });
+
+    // The longest working directory Windows accepts: 258 characters (SPEC-INST-15). Observed on
+    // windows-2025 with LongPathsEnabled=1: 258 starts, 259 fails, with or without a trailing
+    // backslash counted in.
+    it('starts, opens a session and stops in a path of 258 characters (the Windows limit)', async () => {
+      const { sandbox } = await prepare();
+      await startsAndStops(sandbox, deepFolder(sandbox.root, 258));
     });
 
     it.skipIf(WINDOWS)(
@@ -776,13 +783,14 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       },
     );
 
-    // Windows starts no process in a folder past MAX_PATH (CreateProcess): the start fails as
-    // spawnFailed, without an uncaught error and without a process left (issue #85).
-    it.runIf(WINDOWS)(
-      'fails to start as spawnFailed in a path of 400 characters (Windows, MAX_PATH)',
-      async () => {
+    // Windows starts no process in a folder past the limit (CreateProcess): the start fails as
+    // pathTooLong (not as "spawn … ENOENT", issue #124), without an uncaught error and without a
+    // process left (issue #85).
+    it.runIf(WINDOWS).each([259, 260, 261, 400])(
+      'fails to start as pathTooLong in a path of %i characters (Windows, MAX_PATH)',
+      async (length) => {
         const { sandbox } = await prepare();
-        const work = deepFolder(sandbox.root, 400);
+        const work = deepFolder(sandbox.root, length);
         mkdirSync(work, { recursive: true });
         const error = await start(spawnOptions(sandbox, work)).then(
           () => undefined,
@@ -791,9 +799,9 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         expect(error).toBeInstanceOf(StartError);
         const failure = (error as StartError).failure;
         console.log(
-          `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
+          `${process.platform}: a ${String(length)}-character workspace path: ${JSON.stringify(failure)}`,
         );
-        expect(failure.kind).toBe('spawnFailed');
+        expect(failure).toEqual({ kind: 'pathTooLong', length, limit: 258 });
         // The earlier tests ended their instances in afterEach: no OpenCode of this binary runs.
         expect(await processesWith(binary)).toEqual([]);
       },

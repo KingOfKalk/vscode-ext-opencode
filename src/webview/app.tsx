@@ -29,6 +29,7 @@ import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
+import { recallFromKey } from './input/recallField';
 import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
@@ -48,6 +49,9 @@ import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
 export const SAVE_DELAY_MS = 300;
+
+/** SPEC-CHAT-18: the announcement of a recalled message comes this long after the last arrow key. */
+export const RECALL_SAY_DELAY_MS = 150;
 
 interface Props {
   state: ChatState;
@@ -258,6 +262,19 @@ function Announcer({ state }: { state: ChatState }) {
       setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
     }
   });
+  // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5"),
+  // once the keys rest: a key held down says only where it stopped. It is a paragraph of its own
+  // next to the answer's, so that it never replaces an announcement that is not read yet.
+  const [recalled, setRecalled] = useState({ text: '', count: 0 });
+  useSignalEffect(() => {
+    const said = state.inputSaid.value;
+    if (said.count === 0) return;
+    const timer = setTimeout(
+      () => setRecalled((previous) => ({ text: said.text, count: previous.count + 1 })),
+      RECALL_SAY_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  });
   // SPEC-PERM-08, SPEC-SUB-03: a request that went without an answer from here leaves a note on
   // its tool call (or its subagent's row): said once, as its card went silently.
   const notes = useRef<Set<string> | undefined>(undefined);
@@ -307,6 +324,11 @@ function Announcer({ state }: { state: ChatState }) {
         // A new element per announcement, so that the same text is read again.
         <p key={said.count} {...elementProps('chat.announcement')}>
           {said.text}
+        </p>
+      )}
+      {recalled.text !== '' && (
+        <p key={`recall-${String(recalled.count)}`} {...elementProps('chat.announcement')}>
+          {recalled.text}
         </p>
       )}
     </div>
@@ -767,6 +789,9 @@ function Input(props: Props) {
               event.stopPropagation();
               return;
             }
+            // Next to the IME and an open list (`state.listOpen`), which take their keys first:
+            // ArrowUp and ArrowDown recall earlier messages (SPEC-CHAT-18).
+            if (recallFromKey(event, state, changed)) return;
             if (event.key !== 'Enter') return;
             // Shift+Enter (and the other modifiers) insert a newline as usual. Plain Enter inserts
             // none: VS Code's keybinding of `opencode.chat.send` sends (SPEC-CHAT-05, SPEC-SES-06).
