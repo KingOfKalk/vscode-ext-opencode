@@ -23,7 +23,7 @@ import {
   pendingMessage,
   SCROLLED_OVER_BLOCKS,
 } from './fixtures';
-import { type Chat, openChat } from './harness';
+import { type Bundle, type Chat, openChat } from './harness';
 import { DARK_MODERN } from './themes';
 
 const SCREENSHOTS =
@@ -187,6 +187,12 @@ const PLACES: Place[] = [
   { id: 'chat.approval-icon', left: { box: 'text' } },
   { id: 'chat.approval-list', left: { box: 'edge' } },
   { id: 'chat.approval-option-mark', left: { box: 'text' } },
+  // The completion popup (#164): its border on the edge columns as the input box's, its icons,
+  // group headings and status line on the text column.
+  { id: 'chat.completion', left: { box: 'edge' }, right: { box: 'edge' } },
+  { id: 'chat.completion-option-mark', left: { box: 'text' } },
+  { id: 'chat.completion-group-label', left: { content: 'text' } },
+  { id: 'chat.completion-status', left: { content: 'text' } },
   { id: 'chat.send', right: { box: 'text' } },
   { id: 'chat.stop', right: { box: 'text' } },
   { id: 'chat.jump-to-latest', right: { box: 'text' } },
@@ -491,6 +497,8 @@ interface Case {
   show: (chat: Chat, measure: Measure) => Promise<void>;
   checks: string[];
   height?: number;
+  /** The bundle the page loads (#164). */
+  bundle?: Bundle;
 }
 
 /** Every state of `found`, one after the other, each measured. */
@@ -508,6 +516,7 @@ const fixture = (name: string, checks: string[], height?: number): Case => ({
   name: `the ${name} fixture`,
   checks,
   ...(height === undefined ? {} : { height }),
+  bundle: FIXTURES.find((each) => each.name === name)?.bundle,
   show: async (chat, measure) => {
     const found = FIXTURES.find((each) => each.name === name);
     if (!found) throw new Error(`no fixture ${name}`);
@@ -620,6 +629,12 @@ const CASES: Case[] = [
   fixture('shell-pending', ['chat.permission-command-text']),
   fixture('shell-pending-1000', ['chat.permission-command-text']),
   fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.approval-icon']),
+  fixture('completion', [
+    'chat.completion',
+    'chat.completion-option-mark',
+    'chat.completion-status',
+    'chat.completion-group-label',
+  ]),
   message('n: a line of 10,000 characters in a code block', longLine('a code block', 10_000), [
     'chat.code-block',
   ]),
@@ -656,12 +671,13 @@ const WIDE = [
   'the quotes fixture',
   'steps, tools and a subagent mixed',
   'the forms fixture',
+  'the completion fixture',
 ];
 const WIDTHS = [320, 1600];
 
 async function check(page: Page, item: Case, size: number, width: number): Promise<void> {
   await page.setViewportSize({ width, height: item.height ?? 1000 });
-  const chat = await openChat(page, DARK_MODERN);
+  const chat = await openChat(page, DARK_MODERN, item.bundle);
   await page.evaluate((px) => {
     document.documentElement.style.setProperty('--vscode-font-size', `${String(px)}px`);
   }, size);

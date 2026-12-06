@@ -459,11 +459,11 @@ The draft, the approval mode picker, the key hint and Send.
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.input-row` | Input row | input area, bottom | one box: the input box, and the input toolbar below it | – |
-| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint | – |
-| `chat.input-toolbar` | Input toolbar | input row, below the input box | the slots of later controls, the key hint, and Send or Stop at the right | – |
-| `chat.input-controls` | Input controls | input toolbar, left | the approval mode picker of a known session; later model, agent, `+` context and `/` commands (v0.4.0) | – |
-| `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound) | – |
-| `chat.input-status` | Input status | input toolbar, before Send or Stop | empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
+| `chat.input` | Input box | input row | the draft (SPEC-CHAT-06); one line, growing with its content up to ten lines (at most 30% of the window's height, #98), then it scrolls; described by the key hint. While the completion popup is open it is the popup's combobox (`role="combobox"`, `aria-expanded`, `aria-controls`, `aria-activedescendant` naming the active entry) and keeps the focus; the keys follow the order of SPEC-CHAT-02 | – |
+| `chat.input-toolbar` | Input toolbar | input row, below the input box | the controls, the key hint, the status slot, and Send or Stop at the right; one line, nothing wraps above 320 px | – |
+| `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the approval mode picker of a known session only | – |
+| `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound); the narrow layout (480 px and less) drops it first, it still describes the input box | – |
+| `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot, empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
@@ -488,6 +488,30 @@ The approval mode picker of the input toolbar with its list open, in a session t
 | `chat.approval-option-text` | Option text | approval mode option | the name and the description of the mode | – |
 | `chat.approval-option-label` | Option name | option text | "As configured" or "Unattended" | – |
 | `chat.approval-option-description` | Option description | option text | what the mode does: "You answer every request OpenCode is configured to ask about." or "Every request OpenCode asks about is approved once, automatically. Deny rules stay." | – |
+
+### Completion popup
+
+The popup of the input box for a `/` command or an `@` mention being typed (SPEC-CHAT-02). No source fills it in this version; the slash commands (SPEC-CHAT-08) and the @-mentions (SPEC-CHAT-09) bring theirs. The pictures show the fake sources of the tests: entries in one list, in groups, and the status line.
+
+![The completion popup with ten commands above the input box](ui/completion.png)
+
+![The completion popup with files and folders and subagents in two groups](ui/completion-groups.png)
+
+![The completion popup saying that nothing matches](ui/completion-status.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.completion` | Completion popup | above the input box, as wide as it, while a token is typed for which there is a source | the entries of the source for the text between the trigger and the caret, and the status line; a press in it leaves the focus in the input box. It opens as typing makes a token (`/` at the start, `@` at the start or after white space or `(`), and closes when the token ends, the caret leaves it, the focus leaves the input box, an entry is accepted, or on Escape | – |
+| `chat.completion-list` | Completion list | completion popup, with entries | a listbox named by the source ("Commands", "Mentions"), controlled by the input box: at most ten rows, then it scrolls, the active entry kept in view; at most 100 entries | – |
+| `chat.completion-group` | Entry group | completion list, when the source gives groups | entries under a heading (`role="group"`, named by it) | – |
+| `chat.completion-group-label` | Group heading | entry group, first | "Files and folders", "Subagents" | – |
+| `chat.completion-group-options` | Group entries | entry group | the entries of the group (`role="none"`) | – |
+| `chat.completion-option` | Entry | completion list or entry group | one entry, one line: Up, Down, Home, End, Page Up and Page Down move, Enter or Tab accept it, a click accepts it; `aria-selected` on the active one. State: the keyboard or the mouse is on it | `active` |
+| `chat.completion-option-mark` | Entry icon column | entry, first | the column of the icon, so the labels line up | – |
+| `chat.completion-option-icon` | Entry icon | entry icon column, if the source gives one | a codicon of the kind of entry, hidden from screen readers | – |
+| `chat.completion-option-label` | Entry label | entry | the command, the file, the subagent; cut with "…" | – |
+| `chat.completion-option-description` | Entry description | entry, if the source gives one | a second, muted text after the label, cut with "…" | – |
+| `chat.completion-status` | Status line | completion popup, below the list | "Loading suggestions..." until the source answers (also while newer entries load and none is shown), "No matches", or "N more. Type on to narrow the list." past 100 entries; no live region: the input box says what the popup shows through the polite announcer | `searching`, `no-matches`, `more` |
 
 ### Deleted session
 

@@ -1,0 +1,70 @@
+/*
+ * The shared list of the input box's pickers and popups (listbox.tsx, SPEC-CHAT-02): VS Code's
+ * drop-down colours, one row per option. The option the keyboard or the mouse is on has the list's
+ * selection colours (high contrast: a dashed outline, as VS Code's lists); the focus stays on the
+ * list or on the input box, never on an option. Where the list sits is the picker's or popup's.
+ */
+
+/* The box of a drop-down: the approval mode list, the completion popup. */
+.oc-dropdown {
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+}
+
+.oc-listbox {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.oc-listbox-option {
+  display: flex;
+  gap: var(--oc-control-gap);
+  align-items: flex-start;
+  /* The first column on the text column: the list's and its own border inside the unit. */
+  padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
+  border: 1px solid transparent;
+  cursor: pointer;
+
+  /* The option the keyboard or the mouse is on. */
+  &[data-oc-state='active'] {
+    background: var(--vscode-list-activeSelectionBackground);
+    color: var(--vscode-list-activeSelectionForeground);
+  }
+}
+
+/* High contrast: the option the keyboard is on is outlined, as VS Code's lists do. */
+:is(body.vscode-high-contrast, body.vscode-high-contrast-light)
+  .oc-listbox-option[data-oc-state='active'] {
+  border: 1px dashed var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
+/* The column of a mark or an icon, there on every option so the texts line up. */
+.oc-listbox-mark {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: var(--oc-picker-check-size);
+}
+
+/* A group: its heading a row of its own, muted, on the text column. */
+.oc-listbox-group {
+  margin: 0;
+  padding: 0;
+}
+
+.oc-listbox-group-label {
+  display: block;
+  padding: var(--oc-row-reach) var(--oc-box-padding-in-border);
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  font-weight: var(--oc-font-weight-strong);
+}
+
+.oc-listbox-group-options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

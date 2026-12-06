@@ -4,6 +4,7 @@
 import { batch, signal } from '@preact/signals';
 import {
   type ChatStrings,
+  type ContextItem,
   type HostMessage,
   MAX_FEEDBACK_LENGTH,
   PROTOCOL,
@@ -16,6 +17,7 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
+import { contextItemsOf } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
@@ -46,7 +48,10 @@ export function restoredState(value: unknown): Partial<KeptState> {
   ) {
     restored.scrollAnchor = { messageID: anchor.messageID, offset: anchor.offset };
   }
-  if (Array.isArray(value.contextItems)) restored.contextItems = value.contextItems as unknown[];
+  // The chips of the input box (SPEC-CHAT-09): only those that are context items.
+  if (value.contextItems !== undefined) {
+    restored.contextItems = contextItemsOf(value.contextItems);
+  }
   if (isRecord(value.forms)) {
     const forms: Record<string, FormDraft> = {};
     for (const [id, raw] of Object.entries(value.forms)) {
@@ -126,7 +131,8 @@ export class ChatState {
   /** Tool blocks whose whole output is shown ("Show all"). */
   readonly showAll = signal<ReadonlySet<string>>(new Set());
   readonly draft = signal('');
-  readonly contextItems = signal<unknown[]>([]);
+  /** The chips of the input box (SPEC-CHAT-09), kept with the draft. */
+  readonly contextItems = signal<readonly ContextItem[]>([]);
   /** Where to scroll to once the history has rendered; taken by the history. */
   readonly scrollAnchor = signal<ScrollAnchor | undefined>(undefined);
   /** The host asked for focus in the input box (`focusInput`), maybe before it exists. */
@@ -164,7 +170,8 @@ export class ChatState {
   recall: Recall = NOT_RECALLING;
   /**
    * A list of the input box (slash commands, mentions) is open and takes the arrow keys: the recall
-   * stands back (SPEC-CHAT-18). Nothing sets it yet; the lists of v0.4.0 do.
+   * stands back (SPEC-CHAT-18). The completion popup of the input box sets it while it is open
+   * (input/inputBox.tsx, SPEC-CHAT-02).
    */
   listOpen = false;
   /** What the input box tells a screen reader through the polite announcer; `count` counts. */
@@ -203,7 +210,7 @@ export class ChatState {
       protocol: PROTOCOL,
       sessionID,
       draft: this.draft.value,
-      contextItems: this.contextItems.value,
+      contextItems: [...this.contextItems.value],
     };
     if (anchor) state.scrollAnchor = anchor;
     if (forms && this.formDrafts.value.size > 0) {
@@ -280,6 +287,7 @@ export class ChatState {
           // Another session's view state is not this one's (a panel only ever shows one).
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
+            this.contextItems.value = [];
             this.recall = NOT_RECALLING;
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();

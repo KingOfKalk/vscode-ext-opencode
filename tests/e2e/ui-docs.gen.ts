@@ -243,7 +243,7 @@ async function playShot(browser: Browser, shot: Shot): Promise<Page> {
     locale: 'en',
     deviceScaleFactor: 1,
   });
-  const chat = await openChat(page, DARK_MODERN);
+  const chat = await openChat(page, DARK_MODERN, shot.bundle);
   for (const step of shot.steps) {
     if (step.message) await chat.send(step.message);
     await step.act?.(page);
