@@ -11,7 +11,12 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { checkBinary, type Command, launchCommand } from '../../src/instance/binary';
+import {
+  checkBinary,
+  type Command,
+  launchCommand,
+  terminalLaunch,
+} from '../../src/instance/binary';
 import { InstanceManager } from '../../src/instance/manager';
 import {
   type RunningInstance,
@@ -639,6 +644,48 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
       // `>marker` would have written a file `marker` (here, or in the folder of the tests).
       expect(existsSync(join(dir, 'marker'))).toBe(false);
       expect(existsSync(join(process.cwd(), 'marker'))).toBe(false);
+    });
+
+    it('the login terminal: the command line of terminalLaunch reaches the shim as one string (issue #155)', async () => {
+      const { sandbox } = await prepare();
+      // Allowed in Windows file names, and syntax to cmd.exe if it were not quoted.
+      const dir = join(sandbox.root, "a&b^c!d (e);f,g=h 'i' Größe 日本語");
+      mkdirSync(dir, { recursive: true });
+      const script = join(dir, 'args.cjs');
+      writeFileSync(
+        script,
+        "require('node:fs').writeFileSync(process.env.ARGS_OUT, JSON.stringify(process.argv.slice(2)));\n",
+      );
+      const shim = join(dir, 'opencode.cmd');
+      writeFileSync(shim, `@ECHO off\r\n"${process.execPath}" "${script}" %*\r\n`);
+      const cases = [
+        [],
+        ['auth'],
+        ['auth', 'login', '--server', 'http://127.0.0.1:51234'],
+        Array.from({ length: 30 }, (_, index) => `--arg${String(index)}`),
+      ];
+      for (const args of cases) {
+        const launch = terminalLaunch({ path: shim, shell: true }, args);
+        // Not the shim, and one string: VS Code and node-pty append it to the executable as it is,
+        // which is what `windowsVerbatimArguments` does for Node's spawn. (VS Code itself does not
+        // run in this job.)
+        expect(launch.shellPath).toMatch(/\\System32\\cmd\.exe$/i);
+        expect(typeof launch.shellArgs).toBe('string');
+        const out = join(dir, `args-${String(args.length)}.json`);
+        const exit = await new Promise<number | null>((resolve, reject) => {
+          const child = spawn(launch.shellPath, [launch.shellArgs as string], {
+            cwd: dir,
+            env: { ...process.env, ARGS_OUT: out },
+            stdio: 'ignore',
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+          });
+          child.once('error', reject);
+          child.once('exit', resolve);
+        });
+        expect(exit).toBe(0);
+        expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(args);
+      }
     });
 
     it('is found on PATH, checked, started, stopped and restarted through cmd.exe', async () => {

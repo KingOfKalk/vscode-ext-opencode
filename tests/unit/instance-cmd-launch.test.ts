@@ -8,6 +8,7 @@ import {
   cmdQuote,
   launchCommand,
   runVersion,
+  terminalLaunch,
   windowsShell,
 } from '../../src/instance/binary';
 import { SERVE_ARGS } from '../../src/instance/process';
@@ -232,5 +233,117 @@ describe('runVersion with a .cmd', () => {
       timeout: false,
       detail: expect.stringMatching(/longer than 8191/) as unknown,
     });
+  });
+});
+
+describe('terminalLaunch (the login terminal, issue #155)', () => {
+  const LOGIN = ['auth', 'login', '--server', 'http://127.0.0.1:51234'];
+
+  /** The one string VS Code appends to `shellPath` on Windows: `/d /s /v:off /c "<line>"`. */
+  function shellArgs(path: string, args: readonly string[]): string {
+    const launch = terminalLaunch(shim(path), args, ENV);
+    expect(launch.shellPath).toBe(SYSTEM_CMD);
+    expect(typeof launch.shellArgs).toBe('string');
+    return launch.shellArgs as string;
+  }
+
+  it('starts a native binary as the shell, with the arguments as an array', () => {
+    expect(terminalLaunch({ path: '/opt/oc/opencode', shell: false }, LOGIN, ENV)).toEqual({
+      shellPath: '/opt/oc/opencode',
+      shellArgs: LOGIN,
+    });
+    expect(terminalLaunch({ path: 'C:\\oc dir\\opencode.exe', shell: false }, [], ENV)).toEqual({
+      shellPath: 'C:\\oc dir\\opencode.exe',
+      shellArgs: [],
+    });
+  });
+
+  it('never makes a .cmd or .bat the shell: cmd.exe is, with one quoted command line', () => {
+    for (const file of ['opencode.cmd', 'opencode.bat']) {
+      const launch = terminalLaunch(shim(`C:\\npm\\${file}`), LOGIN, ENV);
+      expect(launch.shellPath).toBe(SYSTEM_CMD);
+      expect(launch.shellPath).not.toMatch(/opencode/);
+    }
+    expect(shellArgs('C:\\npm\\opencode.cmd', LOGIN)).toBe(
+      '/d /s /v:off /c ""C:\\npm\\opencode.cmd" auth login --server http://127.0.0.1:51234"',
+    );
+  });
+
+  it('is the same command line as launchCommand builds for the instance start', () => {
+    const launch = launchCommand(shim('C:\\npm\\opencode.cmd'), LOGIN, ENV);
+    expect(shellArgs('C:\\npm\\opencode.cmd', LOGIN)).toBe(launch.args.join(' '));
+  });
+
+  it('runs a .cmd with 0 arguments', () => {
+    expect(shellArgs('C:\\npm\\opencode.cmd', [])).toBe(
+      '/d /s /v:off /c ""C:\\npm\\opencode.cmd""',
+    );
+  });
+
+  it('runs a .cmd with 1 argument', () => {
+    expect(shellArgs('C:\\npm\\opencode.cmd', ['auth'])).toBe(
+      '/d /s /v:off /c ""C:\\npm\\opencode.cmd" auth"',
+    );
+  });
+
+  it('runs a .cmd with the instance URL, a loopback origin that stays unquoted', () => {
+    expect(shellArgs('C:\\npm\\opencode.cmd', LOGIN)).toContain(
+      ' --server http://127.0.0.1:51234"',
+    );
+  });
+
+  it('quotes a folder with spaces, non-ASCII characters and cmd metacharacters', () => {
+    const folder = "C:\\a&b^c!d (e);f,g=h 'i' Größe 日本語";
+    const text = shellArgs(`${folder}\\opencode.cmd`, LOGIN);
+    expect(text).toBe(
+      `/d /s /v:off /c ""${folder}\\opencode.cmd" auth login --server http://127.0.0.1:51234"`,
+    );
+    // After `/c ` only the quoted path and plain words are outside quotes.
+    expect(outsideQuotes(text.slice('/d /s /v:off /c '.length + 1, -1))).not.toMatch(SYNTAX);
+  });
+
+  it('takes 30 arguments (n), and throws for 1000 that exceed the cmd.exe limit', () => {
+    const thirty = Array.from({ length: 30 }, (_, index) => `--arg${String(index)}`);
+    expect(shellArgs('C:\\a\\x.cmd', thirty)).toBe(
+      `/d /s /v:off /c ""C:\\a\\x.cmd" ${thirty.join(' ')}"`,
+    );
+    const thousand = Array.from(
+      { length: 1000 },
+      (_, index) => `--argument-number-${String(index)}`,
+    );
+    expect(() => terminalLaunch(shim('C:\\a\\x.cmd'), thousand, ENV)).toThrow(/longer than 8191/);
+  });
+
+  it('takes a very long path up to the limit and throws beyond it', () => {
+    const args = ['auth', 'login'];
+    // The line is the path in quotes, ` auth login` and the outer quotes: 15 more than the path.
+    const ok = `C:\\${'d'.repeat(CMD_LINE_LIMIT - 24)}\\x.cmd`;
+    expect(shellArgs(ok, args)).toHaveLength('/d /s /v:off /c '.length + CMD_LINE_LIMIT);
+    expect(() => terminalLaunch(shim(`${ok}d`), args, ENV)).toThrow(/longer than 8191/);
+  });
+
+  it.each([
+    ['percent sign in the path', 'C:\\%PATH%\\x.cmd', LOGIN],
+    ['double quote in the path', 'C:\\a"b\\x.cmd', LOGIN],
+    ['percent sign in an argument', 'C:\\a\\x.cmd', ['%COMSPEC%']],
+    ['! in an argument', 'C:\\a\\x.cmd', ['!PATH!']],
+    ['double quote in an argument', 'C:\\a\\x.cmd', ['a" & calc & "b']],
+    ['trailing backslash in the path', 'C:\\dir\\', []],
+  ])('throws for a %s', (_name, path, args) => {
+    expect(() => terminalLaunch(shim(path), args, ENV)).toThrow(/cannot be quoted/);
+  });
+
+  it('throws for ${ in a .cmd command line, which VS Code would replace, but not for a native binary', () => {
+    expect(() => terminalLaunch(shim('C:\\${env:TEMP}\\x.cmd'), LOGIN, ENV)).toThrow(/\$\{/);
+    expect(() => terminalLaunch(shim('C:\\a\\x.cmd'), ['${workspaceFolder}'], ENV)).toThrow(/\$\{/);
+    expect(terminalLaunch({ path: 'C:\\${a}\\x.exe', shell: false }, LOGIN, ENV).shellPath).toBe(
+      'C:\\${a}\\x.exe',
+    );
+  });
+
+  it('takes the system cmd.exe of the given environment', () => {
+    expect(terminalLaunch(shim('C:\\a\\x.cmd'), [], {}).shellPath).toBe(
+      'C:\\Windows\\System32\\cmd.exe',
+    );
   });
 });

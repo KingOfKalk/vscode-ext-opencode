@@ -224,6 +224,47 @@ describe('the login terminal (OS-5, SPEC-CFG-09)', () => {
     expect(mock.terminals[0]?.shown).toBe(1);
   });
 
+  it('starts a Windows .cmd shim through cmd.exe with one quoted command line, never as the shell (issue #155)', async () => {
+    const instance = createHost();
+    const running = await instance.ensureInstance();
+    const shimPath = "C:\\a&b^c!d (e);f,g=h 'i' Größe 日本語\\opencode.cmd";
+    vi.spyOn(instance.manager, 'checkedBinary', 'get').mockReturnValue({
+      path: shimPath,
+      shell: true,
+      version: '2.4.3',
+      verdict: 'supported',
+    });
+    await login();
+    const options = mock.terminals[0]?.options as {
+      shellPath: string;
+      shellArgs: string;
+      env: Record<string, string>;
+    };
+    expect(options.shellPath).toMatch(/\\System32\\cmd\.exe$/);
+    expect(options.shellPath).not.toContain('opencode');
+    expect(options.shellArgs).toBe(
+      `/d /s /v:off /c ""${shimPath}" auth login --server ${running?.url ?? 'x'}"`,
+    );
+    expect(options.shellArgs).not.toContain(running?.password ?? 'x');
+    expect(options.env).toEqual({ OPENCODE_PASSWORD: running?.password });
+  });
+
+  it('opens no terminal and says so when a .cmd path cannot be quoted', async () => {
+    const instance = createHost();
+    await instance.ensureInstance();
+    vi.spyOn(instance.manager, 'checkedBinary', 'get').mockReturnValue({
+      path: 'C:\\100%\\opencode.cmd',
+      shell: true,
+      version: '2.4.3',
+      verdict: 'supported',
+    });
+    await login();
+    expect(mock.terminals).toEqual([]);
+    const error = mock.notifications.find(({ kind }) => kind === 'error');
+    expect(error?.message).toMatch(/^The login terminal cannot start: .*cannot be quoted/);
+    expect(mock.text('OpenCode')).toContain('The login terminal cannot start');
+  });
+
   it('reads the providers again when the login terminal closes, once, and for no other terminal', async () => {
     const refresh = vi.spyOn(createHost().providers, 'refresh');
     await login();
