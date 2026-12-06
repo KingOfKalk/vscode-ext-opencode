@@ -90,12 +90,13 @@ export interface AllowedPersistence {
 const DIGEST = /^[0-9a-f]{64}$/;
 
 /**
- * The custom commands the user allowed to run in this workspace (#170, decision of 2026-12-06):
+ * The commands the user allowed to run in this workspace (#170, decisions of 2026-12-06):
  * OpenCode runs the shell commands of a command's template (`` !`cmd` ``) without a permission
  * request, and the list does not tell a built-in command from a project's of the same name. So
- * before one of OpenCode's commands runs for the first time in a workspace, the user is asked, and
- * a yes is kept per command name (as a SHA-256, at most `MAX_ALLOWED_COMMANDS`). A no is not kept:
- * the next run asks again.
+ * before one of OpenCode's commands runs, the user is asked, and a yes is kept per key: the command
+ * name, or for a project command the name, the folder and its files (`allowanceKey` of
+ * `slashCommands.ts`), as a SHA-256, at most `MAX_ALLOWED_COMMANDS`. A no is not kept: the next run
+ * asks again.
  */
 export class AllowedCommands {
   private readonly digests: string[];
@@ -112,14 +113,19 @@ export class AllowedCommands {
       : [];
   }
 
-  /** Whether the user allowed the command `name` in this workspace. */
-  allowed(name: string): boolean {
-    return this.digests.includes(this.digest(name));
+  /** How many answers are kept. */
+  get size(): number {
+    return this.digests.length;
   }
 
-  /** Keeps the user's yes for `name`; the newest last, the oldest dropped past the limit. */
-  allow(name: string): void {
-    const digest = this.digest(name);
+  /** Whether the user allowed the command of `key` in this workspace. */
+  allowed(key: string): boolean {
+    return this.digests.includes(this.digest(key));
+  }
+
+  /** Keeps the user's yes for `key`; the newest last, the oldest dropped past the limit. */
+  allow(key: string): void {
+    const digest = this.digest(key);
     const at = this.digests.indexOf(digest);
     if (at >= 0) this.digests.splice(at, 1);
     this.digests.push(digest);
@@ -127,5 +133,11 @@ export class AllowedCommands {
       this.digests.splice(0, this.digests.length - MAX_ALLOWED_COMMANDS);
     }
     this.persist.save([...this.digests]);
+  }
+
+  /** Forgets every answer ("OpenCode: Reset Allowed Slash Commands"). */
+  clear(): void {
+    this.digests.length = 0;
+    this.persist.save([]);
   }
 }

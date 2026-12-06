@@ -295,6 +295,11 @@
         "command": "opencode.chat.slashCommands",
         "title": "%command.chat.slashCommands.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.slashCommands.resetAllowed",
+        "title": "%command.slashCommands.resetAllowed.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [

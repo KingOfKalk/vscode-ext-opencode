@@ -52,6 +52,7 @@ import {
 } from './protocol';
 import { queuedItems } from './queue';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
+import type { CommandRun, Confirmation } from './slashCommands';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
@@ -245,11 +246,12 @@ export interface SlashCommands {
   /** OpenCode's commands (`CommandCatalog`). */
   catalog: Pick<CommandCatalog, 'state' | 'has' | 'onDidChange'>;
   /**
-   * Whether OpenCode's command `name` may run now: the user allowed it in this workspace before,
-   * or allows it in the modal now (#170: a command's template can run shell commands without a
-   * permission request). False: it does not run.
+   * Whether OpenCode's command may run now with its argument, in the session's folder: refused
+   * (an argument with `` !` ``, another question open), allowed before, or allowed in the modal now
+   * (#170: a command's template can run shell commands without a permission request, the argument
+   * included). `done()` once it was delivered keeps a Run of the modal.
    */
-  confirm(name: string): Promise<boolean>;
+  confirm: (run: CommandRun) => Promise<Confirmation>;
 }
 
 /**
@@ -1696,10 +1698,16 @@ export class ChatEditors implements vscode.Disposable {
         const { actions } = this.deps;
         let outcome: SendOutcome;
         if (call?.kind === 'opencode' && commands) {
-          // #170: a custom command may run shell commands without a permission request; the user
-          // allows each once per workspace. A no runs nothing, and the draft stays.
-          if (!(await commands.confirm(call.name))) {
-            this.postResult(chat, 'send', { ok: false, error: t('The command was not run.') });
+          // #170: a command may run shell commands without a permission request, its argument in
+          // them; the modal decides. A no runs nothing, and the draft stays. OpenCode runs it in the
+          // session's folder, so its files are looked up there.
+          const confirmation = await commands.confirm({
+            name: call.name,
+            argument: call.text,
+            folder: this.deps.store.session(sessionID)?.directory,
+          });
+          if (!confirmation.ok) {
+            this.postResult(chat, 'send', { ok: false, error: confirmation.error });
             return;
           }
           outcome = !actions?.command
@@ -1707,6 +1715,8 @@ export class ChatEditors implements vscode.Disposable {
             : held === undefined
               ? await actions.command(sessionID, call.name, call.text, granted.items)
               : await actions.command(sessionID, call.name, call.text, granted.items, held);
+          // A Run is kept only once the command went to OpenCode (queued counts).
+          if (outcome.ok) confirmation.done();
         } else {
           outcome = !actions
             ? { ok: false, error: t('Not connected to OpenCode.') }

@@ -4,7 +4,7 @@ import { prepareSend, registerContextCommands } from './chat/contextCommands';
 import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
 import { ModelAgentCommands } from './chat/pickerCommands';
-import { commandConfirmer } from './chat/slashCommands';
+import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
@@ -164,6 +164,12 @@ export function activate(context: vscode.ExtensionContext): void {
     // SPEC-INST-08: nothing is approved while the server stops.
     paused: () => instance.manager.isStopping,
   });
+  // The slash commands of the chat editors and the reset of their answers (SPEC-CHAT-08, #170).
+  const slash = slashCommandSetup({
+    catalog: instance.commands,
+    state: workspaceState,
+    rootFolder: () => instance.rootFolder(),
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
   const chats = new ChatEditors({
     extensionUri: context.extensionUri,
@@ -181,17 +187,9 @@ export function activate(context: vscode.ExtensionContext): void {
     grants,
     tap: protocolLog,
     contextGrants: workspacePersistence(workspaceState, WORKSPACE_STATE.contextGrants, host.logger),
-    // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for once per workspace
-    // before it first runs (#170); the names are kept as digests.
-    commands: {
-      catalog: instance.commands,
-      confirm: commandConfirmer({
-        load: () => workspaceState.get(WORKSPACE_STATE.allowedCommands),
-        save: (digests) => {
-          void workspaceState.update(WORKSPACE_STATE.allowedCommands, digests);
-        },
-      }),
-    },
+    // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for before it runs (#170)
+    // and the answer kept per command and template as a digest; with the reset command.
+    commands: slash.commands,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.
@@ -243,6 +241,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     sessions,
     chats,
+    slash.disposable,
     notifier,
     waitsThrottle,
     instance.store.onDidChange((change) => {

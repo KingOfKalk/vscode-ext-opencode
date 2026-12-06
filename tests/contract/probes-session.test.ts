@@ -1329,6 +1329,85 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
         expect((await instance.api('GET', '/api/permission/request')).body.data).toEqual([]);
       },
     );
+
+    // Security review of PR #198 (B1): the argument is put into the template before its shell
+    // commands run, so the text after a command is a shell channel (`slashCommands.ts` refuses
+    // `` !` `` and asks for shell characters).
+    it('SPEC-CHAT-08 (B1): the argument of a command is substituted before its shell commands run: `!`…`` in `$ARGUMENTS`, in an appended text and joined by `$1$2` runs; a shell command of the template runs what the argument adds', async () => {
+      const { mock, instance, stream, id } = await withCommands({
+        args: 'Review: $ARGUMENTS\n',
+        bare: 'Check\n',
+        joined: 'Joined: $1$2\n',
+        diff: 'Diff: !`echo $ARGUMENTS`\n',
+      });
+      const run = async (name: string, text: string) => {
+        const from = stream.mark();
+        expect((await post(instance, id, { name, text })).status).toBe(204);
+        await executionEnd(stream, id, { from });
+        await waitIdle(instance, id);
+        return lastUserText(mock.turns().at(-1)!);
+      };
+      const args = await run('args', '!`echo INJECTED_ARGS`');
+      expect(args).toContain('INJECTED_ARGS');
+      expect(args).not.toContain('!`');
+      const bare = await run('bare', '!`echo INJECTED_BARE`');
+      expect(bare.startsWith('Check')).toBe(true);
+      expect(bare).toContain('INJECTED_BARE');
+      expect(bare).not.toContain('!`');
+      const joined = await run('joined', '! `echo${IFS}INJECTED_JOINED`');
+      expect(joined).toContain('INJECTED_JOINED');
+      expect(joined).not.toContain('`');
+      const diff = await run('diff', 'x; echo INJECTED_DIFF');
+      expect(diff).toMatch(/x\s+INJECTED_DIFF/);
+      expect((await instance.api('GET', '/api/permission/request')).body.data).toEqual([]);
+    });
+
+    // Owner decision 2 and review S3: the files `commandSource.ts` looks a command up in.
+    it('SPEC-CHAT-08 (S3): where OpenCode reads a command from: `.opencode/command` and `.opencode/commands` (nested names), `opencode.json` and `.opencode/opencode.jsonc` under `command` and `commands` with `{file:}`, and the folders above', async () => {
+      const { mock, sandbox } = await prepare();
+      const project = join(sandbox.work, '.opencode');
+      mkdirSync(join(project, 'command'), { recursive: true });
+      mkdirSync(join(project, 'commands', 'git'), { recursive: true });
+      writeFileSync(join(project, 'command', 'singular.md'), 'Singular\n');
+      writeFileSync(join(project, 'commands', 'git', 'nested.md'), 'Nested\n');
+      writeFileSync(join(sandbox.work, 'prompt.txt'), 'FROM FILE\n');
+      writeFileSync(
+        join(sandbox.work, 'opencode.json'),
+        JSON.stringify({
+          command: {
+            fromjson: { template: 'From JSON', description: 'J' },
+            fromfile: { template: '{file:./prompt.txt}' },
+          },
+        }),
+      );
+      writeFileSync(
+        join(project, 'opencode.jsonc'),
+        '{\n  // native key\n  "commands": {"fromjsonc": {"template": "From JSONC",},},\n}\n',
+      );
+      mkdirSync(join(sandbox.root, '.opencode', 'commands'), { recursive: true });
+      writeFileSync(join(sandbox.root, '.opencode', 'commands', 'fromparent.md'), 'Parent\n');
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const wanted = ['singular', 'git/nested', 'fromjson', 'fromfile', 'fromjsonc', 'fromparent'];
+      await eventually('the commands of every source are listed', async () => {
+        const found = await instance.api('GET', `/api/command${at(sandbox.work)}`);
+        const names = (found.body.data as { name: string }[]).map((command) => command.name);
+        return wanted.every((name) => names.includes(name)) ? names : undefined;
+      });
+      const id = (await createSession(instance, sandbox.work)).id as string;
+      for (const [name, text] of [
+        ['fromfile', 'FROM FILE'],
+        ['fromjsonc', 'From JSONC'],
+        ['git/nested', 'Nested'],
+        ['fromparent', 'Parent'],
+      ] as const) {
+        const from = stream.mark();
+        expect((await post(instance, id, { name, text: '' })).status, name).toBe(204);
+        await executionEnd(stream, id, { from });
+        await waitIdle(instance, id);
+        expect(lastUserText(mock.turns().at(-1)!), name).toContain(text);
+      }
+    });
   });
 
   // v0.4.0 probe P5 (#163): what `agents` and `files[].mention` do.

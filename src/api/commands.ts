@@ -50,16 +50,18 @@ const CODE_POINT = /[\s\S]/gu;
 /** The commands of `GET /api/command` the slash commands offer, in OpenCode's order. */
 export function commandsOf(listed: readonly Json[]): { commands: CatalogCommand[]; more: number } {
   const commands: CatalogCommand[] = [];
+  // At most `MAX_COMMANDS` names: past the cap every entry counts as one more, a name twice too.
   const seen = new Set<string>();
   let more = 0;
   for (const entry of listed) {
     const name = str(entry.name);
-    if (name === undefined || !isCommandName(name) || seen.has(name)) continue;
-    seen.add(name);
+    if (name === undefined || !isCommandName(name)) continue;
     if (commands.length >= MAX_COMMANDS) {
       more++;
       continue;
     }
+    if (seen.has(name)) continue;
+    seen.add(name);
     const command: CatalogCommand = { name };
     const description = str(entry.description)?.trim();
     if (description) {
@@ -78,7 +80,7 @@ export function commandsOf(listed: readonly Json[]): { commands: CatalogCommand[
 /** What `CommandCatalog` has: one object, so a change is one comparison. */
 export interface CommandState {
   commands: readonly CatalogCommand[];
-  /** Commands left out because of `MAX_COMMANDS`. */
+  /** Entries left out because of `MAX_COMMANDS` (a name twice past the cap counts too). */
   more: number;
   /** At least one read ended: the list is what OpenCode answered (it may be empty). */
   loaded: boolean;
@@ -97,10 +99,13 @@ export interface CommandCatalogOptions {
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
   debounceMs?: number;
+  maxWaitMs?: number;
 }
 
 /** `command.updated` may come in bursts (a folder of commands changed): one read after this. */
 export const COMMAND_DEBOUNCE_MS = 300;
+/** A burst that goes on is read at the latest this long after its first event. */
+export const COMMAND_MAX_WAIT_MS = 2_000;
 
 const EMPTY: CommandState = { commands: [], more: 0, loaded: false };
 
@@ -117,6 +122,8 @@ export class CommandCatalog {
   private run = 0;
   private abort = new AbortController();
   private debounce: ReturnType<typeof setTimeout> | undefined;
+  /** When the first `command.updated` of the burst not read yet came. */
+  private burst: number | undefined;
   private readonly listeners = new Set<() => void>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
@@ -169,17 +176,29 @@ export class CommandCatalog {
     this.run++;
     clearTimeout(this.debounce);
     this.debounce = undefined;
+    this.burst = undefined;
     this.abort.abort();
     this.abort = new AbortController();
   }
 
+  /**
+   * One read per burst of `command.updated`: after `debounceMs` without an event, and at the latest
+   * `maxWaitMs` after the first event of the burst, so a stream of events never holds it off.
+   */
   private schedule(): void {
+    const now = Date.now();
+    this.burst ??= now;
+    const wait = this.options.debounceMs ?? COMMAND_DEBOUNCE_MS;
+    const latest = this.burst + (this.options.maxWaitMs ?? COMMAND_MAX_WAIT_MS);
     clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => {
-      this.debounce = undefined;
-      this.cancel();
-      void this.read(this.run, this.abort.signal);
-    }, this.options.debounceMs ?? COMMAND_DEBOUNCE_MS);
+    this.debounce = setTimeout(
+      () => {
+        this.debounce = undefined;
+        this.cancel();
+        void this.read(this.run, this.abort.signal);
+      },
+      Math.max(0, Math.min(wait, latest - now)),
+    );
   }
 
   private async read(run: number, signal: AbortSignal): Promise<void> {

@@ -206,6 +206,7 @@ describe('commands', () => {
       ['opencode.chat.addContext', 'Add Context to Message', 'OpenCode'],
       ['opencode.chat.removeContext', 'Remove Context Item', 'OpenCode'],
       ['opencode.chat.slashCommands', 'Insert Slash Command', 'OpenCode'],
+      ['opencode.slashCommands.resetAllowed', 'Reset Allowed Slash Commands', 'OpenCode'],
     ]);
   });
 
@@ -346,11 +347,11 @@ describe('commands', () => {
     })(dir).filter((file) => !file.endsWith('/ids.ts'));
     expect(files.some((file) => file.endsWith('extension.ts'))).toBe(true);
     for (const file of files) {
-      // Code only: comments may name IDs. File names (`opencode.db`) are no IDs.
+      // Code only: comments may name IDs. File names (`opencode.db`, `opencode.json`) are no IDs.
       const code = readFileSync(file, 'utf8')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/^\s*\/\/.*$/gm, '');
-      expect(code, file).not.toMatch(/['"`]opencode\.(?!(?:db|exe|cmd)['"`])/);
+      expect(code, file).not.toMatch(/['"`]opencode\.(?!(?:db|exe|cmd|json|jsonc)['"`])/);
     }
   });
 });

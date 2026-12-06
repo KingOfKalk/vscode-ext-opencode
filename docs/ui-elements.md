@@ -784,6 +784,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.addContext` | OpenCode: Add Context to Message | Command Palette in a chat editor, `+` of the input box | a Quick Pick of "Files and Folders...", "Selection" (of the text editor last active) and "Open Editors..."; the chosen ones become chips of the chat editor | – |
 | `command.opencode.chat.removeContext` | OpenCode: Remove Context Item | Command Palette in a chat editor, remove button of a chip | removes a chip; from the Command Palette the one whose remove button has the focus, else the last | – |
 | `command.opencode.chat.slashCommands` | OpenCode: Insert Slash Command | Command Palette in a chat editor, `/` of the input box | puts `/` at the start of the draft of the chat editor and opens the list of slash commands (SPEC-CHAT-08); nothing runs until the message is sent | – |
+| `command.opencode.slashCommands.resetAllowed` | OpenCode: Reset Allowed Slash Commands | Command Palette | after a modal that names the count, forgets every Run of an OpenCode command kept in this workspace, so each asks again before it runs; with none kept it says so (SPEC-CHAT-08) | – |
 
 ## Settings
 

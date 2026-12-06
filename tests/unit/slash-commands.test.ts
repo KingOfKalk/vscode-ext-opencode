@@ -2,13 +2,14 @@
 // (`commandsOf`, the catalog that reads it on connect and on `command.updated`), how a text that is
 // sent names a command (`splitSlash`, `slashCall`: a clash, an unknown `/xyz`, `/` in the middle),
 // the list of the chat editors, and the custom commands the user allowed (kept per workspace, as
-// digests). 0, 1, n and very large: 0, 1, 100 and 1001 commands, names of 200 and 10,000
-// characters, descriptions of 10,000.
+// digests; the modal is in slash-confirm.test.ts). 0, 1, n and very large: 0, 1, 100 and 1001
+// commands, names of 200 and 10,000 characters, descriptions of 10,000.
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { ApiClient } from '../../src/api/client';
 import {
   COMMAND_DEBOUNCE_MS,
   COMMAND_DESCRIPTION_LENGTH,
+  COMMAND_MAX_WAIT_MS,
   CommandCatalog,
   commandsOf,
   isCommandName,
@@ -27,11 +28,10 @@ import {
   slashCall,
   viewCommands,
 } from '../../src/chat/slash';
-import { commandConfirmer, sha256, SHOWN_NAME_LENGTH } from '../../src/chat/slashCommands';
+import { sha256 } from '../../src/chat/slashCommands';
 import { splitSlash } from '../../src/chat/slashText';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
-import { mock } from './vscode-mock';
 
 const many = (count: number, prefix = 'cmd'): Json[] =>
   Array.from({ length: count }, (_, index) => ({ name: `${prefix}${String(index)}` }));
@@ -104,6 +104,18 @@ describe('commandsOf (SPEC-CHAT-08, F5): what the list of OpenCode gives', () =>
     expect(hidden?.description).toBe('one\\ntwo \\u{202E}evil\\u{200B} [x](command:z)');
     // An empty description, or one of spaces, is none.
     expect(commandsOf([{ name: 'z', description: '   ' }]).commands).toEqual([{ name: 'z' }]);
+  });
+
+  it('remembers at most MAX_COMMANDS names to drop a name twice: past the cap every entry is one more (N3)', () => {
+    const repeated: Json[] = [...many(MAX_COMMANDS), ...many(5000, 'late'), ...many(3)];
+    const { commands, more } = commandsOf(repeated);
+    expect(commands).toHaveLength(MAX_COMMANDS);
+    expect(more).toBe(5003);
+    // Under the cap a name twice is left out and not counted.
+    expect(commandsOf([...many(2), ...many(2)])).toEqual({
+      commands: [{ name: 'cmd0' }, { name: 'cmd1' }],
+      more: 0,
+    });
   });
 });
 
@@ -248,6 +260,27 @@ describe('CommandCatalog (SPEC-CHAT-08, F5)', () => {
     expect(catalog.state.commands).toHaveLength(MAX_COMMANDS);
     expect(catalog.state.more).toBe(1);
     expect(catalog.has(`cmd${String(MAX_COMMANDS)}`)).toBe(false);
+  });
+
+  it('reads a burst of `command.updated` that goes on at the latest COMMAND_MAX_WAIT_MS after its first event (N2)', async () => {
+    connection.commands.mockResolvedValue(builtIns);
+    await connect();
+    // An event every 100 ms for 10 s: without the cap the debounce would never end.
+    for (let elapsed = 0; elapsed < 10_000; elapsed += 100) {
+      store.applyEvent({ type: 'command.updated', data: {}, raw: {} });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    const reads = connection.commands.mock.calls.length - 1;
+    expect(reads).toBeGreaterThanOrEqual(Math.floor(10_000 / COMMAND_MAX_WAIT_MS) - 1);
+    expect(reads).toBeLessThanOrEqual(Math.ceil(10_000 / COMMAND_MAX_WAIT_MS) + 1);
+    // One event alone: read after COMMAND_DEBOUNCE_MS, not later.
+    await vi.advanceTimersByTimeAsync(COMMAND_MAX_WAIT_MS);
+    const before = connection.commands.mock.calls.length;
+    store.applyEvent({ type: 'command.updated', data: {}, raw: {} });
+    await vi.advanceTimersByTimeAsync(COMMAND_DEBOUNCE_MS - 1);
+    expect(connection.commands).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connection.commands).toHaveBeenCalledTimes(before + 1);
   });
 });
 
@@ -422,74 +455,20 @@ describe('AllowedCommands (#170): the custom commands allowed in this workspace'
     saved = { review: true };
     expect(new AllowedCommands(persist, sha256).allowed('review')).toBe(false);
   });
-});
 
-describe('commandConfirmer (#170): the modal before a custom command first runs', () => {
-  let saved: unknown;
-  const persist = {
-    load: () => saved,
-    save: (digests: readonly string[]) => {
-      saved = [...digests];
-    },
-  };
-
-  beforeEach(() => {
-    mock.reset();
-    saved = undefined;
-  });
-
-  it('asks in a modal warning; Run allows it from now on, without asking again', async () => {
-    mock.answer = (_, items) => items.at(-1);
-    const confirm = commandConfirmer(persist);
-    expect(await confirm('review')).toBe(true);
-    expect(mock.notifications).toEqual([
-      {
-        kind: 'warning',
-        message: 'Run the command /review?',
-        items: [
-          {
-            modal: true,
-            detail: expect.stringMatching(
-              /^Custom commands can run shell commands without asking: /,
-            ) as string,
-          },
-          'Run',
-        ],
-      },
-    ]);
-    expect(await confirm('review')).toBe(true);
-    expect(mock.notifications).toHaveLength(1);
-    expect(saved).toEqual([sha256('review')]);
-  });
-
-  it('runs nothing on Cancel or Escape, and asks again next time', async () => {
-    mock.answer = () => undefined;
-    const confirm = commandConfirmer(persist);
-    expect(await confirm('review')).toBe(false);
-    expect(await confirm('review')).toBe(false);
-    expect(mock.notifications).toHaveLength(2);
-    expect(saved).toBeUndefined();
-  });
-
-  it('asks for each command on its own: 0, 1 and n allowed', async () => {
-    mock.answer = (_, items) => items.at(-1);
-    const confirm = commandConfirmer(persist);
-    for (const name of ['a', 'b', 'c']) expect(await confirm(name)).toBe(true);
-    expect(mock.notifications.map((one) => one.message)).toEqual([
-      'Run the command /a?',
-      'Run the command /b?',
-      'Run the command /c?',
-    ]);
-  });
-
-  it('shows a name of 10,000 characters escaped and cut, with no link and no icon', async () => {
-    mock.answer = () => undefined;
-    const confirm = commandConfirmer(persist);
-    await confirm(`[x](command:evil)$(zap)\u202e${'n'.repeat(10_000)}`);
-    const message = mock.notifications[0]?.message ?? '';
-    expect(message.length).toBeLessThan(SHOWN_NAME_LENGTH + 40);
-    expect(message).toContain('［x］(command:evil)\\$(zap)\\u{202E}nnn');
-    expect(message).toContain('…');
-    expect(message).not.toContain('\u202e');
+  it('counts and clears 0, 1 and MAX_ALLOWED_COMMANDS answers (the reset)', () => {
+    const allowed = new AllowedCommands(persist, sha256);
+    expect(allowed.size).toBe(0);
+    allowed.clear();
+    expect(saved).toEqual([]);
+    allowed.allow('one');
+    expect(allowed.size).toBe(1);
+    for (let index = 0; index < MAX_ALLOWED_COMMANDS; index++) allowed.allow(`c${String(index)}`);
+    expect(allowed.size).toBe(MAX_ALLOWED_COMMANDS);
+    allowed.clear();
+    expect(allowed.size).toBe(0);
+    expect(allowed.allowed('c1')).toBe(false);
+    expect(saved).toEqual([]);
+    expect(new AllowedCommands(persist, sha256).size).toBe(0);
   });
 });

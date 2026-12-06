@@ -226,6 +226,11 @@ export const COMMANDS = {
    * one: puts `/` at the start of the text and opens the list of slash commands.
    */
   chatSlashCommands: 'opencode.chat.slashCommands',
+  /**
+   * SPEC-CHAT-08 (#170 owner decision 3): after a modal, forgets the Runs of OpenCode's commands kept
+   * in this workspace, so each asks again before it runs.
+   */
+  resetAllowedCommands: 'opencode.slashCommands.resetAllowed',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */

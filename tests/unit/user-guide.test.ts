@@ -131,6 +131,12 @@ describe('docs/user-guide.md: slash commands (SPEC-CHAT-08, #170)', () => {
       '**Run** is remembered',
       'is no command are sent as a message',
       '`/undo` and `/redo` come in a later version',
+      `**OpenCode: ${nls['command.slashCommands.resetAllowed.title'] ?? ''}**`,
+      '**Do Not Run**',
+      '**Open File**',
+      'a changed file (after a pull, say) asks again',
+      'a text with `` !` `` is refused',
+      'runs when it is queued, not when OpenCode gets to it',
     ]) {
       expect(guide, phrase).toContain(phrase);
     }

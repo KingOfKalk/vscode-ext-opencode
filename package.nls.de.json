@@ -61,5 +61,6 @@
   "command.queue.sendNow.title": "Warteschlange jetzt senden",
   "command.queue.sendAll.title": "Zurückgehaltene Nachrichten und Entwurf senden",
   "command.queue.removeHeldAndSend.title": "Zurückgehaltene Nachrichten entfernen und Entwurf senden",
-  "command.chat.slashCommands.title": "Slash-Befehl einfügen"
+  "command.chat.slashCommands.title": "Slash-Befehl einfügen",
+  "command.slashCommands.resetAllowed.title": "Erlaubte Slash-Befehle zurücksetzen"
 }
