@@ -94,11 +94,16 @@ const PLACES: Place[] = [
     'chat.cancelled-note',
   ].map((id): Place => ({ id, left: { box: 'text' }, right: { box: 'text' } })),
   // The rows of Thinking, tool calls and unknown parts: their content on the text column.
-  ...['chat.reasoning-toggle', 'chat.tool-toggle', 'chat.unknown-toggle'].map((id): Place => ({
+  ...['chat.reasoning-toggle', 'chat.unknown-toggle'].map((id): Place => ({
     id,
     left: { content: 'text' },
     right: { content: 'text' },
   })),
+  { id: 'chat.tool-toggle', left: { content: 'text' } },
+  { id: 'chat.tool-toggle', parent: 'chat.tool-part', right: { content: 'text' } },
+  // A tool row with a file link (SPEC-CHAT-12): the row on the text column, the link at its end.
+  { id: 'chat.tool-row', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.tool-file-link', right: { box: 'text' } },
   // Boxes in a step: on the text column, their content on the inside column.
   {
     id: 'chat.error-block',
@@ -590,6 +595,13 @@ const CASES: Case[] = [
     'chat.code-block',
     'chat.activity-dot',
     'chat.stop',
+  ]),
+  fixture('file-links', [
+    'chat.tool-row',
+    'chat.tool-file-link',
+    'chat.tool-toggle',
+    'chat.tool-toggle in chat.tool-part',
+    'chat.text-part',
   ]),
   fixture('quotes', [
     'chat.md-blockquote',

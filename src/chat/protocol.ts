@@ -2,9 +2,9 @@
 // (overview §3.4, SPEC-CHAT): typed messages, versioned with `PROTOCOL`. Shared by both sides, so
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
-// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`, `result`.
+// Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `run`, `result`, `paths`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`, `inputFocus`.
+// `loadOlder`, `inputFocus`, `resolvePaths`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -51,6 +51,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * without it.
  * Still 3 with the whole command of a shell card (`ViewPending.commands`, `ViewCommand`, the
  * strings of `PermissionStrings` for it; SPEC-PERM-02, #138): no release had 3 without it.
+ * Still 3 with file links (`resolvePaths`, `paths`, `ViewTool.file`, `CommandMessage.path`, the
+ * `run` and `result` action `openFile`, `ChatStrings.openFile`; SPEC-CHAT-12, issue 172): nothing is
+ * misread. An older webview drops `paths` (an unknown type) and ignores `file`, so it shows plain
+ * text as before; an older host drops `resolvePaths` and the command, so a newer webview links
+ * nothing. The saved state is unchanged.
  * Still 3 with the input bar foundation (`ChatStrings.completion`, the typed `ContextItem` of
  * `SavedState.contextItems`; #164): no message changes. The completion popup shows only with a
  * source, which no build of this version has, and the context items stay empty.
@@ -307,6 +312,8 @@ export interface ChatStrings {
   agent: string;
   /** The state in words of an answer text that is being written (its dot is colour only). */
   writing: string;
+  /** "Open {0}": the accessible name of a tool row's file link, {0} the file (SPEC-CHAT-12). */
+  openFile: string;
   /**
    * The queue of the pending area (SPEC-CHAT-05, -07, #167). An older host sends none, and never a
    * queue either.
@@ -941,6 +948,12 @@ export interface ViewTool {
   questions?: ViewQuestion[];
   /** How many questions there are after `questions`; never set means none. */
   moreQuestions?: number;
+  /**
+   * The file the call works on, as its input names it (`read`, `edit`, `write`, the first file of
+   * `patch`): a candidate for a file link (SPEC-CHAT-12). The row links it only once the host said
+   * it is a file in a workspace folder (`paths`).
+   */
+  file?: string;
 }
 
 /**
@@ -1070,6 +1083,7 @@ export type WebviewRunAction =
   | 'deny'
   | 'submitForm'
   | 'dismissForm'
+  | 'openFile'
   | 'sendAll'
   | 'removeHeldAndSend';
 
@@ -1092,7 +1106,7 @@ export interface RunMessage {
 
 /** What a `result` reports on. */
 export type ResultAction =
-  'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form' | 'queue';
+  'send' | 'cancel' | 'retry' | 'continue' | 'reply' | 'approval' | 'form' | 'openFile' | 'queue';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -1124,6 +1138,18 @@ export interface ResultMessage {
   queued?: true;
 }
 
+/**
+ * The answer to `resolvePaths` (SPEC-CHAT-12): of the candidates the webview sent for a message,
+ * those that name a file in a workspace folder, as sent. The webview links these and no others; a
+ * later answer for the same message replaces this one.
+ */
+export interface PathsMessage {
+  type: 'paths';
+  protocol: number;
+  messageID: string;
+  paths: string[];
+}
+
 export type HostMessage =
   | InitMessage
   | PatchMessage
@@ -1131,7 +1157,8 @@ export type HostMessage =
   | FocusInputMessage
   | AddDraftMessage
   | RunMessage
-  | ResultMessage;
+  | ResultMessage
+  | PathsMessage;
 
 // Webview to host
 
@@ -1207,6 +1234,11 @@ export interface CommandMessage {
   /** Dismiss: the reason for the agent (it goes on), at most `MAX_FEEDBACK_LENGTH` long. */
   reason?: string;
   /**
+   * The file link to open (SPEC-CHAT-12): the candidate as the text has it (`src/a.ts:42`), at most
+   * `MAX_PATH_LENGTH` long. The host checks it again; it never takes the webview's word for it.
+   */
+  path?: string;
+  /**
    * Edit or Remove of a queued message (SPEC-CHAT-05): its inbox ID; it must be queued in the
    * chat editor's session.
    */
@@ -1276,6 +1308,18 @@ export interface StateSavedMessage {
   state: SavedState;
 }
 
+/**
+ * Which of these candidates of a message are files (SPEC-CHAT-12): sent when the message is shown
+ * and has ended, and again when the turn ends. 1 to `MAX_PATH_CANDIDATES` candidates, each at most
+ * `MAX_PATH_LENGTH` long. The host answers with `paths`.
+ */
+export interface ResolvePathsMessage {
+  type: 'resolvePaths';
+  sessionID: string;
+  messageID: string;
+  paths: string[];
+}
+
 export type WebviewMessage =
   | ReadyMessage
   | SendMessage
@@ -1285,7 +1329,8 @@ export type WebviewMessage =
   | OpenLinkMessage
   | StateSavedMessage
   | LoadOlderMessage
-  | InputFocusMessage;
+  | InputFocusMessage
+  | ResolvePathsMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {
@@ -1303,10 +1348,19 @@ export interface WebviewAction {
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
    * mode chosen (`mode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
-   * and an optional `reason`), or a queued message (`item`).
+   * and an optional `reason`), or the file link to open (`path`), or a queued message (`item`).
    */
   arg?:
-    'text' | 'block' | 'message' | 'request' | 'denial' | 'mode' | 'answer' | 'dismissal' | 'item';
+    | 'text'
+    | 'block'
+    | 'message'
+    | 'request'
+    | 'denial'
+    | 'mode'
+    | 'answer'
+    | 'dismissal'
+    | 'path'
+    | 'item';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -1481,6 +1535,17 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.approval-option'],
     needsSession: true,
     arg: 'mode',
+  },
+  /**
+   * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and
+   * opens the file beside the chat editor. From the Command Palette: the focused file link.
+   */
+  openFile: {
+    command: COMMANDS.chatOpenFile,
+    elements: ['chat.file-link', 'chat.tool-file-link'],
+    needsSession: false,
+    arg: 'path',
+    run: 'openFile',
   },
   /**
    * "Manage saved approvals" of a permission card (SPEC-PERM-09, #173): the list of the saved

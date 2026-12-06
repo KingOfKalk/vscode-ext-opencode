@@ -26,6 +26,7 @@ const TO_WEBVIEW = [
   'addDraft',
   'run',
   'result',
+  'paths',
   DEV_MESSAGE_TYPE,
 ] as const;
 /** Webview to host. */
@@ -39,6 +40,7 @@ const FROM_WEBVIEW = [
   'openLink',
   'loadOlder',
   'inputFocus',
+  'resolvePaths',
 ] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -102,6 +104,9 @@ function details(type: string, message: Record<string, unknown>): string[] {
         ...(typeof message.ok === 'boolean' ? [`ok=${String(message.ok)}`] : []),
         ...field('form', message.form),
       ];
+    // SPEC-CHAT-12: the message and how many paths; never a path (model output).
+    case 'paths':
+      return [...field('message', message.messageID), ...total('paths', message.paths)];
     case DEV_MESSAGE_TYPE:
       return field('action', message.action);
     case 'send':
@@ -125,6 +130,12 @@ function details(type: string, message: Record<string, unknown>): string[] {
       ];
     case 'stateSaved':
       return field('session', isRecord(message.state) ? message.state.sessionID : undefined);
+    case 'resolvePaths':
+      return [
+        ...field('session', message.sessionID),
+        ...field('message', message.messageID),
+        ...total('paths', message.paths),
+      ];
     case 'inputFocus':
       return typeof message.focused === 'boolean' ? [`focused=${String(message.focused)}`] : [];
     default:

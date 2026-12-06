@@ -457,6 +457,39 @@ describe('chat editor webview', () => {
       },
     ]);
     seen.add(WEBVIEW_ACTIONS.setApprovalMode.command);
+    // File links (SPEC-CHAT-12) are links, not buttons: each runs the command with its path, its
+    // only argument, as the text has it.
+    await host(
+      init({
+        messages: [
+          {
+            id: 'msg_f',
+            role: 'assistant',
+            parts: [
+              { kind: 'text', text: 'See src/app.ts:4.', state: 'done' },
+              { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_f', file: 'src/app.ts' },
+            ],
+          },
+        ],
+      }),
+    );
+    await host({
+      type: 'paths',
+      protocol: PROTOCOL,
+      messageID: 'msg_f',
+      paths: ['src/app.ts:4', 'src/app.ts'],
+    });
+    for (const [name, path] of [
+      ['src/app.ts:4', 'src/app.ts:4'],
+      ['Open src/app.ts', 'src/app.ts'],
+    ] as const) {
+      posted = [];
+      fireEvent.click(screen.getByRole('link', { name }));
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.openFile.command, sessionID: 'ses_a', path },
+      ]);
+    }
+    seen.add(WEBVIEW_ACTIONS.openFile.command);
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());

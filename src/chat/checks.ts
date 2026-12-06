@@ -20,7 +20,11 @@
 // A message to send (SPEC-CHAT-05) is not empty and at most `MAX_PROMPT_LENGTH` long, its choice for
 // held messages `send` or `remove` (SPEC-CHAT-07); its text is passed to OpenCode as it is and never
 // logged; so are a form's answer and a dismiss reason.
-// 4. Link: only http and https URLs open (SPEC-CHAT-11).
+// 4. Link: only http and https URLs open (SPEC-CHAT-11). A file link (`openFile` with `path`) and
+//    the candidates of a message (`resolvePaths`: 1 to `MAX_PATH_CANDIDATES` of at most
+//    `MAX_PATH_LENGTH` characters, for a message of the chat editor's session) are only checked for
+//    their shape here: whether a path names a file in a workspace folder, the host decides itself,
+//    for each batch and again on every click (chat/files.ts, SPEC-CHAT-12).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
@@ -42,6 +46,7 @@ import {
   type WebviewAction,
   type WebviewMessage,
 } from './protocol';
+import { MAX_PATH_CANDIDATES, MAX_PATH_LENGTH } from './paths';
 
 /** Longer IDs are no OpenCode IDs. */
 const MAX_ID_LENGTH = 256;
@@ -108,6 +113,10 @@ const isSessionID = (value: unknown): value is string =>
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
+
+/** A candidate of a file link (SPEC-CHAT-12): 1 to `MAX_PATH_LENGTH` characters. */
+const isPath = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_PATH_LENGTH;
 
 /**
  * The answer of a form (SPEC-PERM-05): a record of at most `MAX_FORM_FIELDS` keys (1 to 256
@@ -269,8 +278,26 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isId(raw.item)) return undefined;
         command.item = raw.item;
       }
+      if (raw.path !== undefined) {
+        if (!isPath(raw.path)) return undefined;
+        command.path = raw.path;
+      }
       return command;
     }
+    case 'resolvePaths':
+      return isSessionID(raw.sessionID) &&
+        isId(raw.messageID) &&
+        Array.isArray(raw.paths) &&
+        raw.paths.length > 0 &&
+        raw.paths.length <= MAX_PATH_CANDIDATES &&
+        raw.paths.every(isPath)
+        ? {
+            type: 'resolvePaths',
+            sessionID: raw.sessionID,
+            messageID: raw.messageID,
+            paths: [...raw.paths],
+          }
+        : undefined;
     case 'loadOlder':
       return isSessionID(raw.sessionID)
         ? { type: 'loadOlder', sessionID: raw.sessionID }
@@ -334,8 +361,11 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const reason = message.reason !== undefined;
         // A queued message goes with its Edit and Remove only.
         const item = message.item !== undefined;
+        // A path goes with the file link's command only (SPEC-CHAT-12).
+        const path = message.path !== undefined;
         if (
           (item && action.arg !== 'item') ||
+          (path && action.arg !== 'path') ||
           (text && action.arg !== 'text') ||
           (block && action.arg !== 'block') ||
           (retried && action.arg !== 'message') ||
@@ -400,6 +430,11 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       return message.state.sessionID === sender.sessionID
         ? { ok: true, message }
         : { ok: false, reason: 'wrong-session' };
+    case 'resolvePaths':
+      if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
+      return sender.hasMessage?.(message.sessionID, message.messageID) === true
+        ? { ok: true, message }
+        : { ok: false, reason: 'unknown-message' };
     case 'openLink':
       return externalUrl(message.url) === undefined
         ? { ok: false, reason: 'scheme-not-allowed' }

@@ -4,10 +4,15 @@
 // text a text node. Links: only http(s) URLs become links (a click goes to the host, which opens
 // it after VS Code's confirmation, SPEC-CHAT-11); any other URL is plain text. Images become
 // links to their URL for the same reason (the CSP loads no remote image).
+// File links (SPEC-CHAT-12): paths in running text and inline code, and Markdown links to a path,
+// are candidates (`pathCandidates`, chat/paths.ts); not in code blocks and not inside a link. Only
+// those the host said are files in a workspace folder (`links`) become links; a click asks the
+// host, which checks the path again before it opens anything.
 import { tasklist } from '@mdit/plugin-tasklist';
 import MarkdownIt, { type Token } from 'markdown-it';
 import { type ComponentChildren, Component, Fragment, h } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { codePath, findPaths, linkPath, MAX_PATH_CANDIDATES } from '../chat/paths';
 import { Codicon } from './codicon';
 import { type ElementId, elementProps } from './elements';
 import { type CodeNode, highlight } from './highlight';
@@ -56,12 +61,104 @@ function alignClass(token: Token): string | undefined {
   return match ? `oc-align-${match[1] ?? 'left'}` : undefined;
 }
 
-function Tokens({ tokens, context }: { tokens: readonly Token[]; context: MarkdownContext }) {
-  return <>{renderTokens(tokens, context)}</>;
+/** What rendering a run of tokens needs: the app's context, the file links, whether in a link. */
+interface Render {
+  context: MarkdownContext;
+  /** The candidates the host said are files in a workspace folder (SPEC-CHAT-12). */
+  links: ReadonlySet<string> | undefined;
+  /** Inside a link: no file link in it (a link holds no other). */
+  inLink: boolean;
+}
+
+/** The paths of the file links: what a click or `opencode.chat.openFile` sends (SPEC-CHAT-12). */
+export const FILE_OF = new WeakMap<Element, string>();
+
+/**
+ * A file link (SPEC-CHAT-12): a real link, so it is focusable and named by its text, but it never
+ * navigates (app.tsx intercepts every click); its path is kept apart from the DOM (`FILE_OF`).
+ */
+export function FileLink({ path, children }: { path: string; children: ComponentChildren }) {
+  return (
+    <a
+      {...elementProps('chat.file-link')}
+      class="oc-file-link"
+      href="#"
+      ref={(element) => {
+        if (element) FILE_OF.set(element, path);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** A text with its file links: the candidates found in it that are files (SPEC-CHAT-12). */
+function linkedText(text: string, links: ReadonlySet<string>, key: number): ComponentChildren {
+  const pieces: ComponentChildren[] = [];
+  let at = 0;
+  for (const match of findPaths(text)) {
+    if (!links.has(match.candidate)) continue;
+    pieces.push(
+      text.slice(at, match.start),
+      <FileLink key={match.start} path={match.candidate}>
+        {match.candidate}
+      </FileLink>,
+    );
+    at = match.end;
+  }
+  if (at === 0) return text;
+  pieces.push(text.slice(at));
+  return <Fragment key={key}>{pieces}</Fragment>;
+}
+
+/**
+ * The candidates of file links of a Markdown text, in reading order (SPEC-CHAT-12): paths in
+ * running text and inline code, and the target of a Markdown link that is a path; none in code
+ * blocks or inside a link, nor in an image's text. Rendering links exactly these. It stops
+ * once it has `MAX_PATH_CANDIDATES` different ones: a message asks for no more.
+ */
+export function pathCandidates(source: string): string[] {
+  const found: string[] = [];
+  const distinct = new Set<string>();
+  const add = (candidate: string) => {
+    found.push(candidate);
+    distinct.add(candidate);
+  };
+  const full = () => distinct.size >= MAX_PATH_CANDIDATES;
+  const walk = (children: readonly Token[]) => {
+    let depth = 0;
+    for (const token of children) {
+      if (full()) return;
+      if (token.type === 'link_open') {
+        const href = String(token.attrGet('href') ?? '');
+        const path = depth === 0 && !isWebUrl(href) ? linkPath(href) : undefined;
+        if (path !== undefined) add(path);
+        depth++;
+      } else if (token.type === 'link_close') {
+        depth = Math.max(0, depth - 1);
+      } else if (depth === 0 && token.type === 'text') {
+        for (const match of findPaths(token.content, MAX_PATH_CANDIDATES - distinct.size)) {
+          add(match.candidate);
+        }
+      } else if (depth === 0 && token.type === 'code_inline') {
+        const path = codePath(token.content);
+        if (path !== undefined) add(path);
+      }
+    }
+  };
+  for (const token of parse(source)) {
+    if (full()) break;
+    if (token.type === 'inline') walk(token.children ?? []);
+  }
+  return found;
+}
+
+function Tokens({ tokens, render }: { tokens: readonly Token[]; render: Render }) {
+  return <>{renderTokens(tokens, render)}</>;
 }
 
 /** The elements of a run of tokens: an opening token with its content up to its closing one. */
-function renderTokens(tokens: readonly Token[], context: MarkdownContext): ComponentChildren[] {
+function renderTokens(tokens: readonly Token[], render: Render): ComponentChildren[] {
   const out: ComponentChildren[] = [];
   let index = 0;
   while (index < tokens.length) {
@@ -74,11 +171,14 @@ function renderTokens(tokens: readonly Token[], context: MarkdownContext): Compo
         depth += tokens[end]?.nesting ?? 0;
         end++;
       }
-      const inner = renderTokens(tokens.slice(index + 1, depth === 0 ? end - 1 : end), context);
-      out.push(block(token, inner, index));
+      const inner = renderTokens(
+        tokens.slice(index + 1, depth === 0 ? end - 1 : end),
+        token.type === 'link_open' ? { ...render, inLink: true } : render,
+      );
+      out.push(block(token, inner, index, render));
       index = end;
     } else if (token.nesting === 0) {
-      out.push(leaf(token, context, index));
+      out.push(leaf(token, render, index));
       index++;
     } else {
       // A closing token without an opening one: nothing to show.
@@ -88,7 +188,12 @@ function renderTokens(tokens: readonly Token[], context: MarkdownContext): Compo
   return out;
 }
 
-function block(token: Token, children: ComponentChildren, key: number): ComponentChildren {
+function block(
+  token: Token,
+  children: ComponentChildren,
+  key: number,
+  render: Render,
+): ComponentChildren {
   const tag = (id: ElementId, name: string, extra: Record<string, unknown> = {}) =>
     h(name, { key, ...elementProps(id), ...extra }, children);
   switch (token.type) {
@@ -131,8 +236,18 @@ function block(token: Token, children: ComponentChildren, key: number): Componen
       return tag('chat.md-strikethrough', 's');
     case 'link_open': {
       const href = String(token.attrGet('href') ?? '');
-      // Any other scheme (javascript:, data:, command:, file paths) is inert text.
-      if (!isWebUrl(href)) return <>{children}</>;
+      if (!isWebUrl(href)) {
+        // A path the host said is a file is a file link (SPEC-CHAT-12); any other scheme
+        // (javascript:, data:, command:, file:) and any other path is inert text.
+        const path = render.inLink ? undefined : linkPath(href);
+        return path !== undefined && render.links?.has(path) === true ? (
+          <FileLink key={key} path={path}>
+            {children}
+          </FileLink>
+        ) : (
+          <>{children}</>
+        );
+      }
       const title = token.attrGet('title');
       return tag('chat.md-link', 'a', title ? { href, title: String(title) } : { href });
     }
@@ -141,27 +256,43 @@ function block(token: Token, children: ComponentChildren, key: number): Componen
   }
 }
 
-function leaf(token: Token, context: MarkdownContext, key: number): ComponentChildren {
+function leaf(token: Token, render: Render, key: number): ComponentChildren {
+  const { context, links } = render;
+  // No file link inside a link, and none to look for while the host named no file.
+  const linking = links !== undefined && links.size > 0 && !render.inLink;
   switch (token.type) {
     case 'inline':
       return (
         <Fragment key={key}>
           {LEADS.get(token)}
-          <Tokens tokens={token.children ?? []} context={context} />
+          <Tokens tokens={token.children ?? []} render={render} />
         </Fragment>
       );
     case 'text':
-      return token.content;
+      return linking && links ? linkedText(token.content, links, key) : token.content;
     case 'softbreak':
       return '\n';
     case 'hardbreak':
       return <br key={key} {...elementProps('chat.md-line-break')} />;
-    case 'code_inline':
-      return (
-        <code key={key} {...elementProps('chat.md-inline-code')} class="oc-inline-code">
+    case 'code_inline': {
+      const path = linking ? codePath(token.content) : undefined;
+      const code = (
+        <code
+          key={path === undefined ? key : undefined}
+          {...elementProps('chat.md-inline-code')}
+          class="oc-inline-code"
+        >
           {token.content}
         </code>
       );
+      return path !== undefined && links?.has(path) === true ? (
+        <FileLink key={key} path={path}>
+          {code}
+        </FileLink>
+      ) : (
+        code
+      );
+    }
     case 'fence':
     case 'code_block':
       return (
@@ -201,7 +332,7 @@ function leaf(token: Token, context: MarkdownContext, key: number): ComponentChi
     default:
       // html_inline and html_block cannot occur with `html: false`; whatever comes, its text.
       return token.children ? (
-        <Tokens key={key} tokens={token.children} context={context} />
+        <Tokens key={key} tokens={token.children} render={render} />
       ) : (
         token.content
       );
@@ -353,6 +484,8 @@ interface MarkdownProps {
   streaming?: boolean;
   /** The part lacks its beginning: the accessible name of the leading "…" (SPEC-API-09). */
   gap?: string;
+  /** The candidates of its message that the host said are files: its file links (SPEC-CHAT-12). */
+  links?: ReadonlySet<string> | undefined;
 }
 
 /** The "…" of a part whose beginning is missing (SPEC-API-09). */
@@ -383,7 +516,8 @@ export class Markdown extends Component<MarkdownProps> {
       next.source !== this.props.source ||
       next.context !== this.props.context ||
       next.streaming !== this.props.streaming ||
-      next.gap !== this.props.gap
+      next.gap !== this.props.gap ||
+      next.links !== this.props.links
     );
   }
 
@@ -402,7 +536,10 @@ export class Markdown extends Component<MarkdownProps> {
     return (
       <>
         {gap && !first && gap}
-        <Tokens tokens={tokens} context={this.props.context} />
+        <Tokens
+          tokens={tokens}
+          render={{ context: this.props.context, links: this.props.links, inLink: false }}
+        />
       </>
     );
   }

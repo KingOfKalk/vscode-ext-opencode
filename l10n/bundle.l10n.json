@@ -152,6 +152,8 @@
   "Model": "Model",
   "Agent": "Agent",
   "Being written": "Being written",
+  "Open {0}": "Open {0}",
+  "This file is not in a workspace folder, or it no longer exists.": "This file is not in a workspace folder, or it no longer exists.",
   "Working...": "Working...",
   "Waiting for you": "Waiting for you",
   "{0} requests are waiting": "{0} requests are waiting",
