@@ -29,6 +29,10 @@ export function Stamp({
   if (!metrics || at === undefined) return null;
   const text = fmt.clock(at, language);
   if (text === '') return null;
+  // A time that is not today is read with its date, "on Dec 5, 2026 at 09:41"; it shows "09:41".
+  const spokenText = [stampDate(at, language, strings), format(metrics.at, text)]
+    .filter((piece) => piece !== undefined)
+    .join(' ');
   return (
     <time {...elementProps('chat.time')} class="oc-time" dateTime={fmt.isoTime(at)}>
       {/* The hover text is on the text, not on `time`: axe takes a `time` without a name from its title, which is not the visible text of the button that holds it (Label in Name). */}
@@ -41,7 +45,7 @@ export function Stamp({
       </span>
       {spoken && (
         <span {...elementProps('chat.time-spoken')} class="oc-visually-hidden">
-          {format(metrics.at, text)}
+          {spokenText}
         </span>
       )}
     </time>
@@ -61,6 +65,21 @@ export function stampText(
   if (!metrics || at === undefined) return undefined;
   const text = fmt.clock(at, language);
   return text === '' ? undefined : text;
+}
+
+/**
+ * The date a screen reader reads with a time that is not today, "on Dec 5, 2026"; none for a time
+ * of today or without a date. The visible text stays the clock time.
+ */
+export function stampDate(
+  at: number | undefined,
+  language: string,
+  strings: ChatStrings,
+): string | undefined {
+  const metrics = strings.metrics;
+  if (!metrics || at === undefined) return undefined;
+  const day = fmt.date(at, language);
+  return day === '' || fmt.sameDay(at, Date.now()) ? undefined : format(metrics.on, day);
 }
 
 /** The line under an answer text: its clock time and how long it took (SPEC-CHAT-15). */
@@ -115,12 +134,13 @@ function summary(
     metrics.total === undefined ? undefined : fmt.duration(metrics.total, seconds, text, language);
   const times = [first, total].filter((time): time is string => time !== undefined);
   if (times.length > 0) line.push(times.join(' / '));
-  // The name holds the visible line as it is (WCAG 2.5.3 Label in Name), then says which time is which.
+  // The name holds the visible line as it is (WCAG 2.5.3 Label in Name), then says which time is
+  // which. It has no "Answer metrics" in front: the group around the button has that name.
   const words: string[] = [];
   if (first !== undefined) words.push(`${text.firstOutput} ${first}`);
   if (total !== undefined) words.push(`${text.totalTime} ${total}`);
   const shown = line.join(' · ');
-  const name = `${text.footer}: ${shown}${words.length > 0 ? `. ${words.join(', ')}` : ''}`;
+  const name = `${shown === '' ? text.footer : shown}${words.length > 0 ? `. ${words.join(', ')}` : ''}`;
   return { line: shown, name };
 }
 
@@ -221,9 +241,6 @@ export function AnswerFooter({
   );
 }
 
-/** The ID of the breakdown that describes the usage indicator. */
-const USAGE_DETAIL = 'oc-usage-detail';
-
 /** `{0}` of a template cut into what comes before and after it; none if it has no `{0}`. */
 const around = (template: string): [string, string] | undefined => {
   const at = template.indexOf('{0}');
@@ -234,7 +251,8 @@ const around = (template: string): [string, string] | undefined => {
  * What the session used (SPEC-CHAT-14), in the input toolbar before Send: "12.6k tokens · $0.0116 ·
  * context 34 %". It is the session itself, not its subagents (decision 1b.1 a). A narrow toolbar
  * keeps the context fill only, "34 %", or the tokens while the limit of the model is unknown
- * (`oc-usage-extra`). The hover and the description give every token kind and the figures in full.
+ * (`oc-usage-extra`). The hover and a visually hidden text give every token kind and the figures in
+ * full; the group has no `aria-describedby` for it, so a screen reader reads them once.
  */
 export function UsageIndicator({
   usage,
@@ -281,7 +299,6 @@ export function UsageIndicator({
       class="oc-usage"
       role="group"
       aria-label={text.usage}
-      aria-describedby={USAGE_DETAIL}
       title={detail.join('\n')}
     >
       <span {...elementProps('chat.usage-tokens')} class={fill === undefined ? undefined : extra}>
@@ -321,7 +338,7 @@ export function UsageIndicator({
           )}
         </>
       )}
-      <span {...elementProps('chat.usage-detail')} class="oc-visually-hidden" id={USAGE_DETAIL}>
+      <span {...elementProps('chat.usage-detail')} class="oc-visually-hidden">
         {detail.join(', ')}
       </span>
     </span>

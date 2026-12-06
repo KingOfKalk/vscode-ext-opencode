@@ -1311,6 +1311,23 @@ describe('a snapshot replaces the server state (SPEC-API-05)', () => {
       });
     });
 
+    it('fills in what a resync lacks: the saved start gets the end this window saw', () => {
+      start();
+      apply(
+        ev('session.text.started', base, 5_100),
+        ev('session.text.ended', { ...base, text: 'Hi' }, 5_300),
+      );
+      snapshotWith([{ type: 'text', text: 'Hi', time: { created: 7 } }]);
+      expect(textPart().time).toEqual({ created: 7, completed: 5_300 });
+    });
+
+    it('fills in what a resync lacks: a part this window saw start only gets the saved end', () => {
+      start();
+      apply(ev('session.text.started', base, 6_100));
+      snapshotWith([{ type: 'text', text: 'Hi', time: { completed: 6_900 } }]);
+      expect(textPart().time).toEqual({ created: 6_100, completed: 6_900 });
+    });
+
     it('prefers a time OpenCode saved, and has none for a text this window never saw', () => {
       start();
       apply(ev('session.text.started', base, 5_100));

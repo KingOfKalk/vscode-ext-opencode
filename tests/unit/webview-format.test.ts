@@ -1,6 +1,6 @@
 // SPEC-CHAT-14, SPEC-CHAT-15, FR-CHAT-23: how the webview writes times, durations, token counts,
 // costs and shares, in English and German; the edges (0, 1, many, very large, unusable).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MetricsStrings } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import * as fmt from '../../src/webview/format';
@@ -39,6 +39,30 @@ describe('clock times (FR-CHAT-23)', () => {
     expect(fmt.clock(at, 'not a language!')).toMatch(/09:41/);
     expect(fmt.clock(0, 'en')).toBe('12:00 AM');
   });
+
+  it('tries a language Intl does not know once: the failure is remembered, not thrown on every call', () => {
+    const made = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      fmt.clock(at, 'not a language 2!');
+      const first = made.mock.calls.filter(([language]) => language === 'not a language 2!').length;
+      expect(first).toBe(1);
+      for (let call = 0; call < 50; call++) fmt.clock(at, 'not a language 2!');
+      expect(made.mock.calls.filter(([language]) => language === 'not a language 2!')).toHaveLength(
+        1,
+      );
+    } finally {
+      made.mockRestore();
+    }
+  });
+
+  it('the date for a screen reader, and whether two times are one day', () => {
+    expect(fmt.date(at, 'en')).toBe('Dec 6, 2026');
+    expect(fmt.date(at, 'de')).toBe('06.12.2026');
+    expect(fmt.date(Number.NaN, 'en')).toBe('');
+    expect(fmt.sameDay(at, at + 3_600_000)).toBe(true);
+    expect(fmt.sameDay(at, Date.UTC(2026, 11, 7, 0, 0, 1))).toBe(false);
+    expect(fmt.sameDay(at, Number.NaN)).toBe(false);
+  });
 });
 
 describe('durations', () => {
@@ -74,6 +98,9 @@ describe('token counts', () => {
     expect(k(1)).toBe('1');
     expect(k(950)).toBe('950');
     expect(k(999.4)).toBe('999');
+    // 999.6 rounds to 1000: it is "1k", not "1,000".
+    expect(k(999.6)).toBe('1k');
+    expect(k(999.5)).toBe('1k');
     expect(k(1000)).toBe('1k');
     expect(k(12_600)).toBe('12.6k');
     expect(k(999_960)).toBe('1M');

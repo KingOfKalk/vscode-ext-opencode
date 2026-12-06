@@ -357,6 +357,7 @@
   "Revoke all {0} grants of {1}": "Alle {0} Freigaben von {1} widerrufen",
   "Remove all listed entries, also those the filter hides: {0}?": "Alle aufgeführten Einträge entfernen, auch die vom Filter ausgeblendeten: {0}?",
   "at {0}": "um {0} Uhr",
+  "on {0}": "am {0}",
   "{0} min {1} s": "{0} Min. {1} s",
   "{0} h {1} min": "{0} Std. {1} Min.",
   "{0} %": "{0} %",

@@ -5,20 +5,24 @@
 // numbers come from OpenCode.
 import type { MetricsStrings } from '../chat/protocol';
 
-/** `Intl.DateTimeFormat` objects are costly to make: one per language and kind. */
-const formatters = new Map<string, Intl.DateTimeFormat | Intl.NumberFormat>();
+/**
+ * `Intl.DateTimeFormat` objects are costly to make: one per language and kind. A language `Intl`
+ * does not know is remembered too (`null`), so it is not tried, and does not throw, on every call.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat | Intl.NumberFormat | null>();
 
 function cached<T extends Intl.DateTimeFormat | Intl.NumberFormat>(
   key: string,
   make: () => T,
 ): T | undefined {
   const known = formatters.get(key);
-  if (known) return known as T;
+  if (known !== undefined) return known === null ? undefined : (known as T);
   try {
     const made = make();
     formatters.set(key, made);
     return made;
   } catch {
+    formatters.set(key, null);
     return undefined;
   }
 }
@@ -51,6 +55,22 @@ export function fullTime(ms: number, language: string): string {
   if (!date) return '';
   return (
     dateTime(language, 'full', { dateStyle: 'medium', timeStyle: 'medium' })?.format(date) ?? ''
+  );
+}
+
+/** The date alone, "Dec 5, 2026", for a screen reader. */
+export function date(ms: number, language: string): string {
+  const day = dateOf(ms);
+  if (!day) return '';
+  return dateTime(language, 'date', { dateStyle: 'medium' })?.format(day) ?? '';
+}
+
+/** Whether two times are on the same calendar day of this machine. */
+export function sameDay(a: number, b: number): boolean {
+  const first = dateOf(a);
+  const second = dateOf(b);
+  return (
+    first !== undefined && second !== undefined && first.toDateString() === second.toDateString()
   );
 }
 
@@ -107,8 +127,9 @@ const UNITS = ['', 'k', 'M', 'B', 'T'];
  * it would be 0; beyond 999T ">999T". Negative or unusable gives "0".
  */
 export function tokens(count: number, language: string): string {
-  const value = Number.isFinite(count) ? Math.max(0, count) : 0;
-  if (value < 1000) return plain(Math.round(value), language, 0);
+  // A count is whole; 999.6 is "1000" rounded, so it is "1k", not "1,000".
+  const value = Number.isFinite(count) ? Math.round(Math.max(0, count)) : 0;
+  if (value < 1000) return plain(value, language, 0);
   let unit = 0;
   let scaled = value;
   while (scaled >= 1000 && unit < UNITS.length - 1) {

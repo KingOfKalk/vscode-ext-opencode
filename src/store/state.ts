@@ -596,11 +596,15 @@ function settle(message: AssistantMessage, running: boolean): AssistantMessage {
 /**
  * OpenCode saves no time with a text part (2.4.1-2.4.3), so the durable part of a text this window
  * saw stream takes the times of its events (SPEC-CHAT-15): a resync or a reload of the history
- * keeps the clock time of the step. A text it did not see has none.
+ * keeps the clock time and the duration of the step. A text it did not see has none. A time the
+ * durable part has wins (it is the record's); the kept time fills in what it lacks, so a part that
+ * the record has only started still gets the end its events saw, and one the window saw only start
+ * gets the end of the record.
  */
 function inheritTime(part: Part, kept: Part | undefined): void {
-  if (part.kind === 'tool' || part.kind === 'unknown' || part.time) return;
-  if (kept?.kind === part.kind && kept.time) part.time = { ...kept.time };
+  if (part.kind === 'tool' || part.kind === 'unknown') return;
+  if (kept?.kind !== part.kind || !kept.time) return;
+  part.time = { ...kept.time, ...part.time };
 }
 
 /**

@@ -334,4 +334,25 @@ describe('a `question` call (SPEC-PERM-05)', () => {
   it('another tool has no questions', () => {
     expect(viewTool(part('completed', { name: 'read' }), format).questions).toBeUndefined();
   });
+
+  it('the clock time of a call: its creation, else its run; 0, negative or not a number is unknown', () => {
+    const part: ToolPart = {
+      kind: 'tool',
+      id: 'call_1',
+      name: 'read',
+      status: 'completed',
+      state: 'done',
+      input: { path: 'a.txt' },
+      time: { created: 1000, ran: 1100, completed: 1350 },
+    };
+    const at = (time: ToolPart['time']) => viewTool({ ...part, time }, format).at;
+    expect(at({ created: 1000, ran: 1100 })).toBe(1000);
+    expect(at({ ran: 1100 })).toBe(1100);
+    // A creation time of 0 is none: the run time stands in for it.
+    expect(at({ created: 0, ran: 1100 })).toBe(1100);
+    expect(at({ created: -5, ran: 1100 })).toBe(1100);
+    expect(at({ created: Number.NaN, ran: 1100 })).toBe(1100);
+    expect(at({ created: 0, ran: 0 })).toBeUndefined();
+    expect(at({})).toBeUndefined();
+  });
 });

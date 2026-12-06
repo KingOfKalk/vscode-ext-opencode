@@ -23,7 +23,7 @@ import type { TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
-import { AnswerFooter, Stamp, stampText, StepTime } from './metrics';
+import { AnswerFooter, Stamp, stampDate, stampText, StepTime } from './metrics';
 import { format } from './state';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
@@ -253,6 +253,7 @@ function ToolBlock({
     status,
     duration,
     stampText(part.at, context.language, strings),
+    stampDate(part.at, context.language, strings),
   ]
     .filter((piece) => piece !== undefined)
     .join(', ');
@@ -423,7 +424,8 @@ function PartView({
             links={links}
           />
           <StepTime
-            at={part.at}
+            // A text OpenCode saved without a time (2.4.x) shows the time of its step, no duration.
+            at={part.at ?? message.step?.created}
             duration={part.duration}
             language={context.language}
             strings={strings}
@@ -436,8 +438,11 @@ function PartView({
         part.duration === undefined
           ? strings.thought
           : format(strings.thoughtFor, seconds(part.duration, context));
-      // A space before the time, so a screen reader reads "Thought for 4 s at 09:41".
-      const stamped = stampText(part.at, context.language, strings) !== undefined;
+      // The time is read as it is written, after a space (the plain row below reads "at 09:41" too).
+      const date = stampDate(part.at, context.language, strings);
+      const stamp = stampText(part.at, context.language, strings);
+      const stamped = stamp !== undefined;
+      const head = part.state === 'streaming' ? strings.thinking : ended;
       // Whatever can be opened has content: without text (a provider that keeps its reasoning to
       // itself), a plain row with no toggle, no disclosure and no body.
       if (!/\S/.test(part.text)) {
@@ -464,10 +469,21 @@ function PartView({
         >
           <StepDot state={REASONING_DOTS[part.state]} />
           <h3 {...elementProps('chat.reasoning-label')} class="oc-part-label">
-            <Disclosure id="chat.reasoning-toggle" open={open} block={block} context={context}>
-              {part.state === 'streaming' ? strings.thinking : ended}
+            <Disclosure
+              id="chat.reasoning-toggle"
+              open={open}
+              block={block}
+              context={context}
+              label={
+                stamp === undefined
+                  ? undefined
+                  : [`${head} ${stamp}`, date].filter((piece) => piece !== undefined).join(', ')
+              }
+            >
+              {head}
               {stamped && ' '}
-              <Stamp at={part.at} language={context.language} strings={strings} />
+              {/* No hidden "at 09:41" in the button: its name is the visible text as it is (Label in Name). */}
+              <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
             </Disclosure>
           </h3>
           {open && (
@@ -522,7 +538,7 @@ interface MessageViewProps extends MessageProps {
   links?: ReadonlySet<string> | undefined;
   /**
    * The footer of the answer this message ends (SPEC-CHAT-15), computed by the history from all
-   * its steps; its object stays the same while its figures do (`stableFooters`), so a message
+   * its steps; its object stays the same while its figures do (`FooterMemo`), so a message
    * renders again only when its own footer changed.
    */
   footer?: TurnMetrics | undefined;

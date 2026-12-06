@@ -357,6 +357,7 @@
   "Revoke all {0} grants of {1}": "Revoke all {0} grants of {1}",
   "Remove all listed entries, also those the filter hides: {0}?": "Remove all listed entries, also those the filter hides: {0}?",
   "at {0}": "at {0}",
+  "on {0}": "on {0}",
   "{0} min {1} s": "{0} min {1} s",
   "{0} h {1} min": "{0} h {1} min",
   "{0} %": "{0} %",

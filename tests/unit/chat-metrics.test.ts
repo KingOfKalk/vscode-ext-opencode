@@ -3,7 +3,7 @@
 // list and count for 0, 1, n and very large.
 import { describe, expect, it } from 'vitest';
 import type { Json } from '../../src/api/json';
-import { sameMetrics, turnFooters, turnMetrics } from '../../src/chat/metrics';
+import { FooterMemo, sameMetrics, turnFooters, turnMetrics } from '../../src/chat/metrics';
 import type { ViewMessage, ViewStep, ViewTokens } from '../../src/chat/protocol';
 import { viewMessages, viewSession, viewUsage } from '../../src/chat/view';
 import { modelKey, modelLimits } from '../../src/store/model';
@@ -388,6 +388,41 @@ describe('the metrics of an answer (SPEC-CHAT-15)', () => {
     const footers = turnFooters(messages, true);
     expect(footers.size).toBe(250);
     expect(footers.get('a249')?.total).toBe(500);
+  });
+
+  it('500 messages: a patch computes the answers it changed, and every footer keeps its object', () => {
+    const messages: ViewMessage[] = [];
+    for (let turn = 0; turn < 250; turn++) {
+      messages.push({ id: `u${String(turn)}`, role: 'user', text: 'x', at: turn * 10_000 });
+      messages.push(
+        step(`a${String(turn)}`, { model: 'm', tokens: T(1), completed: turn * 10_000 + 500 }),
+      );
+    }
+    const memo = new FooterMemo();
+    const first = memo.update(messages, true);
+    expect(first.size).toBe(250);
+    expect(memo.computed).toBe(250);
+    // The same messages again (the patch changed something else): nothing is computed again.
+    const same = memo.update([...messages], true);
+    expect(memo.computed).toBe(250);
+    for (const [id, metrics] of first) expect(same.get(id)).toBe(metrics);
+    // The newest step gets more tokens: one answer is computed, the other 249 keep their object.
+    const last = messages.at(-1);
+    if (!last?.step) throw new Error('no step');
+    const changed = [...messages.slice(0, -1), { ...last, step: { ...last.step, tokens: T(9) } }];
+    const next = memo.update(changed, true);
+    expect(memo.computed).toBe(251);
+    expect(next.get('a249')?.tokens?.input).toBe(9);
+    for (const [id, metrics] of first) if (id !== 'a249') expect(next.get(id)).toBe(metrics);
+    // A new message object with the same figures: computed, but the footer keeps its object.
+    const copied = [...changed.slice(0, -1), { ...last, step: { ...last.step, tokens: T(9) } }];
+    const again = memo.update(copied, true);
+    expect(memo.computed).toBe(252);
+    expect(again.get('a249')).toBe(next.get('a249'));
+    // An answer that is not settled has none, and one that settles is computed once.
+    expect(memo.update(copied, false).has('a249')).toBe(false);
+    expect(memo.update(copied, true).has('a249')).toBe(true);
+    expect(memo.computed).toBe(253);
   });
 
   it('compares footers by their figures', () => {

@@ -235,6 +235,7 @@ export function chatStrings(t: Translate): ChatStrings {
     writing: t('Being written'),
     metrics: {
       at: t('at {0}', '{0}'),
+      on: t('on {0}', '{0}'),
       minutesSeconds: t('{0} min {1} s', '{0}', '{1}'),
       hoursMinutes: t('{0} h {1} min', '{0}', '{1}'),
       percent: t('{0} %', '{0}'),

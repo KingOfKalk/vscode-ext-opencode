@@ -87,37 +87,75 @@ export function turnMetrics(
   return known ? metrics : undefined;
 }
 
+/** What `FooterMemo` knows of one answer: the messages it was computed from and its result. */
+interface Remembered {
+  user: ViewMessage | undefined;
+  steps: readonly ViewMessage[];
+  metrics: TurnMetrics | undefined;
+}
+
+const sameMessages = (a: readonly ViewMessage[], b: readonly ViewMessage[]): boolean =>
+  a.length === b.length && a.every((message, index) => message === b[index]);
+
 /**
  * The footers of a history: the metrics of each answer by the ID of its last step, where the
  * footer goes. An answer still being written has none: the newest one only while `settled` (the
  * session does not work), and none whose last step still streams. One pass over the messages.
+ *
+ * The memo keeps each answer's metrics by the identity of its messages (the store replaces a
+ * message that changed, state.ts): an answer whose messages are the same objects is not computed
+ * again, and one that was computed again keeps its old object when the figures are the same. So a
+ * patch costs the answers it changed, not the history, and a footer that did not change stays the
+ * same object (its message is not rendered again).
  */
-export function turnFooters(
+export class FooterMemo {
+  private known = new Map<string, Remembered>();
+  /** How many answers were computed so far (not reused); for the tests. */
+  computed = 0;
+
+  update(messages: readonly ViewMessage[], settled: boolean): Map<string, TurnMetrics> {
+    const footers = new Map<string, TurnMetrics>();
+    const known = new Map<string, Remembered>();
+    let user: ViewMessage | undefined;
+    let steps: ViewMessage[] = [];
+    const end = (newest: boolean) => {
+      const last = steps.at(-1);
+      if (last && last.streaming !== true && (!newest || settled)) {
+        const before = this.known.get(last.id);
+        let metrics: TurnMetrics | undefined;
+        if (before && before.user === user && sameMessages(before.steps, steps)) {
+          metrics = before.metrics;
+        } else {
+          this.computed++;
+          metrics = turnMetrics(user, steps);
+          if (before?.metrics && metrics && sameMetrics(before.metrics, metrics)) {
+            metrics = before.metrics;
+          }
+        }
+        known.set(last.id, { user, steps, metrics });
+        if (metrics) footers.set(last.id, metrics);
+      }
+      steps = [];
+    };
+    for (const message of messages) {
+      if (message.role === 'user') {
+        end(false);
+        user = message;
+      } else {
+        steps.push(message);
+      }
+    }
+    end(true);
+    this.known = known;
+    return footers;
+  }
+}
+
+/** The footers of a history, computed from scratch (see `FooterMemo`). */
+export const turnFooters = (
   messages: readonly ViewMessage[],
   settled: boolean,
-): Map<string, TurnMetrics> {
-  const footers = new Map<string, TurnMetrics>();
-  let user: ViewMessage | undefined;
-  let steps: ViewMessage[] = [];
-  const end = (newest: boolean) => {
-    const last = steps.at(-1);
-    if (last && last.streaming !== true && (!newest || settled)) {
-      const metrics = turnMetrics(user, steps);
-      if (metrics) footers.set(last.id, metrics);
-    }
-    steps = [];
-  };
-  for (const message of messages) {
-    if (message.role === 'user') {
-      end(false);
-      user = message;
-    } else {
-      steps.push(message);
-    }
-  }
-  end(true);
-  return footers;
-}
+): Map<string, TurnMetrics> => new FooterMemo().update(messages, settled);
 
 /** Whether two metrics are the same, so a footer that did not change keeps its object. */
 export function sameMetrics(a: TurnMetrics, b: TurnMetrics): boolean {

@@ -256,6 +256,8 @@ export interface ChatStrings {
 export interface MetricsStrings {
   /** "at {0}": how a screen reader reads a clock time ("at 09:41"); the visible text is "09:41". */
   at: string;
+  /** "on {0}": the date a screen reader reads before a time that is not today ("on Dec 5, 2026"); the visible text shows the time only. */
+  on: string;
   /** "{0} min {1} s": a duration from one minute, and "{0} h {1} min": from one hour. */
   minutesSeconds: string;
   hoursMinutes: string;

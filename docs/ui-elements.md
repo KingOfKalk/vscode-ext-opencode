@@ -214,11 +214,11 @@ The clock time of a step and the footer of an answer (FR-CHAT-23, SPEC-CHAT-15).
 | --- | --- | --- | --- | --- |
 | `chat.time` | Time | user message, tool button, Thinking button or row, step time | a `time` element: the clock time of a step, its full date and time with seconds as the hover text (on its text) | – |
 | `chat.time-text` | Time text | time | "09:41", hidden from screen readers | – |
-| `chat.time-spoken` | Time for screen readers | time | "at 09:41", visually hidden | – |
+| `chat.time-spoken` | Time for screen readers | time | "at 09:41", with the date before it ("on Dec 5, 2026 at 09:41") when the time is not today; visually hidden | – |
 | `chat.step-time` | Step time | below an answer text | the time of the answer step and, if known, its duration | – |
 | `chat.step-duration` | Step duration | step time | how long the step took: "4 s", "2 min 5 s", "1 h 3 min" | – |
 | `chat.metrics` | Metrics | assistant message, the last step of an answer, once the session is idle | the footer of the answer (`role="group"`); none while the answer is written | – |
-| `chat.metrics-toggle` | Metrics button | metrics | the muted line: expands or collapses the details: runs `opencode.chat.toggleBlock`. Its name says the same in words | `expanded` |
+| `chat.metrics-toggle` | Metrics button | metrics | the muted line: expands or collapses the details: runs `opencode.chat.toggleBlock`. Its name says the same in words, without "Answer metrics" (the group has that name) | `expanded` |
 | `chat.metrics-line` | Metrics line | metrics button | "mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s": the models, the tokens in and out, the cost (0 is shown beside tokens, an unknown cost is left out) and the time to the first output and to the end of the answer, from the user's message | – |
 | `chat.metrics-details` | Metrics details | metrics, expanded | the details of the answer | – |
 | `chat.metrics-list` | Metrics list | metrics details | a list of labels and values | – |
@@ -512,7 +512,7 @@ What this session used (SPEC-CHAT-14): in the status slot of the input toolbar, 
 | `chat.usage-context-label` | Usage context label | usage context | the words around the figure ("context"); the narrow layout drops them | – |
 | `chat.usage-context-value` | Usage context value | usage context | the fill as a whole percent, ">999 %" beyond | – |
 | `chat.usage-separator` | Usage separator | usage | " · ", hidden from screen readers | – |
-| `chat.usage-detail` | Usage detail | usage | every token kind and the figures in full, visually hidden; the description of the indicator | – |
+| `chat.usage-detail` | Usage detail | usage | every token kind and the figures in full, visually hidden, read once (no `aria-describedby`) | – |
 
 ### Approval mode
 

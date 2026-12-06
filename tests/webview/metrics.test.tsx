@@ -121,11 +121,15 @@ describe('metrics, clock times and the usage indicator', () => {
   const byID = (id: string) => Array.from(root.querySelectorAll(`[data-oc-id="${id}"]`));
 
   beforeEach(() => {
+    // "Today" is the day of the fixed times: a time of another day is read with its date.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(AT + 3_600_000);
     posted = [];
     root = document.createElement('div');
     document.body.append(root);
   });
   afterEach(() => {
+    vi.useRealTimers();
     stop?.();
     stop = undefined;
     root.remove();
@@ -234,6 +238,76 @@ describe('metrics, clock times and the usage indicator', () => {
       await click(button);
       expect(byID('chat.time')).toHaveLength(1);
     });
+
+    it('a thought with a time: the name of its button holds the visible text as it is (Label in Name)', async () => {
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 900 }],
+        }),
+      ]);
+      const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
+      const visible = toggle.textContent;
+      expect(visible).toBe('Thought for 0.9 s 09:41 AM');
+      // No hidden "at 09:41 AM" in the button: the name would read "…0.9 s at 09:41 AM".
+      expect(toggle.querySelector('[data-oc-id="chat.time-spoken"]')).toBeNull();
+      expect(screen.getByRole('button', { name: visible })).toBe(toggle);
+    });
+
+    it('a thought of another day is read with its date, the visible text stays the time', async () => {
+      vi.setSystemTime(AT + 2 * 86_400_000);
+      await show([
+        answer('msg_a', {
+          parts: [{ kind: 'reasoning', text: 'Look.', state: 'done', at: AT, duration: 900 }],
+        }),
+      ]);
+      const toggle = byID('chat.reasoning-toggle')[0] as HTMLElement;
+      expect(toggle.textContent).toBe('Thought for 0.9 s 09:41 AM');
+      const name = screen.getByRole('button', { name: /^Thought for 0\.9 s 09:41 AM/ });
+      expect(name).toBe(toggle);
+      expect(toggle.getAttribute('aria-label')).toBe('Thought for 0.9 s 09:41 AM, on Dec 6, 2026');
+    });
+
+    it('the spoken time of another day has its date, in English and German; today it has none', async () => {
+      await show([user('msg_u', AT)]);
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('at 09:41 AM');
+      stop?.();
+      root.replaceChildren();
+      vi.setSystemTime(AT + 2 * 86_400_000);
+      await show([user('msg_u', AT)]);
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('on Dec 6, 2026 at 09:41 AM');
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:41 AM');
+      stop?.();
+      root.replaceChildren();
+      await show([user('msg_u', AT)], { language: 'de' });
+      expect(byID('chat.time-spoken')[0]?.textContent).toBe('am 06.12.2026 um 09:41 Uhr');
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:41');
+    });
+
+    it('a text without a time (OpenCode 2.4.x saves none) shows the time of its step, no duration', async () => {
+      await show([
+        user('msg_u', AT),
+        answer('msg_a', { step: { created: AT + 60_000 }, parts: [text('Saved text')] }),
+      ]);
+      const line = byID('chat.step-time')[0] as HTMLElement;
+      expect(line.querySelector('[data-oc-id="chat.time-text"]')?.textContent).toBe('09:42 AM');
+      expect(byID('chat.step-duration')).toHaveLength(0);
+    });
+
+    it('a text without a time and a step without one: no time line', async () => {
+      await show([user('msg_u'), answer('msg_a', { parts: [text('Saved text')] })]);
+      expect(byID('chat.step-time')).toHaveLength(0);
+    });
+
+    it('a text with its own time keeps it, not the time of its step', async () => {
+      await show([
+        answer('msg_a', {
+          step: { created: AT },
+          parts: [text('Hello', { at: AT + 120_000, duration: 4000 })],
+        }),
+      ]);
+      expect(byID('chat.time-text')[0]?.textContent).toBe('09:43 AM');
+      expect(byID('chat.step-duration')[0]?.textContent).toBe('4 s');
+    });
   });
 
   describe('the footer of an answer (SPEC-CHAT-15)', () => {
@@ -294,6 +368,21 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(byID('chat.metrics-steps')[0]?.textContent).toBe('1 answer step');
       await click(toggle);
       expect(byID('chat.metrics-details')).toHaveLength(0);
+    });
+
+    it('is announced once: the group has the name, the button the figures, which hold its visible line (Label in Name)', async () => {
+      await show([user('msg_u', AT), first()]);
+      const group = screen.getByRole('group', { name: 'Answer metrics' });
+      const toggle = byID('chat.metrics-toggle')[0] as HTMLElement;
+      expect(group.contains(toggle)).toBe(true);
+      const visible = byID('chat.metrics-line')[0]?.textContent ?? '';
+      expect(toggle.getAttribute('aria-label')).toBe(
+        `${visible}. Time to first output 1.2 s, Total response time 9.8 s`,
+      );
+      expect(toggle.getAttribute('aria-label')).not.toContain('Answer metrics');
+      expect(within(group).getByRole('button', { name: (name) => name.startsWith(visible) })).toBe(
+        toggle,
+      );
     });
 
     it('the German footer reads in German, with decimal commas', async () => {
@@ -396,6 +485,15 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(text).toContain('1B tokens · $0.00 · context >999 %');
     });
 
+    it('says its figures once: the hidden detail is content, the group has no description of it', async () => {
+      await show([], { session: session(usage()) });
+      const indicator = screen.getByRole('group', { name: 'Session usage' });
+      expect(indicator.hasAttribute('aria-describedby')).toBe(false);
+      expect(byID('chat.usage-detail')).toHaveLength(1);
+      expect(byID('chat.usage-detail')[0]?.hasAttribute('id')).toBe(false);
+      expect(indicator.contains(byID('chat.usage-detail')[0] ?? null)).toBe(true);
+    });
+
     it('no usage before the first answer: the slot is empty', async () => {
       await show([]);
       expect(byID('chat.usage')).toHaveLength(0);
@@ -428,6 +526,8 @@ describe('metrics, clock times and the usage indicator', () => {
       await show(messages);
       expect(byID('chat.metrics').length).toBeGreaterThan(0);
       const renders = vi.spyOn(MessageView.prototype, 'render');
+      // The footers are compared by their figures with `JSON.stringify`: only the answer that changed.
+      const stringified = vi.spyOn(JSON, 'stringify');
       try {
         renders.mockClear();
         // The newest step gets more tokens: its footer changes, no other message does.
@@ -444,8 +544,15 @@ describe('metrics, clock times and the usage indicator', () => {
           (view) => (view as MessageView).props.message.id,
         );
         expect(new Set(rendered)).toEqual(new Set(['a249']));
+        // Of the 250 answers one was computed again: its old and its new footer were compared, no other.
+        const compared = stringified.mock.calls.filter(
+          ([value]) =>
+            typeof value === 'object' && value !== null && 'models' in value && 'steps' in value,
+        );
+        expect(compared.length).toBeLessThanOrEqual(2);
       } finally {
         renders.mockRestore();
+        stringified.mockRestore();
       }
     });
   });
