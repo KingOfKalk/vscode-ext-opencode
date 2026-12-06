@@ -25,7 +25,9 @@ import {
   savedDraft,
   savedSessionID,
 } from './checks';
+import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
+import { MAX_PATH_LENGTH } from './paths';
 import {
   type FormValue,
   type HostMessage,
@@ -141,6 +143,12 @@ export interface ApprovalControl {
 /** More sessions widened elsewhere at once than this become one notification. */
 export const MAX_WIDENED_NOTICES = 3;
 
+/**
+ * File link batches waiting per chat editor (SPEC-CHAT-12): those of the newest messages. The batch
+ * of an older message is dropped, so it stays plain text until it asks again (after the next turn).
+ */
+export const MAX_PENDING_BATCHES = 50;
+
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
 
@@ -193,6 +201,7 @@ const TYPES = new Set([
   'stateSaved',
   'loadOlder',
   'inputFocus',
+  'resolvePaths',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -232,6 +241,14 @@ class ChatPanel {
   deleted = false;
   /** An older page of the history is on its way (SPEC-API-10). */
   loadingOlder = false;
+  /**
+   * Candidates of file links waiting to be checked, by message (SPEC-CHAT-12): a newer batch of a
+   * message replaces the one waiting, so there is at most one per message, and at most
+   * `MAX_PENDING_BATCHES` (the newest) in all.
+   */
+  readonly pathsPending = new Map<string, string[]>();
+  /** A batch is being checked: one at a time per chat editor. */
+  checkingPaths = false;
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -291,6 +308,8 @@ export class ChatEditors implements vscode.Disposable {
   private readonly openEmitter = new vscode.EventEmitter<void>();
   /** A chat editor opened or closed: the Status Bar counts the open ones (SPEC-SES-03). */
   readonly onDidChangeOpenSessions = this.openEmitter.event;
+  /** The column of the text editor that was active last: file links open there (SPEC-CHAT-12). */
+  private lastTextColumn: vscode.ViewColumn | undefined;
 
   constructor(private readonly deps: ChatEditorDeps) {
     this.disposables.push(
@@ -319,6 +338,14 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
       ),
+      // SPEC-CHAT-12: any caller's path is checked again (files.ts); without one, the focused link.
+      vscode.commands.registerCommand(
+        COMMANDS.chatOpenFile,
+        (sessionID?: unknown, args?: unknown) => this.openFile(sessionID, args),
+      ),
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        if (editor?.viewColumn !== undefined) this.lastTextColumn = editor.viewColumn;
+      }),
       // SPEC-CHAT-05: the chat editor posts its draft (`send`), unless it cannot be sent now.
       vscode.commands.registerCommand(COMMANDS.chatSend, (sessionID?: unknown) =>
         this.run('send', sessionID, undefined),
@@ -615,6 +642,110 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     this.run('copyCode', sessionID, undefined);
+  }
+
+  /**
+   * Where relative paths of a session are tried and where its files must be (SPEC-CHAT-12): the
+   * session's folder, and the workspace folders on the file system (a virtual workspace has none).
+   */
+  private fileRoots(sessionID: string): FileRoots {
+    const folders = (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath);
+    const session = this.deps.store.session(sessionID)?.directory;
+    return session === undefined ? { folders } : { session, folders };
+  }
+
+  /**
+   * SPEC-CHAT-12: checks the candidates waiting for the chat editor, one message after the other,
+   * and posts each message's files (`paths`). One batch at a time per chat editor.
+   */
+  private async checkPaths(chat: ChatPanel): Promise<void> {
+    if (chat.checkingPaths) return;
+    chat.checkingPaths = true;
+    try {
+      for (;;) {
+        const next = chat.pathsPending.entries().next();
+        if (next.done === true || chat.disposed) break;
+        const [messageID, candidates] = next.value;
+        chat.pathsPending.delete(messageID);
+        const resolver = new FileResolver(this.fileRoots(chat.sessionID));
+        const paths = await resolvedCandidates(candidates, resolver);
+        // A hidden chat editor asks again when it is shown: it loads anew.
+        if (chat.ready) chat.post({ type: 'paths', protocol: PROTOCOL, messageID, paths });
+      }
+    } finally {
+      chat.checkingPaths = false;
+    }
+  }
+
+  /**
+   * `opencode.chat.openFile` (SPEC-CHAT-12): opens the file of a file link, `{path}` as the answer
+   * wrote it, after checking it again (files.ts): only a file in a workspace folder opens, at the
+   * line and column the link names. It opens beside the chat editor, or in the group of the text
+   * editor that was active last if that is another group. Without a path, the chat editor sends
+   * the file link that has the focus.
+   */
+  private async openFile(sessionID: unknown, args: unknown): Promise<void> {
+    const given = isRecord(args) ? args.path : undefined;
+    if (given === undefined) {
+      this.run('openFile', sessionID, undefined);
+      return;
+    }
+    const chat = this.target(sessionID);
+    if (!chat) return;
+    // A path that is no string or too long opens nothing; it is never the focused link instead.
+    const path = typeof given === 'string' && given.length <= MAX_PATH_LENGTH ? given : '';
+    const file =
+      path === ''
+        ? undefined
+        : await new FileResolver(this.fileRoots(chat.sessionID)).resolve(path);
+    const notOpened = (why: string) => {
+      // The path is model output: it never goes into the log (SPEC-PLAT-04).
+      this.deps.logger.debug(`A file link was not opened: ${why}.`);
+      this.postResult(chat, 'openFile', {
+        ok: false,
+        error: t('This file is not in a workspace folder, or it no longer exists.'),
+      });
+    };
+    if (!file) {
+      notOpened('no file in a workspace folder');
+      return;
+    }
+    const line = (file.line ?? 1) - 1;
+    const column = (file.column ?? 1) - 1;
+    try {
+      // The checked path in the workspace folder, not its real path (a mapped drive, a linked folder).
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file.file), {
+        viewColumn: this.fileColumn(chat),
+        preview: true,
+        ...(file.line === undefined
+          ? {}
+          : { selection: new vscode.Range(line, column, line, column) }),
+      });
+    } catch {
+      // VS Code's error names the path: not logged.
+      notOpened('VS Code could not open it');
+      return;
+    }
+    this.postResult(chat, 'openFile', { ok: true });
+  }
+
+  /**
+   * Where a file link opens (SPEC-CHAT-12): the group of the text editor that was active last, if
+   * that is another group than the chat editor's, else beside the chat editor.
+   */
+  private fileColumn(chat: ChatPanel): vscode.ViewColumn {
+    const last = this.lastTextColumn;
+    const groups = vscode.window.tabGroups.all;
+    if (
+      last !== undefined &&
+      last !== chat.panel.viewColumn &&
+      groups.some((group) => group.viewColumn === last)
+    ) {
+      return last;
+    }
+    return vscode.ViewColumn.Beside;
   }
 
   /**
@@ -1220,6 +1351,8 @@ export class ChatEditors implements vscode.Disposable {
             ...(answer === undefined ? {} : { answer }),
             ...(reason === undefined ? {} : { reason }),
           });
+        } else if (message.path !== undefined) {
+          await vscode.commands.executeCommand(command, sessionID, { path: message.path });
         } else if (message.mode !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else await vscode.commands.executeCommand(command, sessionID);
@@ -1240,6 +1373,16 @@ export class ChatEditors implements vscode.Disposable {
       case 'stateSaved':
         // Checked, not kept: nothing on the host reads the view state yet (VS Code keeps it for
         // the serializer). Context chips (a later sub-issue) are the first to need it.
+        return;
+      case 'resolvePaths':
+        // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).
+        chat.pathsPending.delete(message.messageID);
+        chat.pathsPending.set(message.messageID, message.paths);
+        for (const oldest of chat.pathsPending.keys()) {
+          if (chat.pathsPending.size <= MAX_PENDING_BATCHES) break;
+          chat.pathsPending.delete(oldest);
+        }
+        await this.checkPaths(chat);
         return;
     }
   }

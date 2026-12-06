@@ -489,6 +489,41 @@ export const TOOLS_OPEN: Step[] = [
   },
 ];
 
+/**
+ * SPEC-CHAT-12: the paths the host found are links, in text, inline code and a Markdown link, and
+ * at the end of a tool row; a file that is gone stays text. The tool row's link has the focus.
+ */
+export const FILE_LINKS: Step[] = [
+  send(
+    'an answer naming files',
+    init({
+      session: session(DONE),
+      messages: [
+        user('msg_1', 'Fix the build'),
+        assistant('msg_2', [
+          tool({ ...readTool, file: 'src/build.ts' }),
+          text(
+            'I fixed `bundle` in src/build.ts:7 and `src/my file.ts`. The [notes](docs/build.md#L3) still name lib/old.js, which is gone.',
+          ),
+        ]),
+      ],
+    }),
+  ),
+  send('the host found three files', {
+    type: 'paths',
+    protocol: PROTOCOL,
+    messageID: 'msg_2',
+    paths: ['src/build.ts:7', 'src/my file.ts', 'docs/build.md#L3', 'src/build.ts'],
+  }),
+  {
+    label: 'the tool row link has the focus',
+    act: async (page) => {
+      await expect(page.locator('[data-oc-id="chat.file-link"]')).toHaveCount(3);
+      await page.locator('[data-oc-id="chat.tool-file-link"]').focus();
+    },
+  },
+];
+
 /** The CSS of the picture of an opened tool call: 200 lines of output would be 3600 px tall. */
 export const SHORT_OUTPUT =
   '[data-oc-id="chat.tool-output"] { max-height: 7lh; overflow: hidden; }';

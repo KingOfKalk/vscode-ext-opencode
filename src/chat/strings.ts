@@ -260,5 +260,6 @@ export function chatStrings(t: Translate): ChatStrings {
       steps: t('{0} answer steps', '{0}'),
       stepsOne: t('1 answer step'),
     },
+    openFile: t('Open {0}', '{0}'),
   };
 }

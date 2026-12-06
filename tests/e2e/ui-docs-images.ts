@@ -120,6 +120,12 @@ export const IMAGES: Shot[] = [
     css: states.SHORT_OUTPUT,
   },
   {
+    name: 'file-links',
+    state: 'paths the host found are links in text and a tool row; a missing file is text',
+    steps: states.FILE_LINKS,
+    scope: 'chat.assistant-message',
+  },
+  {
     name: 'subagents',
     state: 'subagent rows: working, waiting, done, failed, cancelled, interrupted',
     steps: states.SUBAGENTS,

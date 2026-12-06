@@ -129,6 +129,8 @@ export function History({ state, api, changed, controls, context }: Props) {
 
   const messages = state.messages.value;
   const history = state.history.value;
+  // SPEC-CHAT-12: the file links of each message, as the host named them.
+  const fileLinks = state.fileLinks.value;
   const { strings } = context;
   const keys = useMemo(() => messages.map((message) => message.id), [messages]);
   // The footer of an answer shows once the session is done with it (SPEC-CHAT-15).
@@ -528,6 +530,7 @@ export function History({ state, api, changed, controls, context }: Props) {
               next={messages[item + 1]}
               footer={footers.get(message.id)}
               context={context}
+              links={fileLinks.get(message.id)}
             />
           ) : null;
         })}

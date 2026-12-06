@@ -22,7 +22,7 @@ import {
 import type { TurnMetrics } from '../chat/metrics';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
-import { Gap, Markdown, type MarkdownContext } from './markdown';
+import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { AnswerFooter, Stamp, stampText, StepTime } from './metrics';
 import { format } from './state';
 
@@ -47,6 +47,13 @@ export interface PartsContext {
   retrying: boolean;
   /** Runs the command of a button (FR-UI-01). */
   command: (action: WebviewAction, args?: { block?: string; message?: string }) => void;
+  /**
+   * Asks the host which candidates of a message on screen are files (SPEC-CHAT-12), if it has not
+   * asked that already; without it no message asks.
+   */
+  resolvePaths?: (message: ViewMessage) => void;
+  /** Counts the turns that ended: a message on screen asks again after each (SPEC-CHAT-12). */
+  turnsEnded?: number;
 }
 
 type DotState = ElementState<'chat.step-dot'> | undefined;
@@ -222,10 +229,12 @@ function ToolBlock({
   part,
   messageID,
   context,
+  links,
 }: {
   part: ViewTool;
   messageID: string;
   context: PartsContext;
+  links: ReadonlySet<string> | undefined;
 }) {
   const { strings } = context;
   const block = blockKey(messageID, 'tool', part.id);
@@ -247,6 +256,46 @@ function ToolBlock({
   ]
     .filter((piece) => piece !== undefined)
     .join(', ');
+  // SPEC-CHAT-12: a file the host said is in a workspace folder gets a link beside the row (a link
+  // cannot be inside the row's button).
+  const file = part.file !== undefined && links?.has(part.file) === true ? part.file : undefined;
+  const toggle = (
+    <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
+      <Codicon id="chat.tool-icon" name={part.icon} />
+      <span {...elementProps('chat.tool-name')} class="oc-tool-name">
+        {part.name}
+      </span>
+      {part.target !== undefined && (
+        <span {...elementProps('chat.tool-target')} class="oc-tool-target">
+          {' '}
+          {part.target}
+        </span>
+      )}
+      <span
+        {...elementProps(
+          'chat.tool-status',
+          subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
+        )}
+        class="oc-tool-status"
+      >
+        {' '}
+        <Codicon
+          id="chat.tool-status-icon"
+          name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
+        />{' '}
+        {status}
+      </span>
+      {duration !== undefined && (
+        <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
+          {' '}
+          {duration}
+        </span>
+      )}
+      {/* A space before the time: the visible text then holds "0.04 s 09:41 AM", as the name does. */}
+      {stampText(part.at, context.language, strings) !== undefined && ' '}
+      <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
+    </Disclosure>
+  );
   return (
     <div
       {...elementProps('chat.tool-part', part.status)}
@@ -254,41 +303,25 @@ function ToolBlock({
       data-block={block}
     >
       <StepDot state={subagent === undefined ? TOOL_DOTS[part.status] : SUBAGENT_DOTS[subagent]} />
-      <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
-        <Codicon id="chat.tool-icon" name={part.icon} />
-        <span {...elementProps('chat.tool-name')} class="oc-tool-name">
-          {part.name}
-        </span>
-        {part.target !== undefined && (
-          <span {...elementProps('chat.tool-target')} class="oc-tool-target">
-            {' '}
-            {part.target}
-          </span>
-        )}
-        <span
-          {...elementProps(
-            'chat.tool-status',
-            subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
-          )}
-          class="oc-tool-status"
-        >
-          {' '}
-          <Codicon
-            id="chat.tool-status-icon"
-            name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
-          />{' '}
-          {status}
-        </span>
-        {duration !== undefined && (
-          <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
-            {' '}
-            {duration}
-          </span>
-        )}
-        {/* A space before the time: the visible text then holds "0.04 s 09:41 AM", as the name does. */}
-        {stampText(part.at, context.language, strings) !== undefined && ' '}
-        <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
-      </Disclosure>
+      {file === undefined ? (
+        toggle
+      ) : (
+        <div {...elementProps('chat.tool-row')} class="oc-tool-row">
+          {toggle}
+          <a
+            {...elementProps('chat.tool-file-link')}
+            class="oc-icon-button oc-tool-file-link"
+            href="#"
+            aria-label={format(strings.openFile, file)}
+            title={format(strings.openFile, file)}
+            ref={(element) => {
+              if (element) FILE_OF.set(element, file);
+            }}
+          >
+            <Codicon id="chat.tool-file-icon" name="go-to-file" />
+          </a>
+        </div>
+      )}
       {part.permissionNote !== undefined && (
         // SPEC-PERM-08: the request went without an answer from here; the note stays.
         <p
@@ -359,11 +392,14 @@ function PartView({
   index,
   message,
   context,
+  links,
 }: {
   part: ViewPart;
   index: number;
   message: ViewMessage;
   context: PartsContext;
+  /** The file links of the message (SPEC-CHAT-12). */
+  links: ReadonlySet<string> | undefined;
 }) {
   const { strings } = context;
   switch (part.kind) {
@@ -384,6 +420,7 @@ function PartView({
             context={context.markdown}
             streaming={part.state === 'streaming'}
             gap={part.gap ? strings.gap : undefined}
+            links={links}
           />
           <StepTime
             at={part.at}
@@ -444,6 +481,7 @@ function PartView({
                 context={context.markdown}
                 streaming={part.state === 'streaming'}
                 gap={part.gap ? strings.gap : undefined}
+                links={links}
               />
             </div>
           )}
@@ -451,7 +489,7 @@ function PartView({
       );
     }
     case 'tool':
-      return <ToolBlock part={part} messageID={message.id} context={context} />;
+      return <ToolBlock part={part} messageID={message.id} context={context} links={links} />;
     case 'unknown': {
       const block = blockKey(message.id, 'unknown', index);
       const open = context.expanded.get(block) ?? false;
@@ -480,6 +518,8 @@ interface MessageProps {
 interface MessageViewProps extends MessageProps {
   /** The message after this one in the history, rendered or not; none for the last. */
   next?: ViewMessage | undefined;
+  /** Its candidates the host said are files: its file links (SPEC-CHAT-12). */
+  links?: ReadonlySet<string> | undefined;
   /**
    * The footer of the answer this message ends (SPEC-CHAT-15), computed by the history from all
    * its steps; its object stays the same while its figures do (`stableFooters`), so a message
@@ -509,9 +549,27 @@ export class MessageView extends Component<MessageViewProps> {
     return (
       next.message !== this.props.message ||
       next.context !== this.props.context ||
+      next.links !== this.props.links ||
       continuedBy(next.next) !== continuedBy(this.props.next) ||
       next.footer !== this.props.footer
     );
+  }
+
+  /**
+   * SPEC-CHAT-12: a message on screen asks which of its candidates are files, once it has ended,
+   * and again after a turn ended (`pathsRequest` in state.ts keeps it to once per change).
+   */
+  override componentDidMount(): void {
+    this.props.context.resolvePaths?.(this.props.message);
+  }
+
+  override componentDidUpdate(previous: MessageViewProps): void {
+    if (
+      previous.message !== this.props.message ||
+      previous.context.turnsEnded !== this.props.context.turnsEnded
+    ) {
+      this.props.context.resolvePaths?.(this.props.message);
+    }
   }
 
   override render() {
@@ -549,6 +607,7 @@ export class MessageView extends Component<MessageViewProps> {
               index={index}
               message={message}
               context={context}
+              links={this.props.links}
             />
           ))
         )}

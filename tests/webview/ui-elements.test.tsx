@@ -93,7 +93,7 @@ const MARKDOWN = [
   '### Heading',
   '',
   '**bold** *italic* ~~gone~~ `code` [link](https://opencode.ai/) and  ',
-  'a break',
+  'a break, and a file link: src/a.ts:3',
   '',
   '- [x] done',
   '- item',
@@ -160,7 +160,7 @@ const MESSAGES: ViewMessage[] = [
     parts: [
       { kind: 'reasoning', text: 'r', state: 'done' },
       { kind: 'text', text: MARKDOWN, state: 'done' },
-      tool('c3', 'completed', { target: 'a.ts', output: LONG, duration: 12 }),
+      tool('c3', 'completed', { target: 'a.ts', file: 'a.ts', output: LONG, duration: 12 }),
       tool('c4', 'error', { error: 'File not found' }),
       { kind: 'unknown', type: 'future', json: '{}' },
       // Reasoning without text (#44): a plain row.
@@ -284,6 +284,8 @@ const typeInInput = (text: string) => () => {
 
 const FIXTURES: (HostMessage | (() => void))[] = [
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
+  // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
+  { type: 'paths', protocol: PROTOCOL, messageID: 'msg_c', paths: ['a.ts', 'src/a.ts:3'] },
   expand('msg_c/tool/c3'),
   expand('msg_c/tool/c4'),
   expand('msg_c/unknown/4'),
