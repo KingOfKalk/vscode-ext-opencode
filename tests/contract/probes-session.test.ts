@@ -506,6 +506,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       const roles = mock.turns().map((turn) => turn.body.messages?.map((m) => m.role).join(','));
       expect(roles).toEqual(['system,user', 'system,user,assistant,tool,user']);
       expect(fromUser('ITEM')(mock.turns()[1]!)).toBe(true);
+      await executionEnd(stream, id);
       expect(startedAfter(stream, id, 0)).toBe(1);
     },
   );
@@ -539,6 +540,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       'system,user,assistant,tool',
       'system,user,assistant,tool,assistant,user',
     ]);
+    await executionEnd(stream, id);
     expect(startedAfter(stream, id, 0)).toBe(1);
   });
 
@@ -712,6 +714,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     );
     await waitIdle(instance, id);
 
+    await executionEnd(stream, id);
     const from = stream.mark();
     for (const inboxID of [item.id as string, 'msg_never_existed']) {
       expect((await instance.api('DELETE', `/api/session/${id}/inbox/${inboxID}`)).status).toBe(
@@ -1665,7 +1668,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       expect(again.body.data.id).toBe(first.body.data.id);
       expect((await inboxOf(instance, id)).map((item) => item.type)).toEqual(['compaction']);
 
-      const from = stream.mark();
+      const started = await turnStarted(stream, id);
+      const from = stream.events.indexOf(started) + 1;
       release();
       expect((await executionEnd(stream, id, { from })).type).toBe('session.execution.succeeded');
       await waitIdle(instance, id);
