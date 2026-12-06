@@ -343,6 +343,11 @@ export class SessionGrants {
     return covered;
   }
 
+  /** Whether the session has a grant of the action (the call loader, #145). */
+  hasGrant(sessionID: string, action: string): boolean {
+    return (this.grants.get(sessionID)?.byAction.get(action)?.length ?? 0) > 0;
+  }
+
   /** How many actions and patterns a session has grants for: counts only, never a pattern. */
   count(sessionID: string): { actions: number; patterns: number } {
     const set = this.grants.get(sessionID);

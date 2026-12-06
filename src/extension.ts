@@ -74,6 +74,7 @@ export function activate(context: vscode.ExtensionContext): void {
     store: instance.store,
     client: connectedClient,
     log: instance.logger,
+    grants,
   });
   // Answers permission requests from the chat editors (SPEC-PERM-02, -08); never logs a target or
   // feedback text.
@@ -182,6 +183,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     // The Status Bar counts the open chat editors (SPEC-SES-03).
     chats.onDidChangeOpenSessions(() => instance.statusBar.refresh()),
+    // A chat editor that opens or closes, or a shell grant: other sessions are loaded (#145).
+    chats.onDidChangeOpenSessions(() => calls.scan()),
+    grants.onDidChange(() => calls.scan()),
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },

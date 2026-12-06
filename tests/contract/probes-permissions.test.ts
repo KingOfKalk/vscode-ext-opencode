@@ -299,7 +299,7 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
   });
 
-  it("SPEC-PERM-02 (#145): while a subagent's shell request is pending, `GET /api/session/{sessionID}/message/{messageID}` has its tool call, `running`, with the decoded input; the route of another session or an unknown message is 404", async () => {
+  it("SPEC-PERM-02 (#145): while a subagent's shell request is pending, `GET /api/session/{sessionID}/message/{messageID}` has its tool call, `running`, with the decoded input, each call `called` before its request is asked; the route of another session or an unknown message is 404", async () => {
     const { mock, sandbox, instance, stream } = await start({
       permissions: [rule('shell', '*', 'ask')],
     });
@@ -348,6 +348,19 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     }
     // The requests are still pending: the load does not answer them.
     expect((await instance.api('GET', '/api/permission/request')).body.data).toHaveLength(2);
+    // Each call of the step, the second one too, is called (`running`, its input whole) before
+    // its permission is asked: a load once its request is there finds its call.
+    const order = stream.events.filter((event) => event.data?.sessionID === child);
+    for (const request of requests) {
+      const called = order.findIndex(
+        (event) => event.type === 'session.tool.called' && event.data.id === request.source.id,
+      );
+      const asked = order.findIndex(
+        (event) => event.type === 'permission.asked' && event.data.id === request.id,
+      );
+      expect(called).toBeGreaterThanOrEqual(0);
+      expect(called).toBeLessThan(asked);
+    }
     // The message belongs to its session: another session's route, the parent's too, has none.
     const notFound = (sessionID: string, id: string) => ({
       status: 404,

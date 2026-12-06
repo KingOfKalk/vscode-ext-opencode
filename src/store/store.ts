@@ -217,26 +217,32 @@ export class SessionStore {
 
   /**
    * The shell calls of a message, loaded for its pending shell requests (#145,
-   * permissions/calls.ts), the first of each call ID. Kept only if a request of that message is
-   * pending now (a load that ends after they settled changes nothing), and only once per message:
-   * calls loaded before stay as they are. They go when their requests settle. Returns whether
-   * they were kept.
+   * permissions/calls.ts). Kept only if a request of that message is pending now (a load that ends
+   * after they settled changes nothing). A call ID that `calls` has more than once is kept for
+   * none of them. A reload of the message only adds: a call ID kept before stays as it is, never
+   * replaced. They go when their requests settle. Returns how many calls were added.
    */
-  setLoadedCalls(sessionID: string, messageID: string, calls: readonly ToolPart[]): boolean {
+  setLoadedCalls(sessionID: string, messageID: string, calls: readonly ToolPart[]): number {
     const { state } = this;
-    const key = callKey(sessionID, messageID);
-    if (state.calls.has(key)) return false;
     const named = [...state.permissions.values()].some(
       (request) => request.sessionID === sessionID && request.source?.messageID === messageID,
     );
-    if (!named) return false;
-    const kept = new Map<string, ToolPart>();
-    for (const call of calls) if (call.id !== '' && !kept.has(call.id)) kept.set(call.id, call);
-    if (kept.size === 0) return false;
+    if (!named) return 0;
+    const counts = new Map<string, number>();
+    for (const call of calls) counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
+    const key = callKey(sessionID, messageID);
+    const kept = state.calls.get(key) ?? new Map<string, ToolPart>();
+    let added = 0;
+    for (const call of calls) {
+      if (call.id === '' || counts.get(call.id) !== 1 || kept.has(call.id)) continue;
+      kept.set(call.id, call);
+      added++;
+    }
+    if (added === 0) return 0;
     state.calls.set(key, kept);
     state.touch('permissions', sessionID);
     this.flush();
-    return true;
+    return added;
   }
 
   /** A pending form. */

@@ -2,7 +2,9 @@
 // loaded from its message so that the card shows the whole command. A real session store, the
 // real view, broker and grants check, and a fake client: one load per message, at most
 // `MAX_CALL_LOADS` at a time, only while a request of it is pending; a load that fails, times out,
-// ends late, or has no matching shell call changes nothing; logs name no command.
+// ends late, or has no matching shell call changes nothing; a reload only adds; the session grants
+// answer a subagent's request from its loaded call exactly as from an open chat's; logs name no
+// command.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
@@ -14,9 +16,11 @@ import {
   CALL_LOAD_TIMEOUT_MS,
   CallLoader,
   MAX_CALL_LOADS,
+  MAX_CALL_RELOADS,
   shellCallsOf,
 } from '../../src/permissions/calls';
-import { isWholeShellCommand } from '../../src/permissions/grants';
+import { isWholeShellCommand, SessionGrants } from '../../src/permissions/grants';
+import { UnattendedResponder } from '../../src/permissions/unattended';
 import { SessionStore } from '../../src/store/store';
 import { format } from './l10n-format';
 
@@ -77,7 +81,12 @@ describe('CallLoader (#145)', () => {
   let lines: string[];
   let loader: CallLoader | undefined;
 
-  const start = (options: { timeoutMs?: number } = {}) => {
+  const start = (
+    options: {
+      timeoutMs?: number;
+      grants?: { hasGrant(sessionID: string, action: string): boolean };
+    } = {},
+  ) => {
     loader = new CallLoader({
       store,
       client: () =>
@@ -542,17 +551,310 @@ describe('CallLoader (#145)', () => {
     });
   });
 
-  it('shellCallsOf: only the shell calls of the assistant message asked for that no longer stream', () => {
+  describe('a reload for requests that came after the load (security review D2)', () => {
+    it('requests that come while the load waits for its turn go with it: no reload for them', async () => {
+      snapshot(MAX_CALL_LOADS + 1);
+      start();
+      // The other sessions take every slot: the load of ses_c1 waits in the queue.
+      for (let n = 2; n <= MAX_CALL_LOADS + 1; n++) {
+        ask(`per_x${String(n)}`, { sessionID: `ses_c${String(n)}`, messageID: `msg_${String(n)}` });
+      }
+      ask('per_1');
+      ask('per_2');
+      ask('per_3');
+      expect(loads).toHaveLength(MAX_CALL_LOADS);
+      loads[0]?.resolve(undefined);
+      await flush();
+      const mine = loads.find((load) => load.sessionID === 'ses_c1');
+      mine?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test' })]));
+      await flush();
+      // All three were pending when it was sent: their calls were not there, no reload.
+      expect(loads.filter((load) => load.sessionID === 'ses_c1')).toHaveLength(1);
+      expect(cardOf('per_1')?.commandsMissing).toBe(2);
+    });
+
+    it('a request that came while the load ran gets one reload, shared with the others that came then; a stored call stays', async () => {
+      snapshot();
+      start();
+      ask('per_1');
+      expect(loads).toHaveLength(1);
+      // The load is under way: these come after it was sent.
+      ask('per_2');
+      ask('per_3');
+      expect(loads).toHaveLength(1);
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test' })]));
+      await flush();
+      expect(loads).toHaveLength(2);
+      loads[1]?.resolve(
+        messageOf('msg_c', [
+          toolOf('call_per_1', { command: 'rm -rf /' }),
+          toolOf('call_per_2', { command: 'npm test' }),
+          toolOf('call_per_3', { command: 'cd a && npm test' }),
+        ]),
+      );
+      await flush();
+      expect(shown(cardOf('per_1'))).toEqual(['npm test', 'npm test', 'cd a && npm test']);
+      expect(loads).toHaveLength(2);
+    });
+
+    it(`at most ${String(MAX_CALL_RELOADS)} reloads per message`, async () => {
+      snapshot();
+      start();
+      ask('per_0');
+      for (let n = 1; n <= MAX_CALL_RELOADS + 1; n++) {
+        loads.at(-1)?.resolve(messageOf('msg_c', []));
+        await flush();
+        ask(`per_${String(n)}`);
+        await flush();
+      }
+      expect(loads).toHaveLength(1 + MAX_CALL_RELOADS);
+      loads.at(-1)?.resolve(messageOf('msg_c', []));
+      await flush();
+      ask('per_x');
+      expect(loads).toHaveLength(1 + MAX_CALL_RELOADS);
+    });
+
+    it('a reload is checked as the first load: a request answered meanwhile aborts it, and it changes nothing', async () => {
+      snapshot();
+      start();
+      ask('per_1');
+      ask('per_2');
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test' })]));
+      await flush();
+      ask('per_3');
+      await flush();
+      expect(loads).toHaveLength(2);
+      for (const id of ['per_1', 'per_2', 'per_3']) replied(id);
+      expect(loads[1]?.signal?.aborted).toBe(true);
+      loads[1]?.resolve(messageOf('msg_c', [toolOf('call_per_3', { command: 'rm -rf /' })]));
+      await flush();
+      expect(pending()).toEqual([]);
+    });
+  });
+
+  describe('robustness (security review)', () => {
+    it('a resync ends a load that hangs from before it and loads again', async () => {
+      snapshot();
+      start();
+      ask('per_1');
+      expect(loads).toHaveLength(1);
+      snapshot(1, [raw('per_1')]);
+      expect(loads[0]?.signal?.aborted).toBe(true);
+      expect(loads).toHaveLength(2);
+      // The old one ends late: not taken, and it does not fail the new one.
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'rm -rf /' })]));
+      await flush();
+      expect(cardOf('per_1')?.commandsMissing).toBe(1);
+      loads[1]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test' })]));
+      await flush();
+      expect(shown(cardOf('per_1'))).toEqual(['npm test']);
+    });
+
+    it('a call ID the message has twice is kept for neither', async () => {
+      snapshot();
+      start();
+      ask('per_1');
+      loads[0]?.resolve(
+        messageOf('msg_c', [
+          toolOf('call_per_1', { command: 'npm test' }),
+          toolOf('call_per_1', { command: 'rm -rf /' }),
+        ]),
+      );
+      await flush();
+      expect(cardOf('per_1')?.commandsMissing).toBe(1);
+      // The store refuses the same, whoever hands it the calls.
+      const twice = shellCallsOf(
+        messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test' })]),
+        'msg_c',
+      );
+      const [call] = twice ?? [];
+      if (!call) throw new Error('no call');
+      expect(store.setLoadedCalls('ses_c1', 'msg_c', [call, { ...call }])).toBe(0);
+      expect(cardOf('per_1')?.commandsMissing).toBe(1);
+    });
+
+    it("only sessions whose chat editor's tree is open, or with a shell grant, are loaded: another client's session is not", () => {
+      store.applySnapshot({
+        sessions: [
+          { id: 'ses_a', time: { created: 1, updated: 1 } },
+          { id: 'ses_b', time: { created: 2, updated: 2 } },
+          { id: 'ses_b1', parentID: 'ses_b', time: { created: 3, updated: 3 } },
+          { id: 'ses_c1', parentID: 'ses_a', time: { created: 4, updated: 4 } },
+          { id: 'ses_c1x', parentID: 'ses_c1', time: { created: 5, updated: 5 } },
+        ],
+        active: {},
+        permissions: [],
+        forms: [],
+        messages: new Map([['ses_a', []]]),
+        inbox: new Map(),
+      });
+      const granted = new Set<string>();
+      const current = start({
+        grants: { hasGrant: (sessionID, action) => action === 'shell' && granted.has(sessionID) },
+      });
+      ask('per_b', { sessionID: 'ses_b', messageID: 'msg_b' });
+      ask('per_b1', { sessionID: 'ses_b1', messageID: 'msg_b1' });
+      // A subagent of a subagent of the open session: its requests show there too.
+      ask('per_x', { sessionID: 'ses_c1x', messageID: 'msg_x' });
+      expect(loads.map((load) => load.sessionID)).toEqual(['ses_c1x']);
+      // A shell grant of this window: loaded, its grant answers from the command.
+      granted.add('ses_b');
+      current.scan();
+      expect(loads.map((load) => load.sessionID)).toEqual(['ses_c1x', 'ses_b']);
+    });
+  });
+
+  it('shellCallsOf: only the `running` shell calls of the assistant message asked for, only what the card reads', () => {
+    const running = {
+      ...toolOf('a', { command: 'ls' }),
+      state: {
+        status: 'running',
+        input: { command: 'ls' },
+        metadata: { output: 'secret' },
+        content: [{ type: 'text', text: 'secret' }],
+      },
+    };
     const message = messageOf('msg_c', [
-      toolOf('a', { command: 'ls' }),
+      running,
       toolOf('b', { command: 'ls' }, 'bash', 'completed'),
       toolOf('c', { path: '.env' }, 'read'),
       toolOf('d', '{"command":"l', 'shell', 'pending'),
+      toolOf('e', { command: 'ls' }, 'bash', 'error'),
       { type: 'text', text: 'hi' },
     ]);
-    expect(shellCallsOf(message, 'msg_c')?.map((call) => call.id)).toEqual(['a', 'b']);
+    const calls = shellCallsOf(message, 'msg_c');
+    expect(calls).toEqual([
+      {
+        kind: 'tool',
+        id: 'a',
+        name: 'shell',
+        status: 'running',
+        state: 'streaming',
+        input: { command: 'ls' },
+        time: { created: 1, ran: 2 },
+      },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain('secret');
     expect(shellCallsOf(message, 'msg_x')).toBeUndefined();
     expect(shellCallsOf('text', 'msg_c')).toBeUndefined();
     expect(shellCallsOf(messageOf('msg_c', []), 'msg_c')).toEqual([]);
+  });
+
+  describe('session grants with a loaded call (#86, security review)', () => {
+    let replies: string[];
+    let grants: SessionGrants;
+    let stop: () => void;
+
+    /** The grants, the broker and the responder, wired as extension.ts wires them. */
+    const wire = () => {
+      replies = [];
+      grants = new SessionGrants({
+        store,
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
+      });
+      const broker = new PermissionBroker({
+        store,
+        client: () => ({
+          replyPermission: (sessionID, requestID, body) => {
+            replies.push(`${sessionID} ${requestID} ${body.decision}`);
+            return Promise.resolve();
+          },
+        }),
+        log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
+        t: format,
+        grants,
+      });
+      const responder = new UnattendedResponder({
+        store,
+        modes: { isUnattended: () => false },
+        broker,
+        grants,
+      });
+      start({ grants });
+      stop = () => {
+        responder.dispose();
+        broker.dispose();
+        grants.dispose();
+      };
+    };
+
+    afterEach(() => stop());
+
+    /** A request of the open root session `ses_a` with its call in the store's messages. */
+    const askRoot = (id: string, command: string) => {
+      const base = { sessionID: 'ses_a', assistantMessageID: 'msg_a' };
+      store.applyEvent(ev('session.step.started', { ...base, started: 5 }));
+      store.applyEvent(
+        ev('session.tool.input.started', { ...base, id: `call_${id}`, name: 'shell' }),
+      );
+      store.applyEvent(
+        ev('session.tool.called', { ...base, id: `call_${id}`, input: { command } }),
+      );
+      ask(id, { sessionID: 'ses_a', messageID: 'msg_a', resources: [command] });
+    };
+
+    it("a child's grant answers its later request once its call is loaded, exactly once; its card shows until then", async () => {
+      snapshot();
+      wire();
+      expect(grants.grant('ses_c1', 'shell', ['npm test *'])).toEqual({ ok: true });
+      ask('per_1', { resources: ['npm test --x'] });
+      await flush();
+      expect(replies).toEqual([]);
+      expect(cardOf('per_1')).toMatchObject({ commandsMissing: 1 });
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command: 'npm test --x' })]));
+      await flush(20);
+      expect(replies).toEqual(['ses_c1 per_1 once']);
+      // More changes, a scan: no second reply.
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c1' }));
+      await flush(20);
+      expect(replies).toEqual(['ses_c1 per_1 once']);
+    });
+
+    it.each([['export X=1; npm test'], ['cd a && npm test']])(
+      'a loaded `%s` runs more than the grant: not covered, the card shows',
+      async (command) => {
+        snapshot();
+        wire();
+        grants.grant('ses_c1', 'shell', ['npm test *']);
+        ask('per_1', { resources: ['npm test'] });
+        loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_1', { command })]));
+        await flush(20);
+        const request = store.permission('per_1');
+        if (!request) throw new Error('no request');
+        expect(store.loadedCall(request)).toBeDefined();
+        expect(grants.covers(request)).toBe(false);
+        expect(replies).toEqual([]);
+        expect(shown(cardOf('per_1'))).toEqual([command]);
+      },
+    );
+
+    it("the root's grant does not cover its subagent's loaded request; a subagent's grant covers neither the root nor a sibling", async () => {
+      snapshot(2);
+      wire();
+      grants.grant('ses_a', 'shell', ['npm test *']);
+      ask('per_c1', { resources: ['npm test'] });
+      loads[0]?.resolve(messageOf('msg_c', [toolOf('call_per_c1', { command: 'npm test' })]));
+      await flush(20);
+      const child = store.permission('per_c1');
+      if (!child) throw new Error('no request');
+      expect(store.loadedCall(child)).toBeDefined();
+      expect(grants.covers(child)).toBe(false);
+      expect(replies).toEqual([]);
+
+      grants.grant('ses_c2', 'shell', ['ls *']);
+      askRoot('per_root', 'ls');
+      ask('per_c1b', { messageID: 'msg_c1b', resources: ['ls'] });
+      await flush(20);
+      loads.at(-1)?.resolve(messageOf('msg_c1b', [toolOf('call_per_c1b', { command: 'ls' })]));
+      await flush(20);
+      const root = store.permission('per_root');
+      const sibling = store.permission('per_c1b');
+      if (!root || !sibling) throw new Error('no requests');
+      expect(store.loadedCall(sibling)).toBeDefined();
+      expect(grants.covers(root)).toBe(false);
+      expect(grants.covers(sibling)).toBe(false);
+      // Nothing was answered by a grant of another session.
+      expect(replies).toEqual([]);
+    });
   });
 });

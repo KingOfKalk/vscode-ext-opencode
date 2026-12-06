@@ -261,6 +261,11 @@ export interface PermissionStrings {
   sessionTooltip: string;
   /** The visible hint of "Allow for this session": for how long, and who still asks. */
   sessionHint: string;
+  /**
+   * The hint on a subagent's card (#145): the grant is of the subagent's own session, `{0}` its
+   * name; its parent and other sessions still ask.
+   */
+  sessionHintSubagent: string;
   /** Added to the hint where a shell pattern ends in ` *`: the command with any arguments. */
   sessionArguments: string;
   /**

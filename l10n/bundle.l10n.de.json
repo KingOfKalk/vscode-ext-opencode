@@ -278,6 +278,7 @@
   "Allow for this session ({0} patterns)": "Für diese Sitzung erlauben ({0} Muster)",
   "The patterns {0} allow every {1} request of this session.": "Die Muster {0} erlauben jede {1}-Anfrage dieser Sitzung.",
   "For this session until it ends: other sessions, its subagents included, still ask.": "Für diese Sitzung, bis sie endet: andere Sitzungen, auch ihre Subagenten, fragen weiterhin.",
+  "For the session of subagent {0} until it ends: other sessions, its parent included, still ask.": "Für die Sitzung des Subagenten {0}, bis sie endet: andere Sitzungen, auch die übergeordnete, fragen weiterhin.",
   "A pattern that ends in * allows the command with any arguments.": "Ein Muster, das auf * endet, erlaubt den Befehl mit beliebigen Argumenten.",
   "Deny...": "Ablehnen...",
   "Deny this request": "Diese Anfrage ablehnen",
