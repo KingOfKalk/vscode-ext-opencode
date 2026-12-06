@@ -29,6 +29,7 @@ import { CODE_OF, type MarkdownContext, plainText } from './markdown';
 import { Codicon } from './codicon';
 import { FormCard, formName } from './form';
 import { heldKeys } from './held-keys';
+import { recallFromKey } from './input/recallField';
 import type { FormDraft } from './formModel';
 import type { PartsContext } from './parts';
 import {
@@ -257,6 +258,12 @@ function Announcer({ state }: { state: ChatState }) {
       const announced = texts.join(' ');
       setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
     }
+  });
+  // SPEC-CHAT-18: the input box says which message the arrow keys recalled ("Message 2 of 5").
+  useSignalEffect(() => {
+    const said = state.inputSaid.value;
+    if (said.count === 0) return;
+    setSaid((previous) => ({ text: said.text, count: previous.count + 1 }));
   });
   // SPEC-PERM-08, SPEC-SUB-03: a request that went without an answer from here leaves a note on
   // its tool call (or its subagent's row): said once, as its card went silently.
@@ -767,6 +774,9 @@ function Input(props: Props) {
               event.stopPropagation();
               return;
             }
+            // Next to the IME and an open list (`state.listOpen`), which take their keys first:
+            // ArrowUp and ArrowDown recall earlier messages (SPEC-CHAT-18).
+            if (recallFromKey(event, state, changed)) return;
             if (event.key !== 'Enter') return;
             // Shift+Enter (and the other modifiers) insert a newline as usual. Plain Enter inserts
             // none: VS Code's keybinding of `opencode.chat.send` sends (SPEC-CHAT-05, SPEC-SES-06).

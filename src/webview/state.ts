@@ -16,6 +16,7 @@ import {
   type ViewSession,
 } from '../chat/protocol';
 import { type FormDraft, restoredDraft } from './formModel';
+import { NOT_RECALLING, type Recall } from './input/recall';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -146,6 +147,15 @@ export class ChatState {
   readonly continuing = signal(false);
   /** The input box has the focus, as last told to the host (`inputFocus`). */
   inputFocused = false;
+  /** The recall of earlier messages with the arrow keys (SPEC-CHAT-18); not part of the saved view state. */
+  recall: Recall = NOT_RECALLING;
+  /**
+   * A list of the input box (slash commands, mentions) is open and takes the arrow keys: the recall
+   * stands back (SPEC-CHAT-18). Nothing sets it yet; the lists of v0.4.0 do.
+   */
+  listOpen = false;
+  /** What the input box tells a screen reader through the polite announcer; `count` counts. */
+  readonly inputSaid = signal({ text: '', count: 0 });
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -254,6 +264,7 @@ export class ChatState {
           // Another session's view state is not this one's (a panel only ever shows one).
           if (this.sessionID.value !== undefined && this.sessionID.value !== typed.sessionID) {
             this.draft.value = '';
+            this.recall = NOT_RECALLING;
             this.scrollAnchor.value = undefined;
             this.expanded.value = new Map();
             this.showAll.value = new Set();

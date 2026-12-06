@@ -165,6 +165,10 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
   it('sets no colour or style in the components: the style sheet does', () => {
     // The one exception: the three spacers of the virtualizer get their height inline (layout, no
     // colour), in history.tsx.
+    // The other: the hidden copy of the input box's text that finds the caret's line
+    // (input/recallField.ts, SPEC-CHAT-18) takes the font and the wrapping of the text area and a
+    // position out of the page, from the script: layout only, never seen, removed at once.
+    const measure = 'input/recallField.ts';
     const spacer =
       /style=\{\{ height: `\$\{String\((drawn\.before|drawn\.after|item\.gap)\)\}px` \}\}/g;
     // The dev tools (SPEC-DIST-06) style their overlay from the script, in the dev build only;
@@ -173,9 +177,13 @@ describe('chat editor styles (SPEC-CHAT-17)', () => {
       const code = readFileSync(join(DIR, file), 'utf8');
       expect(code, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
       if (file === 'history.tsx') expect(code.match(spacer)).toHaveLength(3);
-      expect(code.replace(file === 'history.tsx' ? spacer : /$^/, ''), file).not.toMatch(
-        /\bstyle=|\.style\b/,
-      );
+      if (file === measure) {
+        expect(code, file).not.toMatch(/colou?r\b|background|border\w*Color|outline/i);
+      } else {
+        expect(code.replace(file === 'history.tsx' ? spacer : /$^/, ''), file).not.toMatch(
+          /\bstyle=|\.style\b/,
+        );
+      }
       // Text is never set as HTML (SPEC-CHAT-03 AC-3).
       expect(code, file).not.toMatch(
         /dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML/,

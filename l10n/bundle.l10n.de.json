@@ -139,6 +139,8 @@
   "The session was not compacted, so the message was not sent again.": "Die Sitzung wurde nicht komprimiert, daher wurde die Nachricht nicht erneut gesendet.",
   "The message could not be sent.": "Die Nachricht konnte nicht gesendet werden.",
   "Enter to send · Shift+Enter for a new line": "Eingabe zum Senden · Umschalt+Eingabe für eine neue Zeile",
+  "Message {0} of {1}": "Nachricht {0} von {1}",
+  "Draft": "Entwurf",
   "Working: {0}": "In Arbeit: {0}",
   "Model": "Modell",
   "Agent": "Agent",

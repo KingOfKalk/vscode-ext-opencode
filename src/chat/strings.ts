@@ -214,6 +214,8 @@ export function chatStrings(t: Translate): ChatStrings {
       ),
     },
     keyHint: t('Enter to send · Shift+Enter for a new line'),
+    recallMessage: t('Message {0} of {1}', '{0}', '{1}'),
+    recallDraft: t('Draft'),
     workingOn: t('Working: {0}', '{0}'),
     model: t('Model'),
     agent: t('Agent'),
