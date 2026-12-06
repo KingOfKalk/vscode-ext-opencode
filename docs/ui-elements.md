@@ -206,6 +206,29 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.question-answer-text` | Answer text | answer | the answer given, choices joined by commas, or "Unanswered" | – |
 | `chat.question-more` | More questions | questions | "and N more": the last line of a list the host cut | – |
 
+### Times and metrics
+
+The clock time of a step and the footer of an answer (FR-CHAT-23, SPEC-CHAT-15). A time is `HH:MM` in the display language of VS Code ("09:41", in English "09:41 AM"); the full date and time with seconds is its hover text, and a screen reader reads "at 09:41". A user message has its time in the empty line above its box; a tool call and Thinking at the end of their row; an answer text in a line of its own below it, next to how long the step took. Only a time the host sent shows: a text part OpenCode saved without one shows none (2.4.1 to 2.4.3 save no time with a text part), unless this window saw it stream. The footer sums up one answer (all its steps until the next user message) in one muted line under its last step, and expands to the models, the tokens by kind, the cost and the two times; it appears once the session is idle, and an older host that sends no strings shows none of these.
+
+![Two answers with their times and footers: one collapsed, one expanded after a switch of the model](ui/metrics.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.time` | Time | user message, tool button, Thinking button or row, step time | a `time` element: the clock time of a step, its full date and time with seconds as the hover text (on its text) | – |
+| `chat.time-text` | Time text | time | "09:41", hidden from screen readers | – |
+| `chat.time-spoken` | Time for screen readers | time | "at 09:41", with the date before it ("on Dec 5, 2026 at 09:41") when the time is not today; visually hidden | – |
+| `chat.step-time` | Step time | below an answer text | the time of the answer step and, if known, its duration | – |
+| `chat.step-duration` | Step duration | step time | how long the step took: "4 s", "2 min 5 s", "1 h 3 min" | – |
+| `chat.metrics` | Metrics | assistant message, the last step of an answer, once the session is idle | the footer of the answer (`role="group"`); none while the answer is written | – |
+| `chat.metrics-toggle` | Metrics button | metrics | the muted line: expands or collapses the details: runs `opencode.chat.toggleBlock`. Its name says the same in words, without "Answer metrics" (the group has that name) | `expanded` |
+| `chat.metrics-line` | Metrics line | metrics button | "mistral-large · 2.1k in · 380 out · $0.004 · 1.2 s / 9.8 s": the models, the tokens in and out, the cost (0 is shown beside tokens, an unknown cost is left out) and the time to the first output and to the end of the answer, from the user's message | – |
+| `chat.metrics-details` | Metrics details | metrics, expanded | the details of the answer | – |
+| `chat.metrics-list` | Metrics list | metrics details | a list of labels and values | – |
+| `chat.metrics-row` | Metrics row | metrics list | one label and its value | – |
+| `chat.metrics-label` | Metrics label | metrics row | "Model", "Models", "Input tokens", "Output tokens", "Reasoning tokens", "Cache read tokens", "Cache write tokens", "Cost", "Time to first output", "Total response time" | – |
+| `chat.metrics-value` | Metrics value | metrics row | the model or models, the token counts in full, the cost, the times | – |
+| `chat.metrics-steps` | Metrics steps | metrics details | how many steps the answer has: "1 answer step", "3 answer steps" | – |
+
 ### Unknown content and notes
 
 What ends or interrupts a step.
@@ -473,7 +496,7 @@ The draft, the approval mode picker, the key hint and Send.
 | `chat.input-toolbar` | Input toolbar | input row, below the input box | the controls, the key hint, the status slot, and Send or Stop at the right; one line, nothing wraps above 320 px | – |
 | `chat.input-controls` | Input controls | input toolbar, left | the slots of the controls in the order `[+] [/] Agent Model Approval` (SPEC-CHAT-02); an empty slot renders nothing, so this version shows the agent, model and approval mode pickers of a known session only | – |
 | `chat.key-hint` | Key hint | input toolbar | "Enter to send · Shift+Enter for a new line": the default keys (Send can be rebound); the narrow layout (480 px and less) drops it first, it still describes the input box | – |
-| `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot, empty for now; later the usage (v0.4.0) and the running subagents (v0.6.0) | – |
+| `chat.input-status` | Input status | input toolbar, before Send or Stop | a slot: the usage of the session once it has an answer (SPEC-CHAT-14), later the running subagents (v0.6.0); empty before | – |
 | `chat.send` | Send | input toolbar, right, while the session itself does not work (subagents may) | sends the draft: runs `opencode.chat.send` (SPEC-CHAT-05) | – |
 | `chat.stop` | Stop | input toolbar, right, instead of Send while the session itself works; the same element as Send, so it keeps the focus | stops the session and its subagents: runs `opencode.chat.cancel` (SPEC-CHAT-07, SPEC-SUB-05); "Stopping..." and inert while a Stop is under way, inert while not connected (`aria-disabled`) | `stopping` |
 | `chat.stop-icon` | Stop icon | each Stop | the stop square (`debug-stop`), hidden from screen readers | – |
@@ -504,6 +527,23 @@ The agent and model pickers of the input toolbar, and the header's "model · age
 | `chat.model-picker-icon` | Model icon | model picker | the sparkle (`sparkle`), hidden from screen readers | – |
 | `chat.model-picker-text` | Model text | model picker | "Model: " and the model; cut with "…" first when the toolbar is narrow | – |
 | `chat.model-picker-chevron-icon` | Model chevron | model picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
+
+### Usage indicator
+
+What this session used (SPEC-CHAT-14): in the status slot of the input toolbar, "12.6k tokens · $0.0116 · context 34 %". It is the session itself, not its subagents. The context fill is the latest answer's tokens over the context window of its model; while the window is not known it says "context n/a". It shows after the first answer, and not at all on a host that sends no strings. The hover text and a description for screen readers give every token kind and the figures in full. In the narrow layout (480 px and less) the indicator keeps the fill only, or the tokens while the window is unknown.
+
+![The input toolbar with the usage of the session](ui/usage.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.usage` | Usage | input status slot | the usage of the session (`role="group"`) | – |
+| `chat.usage-tokens` | Usage tokens | usage | all tokens of the session as OpenCode counts them: "12.6k tokens" | – |
+| `chat.usage-cost` | Usage cost | usage | the cost of the session in US dollars: "$0.0116" | – |
+| `chat.usage-context` | Usage context | usage | the context fill: "context 34 %", or "context n/a" while the window of the model is unknown | – |
+| `chat.usage-context-label` | Usage context label | usage context | the words around the figure ("context"); the narrow layout drops them | – |
+| `chat.usage-context-value` | Usage context value | usage context | the fill as a whole percent, ">999 %" beyond | – |
+| `chat.usage-separator` | Usage separator | usage | " · ", hidden from screen readers | – |
+| `chat.usage-detail` | Usage detail | usage | every token kind and the figures in full, visually hidden, read once (no `aria-describedby`) | – |
 
 ### Approval mode
 

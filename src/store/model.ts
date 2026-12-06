@@ -70,8 +70,9 @@ export interface TextPart {
    */
   gap?: boolean;
   /**
-   * Reasoning only: when it started and ended, for "Thought for N s" (SPEC-CHAT-04). The record's
-   * `time.created` and `time.completed`, which are the times of its `.started` and `.ended` events.
+   * When it started and ended: "Thought for N s" of reasoning (SPEC-CHAT-04), the clock time and
+   * duration of every step (SPEC-CHAT-15, FR-CHAT-23). The record's `time.created` and
+   * `time.completed`, which are the times of its `.started` and `.ended` events.
    */
   time?: { created?: number; completed?: number };
 }
@@ -357,7 +358,7 @@ function parseAssistant(id: string, raw: Json, time: Json): AssistantMessage {
         text: str(part.text) ?? '',
         state: open ? 'streaming' : 'done',
       };
-      if (type === 'reasoning' && isRecord(part.time)) {
+      if (isRecord(part.time)) {
         const time: NonNullable<TextPart['time']> = {};
         for (const key of ['created', 'completed'] as const) {
           const value = num(part.time[key]);
@@ -497,4 +498,24 @@ export interface RetryInfo {
   attempt: number;
   /** When it starts (epoch ms): `at` of the event, else now plus `retryAfterMs`. */
   at: number;
+}
+
+/** The key of a model in `modelLimits`: its provider and its ID. */
+export const modelKey = (model: ModelRef): string => JSON.stringify([model.providerID, model.id]);
+
+/**
+ * The context limits of the models `GET /api/model` lists (`limit.context`, SPEC-CHAT-14), by
+ * `modelKey`. A model without a positive whole limit has none: its context fill is unknown.
+ */
+export function modelLimits(models: readonly Json[]): Map<string, number> {
+  const limits = new Map<string, number>();
+  for (const model of models) {
+    const id = str(model.id);
+    const limit = isRecord(model.limit) ? num(model.limit.context) : undefined;
+    if (id === undefined || limit === undefined || !Number.isSafeInteger(limit) || limit <= 0) {
+      continue;
+    }
+    limits.set(modelKey({ id, providerID: str(model.providerID) ?? '' }), limit);
+  }
+  return limits;
 }

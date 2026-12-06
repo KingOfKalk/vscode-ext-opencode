@@ -324,6 +324,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.model-picker-icon',
     'chat.status-icon',
   ],
+  metrics: [
+    'chat.disclosure-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+    'chat.tool-icon',
+    'chat.tool-status-icon',
+  ],
   buttons: [
     'chat.approval-chevron-icon',
     'chat.approval-icon',

@@ -332,10 +332,11 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
 describe('viewMessages (SPEC-CHAT-02, SPEC-CHAT-04)', () => {
   it('gives user and assistant messages, Markdown as its source, tool blocks and unknown parts, oldest first', () => {
     expect(viewMessages(storeWith().messages('ses_a'), format)).toEqual([
-      { id: 'msg_1', role: 'user', text: 'Hi' },
+      { id: 'msg_1', role: 'user', text: 'Hi', at: 2 },
       {
         id: 'msg_2',
         role: 'assistant',
+        step: { created: 3, completed: 4 },
         parts: [
           { kind: 'reasoning', text: 'hmm', state: 'done' },
           { kind: 'text', text: 'Hello <b>you</b>', state: 'done' },
@@ -393,7 +394,7 @@ describe('viewMessages (SPEC-CHAT-02, SPEC-CHAT-04)', () => {
       0,
     ]);
     // An empty part streams as it is: the webview shows it as a plain row.
-    expect(parts?.[2]).toEqual({ kind: 'reasoning', text: '', state: 'streaming' });
+    expect(parts?.[2]).toEqual({ kind: 'reasoning', text: '', state: 'streaming', at: 1_000 });
   });
 
   it('names the files a step changed, for the end-of-answer announcement', () => {
@@ -1625,6 +1626,7 @@ describe('PatchTracker (SPEC-API-10)', () => {
         id: 'msg_3',
         role: 'assistant',
         parts: [{ kind: 'text', text: 'Hel', state: 'streaming', gap: true }],
+        step: { created: 5 },
         streaming: true,
       },
     ]);

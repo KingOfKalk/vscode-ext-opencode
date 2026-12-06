@@ -1760,6 +1760,174 @@ const approval: Fixture = {
   ],
 };
 
+/** 09:41:03 UTC on 6 December 2026. */
+const METRICS_AT = Date.UTC(2026, 11, 6, 9, 41, 3);
+
+/** Opens the footer of the last answer, through the host, as a click does. */
+async function expandFooter(page: Page): Promise<void> {
+  const toggle = page.locator('[data-oc-id="chat.metrics-toggle"]').last();
+  const block = await toggle.getAttribute('data-block');
+  if (block === null) throw new Error('no footer');
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+    await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+  }
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+/** An answer step with its times and metrics (SPEC-CHAT-15, FR-CHAT-23). */
+const metricsStep = (
+  id: string,
+  at: number,
+  step: NonNullable<ViewMessage['step']>,
+  answer: string,
+): ViewMessage => ({
+  id,
+  role: 'assistant',
+  parts: [
+    { kind: 'reasoning', text: 'Look at the build.', state: 'done', at, duration: 900 },
+    tool({
+      id: `call_${id}`,
+      name: 'read',
+      status: 'completed',
+      icon: 'file',
+      at: at + 1000,
+      duration: 40,
+    }),
+    { kind: 'text', text: answer, state: 'done', at: at + 2000, duration: 3000 },
+  ],
+  step,
+});
+
+/**
+ * The clock times, the footer of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
+ * FR-CHAT-23): a footer collapsed and expanded, two models, a name and numbers that do not fit the
+ * line, the usage with and without the limit of the model, and an answer still being written.
+ */
+const metrics: Fixture = {
+  name: 'metrics',
+  steps: [
+    {
+      label: 'two answers, the footer collapsed',
+      message: init({
+        session: session({
+          usage: {
+            tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+            cost: 0.0116,
+            context: { used: 34_000, limit: 100_000 },
+          },
+        }),
+        messages: [
+          { id: 'msg_t1', role: 'user', text: 'Why does the build fail?', at: METRICS_AT },
+          metricsStep(
+            'msg_t2',
+            METRICS_AT + 500,
+            {
+              model: 'claude-sonnet-4',
+              created: METRICS_AT + 100,
+              firstToken: METRICS_AT + 1200,
+              completed: METRICS_AT + 9800,
+              tokens: { input: 2100, output: 380, reasoning: 20, cacheRead: 0, cacheWrite: 0 },
+              cost: 0.004,
+            },
+            'The bundle option is off.',
+          ),
+          { id: 'msg_t3', role: 'user', text: 'Fix it.', at: METRICS_AT + 60_000 },
+          metricsStep(
+            'msg_t4',
+            METRICS_AT + 60_500,
+            {
+              model: 'claude-sonnet-4',
+              created: METRICS_AT + 60_100,
+              firstToken: METRICS_AT + 61_000,
+              completed: METRICS_AT + 63_000,
+              tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 5, cacheWrite: 1 },
+              cost: 0,
+            },
+            'Fixed.',
+          ),
+        ],
+      }),
+    },
+    { label: 'the footer of the last answer open', act: expandFooter },
+    {
+      label: 'a model name and numbers too long for the line, a turn across midnight',
+      message: patch({
+        messages: [
+          { id: 'msg_t5', role: 'user', text: 'Once more.', at: Date.UTC(2026, 11, 6, 23, 59, 55) },
+          metricsStep(
+            'msg_t6',
+            Date.UTC(2026, 11, 7, 0, 0, 1),
+            {
+              model: 'a-provider-model-with-a-very-long-name-v2026-12-06-preview-high-effort',
+              created: Date.UTC(2026, 11, 6, 23, 59, 56),
+              firstToken: Date.UTC(2026, 11, 7, 0, 0, 1),
+              completed: Date.UTC(2026, 11, 7, 1, 3, 20),
+              tokens: {
+                input: 1_000_000_000,
+                output: 123_456_789,
+                reasoning: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+              },
+              cost: 12_345.678,
+            },
+            'Done, a long time later.',
+          ),
+        ],
+        session: session({
+          usage: {
+            tokens: {
+              input: 1_000_002_300,
+              output: 123_457_179,
+              reasoning: 20,
+              cacheRead: 5,
+              cacheWrite: 1,
+            },
+            cost: 12_345.6896,
+            context: { used: 1_000_000_000, limit: 1_000_000 },
+          },
+        }),
+      }),
+      act: expandFooter,
+    },
+    {
+      label: 'the context limit of the model unknown',
+      message: patch({
+        session: session({
+          usage: {
+            tokens: { input: 2200, output: 390, reasoning: 20, cacheRead: 5, cacheWrite: 1 },
+            cost: 0,
+            context: { used: 34_000 },
+          },
+        }),
+      }),
+    },
+    {
+      label: 'an answer still being written: no footer yet',
+      message: patch({
+        session: session({ ...WORKING }),
+        messages: [
+          { id: 'msg_t7', role: 'user', text: 'Go on.', at: Date.UTC(2026, 11, 7, 1, 5, 0) },
+          {
+            id: 'msg_t8',
+            role: 'assistant',
+            streaming: true,
+            parts: [
+              {
+                kind: 'text',
+                text: 'Working on it',
+                state: 'streaming',
+                at: Date.UTC(2026, 11, 7, 1, 5, 2),
+              },
+            ],
+            step: { model: 'claude-sonnet-4', created: Date.UTC(2026, 11, 7, 1, 5, 1) },
+          },
+        ],
+      }),
+    },
+  ],
+};
+
 /** Types `text` into the input box as the user would, and waits for the popup's `shows`. */
 const typeInto = (text: string) => async (page: Page) => {
   const input = page.locator('[data-oc-id="chat.input"]');
@@ -2263,4 +2431,5 @@ export const FIXTURES: Fixture[] = [
   approval,
   completion,
   pickers,
+  metrics,
 ];

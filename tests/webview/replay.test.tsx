@@ -113,13 +113,15 @@ describe(`a recorded turn of OpenCode ${fixture.opencode}`, () => {
     // took from the times of its events.
     expect(sawThinkingOpen).toBe(true);
     expect(
-      screen.getByRole('button', { name: /^Thought for [\d.]+ s$/ }).getAttribute('aria-expanded'),
+      screen
+        .getByRole('button', { name: /^Thought for [\d.]+ s [\d:]+ [AP]M/ })
+        .getAttribute('aria-expanded'),
     ).toBe('false');
     // One block per call, collapsed, with its target, status and duration (SPEC-CHAT-04 AC-1).
     expect(toolButtons()).toEqual([
-      expect.stringMatching(/^read notes\.txt, Done, [\d.]+ s$/),
-      expect.stringMatching(/^shell echo hello, Done, [\d.]+ s$/),
-      expect.stringMatching(/^read missing\.txt, Failed, [\d.]+ s$/),
+      expect.stringMatching(/^read notes\.txt, Done, [\d.]+ s, [\d:]+ [AP]M(, on .+)?$/),
+      expect.stringMatching(/^shell echo hello, Done, [\d.]+ s, [\d:]+ [AP]M(, on .+)?$/),
+      expect.stringMatching(/^read missing\.txt, Failed, [\d.]+ s, [\d:]+ [AP]M(, on .+)?$/),
     ]);
     const log = screen.getByRole('log');
     expect(within(log).getByRole('heading', { level: 4, name: 'Result' })).toBeTruthy();

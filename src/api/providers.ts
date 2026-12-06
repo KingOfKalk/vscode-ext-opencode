@@ -103,6 +103,11 @@ export interface ProviderCheckOptions {
   /** The session root folder: the location whose catalog is read (SPEC-INST-12). */
   directory(): string;
   log: { debug(message: string): void; warn(message: string): void };
+  /**
+   * Called with every catalog the check reads, whatever its verdict: the store keeps the context
+   * limits of the models from it (SPEC-CHAT-14).
+   */
+  onCatalog?: (catalog: Catalog) => void;
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
   /** Catalog events come in bursts (a load sends several); they start one read after this. */
@@ -217,8 +222,10 @@ export class ProviderCheck {
       const client = this.options.connection.client;
       if (!client) return;
       try {
-        const verdict = judgeCatalog(await client.catalog(this.options.directory(), signal));
+        const catalog = await client.catalog(this.options.directory(), signal);
         if (run !== this.run) return;
+        this.options.onCatalog?.(catalog);
+        const verdict = judgeCatalog(catalog);
         if (verdict !== 'empty' && verdict !== 'loading') {
           if (verdict === 'none') {
             this.options.log.debug('No provider of OpenCode is set up');

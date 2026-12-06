@@ -107,6 +107,12 @@ export const IMAGES: Shot[] = [
     scope: 'chat.assistant-message',
   },
   {
+    name: 'metrics',
+    state: 'two answers with their times; the footer of the last one open',
+    steps: states.METRICS,
+    scope: 'chat.history',
+  },
+  {
     name: 'tools-open',
     state: 'three tool calls open, the output cut to 7 lines in the picture',
     steps: states.TOOLS_OPEN,
@@ -254,6 +260,12 @@ export const IMAGES: Shot[] = [
     name: 'input-bar',
     state: 'an idle session with three session grants and a draft',
     steps: states.INPUT_BAR,
+    scope: 'chat.input-area',
+  },
+  {
+    name: 'usage',
+    state: 'the usage of the session in the input toolbar',
+    steps: states.USAGE,
     scope: 'chat.input-area',
   },
   {

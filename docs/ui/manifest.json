@@ -222,6 +222,47 @@
         "chat.tool-toggle"
       ]
     },
+    "metrics.png": {
+      "state": "two answers with their times; the footer of the last one open",
+      "ids": [
+        "chat.assistant-message",
+        "chat.disclosure-icon",
+        "chat.history",
+        "chat.history-spacer-after",
+        "chat.history-spacer-before",
+        "chat.md-paragraph",
+        "chat.message-heading",
+        "chat.metrics",
+        "chat.metrics-details",
+        "chat.metrics-label",
+        "chat.metrics-line",
+        "chat.metrics-list",
+        "chat.metrics-row",
+        "chat.metrics-steps",
+        "chat.metrics-toggle",
+        "chat.metrics-value",
+        "chat.reasoning-label",
+        "chat.reasoning-part",
+        "chat.reasoning-toggle",
+        "chat.step-dot",
+        "chat.step-duration",
+        "chat.step-time",
+        "chat.text-part",
+        "chat.time",
+        "chat.time-spoken",
+        "chat.time-text",
+        "chat.tool-duration",
+        "chat.tool-icon",
+        "chat.tool-name",
+        "chat.tool-part",
+        "chat.tool-status",
+        "chat.tool-status-icon",
+        "chat.tool-target",
+        "chat.tool-toggle",
+        "chat.user-message",
+        "chat.user-text"
+      ]
+    },
     "tools-open.png": {
       "state": "three tool calls open, the output cut to 7 lines in the picture",
       "ids": [
@@ -834,6 +875,27 @@
         "chat.input-toolbar",
         "chat.key-hint",
         "chat.send"
+      ]
+    },
+    "usage.png": {
+      "state": "the usage of the session in the input toolbar",
+      "ids": [
+        "chat.input",
+        "chat.input-area",
+        "chat.input-controls",
+        "chat.input-row",
+        "chat.input-status",
+        "chat.input-toolbar",
+        "chat.key-hint",
+        "chat.send",
+        "chat.usage",
+        "chat.usage-context",
+        "chat.usage-context-label",
+        "chat.usage-context-value",
+        "chat.usage-cost",
+        "chat.usage-detail",
+        "chat.usage-separator",
+        "chat.usage-tokens"
       ]
     },
     "input-area.png": {
