@@ -169,6 +169,7 @@ export function activate(context: vscode.ExtensionContext): void {
     forms,
     approval,
     pickers: instance.pickers,
+    grants,
     tap: protocolLog,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch

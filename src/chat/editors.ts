@@ -141,6 +141,14 @@ export interface ApprovalControl {
   widenedAfterError?(sessionID: string): boolean;
 }
 
+/** What the chat editors need of the session grants (permissions/grants.ts, `SessionGrants`). */
+export interface SessionGrantCounts {
+  /** How many patterns the session has grants for. */
+  count(sessionID: string): { patterns: number };
+  /** A session's grants changed. */
+  onDidChange(listener: (sessionID: string) => void): { dispose(): void };
+}
+
 /** More sessions widened elsewhere at once than this become one notification. */
 export const MAX_WIDENED_NOTICES = 3;
 
@@ -180,6 +188,8 @@ export interface ChatEditorDeps {
   approval?: ApprovalControl;
   /** The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. */
   pickers?: Pick<PickerCatalog, 'state' | 'onDidChange'>;
+  /** The session grants (SPEC-PERM-09, #177): the toolbar's button shows how many a chat has. */
+  grants?: SessionGrantCounts;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
   tap?: ChatTap;
 }
@@ -420,6 +430,8 @@ export class ChatEditors implements vscode.Disposable {
       // A reply on its way, or no longer: the card waits, or not.
       ...(deps.permissions ? [deps.permissions.onDidChangeReplying(() => this.refreshAll())] : []),
       ...(deps.forms ? [deps.forms.onDidChangeReplying(() => this.refreshAll())] : []),
+      // A grant added or revoked: the button of the chat and of its parents counts it (#177).
+      ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       // The agent list and the model names of the pickers and the header (SPEC-CFG-07).
@@ -1274,6 +1286,9 @@ export class ChatEditors implements vscode.Disposable {
                 models: this.deps.pickers.state.models.models,
               },
             }
+          : {}),
+        ...(this.deps.grants
+          ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
           : {}),
       }),
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),

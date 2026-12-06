@@ -461,8 +461,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.agent-picker"]')?.click(),
-  // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode.
-  init({ messages: [], session: session({ approval: 'unattended' }) }),
+  // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode; with
+  // three session grants (issue 177): their button.
+  init({ messages: [], session: session({ approval: 'unattended', grants: 3 }) }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   // The completion popup with the fake sources (#164): many entries, groups, none, loading.
   typeInInput('/500'),

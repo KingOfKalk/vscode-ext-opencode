@@ -252,7 +252,7 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'input-bar',
-    state: 'an idle session with a draft',
+    state: 'an idle session with three session grants and a draft',
     steps: states.INPUT_BAR,
     scope: 'chat.input-area',
   },

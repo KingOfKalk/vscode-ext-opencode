@@ -1718,6 +1718,35 @@ const approval: Fixture = {
         ],
       }),
     },
+    // The session grants button (SPEC-PERM-09, #177): 1, n and a very large count ("999+"), gone at 0.
+    {
+      label: 'one session grant',
+      message: patch({ session: session({ approval: 'asConfigured', grants: 1 }) }),
+      act: async (page) => {
+        await expect(page.getByRole('button', { name: '1 session grant' })).toBeVisible();
+      },
+    },
+    {
+      label: 'twelve session grants',
+      message: patch({ session: session({ approval: 'asConfigured', grants: 12 }) }),
+      act: async (page) => {
+        await expect(page.getByRole('button', { name: '12 session grants' })).toBeVisible();
+      },
+    },
+    {
+      label: 'ten thousand session grants',
+      message: patch({ session: session({ approval: 'asConfigured', grants: 10_000 }) }),
+      act: async (page) => {
+        await expect(page.getByRole('button', { name: '999+ session grants' })).toBeVisible();
+      },
+    },
+    {
+      label: 'the last grant revoked',
+      message: patch({ session: session({ approval: 'asConfigured' }) }),
+      act: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.grants-button"]')).toHaveCount(0);
+      },
+    },
     { label: 'the list of modes open', act: openApprovalList },
     {
       label: 'unattended, three calls approved automatically',

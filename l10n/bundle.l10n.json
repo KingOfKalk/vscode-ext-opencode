@@ -405,6 +405,7 @@
   "Applies from the next model step.": "Applies from the next model step.",
   "No agents available.": "No agents available.",
   "{0} more agents are not shown.": "{0} more agents are not shown.",
+  "Show the session grants of this chat and its subagents, and the saved approvals": "Show the session grants of this chat and its subagents, and the saved approvals",
   "Compaction is taking long; it goes on in OpenCode.": "Compaction is taking long; it goes on in OpenCode.",
   "Compacted.": "Compacted.",
   "Not compacted.": "Not compacted.",

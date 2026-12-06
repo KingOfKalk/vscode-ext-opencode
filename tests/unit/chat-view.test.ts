@@ -242,6 +242,59 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     expect(child.continuable).toBeUndefined();
   });
 
+  it('SPEC-PERM-09 (#177): grants counts the patterns of the session and of its subagents at any depth, only from 1', () => {
+    const store = storeWith('T');
+    for (const [id, parentID] of [
+      ['ses_c', 'ses_a'],
+      ['ses_d', 'ses_c'],
+      ['ses_x', undefined],
+    ] as const) {
+      store.applyEvent({
+        type: 'session.created',
+        id: `evt_${id}`,
+        created: 5,
+        data: {
+          sessionID: id,
+          ...(parentID ? { parentID } : {}),
+          projectID: 'p',
+          location: {},
+          slug: id,
+        },
+        raw: {},
+      });
+    }
+    const counts = new Map<string, number>();
+    const input = (sessionID: string) => ({
+      sessionID,
+      deleted: false,
+      folder: undefined,
+      t: format,
+      grants: (id: string) => counts.get(id) ?? 0,
+    });
+    // 0: nothing is sent, so there is no button; a host without grants sends nothing either.
+    expect(viewSession(store, input('ses_a'))).not.toHaveProperty('grants');
+    counts.set('ses_x', 4);
+    counts.set('ses_a', 0);
+    expect(viewSession(store, input('ses_a'))).not.toHaveProperty('grants');
+    // 1.
+    counts.set('ses_a', 1);
+    expect(viewSession(store, input('ses_a')).grants).toBe(1);
+    // n: its own, its subagent's and the subagent's subagent's; a session of another tree stays out.
+    counts.set('ses_c', 3);
+    counts.set('ses_d', 2);
+    expect(viewSession(store, input('ses_a')).grants).toBe(6);
+    // A subagent's chat counts its own tree: not its parent's grants.
+    expect(viewSession(store, input('ses_c')).grants).toBe(5);
+    expect(viewSession(store, input('ses_d')).grants).toBe(2);
+    // Very large: the count is the number, the webview shortens the label.
+    counts.set('ses_a', 10_000);
+    expect(viewSession(store, input('ses_a')).grants).toBe(10_005);
+    // No count function, no field; a deleted session shows no button.
+    const without = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+    expect(viewSession(store, without)).not.toHaveProperty('grants');
+    expect(viewSession(store, { ...input('ses_a'), deleted: true })).not.toHaveProperty('grants');
+  });
+
   it('shows the connection state only when not connected, with Retry where the Status Bar has it', () => {
     expect(viewConnection({ state: 'connected' }, format)).toEqual({
       state: 'connected',
