@@ -18,6 +18,7 @@ import {
   type OpenCodeEvent,
   prepare,
   prompt,
+  sleep,
   startOpencode,
 } from './harness';
 import { afterTool, both, fromUser, type MockLlm, notAfterTool, type ToolCall } from './mock-llm';
@@ -575,6 +576,140 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
     expect(eventsOf(stream, next.id).filter((event) => event.type === 'permission.asked')).toEqual([
       expect.objectContaining({ data: left }),
     ]);
+  });
+
+  // v0.4.0 probe P6 (#163): list and remove saved approvals.
+  describe('SPEC-PERM-09 (P6): saved approvals of several projects', () => {
+    /** An instance that asks for every shell command, a second folder (a second project) beside it. */
+    async function twoProjects() {
+      const { mock, sandbox, instance, stream } = await start({
+        permissions: [rule('shell', '*', 'ask')],
+      });
+      const other = join(sandbox.root, 'other');
+      mkdirSync(other);
+      /** One session of `directory` runs `command`; the user answers "always" and the turn ends. */
+      const approve = async (directory: string, marker: string, command: string) => {
+        const session = await createSession(instance, directory);
+        const from = stream.mark();
+        const [request] = await ask(instance, stream, mock, session.id, marker, [shell(command)]);
+        expect((await reply(instance, request, { decision: 'always' })).status).toBe(204);
+        await executionEnd(stream, session.id, { from });
+        return { session, request };
+      };
+      const list = async (query = '') =>
+        (await instance.api('GET', `/api/permission/saved${query}`)).body.data as any[];
+      const at = (directory: string) => `?location[directory]=${encodeURIComponent(directory)}`;
+      return { mock, sandbox, instance, stream, other, approve, list, at };
+    }
+
+    it('GET lists the approvals of one project: those of the location (the instance folder by default) without `projectID`, those of `projectID` with it; an unknown or empty `projectID` gives none; a project without approvals gives []; a folder that does not exist is 404', async () => {
+      const { sandbox, instance, other, approve, list, at } = await twoProjects();
+      expect(await list()).toEqual([]);
+      const a = await approve(sandbox.work, 'A1', 'echo one');
+      await approve(sandbox.work, 'A2', 'ls');
+      const b = await approve(other, 'B1', 'pwd');
+      // Two projects in one database, told apart by the folder.
+      expect(a.session.projectID).not.toBe(b.session.projectID);
+
+      const shape = (entries: any[]) =>
+        entries.map(({ action, resource }) => `${action} ${resource}`).sort();
+      // Without `projectID`: the project of the location; never every project.
+      expect(shape(await list())).toEqual(['shell echo *', 'shell ls *']);
+      expect(shape(await list(at(sandbox.work)))).toEqual(['shell echo *', 'shell ls *']);
+      expect(shape(await list(at(other)))).toEqual(['shell pwd *']);
+      // With `projectID`: that project, whatever the location.
+      expect(shape(await list(`?projectID=${a.session.projectID as string}`))).toEqual([
+        'shell echo *',
+        'shell ls *',
+      ]);
+      expect(shape(await list(`?projectID=${b.session.projectID as string}`))).toEqual([
+        'shell pwd *',
+      ]);
+      for (const entry of await list(`?projectID=${b.session.projectID as string}`)) {
+        expect(entry).toMatchObject({
+          id: expect.stringMatching(/^psv_/),
+          projectID: b.session.projectID,
+          time: { created: expect.any(Number), updated: expect.any(Number) },
+        });
+      }
+      expect(await list('?projectID=nope')).toEqual([]);
+      expect((await instance.api('GET', '/api/permission/saved?projectID=')).status).toBe(200);
+      // A folder that does not exist is no location: 404.
+      expect(
+        (await instance.api('GET', `/api/permission/saved${at('/nonexistent-folder')}`)).status,
+      ).toBe(404);
+    });
+
+    it('DELETE /api/permission/saved/{id}: 204 for an entry, an unknown ID and a repeat alike, with no event; it removes across projects; the next request that entry covered asks again, the others stay allowed', async () => {
+      const { mock, sandbox, instance, stream, other, approve, list, at } = await twoProjects();
+      await approve(sandbox.work, 'A1', 'echo one');
+      await approve(sandbox.work, 'A2', 'ls');
+      await approve(other, 'B1', 'pwd');
+      const [echo] = (await list()).filter((entry) => entry.resource === 'echo *');
+      const [pwd] = await list(at(other));
+
+      const from = stream.mark();
+      expect(
+        (await instance.api('DELETE', `/api/permission/saved/${echo.id as string}`)).status,
+      ).toBe(204);
+      // Again, an unknown ID and a malformed one: the same 204, nothing changes.
+      for (const id of [echo.id as string, 'psv_unknown', 'nope']) {
+        expect((await instance.api('DELETE', `/api/permission/saved/${id}`)).status).toBe(204);
+      }
+      // An entry of another project than the location's goes the same way.
+      expect(
+        (await instance.api('DELETE', `/api/permission/saved/${pwd.id as string}`)).status,
+      ).toBe(204);
+      expect((await list()).map((entry) => entry.resource)).toEqual(['ls *']);
+      expect(await list(at(other))).toEqual([]);
+      await sleep(300);
+      // No event of any kind comes of it (F2: the list is read again after a removal).
+      expect(stream.events.slice(from).map((event) => event.type)).toEqual([]);
+
+      // `echo` asks again, `ls` does not.
+      const session = await createSession(instance, sandbox.work);
+      const [again] = await ask(instance, stream, mock, session.id, 'AGAIN', [shell('echo two')]);
+      expect(again).toMatchObject({ action: 'shell', resources: ['echo two'], save: ['echo *'] });
+      await instance.api('POST', `/api/session/${session.id as string}/interrupt`);
+      await executionEnd(stream, session.id);
+      const next = await createSession(instance, sandbox.work);
+      const marker = stream.mark();
+      mock.script(
+        { kind: 'tools', when: both(fromUser('LS'), notAfterTool), calls: [shell('ls -l')] },
+        { kind: 'text', when: both(fromUser('LS'), afterTool), text: 'Done.' },
+      );
+      await prompt(instance, next.id, { text: 'LS' });
+      expect((await executionEnd(stream, next.id, { from: marker })).type).toBe(
+        'session.execution.succeeded',
+      );
+      expect(eventsOf(stream, next.id, marker).map((event) => event.type)).not.toContain(
+        'permission.asked',
+      );
+    });
+
+    it('500 saved approvals from one request are listed at once (about 95 kB, one call) and removed one by one, eight at a time, until none is left', async () => {
+      const { sandbox, instance, approve, list } = await twoProjects();
+      const commands = Array.from({ length: 500 }, (_, index) => `cmd${String(index)} x`);
+      await approve(sandbox.work, 'BIG', commands.join('; '));
+      const saved = await list();
+      expect(saved).toHaveLength(500);
+      expect(new Set(saved.map((entry) => entry.resource))).toEqual(
+        new Set(commands.map((command) => `${command.split(' ')[0]!} *`)),
+      );
+      expect(JSON.stringify(saved).length).toBeLessThan(150_000);
+      const queue = saved.map((entry) => entry.id as string);
+      const statuses: number[] = [];
+      await Promise.all(
+        Array.from({ length: 8 }, async () => {
+          for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+            statuses.push((await instance.api('DELETE', `/api/permission/saved/${id}`)).status);
+          }
+        }),
+      );
+      expect(statuses).toHaveLength(500);
+      expect(new Set(statuses)).toEqual(new Set([204]));
+      expect(await list()).toEqual([]);
+    });
   });
 
   describe('SPEC-PERM-05: questions as forms', () => {
