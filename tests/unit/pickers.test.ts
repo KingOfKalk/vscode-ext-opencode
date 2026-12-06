@@ -18,6 +18,8 @@ import {
   nextAgent,
   PICKER_DEBOUNCE_MS,
   PickerCatalog,
+  providerLabel,
+  TEXT_LENGTH,
   type PickAgent,
 } from '../../src/api/pickers';
 import { RETRY_DELAYS_MS } from '../../src/api/providers';
@@ -291,6 +293,33 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
     expect(picks.notSetUp).toHaveLength(MAX_PROVIDERS);
     expect(picks.moreProviders).toBe(5);
     expect(picks.moreModels).toBe(0);
+  });
+});
+
+describe('providerLabel (SPEC-CFG-07, issue 202)', () => {
+  const models = modelsOf(catalog({ models: [model('a', { name: 'Model A' })] })).models;
+
+  it('is undefined for no model, a model the catalog does not list, and no catalog (0)', () => {
+    expect(providerLabel(undefined, models)).toBeUndefined();
+    expect(providerLabel({ id: '', providerID: 'acme' }, models)).toBeUndefined();
+    expect(providerLabel({ id: 'unknown', providerID: 'acme' }, models)).toBeUndefined();
+    expect(providerLabel({ id: 'a', providerID: 'other' }, models)).toBeUndefined();
+    expect(providerLabel({ id: 'a', providerID: 'acme' }, [])).toBeUndefined();
+  });
+
+  it('is the name of the provider of the model (1), whatever the variant, and cut when very long', () => {
+    const known = { id: 'a', providerID: 'acme' };
+    expect(providerLabel(known, models)).toBe(models[0]?.providerName);
+    expect(providerLabel({ ...known, variant: 'high' }, models)).toBe(models[0]?.providerName);
+    const long = [{ ...(models[0] as (typeof models)[number]), providerName: 'P'.repeat(500) }];
+    expect([...(providerLabel(known, long) ?? '')]).toHaveLength(TEXT_LENGTH);
+    // Many models of other providers do not matter.
+    const many = Array.from({ length: 1000 }, (_, index) => ({
+      ...(models[0] as (typeof models)[number]),
+      id: `m${String(index)}`,
+      providerName: `Provider ${String(index)}`,
+    }));
+    expect(providerLabel({ id: 'm999', providerID: 'acme' }, many)).toBe('Provider 999');
   });
 });
 

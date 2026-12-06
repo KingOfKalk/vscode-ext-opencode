@@ -471,7 +471,7 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(byID('chat.usage-tokens')[0]?.classList.contains('oc-usage-extra')).toBe(false);
     });
 
-    it('cost 0 reads $0.00, 10⁹ tokens read 1B, and a fill above 999 % is capped', async () => {
+    it('cost 0 is not drawn, 10⁹ tokens read 1B, and a fill above 999 % is capped (issue 202)', async () => {
       await show([], {
         session: session(
           usage({
@@ -482,7 +482,39 @@ describe('metrics, clock times and the usage indicator', () => {
         ),
       });
       const text = screen.getByRole('group', { name: 'Session usage' }).textContent;
-      expect(text).toContain('1B tokens · $0.00 · context >999 %');
+      expect(text).toContain('1B tokens · context >999 %');
+      expect(text).not.toContain('1B tokens · $0.00');
+      // No cost and no separator before it on screen; the tooltip and the hidden detail still say it.
+      expect(byID('chat.usage-cost')).toHaveLength(0);
+      expect(byID('chat.usage-separator')).toHaveLength(1);
+      expect(screen.getByRole('group', { name: 'Session usage' }).getAttribute('title')).toContain(
+        'Cost: $0.00',
+      );
+      expect(byID('chat.usage-detail')[0]?.textContent).toContain('Cost: $0.00');
+    });
+
+    it('a tiny cost reads <$0.0001, a large one $1,234.50: both are drawn (issue 202)', async () => {
+      await show([], { session: session(usage({ cost: 0.000001 })) });
+      expect(byID('chat.usage-cost')[0]?.textContent).toBe('<$0.0001');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: session(usage({ cost: 1234.5 })),
+      });
+      expect(byID('chat.usage-cost')[0]?.textContent).toBe('$1,234.50');
+    });
+
+    it('no cost and no context: the tokens alone (issue 202)', async () => {
+      await show([], {
+        session: session({
+          tokens: { input: 5, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+          cost: 0,
+        }),
+      });
+      expect(screen.getByRole('group', { name: 'Session usage' }).textContent).toMatch(
+        /^5 tokens(?! ·)/,
+      );
+      expect(byID('chat.usage-separator')).toHaveLength(0);
     });
 
     it('says its figures once: the hidden detail is content, the group has no description of it', async () => {

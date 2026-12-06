@@ -90,6 +90,10 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * host sends no `agents` or no `pickers` strings shows no picker and keeps the read-only header; an
  * older webview ignores the new fields and shows the model ID and the agent name as before; an older
  * host drops the new command messages.
+ * Still 3 with the compact input toolbar (`ViewSession.provider`, `ChatStrings.toolbar`; SPEC-CHAT-02,
+ * SPEC-CFG-07, #202, #193): the provider name and the strings are optional. A webview whose host sends
+ * no `toolbar` keeps the placeholder, shows no Queue button and no tooltip on Send; one whose host
+ * sends no `provider` shows the model alone; an older webview ignores both.
  * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
  * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
  * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
@@ -246,6 +250,25 @@ export interface ContextStrings {
   addedCount: string;
   /** "At most {0} context items go with one message; {1} were not added." */
   tooMany: string;
+}
+
+/**
+ * The texts of the compact input toolbar (SPEC-CHAT-02, #202, #193). Optional: a host that sends
+ * none keeps the placeholder in every state and has no Queue button.
+ */
+export interface ToolbarStrings {
+  /** "Send (Enter)": the tooltip of Send (the default key; it can be rebound). */
+  sendTitle: string;
+  /** "Queue": the button next to Stop while the session works. */
+  queue: string;
+  /** "Queue (Enter)": its tooltip. */
+  queueTitle: string;
+  /** "Queue a message: it is sent when OpenCode is done": hint and name of the text box while the session works. */
+  hintWorking: string;
+  /** "Queue a message: it is sent after the held messages": the same while messages are held. */
+  hintHeld: string;
+  /** "Provider": the screen reader label of the provider in the header. */
+  provider: string;
 }
 
 /**
@@ -438,7 +461,7 @@ export interface ChatStrings {
    * whose host sends none shows no button.
    */
   grants?: GrantsStrings;
-  /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
+  /** The default keys of Send and a new line: the accessible description of the text box (not drawn, #202). */
   keyHint: string;
   /** "Message {0} of {1}": the polite announcement of a recalled message (SPEC-CHAT-18), counted from the newest. */
   recallMessage: string;
@@ -453,6 +476,8 @@ export interface ChatStrings {
   context?: ContextStrings;
   /** The model and agent pickers (SPEC-CFG-07); none: no pickers. */
   pickers?: PickerStrings;
+  /** The compact toolbar: Send and Queue, the hints of the text box (#202); none: as before. */
+  toolbar?: ToolbarStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -770,6 +795,12 @@ export interface ViewSession {
   model?: string;
   /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */
   agent?: string;
+  /**
+   * The provider of the model as it reads (SPEC-CFG-07): the catalog's name of its provider, for
+   * example "Anthropic". Never set means unknown (the model is not in the catalog): the header and
+   * the tooltip name the model alone.
+   */
+  provider?: string;
   /**
    * How the model reads (SPEC-CFG-07): the catalog's name of `model`, else its ID, and its variant in
    * brackets unless it is `default`. Never set means `model` is shown as it is.
@@ -1778,7 +1809,8 @@ export const WEBVIEW_ACTIONS = {
   /** Sends the draft (SPEC-CHAT-05): the host has the webview post it (`run`). */
   send: {
     command: COMMANDS.chatSend,
-    elements: ['chat.send'],
+    // Queue (#193) is the same command: while the session works, Send queues the draft.
+    elements: ['chat.send', 'chat.queue-button'],
     needsSession: true,
     run: 'send',
   },

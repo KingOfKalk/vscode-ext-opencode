@@ -14,6 +14,9 @@
 // - The model picker is a button that runs `opencode.session.selectModel`: the host shows a Quick
 //   Pick (decision 1a.1: native filter, fine with 500 models). Its text is the model as it reads
 //   (`modelLabel`: the catalog's name, the variant unless `default`).
+// The toolbar buttons show an icon and the value only (issue 202): "Build", "Claude Sonnet 5.5". The
+// whole text ("Agent: Build", "Model: Claude Sonnet 5.5 (Anthropic)") is the accessible name and
+// the first line of the tooltip. Agent names are written with a capital first letter (`agentLabel`).
 // A name or label from OpenCode is a text node cut by the style sheet ("…") with the whole text in
 // its tooltip: a 200 character name breaks no layout. Both buttons say that a switch applies from the
 // next model step, also while a turn runs.
@@ -39,6 +42,14 @@ const LIST_MOVES: Record<string, ListMove> = {
   Home: 'first',
   End: 'last',
 };
+
+/**
+ * An agent name as it reads (issue 202): its first letter a capital, the rest as OpenCode names it
+ * ("build" is "Build"). The name itself, which the host switches to, is never changed.
+ */
+export function agentLabel(name: string): string {
+  return name.replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase());
+}
 
 /** The DOM `id` of an option: the agent names are no `id`s, so the position stands for one. */
 const optionId = (agent: ViewAgent, agents: readonly ViewAgent[]) =>
@@ -134,7 +145,8 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   };
   // The list shrank while open (an update with fewer agents): the active one stays in it.
   const at = Math.min(active, Math.max(0, agents.length - 1));
-  const label = current ?? strs.noAgent;
+  const label = current === undefined ? strs.noAgent : agentLabel(current);
+  const full = format(strs.agentCurrent, label);
   const hint = none ? strs.noAgents : strs.appliesLater;
   return (
     <div {...elementProps('chat.agent-select')} ref={root} class="oc-picker">
@@ -147,7 +159,8 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
         aria-expanded={open ? 'true' : 'false'}
         aria-controls={open ? LIST_ID : undefined}
         aria-disabled={none ? 'true' : undefined}
-        title={`${label}\n${hint}`}
+        aria-label={full}
+        title={`${full}\n${hint}`}
         onClick={() => (open ? close() : show())}
         onKeyDown={(event) => {
           if (open) return;
@@ -159,7 +172,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
       >
         <Codicon id="chat.agent-picker-icon" name="hubot" />
         <span {...elementProps('chat.agent-picker-text')} class="oc-picker-text">
-          {format(strs.agentCurrent, label)}
+          {label}
         </span>
         <Codicon id="chat.agent-picker-chevron-icon" name="chevron-down" />
       </button>
@@ -229,7 +242,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
               </span>
               <span {...elementProps('chat.agent-option-text')} class="oc-picker-option-text">
                 <span {...elementProps('chat.agent-option-label')} class="oc-picker-wrap">
-                  {agent.name}
+                  {agentLabel(agent.name)}
                 </span>
                 {agent.description !== undefined && (
                   <span
@@ -254,6 +267,11 @@ export function ModelPicker({ session, strings, api }: PickerProps) {
   // The host sends the agent list with the pickers; without it there is nothing to switch.
   if (strs === undefined || session.agents === undefined) return null;
   const label = session.modelLabel ?? session.model ?? strs.noModel;
+  // "Model: Claude Sonnet 5.5 (Anthropic)": the provider only where the catalog names it.
+  const full = format(
+    strs.modelCurrent,
+    session.provider === undefined ? label : `${label} (${session.provider})`,
+  );
   return (
     <div {...elementProps('chat.model-select')} class="oc-picker oc-picker-model">
       <button
@@ -261,7 +279,8 @@ export function ModelPicker({ session, strings, api }: PickerProps) {
         class="oc-picker-button"
         type="button"
         aria-haspopup="dialog"
-        title={`${label}\n${strs.appliesLater}`}
+        aria-label={full}
+        title={`${full}\n${strs.appliesLater}`}
         onClick={() =>
           api.postMessage({
             type: 'command',
@@ -272,7 +291,7 @@ export function ModelPicker({ session, strings, api }: PickerProps) {
       >
         <Codicon id="chat.model-picker-icon" name="sparkle" />
         <span {...elementProps('chat.model-picker-text')} class="oc-picker-text">
-          {format(strs.modelCurrent, label)}
+          {label}
         </span>
         <Codicon id="chat.model-picker-chevron-icon" name="chevron-down" />
       </button>
@@ -290,13 +309,24 @@ export function HeaderMeta({ state, session, strings, api }: PickerProps) {
   // Buttons only where the host has the pickers: its strings and its agent list.
   const pickers = strings.pickers !== undefined && session.agents !== undefined;
   const model = session.modelLabel ?? session.model;
-  const text = (id: 'chat.model-label' | 'chat.agent-label', label: string) => (
+  const text = (
+    id: 'chat.model-label' | 'chat.agent-label' | 'chat.provider-label',
+    label: string,
+  ) => (
     <span {...elementProps(id)} class="oc-visually-hidden">
       {label}{' '}
     </span>
   );
+  // "Anthropic · Claude Sonnet 5.5 · Build" (issue 202): the provider is plain text, before the model.
+  const providerLabel = strings.toolbar?.provider;
   return (
     <span {...elementProps('chat.model-agent')} class="oc-header-meta">
+      {model !== undefined && session.provider !== undefined && providerLabel !== undefined && (
+        <span {...elementProps('chat.provider')} class="oc-meta-item">
+          {text('chat.provider-label', providerLabel)}
+          {session.provider}
+        </span>
+      )}
       {model !== undefined &&
         (pickers ? (
           <button
@@ -329,16 +359,16 @@ export function HeaderMeta({ state, session, strings, api }: PickerProps) {
             class="oc-meta-item oc-meta-button"
             type="button"
             aria-haspopup="listbox"
-            title={session.agent}
+            title={agentLabel(session.agent)}
             onClick={() => state.agentPickerRequest.value++}
           >
             {text('chat.agent-label', strings.agent)}
-            {session.agent}
+            {agentLabel(session.agent)}
           </button>
         ) : (
           <span {...elementProps('chat.agent')} class="oc-meta-item">
             {text('chat.agent-label', strings.agent)}
-            {session.agent}
+            {agentLabel(session.agent)}
           </span>
         ))}
     </span>

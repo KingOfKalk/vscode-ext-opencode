@@ -120,6 +120,9 @@ export function ContextChips({ state, api, strings }: ChipsProps) {
         return;
     }
     event.preventDefault();
+    // Delete removes the chip here, not the session: VS Code's Delete keybinding of the chat
+    // editor (package.json, issue 202) never sees the key.
+    event.stopPropagation();
   };
   const badged = (badge: 'ignored' | 'unsaved') =>
     items.some((item) => item.kind !== 'agent' && item[badge] === true);

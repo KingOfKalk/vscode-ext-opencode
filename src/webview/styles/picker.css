@@ -10,7 +10,10 @@
   min-width: 0;
 }
 
-/* A toolbar button, as the controls of VS Code's chat input: no fill until hovered. */
+/*
+ * A light toolbar button (#202), as the controls of VS Code's chat input: an icon and its value, no
+ * fill until hovered or focused. Every control of the toolbar's controls slot has this class.
+ */
 .oc-picker-button {
   display: inline-flex;
   gap: var(--oc-control-gap);
@@ -31,6 +34,7 @@
   cursor: pointer;
 
   &:hover,
+  &:focus-visible,
   &[data-oc-state='expanded'] {
     background: var(--vscode-toolbar-hoverBackground);
   }

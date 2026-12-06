@@ -3,7 +3,7 @@
 // history, and the patch with what changed since the last one. No VS Code API here: the unit
 // tests drive it with a real store.
 import type { ConnectionStatus } from '../api/connection';
-import { modelLabel, type PickAgent, type PickModel } from '../api/pickers';
+import { modelLabel, type PickAgent, type PickModel, providerLabel } from '../api/pickers';
 import { COMMANDS } from '../ids';
 import type { Translate } from '../instance/messages';
 import type {
@@ -580,6 +580,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // for a subagent's session, whose model and agent its parent chose: no pickers there.
     const label = modelLabel(choice.model, input.pickers?.models ?? []);
     if (label !== undefined && label !== model) view.modelLabel = label;
+    const provider = providerLabel(choice.model, input.pickers?.models ?? []);
+    if (provider !== undefined) view.provider = provider;
     if (input.pickers && record.parentID === undefined) {
       view.agents = input.pickers.agents.map((one) =>
         one.description === undefined

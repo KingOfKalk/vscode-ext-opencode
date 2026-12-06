@@ -285,6 +285,15 @@ export function chatStrings(t: Translate): ChatStrings {
         '{1}',
       ),
     },
+    // The compact input toolbar (#202, #193).
+    toolbar: {
+      sendTitle: t('Send (Enter)'),
+      queue: t('Queue'),
+      queueTitle: t('Queue (Enter)'),
+      hintWorking: t('Queue a message: it is sent when OpenCode is done'),
+      hintHeld: t('Queue a message: it is sent after the held messages'),
+      provider: t('Provider'),
+    },
     // The model and agent pickers (SPEC-CFG-07).
     pickers: {
       modelCurrent: t('Model: {0}', '{0}'),

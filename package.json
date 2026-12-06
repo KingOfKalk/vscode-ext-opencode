@@ -318,6 +318,17 @@
       {
         "command": "opencode.session.rename",
         "key": "f2",
+        "when": "activeWebviewPanelId == 'opencode.chat' && !opencode.chat.inputFocused && !inputFocus && !listFocus"
+      },
+      {
+        "command": "opencode.session.delete",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "activeWebviewPanelId == 'opencode.chat' && !opencode.chat.inputFocused && !inputFocus && !listFocus"
+      },
+      {
+        "command": "opencode.session.rename",
+        "key": "f2",
         "when": "focusedView == opencode.sessions && listFocus && !inputFocus",
         "args": {
           "selected": true

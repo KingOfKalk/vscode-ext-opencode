@@ -179,6 +179,15 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
   if (!strings) return null;
   const connected = state.connection.value?.state === 'connected';
   const slots = fill({ state, api, session, strings, connected, input: handle });
+  // issue 202: the hint of the text box follows the state: idle, the session works, messages are held.
+  // It is the placeholder, and in the two queueing states the accessible name too.
+  const toolbar = strings.toolbar;
+  const queueing =
+    session?.held === true ? toolbar?.hintHeld : session?.busy ? toolbar?.hintWorking : undefined;
+  const send = () => {
+    const sessionID = state.sessionID.peek();
+    if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
+  };
 
   /** Puts the entry at `index` in place of the token. */
   const acceptAt = (index: number) => {
@@ -230,9 +239,9 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         class="oc-input"
         // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
         rows={1}
-        aria-label={strings.input}
+        aria-label={queueing ?? strings.input}
         aria-describedby={KEY_HINT}
-        placeholder={strings.placeholder}
+        placeholder={queueing ?? strings.placeholder}
         value={draft}
         onInput={(event) => {
           const field = event.currentTarget;
@@ -298,20 +307,33 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         }}
       />
       <div {...elementProps('chat.input-toolbar')} class="oc-input-toolbar">
-        {/* The controls on the left, `[+] [/] Agent Model Approval` (slots.tsx); an empty slot
-            renders nothing. */}
-        <div {...elementProps('chat.input-controls')} class="oc-input-slot">
+        {/* The controls on the left, `[+] [/] Agent Model Approval` (slots.tsx), icon and value only; an
+            empty slot renders nothing. */}
+        <div {...elementProps('chat.input-controls')} class="oc-input-slot oc-input-controls">
           {TOOLBAR_SLOTS.map((name) => (
             <Fragment key={name}>{slots.toolbar[name]}</Fragment>
           ))}
         </div>
-        <span {...elementProps('chat.key-hint')} class="oc-key-hint" id={KEY_HINT}>
+        <span {...elementProps('chat.key-hint')} class="oc-visually-hidden" id={KEY_HINT}>
           {strings.keyHint}
         </span>
         <div {...elementProps('chat.input-status')} class="oc-input-slot">
           {slots.status}
         </div>
-        {/* Stop while the session itself works; its subagents alone leave Send here. */}
+        {/* Queue and Stop while the session itself works (issue 193; two plain buttons); its subagents
+            alone leave Send here. The last child is one `button` element in all states, so the focus
+            stays when Send turns into Stop. */}
+        {session?.busy === true && toolbar !== undefined && (
+          <button
+            {...elementProps('chat.queue-button')}
+            class="oc-button"
+            type="button"
+            title={toolbar.queueTitle}
+            onClick={send}
+          >
+            {toolbar.queue}
+          </button>
+        )}
         {session?.busy ? (
           stopButton('chat.stop', session, strings, connected, api)
         ) : (
@@ -319,10 +341,8 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
             {...elementProps('chat.send')}
             class="oc-button"
             type="button"
-            onClick={() => {
-              const sessionID = state.sessionID.peek();
-              if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
-            }}
+            title={toolbar?.sendTitle}
+            onClick={send}
           >
             {strings.send}
           </button>

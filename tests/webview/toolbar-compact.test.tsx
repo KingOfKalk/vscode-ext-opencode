@@ -1,0 +1,410 @@
+// @vitest-environment jsdom
+// SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01, SPEC-CHAT-05, -07, -14 (issue 202, issue 193): the compact
+// input toolbar. Icon and value only on the pickers (the whole text is the name and the tooltip),
+// agent names with a capital, the provider in the header, the hint of the text box that follows the
+// state, and the Queue button next to Stop while the session works. Each list, count and text is
+// tried with 0, 1, n and a very large one.
+import { act, fireEvent, screen, within } from '@testing-library/preact';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ChatStrings, HostMessage, InitMessage, ViewSession } from '../../src/chat/protocol';
+import { MAX_PROMPT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { chatStrings } from '../../src/chat/strings';
+import { start } from '../../src/webview/app';
+import { agentLabel } from '../../src/webview/pickers';
+
+const identity = (key: string, ...args: unknown[]) =>
+  key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)]));
+
+const BASE: ViewSession = {
+  id: 'ses_a',
+  title: 'Compact toolbar',
+  status: 'idle',
+  statusText: 'Idle',
+  icon: 'circle-outline',
+  presence: 'known',
+  approval: 'asConfigured',
+  agent: 'build',
+  model: 'claude-sonnet-5-5',
+  modelLabel: 'Claude Sonnet 5.5',
+  provider: 'Anthropic',
+  agents: [{ name: 'build' }, { name: 'plan' }],
+};
+
+function init(session: Partial<ViewSession> = {}, strings?: ChatStrings): InitMessage {
+  return {
+    type: 'init',
+    protocol: PROTOCOL,
+    sessionID: 'ses_a',
+    language: 'en',
+    strings: strings ?? chatStrings(identity),
+    theme: 'dark',
+    session: { ...BASE, ...session },
+    connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
+    messages: [],
+  };
+}
+
+describe('the compact input toolbar (issue 202, issue 193)', () => {
+  let root: HTMLElement;
+  let stop: (() => void) | undefined;
+  let posted: unknown[];
+  const api = {
+    postMessage: (message: unknown) => posted.push(message),
+    getState: () => undefined,
+    setState: () => undefined,
+  };
+  const host = (message: HostMessage) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: message }));
+    });
+  const open = async (session: Partial<ViewSession> = {}, strings?: ChatStrings) => {
+    stop = start(api, root);
+    await host(init(session, strings));
+  };
+  const patch = (session: Partial<ViewSession>) =>
+    host({ type: 'patch', protocol: PROTOCOL, session: { ...BASE, ...session } });
+  const byId = (id: string) => [...root.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)];
+  const field = () => root.querySelector<HTMLTextAreaElement>('[data-oc-id="chat.input"]');
+  const toolbar = () => byId('chat.input-toolbar')[0] as HTMLElement;
+
+  beforeEach(() => {
+    posted = [];
+    root = document.createElement('div');
+    document.body.append(root);
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    root.remove();
+  });
+
+  describe('the pickers: icon and value only', () => {
+    it('shows "Build", the model and the mode; the whole text is the name and the first line of the tooltip', async () => {
+      await open();
+      const agent = byId('chat.agent-picker')[0] as HTMLElement;
+      const model = byId('chat.model-picker')[0] as HTMLElement;
+      const approval = byId('chat.approval-picker')[0] as HTMLElement;
+      expect([agent.textContent, model.textContent, approval.textContent]).toEqual([
+        'Build',
+        'Claude Sonnet 5.5',
+        'As configured',
+      ]);
+      expect(agent.getAttribute('aria-label')).toBe('Agent: Build');
+      expect(model.getAttribute('aria-label')).toBe('Model: Claude Sonnet 5.5 (Anthropic)');
+      expect(approval.getAttribute('aria-label')).toBe('Approval: As configured');
+      expect(agent.title.split('\n')[0]).toBe('Agent: Build');
+      expect(model.title.split('\n')[0]).toBe('Model: Claude Sonnet 5.5 (Anthropic)');
+      expect(approval.title.split('\n')[0]).toBe('Approval: As configured');
+      // Found by their names, as a screen reader finds them.
+      for (const name of ['Agent: Build', /^Model: Claude/, 'Approval: As configured']) {
+        expect(within(toolbar()).getByRole('button', { name })).toBeTruthy();
+      }
+    });
+
+    it('names no provider in the tooltip while the catalog does not know it', async () => {
+      await open({ provider: undefined });
+      expect(byId('chat.model-picker')[0]?.getAttribute('aria-label')).toBe(
+        'Model: Claude Sonnet 5.5',
+      );
+    });
+
+    it('a model and a provider of 200 characters stay whole in the page; the style sheet cuts them', async () => {
+      const model = 'M'.repeat(200);
+      const provider = 'P'.repeat(200);
+      await open({ modelLabel: model, provider });
+      expect(byId('chat.model-picker-text')[0]?.textContent).toBe(model);
+      expect(byId('chat.model-picker')[0]?.getAttribute('aria-label')).toBe(
+        `Model: ${model} (${provider})`,
+      );
+      expect(byId('chat.provider')[0]?.textContent).toBe(`Provider ${provider}`);
+    });
+
+    it('a session with no model and no agent yet shows the defaults', async () => {
+      await open({
+        agent: undefined,
+        model: undefined,
+        modelLabel: undefined,
+        provider: undefined,
+      });
+      expect(byId('chat.agent-picker')[0]?.textContent).toBe('Default agent');
+      expect(byId('chat.model-picker')[0]?.textContent).toBe('Default model');
+    });
+
+    it('the hover and the focus of a toolbar control are the style sheet; every control has the shared class', async () => {
+      await open();
+      const controls = byId('chat.input-controls')[0] as HTMLElement;
+      const buttons = [...controls.querySelectorAll('button')];
+      expect(buttons.length).toBeGreaterThanOrEqual(4);
+      for (const button of buttons)
+        expect(button.classList.contains('oc-picker-button')).toBe(true);
+    });
+  });
+
+  describe('agent names with a capital first letter', () => {
+    it('agentLabel: 0 characters, 1, a capital already, a letter that is no ASCII, no letter, 200', () => {
+      expect(agentLabel('')).toBe('');
+      expect(agentLabel('b')).toBe('B');
+      expect(agentLabel('Build')).toBe('Build');
+      expect(agentLabel('ärger')).toBe('Ärger');
+      expect(agentLabel('1st')).toBe('1st');
+      expect(agentLabel('-x')).toBe('-x');
+      expect(agentLabel('my-agent')).toBe('My-agent');
+      expect(agentLabel(`a${'b'.repeat(199)}`)).toBe(`A${'b'.repeat(199)}`);
+    });
+
+    it('0, 1 and 30 agents: the list and the button say them with a capital, the command keeps the name', async () => {
+      const agents = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({ name: `agent-${String(index)}` }));
+      await open({ agents: [] });
+      expect(byId('chat.agent-picker')[0]?.textContent).toBe('Build');
+      await patch({ agents: agents(1), agent: 'agent-0' });
+      expect(byId('chat.agent-picker')[0]?.textContent).toBe('Agent-0');
+      await patch({ agents: agents(30), agent: 'agent-29' });
+      expect(byId('chat.agent-picker')[0]?.textContent).toBe('Agent-29');
+      fireEvent.click(byId('chat.agent-picker')[0] as HTMLElement);
+      await act(() => undefined);
+      const options = screen.getAllByRole('option');
+      expect(options).toHaveLength(30);
+      expect(options[0]?.textContent).toContain('Agent-0');
+      posted = [];
+      fireEvent.click(options[3] as HTMLElement);
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.selectAgent.command,
+          sessionID: 'ses_a',
+          agent: 'agent-3',
+        },
+      ]);
+    });
+
+    it('the header says provider, model and agent: "Anthropic · Claude Sonnet 5.5 · Build"', async () => {
+      await open();
+      const meta = byId('chat.model-agent')[0] as HTMLElement;
+      expect([...meta.children].map((child) => child.getAttribute('data-oc-id'))).toEqual([
+        'chat.provider',
+        'chat.model',
+        'chat.agent',
+      ]);
+      expect(byId('chat.provider')[0]?.textContent).toBe('Provider Anthropic');
+      expect(byId('chat.model')[0]?.textContent).toBe('Model Claude Sonnet 5.5');
+      expect(byId('chat.agent')[0]?.textContent).toBe('Agent Build');
+      // Plain text for the provider; the model and the agent open the pickers.
+      expect(byId('chat.provider')[0]?.tagName).toBe('SPAN');
+      expect(byId('chat.model')[0]?.tagName).toBe('BUTTON');
+    });
+
+    it('the header leaves the provider out where it is unknown, and says the agent with a capital without the pickers', async () => {
+      await open({ provider: undefined, agents: undefined });
+      expect(byId('chat.provider')).toHaveLength(0);
+      expect(byId('chat.agent')[0]?.tagName).toBe('SPAN');
+      expect(byId('chat.agent')[0]?.textContent).toBe('Agent Build');
+    });
+
+    it('the header leaves the provider out of a host without the toolbar strings', async () => {
+      const strings = chatStrings(identity);
+      delete strings.toolbar;
+      await open({}, strings);
+      expect(byId('chat.provider')).toHaveLength(0);
+    });
+  });
+
+  describe('the hint of the text box follows the state', () => {
+    const hint = () => field()?.getAttribute('placeholder');
+    const name = () => field()?.getAttribute('aria-label');
+
+    it('idle: "Ask OpenCode", named "Message to OpenCode"', async () => {
+      await open();
+      expect(hint()).toBe('Ask OpenCode');
+      expect(name()).toBe('Message to OpenCode');
+    });
+
+    it('working: "Queue a message: it is sent when OpenCode is done", also its name', async () => {
+      await open({ busy: true, status: 'working', statusText: 'Working' });
+      expect(hint()).toBe('Queue a message: it is sent when OpenCode is done');
+      expect(name()).toBe('Queue a message: it is sent when OpenCode is done');
+      expect(screen.getByRole('textbox', { name: /^Queue a message/ })).toBe(field());
+    });
+
+    it('held messages: "Queue a message: it is sent after the held messages", also while stopping', async () => {
+      const queue = [{ id: 'msg_q1', text: 'one' }];
+      await open({ held: true, queue });
+      expect(hint()).toBe('Queue a message: it is sent after the held messages');
+      expect(name()).toBe('Queue a message: it is sent after the held messages');
+      await patch({ held: true, queue, busy: true, stopping: true });
+      expect(hint()).toBe('Queue a message: it is sent after the held messages');
+    });
+
+    it('goes back to idle when the session is done, and follows only the session itself, not its subagents', async () => {
+      await open({ busy: true });
+      await patch({});
+      expect(hint()).toBe('Ask OpenCode');
+      await patch({ subagents: 2 });
+      expect(hint()).toBe('Ask OpenCode');
+    });
+
+    it('a host without the toolbar strings keeps the placeholder in every state', async () => {
+      const strings = chatStrings(identity);
+      delete strings.toolbar;
+      await open({ busy: true }, strings);
+      expect(hint()).toBe('Ask OpenCode');
+      expect(name()).toBe('Message to OpenCode');
+    });
+
+    it('the key hint is no longer drawn: it describes the text box for screen readers', async () => {
+      await open();
+      const text = byId('chat.key-hint')[0] as HTMLElement;
+      expect(text.classList.contains('oc-visually-hidden')).toBe(true);
+      expect(text.textContent).toBe('Enter to send · Shift+Enter for a new line');
+      expect(field()?.getAttribute('aria-describedby')).toBe(text.id);
+    });
+  });
+
+  describe('Send, Queue and Stop', () => {
+    const buttons = () =>
+      [...toolbar().querySelectorAll('button')]
+        .filter((button) =>
+          ['chat.send', 'chat.queue-button', 'chat.stop'].includes(button.dataset.ocId ?? ''),
+        )
+        .map((button) => button.dataset.ocId);
+    const typed = (text: string) =>
+      fireEvent.input(field() as HTMLTextAreaElement, { target: { value: text } });
+    const sent = () => posted.filter((message) => (message as { type?: string }).type === 'send');
+    const sendRun: HostMessage = { type: 'run', protocol: PROTOCOL, action: 'send' };
+    const queued = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `msg_q${String(index)}`,
+        text: `m${String(index)}`,
+      }));
+
+    it('idle: Send with the tooltip "Send (Enter)", no Queue', async () => {
+      await open();
+      expect(buttons()).toEqual(['chat.send']);
+      expect(byId('chat.send')[0]?.title).toBe('Send (Enter)');
+    });
+
+    it('working: Queue and Stop, two plain buttons in that order, Send gone', async () => {
+      await open({ busy: true });
+      expect(buttons()).toEqual(['chat.queue-button', 'chat.stop']);
+      const queue = within(toolbar()).getByRole('button', { name: 'Queue' });
+      expect(queue.title).toBe('Queue (Enter)');
+      expect(queue.getAttribute('aria-haspopup')).toBeNull();
+      expect(within(toolbar()).queryByRole('button', { name: 'Send' })).toBeNull();
+      // Both are last in the toolbar, on the right.
+      expect(
+        [...toolbar().children].slice(-2).map((child) => child.getAttribute('data-oc-id')),
+      ).toEqual(['chat.queue-button', 'chat.stop']);
+    });
+
+    it('only subagents working: Send stays, Stop is in the activity row', async () => {
+      await open({ subagents: 2 });
+      expect(buttons()).toEqual(['chat.send']);
+    });
+
+    it('held and idle: Send, the hint of the held messages; held and stopping: Queue and Stop', async () => {
+      await open({ held: true, queue: queued(2) });
+      expect(buttons()).toEqual(['chat.send']);
+      await patch({ held: true, queue: queued(2), busy: true, stopping: true });
+      expect(buttons()).toEqual(['chat.queue-button', 'chat.stop']);
+    });
+
+    it('goes back to Send when the session is done', async () => {
+      await open({ busy: true });
+      await patch({});
+      expect(buttons()).toEqual(['chat.send']);
+    });
+
+    it('Queue runs the command of Send (opencode.chat.send), which the host answers with `run send`', async () => {
+      await open({ busy: true });
+      posted = [];
+      fireEvent.click(byId('chat.queue-button')[0] as HTMLElement);
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.send.command, sessionID: 'ses_a' },
+      ]);
+      expect(WEBVIEW_ACTIONS.send.elements).toContain('chat.queue-button');
+    });
+
+    it.each([
+      ['0', 0],
+      ['1', 1],
+      ['30', 30],
+      ['1000', 1000],
+    ])(
+      '%s queued messages: the draft goes to the queue (a send of the webview)',
+      async (_, count) => {
+        await open({
+          busy: true,
+          ...(count > 0
+            ? { queue: queued(Math.min(count, 100)), moreQueued: Math.max(0, count - 100) }
+            : {}),
+        });
+        expect(buttons()).toEqual(['chat.queue-button', 'chat.stop']);
+        typed('next one');
+        posted = [];
+        await host(sendRun);
+        expect(sent()).toEqual([{ type: 'send', sessionID: 'ses_a', text: 'next one' }]);
+      },
+    );
+
+    it('an empty draft is not queued, and says nothing new', async () => {
+      await open({ busy: true });
+      typed('   ');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+    });
+
+    it('a draft too long to queue is not posted: the hint above the box says why', async () => {
+      await open({ busy: true });
+      typed('x'.repeat(MAX_PROMPT_LENGTH + 1));
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+      expect(byId('chat.too-long')).toHaveLength(1);
+      // The longest draft that fits is queued.
+      typed('x'.repeat(MAX_PROMPT_LENGTH));
+      await host(sendRun);
+      expect(sent()).toHaveLength(1);
+      expect(byId('chat.too-long')).toHaveLength(0);
+    });
+
+    it('while messages are held and stopping, Queue asks first, as Send does', async () => {
+      await open({ held: true, queue: queued(2), busy: true, stopping: true });
+      typed('next');
+      posted = [];
+      await host(sendRun);
+      expect(sent()).toEqual([]);
+      expect(byId('chat.queue-held-step')).toHaveLength(1);
+    });
+
+    it('Send turns into Queue and Stop and back: the Stop button is the Send button, so the focus stays', async () => {
+      await open();
+      const send = byId('chat.send')[0] as HTMLElement;
+      send.focus();
+      await patch({ busy: true });
+      expect(byId('chat.stop')[0]).toBe(send);
+      expect(document.activeElement).toBe(send);
+    });
+  });
+
+  describe('German', () => {
+    it('says the buttons and the hints in German', async () => {
+      const de = await import('../../l10n/bundle.l10n.de.json');
+      const strings = chatStrings((key, ...args) =>
+        ((de.default as Record<string, string>)[key] ?? key).replace(
+          /\{(\d+)\}/g,
+          (_, index: string) => String(args[Number(index)]),
+        ),
+      );
+      await open({ busy: true }, strings);
+      expect(byId('chat.queue-button')[0]?.textContent).toBe('Einreihen');
+      expect(byId('chat.queue-button')[0]?.title).toBe('Einreihen (Eingabe)');
+      expect(field()?.getAttribute('placeholder')).toBe(
+        'Nachricht einreihen: Sie wird gesendet, sobald OpenCode fertig ist',
+      );
+      expect(byId('chat.provider-label')[0]?.textContent).toBe('Anbieter ');
+    });
+  });
+});

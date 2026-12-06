@@ -304,12 +304,17 @@ export function UsageIndicator({
       <span {...elementProps('chat.usage-tokens')} class={fill === undefined ? undefined : extra}>
         {tokensText}
       </span>
-      <span {...elementProps('chat.usage-separator')} class={extra} aria-hidden="true">
-        {' · '}
-      </span>
-      <span {...elementProps('chat.usage-cost')} class={extra}>
-        {costText}
-      </span>
+      {/* The cost only above 0 (issue 202); the tooltip and the hidden detail keep "Cost: $0.00". */}
+      {usage.cost > 0 && (
+        <>
+          <span {...elementProps('chat.usage-separator')} class={extra} aria-hidden="true">
+            {' · '}
+          </span>
+          <span {...elementProps('chat.usage-cost')} class={extra}>
+            {costText}
+          </span>
+        </>
+      )}
       {usage.context && (
         <>
           <span {...elementProps('chat.usage-separator')} class={extra} aria-hidden="true">
