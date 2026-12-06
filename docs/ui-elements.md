@@ -498,6 +498,10 @@ The approval mode picker of the input toolbar with its list open, in a session t
 | `chat.approval-option-text` | Option text | approval mode option | the name and the description of the mode | – |
 | `chat.approval-option-label` | Option name | option text | "As configured" or "Unattended" | – |
 | `chat.approval-option-description` | Option description | option text | what the mode does: "You answer every request OpenCode is configured to ask about." or "Every request OpenCode asks about is approved once, automatically. Deny rules stay." | – |
+| `chat.grants` | Session grants | input controls, of a known session with grants | the session grants button; nothing while the chat and its subagents have no grant | – |
+| `chat.grants-button` | Session grants button | session grants | "1 session grant" or "N session grants" (from 1,000 grants "999+ session grants"), next to the approval mode picker; the number is that of the list it opens: the grants of this chat's session and of its subagent sessions, one per pattern. The tooltip says what it does. A click runs `opencode.approvals.show` for the chat's session (the saved approvals of the project and the session grants, where they are revoked). It shows only when the host sends a count of at least 1; the count follows every grant added or revoked | – |
+| `chat.grants-icon` | Grants icon | session grants button | the checklist (`checklist`), hidden from screen readers | – |
+| `chat.grants-text` | Grants text | session grants button | the count in words; cut with "…" before the toolbar overflows on a narrow editor | – |
 
 ### Completion popup
 
