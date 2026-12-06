@@ -134,21 +134,39 @@ const MAX_MENTION_LABEL_LENGTH = 4096;
 /** The key of a mention entry, as the host makes it. */
 const MENTION_KEY = new RegExp(`^[0-9a-z]{1,${String(MAX_MENTION_KEY_LENGTH)}}$`);
 
-/** A mention entry of the host (SPEC-CHAT-09, issue 169), a copy of its known fields; undefined if none. */
+/**
+ * A hidden character (control, bidi, zero-width, a Unicode tag of the U+E0000 block, a lone
+ * surrogate): the class of `HIDDEN` in permission.tsx and ui/safeText.ts.
+ */
+const HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * A mention entry of the host (SPEC-CHAT-09, issue 169), a copy of its known fields; undefined if
+ * none. A label with a hidden character is none of the host's (it drops them): accepting the entry
+ * would insert it into the message as it is. A description with one is left out; it is cut to
+ * `MAX_MENTION_DESCRIPTION_LENGTH` code points, never inside a surrogate pair.
+ */
 export function viewMentionOf(value: unknown): ViewMention | undefined {
   if (!isRecord(value)) return undefined;
   const { key, kind, label, description } = value;
   if (typeof key !== 'string' || !MENTION_KEY.test(key)) return undefined;
   if (kind !== 'file' && kind !== 'folder' && kind !== 'agent') return undefined;
-  if (typeof label !== 'string' || label === '' || label.length > MAX_MENTION_LABEL_LENGTH) {
+  if (
+    typeof label !== 'string' ||
+    label === '' ||
+    label.length > MAX_MENTION_LABEL_LENGTH ||
+    HIDDEN_CHARACTER.test(label)
+  ) {
     return undefined;
   }
-  return typeof description === 'string' && description !== ''
+  return typeof description === 'string' &&
+    description !== '' &&
+    !HIDDEN_CHARACTER.test(description)
     ? {
         key,
         kind,
         label,
-        description: description.slice(0, MAX_MENTION_DESCRIPTION_LENGTH),
+        description: [...description].slice(0, MAX_MENTION_DESCRIPTION_LENGTH).join(''),
       }
     : { key, kind, label };
 }

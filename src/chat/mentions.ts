@@ -15,12 +15,21 @@
 // untrusted, overview §3.4):
 // 1. Hidden: a path with a segment that starts with `.` (relative to its workspace folder).
 // 2. Excluded: `files.exclude` and `search.exclude` (the finder's entries; the index never has them).
+//    The patterns come from settings a cloned repository can bring, so they are matched with
+//    bounded work and capped (`globMatcher`).
 // 3. Ignored: the repository's ignore rules, asked of the Git extension (as the chips' badge,
-//    FR-CTX-07); an answer is kept until a `.gitignore` changes. Without Git, or after its time-out,
-//    nothing counts as ignored.
+//    FR-CTX-07); an answer is kept until a `.gitignore` changes. A path Git gives no answer for (not
+//    ready yet, no repository, its time-out, an error) counts as not ignored for that answer only;
+//    nothing is kept for it, so the next query asks again.
 // 4. Confined: the resolver of the clickable file paths (chat/files.ts) finds it in a workspace
 //    folder as a file or a folder, walked from the folder's real path, a link followed only to a
-//    target in a workspace folder. A file behind a link out of the workspace is never named.
+//    target in a workspace folder. A file behind a link out of the workspace is never named. A path
+//    behind a link in the workspace is judged by its target too: a target that is hidden, excluded
+//    or ignored (`notes.txt` -> `.env`, `cfg` -> `.git`) is not offered.
+// 5. Plain: a label or a subagent's name with a hidden character (bidi, zero-width, a Unicode tag;
+//    ui/safeText.ts `hasHidden`) is not offered: it could show as another name in the popup, or put
+//    text into the message that nobody sees. A subagent's description shows them as escapes.
+// One search runs per chat editor at a time; the newest query waits for it (`MentionSession`).
 // Subagents: the agents of `GET /api/agent` with mode `subagent` or `all`, not hidden (api/pickers.ts).
 //
 // The query is at most `MAX_MENTION_QUERY_LENGTH` characters (checks.ts drops a longer one; the
@@ -41,9 +50,17 @@ import {
   MAX_MENTION_RESULTS,
   type ViewMention,
 } from './protocol';
+import { escapeHidden, hasHidden } from '../ui/safeText';
+import type { CheckedPath } from './files';
 
 /** The index holds at most this many files; past it the finder of OpenCode answers. */
 export const MAX_INDEX_FILES = 50_000;
+
+/**
+ * How long the first query waits for the listing of the files (`findFiles`); past it the index is
+ * incomplete (the finder answers a typed query) until the listing comes.
+ */
+export const INDEX_LIST_TIMEOUT_MS = 10_000;
 
 /** Of the ranked matches, at most this many are filtered for one answer (and asked of the finder). */
 export const MAX_MENTION_CANDIDATES = 200;
@@ -82,13 +99,18 @@ export interface MentionHost {
   list(max: number): Promise<string[]>;
   /** Whether `files.exclude` or `search.exclude` hide a path relative to its workspace folder. */
   excluded(relative: string): boolean;
-  /** Of `paths`, those the repository's ignore rules match; none without Git. */
-  ignored(paths: readonly string[]): Promise<Set<string>>;
   /**
-   * The check of one answer: the checked path if the resolver finds it in a workspace folder as
-   * `kind` (chat/files.ts). A new one per answer, so its cache lasts one answer.
+   * The answers of the repository's ignore rules: for each of `paths` Git answered for, whether
+   * they match it. A path without an answer (Git not ready, no repository, its time-out, an error)
+   * is missing: unknown, not "not ignored".
    */
-  checker(): (path: string, kind: 'file' | 'folder') => Promise<string | undefined>;
+  ignored(paths: readonly string[]): Promise<ReadonlyMap<string, boolean>>;
+  /**
+   * The check of one answer: the checked path, and the target its links lead to, if the resolver
+   * finds it in a workspace folder as `kind` (chat/files.ts). A new one per answer, so its cache
+   * lasts one answer.
+   */
+  checker(): (path: string, kind: 'file' | 'folder') => Promise<CheckedPath | undefined>;
   /**
    * OpenCode's finder: up to `limit` files and folders for `query`, as file system paths, best
    * first; undefined when it cannot answer (not connected, an error).
@@ -190,70 +212,209 @@ export function rank<T>(
   return best.map((ranked) => ranked.item);
 }
 
+/** At most this many exclude patterns are read (`files.exclude` and `search.exclude` together). */
+export const MAX_EXCLUDE_PATTERNS = 100;
+
+/** An exclude pattern longer than this (characters) hides nothing. */
+export const MAX_EXCLUDE_PATTERN_LENGTH = 256;
+
+/** An exclude pattern whose braces make more alternatives than this hides nothing. */
+export const MAX_GLOB_ALTERNATIVES = 32;
+
+/** One character of a segment pattern: itself, `?`, or `[...]`. */
+type GlobChar =
+  | { kind: 'char'; char: string }
+  | { kind: 'any' }
+  | { kind: 'class'; negated: boolean; ranges: [string, string][] };
+
+/** A segment pattern: its characters, `*` (a run of `*` is one) as `star`. */
+type GlobToken = GlobChar | { kind: 'star' };
+
+/** One segment of a glob: `**` (any number of segments), a plain name, or a pattern. */
+type GlobSegment =
+  { kind: 'globstar' } | { kind: 'name'; name: string } | { kind: 'tokens'; tokens: GlobToken[] };
+
+/**
+ * The alternatives of a glob's braces (`{a,b}c` is `ac` and `bc`, nested braces too); undefined for
+ * an open brace or more than `MAX_GLOB_ALTERNATIVES` alternatives. Each step replaces one text by
+ * its alternatives, so the count only grows: past the cap it stops.
+ */
+export function braceAlternatives(glob: string): string[] | undefined {
+  const done: string[] = [];
+  const todo = [glob];
+  while (todo.length > 0) {
+    const text = todo.pop() as string;
+    let open = -1;
+    let depth = 0;
+    const commas: number[] = [];
+    let close = -1;
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index];
+      if (char === '{') {
+        if (depth === 0) open = index;
+        depth++;
+      } else if (char === '}' && depth > 0) {
+        depth--;
+        if (depth === 0) {
+          close = index;
+          break;
+        }
+      } else if (char === ',' && depth === 1) commas.push(index);
+    }
+    if (depth > 0) return undefined;
+    if (close < 0) {
+      done.push(text);
+      continue;
+    }
+    const before = text.slice(0, open);
+    const after = text.slice(close + 1);
+    const bounds = [open, ...commas, close];
+    for (let part = 0; part + 1 < bounds.length; part++) {
+      todo.push(`${before}${text.slice((bounds[part] as number) + 1, bounds[part + 1])}${after}`);
+    }
+    if (done.length + todo.length > MAX_GLOB_ALTERNATIVES) return undefined;
+  }
+  return done;
+}
+
+/** The tokens of one segment pattern (no `/`, no braces). */
+function segmentTokens(segment: string): GlobToken[] {
+  const tokens: GlobToken[] = [];
+  for (let index = 0; index < segment.length; index++) {
+    const char = segment[index] as string;
+    if (char === '*') {
+      if (tokens.at(-1)?.kind !== 'star') tokens.push({ kind: 'star' });
+    } else if (char === '?') tokens.push({ kind: 'any' });
+    else if (char === '[' && segment.indexOf(']', index + 1) > index) {
+      const close = segment.indexOf(']', index + 1);
+      let body = segment.slice(index + 1, close);
+      const negated = body.startsWith('!') || body.startsWith('^');
+      if (negated) body = body.slice(1);
+      const ranges: [string, string][] = [];
+      for (let at = 0; at < body.length; at++) {
+        const from = body[at] as string;
+        if (body[at + 1] === '-' && at + 2 < body.length) {
+          ranges.push([from, body[at + 2] as string]);
+          at += 2;
+        } else ranges.push([from, from]);
+      }
+      tokens.push({ kind: 'class', negated, ranges });
+      index = close;
+    } else tokens.push({ kind: 'char', char });
+  }
+  return tokens;
+}
+
+/** One alternative of a glob as its segments; `**` alone in a segment is any number of them. */
+function globSegments(glob: string): GlobSegment[] {
+  return segments(glob).map((segment): GlobSegment => {
+    if (segment === '**') return { kind: 'globstar' };
+    const tokens = segmentTokens(segment);
+    return tokens.every((token) => token.kind === 'char')
+      ? { kind: 'name', name: segment }
+      : { kind: 'tokens', tokens };
+  });
+}
+
+/** Whether one character token matches `char`. */
+function charMatches(token: GlobChar, char: string): boolean {
+  if (token.kind === 'any') return true;
+  if (token.kind === 'char') return token.char === char;
+  const inside = token.ranges.some(([from, to]) => from <= char && char <= to);
+  return inside !== token.negated;
+}
+
+/**
+ * Whether a segment pattern matches a whole name: one pass with one way back to the last `*`, so
+ * the work is at most the length of the name times the length of the pattern, never more (no
+ * backtracking over several `*`, which made `*a*a*a…c` take exponential time as a RegExp).
+ */
+function segmentMatches(tokens: readonly GlobToken[], name: string): boolean {
+  let token = 0;
+  let at = 0;
+  let star = -1;
+  let starAt = 0;
+  while (at < name.length) {
+    const current = tokens[token];
+    if (
+      current !== undefined &&
+      current.kind !== 'star' &&
+      charMatches(current, name[at] as string)
+    ) {
+      token++;
+      at++;
+    } else if (current?.kind === 'star') {
+      star = token++;
+      starAt = at;
+    } else if (star >= 0) {
+      token = star + 1;
+      at = ++starAt;
+    } else return false;
+  }
+  while (tokens[token]?.kind === 'star') token++;
+  return token === tokens.length;
+}
+
+/**
+ * Whether a glob's segments match the first segments of a path (one or more): one pass over the
+ * path's segments with the set of places in the glob reached so far, so the work is at most the
+ * path's segments times the glob's (each match bounded as above).
+ */
+function prefixMatches(glob: readonly GlobSegment[], parts: readonly string[]): boolean {
+  const size = glob.length;
+  const close = (reached: Uint8Array) => {
+    for (let place = 0; place < size; place++) {
+      if (reached[place] === 1 && glob[place]?.kind === 'globstar') reached[place + 1] = 1;
+    }
+  };
+  let reached = new Uint8Array(size + 1);
+  reached[0] = 1;
+  close(reached);
+  for (const part of parts) {
+    const next = new Uint8Array(size + 1);
+    let any = false;
+    for (let place = 0; place < size; place++) {
+      if (reached[place] !== 1) continue;
+      const segment = glob[place] as GlobSegment;
+      if (segment.kind === 'globstar') next[place] = 1;
+      else if (
+        segment.kind === 'name' ? segment.name === part : segmentMatches(segment.tokens, part)
+      ) {
+        next[place + 1] = 1;
+      } else continue;
+      any = true;
+    }
+    if (!any) return false;
+    close(next);
+    if (next[size] === 1) return true;
+    reached = next;
+  }
+  return false;
+}
+
 /**
  * Glob patterns as `files.exclude` writes them, as one test of a path relative to its workspace
  * folder (`/` between segments): `**`, `*`, `?`, `{a,b}` and `[...]`. A pattern hides the paths it
- * matches and everything below them. A pattern this cannot read hides nothing.
+ * matches and everything below them. A pattern this cannot read (an open brace) hides nothing.
+ *
+ * The patterns come from the workspace's settings, which a cloned repository can bring
+ * (`.vscode/settings.json`), so the test does bounded work whatever they are: no RegExp, matched one
+ * segment at a time (see `segmentMatches`); at most `MAX_EXCLUDE_PATTERNS` patterns of at most
+ * `MAX_EXCLUDE_PATTERN_LENGTH` characters and `MAX_GLOB_ALTERNATIVES` alternatives each. Past the
+ * caps a pattern hides nothing: the filter is the user's convenience, the hidden, ignored and
+ * confined rules do not depend on it.
  */
 export function globMatcher(patterns: readonly string[]): (relative: string) => boolean {
-  const tests = patterns.flatMap((pattern) => {
-    const source = globSource(pattern.replace(/\\/g, '/').replace(/^\.\//, ''));
-    if (source === undefined) return [];
-    try {
-      return [new RegExp(`^${source}$`)];
-    } catch {
-      return [];
-    }
+  const globs = patterns.slice(0, MAX_EXCLUDE_PATTERNS).flatMap((pattern) => {
+    if (pattern.length > MAX_EXCLUDE_PATTERN_LENGTH) return [];
+    const alternatives = braceAlternatives(pattern.replace(/\\/g, '/').replace(/^\.\//, ''));
+    return (alternatives ?? []).map(globSegments).filter((glob) => glob.length > 0);
   });
-  if (tests.length === 0) return () => false;
+  if (globs.length === 0) return () => false;
   return (relative) => {
     const parts = segments(relative);
-    for (let end = 1; end <= parts.length; end++) {
-      const prefix = parts.slice(0, end).join('/');
-      if (tests.some((test) => test.test(prefix))) return true;
-    }
-    return false;
+    return parts.length > 0 && globs.some((glob) => prefixMatches(glob, parts));
   };
-}
-
-/** The regular expression of one glob, or undefined for one it cannot read (an open brace). */
-function globSource(glob: string): string | undefined {
-  let source = '';
-  let braces = 0;
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index] as string;
-    if (char === '*') {
-      if (glob[index + 1] === '*') {
-        // `**/` is any number of folders, `**` at the end anything.
-        if (glob[index + 2] === '/') {
-          source += '(?:.*/)?';
-          index += 2;
-        } else {
-          source += '.*';
-          index += 1;
-        }
-      } else source += '[^/]*';
-    } else if (char === '?') source += '[^/]';
-    else if (char === '{') {
-      braces++;
-      source += '(?:';
-    } else if (char === '}' && braces > 0) {
-      braces--;
-      source += ')';
-    } else if (char === ',' && braces > 0) source += '|';
-    else if (char === '[') {
-      const close = glob.indexOf(']', index + 1);
-      if (close < 0) {
-        source += '\\[';
-        continue;
-      }
-      let body = glob.slice(index + 1, close);
-      if (body.startsWith('!')) body = `^${body.slice(1)}`;
-      source += `[${body.replace(/[\\\]]/g, '\\$&')}]`;
-      index = close;
-    } else source += char.replace(/[.+^$()|\\\]}]/g, '\\$&');
-  }
-  return braces === 0 ? source : undefined;
 }
 
 /** A file or folder of the index or the finder, with what the popup shows and matches. */
@@ -270,19 +431,22 @@ interface PathEntry {
 export class MentionIndex {
   /** Path to label, in the order found. */
   private files = new Map<string, string>();
+  /** Each folder the files are in, with the number of files below it (a deleted folder's scan). */
+  private folderFiles = new Map<string, number>();
   /** The folders the files are in, derived on demand. */
   private folderCache: PathEntry[] | undefined;
-  /** More files than `MAX_INDEX_FILES`: the index is incomplete. */
+  /** More files than `MAX_INDEX_FILES`, or a listing that took too long: the index is incomplete. */
   private capped = false;
   private building: Promise<void> | undefined;
   /** Raised on every reset, so a build that a reset overtook is dropped. */
   private generation = 0;
-  /** The ignore rules' answers per path, until a `.gitignore` changes. */
+  /** The ignore rules' answers per path, until a `.gitignore` changes. Unknown ones are not kept. */
   private readonly ignoreCache = new Map<string, boolean>();
 
   constructor(
     private readonly host: MentionHost,
     private readonly max = MAX_INDEX_FILES,
+    private readonly listTimeoutMs = INDEX_LIST_TIMEOUT_MS,
   ) {}
 
   /** Whether the index holds fewer files than the workspace has (built, past its cap). */
@@ -309,19 +473,27 @@ export class MentionIndex {
     );
   }
 
-  /** What the popup shows: relative to the workspace folder, its name first in a multi-root one. */
+  /**
+   * What the popup shows: relative to the workspace folder, its name first in a multi-root one.
+   * Undefined outside the workspace folders, and for a name with a hidden character (rule 5).
+   */
   private labelOf(path: string): string | undefined {
     const place = this.placeOf(path);
     if (!place) return undefined;
-    return this.host.folders().length > 1
-      ? `${place.folder.name}/${place.relative}`
-      : place.relative;
+    const label =
+      this.host.folders().length > 1 ? `${place.folder.name}/${place.relative}` : place.relative;
+    return hasHidden(label) ? undefined : label;
+  }
+
+  /** Rules 1 and 2 for a path relative to its workspace folder. */
+  private hiddenRelative(relative: string): boolean {
+    return isHiddenPath(relative) || this.host.excluded(relative);
   }
 
   /** Rules 1 and 2: hidden or excluded (by its path relative to its workspace folder). */
   private hidden(path: string): boolean {
     const place = this.placeOf(path);
-    return !place || isHiddenPath(place.relative) || this.host.excluded(place.relative);
+    return !place || this.hiddenRelative(place.relative);
   }
 
   /** Builds the index if it has none. */
@@ -330,10 +502,33 @@ export class MentionIndex {
     return this.building;
   }
 
+  /**
+   * Lists the files. A listing that takes longer than `listTimeoutMs` (`findFiles` that hangs) ends
+   * the wait: the index is incomplete meanwhile (the finder answers a typed query), and takes the
+   * listing if it comes later.
+   */
   private async build(): Promise<void> {
     const generation = this.generation;
-    const found = await this.host.list(this.max + 1).catch(() => [] as string[]);
+    const listing = this.host.list(this.max + 1).catch(() => [] as string[]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), this.listTimeoutMs);
+    });
+    const found = await Promise.race([listing, late]);
+    clearTimeout(timer);
     if (generation !== this.generation) return;
+    if (found === undefined) {
+      this.capped = true;
+      void listing.then((files) => {
+        if (generation === this.generation) this.fill(files);
+      });
+      return;
+    }
+    this.fill(found);
+  }
+
+  /** The index of a listing (rules 1, 2 and 5). */
+  private fill(found: readonly string[]): void {
     const files = new Map<string, string>();
     for (const path of found) {
       if (files.size >= this.max) break;
@@ -342,8 +537,24 @@ export class MentionIndex {
       if (label !== undefined) files.set(path, label);
     }
     this.files = files;
+    this.folderFiles = new Map();
+    for (const path of files.keys()) this.count(path, 1);
     this.capped = found.length > this.max;
     this.folderCache = undefined;
+  }
+
+  /** Counts a file in (or out of) the folders above it, up to its workspace folder. */
+  private count(path: string, change: 1 | -1): void {
+    const roots = new Set(this.host.folders().map((folder) => folder.path));
+    let dir = nodePath.dirname(path);
+    while (!roots.has(dir)) {
+      const left = (this.folderFiles.get(dir) ?? 0) + change;
+      if (left > 0) this.folderFiles.set(dir, left);
+      else this.folderFiles.delete(dir);
+      const parent = nodePath.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
   }
 
   /** The workspace changed (folders, settings): the next query builds the index again. */
@@ -351,6 +562,7 @@ export class MentionIndex {
     this.generation++;
     this.building = undefined;
     this.files = new Map();
+    this.folderFiles = new Map();
     this.folderCache = undefined;
     this.capped = false;
     this.ignoreCache.clear();
@@ -365,6 +577,7 @@ export class MentionIndex {
   async created(path: string, isFile: () => Promise<boolean>): Promise<void> {
     if (!this.building || this.capped || this.files.has(path) || this.hidden(path)) return;
     if (!(await isFile().catch(() => false))) return;
+    if (this.files.has(path)) return;
     if (this.files.size >= this.max) {
       this.capped = true;
       return;
@@ -372,45 +585,51 @@ export class MentionIndex {
     const label = this.labelOf(path);
     if (label === undefined) return;
     this.files.set(path, label);
+    this.count(path, 1);
     this.folderCache = undefined;
   }
 
-  /** The watcher saw a file or folder go: it and everything below it leave the index. */
+  /**
+   * The watcher saw a file or folder go: it and everything below it leave the index. A file of the
+   * index or a path it does not know costs one lookup; only a folder the files are in is scanned.
+   */
   deleted(path: string): void {
     if (!this.building) return;
-    let changed = this.files.delete(path);
-    const below = path.endsWith(nodePath.sep) ? path : `${path}${nodePath.sep}`;
-    for (const file of this.files.keys()) {
-      if (file.startsWith(below)) changed = this.files.delete(file) || changed;
-    }
-    if (changed) this.folderCache = undefined;
     this.ignoreCache.delete(path);
+    if (this.files.delete(path)) {
+      this.count(path, -1);
+      this.folderCache = undefined;
+      return;
+    }
+    if (!this.folderFiles.has(path)) return;
+    const below = path.endsWith(nodePath.sep) ? path : `${path}${nodePath.sep}`;
+    for (const file of [...this.files.keys()]) {
+      if (!file.startsWith(below)) continue;
+      this.files.delete(file);
+      this.count(file, -1);
+    }
+    this.folderFiles.delete(path);
+    this.folderCache = undefined;
   }
 
   /** The files and the folders they are in (not the workspace folders themselves). */
   private entries(): PathEntry[] {
     if (!this.folderCache) {
-      const roots = new Set(this.host.folders().map((folder) => folder.path));
-      const folders = new Map<string, PathEntry>();
-      for (const path of this.files.keys()) {
-        let dir = nodePath.dirname(path);
-        while (!roots.has(dir) && !folders.has(dir)) {
-          const label = this.labelOf(dir);
-          if (label === undefined || label === '') break;
-          folders.set(dir, { kind: 'folder', path: dir, label: `${label}/` });
-          const parent = nodePath.dirname(dir);
-          if (parent === dir) break;
-          dir = parent;
+      const folders: PathEntry[] = [];
+      for (const dir of this.folderFiles.keys()) {
+        const label = this.labelOf(dir);
+        if (label !== undefined && label !== '') {
+          folders.push({ kind: 'folder', path: dir, label: `${label}/` });
         }
       }
-      this.folderCache = [...folders.values()];
+      this.folderCache = folders;
     }
     const files: PathEntry[] = [];
     for (const [path, label] of this.files) files.push({ kind: 'file', path, label });
     return [...this.folderCache, ...files];
   }
 
-  /** The finder's answer as entries; hidden and excluded ones dropped (rules 1 and 2). */
+  /** The finder's answer as entries; hidden and excluded ones dropped (rules 1, 2 and 5). */
   private async found(query: string, signal: AbortSignal): Promise<PathEntry[] | undefined> {
     const found = await this.host
       .find(query, MAX_MENTION_CANDIDATES, signal)
@@ -426,33 +645,56 @@ export class MentionIndex {
     return entries;
   }
 
-  /** Rule 3: drops what the ignore rules match; asks only for paths not asked before. */
-  private async withoutIgnored(entries: readonly PathEntry[]): Promise<PathEntry[]> {
-    const unknown = entries
-      .map((entry) => entry.path)
-      .filter((path) => !this.ignoreCache.has(path));
+  /**
+   * Rule 3: the paths of `paths` the ignore rules match, asking only for those without a kept
+   * answer. A path Git gave no answer for (not ready, no repository, its time-out, an error) counts
+   * as not ignored for this answer and is not kept, so the next query asks again.
+   */
+  private async ignoredOf(paths: readonly string[]): Promise<Set<string>> {
+    const unknown = [...new Set(paths)].filter((path) => !this.ignoreCache.has(path));
+    let answers: ReadonlyMap<string, boolean> = new Map();
     if (unknown.length > 0) {
-      const ignored = await this.host.ignored(unknown).catch(() => undefined);
-      // No answer (no Git, its time-out): nothing counts as ignored, and it is asked again.
-      if (ignored) for (const path of unknown) this.ignoreCache.set(path, ignored.has(path));
+      answers = await this.host.ignored(unknown).catch(() => new Map<string, boolean>());
+      for (const [path, ignored] of answers) {
+        if (unknown.includes(path)) this.ignoreCache.set(path, ignored);
+      }
     }
-    return entries.filter((entry) => this.ignoreCache.get(entry.path) !== true);
+    return new Set(
+      paths.filter((path) => (this.ignoreCache.get(path) ?? answers.get(path)) === true),
+    );
   }
 
-  /** Rule 4: the first `max` entries the resolver finds in a workspace folder, in order. */
-  private async confined(entries: readonly PathEntry[], max: number): Promise<PathEntry[]> {
+  /**
+   * Rules 4 and 3 again: the first `max` entries the resolver finds in a workspace folder, in order.
+   * One behind a link is judged by the link and by its target too: a target that is hidden,
+   * excluded or ignored (`notes.txt` -> `.env`, `cfg` -> `.git`) is not offered.
+   */
+  private async confined(
+    entries: readonly PathEntry[],
+    max: number,
+    signal: AbortSignal,
+  ): Promise<PathEntry[]> {
     const kept: PathEntry[] = [];
     const check = this.host.checker();
     let at = 0;
     while (at < entries.length && kept.length < max) {
+      if (signal.aborted) return [];
       // As many as are still wanted at once; a refused one makes room for the next.
       const slice = entries.slice(at, at + max - kept.length);
       at += slice.length;
       const checked = await Promise.all(
         slice.map((entry) => check(entry.path, entry.kind).catch(() => undefined)),
       );
+      if (signal.aborted) return [];
+      const linked = checked.flatMap((found) =>
+        found !== undefined && found.target !== found.path ? [found.target] : [],
+      );
+      const ignored = linked.length > 0 ? await this.ignoredOf(linked) : new Set<string>();
       slice.forEach((entry, index) => {
-        if (checked[index] !== undefined) kept.push(entry);
+        const found = checked[index];
+        if (found === undefined || this.hiddenRelative(found.targetRelative)) return;
+        if (found.target !== found.path && ignored.has(found.target)) return;
+        kept.push(entry);
       });
     }
     return kept;
@@ -461,21 +703,28 @@ export class MentionIndex {
   /**
    * The answer for `query`: at most `MAX_MENTION_RESULTS` targets, the files and folders first,
    * then the subagents. A query longer than `MAX_MENTION_QUERY_LENGTH` is cut (checks.ts refuses it
-   * before it gets here).
+   * before it gets here). An aborted search stops before each step that asks Git or the file system.
    */
   async search(raw: string, signal: AbortSignal): Promise<MentionTarget[]> {
     const query = raw.slice(0, MAX_MENTION_QUERY_LENGTH);
     await this.ensure();
     if (signal.aborted) return [];
-    const agents = rank(this.host.subagents(), (agent) => agent.name, query, MAX_MENTION_RESULTS);
+    const agents = rank(
+      this.host.subagents().filter((agent) => !hasHidden(agent.name)),
+      (agent) => agent.name,
+      query,
+      MAX_MENTION_RESULTS,
+    );
     const wanted = MAX_MENTION_RESULTS - Math.min(agents.length, MIN_GROUP_RESULTS);
     const fromFinder = this.capped && query !== '' ? await this.found(query, signal) : undefined;
     if (signal.aborted) return [];
     const candidates =
       fromFinder ?? rank(this.entries(), (entry) => entry.label, query, MAX_MENTION_CANDIDATES);
-    const allowed = await this.withoutIgnored(candidates);
     if (signal.aborted) return [];
-    const files = await this.confined(allowed, wanted);
+    const ignored = await this.ignoredOf(candidates.map((entry) => entry.path));
+    if (signal.aborted) return [];
+    const allowed = candidates.filter((entry) => !ignored.has(entry.path));
+    const files = await this.confined(allowed, wanted, signal);
     if (signal.aborted) return [];
     const taken = agents.slice(0, MAX_MENTION_RESULTS - files.length);
     return [
@@ -489,7 +738,10 @@ export class MentionIndex {
   }
 }
 
-/** What the webview gets of a target: its key, its kind and its label. */
+/**
+ * What the webview gets of a target: its key, its kind and its label; a subagent's description cut,
+ * with its hidden characters as escapes (`\u{202E}`), so it cannot reorder or hide text in the popup.
+ */
 export function viewMention(target: MentionTarget, key: string): ViewMention {
   if (target.kind !== 'agent') return { key, kind: target.kind, label: target.label };
   const description = target.description?.trim();
@@ -498,32 +750,71 @@ export function viewMention(target: MentionTarget, key: string): ViewMention {
         key,
         kind: 'agent',
         label: target.name,
-        description: cut(description, MAX_MENTION_DESCRIPTION_LENGTH),
+        description: cut(
+          [...description].map(escapeHidden).join(''),
+          MAX_MENTION_DESCRIPTION_LENGTH,
+        ),
       }
     : { key, kind: 'agent', label: target.name };
+}
+
+/** A query that waits for the search before it, and how its asker gets the answer. */
+interface WaitingQuery {
+  seq: number;
+  query: string;
+  search: (query: string, signal: AbortSignal) => Promise<MentionTarget[]>;
+  answer: (entries: ViewMention[] | undefined) => void;
 }
 
 /**
  * The @-mentions of one chat editor: its newest query, and what the newest answers offered, by key,
  * so a pick names an entry, never a path. A query that a newer one overtook gets no answer.
+ *
+ * One search runs at a time (like `resolvePaths`): a query that comes while one runs aborts it and
+ * waits; a newer one takes its place (the newest wins). A flood of queries runs at most two
+ * searches, the one running and the newest.
  */
 export class MentionSession {
   private latest = -1;
   private abort: AbortController | undefined;
+  private running = false;
+  private waiting: WaitingQuery | undefined;
   private readonly offers = new Map<number, Map<string, MentionTarget>>();
 
   /**
    * Answers query `seq` with `search`, or undefined if a newer query came meanwhile (or this one is
    * not newer than the last).
    */
-  async query(
+  query(
     seq: number,
     query: string,
     search: (query: string, signal: AbortSignal) => Promise<MentionTarget[]>,
   ): Promise<ViewMention[] | undefined> {
-    if (seq <= this.latest) return undefined;
+    if (seq <= this.latest) return Promise.resolve(undefined);
     this.latest = seq;
     this.abort?.abort();
+    this.waiting?.answer(undefined);
+    return new Promise((answer) => {
+      this.waiting = { seq, query, search, answer };
+      this.next();
+    });
+  }
+
+  /** Runs the waiting query once no search runs. */
+  private next(): void {
+    const waiting = this.waiting;
+    if (this.running || !waiting) return;
+    this.waiting = undefined;
+    this.running = true;
+    void this.run(waiting)
+      .then(waiting.answer, () => waiting.answer(undefined))
+      .finally(() => {
+        this.running = false;
+        this.next();
+      });
+  }
+
+  private async run({ seq, query, search }: WaitingQuery): Promise<ViewMention[] | undefined> {
     const abort = new AbortController();
     this.abort = abort;
     let targets: MentionTarget[];
@@ -532,8 +823,8 @@ export class MentionSession {
     } catch {
       targets = [];
     }
+    if (this.abort === abort) this.abort = undefined;
     if (seq !== this.latest || abort.signal.aborted) return undefined;
-    this.abort = undefined;
     const offered = new Map<string, MentionTarget>();
     const entries = targets.slice(0, MAX_MENTION_RESULTS).map((target, index) => {
       const key = index.toString(36);
@@ -562,10 +853,12 @@ export class MentionSession {
     this.latest = -1;
   }
 
-  /** The chat editor closed: a search on its way is dropped. */
+  /** The chat editor closed: a search on its way is dropped, a waiting query gets no answer. */
   dispose(): void {
     this.abort?.abort();
     this.abort = undefined;
+    this.waiting?.answer(undefined);
+    this.waiting = undefined;
     this.offers.clear();
   }
 }

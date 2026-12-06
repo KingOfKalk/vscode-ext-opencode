@@ -107,7 +107,7 @@ export function contextHost(): ContextHost {
   return {
     check: (path, kind) => {
       resolver ??= new FileResolver({ folders: workspaceFolders() });
-      return resolver.check(path, kind);
+      return resolver.locate(path, kind);
     },
     size: async (path) => (await stat(path)).size,
     entries: async (path, max) => {
@@ -160,11 +160,14 @@ interface GitExtension {
 }
 
 /**
- * The answers of the Git extension's `Repository.checkIgnore` for `paths`, by repository. A folder
- * is asked by its path as it is: `git check-ignore` looks up whether it is a folder itself, so a rule
- * for folders only (`build/`) matches it.
+ * The answers of the Git extension's `Repository.checkIgnore` for `paths`, by repository: the
+ * paths asked and the set it named, or undefined where it failed. A path no repository holds (none,
+ * or not opened yet) is in no answer. A folder is asked by its path as it is: `git check-ignore`
+ * looks up whether it is a folder itself, so a rule for folders only (`build/`) matches it.
  */
-async function askGit(paths: readonly string[]): Promise<Set<string>[]> {
+async function askGit(
+  paths: readonly string[],
+): Promise<{ asked: string[]; ignored: Set<string> | undefined }[]> {
   const extension = vscode.extensions.getExtension<GitExtension>('vscode.git');
   if (!extension) return [];
   const exports = extension.isActive ? extension.exports : await extension.activate();
@@ -175,52 +178,77 @@ async function askGit(paths: readonly string[]): Promise<Set<string>[]> {
     if (repository) byRepository.set(repository, [...(byRepository.get(repository) ?? []), path]);
   }
   return Promise.all(
-    [...byRepository].map(([repository, list]) =>
-      repository.checkIgnore(list).catch(() => new Set<string>()),
-    ),
+    [...byRepository].map(async ([repository, asked]) => ({
+      asked,
+      ignored: await repository.checkIgnore(asked).catch(() => undefined),
+    })),
   );
 }
 
 /**
- * The paths the repository's ignore rules match (FR-CTX-07), asked of the built-in Git extension.
- * Without it, outside a repository, on an error or after `IGNORE_CHECK_TIMEOUT_MS` (activating the
- * extension and finding the repositories included): none. No `git` process of our own: the Git
- * extension honours Workspace Trust, and a `git` run in an untrusted repository can run its
- * configured commands.
+ * What the repository's ignore rules say of `paths` (FR-CTX-07), asked of the built-in Git
+ * extension: for each path it answered for, whether they match it. A path without an answer is
+ * missing, which means unknown: no Git extension, no repository (or not opened yet), an error, or
+ * no answer within `IGNORE_CHECK_TIMEOUT_MS` (activating the extension and finding the repositories
+ * included). No `git` process of our own: the Git extension honours Workspace Trust, and a `git` run
+ * in an untrusted repository can run its configured commands.
  */
-export async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
-  const found = new Set<string>();
-  if (paths.length === 0) return found;
+export async function ignoreStatus(paths: readonly string[]): Promise<Map<string, boolean>> {
+  const status = new Map<string, boolean>();
+  if (paths.length === 0) return status;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<Set<string>[]>((resolve) => {
-    timer = setTimeout(() => resolve([]), IGNORE_CHECK_TIMEOUT_MS);
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), IGNORE_CHECK_TIMEOUT_MS);
   });
   try {
     const answers = await Promise.race([askGit(paths), timeout]);
-    for (const answer of answers) {
-      for (const path of answer) {
-        const asked = paths.find((each) => samePath(each, path));
-        if (asked !== undefined) found.add(asked);
+    for (const { asked, ignored } of answers ?? []) {
+      if (!ignored) continue;
+      const named = [...ignored];
+      for (const path of asked) {
+        status.set(
+          path,
+          named.some((each) => samePath(each, path)),
+        );
       }
     }
   } catch {
-    // No ignore check: the chips go without the badge.
+    // No answer: every path stays unknown.
   } finally {
     clearTimeout(timer);
   }
-  return found;
+  return status;
 }
 
-/** Sets `ignored` on the items whose file or folder the ignore rules match (FR-CTX-07). */
-async function markIgnored(items: ContextItem[]): Promise<ContextItem[]> {
-  const paths = items.map((item) => (item.kind === 'agent' ? undefined : pathOfFileUri(item.uri)));
-  const ignored = await ignoredPaths(paths.filter((path): path is string => path !== undefined));
-  if (ignored.size === 0) return items;
-  return items.map((item, index) => {
+/**
+ * The paths the repository's ignore rules match (FR-CTX-07); an unknown one counts as not ignored:
+ * the chips' badge then goes without it (`ignoreStatus`).
+ */
+export async function ignoredPaths(paths: readonly string[]): Promise<Set<string>> {
+  const status = await ignoreStatus(paths);
+  return new Set(paths.filter((path) => status.get(path) === true));
+}
+
+/**
+ * Sets `ignored` on the items whose file or folder the ignore rules match (FR-CTX-07), or whose
+ * target does when a link in the path leads elsewhere (#169: `notes.txt` -> `.env`).
+ */
+async function markIgnored(
+  checked: readonly { item: ContextItem; target?: string }[],
+): Promise<ContextItem[]> {
+  const paths = checked.map(({ item }) =>
+    item.kind === 'agent' ? undefined : pathOfFileUri(item.uri),
+  );
+  const asked = [...paths, ...checked.map(({ target }) => target)].filter(
+    (path): path is string => path !== undefined,
+  );
+  const ignored = await ignoredPaths([...new Set(asked)]);
+  if (ignored.size === 0) return checked.map(({ item }) => item);
+  return checked.map(({ item, target }, index) => {
     const path = paths[index];
-    return item.kind !== 'agent' && path !== undefined && ignored.has(path)
-      ? { ...item, ignored: true }
-      : item;
+    const matched =
+      (path !== undefined && ignored.has(path)) || (target !== undefined && ignored.has(target));
+    return item.kind !== 'agent' && matched ? { ...item, ignored: true } : item;
   });
 }
 
@@ -238,7 +266,7 @@ async function deliver(
   const checked = await Promise.all(
     candidates.slice(0, MAX_CONTEXT_ITEMS).map((candidate) => contextItemFor(candidate, host)),
   );
-  const items = await markIgnored(checked.flatMap((result) => (result.ok ? [result.item] : [])));
+  const items = await markIgnored(checked.flatMap((result) => (result.ok ? [result] : [])));
   const errors = checked.flatMap((result) => (result.ok ? [] : [result.error]));
   const cut = Math.max(0, candidates.length - MAX_CONTEXT_ITEMS);
   deps.logger.debug(

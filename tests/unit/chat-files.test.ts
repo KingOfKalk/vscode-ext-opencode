@@ -10,6 +10,7 @@ import {
   type FileKind,
   FileResolver,
   type FileSystem,
+  inGitFolder,
   isDeviceName,
   isInside,
   NODE_FILE_SYSTEM,
@@ -291,6 +292,75 @@ describe('which path is a file in a workspace folder (SPEC-CHAT-12)', () => {
       );
       expect(await resolver.check(outside, 'folder')).toBe(outside);
     });
+  });
+
+  it('locate names where the links on the way lead (#169): a file, a folder, a link in a link', async () => {
+    mkdirSync(path.join(work, '.git'));
+    writeFileSync(path.join(work, '.git', 'config'), '[remote]\n');
+    symlinkSync(path.join(work, '.env'), path.join(work, 'notes.txt'));
+    symlinkSync(path.join(work, '.git'), path.join(work, 'cfg'));
+    symlinkSync(path.join(work, 'cfg'), path.join(work, 'cfg2'));
+    const resolver = new FileResolver({ folders: [work] });
+    expect(await resolver.locate(path.join(work, 'notes.txt'), 'file')).toEqual({
+      path: path.join(work, 'notes.txt'),
+      relative: 'notes.txt',
+      target: path.join(work, '.env'),
+      targetRelative: '.env',
+    });
+    expect(await resolver.locate(path.join(work, 'cfg', 'config'), 'file')).toEqual({
+      path: path.join(work, 'cfg', 'config'),
+      relative: 'cfg/config',
+      target: path.join(work, '.git', 'config'),
+      targetRelative: '.git/config',
+    });
+    expect(await resolver.locate(path.join(work, 'cfg2'), 'folder')).toMatchObject({
+      relative: 'cfg2',
+      targetRelative: '.git',
+    });
+    // Without a link the target is the path; the workspace folder itself is ''.
+    expect(await resolver.locate(path.join(work, 'src', 'app.ts'), 'file')).toEqual({
+      path: path.join(work, 'src', 'app.ts'),
+      relative: 'src/app.ts',
+      target: path.join(work, 'src', 'app.ts'),
+      targetRelative: 'src/app.ts',
+    });
+    expect(await resolver.locate(work, 'folder')).toEqual({
+      path: work,
+      relative: '',
+      target: work,
+      targetRelative: '',
+    });
+    // A link out of the workspace is still no file.
+    expect(await resolver.locate(path.join(work, 'leak.txt'), 'file')).toBeUndefined();
+    expect(await resolver.check(path.join(work, 'cfg', 'config'), 'file')).toBe(
+      path.join(work, 'cfg', 'config'),
+    );
+  });
+
+  it('locate in a workspace folder that is a link: the target by the folder as VS Code shows it', async () => {
+    const linked = path.join(root, 'linked');
+    symlinkSync(work, linked);
+    symlinkSync(path.join(work, '.env'), path.join(work, 'notes.txt'));
+    const resolver = new FileResolver({ folders: [linked] });
+    expect(await resolver.locate(path.join(linked, 'notes.txt'), 'file')).toEqual({
+      path: path.join(linked, 'notes.txt'),
+      relative: 'notes.txt',
+      target: path.join(linked, '.env'),
+      targetRelative: '.env',
+    });
+  });
+
+  it('inGitFolder: a .git segment in any case, with trailing dots or spaces; not .gitignore', () => {
+    expect(inGitFolder('.git')).toBe(true);
+    expect(inGitFolder('.git/config')).toBe(true);
+    expect(inGitFolder('a/.GIT/HEAD')).toBe(true);
+    expect(inGitFolder('.git./config')).toBe(true);
+    expect(inGitFolder('.git /config')).toBe(true);
+    expect(inGitFolder('a\\.git\\config')).toBe(true);
+    expect(inGitFolder('.gitignore')).toBe(false);
+    expect(inGitFolder('.github/ci.yml')).toBe(false);
+    expect(inGitFolder('git/config')).toBe(false);
+    expect(inGitFolder('')).toBe(false);
   });
 });
 

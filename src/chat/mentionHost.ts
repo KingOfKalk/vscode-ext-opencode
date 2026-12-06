@@ -6,11 +6,13 @@ import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import type { ApiClient } from '../api/client';
 import { type Json, str } from '../api/json';
-import { contextHost, ignoredPaths } from './contextCommands';
+import { contextHost, ignoreStatus } from './contextCommands';
 import { isInside } from './files';
 import {
   globMatcher,
   isHiddenPath,
+  MAX_EXCLUDE_PATTERN_LENGTH,
+  MAX_EXCLUDE_PATTERNS,
   type MentionAgent,
   type MentionFolder,
   type MentionHost,
@@ -20,9 +22,6 @@ import {
 
 /** `findFiles` leaves these out besides `files.exclude`: hidden files and folders. */
 const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
-
-/** At most this many `search.exclude` patterns go into the glob of `findFiles`. */
-const MAX_EXCLUDE_PATTERNS = 100;
 
 export interface MentionServiceDeps {
   /** The client while connected. */
@@ -62,7 +61,7 @@ export class MentionService implements vscode.Disposable {
       folders,
       list: (max) => this.list(max),
       excluded: (relative) => this.excluded(relative),
-      ignored: (paths) => ignoredPaths(paths),
+      ignored: (paths) => ignoreStatus(paths),
       // One resolver per answer: its cache lasts the checks of that answer.
       checker: () => {
         const checks = contextHost();
@@ -113,7 +112,7 @@ export class MentionService implements vscode.Disposable {
    */
   private async list(max: number): Promise<string[]> {
     const extra = patternsOf('search')
-      .filter((pattern) => !/[{},]/.test(pattern))
+      .filter((pattern) => pattern.length <= MAX_EXCLUDE_PATTERN_LENGTH && !/[{},]/.test(pattern))
       .slice(0, MAX_EXCLUDE_PATTERNS);
     const exclude = `{${[...HIDDEN_GLOBS, ...extra].join(',')}}`;
     const found = await vscode.workspace.findFiles('**/*', exclude, max);
@@ -148,9 +147,8 @@ export class MentionService implements vscode.Disposable {
   }
 
   /**
-   * The finder of OpenCode (`GET /api/fs/find`) in the session root folder: its relative paths
-   * joined to it. An entry that is absolute or leaves the folder by its text is dropped; the rest
-   * is filtered like the index (chat/mentions.ts). Undefined without a connection or on an error.
+   * The finder of OpenCode (`GET /api/fs/find`) in the session root folder, its entries as
+   * `finderEntries` reads them. Undefined without a connection or on an error.
    */
   private async find(
     query: string,
@@ -167,19 +165,42 @@ export class MentionService implements vscode.Disposable {
       this.deps.log.debug('Mentions: the finder of OpenCode did not answer');
       return undefined;
     }
-    const entries: { path: string; kind: 'file' | 'folder' }[] = [];
-    for (const entry of listed.slice(0, limit)) {
-      const written = str(entry.path);
-      if (written === undefined || written === '' || written.length > 4096) continue;
-      const folder = written.endsWith('/') || entry.type === 'directory';
-      const relative = written.replace(/\/+$/, '');
-      if (relative === '' || nodePath.isAbsolute(relative) || /^[a-z]:/i.test(relative)) continue;
-      if (relative.split(/[\\/]/).some((part) => part === '..')) continue;
-      const path = nodePath.join(root, relative);
-      if (!isInside(nodePath, root, path) || isHiddenPath(relative)) continue;
-      entries.push({ path, kind: folder ? 'folder' : 'file' });
-    }
+    const entries = finderEntries(root, listed, limit);
     this.deps.log.debug(`Mentions: the finder found ${String(entries.length)} entries`);
     return entries;
   }
+}
+
+/** The longest path of the finder that is read (characters). */
+export const MAX_FINDER_PATH_LENGTH = 4096;
+
+/**
+ * The finder's entries (relative paths, a folder's with `/` or `type: "directory"`) as file system
+ * paths in `root`, at most `limit`. An entry that is empty, longer than `MAX_FINDER_PATH_LENGTH`,
+ * absolute (`/etc/passwd`, `C:x`, `//srv/share`), has a `..` segment (with either separator) or a
+ * hidden one (`.git/config`, `a/.env`) is dropped; the rest is filtered like the index
+ * (chat/mentions.ts) and checked by the resolver before the webview sees it.
+ */
+export function finderEntries(
+  root: string,
+  listed: readonly Json[],
+  limit: number,
+): { path: string; kind: 'file' | 'folder' }[] {
+  const entries: { path: string; kind: 'file' | 'folder' }[] = [];
+  for (const entry of listed.slice(0, limit)) {
+    const written = str(entry.path);
+    if (written === undefined || written === '' || written.length > MAX_FINDER_PATH_LENGTH)
+      continue;
+    const folder = written.endsWith('/') || entry.type === 'directory';
+    let end = written.length;
+    while (end > 0 && written[end - 1] === '/') end--;
+    const relative = written.slice(0, end);
+    if (relative === '' || /^[\\/]/.test(relative) || /^[a-z]:/i.test(relative)) continue;
+    if (nodePath.isAbsolute(relative)) continue;
+    if (relative.split(/[\\/]/).some((part) => part === '..')) continue;
+    const joined = nodePath.join(root, relative);
+    if (!isInside(nodePath, root, joined) || isHiddenPath(relative)) continue;
+    entries.push({ path: joined, kind: folder ? 'folder' : 'file' });
+  }
+  return entries;
 }

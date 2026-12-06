@@ -16,6 +16,7 @@
 // No VS Code API here: the unit tests drive it with fakes and fake timers.
 import type { StoreChange } from '../store/store';
 import type { ModelRef } from '../store/model';
+import { hasHidden } from '../ui/safeText';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
 import { OpenCodeError } from './errors';
@@ -84,7 +85,8 @@ export function agentsOf(listed: readonly Json[]): { agents: PickAgent[]; more: 
 
 /**
  * The subagents of `GET /api/agent` that the @-mentions offer (SPEC-CHAT-09, FR-SUB-06, #169): mode
- * `subagent` or `all`, not hidden, in the order OpenCode lists them.
+ * `subagent` or `all`, not hidden, without a hidden character in the name (ui/safeText.ts), in the
+ * order OpenCode lists them.
  */
 export function subagentsOf(listed: readonly Json[]): { agents: PickAgent[]; more: number } {
   return agentsOfMode(listed, 'subagent');
@@ -100,6 +102,9 @@ function agentsOfMode(
   for (const entry of listed) {
     const name = str(entry.id);
     if (name === undefined || name === '' || name.length > MAX_NAME_LENGTH) continue;
+    // A subagent's name goes into the message as `@name` (#169): one with a hidden character
+    // (bidi, zero-width, a Unicode tag) could show as another or carry text nobody sees.
+    if (mode === 'subagent' && hasHidden(name)) continue;
     if (entry.mode !== mode && entry.mode !== 'all') continue;
     if (entry.hidden === true || seen.has(name)) continue;
     seen.add(name);

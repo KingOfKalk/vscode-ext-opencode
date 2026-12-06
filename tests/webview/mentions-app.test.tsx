@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type HostMessage,
   type InitMessage,
+  MAX_MENTION_DESCRIPTION_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
   type MentionResultsMessage,
   PROTOCOL,
@@ -17,6 +18,7 @@ import {
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
 import { MENTION_DEBOUNCE_MS } from '../../src/webview/input/mentions';
+import { viewMentionOf } from '../../src/webview/state';
 
 const strings = chatStrings((key, ...args) =>
   key.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)])),
@@ -252,5 +254,50 @@ describe('the @-mentions in the input box (SPEC-CHAT-09, #169)', () => {
     expect(await press('Escape')).toBe(false);
     await wait(MENTION_DEBOUNCE_MS);
     expect(queries()).toEqual([]);
+  });
+
+  it('an entry whose label has a hidden character is dropped: its text never goes into the message', async () => {
+    await type('@a');
+    await wait(MENTION_DEBOUNCE_MS);
+    await host(
+      results(1, [
+        { key: '0', kind: 'file', label: 'src/evil\u202Egnp.ts' },
+        { key: '1', kind: 'agent', label: `rev${String.fromCodePoint(0xe0041)}` },
+        { key: '2', kind: 'file', label: 'src/zero\u200Bwidth.ts' },
+        { key: '3', kind: 'file', label: 'ok.ts' },
+      ]),
+    );
+    expect(options().map((option) => option.textContent)).toEqual(['ok.ts']);
+  });
+});
+
+describe('viewMentionOf: what the webview takes of an entry (SPEC-CHAT-09, #169)', () => {
+  it('0, 1 and very long descriptions: cut to 300 code points, never inside a surrogate pair', () => {
+    const entry = { key: '0', kind: 'agent', label: 'reviewer' };
+    expect(viewMentionOf({ ...entry, description: '' })).toEqual(entry);
+    expect(viewMentionOf({ ...entry, description: 'x' })).toEqual({ ...entry, description: 'x' });
+    const emoji = '\u{1F600}'.repeat(400);
+    const cut = viewMentionOf({ ...entry, description: emoji })?.description ?? '';
+    expect([...cut]).toHaveLength(MAX_MENTION_DESCRIPTION_LENGTH);
+    expect(cut).toBe('\u{1F600}'.repeat(MAX_MENTION_DESCRIPTION_LENGTH));
+  });
+
+  it('drops a label with a hidden character, and a description with one', () => {
+    for (const label of [
+      'a\u202Eb',
+      'a\u200Bb',
+      `a${String.fromCodePoint(0xe0020)}`,
+      'a\nb',
+      'a\uD800',
+    ]) {
+      expect(viewMentionOf({ key: '0', kind: 'file', label })).toBeUndefined();
+    }
+    expect(
+      viewMentionOf({ key: '0', kind: 'agent', label: 'r', description: 'Says \u202Eon' }),
+    ).toEqual({ key: '0', kind: 'agent', label: 'r' });
+    // The host escapes them (`\u{202E}` as text): that description stays.
+    expect(
+      viewMentionOf({ key: '0', kind: 'agent', label: 'r', description: 'Says \\u{202E}on' }),
+    ).toEqual({ key: '0', kind: 'agent', label: 'r', description: 'Says \\u{202E}on' });
   });
 });

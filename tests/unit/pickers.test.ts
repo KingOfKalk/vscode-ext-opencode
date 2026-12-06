@@ -558,6 +558,17 @@ describe('subagentsOf (SPEC-CHAT-09, FR-SUB-06, #169): the subagents the @-menti
     expect(agents).toEqual([{ name: 'general', description: 'General work' }, { name: 'both' }]);
   });
 
+  it('a subagent whose name has a hidden character (bidi, zero-width, a Unicode tag) is not listed', () => {
+    const { agents } = subagentsOf([
+      agent('review\u202Eer', { mode: 'subagent' }),
+      agent('zero\u200Bwidth', { mode: 'subagent' }),
+      agent(`tag${String.fromCodePoint(0xe0041)}`, { mode: 'all' }),
+      agent('tab\there', { mode: 'subagent' }),
+      agent('plain', { mode: 'subagent', description: 'Has \u202E in it' }),
+    ]);
+    expect(agents).toEqual([{ name: 'plain', description: 'Has \u202E in it' }]);
+  });
+
   it('0, 1 and 30 subagents', () => {
     expect(subagentsOf([]).agents).toEqual([]);
     expect(subagentsOf([agent('one', { mode: 'subagent' })]).agents).toEqual([{ name: 'one' }]);

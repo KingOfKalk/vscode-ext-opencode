@@ -2,7 +2,9 @@
 // decision, for the candidates of a message (`resolvePaths`) and again on every click
 // (`opencode.chat.openFile`). The candidate comes from the webview, which renders model output: it
 // is untrusted, and so is anything the webview says about it. Send to OpenCode (SPEC-CHAT-09, #168)
-// checks the files and folders of its chips with the same rules (`check`, chat/context.ts).
+// checks the files and folders of its chips with the same rules (`check`, chat/context.ts); `locate`
+// also names the target the links on the way lead to, so the filters of the @-mentions and the
+// `.git` refusal of the chips judge that target too (#169).
 //
 // A candidate names a file only if all of this holds (decision 8.1 of issue 172: an existing file
 // outside the workspace folders stays plain text):
@@ -67,7 +69,29 @@ export interface ResolvedFile extends FileLocation {
   file: string;
 }
 
+/**
+ * A file or folder `FileResolver.locate` found in a workspace folder, and where its links lead
+ * (#169). Without a link on the way, `target` is `path`.
+ */
+export interface CheckedPath {
+  /** The checked path in its workspace folder, as VS Code shows the folder (what `check` returns). */
+  path: string;
+  /** `path` relative to its workspace folder, `/` between segments; '' for the folder itself. */
+  relative: string;
+  /**
+   * The file or folder the walk ended at after following the links on the way, in the workspace
+   * folder whose real path holds it, as VS Code shows that folder.
+   */
+  target: string;
+  /** `target` relative to its workspace folder, `/` between segments; '' for the folder itself. */
+  targetRelative: string;
+}
+
 type PathApi = Pick<typeof nodePath, 'dirname' | 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
+
+/** A relative path with `/` between its segments. */
+const slashed = (path: Pick<PathApi, 'sep'>, relative: string) =>
+  relative.split(path.sep).join('/');
 
 /** Whether `target` lies in `root` (both normalized, absolute); `root` itself is no file in it. */
 export function isInside(path: PathApi, root: string, target: string): boolean {
@@ -147,7 +171,10 @@ export class FileResolver {
     if (!location) return undefined;
     let file = this.checked.get(location.path);
     if (!file) {
-      file = this.lookUp(location.path).catch(() => undefined);
+      file = this.lookUp(location.path).then(
+        (found) => found?.path,
+        () => undefined,
+      );
       this.checked.set(location.path, file);
     }
     const found = await file;
@@ -161,6 +188,16 @@ export class FileResolver {
    * path, not text of model output. Never throws.
    */
   async check(written: string, kind: 'file' | 'folder'): Promise<string | undefined> {
+    return (await this.locate(written, kind))?.path;
+  }
+
+  /**
+   * `check` with where its links lead (#169): the checked path, and the file or folder the walk
+   * ended at, each relative to its workspace folder too. A caller that filters hidden, excluded or
+   * ignored paths judges the target as well, so a link in the workspace (`notes.txt` -> `.env`,
+   * `cfg` -> `.git`) cannot carry a path past its filters. Never throws.
+   */
+  async locate(written: string, kind: 'file' | 'folder'): Promise<CheckedPath | undefined> {
     if (!this.path.isAbsolute(written)) return undefined;
     return this.lookUp(written, kind).catch(() => undefined);
   }
@@ -168,7 +205,7 @@ export class FileResolver {
   private async lookUp(
     written: string,
     kind: 'file' | 'folder' = 'file',
-  ): Promise<string | undefined> {
+  ): Promise<CheckedPath | undefined> {
     if (refused(written, this.windows)) return undefined;
     const { path } = this;
     const folders = await this.folders();
@@ -185,7 +222,9 @@ export class FileResolver {
           path.relative(each.shown, joined) === '' || path.relative(each.real, joined) === '',
       );
       if (root) {
-        if (kind === 'folder') return root.shown;
+        if (kind === 'folder') {
+          return { path: root.shown, relative: '', target: root.shown, targetRelative: '' };
+        }
         continue;
       }
       // Rule 2: by its text in a workspace folder, as VS Code shows it or as its real path.
@@ -196,7 +235,20 @@ export class FileResolver {
       // Rules 3 and 4 (a folder for `folder`).
       const node = await this.walk(path.resolve(folder.real, relative), 0);
       const found = kind === 'file' ? node?.kind.isFile() : node?.kind.isDirectory();
-      if (found === true) return path.resolve(folder.shown, relative);
+      if (found !== true || !node) continue;
+      // Where the walk ended, in the workspace folder whose real path holds it.
+      const home = folders.find(
+        (each) =>
+          path.relative(each.real, node.path) === '' || isInside(path, each.real, node.path),
+      );
+      if (!home) continue;
+      const targetRelative = path.relative(home.real, node.path);
+      return {
+        path: path.resolve(folder.shown, relative),
+        relative: slashed(path, relative),
+        target: path.resolve(home.shown, targetRelative),
+        targetRelative: slashed(path, targetRelative),
+      };
     }
     return undefined;
   }
@@ -286,4 +338,15 @@ export async function resolvedCandidates(
     if ((await resolver.resolve(candidate)) !== undefined) files.push(candidate);
   }
   return files;
+}
+
+/**
+ * Whether a path relative to its workspace folder (`/` between segments) is a `.git` folder or in
+ * one (#169): what Send to OpenCode, the `+` and the @-mentions never send. Any case, and without
+ * the trailing dots and spaces Windows drops (`.GIT`, `.git.`).
+ */
+export function inGitFolder(relative: string): boolean {
+  return relative
+    .split(/[\\/]/)
+    .some((segment) => segment.replace(/[. ]+$/, '').toLowerCase() === '.git');
 }

@@ -235,12 +235,20 @@ export const mock = {
   diagnostics: new Map<string, FakeDiagnostic[]>(),
   /** The URIs of the text tabs, all in the first group. */
   tabs: [] as Uri[],
+  /** The watchers of `workspace.createFileSystemWatcher` (#169). */
+  watchers: [] as FakeWatcher[],
   /** What `workspace.findFiles` finds. */
   files: [] as Uri[],
   /** The folders `workspace.fs.stat` knows by their path; anything else is a file. */
   directories: new Set<string>(),
   /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
   gitIgnored: undefined as Set<string> | undefined,
+  /** The Git extension finds no repository for any path (#169: not opened yet). */
+  gitNoRepository: false,
+  /** `checkIgnore` fails (#169). */
+  gitFails: false,
+  /** The paths `checkIgnore` was asked, one list per call. */
+  gitAsked: [] as string[][],
   /** The Git extension is not active and its activation never ends (#168: the 3 s cap). */
   gitHangs: false,
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
@@ -259,9 +267,13 @@ export const mock = {
     mock.diagnostics.clear();
     mock.tabs = [];
     mock.files = [];
+    mock.watchers = [];
     mock.directories.clear();
     mock.gitIgnored = undefined;
     mock.gitHangs = false;
+    mock.gitNoRepository = false;
+    mock.gitFails = false;
+    mock.gitAsked = [];
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.groups = [1];
@@ -466,9 +478,13 @@ export const workspace = {
       name: folder.name ?? folder.uri.fsPath.split('/').pop() ?? '',
     }));
   },
-  getConfiguration: () => ({
+  getConfiguration: (section?: string) => ({
     get: <T>(key: string, defaultValue: T): T =>
-      mock.settings.has(key) ? (mock.settings.get(key) as T) : defaultValue,
+      section !== undefined && mock.settings.has(`${section}.${key}`)
+        ? (mock.settings.get(`${section}.${key}`) as T)
+        : mock.settings.has(key)
+          ? (mock.settings.get(key) as T)
+          : defaultValue,
   }),
   openTextDocument: (options: { language?: string; content?: string } | Uri) => {
     if (options instanceof Uri) {
@@ -491,6 +507,25 @@ export const workspace = {
   },
   onDidGrantWorkspaceTrust: () => disposable,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
+  onDidChangeConfiguration: () => disposable,
+  createFileSystemWatcher: (glob: string) => {
+    const watcher: FakeWatcher = {
+      glob,
+      created: new EventEmitter<Uri>(),
+      deleted: new EventEmitter<Uri>(),
+      changed: new EventEmitter<Uri>(),
+      disposed: false,
+    };
+    mock.watchers.push(watcher);
+    return {
+      onDidCreate: watcher.created.event,
+      onDidDelete: watcher.deleted.event,
+      onDidChange: watcher.changed.event,
+      dispose: () => {
+        watcher.disposed = true;
+      },
+    };
+  },
   get textDocuments() {
     return mock.textDocuments;
   },
@@ -523,12 +558,19 @@ export const extensions = {
     }
     if (id !== 'vscode.git' || !ignored) return undefined;
     const repository = {
-      checkIgnore: (paths: string[]) =>
-        Promise.resolve(new Set(paths.filter((path) => ignored.has(path)))),
+      checkIgnore: (paths: string[]) => {
+        mock.gitAsked.push([...paths]);
+        if (mock.gitFails) return Promise.reject(new Error('git failed'));
+        return Promise.resolve(new Set(paths.filter((path) => ignored.has(path))));
+      },
     };
     return {
       isActive: true,
-      exports: { getAPI: () => ({ getRepository: () => repository }) },
+      exports: {
+        getAPI: () => ({
+          getRepository: () => (mock.gitNoRepository ? null : repository),
+        }),
+      },
       activate: () => Promise.resolve(undefined),
     };
   },
@@ -787,4 +829,13 @@ export interface FakeProgress {
   options: unknown;
   reports: { message?: string; increment?: number }[];
   token: { isCancellationRequested: boolean; onCancellationRequested: () => { dispose(): void } };
+}
+
+/** A watcher of `workspace.createFileSystemWatcher`: the tests fire its events. */
+export interface FakeWatcher {
+  glob: string;
+  created: EventEmitter<Uri>;
+  deleted: EventEmitter<Uri>;
+  changed: EventEmitter<Uri>;
+  disposed: boolean;
 }

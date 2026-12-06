@@ -312,6 +312,31 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       ]);
     });
 
+    it('a link in the workspace: badged by its target, and nothing of a .git folder goes (#169)', async () => {
+      mkdirSync(file('.git'));
+      writeFileSync(file('.git', 'config'), '[remote "origin"]\n');
+      symlinkSync(file('.env'), file('notes.txt'));
+      symlinkSync(file('.git'), file('cfg'));
+      mock.gitIgnored = new Set([file('.env')]);
+      await run(COMMANDS.sendToOpenCode, Uri.file(file('notes.txt')));
+      expect(added()).toEqual([
+        [
+          'ses_a',
+          [{ kind: 'file', uri: uriOf(file('notes.txt')), label: 'notes.txt', ignored: true }],
+          undefined,
+        ],
+      ]);
+      expect(mock.gitAsked.flat()).toContain(file('.env'));
+      for (const target of [file('cfg', 'config'), file('.git', 'config'), file('cfg')]) {
+        mock.notifications.length = 0;
+        await run(COMMANDS.sendToOpenCode, Uri.file(target));
+        expect(warnings()).toEqual([
+          `${path.relative(work, target).split(path.sep).join('/')}${target === file('cfg') ? '/' : ''} is in the .git folder of a repository. It is not sent to OpenCode.`,
+        ]);
+      }
+      expect(added()).toHaveLength(1);
+    });
+
     it('checks at most 100 of a very large selection and says how many did not go', async () => {
       const many = Array.from({ length: 150 }, (_, index) => {
         const name = file('src', 'sub', `f${String(index)}.ts`);
@@ -568,7 +593,7 @@ describe('Send to OpenCode (SPEC-CHAT-09, SPEC-CHAT-19)', () => {
       // 0: nothing asked, nothing touched.
       expect(touched()).toEqual([]);
       // 1 in the workspace: found, walked.
-      expect(await host.check(file('src', 'a.ts'), 'file')).toBe(file('src', 'a.ts'));
+      expect((await host.check(file('src', 'a.ts'), 'file'))?.path).toBe(file('src', 'a.ts'));
       expect(fsCalls.filter(({ name }) => name === 'lstat').length).toBeGreaterThan(0);
       // n refused ones, as a file and as a folder.
       for (const refused of refusedPaths()) {

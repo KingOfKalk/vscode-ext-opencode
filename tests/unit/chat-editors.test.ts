@@ -2904,6 +2904,51 @@ describe('ChatEditors', () => {
       expect(posted(panel()).length).toBe(before);
     });
 
+    it('another chat editor cannot pick what this one was offered: the offers are per chat editor', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: '' });
+      await settle();
+      await openers.open('ses_b');
+      const other = mock.panels.at(-1) as FakeWebviewPanel;
+      other.receive({ type: 'ready' });
+      // Panel B, in its own session's name, names the seq and key of panel A's answer.
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '0' });
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '1' });
+      await settle();
+      expect(add).not.toHaveBeenCalled();
+      expect(posted(other).some((message) => message.type === 'addContext')).toBe(false);
+      // Its own answer it can pick, for its own session.
+      other.receive({ type: 'mentionQuery', sessionID: 'ses_b', seq: 1, query: '' });
+      await settle();
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '0' });
+      await settle();
+      expect(add.mock.calls).toEqual([['ses_b', { kind: 'file', path: '/work/src/a.ts' }]]);
+    });
+
+    it('a flood of 1,000 queries runs at most 2 searches and posts only the last answer', async () => {
+      let release: () => void = () => undefined;
+      search.mockImplementation(
+        (_query, signal) =>
+          new Promise((resolve) => {
+            release = () => resolve([file]);
+            signal.addEventListener('abort', () => resolve([file]));
+          }),
+      );
+      for (let seq = 1; seq <= 1000; seq++) {
+        panel().receive({
+          type: 'mentionQuery',
+          sessionID: 'ses_a',
+          seq,
+          query: `q${String(seq)}`,
+        });
+      }
+      await settle();
+      release();
+      await settle();
+      expect(search.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(search.mock.calls.at(-1)?.[0]).toBe('q1000');
+      expect(answers().map((answer) => answer.seq)).toEqual([1000]);
+    });
+
     it('a webview that loads again counts from the start; what it was offered before is gone', async () => {
       panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 5, query: '' });
       await settle();

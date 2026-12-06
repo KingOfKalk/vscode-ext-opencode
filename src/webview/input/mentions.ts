@@ -123,6 +123,8 @@ export class MentionSource implements CompletionSource {
         key,
         label: mention.kind === 'agent' ? `@${mention.label}` : mention.label,
         icon: ICONS[mention.kind],
+        // The label has no hidden character (state.ts `viewMentionOf` drops such entries), so the
+        // text inserted is the text shown.
         insert: `@${mention.label} `,
         ...(mention.description === undefined ? {} : { description: mention.description }),
       };
