@@ -46,7 +46,6 @@ type Reducer = (context: Context) => void;
 const DEFERRED = new Set([
   'server.connected',
   'session.permissions',
-  'session.compaction.started',
   'session.compaction.delta',
   'mcp.status.changed',
   'filesystem.changed',
@@ -116,6 +115,7 @@ function endExecution(outcome: TurnOutcome): Reducer {
     state.status.set(sessionID, 'idle');
     state.retries.delete(sessionID);
     state.compactionFailed.delete(sessionID);
+    state.compacting.delete(sessionID);
     session.outcome = outcome;
     session.time.idle = now;
     if (outcome === 'succeeded' && state.activeSession !== sessionID) {
@@ -268,6 +268,7 @@ const REDUCERS: Record<string, Reducer> = {
     context.state.status.set(sessionID, 'busy');
     context.state.retries.delete(sessionID);
     context.state.compactionFailed.delete(sessionID);
+    context.state.compacting.delete(sessionID);
     context.state.compactions.delete(sessionID);
     session.time.busy = context.now;
     const flags = context.state.flags.get(sessionID);
@@ -293,14 +294,22 @@ const REDUCERS: Record<string, Reducer> = {
     state.retries.set(sessionID, { attempt: Math.max(1, Math.trunc(num(data.attempt) ?? 1)), at });
     state.touch('status', sessionID);
   }),
+  // The chat editor says "Compacting..." from here to the end of the compaction (SPEC-SES-02, `compact`
+  // or the TUI, `manual` or `auto`).
+  'session.compaction.started': ofSession((context, _session, sessionID) => {
+    context.state.compacting.add(sessionID);
+    context.state.touch('status', sessionID);
+  }),
   // OS-3: a context overflow first tries a compaction; when that fails, the execution fails with
   // `provider.invalid-request`. Remembered until the execution ends.
   'session.compaction.failed': ofSession((context, _session, sessionID) => {
     context.state.compactionFailed.add(sessionID);
     context.state.compactions.set(sessionID, 'failed');
+    if (context.state.compacting.delete(sessionID)) context.state.touch('status', sessionID);
   }),
   // "Compact and retry" (SPEC-CHAT-16) sends the message once the compaction ended.
   'session.compaction.ended': ofSession((context, _session, sessionID) => {
+    if (context.state.compacting.delete(sessionID)) context.state.touch('status', sessionID);
     if (context.state.compactions.get(sessionID) !== 'failed') {
       context.state.compactions.set(sessionID, 'ended');
     }

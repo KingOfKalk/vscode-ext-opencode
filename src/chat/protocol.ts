@@ -68,6 +68,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
  * shows a time, a footer or the indicator only where its host sent the data and the strings, so an
  * older host shows none; an older webview ignores them.
+ * Still 3 with the `...` button of the header and "Compacting..." (`WEBVIEW_ACTIONS.sessionActions`,
+ * `ViewSession.compacting` and `compaction`, `ChatStrings.sessionActions`, `compacting`, `compacted`,
+ * `notCompacted`; SPEC-SES-02): all of them are optional. An older webview ignores the new fields
+ * and shows no button, no "Compacting..." and no announcement; an older host sends no string, so
+ * the button does not show and the webview never posts the action. A view without `compacting`
+ * works as before. Saved state is unchanged.
  */
 export const PROTOCOL = 3;
 
@@ -188,6 +194,22 @@ export interface ChatStrings {
   stop: string;
   /** A Stop is under way: the label of the Stop buttons, and its announcement (SPEC-CHAT-07). */
   stopping: string;
+  /**
+   * "Compacting...": the activity row while the session compacts (SPEC-SES-02), and its
+   * announcement. Optional (an older host sends none): without it the row says what it said before.
+   */
+  compacting?: string;
+  /**
+   * "Compacted." and "Not compacted.": the announcements of the end of a compaction (SPEC-SES-02,
+   * SPEC-PLAT-03). Optional, as `compacting`.
+   */
+  compacted?: string;
+  notCompacted?: string;
+  /**
+   * The accessible name and the tooltip of the `...` button of the header (SPEC-SES-02). Optional:
+   * the button shows only when the host sends it, so an older host never gets the command.
+   */
+  sessionActions?: string;
   /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
   subagentWorking: string;
   subagentsWorking: string;
@@ -558,6 +580,16 @@ export interface ViewSession {
    * does nothing (SPEC-CHAT-07). Never set means no Stop is under way.
    */
   stopping?: true;
+  /**
+   * The session compacts (`session.compaction.started` until it ends, by Compact, the TUI or
+   * OpenCode itself): the activity row says "Compacting..." (SPEC-SES-02). Never set means no.
+   */
+  compacting?: true;
+  /**
+   * How the last compaction of the running or last execution went, once it is over (`ended` or
+   * `failed`); the announcer says it when `compacting` ends (SPEC-SES-02). Absent before one.
+   */
+  compaction?: 'ended' | 'failed';
   /** OpenCode retries a failed request by itself (SPEC-CHAT-16). */
   retry?: ViewRetry;
   /**
@@ -1523,6 +1555,15 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.approval-option'],
     needsSession: true,
     arg: 'mode',
+  },
+  /**
+   * The `...` button of the header (SPEC-SES-02, decision 7.1): a Quick Pick of the session
+   * actions, which runs the commands Rename, Compact and Delete.
+   */
+  sessionActions: {
+    command: COMMANDS.sessionActions,
+    elements: ['chat.session-actions'],
+    needsSession: true,
   },
   /**
    * A file link of an answer or a tool row (SPEC-CHAT-12): the host checks the path again and

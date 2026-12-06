@@ -465,6 +465,15 @@ export class ApiClient {
   async updateSession(sessionID: string, body: UpdateSessionBody): Promise<void> {
     await this.request('PATCH', `/api/session/${encodeURIComponent(sessionID)}`, { body });
   }
+
+  /**
+   * `DELETE /api/session/{sessionID}` (204, SPEC-SES-02): the session, every session below it and
+   * its messages; a session that works is interrupted first. Never retried. An unknown or already
+   * deleted session is 404 (`SessionNotFoundError`).
+   */
+  async deleteSession(sessionID: string): Promise<void> {
+    await this.request('DELETE', `/api/session/${encodeURIComponent(sessionID)}`);
+  }
 }
 
 /** The `data` of a response body. */
