@@ -54,5 +54,11 @@
   "command.session.delete.title": "Delete Session",
   "command.session.compact.title": "Compact Session",
   "command.session.actions.title": "Show Session Actions",
-  "command.approvals.show.title": "Show Saved Approvals and Session Grants"
+  "command.approvals.show.title": "Show Saved Approvals and Session Grants",
+  "command.queue.edit.title": "Edit Queued Message",
+  "command.queue.remove.title": "Remove Queued Message",
+  "command.queue.removeAll.title": "Remove All Queued Messages",
+  "command.queue.sendNow.title": "Send Queue Now",
+  "command.queue.sendAll.title": "Send Held Messages and Draft",
+  "command.queue.removeHeldAndSend.title": "Remove Held Messages and Send Draft"
 }

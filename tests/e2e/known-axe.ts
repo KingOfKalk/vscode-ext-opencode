@@ -323,6 +323,8 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.completion-option-icon',
     'chat.status-icon',
   ],
+  // The queue (SPEC-CHAT-05, -07): the card's heading, each message's Edit and Remove.
+  queue: ['chat.queue-edit-icon', 'chat.queue-icon', 'chat.queue-remove-icon', 'chat.status-icon'],
   // The model and agent pickers (#165): both buttons' icons, the check mark of the agent list.
   pickers: [
     'chat.agent-check-icon',

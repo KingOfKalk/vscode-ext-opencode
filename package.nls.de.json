@@ -54,5 +54,11 @@
   "command.session.delete.title": "Sitzung löschen",
   "command.session.compact.title": "Sitzung komprimieren",
   "command.session.actions.title": "Sitzungsaktionen anzeigen",
-  "command.approvals.show.title": "Gespeicherte Freigaben und Sitzungsfreigaben anzeigen"
+  "command.approvals.show.title": "Gespeicherte Freigaben und Sitzungsfreigaben anzeigen",
+  "command.queue.edit.title": "Nachricht in der Warteschlange bearbeiten",
+  "command.queue.remove.title": "Nachricht aus der Warteschlange entfernen",
+  "command.queue.removeAll.title": "Alle Nachrichten aus der Warteschlange entfernen",
+  "command.queue.sendNow.title": "Warteschlange jetzt senden",
+  "command.queue.sendAll.title": "Zurückgehaltene Nachrichten und Entwurf senden",
+  "command.queue.removeHeldAndSend.title": "Zurückgehaltene Nachrichten entfernen und Entwurf senden"
 }

@@ -273,6 +273,85 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
     expect(saved).toMatchObject({ contextItems: files(2) });
   });
 
+  describe('with the message queue (SPEC-CHAT-05, -07, #167)', () => {
+    const sends = () => posted.filter((message) => message.type === 'send');
+    const typeDraft = (text: string) =>
+      act(() => {
+        fireEvent.input(field(), { target: { value: text } });
+      });
+
+    it.each([0, 1, 20, MAX_CONTEXT_ITEMS])(
+      'while the session works, %i chips go with the queued send and leave the row once it is queued',
+      async (n) => {
+        await host(init({ session: { ...init().session, busy: true } }));
+        if (n > 0) await host(addContext(files(n)));
+        await typeDraft('Look');
+        await host({ type: 'run', protocol: PROTOCOL, action: 'send' });
+        expect(sends()).toEqual([
+          {
+            type: 'send',
+            sessionID: 'ses_a',
+            text: 'Look',
+            ...(n > 0 ? { contextItems: files(n) } : {}),
+          },
+        ]);
+        expect(chips()).toHaveLength(n);
+        await host({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: true,
+          text: 'Look',
+          ...(n > 0 ? { contextItems: files(n) } : {}),
+          queued: true,
+        });
+        expect(chips()).toHaveLength(0);
+        expect(field().value).toBe('');
+        expect(await said()).toContain('Message queued.');
+      },
+    );
+
+    it('held messages: the question comes first and the chips stay; "Send all" takes them along, and they go once queued', async () => {
+      const queue = [{ id: 'msg_q1', text: 'one' }];
+      await host(init({ session: { ...init().session, held: true, queue } }));
+      await host(addContext(files(2)));
+      await typeDraft('Look');
+      await host({ type: 'run', protocol: PROTOCOL, action: 'send' });
+      // Asked first: nothing is posted, the chips stay.
+      expect(sends()).toEqual([]);
+      expect(chips()).toHaveLength(2);
+      await host({ type: 'run', protocol: PROTOCOL, action: 'sendAll' });
+      expect(sends()).toEqual([
+        { type: 'send', sessionID: 'ses_a', text: 'Look', held: 'send', contextItems: files(2) },
+      ]);
+      // The host refused it (a held message came meanwhile): the chips stay.
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error: 'Held.',
+        text: 'Look',
+        contextItems: files(2),
+        held: 2,
+      });
+      expect(chips()).toHaveLength(2);
+      expect(field().value).toBe('Look');
+      await host({ type: 'run', protocol: PROTOCOL, action: 'sendAll' });
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: true,
+        text: 'Look',
+        contextItems: files(2),
+        queued: true,
+      });
+      expect(chips()).toHaveLength(0);
+      expect(field().value).toBe('');
+    });
+  });
+
   it('says the badges in the announcement: "Context added: .env, ignored; a.ts, lines 3 to 10, unsaved"', async () => {
     await host(
       addContext([

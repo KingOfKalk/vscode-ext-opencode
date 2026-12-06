@@ -6,6 +6,7 @@ import {
   type ChatStrings,
   type ContextItem,
   type ContextStrings,
+  type HeldChoice,
   type HostMessage,
   MAX_CONTEXT_ITEMS,
   MAX_FEEDBACK_LENGTH,
@@ -205,6 +206,23 @@ export class ChatState {
   listOpen = false;
   /** What the input box tells a screen reader through the polite announcer; `count` counts. */
   readonly inputSaid = signal({ text: '', count: 0 });
+  /**
+   * A send found held messages (SPEC-CHAT-07, decision 2.1 of #15): the queue asks whether they go
+   * first. Closes on its Cancel, on a choice, and once no message is held.
+   */
+  readonly heldQuestion = signal(false);
+  /** The queued messages an Edit or Remove is on its way for (SPEC-CHAT-05): their buttons wait. */
+  readonly queueBusy = signal<ReadonlyMap<string, QueueAction>>(new Map());
+  /**
+   * "Send queue now" or "Remove all" is on its way: both buttons wait for the host's `queue`
+   * result, so a double click sends and removes once (SPEC-CHAT-05, -07).
+   */
+  readonly queueCardBusy = signal<'sendNow' | 'removeAll' | undefined>(undefined);
+  /**
+   * What was asked of each queued message, until its result: the message may leave the queue before
+   * the result comes, and the result still says whether a Remove worked.
+   */
+  private readonly queueAsked = new Map<string, QueueAction>();
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -367,6 +385,9 @@ export class ChatState {
             this.feedbackDrafts.value = new Map();
             this.fileLinks.value = new Map();
             this.askedPaths.clear();
+            this.queueBusy.value = new Map();
+            this.queueCardBusy.value = undefined;
+            this.queueAsked.clear();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -377,6 +398,7 @@ export class ChatState {
           this.history.value = typed.history ?? { older: false, loadingOlder: false };
           this.messages.value = typed.messages;
           this.pruneFormDrafts();
+          this.pruneQueue();
         });
         return true;
       case 'patch':
@@ -401,6 +423,7 @@ export class ChatState {
               .filter((item): item is ViewMessage => item !== undefined);
           }
           if (typed.session || typed.connection) this.pruneFormDrafts();
+          if (typed.session) this.pruneQueue();
         });
         return true;
       case 'theme':
@@ -477,7 +500,26 @@ export class ChatState {
             }
             this.sending.value = false;
             this.sentText = undefined;
+            // SPEC-CHAT-05: the message went to the queue; a screen reader hears it once.
+            const said = this.strings.peek()?.queue?.queued;
+            if (typed.ok && typed.queued === true && said !== undefined) {
+              this.inputSaid.value = { text: said, count: this.inputSaid.peek().count + 1 };
+            }
+            if (typed.ok) this.heldQuestion.value = false;
+            // SPEC-CHAT-07: messages are held; the queue asks what happens to them. A webview with
+            // a queue asks instead of showing the error.
+            if (
+              !typed.ok &&
+              typeof typed.held === 'number' &&
+              typed.held > 0 &&
+              this.session.peek()?.queue !== undefined
+            ) {
+              this.heldQuestion.value = true;
+              this.actionError.value = undefined;
+              return;
+            }
           }
+          if (typed.action === 'queue') this.queueResult(typed);
           if (typed.action === 'retry') this.retrying.value = false;
           if (typed.action === 'continue') this.continuing.value = false;
           // SPEC-PERM-05: OpenCode refused the answer to a field; the card shows it there.
@@ -511,6 +553,14 @@ export class ChatState {
       default:
         return false;
     }
+  }
+
+  /**
+   * The draft `addDraft` appends to: the one a recalled message replaced while an unedited recall
+   * shows (SPEC-CHAT-18), else the input box's.
+   */
+  draftToAppendTo(): string {
+    return this.recalling() ? this.recall.draft : this.draft.peek();
   }
 
   /** Text the host hands over goes after the draft (`addDraft`, Fix with OpenCode). */
@@ -552,39 +602,112 @@ export class ChatState {
   }
 
   /**
-   * What `send` posts, if the draft can be sent now: not empty, not too long, connected, the
-   * session idle and no send on its way. Marks it as on its way.
+   * What `send` posts, if the draft can be sent now: not empty, not too long, connected and no
+   * send on its way. Marks it as on its way. While the session works it goes to the queue (the
+   * host sends it with `delivery: "queue"`, SPEC-CHAT-05). While messages are held and `held` is
+   * not given, the queue asks first (SPEC-CHAT-07, decision 2.1 of #15) and nothing is posted.
    */
-  takeSend(
-    maxLength: number,
-  ): { type: 'send'; sessionID: string; text: string; contextItems?: ContextItem[] } | undefined {
+  takeSend(maxLength: number, held?: HeldChoice): SendRequest | undefined {
     const sessionID = this.sessionID.peek();
     const text = this.draft.peek();
+    const session = this.session.peek();
     if (
       sessionID === undefined ||
       this.sending.peek() ||
       this.retrying.peek() ||
       this.continuing.peek() ||
-      this.session.peek()?.presence !== 'known' ||
-      this.session.peek()?.busy === true ||
+      session?.presence !== 'known' ||
       this.connection.peek()?.state !== 'connected' ||
       text.trim() === '' ||
       text.length > maxLength
     ) {
       return undefined;
     }
+    if (held === undefined && session.held === true && session.queue !== undefined) {
+      this.heldQuestion.value = true;
+      return undefined;
+    }
     batch(() => {
       this.sending.value = true;
       this.actionError.value = undefined;
+      this.heldQuestion.value = false;
     });
     this.sentText = text;
-    // SPEC-CHAT-09: the chips go with it; the host checks each again.
+    // SPEC-CHAT-09: the chips go with it, also to the queue (SPEC-CHAT-05); the host checks each
+    // again. They leave the row only once the result says the send (or the queueing) worked.
     const items = [...this.contextItems.peek()];
     this.sentItems = items;
-    return items.length > 0
-      ? { type: 'send', sessionID, text, contextItems: items }
-      : { type: 'send', sessionID, text };
+    return {
+      type: 'send',
+      sessionID,
+      text,
+      ...(held === undefined ? {} : { held }),
+      ...(items.length > 0 ? { contextItems: items } : {}),
+    };
   }
+
+  /** An Edit or Remove of the queued message `id` is on its way (SPEC-CHAT-05). */
+  markQueueBusy(id: string, action: QueueAction): void {
+    this.queueAsked.set(id, action);
+    this.queueBusy.value = new Map(this.queueBusy.value).set(id, action);
+  }
+
+  /**
+   * The host's answer to an Edit, a Remove, "Remove all" or "Send queue now": the message it names
+   * (else the card's buttons) stops waiting, and a screen reader hears that a removal worked.
+   */
+  private queueResult(result: { ok: boolean; item?: string; card?: true }): void {
+    let said: string | undefined;
+    const texts = this.strings.peek()?.queue;
+    if (typeof result.item === 'string') {
+      const asked = this.queueAsked.get(result.item);
+      this.queueAsked.delete(result.item);
+      if (this.queueBusy.peek().has(result.item)) {
+        const next = new Map(this.queueBusy.peek());
+        next.delete(result.item);
+        this.queueBusy.value = next;
+      }
+      if (result.ok && asked === 'remove') said = texts?.removed;
+    } else if (result.card === true) {
+      // Only the result of the card's own action ends its wait: a result that names no item may be
+      // that of an Edit or Remove refused before it knew one, while "Remove all" is still on its way.
+      const asked = this.queueCardBusy.peek();
+      this.queueCardBusy.value = undefined;
+      if (result.ok && asked === 'removeAll') said = texts?.removedAll;
+    }
+    if (said !== undefined)
+      this.inputSaid.value = { text: said, count: this.inputSaid.peek().count + 1 };
+  }
+
+  /**
+   * The question about held messages closes once none is held, and a message that left the queue
+   * (sent, removed, or edited) takes its busy mark with it.
+   */
+  private pruneQueue(): void {
+    const session = this.session.peek();
+    if (this.heldQuestion.peek() && session?.held !== true) this.heldQuestion.value = false;
+    if (this.queueCardBusy.peek() !== undefined && (session?.queue?.length ?? 0) === 0) {
+      this.queueCardBusy.value = undefined;
+    }
+    const busy = this.queueBusy.peek();
+    if (busy.size === 0) return;
+    const queued = new Set((session?.queue ?? []).map((item) => item.id));
+    if ([...busy.keys()].every((id) => queued.has(id))) return;
+    this.queueBusy.value = new Map([...busy].filter(([id]) => queued.has(id)));
+  }
+}
+
+/** What an Edit or Remove of a queued message is (SPEC-CHAT-05). */
+export type QueueAction = 'edit' | 'remove';
+
+/** The `send` message `takeSend` gives (SPEC-CHAT-05). */
+export interface SendRequest {
+  type: 'send';
+  sessionID: string;
+  text: string;
+  held?: HeldChoice;
+  /** The chips of the row (SPEC-CHAT-09); none when the row is empty. */
+  contextItems?: ContextItem[];
 }
 
 /**

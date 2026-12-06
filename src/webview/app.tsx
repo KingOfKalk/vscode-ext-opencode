@@ -55,6 +55,7 @@ import {
   requestsOf,
   revealFocus,
 } from './permission';
+import { QueueCard, queueCount } from './queue';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
@@ -364,6 +365,10 @@ function PendingArea({ state, api, changed }: Props) {
   const focusLost = useCallback((requestID: string) => {
     lost.current = Math.max(0, order.current.indexOf(requestID));
   }, []);
+  /** The queue went with the focus in it (SPEC-CHAT-05): the first card, else the input box. */
+  const queueFocusLost = useCallback(() => {
+    lost.current = 0;
+  }, []);
   /** What the user did on a card: kept with the draft, so a hidden tab keeps it. */
   const onDraft = useCallback(
     (id: string, draft: FormDraft) => {
@@ -393,7 +398,9 @@ function PendingArea({ state, api, changed }: Props) {
     if (next) focusCard(next);
     else state.focusRequest.value++;
   });
-  if (!session || !strings || (!session.retry && !session.pending)) return null;
+  // SPEC-CHAT-05, -07: the queue, after the cards; an older host sends no queue strings.
+  const queued = session && strings?.queue && queueCount(session) > 0 ? strings.queue : undefined;
+  if (!session || !strings || (!session.retry && !session.pending && !queued)) return null;
   const pending = session.pending ?? [];
   const count = requestCount(pending);
   const connected = state.connection.value?.state === 'connected';
@@ -406,7 +413,7 @@ function PendingArea({ state, api, changed }: Props) {
           {format(strings.pendingCount, String(count))}
         </p>
       )}
-      {pending.length > 0 && (
+      {(pending.length > 0 || queued) && (
         <div
           {...elementProps('chat.pending-cards')}
           class="oc-pending-cards"
@@ -442,6 +449,16 @@ function PendingArea({ state, api, changed }: Props) {
                 showError={showError}
               />
             ),
+          )}
+          {queued && (
+            <QueueCard
+              state={state}
+              api={api}
+              session={session}
+              texts={queued}
+              connected={connected}
+              focusLost={queueFocusLost}
+            />
           )}
         </div>
       )}
@@ -986,6 +1003,23 @@ function run(
       if (path !== undefined && sessionID !== undefined) {
         postCommand(api, sessionID, WEBVIEW_ACTIONS.openFile, { path });
       }
+      return;
+    }
+    // SPEC-CHAT-07, decision 2.1 of #15: the draft with a choice about the held messages.
+    case 'sendAll':
+    case 'removeHeldAndSend': {
+      // Nothing to send: say so, as the question stays open and a click would look dead.
+      const empty = state.draft.peek().trim() === '';
+      const said = state.strings.peek()?.queue?.emptyDraft;
+      if (empty && said !== undefined) {
+        state.actionError.value = said;
+        return;
+      }
+      const send = state.takeSend(
+        MAX_PROMPT_LENGTH,
+        message.action === 'sendAll' ? 'send' : 'remove',
+      );
+      if (send) api.postMessage(send);
       return;
     }
     case 'copyCode': {
