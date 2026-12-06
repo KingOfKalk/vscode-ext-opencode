@@ -174,6 +174,7 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
+    grants,
     tap: protocolLog,
     contextGrants: {
       load: () => workspaceState.get(WORKSPACE_STATE.contextGrants),

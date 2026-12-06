@@ -1,11 +1,13 @@
 // What the input box holds besides the text (SPEC-CHAT-02): the toolbar's controls, in the order
-// `[+] [/] Agent Model Approval` (decision B.2), the status before Send (usage, running subagents),
-// the chips row above the text, and the completion sources of the text. Each feature of v0.4.0
-// fills its own slot here, not the input box: an empty slot renders nothing.
+// `[+] [/] Agent Model Approval Grants` (decision B.2; the grants button is issue 177), the status before
+// Send (usage, running subagents), the chips row above the text, and the completion sources of the
+// text. Each feature of v0.4.0 fills its own slot here, not the input box: an empty slot renders
+// nothing.
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
 import { AddContextButton, ContextChips } from './chips';
+import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 
@@ -33,7 +35,14 @@ export interface SlotContext {
 }
 
 /** The controls of the toolbar, left to right. */
-export const TOOLBAR_SLOTS = ['context', 'commands', 'agent', 'model', 'approval'] as const;
+export const TOOLBAR_SLOTS = [
+  'context',
+  'commands',
+  'agent',
+  'model',
+  'approval',
+  'grants',
+] as const;
 
 export type ToolbarSlot = (typeof TOOLBAR_SLOTS)[number];
 
@@ -51,7 +60,8 @@ export type SlotsFactory = (context: SlotContext) => InputSlots;
 
 /**
  * The slots of the input box as this version fills them: the `+` and the chips of the context
- * (SPEC-CHAT-09), when the host sends their strings, and the approval mode picker.
+ * (SPEC-CHAT-09), when the host sends their strings, the approval mode picker and the session
+ * grants button.
  */
 export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
   toolbar: {
@@ -62,6 +72,10 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
     // SPEC-PERM-01: the approval mode of a known session.
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />
+    ),
+    // SPEC-PERM-09 (issue 177): "N session grants", next to it; nothing at 0.
+    grants: session?.presence === 'known' && (
+      <GrantsButton session={session} strings={strings} api={api} />
     ),
   },
   chips: strings.context && <ContextChips state={state} api={api} strings={strings.context} />,

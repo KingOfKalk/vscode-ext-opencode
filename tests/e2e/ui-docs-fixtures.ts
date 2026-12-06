@@ -1051,12 +1051,12 @@ export const COMPACTING: Step[] = [
   ),
 ];
 
-/** The input box with a draft: the toolbar with the approval mode picker, the key hint, Send. */
+/** The input box with a draft: the toolbar (approval mode, session grants), the key hint, Send. */
 export const INPUT_BAR: Step[] = [
   send(
-    'an idle session',
+    'an idle session with three session grants',
     init({
-      session: session({ approval: 'asConfigured' }),
+      session: session({ approval: 'asConfigured', grants: 3 }),
       messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
     }),
   ),

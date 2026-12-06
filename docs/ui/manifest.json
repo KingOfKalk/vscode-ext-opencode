@@ -821,7 +821,7 @@
       ]
     },
     "input-bar.png": {
-      "state": "an idle session with a draft",
+      "state": "an idle session with three session grants and a draft",
       "ids": [
         "chat.approval",
         "chat.approval-chevron-icon",
@@ -830,6 +830,10 @@
         "chat.approval-text",
         "chat.context-add",
         "chat.context-add-icon",
+        "chat.grants",
+        "chat.grants-button",
+        "chat.grants-icon",
+        "chat.grants-text",
         "chat.input",
         "chat.input-area",
         "chat.input-controls",
