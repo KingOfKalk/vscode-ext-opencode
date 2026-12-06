@@ -743,7 +743,7 @@ describe(`OpenCode ${version} on ${process.platform}-${process.arch}`, () => {
         console.log(
           `${process.platform}: a 400-character workspace path: ${JSON.stringify(failure)}`,
         );
-        expect(failure).toEqual({ kind: 'pathTooLong', length: 400, limit: 259 });
+        expect(failure).toEqual({ kind: 'pathTooLong', length: 400, limit: 258 });
         // The earlier tests ended their instances in afterEach: no OpenCode of this binary runs.
         expect(await processesWith(binary)).toEqual([]);
       },

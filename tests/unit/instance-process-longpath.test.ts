@@ -76,14 +76,15 @@ afterEach(() => {
 describe('cwdTooLongForWindows', () => {
   it('names the limit: MAX_PATH is 260 with the terminating null, so 259 characters', () => {
     expect(WINDOWS_MAX_PATH).toBe(260);
-    expect(WINDOWS_MAX_CWD).toBe(259);
+    expect(WINDOWS_MAX_CWD).toBe(258);
   });
 
   it.each([
     [0, false],
     [1, false],
+    [257, false],
     [258, false],
-    [259, false],
+    [259, true],
     [260, true],
     [261, true],
     [400, true],
@@ -112,12 +113,12 @@ describe('spawnInstance: a working directory past MAX_PATH (Windows, SPEC-INST-1
       expect(await start(windowsPath(length), 'win32')).toEqual({
         kind: 'pathTooLong',
         length,
-        limit: 259,
+        limit: 258,
       });
     },
   );
 
-  it.each([1, 20, 259])(
+  it.each([1, 20, 258])(
     'a path of %i characters with ENOENT stays spawnFailed with the text of Node',
     async (length) => {
       expect(await start(windowsPath(length), 'win32')).toEqual({
@@ -156,14 +157,14 @@ describe('spawnInstance: a working directory past MAX_PATH (Windows, SPEC-INST-1
       platform: 'win32',
     }).catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(StartError);
-    expect((error as StartError).failure).toEqual({ kind: 'pathTooLong', length: 400, limit: 259 });
+    expect((error as StartError).failure).toEqual({ kind: 'pathTooLong', length: 400, limit: 258 });
   });
 });
 
 describe('failureMessage: pathTooLong', () => {
   it.each([260, 400, 5000])('names the length %i and the limit', (length) => {
-    expect(failureMessage({ kind: 'pathTooLong', length, limit: 259 }, format)).toBe(
-      `The workspace path is ${String(length)} characters long, but Windows starts OpenCode in a folder of at most 259 characters (MAX_PATH). Move the workspace to a shorter path.`,
+    expect(failureMessage({ kind: 'pathTooLong', length, limit: 258 }, format)).toBe(
+      `The workspace path is ${String(length)} characters long, but Windows starts OpenCode in a folder of at most 258 characters (MAX_PATH). Move the workspace to a shorter path.`,
     );
   });
 });

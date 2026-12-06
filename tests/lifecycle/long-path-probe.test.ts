@@ -50,11 +50,12 @@ describe.runIf(WINDOWS)('probe: long working directory on Windows (#124)', () =>
 
   it('node child in cwd of 258..262 and 400 characters, plain and with the \\\\?\\ prefix', async () => {
     const { sandbox } = await prepare();
-    for (const length of [240, 258, 259, 260, 261, 262, 400]) {
+    for (const length of [257, 258, 259, 260, 400]) {
       const work = deepFolder(sandbox.root, length);
       mkdirSync(work, { recursive: true });
       for (const [label, cwd] of [
         ['plain', work],
+        ['trailing-backslash', `${work}\\`],
         ['prefixed', `\\\\?\\${work}`],
       ] as const) {
         const result = spawnSync(process.execPath, ['-e', 'console.log(process.cwd().length)'], {
@@ -63,7 +64,11 @@ describe.runIf(WINDOWS)('probe: long working directory on Windows (#124)', () =>
           timeout: 20_000,
         });
         log(
-          `node ${label} cwd ${String(length)} (${String(cwd.length)} chars): error=${result.error ? `${(result.error as NodeJS.ErrnoException).code ?? ''} ${result.error.message}`.slice(0, 120) : 'none'} status=${String(result.status)} stdout=${result.stdout.trim()} stderr=${result.stderr.trim().slice(0, 150)}`,
+          `node ${label} cwd ${String(length)} (${String(cwd.length)} chars): error=${result.error ? `${(result.error as NodeJS.ErrnoException).code ?? ''} ${result.error.message}`.slice(0, 120) : 'none'} status=${String(result.status)} stdout=${String(result.stdout ?? '').trim()} stderr=${String(
+            result.stderr ?? '',
+          )
+            .trim()
+            .slice(0, 150)}`,
         );
       }
     }
@@ -71,7 +76,13 @@ describe.runIf(WINDOWS)('probe: long working directory on Windows (#124)', () =>
 
   it('OpenCode in cwd of 259, 260, 261 characters', async () => {
     const { sandbox } = await prepare();
-    for (const length of [259, 260, 261]) {
+    for (const [length, trailing] of [
+      [257, false],
+      [258, false],
+      [258, true],
+      [259, true],
+      [260, true],
+    ] as const) {
       const work = deepFolder(sandbox.root, length);
       mkdirSync(work, { recursive: true });
       const db = join(sandbox.root, 'storage', `probe-${String(length)}`, 'opencode.db');
@@ -79,18 +90,22 @@ describe.runIf(WINDOWS)('probe: long working directory on Windows (#124)', () =>
       try {
         const instance = await spawnInstance({
           binary: { path: binary, shell: false },
-          cwd: work,
+          cwd: trailing ? `${work}\\` : work,
           db,
           env: cliEnvironment(sandbox),
           logLevel: 'INFO',
         });
         instances.add(instance);
-        log(`OpenCode cwd ${String(length)}: started, version ${String(instance.version)}`);
+        log(
+          `OpenCode cwd ${String(length)} trailing=${String(trailing)}: started, version ${String(instance.version)}`,
+        );
         await instance.stop();
         instances.delete(instance);
       } catch (error) {
         const failure = (error as { failure?: unknown }).failure;
-        log(`OpenCode cwd ${String(length)}: failed ${JSON.stringify(failure ?? String(error))}`);
+        log(
+          `OpenCode cwd ${String(length)} trailing=${String(trailing)}: failed ${JSON.stringify(failure ?? String(error))}`,
+        );
       }
     }
   });

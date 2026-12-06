@@ -28,7 +28,7 @@ export type OpencodeLogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 export const WINDOWS_MAX_PATH = 260;
 
 /** The longest working directory Windows starts a process in, in UTF-16 code units. */
-export const WINDOWS_MAX_CWD = WINDOWS_MAX_PATH - 1;
+export const WINDOWS_MAX_CWD = WINDOWS_MAX_PATH - 2;
 
 /**
  * Whether `cwd` is past what a spawn on Windows takes (SPEC-INST-15). Only used to explain a
