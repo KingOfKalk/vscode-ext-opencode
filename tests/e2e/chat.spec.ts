@@ -233,7 +233,7 @@ interface Recheck {
  * restored after each node. In the page, with the
  * axe the run before left there.
  */
-function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
+function recheckEach(page: Page, targets: string[]): Promise<Recheck[]> {
   return page.evaluate(async (selectors) => {
     interface AxeNode {
       element?: Element;
@@ -321,6 +321,68 @@ function recheckObscured(page: Page, targets: string[]): Promise<Recheck[]> {
     }
     return rechecks;
   }, targets);
+}
+
+/**
+ * What decides the contrast of an element: its look and that of everything above it (the element
+ * and state, colours, background, opacity and text), per target; `undefined` for a target that is gone.
+ */
+function looksOf(page: Page, targets: string[]): Promise<(string | undefined)[]> {
+  return page.evaluate((selectors) => {
+    return selectors.map((selector) => {
+      const parts: string[] = [];
+      for (let at = document.querySelector(selector); at; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        parts.push(
+          [
+            at.tagName,
+            at.getAttribute('data-oc-id'),
+            at.getAttribute('data-oc-state'),
+            style.color,
+            style.backgroundColor,
+            style.backgroundImage,
+            style.opacity,
+            style.fontSize,
+            style.fontWeight,
+            style.textShadow,
+            style.overflowX,
+            style.overflowY,
+          ].join('|'),
+        );
+      }
+      return parts.length === 0 ? undefined : parts.join('\n');
+    });
+  }, targets);
+}
+
+/**
+ * `recheckEach` for every kind of node, not every node (issue #161). Every axe run builds the tree
+ * of the whole page: a card of 1000 commands has 131 identical warnings in the list, and a run
+ * each took 3.6 s of the 30 s of the step. Nodes with the same look (`looksOf`) have the same
+ * contrast: the first of them is rechecked and its outcome is the outcome of the others. With
+ * `each` every node is rechecked.
+ */
+async function recheckObscured(page: Page, targets: string[], each = false): Promise<Recheck[]> {
+  if (each) return recheckEach(page, targets);
+  const looks = await looksOf(page, targets);
+  // The index of the node that stands for each node: itself if it is the first of its look.
+  const first = new Map<string, number>();
+  const standsFor = looks.map((look, index) => {
+    if (look === undefined) return index;
+    const same = first.get(look);
+    if (same !== undefined) return same;
+    first.set(look, index);
+    return index;
+  });
+  const own = [...new Set(standsFor)];
+  const rechecked = await recheckEach(
+    page,
+    own.map((index) => targets[index] ?? ''),
+  );
+  return standsFor.map((index) => {
+    const recheck = rechecked[own.indexOf(index)];
+    return recheck ?? { outcome: 'gone' as const, how: 'scrolled' as const };
+  });
 }
 
 /** How long the page may take for a frame and a layout after a scroll (issue #115). */
@@ -715,7 +777,7 @@ test.describe("the history after axe's check in view (issue #140)", () => {
           expect(targets.length, 'many elements are rendered').toBeGreaterThan(30);
         // Axe is in the page after its first run: the recheck uses it.
         await runAxe(page, '[data-oc-id="chat.input-area"]');
-        await recheckObscured(page, targets);
+        await recheckObscured(page, targets, true);
         await restoreHistory(page, before);
         const after = await historyView(page);
         expect(after.following, 'follows as before').toBe(before.following);
@@ -744,6 +806,113 @@ test.describe("the history after axe's check in view (issue #140)", () => {
     await history?.steps[3]?.act?.(page);
     await expect(expectHistoryShowsEnd(page, 'chat.error-block', 500)).rejects.toThrow();
     await expectClean(chat);
+  });
+});
+
+// Issue #161: the recheck of the nodes axe could not see all of (`recheckObscured`) runs axe once per
+// kind of node, not once per node: a card of 1000 commands has 131 identical warnings in view of
+// its list, and one axe run each took 3.6 s of the step's 30 s. The outcome must stay the outcome
+// of every node. 0, 1, n and very large: no node, one, the 17 of a card of 30 commands, the 131 of
+// a card of 1000.
+test.describe('the recheck of nodes that look the same (issue #161)', () => {
+  /** The message that shows the shell card of 30 or 1000 commands (`SHELL_PENDING` is in this order). */
+  const cardOf = (commands: 30 | 1000) =>
+    pendingMessage(SHELL_PENDING[commands === 30 ? 1 : 4]?.pending ?? [], true);
+
+  /** The nodes axe could not see all of on the page now, as `decide` takes them. */
+  async function obscuredTargets(page: Page): Promise<string[]> {
+    const run = await runAxe(page);
+    return run.incomplete
+      .filter((node) => node.reason === 'elmPartiallyObscured')
+      .map((node) => node.target);
+  }
+
+  /** How many axe runs `work` made in the page. */
+  async function axeRuns<T>(
+    page: Page,
+    work: () => Promise<T>,
+  ): Promise<{ result: T; runs: number }> {
+    await page.evaluate(() => {
+      const holder = window as unknown as {
+        axe: { run: (...args: unknown[]) => Promise<unknown> };
+        axeRuns?: number;
+      };
+      const run = holder.axe.run.bind(holder.axe);
+      holder.axeRuns = 0;
+      holder.axe.run = (...args) => {
+        holder.axeRuns = (holder.axeRuns ?? 0) + 1;
+        return run(...args);
+      };
+    });
+    const result = await work();
+    const runs = await page.evaluate(() => (window as unknown as { axeRuns: number }).axeRuns);
+    return { result, runs };
+  }
+
+  test('no node: nothing is checked', async ({ page }) => {
+    await openChat(page, DARK_MODERN);
+    expect(await recheckObscured(page, [])).toEqual([]);
+  });
+
+  test('one node: it is checked', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(cardOf(30));
+    await settle(page);
+    const [target] = await obscuredTargets(page);
+    expect(target, 'a node axe could not see all of').toBeDefined();
+    const { result, runs } = await axeRuns(page, () => recheckObscured(page, [target ?? '']));
+    expect(runs).toBeGreaterThanOrEqual(1);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.outcome).toBe('passes');
+  });
+
+  test('17 nodes of a card of 30 commands: the same outcome as one run for each, with fewer runs', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(cardOf(30));
+    await settle(page);
+    const targets = await obscuredTargets(page);
+    expect(targets, 'nodes axe could not see all of').toHaveLength(17);
+    const every = await axeRuns(page, () => recheckObscured(page, targets, true));
+    const once = await axeRuns(page, () => recheckObscured(page, targets));
+    expect(once.result).toEqual(every.result);
+    expect(every.runs, 'a run for each node').toBeGreaterThanOrEqual(targets.length);
+    expect(once.runs, 'a run for each kind of node').toBeLessThan(targets.length / 2);
+  });
+
+  test('131 nodes of a card of 1000 commands: a run for each kind of node', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(cardOf(1000));
+    await settle(page);
+    const targets = await obscuredTargets(page);
+    expect(targets.length, 'nodes axe could not see all of').toBeGreaterThan(100);
+    const { result, runs } = await axeRuns(page, () => recheckObscured(page, targets));
+    expect(result, 'an outcome for each node').toHaveLength(targets.length);
+    expect(
+      result.filter((recheck) => recheck.outcome !== 'passes'),
+      'nodes that do not pass',
+    ).toEqual([]);
+    expect(runs, 'a run for each kind of node').toBeLessThan(10);
+  });
+
+  test('a node that looks different is checked on its own', async ({ page }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(cardOf(30));
+    await settle(page);
+    const targets = await obscuredTargets(page);
+    const faded = targets[targets.length - 2] ?? '';
+    // Faint text on the card: the contrast of this node alone is below the limit.
+    await page.locator(faded).evaluate((element) => {
+      (element as HTMLElement).style.setProperty('opacity', '0.15');
+    });
+    const { result } = await axeRuns(page, () => recheckObscured(page, targets));
+    const at = targets.indexOf(faded);
+    expect(result[at]?.outcome, 'the faded node').not.toBe('passes');
+    expect(
+      result.filter((_, index) => index !== at).map((recheck) => recheck.outcome),
+      'the other nodes',
+    ).toEqual(Array.from({ length: targets.length - 1 }, () => 'passes'));
   });
 });
 

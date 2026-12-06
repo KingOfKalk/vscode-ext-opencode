@@ -622,6 +622,7 @@ const CASES: Case[] = [
   fixture('forms', ['chat.form-card', 'chat.form-fields (stack)', 'chat.question-list']),
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
   fixture('shell-pending', ['chat.permission-command-text']),
+  fixture('shell-pending-1000', ['chat.permission-command-text']),
   fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.approval-icon']),
   fixture('completion', [
     'chat.completion',
