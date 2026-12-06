@@ -528,6 +528,36 @@ describe('chat editor webview', () => {
     expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
   });
 
+  it('SPEC-SES-02, protocol 3: a host that sends no string for the session actions and Compacting gets no button, the usual activity text and no announcement', async () => {
+    const { sessionActions, compacting, compacted, notCompacted, ...old } = strings(undefined);
+    expect(
+      [sessionActions, compacting, compacted, notCompacted].every((text) => text !== undefined),
+    ).toBe(true);
+    await run(init({ messages: [], strings: old }));
+    expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull();
+    expect(root.querySelector('[data-oc-id="chat.session-actions"]')).toBeNull();
+    // A view of an older host has no `compacting` and no `compaction`: it works as before.
+    await host({ type: 'patch', protocol: PROTOCOL, session: { ...init().session, busy: true } });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    // Without its strings, a newer host's fields change nothing: no text, no announcement.
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, busy: true, compacting: true },
+    });
+    expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
+      'OpenCode is answering',
+    );
+    await host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...init().session, compaction: 'ended' },
+    });
+    expect(root.querySelector('[data-oc-id="chat.announcement"]')).toBeNull();
+  });
+
   it('shows the connection state when not connected, and "This session was deleted." with Close', async () => {
     await run(
       init({

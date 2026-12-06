@@ -114,7 +114,7 @@ function Header({ state, api }: Props) {
           </span>
         )}
         {/* SPEC-SES-02, decision 7.1: Rename, Compact and Delete; the host shows the menu. */}
-        {session.presence === 'known' && (
+        {session.presence === 'known' && strings.sessionActions !== undefined && (
           <button
             {...elementProps('chat.session-actions')}
             class="oc-icon-button oc-session-actions"
@@ -211,12 +211,11 @@ function Announcer({ state }: { state: ChatState }) {
     compacting.current = compactingNow;
     const compactionTexts: string[] = [];
     if (compactingBefore !== undefined) {
-      if (compactingNow && !compactingBefore) compactionTexts.push(strings.compacting);
-      if (!compactingNow && compactingBefore) {
-        compactionTexts.push(
-          session.compaction === 'ended' ? strings.compacted : strings.notCompacted,
-        );
+      if (compactingNow && !compactingBefore && strings.compacting !== undefined) {
+        compactionTexts.push(strings.compacting);
       }
+      const ended = session.compaction === 'ended' ? strings.compacted : strings.notCompacted;
+      if (!compactingNow && compactingBefore && ended !== undefined) compactionTexts.push(ended);
     }
     const before = last.current;
     last.current = session.status;
@@ -670,7 +669,7 @@ function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
   const subagents = session?.subagents ?? 0;
   if (!session || !strings || (!session.busy && subagents === 0)) return null;
   let text = strings.answering;
-  if (session.compacting) {
+  if (session.compacting && strings.compacting !== undefined) {
     text = strings.compacting;
   } else if (!session.busy) {
     text =

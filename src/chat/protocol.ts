@@ -58,11 +58,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * action `manageApprovals`; SPEC-PERM-09, #173): both strings are optional, a webview shows the link
  * only when its host sends them, so an older host never gets the command; an older webview ignores
  * them.
- * 4: the `...` button of the header (`WEBVIEW_ACTIONS.sessionActions`, `ChatStrings.sessionActions`)
- * and "Compacting..." (`ViewSession.compacting`, `ChatStrings.compacting`; SPEC-SES-02): a webview of
- * 3 has no button, and a host of 3 drops its command and sends no strings for it.
+ * Still 3 with the `...` button of the header and "Compacting..." (`WEBVIEW_ACTIONS.sessionActions`,
+ * `ViewSession.compacting` and `compaction`, `ChatStrings.sessionActions`, `compacting`, `compacted`,
+ * `notCompacted`; SPEC-SES-02): all of them are optional. An older webview ignores the new fields
+ * and shows no button, no "Compacting..." and no announcement; an older host sends no string, so
+ * the button does not show and the webview never posts the action. A view without `compacting`
+ * works as before. Saved state is unchanged.
  */
-export const PROTOCOL = 4;
+export const PROTOCOL = 3;
 
 /** The approval mode of a session (SPEC-PERM-04): `ApprovalMode` of permissions/modes.ts. */
 export type ViewApprovalMode = 'asConfigured' | 'unattended';
@@ -181,13 +184,22 @@ export interface ChatStrings {
   stop: string;
   /** A Stop is under way: the label of the Stop buttons, and its announcement (SPEC-CHAT-07). */
   stopping: string;
-  /** "Compacting...": the activity row while the session compacts (SPEC-SES-02), and its announcement. */
-  compacting: string;
-  /** "Compacted." and "Not compacted.": the announcements of the end of a compaction (SPEC-SES-02, SPEC-PLAT-03). */
-  compacted: string;
-  notCompacted: string;
-  /** The accessible name and the tooltip of the `...` button of the header (SPEC-SES-02). */
-  sessionActions: string;
+  /**
+   * "Compacting...": the activity row while the session compacts (SPEC-SES-02), and its
+   * announcement. Optional (an older host sends none): without it the row says what it said before.
+   */
+  compacting?: string;
+  /**
+   * "Compacted." and "Not compacted.": the announcements of the end of a compaction (SPEC-SES-02,
+   * SPEC-PLAT-03). Optional, as `compacting`.
+   */
+  compacted?: string;
+  notCompacted?: string;
+  /**
+   * The accessible name and the tooltip of the `...` button of the header (SPEC-SES-02). Optional:
+   * the button shows only when the host sends it, so an older host never gets the command.
+   */
+  sessionActions?: string;
   /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
   subagentWorking: string;
   subagentsWorking: string;
