@@ -417,6 +417,8 @@
   "A message with attachments can only be removed for now, not edited.": "Eine Nachricht mit Anhängen kann vorerst nur entfernt, nicht bearbeitet werden.",
   "The queued messages are already being removed.": "Die Nachrichten in der Warteschlange werden bereits entfernt.",
   "It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.": "Es ist nicht sicher, dass die Nachricht in der Warteschlange entfernt wurde, sie wurde möglicherweise gesendet. Ihr Text steht im Eingabefeld.",
+  "The message was sent before it could be removed.": "Die Nachricht wurde gesendet, bevor sie entfernt werden konnte.",
+  "The text of this message is already in the input box. Remove the message, or wait until it is gone.": "Der Text dieser Nachricht steht bereits im Eingabefeld. Entfernen Sie die Nachricht oder warten Sie, bis sie weg ist.",
   "Message removed.": "Nachricht entfernt.",
   "Queued messages removed.": "Nachrichten in der Warteschlange entfernt.",
   "(no text)": "(kein Text)",

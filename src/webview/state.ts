@@ -486,6 +486,14 @@ export class ChatState {
     }
   }
 
+  /**
+   * The draft `addDraft` appends to: the one a recalled message replaced while an unedited recall
+   * shows (SPEC-CHAT-18), else the input box's.
+   */
+  draftToAppendTo(): string {
+    return this.recalling() ? this.recall.draft : this.draft.peek();
+  }
+
   /** An unedited recalled message shows in the input box (SPEC-CHAT-18). */
   private recalling(): boolean {
     return this.recall.position >= 0 && this.draft.peek() === this.recall.shown;
@@ -538,7 +546,7 @@ export class ChatState {
    * The host's answer to an Edit, a Remove, "Remove all" or "Send queue now": the message it names
    * (else the card's buttons) stops waiting, and a screen reader hears that a removal worked.
    */
-  private queueResult(result: { ok: boolean; item?: string }): void {
+  private queueResult(result: { ok: boolean; item?: string; card?: true }): void {
     let said: string | undefined;
     const texts = this.strings.peek()?.queue;
     if (typeof result.item === 'string') {
@@ -550,7 +558,9 @@ export class ChatState {
         this.queueBusy.value = next;
       }
       if (result.ok && asked === 'remove') said = texts?.removed;
-    } else {
+    } else if (result.card === true) {
+      // Only the result of the card's own action ends its wait: a result that names no item may be
+      // that of an Edit or Remove refused before it knew one, while "Remove all" is still on its way.
       const asked = this.queueCardBusy.peek();
       this.queueCardBusy.value = undefined;
       if (result.ok && asked === 'removeAll') said = texts?.removedAll;

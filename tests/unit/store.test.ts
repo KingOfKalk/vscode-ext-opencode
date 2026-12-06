@@ -556,6 +556,42 @@ describe('the inbox, permissions and forms', () => {
     expect(JSON.stringify(store.inbox('ses_1'))).not.toContain('aGk=');
   });
 
+  it('counts skills and every other array of the payload as attachments, but not text or metadata (Edit must not lose them)', () => {
+    apply(create('ses_1'));
+    const enqueue = (id: string, payload: Json) =>
+      ev('session.inbox.enqueued', {
+        sessionID: 'ses_1',
+        inboxID: id,
+        item: { type: 'user', payload, delivery: 'queue' },
+      });
+    apply(
+      enqueue('s0', { text: 'none', files: [], agents: [], skills: [] }),
+      enqueue('s1', { text: 'skill', skills: [{ id: 'skill_a' }] }),
+      enqueue('s2', { text: '', skills: [{ id: 'skill_a' }, { id: 'skill_b' }] }),
+      enqueue('s3', {
+        text: 'mixed',
+        files: [{ mime: 'image/png' }],
+        agents: [{ name: 'explore' }],
+        skills: [{ id: 'skill_a' }],
+      }),
+      enqueue('s4', { text: 'future', widgets: [{ a: 1 }, 'b'] }),
+      enqueue('s5', { text: 'meta', metadata: { a: [1, 2, 3] }, other: 'x', n: 4 }),
+      enqueue('s6', {
+        text: 'many',
+        skills: Array.from({ length: 1000 }, (_, i) => ({ id: `k${String(i)}` })),
+      }),
+    );
+    expect(store.inbox('ses_1').map((item) => [item.id, item.attachments])).toEqual([
+      ['s0', undefined],
+      ['s1', 1],
+      ['s2', 2],
+      ['s3', 3],
+      ['s4', 2],
+      ['s5', undefined],
+      ['s6', 1000],
+    ]);
+  });
+
   it('withdrawInbox drops only the candidates the list no longer has (SPEC-CHAT-05)', () => {
     apply(create('ses_1'));
     store.applyHistory(

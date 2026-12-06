@@ -13,7 +13,7 @@ export function queuedItems(inbox: readonly InboxItem[]): InboxItem[] {
 }
 
 /**
- * How many files and subagents a queued message carries. Edit refuses a message that has any: it
+ * How many files, subagents and skills a queued message carries. Edit refuses a message that has any: it
  * would lose them (no send path takes context items yet), so such a message can only be removed.
  */
 export function attachmentCount(item: InboxItem): number {

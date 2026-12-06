@@ -417,6 +417,8 @@
   "A message with attachments can only be removed for now, not edited.": "A message with attachments can only be removed for now, not edited.",
   "The queued messages are already being removed.": "The queued messages are already being removed.",
   "It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.": "It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.",
+  "The message was sent before it could be removed.": "The message was sent before it could be removed.",
+  "The text of this message is already in the input box. Remove the message, or wait until it is gone.": "The text of this message is already in the input box. Remove the message, or wait until it is gone.",
   "Message removed.": "Message removed.",
   "Queued messages removed.": "Queued messages removed.",
   "(no text)": "(no text)",

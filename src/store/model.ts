@@ -167,7 +167,7 @@ export interface InboxItem {
   /** The text of a user message. */
   text?: string;
   /**
-   * How many files and subagents a user message carries (`payload.files` and `payload.agents`,
+   * How many files, subagents and skills a user message carries (`payload.files`, `payload.agents` and `payload.skills`, and every item of any other array of the payload,
    * SPEC-CHAT-05 probe P3), of any kind (a `file:` URI, an `http` one, inline data): never set means
    * none. Their content stays in OpenCode; the queue only counts them, and Edit refuses a message
    * that has any.
@@ -410,8 +410,13 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
   };
   const text = str(payload.text);
   if (text !== undefined) parsed.text = text;
-  // Every file and subagent counts, whatever its source: only the number is kept.
-  const attachments = records(payload.files).length + records(payload.agents).length;
+  // Every file, subagent and skill counts, whatever its source: only the number is kept. So does
+  // every item of any other array the payload may get (a future attachment kind): Edit then refuses
+  // the message instead of losing what it cannot give back. `text` and `metadata` are no attachments.
+  let attachments = 0;
+  for (const [key, value] of Object.entries(payload)) {
+    if (key !== 'text' && key !== 'metadata' && Array.isArray(value)) attachments += value.length;
+  }
   if (attachments > 0) parsed.attachments = attachments;
   return parsed;
 }

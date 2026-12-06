@@ -65,7 +65,7 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * them.
  * Still 3 with the message queue (`ViewSession.queue`, `moreQueued`, `held`, `ChatStrings.queue`,
  * `SendMessage.held`, `CommandMessage.item`, the result `queue` and `ResultMessage.held`, `queued`,
- * `item`, `ViewQueued.length`, the runs `sendAll` and `removeHeldAndSend`; SPEC-CHAT-05, -07,
+ * `item`, `card`, `ViewQueued.length`, the runs `sendAll` and `removeHeldAndSend`; SPEC-CHAT-05, -07,
  * #167): all optional fields and new strings. An older webview shows no queue and sends as before:
  * the host refuses a send while messages are held, naming how many, and the webview shows the
  * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
@@ -139,7 +139,7 @@ export interface QueueStrings {
   removed: string;
   /** "Queued messages removed.": said once "Remove all" worked. */
   removedAll: string;
-  /** "(no text)": the row of a message without text, which has files or subagents only. */
+  /** "(no text)": the row of a message without text, which has files, subagents or skills only. */
   noText: string;
   /** "The draft would be too long: {0} characters at most.": Edit refuses, nothing is removed. */
   editTooLong: string;
@@ -158,7 +158,7 @@ export interface ViewQueued {
    * against the draft before the message is removed. Never set means `text` is whole.
    */
   length?: number;
-  /** How many files and subagents it carries; never set means none. */
+  /** How many files, subagents and skills it carries; never set means none. */
   attachments?: number;
 }
 
@@ -1213,6 +1213,12 @@ export interface ResultMessage {
    * "Send queue now").
    */
   item?: string;
+  /**
+   * Of a `queue` result about the queue card's own action ("Remove all", "Send queue now"): the
+   * webview ends the card's wait on this result only, not on a result that names no item because
+   * an Edit or Remove was refused before it knew one.
+   */
+  card?: true;
 }
 
 /**

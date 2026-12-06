@@ -1963,6 +1963,13 @@ describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
     ['an inline image without a URI', { files: [{ mime: 'image/png', data: 'aGk=' }] }, 1],
     ['an http link', { files: [{ source: { type: 'uri', uri: 'https://example.com/a.png' } }] }, 1],
     ['3 files and 2 subagents', { files: [{}, {}, {}], agents: [{ name: 'a' }, { name: 'b' }] }, 5],
+    ['a skill only', { skills: [{ id: 'skill_a' }] }, 1],
+    [
+      'a file, a subagent and 2 skills',
+      { files: [{}], agents: [{}], skills: [{ id: 'a' }, { id: 'b' }] },
+      4,
+    ],
+    ['an array of an unknown kind', { widgets: [{}, {}] }, 2],
     ['no files, no agents', { files: [], agents: [] }, 0],
   ])('counts every file and subagent, whatever its kind: %s', (_name, payload, count) => {
     const store = storeWith();

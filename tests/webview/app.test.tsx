@@ -325,7 +325,7 @@ describe('chat editor webview', () => {
               protocol: PROTOCOL,
               action: 'queue',
               ok: true,
-              ...(typeof item === 'string' ? { item } : {}),
+              ...(typeof item === 'string' ? { item } : { card: true }),
             },
           }),
         );
@@ -1808,7 +1808,14 @@ describe('chat editor webview', () => {
       await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q1' });
       fireEvent.click(all);
       expect(posted).toHaveLength(1);
-      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: false, error: 'No.' });
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: false,
+        error: 'No.',
+        card: true,
+      });
       expect(now.getAttribute('aria-disabled')).toBeNull();
       fireEvent.click(all);
       fireEvent.click(all);
@@ -1821,6 +1828,35 @@ describe('chat editor webview', () => {
       expect(
         screen.getByRole('button', { name: 'Remove all' }).getAttribute('aria-disabled'),
       ).toBeNull();
+    });
+
+    it('a result that names no item and is no card result does not end the wait of "Remove all" (N7)', async () => {
+      await run(init({ session: { ...init().session, held: true, queue: queued(3) } }));
+      posted = [];
+      const all = screen.getByRole('button', { name: 'Remove all' });
+      fireEvent.click(all);
+      // An Edit or Remove refused before it knew its message (the Command Palette): no item, no card.
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: false,
+        error: 'This message is no longer queued.',
+      });
+      expect(screen.getByRole('alert').textContent).toBe('This message is no longer queued.');
+      expect(all.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(all);
+      expect(posted).toHaveLength(1);
+      // The result of the card's own action ends it.
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: false,
+        error: 'No.',
+        card: true,
+      });
+      expect(all.getAttribute('aria-disabled')).toBeNull();
     });
 
     const said = () => root.querySelector('[data-oc-id="chat.announcer"]')?.textContent;
@@ -1836,7 +1872,7 @@ describe('chat editor webview', () => {
       });
       expect(said()).toContain('Message removed.');
       fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
-      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true });
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, card: true });
       await act(() => {
         vi.advanceTimersByTime(1000);
       });
@@ -1905,6 +1941,54 @@ describe('chat editor webview', () => {
       fireEvent.click(within(rows()[3] as HTMLElement).getByRole('button', { name: 'Edit' }));
       expect(posted).toEqual([]);
       fireEvent.click(within(rows()[2] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toHaveLength(1);
+    });
+
+    it('Edit checks the length against the draft the text is added to while a recall shows (N6)', async () => {
+      const recalled = (text: string) => [{ id: 'msg_u1', role: 'user' as const, text }];
+      const queue = (length: number) => [{ id: 'msg_q1', text: 'short', length }];
+      const recall = () => {
+        const field = screen.getByRole<HTMLTextAreaElement>('textbox');
+        field.setSelectionRange(field.value.length, field.value.length);
+        fireEvent.keyDown(field, { key: 'ArrowUp' });
+        return field;
+      };
+      // A long draft is kept while a short message shows: the text goes after the long draft.
+      await run(
+        init({
+          session: { ...init().session, busy: true, queue: queue(30) },
+          messages: recalled('recalled'),
+        }),
+      );
+      typed('k'.repeat(MAX_PROMPT_LENGTH - 10));
+      expect(recall().value).toBe('recalled');
+      posted = [];
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toEqual([]);
+      expect(screen.getByRole('alert').textContent).toBe(
+        'The draft would be too long: 262144 characters at most.',
+      );
+    });
+
+    it('Edit fits when a long message shows but the draft it kept is short (N6)', async () => {
+      await run(
+        init({
+          session: {
+            ...init().session,
+            busy: true,
+            queue: [{ id: 'msg_q1', text: 'x', length: MAX_PROMPT_LENGTH - 3 }],
+          },
+          messages: [{ id: 'msg_u1', role: 'user', text: 'r'.repeat(MAX_PROMPT_LENGTH) }],
+        }),
+      );
+      typed('d');
+      const field = screen.getByRole<HTMLTextAreaElement>('textbox');
+      field.setSelectionRange(1, 1);
+      fireEvent.keyDown(field, { key: 'ArrowUp' });
+      expect(field.value).toHaveLength(MAX_PROMPT_LENGTH);
+      posted = [];
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      // 'd' + blank line + the message: exactly the limit.
       expect(posted).toHaveLength(1);
     });
 

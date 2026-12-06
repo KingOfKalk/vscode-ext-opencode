@@ -56,6 +56,8 @@ export interface ActionStore {
   messages(sessionID: string): readonly Message[];
   /** The undelivered inbox items of the session, oldest first (SPEC-CHAT-05). */
   inbox(sessionID: string): readonly InboxItem[];
+  /** Whether a chat editor has the session open: the store reduces its history only then. */
+  isOpen(sessionID: string): boolean;
   /** Drops the inbox items `GET .../inbox` no longer lists, of `candidates` (SPEC-CHAT-05). */
   withdrawInbox(sessionID: string, candidates: readonly string[], rawListed: Json[]): void;
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
@@ -124,6 +126,11 @@ export class ChatActionRunner {
   private readonly cancels = new Map<string, Promise<ActionOutcome>>();
   /** The Edits and Removes on their way, per message (`queueKey`): a second one is refused. */
   private readonly queueBusy = new Set<string>();
+  /**
+   * Per session, the queued messages whose text an Edit gave back although its row stays (the
+   * outcome was not certain and the list failed): a second Edit would give the text back again.
+   */
+  private readonly givenBack = new Map<string, Set<string>>();
   /** The sessions a "Remove all" is on its way for: a second one is refused. */
   private readonly removingAll = new Set<string>();
   /** Ends the waits of "Compact and retry" and of Edit on dispose. */
@@ -315,6 +322,15 @@ export class ChatActionRunner {
     this.queueBusy.add(key);
     try {
       await client.cancelInbox(sessionID, item.id);
+      // A removal that came too late is 204 as well (probe P3): if the message is in the history
+      // already, it was sent, and "removed" would be wrong.
+      if (this.deps.store.messages(sessionID).some((message) => message.id === item.id)) {
+        return {
+          ok: false,
+          error: t('The message was sent before it could be removed.'),
+          item: item.id,
+        };
+      }
       return { ok: true, item: item.id };
     } catch (error) {
       const { type, message } = describe(error);
@@ -358,7 +374,7 @@ export class ChatActionRunner {
 
   /**
    * SPEC-CHAT-05 "Edit" (F3 of #15): OpenCode cannot change an item, so Edit removes it and gives
-   * back its text for the draft. A message with files or subagents is refused before anything is
+   * back its text for the draft. A message with files, subagents or skills is refused before anything is
    * removed: no send path takes them yet, so Edit would lose them (they can be removed only). One
    * Edit or Remove per message at a time. The text is given back unless the message is confirmed
    * still queued (its removal failed and `GET .../inbox` lists it) or confirmed delivered (the
@@ -381,6 +397,15 @@ export class ChatActionRunner {
       return {
         ok: false,
         error: t('A message with attachments can only be removed for now, not edited.'),
+        item: item.id,
+      };
+    }
+    if (this.wasGivenBack(sessionID, item.id)) {
+      return {
+        ok: false,
+        error: t(
+          'The text of this message is already in the input box. Remove the message, or wait until it is gone.',
+        ),
         item: item.id,
       };
     }
@@ -417,9 +442,16 @@ export class ChatActionRunner {
       failure = message;
       watch.cancel();
     }
-    let confirmed = (await watch.done) && failure === undefined;
+    const waited = await watch.done;
+    // A closed chat editor reduces no event and drops the session's inbox and history, so its empty
+    // inbox says nothing: delivery cannot be seen (SPEC-CHAT-05). Only the list can tell, and what it
+    // cannot tell is told to the user.
+    const closed = !store.isOpen(sessionID);
+    let confirmed = !closed && waited && failure === undefined;
     // An event may have come meanwhile, also after a failed call or after the wait ended.
-    if (!confirmed) confirmed = !store.inbox(sessionID).some((each) => each.id === item.id);
+    if (!confirmed && !closed) {
+      confirmed = !store.inbox(sessionID).some((each) => each.id === item.id);
+    }
     let warning: string | undefined;
     if (!confirmed) {
       let listed: Json[] | undefined;
@@ -445,6 +477,10 @@ export class ChatActionRunner {
       warning = t(
         'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.',
       );
+      // The row may stay (the list failed): a second Edit would give the text back again.
+      if (store.inbox(sessionID).some((each) => each.id === item.id)) {
+        this.rememberGivenBack(sessionID, item.id);
+      }
     }
     if (store.messages(sessionID).some((message) => message.id === item.id)) {
       return {
@@ -687,6 +723,22 @@ export class ChatActionRunner {
       );
     }
     return failed;
+  }
+
+  private wasGivenBack(sessionID: string, inboxID: string): boolean {
+    const given = this.givenBack.get(sessionID);
+    if (!given) return false;
+    // What left the inbox needs no memory any more.
+    const inbox = new Set(this.deps.store.inbox(sessionID).map((item) => item.id));
+    for (const id of given) if (!inbox.has(id)) given.delete(id);
+    if (given.size === 0) this.givenBack.delete(sessionID);
+    return given.has(inboxID);
+  }
+
+  private rememberGivenBack(sessionID: string, inboxID: string): void {
+    const given = this.givenBack.get(sessionID) ?? new Set<string>();
+    given.add(inboxID);
+    this.givenBack.set(sessionID, given);
   }
 
   /** The queued message `inboxID` of the session, or without an ID its newest one. */

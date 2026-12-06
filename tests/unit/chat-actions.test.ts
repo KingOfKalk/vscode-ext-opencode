@@ -110,11 +110,14 @@ describe('ChatActionRunner', () => {
   let failIds: Set<string>;
   /** What `GET .../inbox` lists. */
   let listed: Json[];
+  /** The sessions a chat editor has open: the store reduces the history of these only. */
+  let open: string[];
 
   beforeEach(() => {
     vi.useFakeTimers();
     store = new SessionStore({ debug: () => undefined, warn: () => undefined });
-    store.registerOpenSessions(() => ['ses_a']);
+    open = ['ses_a'];
+    store.registerOpenSessions(() => open);
     store.applySnapshot({
       sessions: [
         { id: 'ses_a', time: { created: 1, updated: 1 } },
@@ -680,6 +683,25 @@ describe('ChatActionRunner', () => {
       expect(warn.mock.calls).toEqual([['Removing a queued message failed: inbox.invalid']]);
     });
 
+    it('Remove racing the delivery: the message was sent, "removed" is not said (N2)', async () => {
+      working();
+      enqueue('msg_q1', 'too late');
+      enqueue('msg_q2', 'later');
+      // OpenCode delivered it just before the DELETE, which is 204 (probe P3).
+      onCancel = (sessionID, inboxID) =>
+        store.applyEvent(ev('session.inbox.delivered', { sessionID, inboxID }));
+      expect(await actions.removeQueued('ses_a', 'msg_q1')).toEqual({
+        ok: false,
+        error: 'The message was sent before it could be removed.',
+        item: 'msg_q1',
+      });
+      expect(store.messages('ses_a').filter((message) => message.id === 'msg_q1')).toHaveLength(1);
+      // The other message is removed as usual.
+      onCancel = (sessionID, inboxID) =>
+        store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+      expect(await actions.removeQueued('ses_a', 'msg_q2')).toEqual({ ok: true, item: 'msg_q2' });
+    });
+
     it('Remove all: 0, 1, 200 and 1000 messages; a partial failure says how many stayed', async () => {
       expect(await actions.removeAllQueued('ses_a')).toEqual({
         ok: false,
@@ -763,6 +785,9 @@ describe('ChatActionRunner', () => {
       ['an http link', { files: [{ source: { type: 'uri', uri: 'https://example.com/a.png' } }] }],
       ['an inline image with no URI', { files: [{ mime: 'image/png', data: 'aGk=' }] }],
       ['a subagent', { agents: [{ name: 'explore', mention: { start: 0, end: 8 } }] }],
+      ['a skill only', { skills: [{ id: 'skill_a', name: 'review' }] }],
+      ['a file and a skill', { files: [{ mime: 'text/plain' }], skills: [{ id: 'skill_a' }] }],
+      ['an array of an unknown kind', { widgets: [{ id: 'w1' }] }],
       [
         '200 files',
         {
@@ -949,6 +974,164 @@ describe('ChatActionRunner', () => {
           ok: false,
           error: 'The message was sent before it could be edited.',
           item: 'msg_q1',
+        });
+      });
+
+      describe('the chat editor is closed while Edit waits', () => {
+        const closeAndDeliver = (sessionID: string, inboxID: string) => {
+          // The editor closes; OpenCode had delivered the item: a closed session reduces no history,
+          // so the event only removes the row, as a removal would.
+          open = [];
+          store.applyEvent(ev('session.inbox.delivered', { sessionID, inboxID }));
+        };
+
+        it('DELETE ok, the item delivered: the text comes back with the warning, never silently', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          onCancel = closeAndDeliver;
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            text: 'one',
+            item: 'msg_q1',
+            warning: uncertain,
+          });
+          expect(calls).toEqual([
+            ['cancelInbox', 'ses_a', 'msg_q1'],
+            ['inbox', 'ses_a'],
+          ]);
+        });
+
+        it('DELETE ok, the item cancelled: the same warning (delivery cannot be seen)', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          onCancel = (sessionID, inboxID) => {
+            open = [];
+            store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+          };
+          const outcome = await actions.editQueued('ses_a', 'msg_q1');
+          expect(outcome).toEqual({ ok: true, text: 'one', item: 'msg_q1', warning: uncertain });
+        });
+
+        it('closed with no event and the list failing: the text comes back with the warning', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          onCancel = () => {
+            open = [];
+          };
+          fail.inbox = new OpenCodeError(0, 'NetworkError', 'offline', undefined);
+          const outcome = actions.editQueued('ses_a', 'msg_q1');
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(await outcome).toEqual({
+            ok: true,
+            text: 'one',
+            item: 'msg_q1',
+            warning: uncertain,
+          });
+        });
+
+        it('DELETE failed and the list still has the item: not removed, no text', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          fail.cancelInbox = new OpenCodeError(500, 'server.error', 'Failed', undefined);
+          listed = [{ id: 'msg_q1', type: 'user' }];
+          open = [];
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: 'The queued message was not removed. OpenCode reported: Failed',
+            item: 'msg_q1',
+          });
+        });
+
+        it('closed and opened again meanwhile: the fresh state decides, the text comes back without a warning', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          onCancel = (sessionID, inboxID) => {
+            // Closed and opened again (its history is fetched again) before the event.
+            store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+          };
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            text: 'one',
+            item: 'msg_q1',
+          });
+        });
+      });
+
+      describe('a second Edit after an uncertain outcome (N1)', () => {
+        const failing = () => {
+          onCancel = () => undefined;
+          fail.inbox = new OpenCodeError(0, 'NetworkError', 'offline', undefined);
+        };
+
+        it('the row stays (the list failed): a second Edit is refused and sends no DELETE; Remove still works', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          failing();
+          const first = actions.editQueued('ses_a', 'msg_q1');
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(await first).toMatchObject({ ok: true, text: 'one' });
+          expect(store.inbox('ses_a').map((item) => item.id)).toEqual(['msg_q1']);
+          calls = [];
+          const again = {
+            ok: false,
+            error:
+              'The text of this message is already in the input box. Remove the message, or wait until it is gone.',
+            item: 'msg_q1',
+          };
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual(again);
+          expect(await actions.editQueued('ses_a', undefined)).toEqual(again);
+          expect(calls).toEqual([]);
+          onCancel = (sessionID, inboxID) =>
+            store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+          expect(await actions.removeQueued('ses_a', 'msg_q1')).toEqual({
+            ok: true,
+            item: 'msg_q1',
+          });
+        });
+
+        it('another message of the queue can still be edited', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          enqueue('msg_q2', 'two');
+          failing();
+          const first = actions.editQueued('ses_a', 'msg_q1');
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(await first).toMatchObject({ ok: true, text: 'one' });
+          onCancel = (sessionID, inboxID) =>
+            store.applyEvent(ev('session.inbox.cancelled', { sessionID, inboxID }));
+          expect(await actions.editQueued('ses_a', 'msg_q2')).toEqual({
+            ok: true,
+            text: 'two',
+            item: 'msg_q2',
+          });
+        });
+
+        it('once the row is gone, Edit says it is no longer queued, not that the text is in the input box', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          failing();
+          const first = actions.editQueued('ses_a', 'msg_q1');
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(await first).toMatchObject({ ok: true });
+          store.applyEvent(
+            ev('session.inbox.cancelled', { sessionID: 'ses_a', inboxID: 'msg_q1' }),
+          );
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: 'This message is no longer queued.',
+            item: 'msg_q1',
+          });
+        });
+
+        it('a certain Edit (the row goes) leaves no memory', async () => {
+          working();
+          enqueue('msg_q1', 'one');
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toMatchObject({ ok: true });
+          expect(await actions.editQueued('ses_a', 'msg_q1')).toEqual({
+            ok: false,
+            error: 'This message is no longer queued.',
+            item: 'msg_q1',
+          });
         });
       });
     });

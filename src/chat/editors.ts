@@ -841,7 +841,7 @@ export class ChatEditors implements vscode.Disposable {
 
   /**
    * SPEC-CHAT-05 "Edit" of a queued message (`{item}`, else the newest): once it is removed, its
-   * text is added to the draft, and the input box gets the focus. A message with files or subagents
+   * text is added to the draft, and the input box gets the focus. A message with files, subagents or skills
    * is refused and stays (it can be removed). An error shows below the input box; an outcome that
    * is not certain (the message may have been sent) is also a warning. The chat editor may have
    * been closed while Edit waited: it opens again, so the text is not lost.
@@ -901,7 +901,7 @@ export class ChatEditors implements vscode.Disposable {
         run(actions, chat.sessionID) ??
         Promise.resolve({ ok: false, error: t('Not connected to OpenCode.') }),
     );
-    this.postResult(chat, 'queue', outcome);
+    this.postResult(chat, 'queue', outcome, undefined, undefined, true);
   }
 
   /**
@@ -1237,6 +1237,7 @@ export class ChatEditors implements vscode.Disposable {
     outcome: ActionOutcome | FormOutcome | SendOutcome | EditOutcome | QueueOutcome,
     text?: string,
     form?: string,
+    card?: true,
   ): void {
     if (chat.disposed) return;
     const result: ResultMessage = outcome.ok
@@ -1254,6 +1255,8 @@ export class ChatEditors implements vscode.Disposable {
     if (!outcome.ok && 'held' in outcome && outcome.held !== undefined) result.held = outcome.held;
     // SPEC-CHAT-05: the message an Edit or Remove was about, so the webview ends its wait only.
     if ('item' in outcome && outcome.item !== undefined) result.item = outcome.item;
+    // The result of a card action of the queue ("Remove all", "Send queue now").
+    if (card) result.card = true;
     if (chat.ready) chat.post(result);
     else chat.resultsPending.push(result);
   }
@@ -1557,11 +1560,15 @@ function cardFocus(which: 'next' | 'first'): RunMessage {
 
 /**
  * The `{item}` argument of the queue commands, the inbox ID of a queued message: none (the newest
- * message acts), an ID, or invalid. A caller that names an item that is no ID never falls back to
- * the newest message: it would edit or remove one the caller did not mean.
+ * message acts), an ID, or invalid. Only no argument at all (`undefined`), or a record without an
+ * `item` key, means the newest message. Any other argument that is no record (a bare string, a
+ * number, an array, `null`) and any `item` that is no ID is refused: a caller that names something
+ * never falls back to the newest message, it would edit or remove one the caller did not mean.
  */
 function itemOf(args: unknown): { ok: true; item: string | undefined } | { ok: false } {
-  if (!isRecord(args) || !Object.hasOwn(args, 'item')) return { ok: true, item: undefined };
+  if (args === undefined) return { ok: true, item: undefined };
+  if (!isRecord(args)) return { ok: false };
+  if (!Object.hasOwn(args, 'item')) return { ok: true, item: undefined };
   return isId(args.item) ? { ok: true, item: args.item } : { ok: false };
 }
 

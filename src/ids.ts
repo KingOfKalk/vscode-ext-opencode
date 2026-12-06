@@ -154,8 +154,9 @@ export const COMMANDS = {
    */
   approvalsShow: 'opencode.approvals.show',
   /**
-   * SPEC-CHAT-05: removes a queued or held message and puts its text, files and subagents back in
-   * the draft (arguments: the session ID of the chat editor and `{item}`, its inbox ID); without
+   * SPEC-CHAT-05: removes a queued or held message and puts its text back in the draft (a message
+   * with attachments is refused and can be removed only); arguments: the session ID of the chat
+   * editor and `{item}`, its inbox ID; without
    * them, the newest queued message of the active chat editor.
    */
   queueEdit: 'opencode.queue.edit',

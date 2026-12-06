@@ -764,8 +764,9 @@ describe('ChatEditors', () => {
             action: 'queue',
             ok: false,
             error: '2 of 200 queued messages were not removed.',
+            card: true,
           },
-          { type: 'result', protocol: PROTOCOL, action: 'queue', ok: true },
+          { type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, card: true },
         ]);
       });
 
@@ -818,14 +819,54 @@ describe('ChatEditors', () => {
         },
       );
 
-      it('without arguments, or with other keys than item, the newest message acts', async () => {
+      it.each([
+        ['a bare string', 'msg_x'],
+        ['a bare ID of a queued message', 'msg_q1'],
+        ['an empty string', ''],
+        ['a number', 42],
+        ['an array', ['msg_q1']],
+        ['an empty array', []],
+        ['null', null],
+        ['a boolean', true],
+      ])(
+        'an argument that is no record (%s) is refused: nothing is edited or removed, never the newest',
+        async (_name, args) => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', args);
+          await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', args);
+          expect(queue.editQueued).not.toHaveBeenCalled();
+          expect(queue.removeQueued).not.toHaveBeenCalled();
+          expect(results(panel())).toEqual([
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+          ]);
+          expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
+        },
+      );
+
+      it('without arguments, or with a record without an item key, the newest message acts', async () => {
         await openers.open('ses_a');
         panel().receive({ type: 'ready' });
         await mock.commands.get(COMMANDS.queueEdit)?.('ses_a');
         await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', { other: 1 });
-        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', 'msg_q1');
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', {});
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a');
         expect(queue.editQueued.mock.calls).toEqual([['ses_a', undefined]]);
         expect(queue.removeQueued.mock.calls).toEqual([
+          ['ses_a', undefined],
           ['ses_a', undefined],
           ['ses_a', undefined],
         ]);

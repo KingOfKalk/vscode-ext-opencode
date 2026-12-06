@@ -1,6 +1,6 @@
 // The queue of the pending area (SPEC-CHAT-05, -07): the messages sent while the session works,
 // which OpenCode delivers one turn each after the running one, oldest first, and those a Stop left
-// held. Each has Edit (its text back to the draft; a message with files or subagents can only be
+// held. Each has Edit (its text back to the draft; a message with files, subagents or skills can only be
 // removed) and Remove; the queue has "Send queue now" while messages are held and "Remove all"
 // from two. A send while messages are
 // held asks here first whether they go first (decision 2.1 of #15). Every button runs a command
@@ -137,7 +137,8 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
    */
   const edit = (item: ViewQueued) => {
     if (!connected || state.queueBusy.peek().has(item.id)) return;
-    const draft = state.draft.peek();
+    // The text goes after the draft `addDraft` appends to, which is not the one a recall shows.
+    const draft = state.draftToAppendTo();
     const size = item.length ?? item.text.length;
     const total = draft === '' ? size : draft.length + 2 + size;
     if (total > MAX_PROMPT_LENGTH) {
@@ -298,7 +299,7 @@ function QueueItem({
   const textID = `oc-queue-text-${item.id}`;
   const attachments = item.attachments ?? 0;
   const inert = disabled || removing;
-  // A message of files or subagents only has no text: say so, so the buttons have a description.
+  // A message of files, subagents or skills only has no text: say so, so the buttons have a description.
   const text = item.text.trim() === '' ? texts.noText : item.text;
   return (
     <li
