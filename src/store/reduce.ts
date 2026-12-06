@@ -5,6 +5,7 @@
 import type { ApiEvent } from '../api/events';
 import { isRecord, type Json, num, str } from '../api/json';
 import {
+  type CompactedContext,
   errorOf,
   INVALID_REQUEST,
   type InboxItem,
@@ -312,6 +313,15 @@ const REDUCERS: Record<string, Reducer> = {
     if (context.state.compactions.get(sessionID) !== 'failed') {
       context.state.compactions.set(sessionID, 'ended');
     }
+    // #192: the summary is the context that is left; its tokens and model are in the event.
+    const compacted: CompactedContext = {
+      at: context.now,
+      used: tokensOf(context.data.tokens)?.output ?? 0,
+    };
+    const model = modelOf(context.data.model);
+    if (model) compacted.model = model;
+    context.state.compacted.set(sessionID, compacted);
+    context.state.touch('sessions', sessionID);
   }),
 
   'session.step.started': (context) => {

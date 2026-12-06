@@ -2,6 +2,7 @@
 // share. Views never touch it: they read through `SessionStore` (store.ts).
 import {
   type AssistantMessage,
+  type CompactedContext,
   type FormRequest,
   type FormSettlement,
   type InboxItem,
@@ -171,6 +172,11 @@ export class StoreState {
   readonly compactionFailed = new Set<string>();
   /** How the last compaction of a session's last execution ended ("Compact and retry" waits for it). */
   readonly compactions = new Map<string, 'ended' | 'failed'>();
+  /**
+   * What is left of a session's context after its latest compaction that ended well, until a later
+   * answer step says more (#192, SPEC-CHAT-14). Kept across executions, unlike `compactions`.
+   */
+  readonly compacted = new Map<string, CompactedContext>();
   /** Sessions whose compaction runs now (`session.compaction.started` until its end): "Compacting...". */
   readonly compacting = new Set<string>();
   /**
@@ -429,6 +435,7 @@ export class StoreState {
     this.retries.delete(sessionID);
     this.compactionFailed.delete(sessionID);
     this.compactions.delete(sessionID);
+    this.compacted.delete(sessionID);
     this.compacting.delete(sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID === sessionID) this.permissions.delete(id);
