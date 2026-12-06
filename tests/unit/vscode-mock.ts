@@ -140,6 +140,14 @@ export interface FakeStatusBarItem {
   dispose(): void;
 }
 
+export interface InputBoxOptions {
+  title?: string;
+  prompt?: string;
+  value?: string;
+  valueSelection?: [number, number];
+  validateInput?: (value: string) => string | undefined | Promise<string | undefined>;
+}
+
 export const mock = {
   logLevel: 3,
   trusted: true,
@@ -162,6 +170,10 @@ export const mock = {
   pick: undefined as ((items: unknown[]) => unknown) | undefined,
   /** The options and items of every `showQuickPick`. */
   quickPicks: [] as { items: unknown[]; options: unknown }[],
+  /** What the user types in `showInputBox`: given its options, the text, or undefined for Escape. */
+  input: undefined as ((options: InputBoxOptions) => string | undefined) | undefined,
+  /** The options of every `showInputBox`. */
+  inputBoxes: [] as InputBoxOptions[],
   /** Every `createQuickPick`, in order. */
   quickPickWidgets: [] as FakeQuickPick<unknown>[],
   /** Every `withProgress`, in order. */
@@ -265,6 +277,8 @@ export const mock = {
     mock.pick = undefined;
     mock.answer = undefined;
     mock.quickPicks.length = 0;
+    mock.input = undefined;
+    mock.inputBoxes.length = 0;
     mock.quickPickWidgets.length = 0;
     mock.progress.length = 0;
     mock.notifications.length = 0;
@@ -356,6 +370,10 @@ export const window = {
   showQuickPick: (items: unknown[], options: unknown) => {
     mock.quickPicks.push({ items, options });
     return Promise.resolve(mock.pick?.(items));
+  },
+  showInputBox: (options: InputBoxOptions) => {
+    mock.inputBoxes.push(options);
+    return Promise.resolve(mock.input?.(options));
   },
   createQuickPick: () => {
     const pick = new FakeQuickPick<unknown>();

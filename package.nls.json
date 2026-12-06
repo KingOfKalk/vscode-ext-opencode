@@ -46,5 +46,10 @@
   "command.sendToOpenCode.title": "Send to OpenCode",
   "command.fixWithOpenCode.title": "Fix with OpenCode",
   "command.chat.addContext.title": "Add Context to Message",
-  "command.chat.removeContext.title": "Remove Context Item"
+  "command.chat.removeContext.title": "Remove Context Item",
+  "command.session.rename.title": "Rename Session",
+  "command.session.delete.title": "Delete Session",
+  "command.session.compact.title": "Compact Session",
+  "command.session.actions.title": "Show Session Actions",
+  "command.approvals.show.title": "Show Saved Approvals and Session Grants"
 }

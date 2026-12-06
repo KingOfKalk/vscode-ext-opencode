@@ -114,6 +114,19 @@ function Header({ state, api }: Props) {
             )}
           </span>
         )}
+        {/* SPEC-SES-02, decision 7.1: Rename, Compact and Delete; the host shows the menu. */}
+        {session.presence === 'known' && strings.sessionActions !== undefined && (
+          <button
+            {...elementProps('chat.session-actions')}
+            class="oc-icon-button oc-session-actions"
+            type="button"
+            aria-label={strings.sessionActions}
+            title={strings.sessionActions}
+            onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.sessionActions)}
+          >
+            <Codicon id="chat.session-actions-icon" name="ellipsis" />
+          </button>
+        )}
       </div>
       {session.folder !== undefined && (
         <div {...elementProps('chat.folder')} class="oc-folder">
@@ -187,19 +200,33 @@ function Announcer({ state }: { state: ChatState }) {
   const [said, setSaid] = useState({ text: '', count: 0 });
   const last = useRef<DisplayStatus | undefined>(undefined);
   const stopping = useRef(false);
+  const compacting = useRef<boolean | undefined>(undefined);
   useSignalEffect(() => {
     const session = state.session.value;
     const strings = state.strings.value;
     if (!session || !strings) return;
+    // SPEC-SES-02: a compaction says so when it starts and when it ends, whoever started it (the
+    // `...` menu, the TUI, OpenCode itself). Nothing on the first state of a restored editor.
+    const compactingBefore = compacting.current;
+    const compactingNow = session.compacting === true;
+    compacting.current = compactingNow;
+    const compactionTexts: string[] = [];
+    if (compactingBefore !== undefined) {
+      if (compactingNow && !compactingBefore && strings.compacting !== undefined) {
+        compactionTexts.push(strings.compacting);
+      }
+      const ended = session.compaction === 'ended' ? strings.compacted : strings.notCompacted;
+      if (!compactingNow && compactingBefore && ended !== undefined) compactionTexts.push(ended);
+    }
     const before = last.current;
     last.current = session.status;
     const stoppedBefore = stopping.current;
     stopping.current = session.stopping === true;
     // Nothing on the first status (a restored or reopened editor).
     if (before === undefined) return;
+    const texts: string[] = [];
     const was = ANSWERING.includes(before);
     const is = ANSWERING.includes(session.status);
-    const texts: string[] = [];
     // SPEC-CHAT-07: once per Stop, whichever button or key started it. A change of the status in
     // the same patch is said too, after it ("Stopping... The answer was stopped").
     if (session.stopping && !stoppedBefore) texts.push(strings.stopping);
@@ -224,6 +251,7 @@ function Announcer({ state }: { state: ChatState }) {
       }
       texts.push(text);
     }
+    texts.push(...compactionTexts);
     if (texts.length > 0) {
       const announced = texts.join(' ');
       setSaid((previous) => ({ text: announced, count: previous.count + 1 }));
@@ -642,7 +670,9 @@ function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
   const subagents = session?.subagents ?? 0;
   if (!session || !strings || (!session.busy && subagents === 0)) return null;
   let text = strings.answering;
-  if (!session.busy) {
+  if (session.compacting && strings.compacting !== undefined) {
+    text = strings.compacting;
+  } else if (!session.busy) {
     text =
       subagents === 1
         ? strings.subagentWorking

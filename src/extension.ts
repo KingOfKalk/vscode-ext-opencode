@@ -19,6 +19,8 @@ import {
   type SessionCommandDeps,
   sessionCreator,
 } from './sessions/commands';
+import { SessionManager } from './sessions/manage';
+import { registerManageCommands } from './sessions/manageCommands';
 import { pickEntries, WaitClock } from './ui/sessionOverview';
 import { SessionsView } from './ui/sessionsView';
 import { Throttle } from './ui/throttle';
@@ -63,6 +65,14 @@ export function activate(context: vscode.ExtensionContext): void {
   // Every write of the extension to a session's metadata (the approval modes): read, modify, write
   // of the whole object, one write per session at a time (SPEC-CHG-11).
   const metadataWriter = new MetadataWriter(connectedClient);
+  // Rename and Delete (SPEC-SES-02); a title is never logged.
+  const sessionManager = new SessionManager({
+    store: instance.store,
+    client: connectedClient,
+    stop: (sessionID) => actions.cancel(sessionID),
+    log: instance.logger,
+    t,
+  });
   const { workspaceState } = context;
   // "Allow for this session" (SPEC-PERM-02, #86): only the grants this VS Code made count, kept in
   // the workspace state; logs name IDs and counts only.
@@ -228,6 +238,16 @@ export function activate(context: vscode.ExtensionContext): void {
     ...registerSessionCommands(sessionDeps, newSession),
     // Send to OpenCode, Fix with OpenCode and the `+` of the input box (SPEC-CHAT-09, -19; #168).
     ...registerContextCommands({ chats, newSession, logger: instance.logger }),
+    // Rename, Delete, Compact and the `...` menu of the chat editor (SPEC-SES-02, SPEC-SES-06).
+    ...registerManageCommands({
+      manager: sessionManager,
+      compact: (sessionID) => actions.compact(sessionID),
+      logger: instance.logger,
+      rows: () => sessions.rows,
+      activeSessionID: () => chats.activeSessionID,
+      selectedSessionID: () => sessions.selectedID,
+      closeChats: (sessionIDs) => chats.closeSessions(sessionIDs),
+    }),
     // The saved approvals of the project and the session grants, listed and removed
     // (SPEC-PERM-09, #173); logs name IDs and counts, never a pattern.
     ...registerApprovalsCommand({

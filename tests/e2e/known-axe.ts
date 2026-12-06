@@ -169,6 +169,16 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker or ' +
       "the + hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, issue #81)",
   },
+  {
+    theme: 'dark-modern',
+    ids: ['chat.session-actions'],
+    ring: '#0078d4',
+    against: '#323233',
+    reason:
+      'focusBorder on toolbar.hoverBackground over the header (the "..." button of the session ' +
+      "actions hovered and focused), 2.82:1, as on VS Code's toolbar buttons (as Copy and the " +
+      'approval mode picker)',
+  },
 ];
 
 /**
@@ -214,6 +224,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   ],
   turn: [
     'chat.disclosure-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',
@@ -225,6 +236,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.permission-broad-icon',
     'chat.permission-command-icon',
     'chat.permission-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',
@@ -233,49 +245,60 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   forms: [
     'chat.disclosure-icon',
     'chat.form-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',
     'chat.tool-status-icon',
   ],
-  'many-pending': ['chat.permission-icon', 'chat.status-icon', 'chat.stop-icon'],
+  'many-pending': [
+    'chat.permission-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+  ],
   'shell-pending': [
     'chat.permission-command-icon',
     'chat.permission-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],
   'shell-pending-1000': [
     'chat.permission-command-icon',
     'chat.permission-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],
-  error: ['chat.error-icon', 'chat.status-icon', 'chat.stop-icon'],
+  error: ['chat.error-icon', 'chat.session-actions-icon', 'chat.status-icon', 'chat.stop-icon'],
   interrupted: [
     'chat.disclosure-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.tool-icon',
     'chat.tool-status-icon',
   ],
-  connection: ['chat.status-icon'],
-  history: ['chat.jump-icon', 'chat.status-icon'],
-  quotes: ['chat.status-icon'],
+  connection: ['chat.session-actions-icon', 'chat.status-icon'],
+  history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],
+  quotes: ['chat.session-actions-icon', 'chat.status-icon'],
   colours: [
     'chat.copy-icon',
     'chat.disclosure-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.tool-icon',
     'chat.tool-status-icon',
   ],
   // The step spacing (#109) shows the end of its history, a long text: its steps are scrolled away.
-  steps: ['chat.status-icon'],
+  steps: ['chat.session-actions-icon', 'chat.status-icon'],
   // The approval mode (SPEC-PERM-04): the picker's icons, the check mark of its list, the badge.
   approval: [
     'chat.approval-check-icon',
     'chat.approval-chevron-icon',
     'chat.approval-icon',
     'chat.disclosure-icon',
+    'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
     'chat.tool-icon',
@@ -295,6 +318,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.copy-icon',
     'chat.disclosure-icon',
     'chat.jump-icon',
+    'chat.session-actions-icon',
     'chat.stop-icon',
     'chat.tool-icon',
     'chat.tool-status-icon',

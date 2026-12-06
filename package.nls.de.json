@@ -46,5 +46,10 @@
   "command.sendToOpenCode.title": "An OpenCode senden",
   "command.fixWithOpenCode.title": "Mit OpenCode beheben",
   "command.chat.addContext.title": "Kontext zur Nachricht hinzufügen",
-  "command.chat.removeContext.title": "Kontextelement entfernen"
+  "command.chat.removeContext.title": "Kontextelement entfernen",
+  "command.session.rename.title": "Sitzung umbenennen",
+  "command.session.delete.title": "Sitzung löschen",
+  "command.session.compact.title": "Sitzung komprimieren",
+  "command.session.actions.title": "Sitzungsaktionen anzeigen",
+  "command.approvals.show.title": "Gespeicherte Freigaben und Sitzungsfreigaben anzeigen"
 }

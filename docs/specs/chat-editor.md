@@ -51,7 +51,7 @@ The states of the chat editor tab, of an answer and its parts, of the history, o
 
 From top to bottom:
 
-1. **Header bar** (fixed): session title, status, "model · agent" (read-only until the pickers of v0.4.0), folder (multi-root only, SPEC-INST-12), connection state when not `connected`, an "unattended" marker when active (SPEC-PERM-04). The controls and the usage summary are not in the header; they sit in the toolbar of the input box (item 5).
+1. **Header bar** (fixed): session title, status, "model · agent" (read-only until the pickers of v0.4.0), folder (multi-root only, SPEC-INST-12), connection state when not `connected`, an "unattended" marker when active (SPEC-PERM-04), and at the right edge the `...` button "Session actions" (Rename, Compact, Delete; SPEC-SES-02, v0.4.0). While the session compacts, the activity row says "Compacting...". The controls and the usage summary are not in the header; they sit in the toolbar of the input box (item 5).
 2. **Todo panel** (fixed, collapsible, only when the session has a todo list): SPEC-CHAT-13.
 3. **History** (scrolls): messages, parts, tool blocks, subagent blocks, prompts, result summaries.
 4. **Pending area** (fixed above the input, only when needed): permission requests, questions, review holds (SPEC-PERM), queued messages (SPEC-CHAT-05).
