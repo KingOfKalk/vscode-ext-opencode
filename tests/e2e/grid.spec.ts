@@ -248,7 +248,8 @@ const PADDINGS: { outer: string; inner?: string; sides: Side[] }[] = [
   { outer: 'chat.code-block', inner: 'chat.code-header', sides: ['left', 'top', 'right'] },
   { outer: 'chat.code-block', inner: 'chat.code-gutter', sides: ['left', 'bottom'] },
   // The context chips (#168) above the text, when there are any: the input box's top is theirs.
-  { outer: 'chat.input-row', inner: 'chat.context-chips', sides: ['left', 'top', 'right'] },
+  // Not the right side: past four rows of chips the row scrolls, its scroll bar on the right.
+  { outer: 'chat.input-row', inner: 'chat.context-chips', sides: ['left', 'top'] },
   { outer: 'chat.input-row', inner: 'chat.input', sides: ['left', 'right'] },
   { outer: 'chat.input-row', inner: 'chat.input-toolbar', sides: ['left', 'right', 'bottom'] },
   // A card's left padding is the unit less the area's bar, which is outside the card.

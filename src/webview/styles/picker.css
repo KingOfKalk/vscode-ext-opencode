@@ -4,8 +4,9 @@
  * current mode has a check mark.
  */
 
+/* Not positioned: its list is placed from the slot of the controls (input.css), so the list stays
+   on the edge column when a control comes before the picker (#168). */
 .oc-picker {
-  position: relative;
   display: flex;
   min-width: 0;
 }

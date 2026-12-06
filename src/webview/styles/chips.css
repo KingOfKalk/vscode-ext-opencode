@@ -2,20 +2,27 @@
  * The context chips of the input box (SPEC-CHAT-09, #168): a row above the text inside the box, one
  * unit in from its border (its content on the text column), the chips wrapping onto more rows. A
  * chip is a control a list row high, outlined like the box, with its icon, its label (cut with "…"
- * when the row is too narrow; the tooltip has all of it), its badges and its remove button.
+ * when the row is too narrow; the tooltip has all of it), its badges and its remove button. At
+ * most four rows of chips show; more scroll, so 100 chips leave room for the text.
  */
 .oc-chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--oc-control-gap);
   min-width: 0;
+  max-height: calc(
+    var(--oc-box-padding-in-border) + 4 * var(--oc-row-height) + 3 * var(--oc-control-gap)
+  );
   margin: 0;
   padding: var(--oc-box-padding-in-border) var(--oc-box-padding-in-border) 0;
+  overflow-y: auto;
   list-style: none;
 }
 
 .oc-chip {
   display: inline-flex;
+  /* A chip that fits on a row keeps its whole label: the row wraps first, a longer one is cut. */
+  flex: none;
   gap: var(--oc-control-gap);
   align-items: center;
   min-width: 0;

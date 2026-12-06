@@ -130,13 +130,14 @@ export interface KnownFocusRing {
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
  * approval mode picker of the input toolbar (#81) takes both decisions over: next to Send on the
- * input background, and hovered on its toolbar hover background over it (#3e3f3f). The
- * other three themes reach 3:1 everywhere.
+ * input background, and hovered on its toolbar hover background over it (#3e3f3f); the `+` of the
+ * context chips next to it (issue 168) takes them over too. The other three themes reach 3:1
+ * everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
     theme: 'dark-modern',
-    ids: ['chat.send', 'chat.stop', 'chat.approval-picker'],
+    ids: ['chat.send', 'chat.stop', 'chat.approval-picker', 'chat.context-add'],
     ring: '#0078d4',
     against: '#313131',
     reason: 'focusBorder next to input.background (the input box), 2.87:1 (owner decision)',
@@ -161,12 +162,12 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   },
   {
     theme: 'dark-modern',
-    ids: ['chat.approval-picker'],
+    ids: ['chat.approval-picker', 'chat.context-add'],
     ring: '#0078d4',
     against: '#3e3f3f',
     reason:
-      'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker ' +
-      "hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, issue #81)",
+      'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker or ' +
+      "the + hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, issue #81)",
   },
 ];
 
