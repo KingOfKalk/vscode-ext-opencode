@@ -364,6 +364,18 @@ export const IMAGES: Shot[] = [
     height: 760,
   },
   {
+    name: 'queue-held',
+    state: 'three of five messages held after a Stop, one with attachments',
+    steps: states.QUEUE_HELD,
+    scope: 'chat.pending-area',
+  },
+  {
+    name: 'queue-question',
+    state: 'a send while messages are held: the question whether they go first',
+    steps: states.QUEUE_QUESTION,
+    scope: 'chat.pending-area',
+  },
+  {
     name: 'screen-reader',
     state: 'what only screen readers get, made visible',
     steps: states.SCREEN_READER,

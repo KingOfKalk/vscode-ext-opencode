@@ -232,7 +232,18 @@ export interface InboxItem {
   delivery: Delivery;
   /** The text of a user message. */
   text?: string;
-  /** The files and agents of a user message (F11). */
+  /**
+   * How many files, subagents and skills a user message carries (`payload.files`, `payload.agents` and `payload.skills`, and every item of any other array of the payload,
+   * SPEC-CHAT-05 probe P3), of any kind (a `file:` URI, an `http` one, inline data): never set means
+   * none. The queue shows only this count, and Edit refuses a message that has any (a chip sent
+   * with it included, SPEC-CHAT-09).
+   */
+  attachments?: number;
+  /**
+   * The files (by URI) and agents of a user message (F11), at most `MAX_MESSAGE_ATTACHMENTS` each:
+   * they go with the user message once it is delivered, for Retry. `attachments` counts them all,
+   * also those left out here (inline files, skills, past the cap).
+   */
   files?: UserFile[];
   agents?: string[];
 }
@@ -481,6 +492,15 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
   };
   const text = str(payload.text);
   if (text !== undefined) parsed.text = text;
+  // Every file, subagent and skill counts, whatever its source: only the number is kept. So does
+  // every item of any other array the payload may get (a future attachment kind): Edit then refuses
+  // the message instead of losing what it cannot give back. `text` and `metadata` are no attachments.
+  let attachments = 0;
+  for (const [key, value] of Object.entries(payload)) {
+    if (key !== 'text' && key !== 'metadata' && Array.isArray(value)) attachments += value.length;
+  }
+  if (attachments > 0) parsed.attachments = attachments;
+  // The files and agents themselves are kept too (F11), for the user message once it is delivered.
   return { ...parsed, ...attachmentsOf(payload) };
 }
 

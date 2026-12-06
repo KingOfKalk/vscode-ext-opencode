@@ -237,6 +237,36 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.queue.edit",
+        "title": "%command.queue.edit.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.queue.remove",
+        "title": "%command.queue.remove.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.queue.removeAll",
+        "title": "%command.queue.removeAll.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.queue.sendNow",
+        "title": "%command.queue.sendNow.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.queue.sendAll",
+        "title": "%command.queue.sendAll.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.queue.removeHeldAndSend",
+        "title": "%command.queue.removeHeldAndSend.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.sendSelection",
         "title": "%command.sendSelection.title%",
         "category": "OpenCode"
@@ -491,6 +521,30 @@
         },
         {
           "command": "opencode.chat.continueInterrupted",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.edit",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.remove",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.removeAll",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.sendNow",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.sendAll",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.queue.removeHeldAndSend",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

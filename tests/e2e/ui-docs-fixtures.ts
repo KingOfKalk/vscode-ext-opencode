@@ -1420,3 +1420,47 @@ export const SCREEN_READER: Step[] = [
 /** The CSS that shows what is hidden from the eye but not from screen readers. */
 export const REVEAL =
   '.oc-visually-hidden { position: static !important; width: auto !important; height: auto !important; clip-path: none !important; overflow: visible !important; }';
+
+/**
+ * Three messages held after a Stop, one with attachments, of five (SPEC-CHAT-05, -07): the queue
+ * with "Send queue now" and "Remove all".
+ */
+export const QUEUE_HELD: Step[] = [
+  send(
+    'three of five messages held after a Stop',
+    init({
+      session: session({
+        held: true,
+        queue: [
+          { id: 'msg_q1', text: 'Then run the tests', attachments: 2 },
+          { id: 'msg_q2', text: 'Fix what fails, but leave the snapshots alone' },
+          { id: 'msg_q3', text: 'And update the changelog' },
+        ],
+        moreQueued: 2,
+      }),
+      messages: [
+        user('msg_1', 'Refactor the store'),
+        { id: 'msg_2', role: 'assistant', cancelled: true, parts: [text('I start with')] },
+      ],
+    }),
+  ),
+];
+
+/** A send while messages are held: the queue asks whether they go first (decision 2.1 of #15). */
+export const QUEUE_QUESTION: Step[] = [
+  ...QUEUE_HELD,
+  {
+    label: 'a draft',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.input"]').fill('Also check the docs');
+    },
+  },
+  {
+    // Send (Enter, the button): the host runs it in the webview.
+    label: 'Send: the question',
+    message: { type: 'run', protocol: PROTOCOL, action: 'send' },
+    act: async (page) => {
+      await expect(page.locator('[data-oc-id="chat.queue-send-all"]')).toBeFocused();
+    },
+  },
+];

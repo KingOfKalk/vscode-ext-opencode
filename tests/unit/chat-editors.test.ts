@@ -8,6 +8,7 @@ import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
+import type { EditOutcome } from '../../src/chat/actions';
 import {
   type ChatActions,
   ChatEditors,
@@ -672,6 +673,327 @@ describe('ChatEditors', () => {
       expect(JSON.stringify(debug.mock.calls)).not.toContain('secret');
     });
 
+    it('SPEC-CHAT-05, -07: a send with the choice for held messages, and what its result says', async () => {
+      actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+      actions.send.mockResolvedValueOnce({ ok: false, error: 'Held.', held: 3 });
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'one', held: 'send' });
+      await settle();
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'two' });
+      await settle();
+      panel().receive({ type: 'send', sessionID: 'ses_a', text: 'three', held: 'steer' });
+      await settle();
+      expect(actions.send.mock.calls).toEqual([
+        ['ses_a', 'one', [], 'send'],
+        ['ses_a', 'two', []],
+      ]);
+      expect(results(panel())).toEqual([
+        { type: 'result', protocol: PROTOCOL, action: 'send', ok: true, text: 'one', queued: true },
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: false,
+          error: 'Held.',
+          text: 'two',
+          held: 3,
+        },
+        {
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: false,
+          error: 'The message could not be sent.',
+        },
+      ]);
+    });
+
+    describe('the queue (SPEC-CHAT-05, -07)', () => {
+      let queue: {
+        editQueued: Mock<NonNullable<ChatActions['editQueued']>>;
+        removeQueued: Mock<NonNullable<ChatActions['removeQueued']>>;
+        removeAllQueued: Mock<NonNullable<ChatActions['removeAllQueued']>>;
+        sendQueueNow: Mock<NonNullable<ChatActions['sendQueueNow']>>;
+      };
+
+      beforeEach(() => {
+        queue = {
+          editQueued: vi.fn<NonNullable<ChatActions['editQueued']>>(() =>
+            Promise.resolve({ ok: true, text: 'queued text', item: 'msg_q1' }),
+          ),
+          removeQueued: vi.fn<NonNullable<ChatActions['removeQueued']>>(() =>
+            Promise.resolve({ ok: true, item: 'msg_q1' }),
+          ),
+          removeAllQueued: vi.fn<NonNullable<ChatActions['removeAllQueued']>>(() =>
+            Promise.resolve({ ok: false, error: '2 of 200 queued messages were not removed.' }),
+          ),
+          sendQueueNow: vi.fn<NonNullable<ChatActions['sendQueueNow']>>(() =>
+            Promise.resolve({ ok: true }),
+          ),
+        };
+        Object.assign(actions, queue);
+        store.registerOpenSessions(() => ['ses_a']);
+        store.applyEvent(
+          ev('session.inbox.enqueued', {
+            sessionID: 'ses_a',
+            inboxID: 'msg_q1',
+            item: { type: 'user', payload: { text: 'queued text' }, delivery: 'queue' },
+          }),
+        );
+      });
+
+      it('runs Edit and Remove of a message queued in the session only, with `{item}`', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        for (const command of [COMMANDS.queueEdit, COMMANDS.queueRemove]) {
+          panel().receive({ type: 'command', command, sessionID: 'ses_a', item: 'msg_q1' });
+          // Not queued (delivered meanwhile, or made up): dropped.
+          panel().receive({ type: 'command', command, sessionID: 'ses_a', item: 'msg_q9' });
+        }
+        await settle();
+        expect(mock.executed).toEqual([
+          [COMMANDS.queueEdit, 'ses_a', { item: 'msg_q1' }],
+          [COMMANDS.queueRemove, 'ses_a', { item: 'msg_q1' }],
+        ]);
+      });
+
+      it('Edit puts the text and the chips in the draft, focuses the input box, then says how it went', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        // Only what the Edit posts: opening the editor focused its input box already.
+        const before = posted(panel()).length;
+        await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+        expect(queue.editQueued.mock.calls).toEqual([['ses_a', 'msg_q1']]);
+        expect(
+          posted(panel())
+            .slice(before)
+            .filter((message) => ['addDraft', 'focusInput', 'result'].includes(message.type))
+            .map((message) => message.type),
+        ).toEqual(['addDraft', 'focusInput', 'result']);
+        expect(posted(panel()).find((message) => message.type === 'addDraft')).toEqual({
+          type: 'addDraft',
+          protocol: PROTOCOL,
+          text: 'queued text',
+        });
+        // Delivered first: nothing for the draft, the error below the input box.
+        queue.editQueued.mockResolvedValueOnce({
+          ok: false,
+          error: 'The message was sent before it could be edited.',
+          item: 'msg_q1',
+        });
+        await mock.commands.get(COMMANDS.queueEdit)?.();
+        expect(queue.editQueued.mock.calls.at(-1)).toEqual(['ses_a', undefined]);
+        expect(results(panel()).at(-1)).toEqual({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'queue',
+          ok: false,
+          error: 'The message was sent before it could be edited.',
+          item: 'msg_q1',
+        });
+        expect(posted(panel()).filter((message) => message.type === 'addDraft')).toHaveLength(1);
+      });
+
+      it('Remove, Remove all and Send queue now run on the session and say how it went', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', { item: 'msg_q1' });
+        await mock.commands.get(COMMANDS.queueRemoveAll)?.('ses_a');
+        await mock.commands.get(COMMANDS.queueSendNow)?.();
+        expect(queue.removeQueued.mock.calls).toEqual([['ses_a', 'msg_q1']]);
+        expect(queue.removeAllQueued.mock.calls).toEqual([['ses_a']]);
+        expect(queue.sendQueueNow.mock.calls).toEqual([['ses_a']]);
+        expect(results(panel())).toEqual([
+          { type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q1' },
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'queue',
+            ok: false,
+            error: '2 of 200 queued messages were not removed.',
+            card: true,
+          },
+          { type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, card: true },
+        ]);
+      });
+
+      it('Edit says which message it was about, in its result', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+        expect(results(panel()).at(-1)).toEqual({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'queue',
+          ok: true,
+          item: 'msg_q1',
+        });
+      });
+
+      it.each([
+        ['a number', { item: 42 }],
+        ['an empty string', { item: '' }],
+        ['an object', { item: { id: 'msg_q1' } }],
+        ['undefined', { item: undefined }],
+        ['null', { item: null }],
+        ['a very long string', { item: 'm'.repeat(100_000) }],
+      ])(
+        'an item that is no ID (%s) from another extension is refused: nothing is edited or removed, never the newest',
+        async (_name, args) => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', args);
+          await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', args);
+          expect(queue.editQueued).not.toHaveBeenCalled();
+          expect(queue.removeQueued).not.toHaveBeenCalled();
+          expect(results(panel())).toEqual([
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+          ]);
+          expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
+        },
+      );
+
+      it.each([
+        ['a bare string', 'msg_x'],
+        ['a bare ID of a queued message', 'msg_q1'],
+        ['an empty string', ''],
+        ['a number', 42],
+        ['an array', ['msg_q1']],
+        ['an empty array', []],
+        ['null', null],
+        ['a boolean', true],
+      ])(
+        'an argument that is no record (%s) is refused: nothing is edited or removed, never the newest',
+        async (_name, args) => {
+          await openers.open('ses_a');
+          panel().receive({ type: 'ready' });
+          await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', args);
+          await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', args);
+          expect(queue.editQueued).not.toHaveBeenCalled();
+          expect(queue.removeQueued).not.toHaveBeenCalled();
+          expect(results(panel())).toEqual([
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+            {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: false,
+              error: 'This message is no longer queued.',
+            },
+          ]);
+          expect(posted(panel()).some((message) => message.type === 'addDraft')).toBe(false);
+        },
+      );
+
+      it('without arguments, or with a record without an item key, the newest message acts', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        await mock.commands.get(COMMANDS.queueEdit)?.('ses_a');
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', { other: 1 });
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a', {});
+        await mock.commands.get(COMMANDS.queueRemove)?.('ses_a');
+        expect(queue.editQueued.mock.calls).toEqual([['ses_a', undefined]]);
+        expect(queue.removeQueued.mock.calls).toEqual([
+          ['ses_a', undefined],
+          ['ses_a', undefined],
+          ['ses_a', undefined],
+        ]);
+      });
+
+      it('an uncertain Edit gives the text back and shows a warning', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        queue.editQueued.mockResolvedValueOnce({
+          ok: true,
+          text: 'maybe sent',
+          item: 'msg_q1',
+          warning: 'Not certain.',
+        });
+        await mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+        expect(posted(panel()).find((message) => message.type === 'addDraft')).toEqual({
+          type: 'addDraft',
+          protocol: PROTOCOL,
+          text: 'maybe sent',
+        });
+        expect(mock.notifications).toEqual([
+          { kind: 'warning', message: 'Not certain.', items: [] },
+        ]);
+      });
+
+      it('an Edit while its chat editor is closed opens it again with the text in the draft', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        let finish: (outcome: EditOutcome) => void = () => undefined;
+        queue.editQueued.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        const edit = mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+        await settle();
+        panel(0).dispose();
+        expect(editors.sessionIDs).toEqual([]);
+        finish({ ok: true, text: 'kept text', item: 'msg_q1' });
+        await edit;
+        expect(editors.sessionIDs).toEqual(['ses_a']);
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        expect(posted(panel(1)).filter((message) => message.type === 'addDraft')).toEqual([
+          { type: 'addDraft', protocol: PROTOCOL, text: 'kept text' },
+        ]);
+        // The closed one got nothing.
+        expect(posted(panel(0)).some((message) => message.type === 'addDraft')).toBe(false);
+      });
+
+      it('an Edit that fails while its chat editor is closed does not open it', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        let finish: (outcome: EditOutcome) => void = () => undefined;
+        queue.editQueued.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        const edit = mock.commands.get(COMMANDS.queueEdit)?.('ses_a', { item: 'msg_q1' });
+        await settle();
+        panel(0).dispose();
+        finish({ ok: false, error: 'Not removed.', item: 'msg_q1' });
+        await edit;
+        expect(editors.sessionIDs).toEqual([]);
+      });
+
+      it('Send all and Remove held and send have the chat editor post its draft with the choice', async () => {
+        await openers.open('ses_a');
+        panel().receive({ type: 'ready' });
+        await mock.commands.get(COMMANDS.queueSendAll)?.('ses_a');
+        await mock.commands.get(COMMANDS.queueRemoveHeldAndSend)?.();
+        expect(posted(panel()).filter((message) => message.type === 'run')).toEqual([
+          { type: 'run', protocol: PROTOCOL, action: 'sendAll' },
+          { type: 'run', protocol: PROTOCOL, action: 'removeHeldAndSend' },
+        ]);
+      });
+    });
+
     it('passes the chips of a send to the actions, and they leave the chips row with its result (SPEC-CHAT-09)', async () => {
       const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
       await openers.open('ses_a');
@@ -895,6 +1217,80 @@ describe('ChatEditors', () => {
         await settle();
         expect(actions.send.mock.calls.map(([, , items]) => items?.length)).toEqual([0, 1, 100]);
         expect(results(panel()).at(-1)).toEqual(refused('f0.ts'));
+      });
+
+      it('a queued send (SPEC-CHAT-05) takes its 0, 1 or 100 chips out like any send; one waiting for the held question keeps them', async () => {
+        editors.addContext('ses_a', chips(100));
+        // 0 chips, queued.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        send([]);
+        await settle();
+        // 1 chip, not sent: messages are held and the webview asks first. The chip stays granted.
+        actions.send.mockResolvedValueOnce({ ok: false, error: 'Held.', held: 3 });
+        send(chips(1));
+        await settle();
+        // The same chip with the choice "Send all": queued, after the held ones.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        panel().receive({
+          type: 'send',
+          sessionID: 'ses_a',
+          text: 'Look',
+          contextItems: chips(1),
+          held: 'send',
+        });
+        await settle();
+        // Queued means sent: the chip is no longer granted.
+        send(chips(1));
+        await settle();
+        // The other 99 chips, queued.
+        actions.send.mockResolvedValueOnce({ ok: true, queued: true });
+        send(chips(100).slice(1));
+        await settle();
+        expect(actions.send.mock.calls).toEqual([
+          ['ses_a', 'Look', []],
+          ['ses_a', 'Look', chips(1)],
+          ['ses_a', 'Look', chips(1), 'send'],
+          ['ses_a', 'Look', chips(100).slice(1)],
+        ]);
+        expect(results(panel())).toEqual([
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            queued: true,
+          },
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: false,
+            error: 'Held.',
+            text: 'Look',
+            contextItems: chips(1),
+            held: 3,
+          },
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            contextItems: chips(1),
+            queued: true,
+          },
+          refused('f0.ts'),
+          {
+            type: 'result',
+            protocol: PROTOCOL,
+            action: 'send',
+            ok: true,
+            text: 'Look',
+            contextItems: chips(100).slice(1),
+            queued: true,
+          },
+        ]);
       });
 
       it('a chip removed in the webview (its saved state no longer lists it) no longer goes', async () => {
