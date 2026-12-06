@@ -921,6 +921,8 @@
     "usage.png": {
       "state": "the usage of the session in the input toolbar",
       "ids": [
+        "chat.context-add",
+        "chat.context-add-icon",
         "chat.input",
         "chat.input-area",
         "chat.input-controls",
@@ -1030,6 +1032,8 @@
         "chat.approval-picker",
         "chat.approval-text",
         "chat.assistant-message",
+        "chat.context-add",
+        "chat.context-add-icon",
         "chat.header",
         "chat.header-line",
         "chat.history",
