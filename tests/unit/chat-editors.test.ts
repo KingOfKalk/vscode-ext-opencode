@@ -403,6 +403,28 @@ describe('ChatEditors', () => {
       expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
     });
 
+    it('opens with the target keep (a click on a row, SPEC-SES-01): shown without taking the focus, and the webview never asks for the input box', async () => {
+      await openers.open('ses_a', 'keep');
+      expect(panel().showOptions).toEqual({ viewColumn: -1, preserveFocus: true });
+      panel().receive({ type: 'ready' });
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init']);
+      // An open chat editor is revealed without focus, and nothing is posted.
+      await openers.open('ses_a', 'keep');
+      expect(panel().revealed).toEqual([[undefined, true]]);
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init']);
+      // A double click, Enter, the Command Palette and the Status Bar focus the input box again.
+      await openers.open('ses_a');
+      expect(panel().revealed.at(-1)).toEqual([undefined, false]);
+      expect(last(panel())).toEqual({ type: 'focusInput', protocol: PROTOCOL });
+    });
+
+    it('a new chat editor opened with the target keep stays without focus request until a later open asks for it, also before init', async () => {
+      await openers.open('ses_a', 'keep');
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(posted(panel()).map((message) => message.type)).toEqual(['init', 'focusInput']);
+    });
+
     it('opens with the pending area as the target: the first pending card gets the focus once the webview is ready (SPEC-SES-04 AC-1, #79)', async () => {
       await openers.open('ses_a', 'pending');
       expect(posted(panel())).toEqual([]);
