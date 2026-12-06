@@ -3,6 +3,7 @@
 // version changes it.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   cleanUp,
@@ -1444,6 +1445,100 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
           data: Buffer.from('hello a\n').toString('base64'),
         }),
       ]);
+    });
+  });
+
+  // Send to OpenCode (#168): the file URIs the extension writes (`pathToFileURL`), a folder of
+  // many files and a large file.
+  describe('SPEC-CHAT-09 (#168): file URIs of Send to OpenCode', () => {
+    it('attaches files whose names have spaces, non-ASCII characters, `#`, `%` and `?` by the URI `pathToFileURL` writes, with and without a line range; the stored message keeps each URI as sent and the file name decoded', async () => {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const dir = join(sandbox.work, 'dir with space');
+      mkdirSync(dir);
+      const names = ['a b.txt', 'äö ü.txt', 'x#y.txt', 'p%41.txt', 'q?.txt'];
+      for (const [index, name] of names.entries()) {
+        writeFileSync(join(dir, name), `line one ${index}\nline two ${index}\nline three ${index}\n`);
+      }
+      const session = await createSession(instance, sandbox.work);
+      const sent: { uri: string; name: string }[] = [];
+      for (const [index, name] of names.entries()) {
+        const uri = pathToFileURL(join(dir, name)).href;
+        sent.push({ uri, name });
+        await runTurn(instance, stream, session.id, `NAME${index}`, { files: [{ uri }] });
+        const text = lastUserText(mock.turns().find(fromUser(`NAME${index}`))!);
+        expect(text).toContain(`line one ${index}\nline two ${index}\nline three ${index}`);
+        const ranged = `${uri}?start=2&end=2`;
+        sent.push({ uri: ranged, name });
+        await runTurn(instance, stream, session.id, `RANGE${index}`, { files: [{ uri: ranged }] });
+        const rangeText = lastUserText(mock.turns().find(fromUser(`RANGE${index}`))!);
+        expect(rangeText).toContain(`line two ${index}`);
+        expect(rangeText).not.toContain(`line one ${index}`);
+        expect(rangeText).not.toContain(`line three ${index}`);
+      }
+      const history = (await instance.api('GET', `/api/session/${session.id as string}/message`))
+        .body.data as any[];
+      // The history is not in the order sent: compare by URI.
+      const byUri = (a: { uri: string }, b: { uri: string }) => (a.uri < b.uri ? -1 : 1);
+      const stored = history
+        .filter((message) => message.type === 'user')
+        .map((message) => ({ uri: message.files?.[0]?.source?.uri, name: message.files?.[0]?.name }))
+        .sort(byUri);
+      expect(stored).toEqual([...sent].sort(byUri));
+      expect(
+        history
+          .filter((message) => message.type === 'user')
+          .every((message) => message.files?.[0]?.source?.type === 'uri'),
+      ).toBe(true);
+    });
+
+    it('a folder is attached as the list of its direct entries, uncapped: all 10,000 files of a folder of 10,000, a subfolder as `sub/` without its content', async () => {
+      const { mock, sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const folder = join(sandbox.work, 'many');
+      mkdirSync(join(folder, 'sub', 'deeper'), { recursive: true });
+      for (let index = 0; index < 10_000; index++) {
+        writeFileSync(join(folder, `file-${String(index).padStart(5, '0')}.txt`), 'x\n');
+      }
+      writeFileSync(join(folder, 'sub', 'nested.txt'), 'x\n');
+      writeFileSync(join(folder, 'sub', 'deeper', 'deep.txt'), 'x\n');
+      const session = await createSession(instance, sandbox.work);
+      await runTurn(instance, stream, session.id, 'MANY', {
+        files: [{ uri: pathToFileURL(folder).href }],
+      });
+      const text = lastUserText(mock.turns().find(fromUser('MANY'))!);
+      expect(text).toContain(`Attached directory: ${folder}\n\nsub/\nfile-00000.txt\n`);
+      expect(text.match(/file-\d{5}\.txt/g)).toHaveLength(10_000);
+      expect(text).toContain('file-09999.txt');
+      expect(text).not.toContain('nested.txt');
+      expect(text).not.toContain('deeper');
+    });
+
+    it('a large file is attached whole, with no size cap of OpenCode: the inbox event and the stored message carry all of its content', async () => {
+      const { sandbox } = await prepare();
+      const instance = await startOpencode({ binary, sandbox });
+      const stream = await instance.events();
+      const size = 2 * 1024 * 1024;
+      writeFileSync(join(sandbox.work, 'big.txt'), 'y'.repeat(size));
+      const session = await createSession(instance, sandbox.work);
+      const from = stream.mark();
+      await prompt(instance, session.id, {
+        text: 'BIG',
+        files: [{ uri: pathToFileURL(join(sandbox.work, 'big.txt')).href }],
+      });
+      const enqueued = await stream.waitFor(
+        'the inbox item',
+        (event) => event.type === 'session.inbox.enqueued',
+        { from },
+      );
+      const base64 = Buffer.from('y'.repeat(size)).toString('base64');
+      expect(enqueued.data.item.payload.files[0].data).toBe(base64);
+      await executionEnd(stream, session.id, { from });
+      const history = (await instance.api('GET', `/api/session/${session.id as string}/message`))
+        .body.data as any[];
+      expect(history.find((message) => message.type === 'user')?.files?.[0]?.data).toBe(base64);
     });
   });
 
