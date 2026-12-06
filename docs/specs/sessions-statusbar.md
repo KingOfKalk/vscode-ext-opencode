@@ -12,7 +12,7 @@ derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
   prd_version: "0.6"
 traces: [FR-SES-01, FR-SES-02, FR-SES-06, FR-SES-08, FR-SES-09, FR-SES-11, FR-UI-01, FR-UI-06, FR-UI-08, FR-UI-09, FR-UI-10, FR-UI-11, FR-PERM-02, FR-CON-04, FR-SUB-05]
-extension_points: [FR-SES-03, FR-SES-07, FR-UI-03, FR-UI-05, FR-UI-07]
+extension_points: [FR-SES-03, FR-SES-07, FR-UI-05, FR-UI-07]
 relates_to: [overview.md, api-client-state.md, subagents.md, state-machines.md]
 ---
 
@@ -144,7 +144,7 @@ The welcome content of the Sessions view and the states of the Status Bar item a
 - Default keybindings (all rebindable): `chat.send` Enter and `chat.cancel` Escape in the chat input; `sendSelection` Ctrl+Alt+O / Cmd+Alt+O in a text editor with a selection; `pending.focusNext` Ctrl+Alt+P / Cmd+Alt+P. Final key choices are checked against VSCode defaults before release.
 - A test enumerates every webview action and fails if it has no command (FR-UI-01).
 - **How v0.2.0 builds it:** Enter and Escape apply under `activeWebviewPanelId == 'opencode.chat' && opencode.chat.inputFocused`; the webview reports the focus of its input and the host sets the context key for the active chat editor. Webview buttons may pass only the session ID, a block or message ID of that session, or the fixed arguments of the action (`WEBVIEW_ACTIONS`).
-- Extension point FR-UI-03 (Should): `editor/context`, `explorer/context` menus and a `CodeActionProvider` "Fix with OpenCode" on diagnostics; FR-UI-05 and FR-UI-07 (Could) add commands only.
+- FR-UI-03 is specified in SPEC-CHAT-19 (v0.4.0, #168): `sendSelection`, `sendToOpenCode` and `fixWithOpenCode` in the editor, Explorer and editor tab context menus and as a quick fix, `chat.addContext` and `chat.removeContext` for the chips of a chat editor. FR-UI-05 and FR-UI-07 (Could) add commands only.
 
 **Acceptance criteria**
 

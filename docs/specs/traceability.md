@@ -98,7 +98,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHAT-21 | Must | SPEC-CHAT-07, SPEC-SUB-05 | specified |
 | FR-CHAT-23 | Should | - | extension point (chat-editor), planned for v0.4.0 (#15) |
 | FR-CHAT-24 | Should | SPEC-CHAT-18 | specified |
-| FR-CTX-01 | Must | SPEC-CHAT-09 | specified |
+| FR-CTX-01 | Must | SPEC-CHAT-09, SPEC-CHAT-19 | specified |
 | FR-CTX-02 | Must | SPEC-CHAT-09 | specified |
 | FR-CTX-03 | Should | - | extension point (chat-editor) |
 | FR-CTX-04 | Should | - | extension point (chat-editor) |
@@ -169,7 +169,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CFG-16 | Must | SPEC-CFG-04, SPEC-INST-10 | specified |
 | FR-UI-01 | Must | SPEC-PLAT-02, SPEC-SES-06 | specified |
 | FR-UI-02 | Must | SPEC-CHAT-17, SPEC-PLAT-01 | specified |
-| FR-UI-03 | Should | - | extension point (sessions-statusbar), planned for v0.4.0 (#15) |
+| FR-UI-03 | Should | SPEC-CHAT-19 | specified |
 | FR-UI-04 | Must | SPEC-CHAT-12 | specified |
 | FR-UI-05 | Could | SPEC-INST-11 | specified (beyond v1 scope) |
 | FR-UI-06 | Must | SPEC-SES-01 | specified |
