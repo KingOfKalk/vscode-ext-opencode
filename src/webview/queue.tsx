@@ -1,11 +1,13 @@
 // The queue of the pending area (SPEC-CHAT-05, -07): the messages sent while the session works,
 // which OpenCode delivers one turn each after the running one, oldest first, and those a Stop left
-// held. Each has Edit (back to the draft, with its files and subagents) and Remove; the queue has
-// "Send queue now" while messages are held and "Remove all" from two. A send while messages are
+// held. Each has Edit (its text back to the draft; a message with files or subagents can only be
+// removed) and Remove; the queue has "Send queue now" while messages are held and "Remove all"
+// from two. A send while messages are
 // held asks here first whether they go first (decision 2.1 of #15). Every button runs a command
 // (FR-UI-01): the host does the work and the store's inbox changes the queue.
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import {
+  MAX_PROMPT_LENGTH,
   type QueueStrings,
   type ViewQueued,
   type ViewSession,
@@ -15,7 +17,7 @@ import {
 import { Codicon } from './codicon';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
-import { type ChatState, format, type WebviewApi } from './state';
+import { type ChatState, format, type QueueAction, type WebviewApi } from './state';
 
 interface Props {
   state: ChatState;
@@ -28,7 +30,7 @@ interface Props {
 }
 
 /** Which button of an item had the focus: the next item's same button takes it when it goes. */
-type ItemButton = 'edit' | 'remove';
+type ItemButton = QueueAction;
 
 const button = (disabled: boolean, secondary = false) => ({
   class: secondary ? 'oc-button oc-secondary-button' : 'oc-button',
@@ -42,8 +44,8 @@ export function queueCount(session: ViewSession): number {
 }
 
 /**
- * The queue card; nothing while the queue is empty. It stays mounted while the pending area shows,
- * so that the focus finds its way when the last message goes.
+ * The queue card; nothing while the queue is empty (the pending area does not mount it then, and
+ * `focusLost` passes on the focus it had).
  */
 export function QueueCard({ state, api, session, texts, connected, focusLost }: Props) {
   const queue = session.queue ?? [];
@@ -51,10 +53,13 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
   const held = session.held === true;
   const question = state.heldQuestion.value && held;
   const busy = state.queueBusy.value;
+  const cardBusy = state.queueCardBusy.value !== undefined;
   const card = useRef<HTMLElement>(null);
   const sendAll = useRef<HTMLButtonElement>(null);
-  /** The item and button that last had the focus in the list, and where the item was. */
-  const focused = useRef<{ id: string; index: number; button: ItemButton } | undefined>(undefined);
+  /** The item and button that last had the focus in the list. */
+  const focused = useRef<{ id: string; button: ItemButton } | undefined>(undefined);
+  /** The IDs of the rows of the render before: where the item that had the focus was. */
+  const rendered = useRef<string[]>([]);
   const wasQuestion = useRef(false);
 
   // The question opens with the focus on "Send all"; once it closes by a choice or because nothing
@@ -70,10 +75,14 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
   // A message that had the focus went (sent, removed or edited): the same button of the message
   // after it takes it, else of the one before; with none left, the input box.
   useLayoutEffect(() => {
+    const before = rendered.current;
+    rendered.current = queue.map((item) => item.id);
     const last = focused.current;
     if (!last || focusInside(card.current) || !nothingFocused()) return;
     focused.current = undefined;
-    const next = queue[Math.min(last.index, queue.length - 1)];
+    // Its place is that of the render before: rows above it may have gone since it got the focus.
+    const index = Math.max(0, before.indexOf(last.id));
+    const next = queue[Math.min(index, queue.length - 1)];
     // Matched by value: inbox IDs never go into a selector (no CSS.escape needed).
     const row =
       next &&
@@ -110,13 +119,32 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
     : count === 1
       ? texts.one
       : format(texts.count, String(count));
-  const run = (action: WebviewAction, item?: string) => {
-    if (!connected) return;
-    if (item !== undefined) {
-      if (state.queueBusy.peek().has(item)) return;
-      state.markQueueBusy(item);
+  /** Edit or Remove of one message; one at a time per message, until the host's result. */
+  const runItem = (action: WebviewAction, item: string, kind: QueueAction) => {
+    if (!connected || state.queueBusy.peek().has(item)) return;
+    state.markQueueBusy(item, kind);
+    postCommand(api, session.id, action, { item });
+  };
+  /** "Send queue now" or "Remove all": one at a time, until the host's result (double click). */
+  const runCard = (action: WebviewAction, kind: 'sendNow' | 'removeAll') => {
+    if (!connected || state.queueCardBusy.peek() !== undefined) return;
+    state.queueCardBusy.value = kind;
+    postCommand(api, session.id, action);
+  };
+  /**
+   * Edit of a message: refused here, before anything is removed, when its text and the draft
+   * together would be too long to send (the host joins them with a blank line).
+   */
+  const edit = (item: ViewQueued) => {
+    if (!connected || state.queueBusy.peek().has(item.id)) return;
+    const draft = state.draft.peek();
+    const size = item.length ?? item.text.length;
+    const total = draft === '' ? size : draft.length + 2 + size;
+    if (total > MAX_PROMPT_LENGTH) {
+      state.actionError.value = format(texts.editTooLong, String(MAX_PROMPT_LENGTH));
+      return;
     }
-    postCommand(api, session.id, action, item === undefined ? {} : { item });
+    runItem(WEBVIEW_ACTIONS.editQueued, item.id, 'edit');
   };
   const closeQuestion = () => {
     state.heldQuestion.value = false;
@@ -145,7 +173,7 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
         const which = target?.dataset.queueButton;
         if (item && (which === 'edit' || which === 'remove')) {
           const id = item.dataset.queueItem ?? '';
-          focused.current = { id, index: queue.findIndex((each) => each.id === id), button: which };
+          focused.current = { id, button: which };
         } else focused.current = undefined;
       }}
     >
@@ -165,7 +193,7 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
           role="group"
           aria-labelledby={questionID}
           onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || event.isComposing) return;
             event.preventDefault();
             event.stopPropagation();
             closeQuestion();
@@ -210,9 +238,9 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
             {held && (
               <button
                 {...elementProps('chat.queue-send-now')}
-                {...button(!connected || stopping)}
+                {...button(!connected || stopping || cardBusy)}
                 onClick={() => {
-                  if (!stopping) run(WEBVIEW_ACTIONS.sendQueueNow);
+                  if (!stopping) runCard(WEBVIEW_ACTIONS.sendQueueNow, 'sendNow');
                 }}
               >
                 {texts.sendNow}
@@ -221,8 +249,8 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
             {count >= 2 && (
               <button
                 {...elementProps('chat.queue-remove-all')}
-                {...button(!connected, true)}
-                onClick={() => run(WEBVIEW_ACTIONS.removeAllQueued)}
+                {...button(!connected || cardBusy, true)}
+                onClick={() => runCard(WEBVIEW_ACTIONS.removeAllQueued, 'removeAll')}
               >
                 {texts.removeAll}
               </button>
@@ -238,8 +266,8 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
             texts={texts}
             removing={busy.has(item.id)}
             disabled={!connected}
-            onEdit={() => run(WEBVIEW_ACTIONS.editQueued, item.id)}
-            onRemove={() => run(WEBVIEW_ACTIONS.removeQueued, item.id)}
+            onEdit={() => edit(item)}
+            onRemove={() => runItem(WEBVIEW_ACTIONS.removeQueued, item.id, 'remove')}
           />
         ))}
       </ul>
@@ -270,6 +298,8 @@ function QueueItem({
   const textID = `oc-queue-text-${item.id}`;
   const attachments = item.attachments ?? 0;
   const inert = disabled || removing;
+  // A message of files or subagents only has no text: say so, so the buttons have a description.
+  const text = item.text.trim() === '' ? texts.noText : item.text;
   return (
     <li
       {...elementProps('chat.queue-item', removing ? 'removing' : undefined)}
@@ -277,13 +307,8 @@ function QueueItem({
       data-queue-item={item.id}
       aria-busy={removing ? 'true' : undefined}
     >
-      <span
-        {...elementProps('chat.queue-text')}
-        class="oc-queue-text"
-        id={textID}
-        title={item.text}
-      >
-        {item.text}
+      <span {...elementProps('chat.queue-text')} class="oc-queue-text" id={textID} title={text}>
+        {text}
       </span>
       {attachments > 0 && (
         <span {...elementProps('chat.queue-attachments')} class="oc-card-meta oc-queue-meta">

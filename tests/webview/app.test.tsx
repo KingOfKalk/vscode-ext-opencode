@@ -313,12 +313,23 @@ describe('chat editor webview', () => {
           data: { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
         }),
       );
-      // An Edit or Remove waits for its result too (SPEC-CHAT-05).
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: 'result', protocol: PROTOCOL, action: 'queue', ok: true },
-        }),
-      );
+      // An Edit or Remove waits for its result too, which names its message; "Send queue now" and
+      // "Remove all" wait for one that names none (SPEC-CHAT-05).
+      // In act: the announcement a removal makes must not leave a signal effect queued for a timer
+      // that fake timers never fire (it would stall every later effect of the test).
+      void act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'result',
+              protocol: PROTOCOL,
+              action: 'queue',
+              ok: true,
+              ...(typeof item === 'string' ? { item } : {}),
+            },
+          }),
+        );
+      });
     };
     const check = () => {
       // A step replaces its card's row of buttons and gives it back new: each button by its card
@@ -1578,7 +1589,23 @@ describe('chat editor webview', () => {
       posted = [];
       fireEvent.click(within(first).getByRole('button', { name: 'Edit' }));
       expect(posted).toEqual([]);
-      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: false, error: 'No.' });
+      // The result of another message ends the wait of that one only.
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: true,
+        item: 'msg_q2',
+      });
+      expect(first.getAttribute('data-oc-state')).toBe('removing');
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: false,
+        error: 'No.',
+        item: 'msg_q1',
+      });
       expect(first.getAttribute('data-oc-state')).toBeNull();
       expect(screen.getByRole('alert').textContent).toBe('No.');
       fireEvent.click(within(first).getByRole('button', { name: 'Edit' }));
@@ -1741,27 +1768,237 @@ describe('chat editor webview', () => {
       );
     });
 
-    it('Edit puts back the text and the chips: after the draft, without doubles, also without text', async () => {
+    it('Edit puts back the text after the draft, and no chips: the context items stay as they are', async () => {
       await run();
       typed('draft');
-      const file = { kind: 'file' as const, uri: 'file:///w/a.ts', label: 'a.ts' };
-      const agent = { kind: 'agent' as const, name: 'explore', label: 'explore' };
-      await host({ type: 'addDraft', protocol: PROTOCOL, text: 'queued', contextItems: [file] });
-      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('draft\n\nqueued');
-      await host({ type: 'addDraft', protocol: PROTOCOL, text: '', contextItems: [file, agent] });
+      // A host that still sent context items (an older build) is ignored in them.
+      const file = { kind: 'file', uri: 'file:///w/a.ts', label: 'a.ts' };
+      await host({
+        type: 'addDraft',
+        protocol: PROTOCOL,
+        text: 'queued',
+        contextItems: [file],
+      } as never);
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('draft\n\nqueued');
       await act(() => {
         vi.advanceTimersByTime(SAVE_DELAY_MS);
       });
-      expect((saved.at(-1) as { contextItems: unknown }).contextItems).toEqual([file, agent]);
-      // Neither text nor chips: nothing.
-      await host({
-        type: 'addDraft',
-        protocol: PROTOCOL,
-        text: '',
-        contextItems: [{ kind: 'x' }],
-      } as never);
+      // Nothing of an Edit goes into the context items (a message with files is not edited).
+      expect((saved.at(-1) as { contextItems: unknown }).contextItems).toEqual([]);
+      // Without text: nothing.
+      await host({ type: 'addDraft', protocol: PROTOCOL, text: '', contextItems: [file] } as never);
       expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('draft\n\nqueued');
+    });
+
+    it('"Send queue now" and "Remove all" wait for their result: a double click runs once', async () => {
+      await run(init({ session: { ...init().session, held: true, queue: queued(3) } }));
+      posted = [];
+      const now = screen.getByRole('button', { name: 'Send queue now' });
+      const all = screen.getByRole('button', { name: 'Remove all' });
+      fireEvent.click(now);
+      fireEvent.click(now);
+      fireEvent.click(all);
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.sendQueueNow.command, sessionID: 'ses_a' },
+      ]);
+      // Both wait, the other one too: one request at a time.
+      expect(now.getAttribute('aria-disabled')).toBe('true');
+      expect(all.getAttribute('aria-disabled')).toBe('true');
+      // The result of a message does not end it; the one of the queue does.
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q1' });
+      fireEvent.click(all);
+      expect(posted).toHaveLength(1);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: false, error: 'No.' });
+      expect(now.getAttribute('aria-disabled')).toBeNull();
+      fireEvent.click(all);
+      fireEvent.click(all);
+      expect(posted.slice(1)).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.removeAllQueued.command, sessionID: 'ses_a' },
+      ]);
+      // The queue goes empty before the result: the buttons are free when it shows again.
+      await host(withQueue({ held: true }));
+      await host(withQueue({ held: true, queue: queued(2) }));
+      expect(
+        screen.getByRole('button', { name: 'Remove all' }).getAttribute('aria-disabled'),
+      ).toBeNull();
+    });
+
+    const said = () => root.querySelector('[data-oc-id="chat.announcer"]')?.textContent;
+
+    it('says "Message removed." after a Remove that worked, and "Queued messages removed." after Remove all', async () => {
+      await run(init({ session: { ...init().session, busy: true, queue: queued(3) } }));
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Remove' }));
+      // The message leaves the queue before the result comes: it is still announced.
+      await host(withQueue({ busy: true, queue: queued(3).slice(1) }));
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q1' });
+      await act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(said()).toContain('Message removed.');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true });
+      await act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(said()).toContain('Queued messages removed.');
+    });
+
+    it('announces no failed removal and no Edit as removed', async () => {
+      await run(init({ session: { ...init().session, busy: true, queue: queued(3) } }));
+      fireEvent.click(within(rows()[1] as HTMLElement).getByRole('button', { name: 'Remove' }));
+      await host({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'queue',
+        ok: false,
+        error: 'No.',
+        item: 'msg_q2',
+      });
+      fireEvent.click(within(rows()[2] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q3' });
+      await act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(said() ?? '').not.toContain('removed');
+    });
+
+    it('Edit is refused before anything is removed when the text and the draft would be too long', async () => {
+      const long = (id: string, length: number) => ({
+        id,
+        text: 'x'.repeat(200),
+        length,
+      });
+      await run(
+        init({
+          session: {
+            ...init().session,
+            busy: true,
+            queue: [
+              long('msg_q1', MAX_PROMPT_LENGTH),
+              { id: 'msg_q2', text: 'short' },
+              long('msg_q3', MAX_PROMPT_LENGTH - 3),
+              long('msg_q4', MAX_PROMPT_LENGTH - 2),
+            ],
+          },
+        }),
+      );
+      // No draft: the longest message still fits (an empty draft adds nothing).
+      posted = [];
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toHaveLength(1);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q1' });
+      // With a draft of 1 character, 2 more for the blank line: over.
+      typed('d');
+      posted = [];
+      fireEvent.click(within(rows()[0] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toEqual([]);
+      expect(screen.getByRole('alert').textContent).toBe(
+        'The draft would be too long: 262144 characters at most.',
+      );
+      expect(rows()[0]?.getAttribute('data-oc-state')).toBeNull();
+      // A short one fits, and so does one that makes the draft exactly the limit; one more is over.
+      fireEvent.click(within(rows()[1] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toHaveLength(1);
+      await host({ type: 'result', protocol: PROTOCOL, action: 'queue', ok: true, item: 'msg_q2' });
+      typed('d');
+      posted = [];
+      fireEvent.click(within(rows()[3] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toEqual([]);
+      fireEvent.click(within(rows()[2] as HTMLElement).getByRole('button', { name: 'Edit' }));
+      expect(posted).toHaveLength(1);
+    });
+
+    it('a message with attachments only has "(no text)" for a row, which its buttons describe', async () => {
+      await run(
+        init({
+          session: {
+            ...init().session,
+            busy: true,
+            queue: [
+              { id: 'msg_q1', text: '', attachments: 2 },
+              { id: 'msg_q2', text: '  ' },
+            ],
+          },
+        }),
+      );
+      const [first, second] = rows();
+      for (const row of [first, second]) {
+        expect(within(row as HTMLElement).getByText('(no text)')).toBeTruthy();
+      }
+      const edit = within(first as HTMLElement).getByRole('button', { name: 'Edit' });
+      expect(
+        document.getElementById(edit.getAttribute('aria-describedby') ?? '')?.textContent,
+      ).toBe('(no text)');
+      expect(within(first as HTMLElement).getByText('2 attachments')).toBeTruthy();
+    });
+
+    it('the tooltip of a row is the text it shows, cut as the host cut it', async () => {
+      const text = `${'y'.repeat(199)}…`;
+      await run(
+        init({
+          session: { ...init().session, busy: true, queue: [{ id: 'msg_q1', text, length: 9000 }] },
+        }),
+      );
+      expect(
+        within(rows()[0] as HTMLElement)
+          .getByText(text)
+          .getAttribute('title'),
+      ).toBe(text);
+    });
+
+    it('the held question ignores Escape during composition (IME), and closes on a plain one', async () => {
+      await run(init({ session: { ...init().session, held: true, queue: queued(2) } }));
+      typed('next');
+      await host({ type: 'run', protocol: PROTOCOL, action: 'send' });
+      const sendAll = screen.getByRole('button', { name: 'Send all' });
+      fireEvent.keyDown(sendAll, { key: 'Escape', isComposing: true });
+      expect(screen.getByRole('group', { name: /will be sent first/ })).toBeTruthy();
+      fireEvent.keyDown(sendAll, { key: 'Escape' });
+      expect(screen.queryByRole('group', { name: /will be sent first/ })).toBeNull();
+    });
+
+    it.each(['sendAll', 'removeHeldAndSend'] as const)(
+      '%s with an empty draft says so and sends nothing',
+      async (action) => {
+        await run(init({ session: { ...init().session, held: true, queue: queued(2) } }));
+        posted = [];
+        await host({ type: 'run', protocol: PROTOCOL, action });
+        expect(sent()).toEqual([]);
+        expect(screen.getByRole('alert').textContent).toBe('The input box is empty.');
+        typed('   ');
+        await host({ type: 'run', protocol: PROTOCOL, action });
+        expect(sent()).toEqual([]);
+        typed('next');
+        await host({ type: 'run', protocol: PROTOCOL, action });
+        expect(sent()).toHaveLength(1);
+      },
+    );
+
+    it('the focus goes to the row where the message was in the render before, not where it was when focused', async () => {
+      await run(init({ session: { ...init().session, busy: true, queue: queued(6) } }));
+      within(rows()[3] as HTMLElement)
+        .getByRole('button', { name: 'Edit' })
+        .focus();
+      // Three rows above go (delivered), the list is rendered once more with the focused one still
+      // in it, now first.
+      await host(withQueue({ busy: true, queue: queued(6).slice(3) }));
+      expect(document.activeElement?.getAttribute('data-queue-button')).toBe('edit');
+      expect(
+        document.activeElement?.closest('[data-queue-item]')?.getAttribute('data-queue-item'),
+      ).toBe('msg_q4');
+      // The focused one goes: the one that follows it in that render (msg_q5), not the one at the
+      // index it had when it got the focus (which would be msg_q6).
+      await host(
+        withQueue({
+          busy: true,
+          queue: queued(6)
+            .slice(3)
+            .filter((item) => item.id !== 'msg_q4'),
+        }),
+      );
+      expect(
+        document.activeElement?.closest('[data-queue-item]')?.getAttribute('data-queue-item'),
+      ).toBe('msg_q5');
     });
   });
 

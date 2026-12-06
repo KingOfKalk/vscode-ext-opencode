@@ -65,7 +65,7 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * them.
  * Still 3 with the message queue (`ViewSession.queue`, `moreQueued`, `held`, `ChatStrings.queue`,
  * `SendMessage.held`, `CommandMessage.item`, the result `queue` and `ResultMessage.held`, `queued`,
- * `AddDraftMessage.contextItems`, the runs `sendAll` and `removeHeldAndSend`; SPEC-CHAT-05, -07,
+ * `item`, `ViewQueued.length`, the runs `sendAll` and `removeHeldAndSend`; SPEC-CHAT-05, -07,
  * #167): all optional fields and new strings. An older webview shows no queue and sends as before:
  * the host refuses a send while messages are held, naming how many, and the webview shows the
  * error; an older host never sends a queue, so the webview never looks up its strings, and it drops
@@ -92,21 +92,24 @@ export interface QueueStrings {
   one: string;
   /** "{0} queued messages". */
   count: string;
-  /** "1 queued message held": after a Stop, until it is sent or removed. */
+  /** "1 held message": the heading and accessible name while the message is held (SPEC-CHAT-07). */
   heldOne: string;
-  /** "{0} queued messages held". */
+  /** "{0} held messages". */
   heldCount: string;
   /** What happens to queued messages: one turn each after the current answer, oldest first. */
   queuedHint: string;
   /** What happens to held messages: they wait until the user sends or removes them. */
   heldHint: string;
-  /** Held while a subagent works: its result sends them (probe P2). */
+  /** Held while a subagent of the session works: its result sends them (probe P2). */
   heldBySubagent: string;
   /** "1 attachment": a message with one file or subagent. */
   attachment: string;
   /** "{0} attachments". */
   attachments: string;
-  /** "Edit": the message goes back to the input box. */
+  /**
+   * "Edit": the message goes back to the input box. Only for a message without files and
+   * subagents; a message with any can only be removed.
+   */
   edit: string;
   /** "Remove". */
   remove: string;
@@ -128,6 +131,16 @@ export interface QueueStrings {
   cancel: string;
   /** "Message queued.": said once a message went to the queue. */
   queued: string;
+  /** "Message removed.": said once a Remove worked. */
+  removed: string;
+  /** "Queued messages removed.": said once "Remove all" worked. */
+  removedAll: string;
+  /** "(no text)": the row of a message without text, which has files or subagents only. */
+  noText: string;
+  /** "The draft would be too long: {0} characters at most.": Edit refuses, nothing is removed. */
+  editTooLong: string;
+  /** "The input box is empty.": a choice of the held question without a draft. */
+  emptyDraft: string;
 }
 
 /** A queued or held message (SPEC-CHAT-05, -07): a user message of the session's inbox. */
@@ -136,6 +149,11 @@ export interface ViewQueued {
   id: string;
   /** The text, cut to `QUEUE_TEXT_LENGTH`; one line on screen. */
   text: string;
+  /**
+   * The length of the whole text in UTF-16 units, only set when `text` is cut: Edit checks it
+   * against the draft before the message is removed. Never set means `text` is whole.
+   */
+  length?: number;
   /** How many files and subagents it carries; never set means none. */
   attachments?: number;
 }
@@ -1078,18 +1096,14 @@ export interface FocusInputMessage {
 }
 
 /**
- * The draft of a second chat editor of the same session, which VS Code restored late (it revives
- * background tabs only when they are shown): appended to this draft, so no typed text is lost.
+ * Text for the draft: that of a second chat editor of the same session, which VS Code restored late
+ * (it revives background tabs only when they are shown), and the text of a queued message that was
+ * edited (SPEC-CHAT-05): appended to this draft, so no typed text is lost.
  */
 export interface AddDraftMessage {
   type: 'addDraft';
   protocol: number;
   text: string;
-  /**
-   * The files and subagents of a queued message that Edit put back (SPEC-CHAT-05): added to the
-   * context items of the draft, as a chip each. An older webview keeps the text only.
-   */
-  contextItems?: ContextItem[];
 }
 
 /**
@@ -1168,6 +1182,12 @@ export interface ResultMessage {
   held?: number;
   /** Of a send that worked: the message waits in the queue (SPEC-CHAT-05); the webview says so. */
   queued?: true;
+  /**
+   * Of a `queue` result about one message (Edit, Remove): its inbox ID, so the webview ends the
+   * wait of that message only. Without it the result is about the whole queue ("Remove all",
+   * "Send queue now").
+   */
+  item?: string;
 }
 
 /**

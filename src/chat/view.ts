@@ -98,7 +98,9 @@ export function viewQueue(
   const items = queuedItems(source.inbox(sessionID));
   if (items.length === 0) return {};
   const queue: ViewQueued[] = items.slice(0, QUEUE_LIST_LENGTH).map((item) => {
-    const view: ViewQueued = { id: item.id, text: cutText(item.text ?? '', QUEUE_TEXT_LENGTH) };
+    const text = item.text ?? '';
+    const view: ViewQueued = { id: item.id, text: cutText(text, QUEUE_TEXT_LENGTH) };
+    if (text.length > QUEUE_TEXT_LENGTH) view.length = text.length;
     const attachments = attachmentCount(item);
     if (attachments > 0) view.attachments = attachments;
     return view;

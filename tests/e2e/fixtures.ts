@@ -2074,8 +2074,13 @@ const queue: Fixture = {
       }),
     },
     {
-      label: '3 messages held after a Stop',
-      message: patch({ session: session({ held: true, queue: queued(3) }) }),
+      label: '4 messages held after a Stop, one of attachments only ("(no text)")',
+      message: patch({
+        session: session({
+          held: true,
+          queue: [...queued(3), { id: 'msg_files', text: '', attachments: 2 }],
+        }),
+      }),
     },
     {
       label: 'Send while messages are held: the question',

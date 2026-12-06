@@ -167,20 +167,12 @@ export interface InboxItem {
   /** The text of a user message. */
   text?: string;
   /**
-   * The files of a user message as it was sent (`payload.files`, SPEC-CHAT-05 probe P3): their URI,
-   * name and type only, never their content, which OpenCode keeps in the item. Edit puts them back
-   * as context items.
+   * How many files and subagents a user message carries (`payload.files` and `payload.agents`,
+   * SPEC-CHAT-05 probe P3), of any kind (a `file:` URI, an `http` one, inline data): never set means
+   * none. Their content stays in OpenCode; the queue only counts them, and Edit refuses a message
+   * that has any.
    */
-  files?: InboxFile[];
-  /** The names of the subagents a user message mentions (`payload.agents`). */
-  agents?: string[];
-}
-
-/** A file of a queued message: what it was sent as, not its content. */
-export interface InboxFile {
-  uri: string;
-  name?: string;
-  mime?: string;
+  attachments?: number;
 }
 
 export interface PermissionRequest {
@@ -418,23 +410,9 @@ export function parseInboxItem(sessionID: string, id: string, item: Json): Inbox
   };
   const text = str(payload.text);
   if (text !== undefined) parsed.text = text;
-  // The URI, name and type of each file; its content (`data`, base64) stays in OpenCode.
-  const files: InboxFile[] = [];
-  for (const raw of records(payload.files)) {
-    const uri = isRecord(raw.source) ? str(raw.source.uri) : undefined;
-    if (uri === undefined) continue;
-    const file: InboxFile = { uri };
-    const name = str(raw.name);
-    if (name !== undefined) file.name = name;
-    const mime = str(raw.mime);
-    if (mime !== undefined) file.mime = mime;
-    files.push(file);
-  }
-  if (files.length > 0) parsed.files = files;
-  const agents = records(payload.agents)
-    .map((raw) => str(raw.name))
-    .filter((name): name is string => name !== undefined);
-  if (agents.length > 0) parsed.agents = agents;
+  // Every file and subagent counts, whatever its source: only the number is kept.
+  const attachments = records(payload.files).length + records(payload.agents).length;
+  if (attachments > 0) parsed.attachments = attachments;
   return parsed;
 }
 

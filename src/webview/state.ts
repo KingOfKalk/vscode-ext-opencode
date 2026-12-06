@@ -7,7 +7,6 @@ import {
   type ContextItem,
   type HeldChoice,
   type HostMessage,
-  MAX_CONTEXT_ITEMS,
   MAX_FEEDBACK_LENGTH,
   PROTOCOL,
   type ResolvePathsMessage,
@@ -186,7 +185,17 @@ export class ChatState {
    */
   readonly heldQuestion = signal(false);
   /** The queued messages an Edit or Remove is on its way for (SPEC-CHAT-05): their buttons wait. */
-  readonly queueBusy = signal<ReadonlySet<string>>(new Set());
+  readonly queueBusy = signal<ReadonlyMap<string, QueueAction>>(new Map());
+  /**
+   * "Send queue now" or "Remove all" is on its way: both buttons wait for the host's `queue`
+   * result, so a double click sends and removes once (SPEC-CHAT-05, -07).
+   */
+  readonly queueCardBusy = signal<'sendNow' | 'removeAll' | undefined>(undefined);
+  /**
+   * What was asked of each queued message, until its result: the message may leave the queue before
+   * the result comes, and the result still says whether a Remove worked.
+   */
+  private readonly queueAsked = new Map<string, QueueAction>();
   /** The display language, for `lang`. */
   readonly language = signal('en');
 
@@ -346,6 +355,9 @@ export class ChatState {
             this.feedbackDrafts.value = new Map();
             this.fileLinks.value = new Map();
             this.askedPaths.clear();
+            this.queueBusy.value = new Map();
+            this.queueCardBusy.value = undefined;
+            this.queueAsked.clear();
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -390,28 +402,19 @@ export class ChatState {
       case 'focusInput':
         this.focusRequest.value++;
         return true;
-      case 'addDraft': {
-        if (typeof typed.text !== 'string') return false;
-        // The files and subagents of a queued message Edit put back (SPEC-CHAT-05): chips of the
-        // draft, after those it has, without doubles.
-        const items = contextItemsOf(typed.contextItems);
-        if (typed.text === '' && items.length === 0) return false;
-        batch(() => {
-          if (items.length > 0) this.addContextItems(items);
-          if (typed.text === '') return;
-          // An unedited recalled message shows: the text goes after the draft it kept, and the
-          // recall ends (SPEC-CHAT-18).
-          if (this.recalling()) {
-            const kept = this.recall.draft;
-            this.recall = NOT_RECALLING;
-            this.draft.value = kept === '' ? typed.text : `${kept}\n\n${typed.text}`;
-            return;
-          }
-          this.draft.value =
-            this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
-        });
+      case 'addDraft':
+        if (typeof typed.text !== 'string' || typed.text === '') return false;
+        // An unedited recalled message shows: the text goes after the draft it kept, and the
+        // recall ends (SPEC-CHAT-18).
+        if (this.recalling()) {
+          const kept = this.recall.draft;
+          this.recall = NOT_RECALLING;
+          this.draft.value = kept === '' ? typed.text : `${kept}\n\n${typed.text}`;
+          return true;
+        }
+        this.draft.value =
+          this.draft.value === '' ? typed.text : `${this.draft.value}\n\n${typed.text}`;
         return true;
-      }
       case 'result':
         batch(() => {
           if (typed.action === 'send') {
@@ -447,7 +450,7 @@ export class ChatState {
               return;
             }
           }
-          if (typed.action === 'queue') this.queueBusy.value = new Set();
+          if (typed.action === 'queue') this.queueResult(typed);
           if (typed.action === 'retry') this.retrying.value = false;
           if (typed.action === 'continue') this.continuing.value = false;
           // SPEC-PERM-05: OpenCode refused the answer to a field; the card shows it there.
@@ -526,23 +529,34 @@ export class ChatState {
   }
 
   /** An Edit or Remove of the queued message `id` is on its way (SPEC-CHAT-05). */
-  markQueueBusy(id: string): void {
-    this.queueBusy.value = new Set(this.queueBusy.value).add(id);
+  markQueueBusy(id: string, action: QueueAction): void {
+    this.queueAsked.set(id, action);
+    this.queueBusy.value = new Map(this.queueBusy.value).set(id, action);
   }
 
-  /** Adds context items to the draft's, after those it has, without doubles, at most the cap. */
-  private addContextItems(items: readonly ContextItem[]): void {
-    const current = this.contextItems.peek();
-    const seen = new Set(current.map((item) => JSON.stringify(item)));
-    const next = [...current];
-    for (const item of items) {
-      if (next.length >= MAX_CONTEXT_ITEMS) break;
-      const key = JSON.stringify(item);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      next.push(item);
+  /**
+   * The host's answer to an Edit, a Remove, "Remove all" or "Send queue now": the message it names
+   * (else the card's buttons) stops waiting, and a screen reader hears that a removal worked.
+   */
+  private queueResult(result: { ok: boolean; item?: string }): void {
+    let said: string | undefined;
+    const texts = this.strings.peek()?.queue;
+    if (typeof result.item === 'string') {
+      const asked = this.queueAsked.get(result.item);
+      this.queueAsked.delete(result.item);
+      if (this.queueBusy.peek().has(result.item)) {
+        const next = new Map(this.queueBusy.peek());
+        next.delete(result.item);
+        this.queueBusy.value = next;
+      }
+      if (result.ok && asked === 'remove') said = texts?.removed;
+    } else {
+      const asked = this.queueCardBusy.peek();
+      this.queueCardBusy.value = undefined;
+      if (result.ok && asked === 'removeAll') said = texts?.removedAll;
     }
-    if (next.length !== current.length) this.contextItems.value = next;
+    if (said !== undefined)
+      this.inputSaid.value = { text: said, count: this.inputSaid.peek().count + 1 };
   }
 
   /**
@@ -552,13 +566,19 @@ export class ChatState {
   private pruneQueue(): void {
     const session = this.session.peek();
     if (this.heldQuestion.peek() && session?.held !== true) this.heldQuestion.value = false;
+    if (this.queueCardBusy.peek() !== undefined && (session?.queue?.length ?? 0) === 0) {
+      this.queueCardBusy.value = undefined;
+    }
     const busy = this.queueBusy.peek();
     if (busy.size === 0) return;
     const queued = new Set((session?.queue ?? []).map((item) => item.id));
-    if ([...busy].every((id) => queued.has(id))) return;
-    this.queueBusy.value = new Set([...busy].filter((id) => queued.has(id)));
+    if ([...busy.keys()].every((id) => queued.has(id))) return;
+    this.queueBusy.value = new Map([...busy].filter(([id]) => queued.has(id)));
   }
 }
+
+/** What an Edit or Remove of a queued message is (SPEC-CHAT-05). */
+export type QueueAction = 'edit' | 'remove';
 
 /** The `send` message `takeSend` gives (SPEC-CHAT-05). */
 export interface SendRequest {

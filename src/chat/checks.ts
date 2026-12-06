@@ -95,7 +95,8 @@ export interface SenderContext {
   hasQueued?(sessionID: string, inboxID: string): boolean;
 }
 
-const isId = (value: unknown): value is string =>
+/** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
+export const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH;
 
 /** The requests of a step or a card: 1 to `MAX_STEP` IDs. */

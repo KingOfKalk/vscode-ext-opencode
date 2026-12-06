@@ -1906,6 +1906,19 @@ describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
     expect(view(store).queue).toEqual([{ id: 'msg_q1', text: 'also add tests', attachments: 2 }]);
   });
 
+  it.each([
+    ['an inline image without a URI', { files: [{ mime: 'image/png', data: 'aGk=' }] }, 1],
+    ['an http link', { files: [{ source: { type: 'uri', uri: 'https://example.com/a.png' } }] }, 1],
+    ['3 files and 2 subagents', { files: [{}, {}, {}], agents: [{ name: 'a' }, { name: 'b' }] }, 5],
+    ['no files, no agents', { files: [], agents: [] }, 0],
+  ])('counts every file and subagent, whatever its kind: %s', (_name, payload, count) => {
+    const store = storeWith();
+    working(store);
+    enqueue(store, 'msg_q1', user('look', payload));
+    const [row] = viewQueue(store, 'ses_a', false).queue ?? [];
+    expect(row?.attachments).toBe(count === 0 ? undefined : count);
+  });
+
   it('held while the session is idle, or while a Stop is under way', () => {
     const store = storeWith();
     working(store);
@@ -1936,9 +1949,17 @@ describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
     const [long, emoji] = viewQueue(store, 'ses_a', false).queue ?? [];
     expect(long?.text).toBe(`${'x'.repeat(QUEUE_TEXT_LENGTH - 1)}…`);
     expect(emoji?.text).toBe(`${'y'.repeat(QUEUE_TEXT_LENGTH - 2)}…`);
+    // A cut text says how long the whole is (Edit checks it against the draft); a whole one does not.
+    expect(long?.length).toBe(MAX_PROMPT_LENGTH);
+    expect(emoji?.length).toBe(QUEUE_TEXT_LENGTH + 2);
+    enqueue(store, 'msg_q4', user('z'.repeat(QUEUE_TEXT_LENGTH)));
+    expect(viewQueue(store, 'ses_a', false).queue?.[2]).toEqual({
+      id: 'msg_q4',
+      text: 'z'.repeat(QUEUE_TEXT_LENGTH),
+    });
     // An empty text (files only) is an empty row, not undefined.
     enqueue(store, 'msg_q3', { type: 'user', payload: {}, delivery: 'queue' });
-    expect(viewQueue(store, 'ses_a', false).queue?.[2]).toEqual({ id: 'msg_q3', text: '' });
+    expect(viewQueue(store, 'ses_a', false).queue?.[3]).toEqual({ id: 'msg_q3', text: '' });
   });
 
   it('a delivered or removed message leaves the queue', () => {

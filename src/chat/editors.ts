@@ -16,11 +16,12 @@ import { viewDescription } from '../ui/sessionsWelcome';
 import { Throttle } from '../ui/throttle';
 import type { Decision, ReplyAllOptions, ReplyOptions } from '../permissions/broker';
 import type { FormOutcome } from '../permissions/forms';
-import type { ActionOutcome, EditOutcome, SendOutcome } from './actions';
+import type { ActionOutcome, EditOutcome, QueueOutcome, SendOutcome } from './actions';
 import {
   actionOf,
   checkWebviewMessage,
   externalUrl,
+  isId,
   parseAnswer,
   savedDraft,
   savedSessionID,
@@ -30,7 +31,6 @@ import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from '
 import { MAX_PATH_LENGTH } from './paths';
 import {
   type AddDraftMessage,
-  type ContextItem,
   type FormValue,
   type HeldChoice,
   type HostMessage,
@@ -77,10 +77,10 @@ export interface ChatActions {
   /** A Stop of the session is under way: its Stop buttons say "Stopping..." (SPEC-CHAT-07). */
   stopping?(sessionID: string): boolean;
   onDidChangeStopping?(listener: (sessionID: string) => void): { dispose(): void };
-  /** Edit of a queued message (SPEC-CHAT-05): removed, its text and context items for the draft. */
+  /** Edit of a queued message (SPEC-CHAT-05): removed, its text for the draft. */
   editQueued?(sessionID: string, inboxID: string | undefined): Promise<EditOutcome>;
   /** Remove of a queued message (SPEC-CHAT-05). */
-  removeQueued?(sessionID: string, inboxID: string | undefined): Promise<ActionOutcome>;
+  removeQueued?(sessionID: string, inboxID: string | undefined): Promise<QueueOutcome>;
   /** "Remove all" of the queue (SPEC-CHAT-05). */
   removeAllQueued?(sessionID: string): Promise<ActionOutcome>;
   /** "Send queue now" of the held messages (SPEC-CHAT-07). */
@@ -421,7 +421,7 @@ export class ChatEditors implements vscode.Disposable {
         this.editQueued(sessionID, args),
       ),
       vscode.commands.registerCommand(COMMANDS.queueRemove, (sessionID?: unknown, args?: unknown) =>
-        this.queueAction(sessionID, (a, id) => a.removeQueued?.(id, itemOf(args))),
+        this.removeQueued(sessionID, args),
       ),
       vscode.commands.registerCommand(COMMANDS.queueRemoveAll, (sessionID?: unknown) =>
         this.queueAction(sessionID, (a, id) => a.removeAllQueued?.(id)),
@@ -614,9 +614,8 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /** Hands a draft to a chat editor; one that is hidden gets it after its next `init`. */
-  private addDraft(chat: ChatPanel, text: string, contextItems: ContextItem[] = []): void {
+  private addDraft(chat: ChatPanel, text: string): void {
     const message: AddDraftMessage = { type: 'addDraft', protocol: PROTOCOL, text };
-    if (contextItems.length > 0) message.contextItems = contextItems;
     if (chat.ready) chat.post(message);
     else chat.draftsPending.push(message);
   }
@@ -830,24 +829,55 @@ export class ChatEditors implements vscode.Disposable {
 
   /**
    * SPEC-CHAT-05 "Edit" of a queued message (`{item}`, else the newest): once it is removed, its
-   * text (and its files and subagents as context items) is added to the draft, and the input box
-   * gets the focus. An error shows below the input box.
+   * text is added to the draft, and the input box gets the focus. A message with files or subagents
+   * is refused and stays (it can be removed). An error shows below the input box; an outcome that
+   * is not certain (the message may have been sent) is also a warning. The chat editor may have
+   * been closed while Edit waited: it opens again, so the text is not lost.
    */
   private async editQueued(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
     const { actions } = this.deps;
     if (!chat) return;
-    const outcome: EditOutcome = actions?.editQueued
-      ? await actions.editQueued(chat.sessionID, itemOf(args))
-      : { ok: false, error: t('Not connected to OpenCode.') };
-    if (outcome.ok) {
-      this.addDraft(chat, outcome.text, outcome.contextItems);
-      this.focusInput(chat);
+    const asked = itemOf(args);
+    const outcome: EditOutcome = !asked.ok
+      ? { ok: false, error: t('This message is no longer queued.') }
+      : actions?.editQueued
+        ? await actions.editQueued(chat.sessionID, asked.item)
+        : { ok: false, error: t('Not connected to OpenCode.'), ...named(asked.item) };
+    const editor = outcome.ok ? this.editorOf(chat) : chat;
+    if (outcome.ok && editor) {
+      this.addDraft(editor, outcome.text);
+      this.focusInput(editor);
+      if (outcome.warning !== undefined) void vscode.window.showWarningMessage(outcome.warning);
     }
+    this.postResult(editor ?? chat, 'queue', outcome);
+  }
+
+  /** The chat editor of the session of `chat`, which opens again if it was closed meanwhile. */
+  private editorOf(chat: ChatPanel): ChatPanel | undefined {
+    if (!chat.disposed) return chat;
+    if (!this.panels.has(chat.sessionID)) this.open(chat.sessionID);
+    return this.panels.get(chat.sessionID);
+  }
+
+  /**
+   * SPEC-CHAT-05 "Remove" of a queued message (`{item}`, else the newest); an error shows below the
+   * input box.
+   */
+  private async removeQueued(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    const { actions } = this.deps;
+    if (!chat) return;
+    const asked = itemOf(args);
+    const outcome: QueueOutcome = !asked.ok
+      ? { ok: false, error: t('This message is no longer queued.') }
+      : actions?.removeQueued
+        ? await actions.removeQueued(chat.sessionID, asked.item)
+        : { ok: false, error: t('Not connected to OpenCode.'), ...named(asked.item) };
     this.postResult(chat, 'queue', outcome);
   }
 
-  /** SPEC-CHAT-05, -07: Remove, Remove all and "Send queue now"; an error shows below the input box. */
+  /** SPEC-CHAT-05, -07: "Remove all" and "Send queue now"; an error shows below the input box. */
   private async queueAction(
     sessionID: unknown,
     run: (actions: ChatActions, sessionID: string) => Promise<ActionOutcome> | undefined,
@@ -1192,7 +1222,7 @@ export class ChatEditors implements vscode.Disposable {
   private postResult(
     chat: ChatPanel,
     action: ResultAction,
-    outcome: ActionOutcome | FormOutcome | SendOutcome | EditOutcome,
+    outcome: ActionOutcome | FormOutcome | SendOutcome | EditOutcome | QueueOutcome,
     text?: string,
     form?: string,
   ): void {
@@ -1210,6 +1240,8 @@ export class ChatEditors implements vscode.Disposable {
     // held messages.
     if (outcome.ok && 'queued' in outcome && outcome.queued) result.queued = true;
     if (!outcome.ok && 'held' in outcome && outcome.held !== undefined) result.held = outcome.held;
+    // SPEC-CHAT-05: the message an Edit or Remove was about, so the webview ends its wait only.
+    if ('item' in outcome && outcome.item !== undefined) result.item = outcome.item;
     if (chat.ready) chat.post(result);
     else chat.resultsPending.push(result);
   }
@@ -1508,7 +1540,15 @@ function cardFocus(which: 'next' | 'first'): RunMessage {
     : { type: 'run', protocol: PROTOCOL, action: 'focusNext' };
 }
 
-/** The `{item}` argument of the queue commands, the inbox ID of a queued message. */
-function itemOf(args: unknown): string | undefined {
-  return isRecord(args) && typeof args.item === 'string' ? args.item : undefined;
+/**
+ * The `{item}` argument of the queue commands, the inbox ID of a queued message: none (the newest
+ * message acts), an ID, or invalid. A caller that names an item that is no ID never falls back to
+ * the newest message: it would edit or remove one the caller did not mean.
+ */
+function itemOf(args: unknown): { ok: true; item: string | undefined } | { ok: false } {
+  if (!isRecord(args) || !Object.hasOwn(args, 'item')) return { ok: true, item: undefined };
+  return isId(args.item) ? { ok: true, item: args.item } : { ok: false };
 }
+
+/** `{item}` of an outcome about the message `id` the caller named, if it named one. */
+const named = (id: string | undefined): { item?: string } => (id === undefined ? {} : { item: id });

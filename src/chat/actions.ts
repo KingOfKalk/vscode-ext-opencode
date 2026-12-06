@@ -11,8 +11,8 @@ import type { Descendant, StoreChange } from '../store/store';
 import { notifyText, safeType } from '../ui/safeText';
 import { CancelCascade } from './cancel';
 import { ABORTED } from './errors';
-import { type ContextItem, type HeldChoice, MAX_PROMPT_LENGTH } from './protocol';
-import { contextItemsOfQueued, queuedItems } from './queue';
+import { type HeldChoice, MAX_PROMPT_LENGTH } from './protocol';
+import { attachmentCount, queuedItems } from './queue';
 
 export type ActionOutcome = { ok: true } | { ok: false; error: string };
 
@@ -23,9 +23,21 @@ export type ActionOutcome = { ok: true } | { ok: false; error: string };
  */
 export type SendOutcome = { ok: true; queued?: true } | { ok: false; error: string; held?: number };
 
-/** How an Edit of a queued message ended: its text and context items go back to the draft. */
+/**
+ * How a Remove of a queued message ended; `item` names the message (the one asked for, or the
+ * newest), so the chat editor ends the wait of that message only (SPEC-CHAT-05).
+ */
+export type QueueOutcome =
+  { ok: true; item?: string } | { ok: false; error: string; item?: string };
+
+/**
+ * How an Edit of a queued message ended: its text goes back to the draft. `warning`: it is not
+ * certain the message was removed (it may have been sent), the user is told. Files and subagents do
+ * not go back: a message with any is refused (SPEC-CHAT-05).
+ */
 export type EditOutcome =
-  { ok: true; text: string; contextItems: ContextItem[] } | { ok: false; error: string };
+  | { ok: true; text: string; item: string; warning?: string }
+  | { ok: false; error: string; item?: string };
 
 /** What the actions need of the API client. */
 export type ActionClient = Pick<
@@ -44,6 +56,8 @@ export interface ActionStore {
   messages(sessionID: string): readonly Message[];
   /** The undelivered inbox items of the session, oldest first (SPEC-CHAT-05). */
   inbox(sessionID: string): readonly InboxItem[];
+  /** Drops the inbox items `GET .../inbox` no longer lists, of `candidates` (SPEC-CHAT-05). */
+  withdrawInbox(sessionID: string, candidates: readonly string[], rawListed: Json[]): void;
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
   compactionOf(sessionID: string): 'ended' | 'failed' | undefined;
   permissions(): readonly { id: string; sessionID: string }[];
@@ -79,6 +93,12 @@ export interface ActionDeps {
 
 const OK: ActionOutcome = { ok: true };
 
+/** The key of a queued message in the sets of what is on its way. */
+const queueKey = (sessionID: string, inboxID: string): string => `${sessionID}\n${inboxID}`;
+
+/** `{item}` of an outcome about the message `id` the caller named, if it named one. */
+const named = (id: string | undefined): { item?: string } => (id === undefined ? {} : { item: id });
+
 /** OpenCode's error, or the network error, for the user and for the log (type only). */
 function describe(error: unknown): { type: string; message: string } {
   if (error instanceof OpenCodeError) return { type: error.type, message: error.message };
@@ -102,6 +122,10 @@ export class ChatActionRunner {
   private readonly sending = new Map<string, 'message' | 'compaction'>();
   /** The Stop on its way per session: a second Stop joins it. */
   private readonly cancels = new Map<string, Promise<ActionOutcome>>();
+  /** The Edits and Removes on their way, per message (`queueKey`): a second one is refused. */
+  private readonly queueBusy = new Set<string>();
+  /** The sessions a "Remove all" is on its way for: a second one is refused. */
+  private readonly removingAll = new Set<string>();
   /** Ends the waits of "Compact and retry" and of Edit on dispose. */
   private readonly waits = new Set<() => void>();
 
@@ -269,90 +293,170 @@ export class ChatActionRunner {
   /**
    * SPEC-CHAT-05 "Remove" of a queued or held message (`DELETE .../inbox/{inboxID}`): it is never
    * delivered, unless OpenCode delivered it already (then the call changes nothing, probe P3).
-   * Without an ID, the newest queued message.
+   * Without an ID, the newest queued message. One Edit or Remove per message at a time: a second
+   * one while the first is on its way is refused. The outcome names the message.
    */
-  async removeQueued(sessionID: string, inboxID: string | undefined): Promise<ActionOutcome> {
+  async removeQueued(sessionID: string, inboxID: string | undefined): Promise<QueueOutcome> {
     const { t } = this.deps;
     const client = this.deps.client();
-    if (!client) return { ok: false, error: t('Not connected to OpenCode.') };
+    if (!client) return { ok: false, error: t('Not connected to OpenCode.'), ...named(inboxID) };
     const item = this.queuedItem(sessionID, inboxID);
-    if (!item) return { ok: false, error: t('This message is no longer queued.') };
+    if (!item) {
+      return { ok: false, error: t('This message is no longer queued.'), ...named(inboxID) };
+    }
+    const key = queueKey(sessionID, item.id);
+    if (this.queueBusy.has(key)) {
+      return {
+        ok: false,
+        error: t('This message is already being edited or removed.'),
+        item: item.id,
+      };
+    }
+    this.queueBusy.add(key);
     try {
       await client.cancelInbox(sessionID, item.id);
-      return OK;
+      return { ok: true, item: item.id };
     } catch (error) {
       const { type, message } = describe(error);
       this.deps.log.warn(`Removing a queued message failed: ${type}`);
       return {
         ok: false,
         error: t('The queued message was not removed. OpenCode reported: {0}', message),
+        item: item.id,
       };
+    } finally {
+      this.queueBusy.delete(key);
     }
   }
 
   /**
    * SPEC-CHAT-05 "Remove all": every queued or held message of the session, at most
-   * {@link QUEUE_REMOVE_CONCURRENCY} at a time; a partial failure says how many stayed.
+   * {@link QUEUE_REMOVE_CONCURRENCY} at a time; a partial failure says how many stayed. A second
+   * "Remove all" while the first is on its way is refused, so the limit holds.
    */
   async removeAllQueued(sessionID: string): Promise<ActionOutcome> {
     const { t } = this.deps;
     const client = this.deps.client();
     if (!client) return { ok: false, error: t('Not connected to OpenCode.') };
+    if (this.removingAll.has(sessionID)) {
+      return { ok: false, error: t('The queued messages are already being removed.') };
+    }
     const ids = queuedItems(this.deps.store.inbox(sessionID)).map((item) => item.id);
     if (ids.length === 0) return { ok: false, error: t('There are no queued messages.') };
-    const failed = await this.removeAll(client, sessionID, ids);
-    if (failed === 0) return OK;
-    return {
-      ok: false,
-      error: t('{0} of {1} queued messages were not removed.', failed, ids.length),
-    };
+    this.removingAll.add(sessionID);
+    try {
+      const failed = await this.removeAll(client, sessionID, ids);
+      if (failed === 0) return OK;
+      return {
+        ok: false,
+        error: t('{0} of {1} queued messages were not removed.', failed, ids.length),
+      };
+    } finally {
+      this.removingAll.delete(sessionID);
+    }
   }
 
   /**
    * SPEC-CHAT-05 "Edit" (F3 of #15): OpenCode cannot change an item, so Edit removes it and gives
-   * back its text, files and subagents for the draft. A removal can come too late: `DELETE` of a
+   * back its text for the draft. A message with files or subagents is refused before anything is
+   * removed: no send path takes them yet, so Edit would lose them (they can be removed only). One
+   * Edit or Remove per message at a time. The text is given back unless the message is confirmed
+   * still queued (its removal failed and `GET .../inbox` lists it) or confirmed delivered (the
+   * history has the user message of the same ID). A removal can come too late: `DELETE` of a
    * delivered item is 204 as well, without an event (probe P3). So Edit waits for the item to leave
-   * the inbox and tells the two apart by the history: a delivered item is the user message of the
-   * same ID. After {@link EDIT_WAIT_MS} without either event it asks OpenCode for the inbox. Without
-   * an ID, the newest queued message.
+   * the inbox, which tells the two apart by the history. After {@link EDIT_WAIT_MS} without the
+   * event, or after a failed removal, it asks OpenCode for the inbox; when that says the item is
+   * gone, the store drops it (its event was missed), and when it fails the outcome is uncertain: the
+   * text is given back with a `warning`. Without an ID, the newest queued message.
    */
   async editQueued(sessionID: string, inboxID: string | undefined): Promise<EditOutcome> {
-    const { t, store } = this.deps;
+    const { t } = this.deps;
     const client = this.deps.client();
-    if (!client) return { ok: false, error: t('Not connected to OpenCode.') };
+    if (!client) return { ok: false, error: t('Not connected to OpenCode.'), ...named(inboxID) };
     const item = this.queuedItem(sessionID, inboxID);
-    if (!item) return { ok: false, error: t('This message is no longer queued.') };
+    if (!item) {
+      return { ok: false, error: t('This message is no longer queued.'), ...named(inboxID) };
+    }
+    if (attachmentCount(item) > 0) {
+      return {
+        ok: false,
+        error: t('A message with attachments can only be removed for now, not edited.'),
+        item: item.id,
+      };
+    }
+    const key = queueKey(sessionID, item.id);
+    if (this.queueBusy.has(key)) {
+      return {
+        ok: false,
+        error: t('This message is already being edited or removed.'),
+        item: item.id,
+      };
+    }
+    this.queueBusy.add(key);
+    try {
+      return await this.edit(client, sessionID, item);
+    } finally {
+      this.queueBusy.delete(key);
+    }
+  }
+
+  private async edit(
+    client: ActionClient,
+    sessionID: string,
+    item: InboxItem,
+  ): Promise<EditOutcome> {
+    const { t, store, log } = this.deps;
     // Watched from before the call: the event may come before its response.
-    const gone = this.whenGone(sessionID, item.id, this.deps.editWaitMs ?? EDIT_WAIT_MS);
+    const watch = this.whenGone(sessionID, item.id, this.deps.editWaitMs ?? EDIT_WAIT_MS);
+    let failure: string | undefined;
     try {
       await client.cancelInbox(sessionID, item.id);
     } catch (error) {
-      gone.cancel();
       const { type, message } = describe(error);
-      this.deps.log.warn(`Removing a queued message to edit it failed: ${type}`);
-      return {
-        ok: false,
-        error: t('The queued message was not removed. OpenCode reported: {0}', message),
-      };
+      log.warn(`Removing a queued message to edit it failed: ${type}`);
+      failure = message;
+      watch.cancel();
     }
-    if (!(await gone.done)) {
-      let listed: Json[];
+    let confirmed = (await watch.done) && failure === undefined;
+    // An event may have come meanwhile, also after a failed call or after the wait ended.
+    if (!confirmed) confirmed = !store.inbox(sessionID).some((each) => each.id === item.id);
+    let warning: string | undefined;
+    if (!confirmed) {
+      let listed: Json[] | undefined;
       try {
         listed = await client.inbox(sessionID);
       } catch (error) {
-        this.deps.log.warn(
-          `Listing the queued messages after an edit failed: ${describe(error).type}`,
-        );
-        return { ok: false, error: t('It is not known whether the queued message was removed.') };
+        log.warn(`Listing the queued messages after an edit failed: ${describe(error).type}`);
       }
-      if (listed.some((raw) => isRecord(raw) && raw.id === item.id)) {
-        return { ok: false, error: t('The queued message was not removed.') };
+      if (listed?.some((raw) => isRecord(raw) && raw.id === item.id)) {
+        // Confirmed still queued: nothing goes back, or it would be sent twice.
+        return {
+          ok: false,
+          item: item.id,
+          error:
+            failure === undefined
+              ? t('The queued message was not removed.')
+              : t('The queued message was not removed. OpenCode reported: {0}', failure),
+        };
       }
+      // Gone from OpenCode without the event: the row goes now (an older list never adds one).
+      if (listed) store.withdrawInbox(sessionID, [item.id], listed);
+      // Neither confirmed removed nor confirmed delivered: the text goes back, and the user hears it.
+      warning = t(
+        'It is not certain that the queued message was removed, it may have been sent. Its text is in the input box.',
+      );
     }
     if (store.messages(sessionID).some((message) => message.id === item.id)) {
-      return { ok: false, error: t('The message was sent before it could be edited.') };
+      return {
+        ok: false,
+        item: item.id,
+        error: t('The message was sent before it could be edited.'),
+      };
     }
-    return { ok: true, text: item.text ?? '', contextItems: contextItemsOfQueued(item) };
+    const text = item.text ?? '';
+    return warning === undefined
+      ? { ok: true, text, item: item.id }
+      : { ok: true, text, item: item.id, warning };
   }
 
   /**

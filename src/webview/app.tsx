@@ -1018,6 +1018,13 @@ function run(
     // SPEC-CHAT-07, decision 2.1 of #15: the draft with a choice about the held messages.
     case 'sendAll':
     case 'removeHeldAndSend': {
+      // Nothing to send: say so, as the question stays open and a click would look dead.
+      const empty = state.draft.peek().trim() === '';
+      const said = state.strings.peek()?.queue?.emptyDraft;
+      if (empty && said !== undefined) {
+        state.actionError.value = said;
+        return;
+      }
       const send = state.takeSend(
         MAX_PROMPT_LENGTH,
         message.action === 'sendAll' ? 'send' : 'remove',

@@ -79,7 +79,7 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     const setup = await connect(binary, version);
     const { id, end } = await busy(setup);
     const [first, second] = await queue(setup, id, 2);
-    expect(await setup.actions.removeQueued(id, first)).toEqual({ ok: true });
+    expect(await setup.actions.removeQueued(id, first)).toEqual({ ok: true, item: first });
     await until(
       'one is left',
       () =>
@@ -104,7 +104,7 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     expect(userTexts(setup, again.id)).toEqual(['BUSY']);
   });
 
-  it('SPEC-CHAT-05 AC-3: Edit gives back the text, the file, folder and line range chips and the subagent', async () => {
+  it('SPEC-CHAT-05 AC-3: Edit gives back the text of a plain message; one with files and a subagent is refused and can be removed', async () => {
     const setup = await connect(binary, version);
     const { sandbox } = setup;
     writeFileSync(join(sandbox.work, 'a.txt'), 'a\n');
@@ -124,23 +124,26 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     });
     await until('the TUI message is queued', () => (view(setup, id).queue?.length ?? 0) === 1);
     expect(view(setup, id).queue?.[0]).toMatchObject({ text: 'EDIT-ME', attachments: 4 });
-    const item = setup.store.inbox(id)[0]?.id;
-    expect(await setup.actions.editQueued(id, item)).toEqual({
-      ok: true,
-      text: 'EDIT-ME',
-      contextItems: [
-        { kind: 'file', uri: `file://${join(sandbox.work, 'a.txt')}`, label: expect.any(String) },
-        { kind: 'folder', uri: `file://${join(sandbox.work, 'src')}`, label: expect.any(String) },
-        {
-          kind: 'selection',
-          uri: `file://${join(sandbox.work, 'lines.txt')}`,
-          label: expect.stringMatching(/:2-3$/),
-          start: 2,
-          end: 3,
-        },
-        { kind: 'agent', name: 'general', label: 'general' },
-      ],
+    const [withFiles] = setup.store.inbox(id).map((item) => item.id);
+    expect(await setup.actions.send(id, 'PLAIN-END')).toEqual({ ok: true, queued: true });
+    await until('both are queued', () => setup.store.inbox(id).length === 2);
+    const plain = setup.store.inbox(id).find((item) => item.text === 'PLAIN-END')?.id;
+    // Refused before the DELETE: the message is still queued, with its files.
+    expect(await setup.actions.editQueued(id, withFiles)).toEqual({
+      ok: false,
+      error: 'A message with attachments can only be removed for now, not edited.',
+      item: withFiles,
     });
+    await sleep(300);
+    expect(setup.store.inbox(id)).toHaveLength(2);
+    // A plain message gives its text back, and the row goes.
+    expect(await setup.actions.editQueued(id, plain)).toEqual({
+      ok: true,
+      text: 'PLAIN-END',
+      item: plain,
+    });
+    expect(await setup.actions.removeQueued(id, withFiles)).toEqual({ ok: true, item: withFiles });
+    await until('the queue is empty', () => setup.store.inbox(id).length === 0);
     end();
     await until('the turn ended', idle(setup, id));
     await sleep(500);
@@ -168,6 +171,7 @@ describe.each(TARGETS)('OpenCode $version: the queue', ({ binary, version }) => 
     expect(await setup.actions.editQueued(id, item)).toEqual({
       ok: false,
       error: 'The message was sent before it could be edited.',
+      item,
     });
   });
 
