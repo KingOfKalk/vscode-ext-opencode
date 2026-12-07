@@ -498,6 +498,9 @@ function measureGrid(spec: {
     'chat.tool-show-all',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',
+    // The model and the agent of the header: buttons that look like text, as the others.
+    'chat.model',
+    'chat.agent',
   ]);
   document
     .querySelectorAll('button, input:not([type="checkbox"], [type="radio"]), textarea')
@@ -705,6 +708,9 @@ const CASES: Case[] = [
     'chat.input-row (stack)',
     'chat.context-add-icon',
   ]),
+  // The compact toolbar (issue 202): Send, Queue and Stop end on the right text column, one line at
+  // 320 px with a model and a provider of 200 characters.
+  fixture('toolbar', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.send', 'chat.stop']),
   fixture('metrics', ['chat.metrics', 'chat.answer-status', 'chat.metrics-details']),
   fixture('completion', [
     'chat.completion',
@@ -751,6 +757,7 @@ const WIDE = [
   'the completion fixture',
   'the queue fixture',
   'the context-chips fixture',
+  'the toolbar fixture',
 ];
 const WIDTHS = [320, 1600];
 

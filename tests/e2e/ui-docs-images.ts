@@ -50,6 +50,7 @@ export const IMAGES: Shot[] = [
       'chat.input-row',
       'chat.input',
       'chat.input-toolbar',
+      'chat.queue-button',
       'chat.stop',
     ],
   },

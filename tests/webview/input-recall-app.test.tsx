@@ -75,7 +75,7 @@ describe('recall in the input box (SPEC-CHAT-18)', () => {
   const open = async (messages: ViewMessage[]) => {
     stop = start(api, root);
     await host(init(messages));
-    return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message to OpenCode' });
+    return screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Ask OpenCode' });
   };
   /** Types `text` into the field, the caret at `caret` (the end). */
   const type = (field: HTMLTextAreaElement, text: string, caret = text.length) => {
@@ -548,7 +548,7 @@ describe('recall in the input box (SPEC-CHAT-18)', () => {
       ];
       expect(announcements().map((element) => element.textContent)).toEqual(['Answer finished']);
       const field = screen.getByRole<HTMLTextAreaElement>('textbox', {
-        name: 'Message to OpenCode',
+        name: 'Ask OpenCode',
       });
       press(field, 'ArrowUp');
       await settle();

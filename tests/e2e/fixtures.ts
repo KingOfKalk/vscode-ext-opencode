@@ -2017,7 +2017,7 @@ export const completion: Fixture = {
       message: init({ session: session({ approval: 'asConfigured' }), messages: [] }),
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.completion"]')).toHaveCount(0);
-        await expect(page.getByRole('textbox', { name: 'Message to OpenCode' })).toBeVisible();
+        await expect(page.getByRole('textbox', { name: 'Ask OpenCode' })).toBeVisible();
       },
     },
     {
@@ -2337,7 +2337,7 @@ const queue: Fixture = {
     {
       label: 'Send while messages are held: the question',
       act: async (page) => {
-        await page.getByRole('textbox', { name: 'Message to OpenCode' }).fill('Also the docs');
+        await page.locator('[data-oc-id="chat.input"]').fill('Also the docs');
       },
     },
     {
@@ -2383,6 +2383,7 @@ const pickers: Fixture = {
         session: session({
           model: 'claude-sonnet-4',
           modelLabel: 'Claude Sonnet 4 (high)',
+          provider: 'Anthropic',
           agents: [
             { name: 'build', description: 'The default agent: builds and changes files' },
             { name: 'plan', description: 'Plans without changing files' },
@@ -2431,6 +2432,7 @@ const pickers: Fixture = {
           agent: 'a'.repeat(200),
           model: 'm'.repeat(200),
           modelLabel: `${'Very long model name '.repeat(10)} (variant)`,
+          provider: `${'Very long provider name '.repeat(8)}`,
           agents: [{ name: 'b'.repeat(200), description: 'd'.repeat(300) }, ...agentsOf(199)],
           moreAgents: 1000,
         }),
@@ -2604,6 +2606,117 @@ export const contextChips: Fixture = {
   ],
 };
 
+/**
+ * The compact input toolbar (SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01, SPEC-CHAT-14; issues 202 and
+ * 193): the pickers as an icon and a value, the usage with a cost of 0, a tiny and a large one, the
+ * hint of the text box and Queue next to Stop while the session works (with 0, 1 and 30 queued
+ * messages), the held messages, 0, 1 and 30 agents, and a model and a
+ * provider of 200 characters.
+ */
+const TOOLBAR_USAGE = {
+  tokens: { input: 40_000, output: 9900, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+  context: { used: 2000, limit: 100_000 },
+};
+const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
+  session({
+    agent: 'build',
+    model: 'claude-sonnet-5-5',
+    modelLabel: 'Claude Sonnet 5.5',
+    provider: 'Anthropic',
+    agents: [{ name: 'build' }, { name: 'plan' }],
+    approval: 'asConfigured',
+    usage: { ...TOOLBAR_USAGE, cost: 0.0102 },
+    ...extra,
+  });
+const toolbar: Fixture = {
+  name: 'toolbar',
+  steps: [
+    {
+      label: 'idle: icon and value only, the cost shown',
+      message: init({
+        session: toolbarSession(),
+        messages: [
+          user('msg_1', 'Hello'),
+          { id: 'msg_2', role: 'assistant', parts: [{ kind: 'text', text: 'Hi.', state: 'done' }] },
+        ],
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.usage-cost"]')).toHaveText('$0.0102');
+        await expect(page.getByRole('button', { name: 'Agent: Build' })).toHaveText('Build');
+        await expect(page.getByRole('textbox')).toHaveAttribute('placeholder', 'Ask OpenCode');
+      },
+    },
+    {
+      label: 'cost 0: no cost and no separator before it',
+      message: patch({ session: toolbarSession({ usage: { ...TOOLBAR_USAGE, cost: 0 } }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.usage-cost"]')).toHaveCount(0);
+      },
+    },
+    {
+      label: 'a tiny cost',
+      message: patch({ session: toolbarSession({ usage: { ...TOOLBAR_USAGE, cost: 0.000001 } }) }),
+    },
+    {
+      label: 'a large cost',
+      message: patch({
+        session: toolbarSession({ usage: { ...TOOLBAR_USAGE, cost: 12_345.678 } }),
+      }),
+    },
+    {
+      label: 'the session works, nothing queued: the hint, Queue and Stop',
+      message: patch({ session: toolbarSession({ ...WORKING }) }),
+      shows: async (page) => {
+        await expect(page.getByRole('button', { name: 'Queue' })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
+        await expect(page.getByRole('textbox')).toHaveAttribute(
+          'placeholder',
+          'Queue a message: it is sent when OpenCode is done',
+        );
+      },
+    },
+    {
+      label: '1 queued message',
+      message: patch({ session: toolbarSession({ ...WORKING, queue: queued(1) }) }),
+    },
+    {
+      label: '30 queued messages',
+      message: patch({ session: toolbarSession({ ...WORKING, queue: queued(30) }) }),
+    },
+    {
+      label: 'held messages after a Stop: the hint of the held messages',
+      message: patch({ session: toolbarSession({ held: true, queue: queued(2) }) }),
+      shows: async (page) => {
+        await expect(page.getByRole('textbox')).toHaveAttribute(
+          'placeholder',
+          'Queue a message: it is sent after the held messages',
+        );
+      },
+    },
+    {
+      label: 'a model and a provider of 200 characters, one agent: cut with "…"',
+      message: patch({
+        session: toolbarSession({
+          model: 'm'.repeat(200),
+          modelLabel: 'M'.repeat(200),
+          provider: 'P'.repeat(200),
+          agent: 'a'.repeat(30),
+          agents: agentsOf(1),
+        }),
+      }),
+    },
+    {
+      label: 'no agents (0)',
+      message: patch({ session: toolbarSession({ agents: [] }) }),
+    },
+    {
+      label: '30 agents, the list open',
+      message: patch({ session: toolbarSession({ agents: agentsOf(30) }) }),
+      act: openAgentList,
+    },
+  ],
+};
+
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -2624,5 +2737,6 @@ export const FIXTURES: Fixture[] = [
   completion,
   queue,
   pickers,
+  toolbar,
   metrics,
 ];

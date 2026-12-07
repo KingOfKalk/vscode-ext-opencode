@@ -133,7 +133,8 @@ body.vscode-high-contrast-light .oc-stop-button {
  * The focus ring of icon buttons (Copy) and toggles in high contrast: inside the button, one line in
  * from the edge (base.css draws it on the edge), so it never covers the dashed hover line on the
  * border (owner decision, issue #108). Inside, a code block that clips its overflow cannot cut it;
- * it lies on the button's own background. Dark Modern and Light Modern keep the ring on the edge.
+ * it lies on the button's own background. Dark Modern and Light Modern keep the ring on the edge,
+ * the toolbar's light buttons outside it (picker.css, issue 202).
  */
 :is(body.vscode-high-contrast, body.vscode-high-contrast-light)
   :is(.oc-icon-button, .oc-disclosure, .oc-picker-button):focus-visible {

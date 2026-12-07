@@ -151,6 +151,7 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     select({ id: 'm1', providerID: 'p' });
     const bare = viewSession(store, base);
     expect(bare).toMatchObject({ model: 'm1' });
+    expect('provider' in bare).toBe(false);
     expect('modelLabel' in bare || 'agents' in bare || 'moreAgents' in bare).toBe(false);
     // With them: the catalog's name, the variant unless `default`, the agents with their text.
     const models = [{ providerID: 'p', id: 'm1', name: 'Model One', providerName: 'P' }];
@@ -161,6 +162,8 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     };
     const one = viewSession(store, { ...base, pickers });
     expect(one.modelLabel).toBe('Model One');
+    // The provider as the catalog names it (issue 202).
+    expect(one.provider).toBe('P');
     expect(one.agents).toEqual([{ name: 'build' }, { name: 'plan', description: 'Plans' }]);
     expect('moreAgents' in one).toBe(false);
     select({ id: 'm1', providerID: 'p', variant: 'high' });
@@ -170,6 +173,8 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     // A model the catalog does not know reads as its ID: no label needed.
     select({ id: 'unknown', providerID: 'p' });
     expect('modelLabel' in viewSession(store, { ...base, pickers })).toBe(false);
+    // ... nor its provider: the header and the tooltip name the model alone.
+    expect('provider' in viewSession(store, { ...base, pickers })).toBe(false);
     // No agents yet (0), and very many left out.
     expect(viewSession(store, { ...base, pickers: { ...pickers, agents: [] } }).agents).toEqual([]);
     expect(

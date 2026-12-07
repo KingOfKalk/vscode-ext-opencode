@@ -1,9 +1,9 @@
 /*
  * The input area (SPEC-CHAT-05, SPEC-CHAT-07): the activity row while the session works, the
  * pending area and the hints, then one box with the text area and a toolbar row below it: slots
- * for later controls, the key hint, and Send or Stop on the right. On the grid (#132): the boxes on
- * the edge column, their text and the hints on the text column, Send and Stop ending on the right
- * text column; one unit between the rows.
+ * for the controls and the usage, and Send, or Queue and Stop, on the right. On the grid (#132):
+ * the boxes on the edge column, their text and the hints on the text column, Send and Stop ending
+ * on the right text column; one unit between the rows.
  */
 
 /*
@@ -130,8 +130,20 @@
   /* One line, growing with the content up to the maximum, then it scrolls (Chromium 123+). */
   field-sizing: content;
 
+  /*
+   * Empty, the box is one line high whatever its hint (#202): the hint follows the state, and the
+   * longer ones (the session works, messages are held) never move the layout in a narrow editor. A
+   * hint wider than the box is cut at its edge; the whole text is the box's accessible name.
+   */
+  &:placeholder-shown {
+    height: calc(1lh + var(--oc-box-padding-in-border) + var(--oc-inner-gap));
+    field-sizing: fixed;
+  }
+
   &::placeholder {
+    overflow: hidden;
     color: var(--vscode-input-placeholderForeground);
+    white-space: nowrap;
   }
 
   &:focus {
@@ -162,10 +174,11 @@
   display: flex;
   gap: var(--oc-grid);
   align-items: center;
+  justify-content: flex-end;
   padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
 }
 
-/* The slots of later controls: empty, so they take no space. */
+/* The slots of the controls and the usage: empty, so they take no space. */
 .oc-input-slot {
   display: flex;
   gap: var(--oc-control-gap);
@@ -177,18 +190,11 @@
   }
 }
 
-.oc-key-hint {
-  display: var(--oc-key-hint-display);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--vscode-descriptionForeground);
-  font-size: var(--oc-font-size-small);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-/* Send or Stop at the right, also when the narrow layout drops the key hint. */
-.oc-input-toolbar > :last-child {
-  margin-left: auto;
+/*
+ * The controls take the room that is left, so the usage and Send or Queue and Stop end the row on
+ * the right (the key hint is no longer drawn, #202); with no control, the rest still ends there.
+ */
+.oc-input-controls {
+  flex: 1 1 0;
+  gap: var(--oc-inner-gap);
 }

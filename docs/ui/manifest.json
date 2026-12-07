@@ -18,6 +18,7 @@
         "chat.pending-area",
         "chat.pending-cards",
         "chat.permission-card",
+        "chat.queue-button",
         "chat.stop",
         "chat.user-message"
       ]
@@ -870,6 +871,7 @@
         "chat.input-status",
         "chat.input-toolbar",
         "chat.key-hint",
+        "chat.queue-button",
         "chat.stop",
         "chat.stop-icon"
       ]
@@ -1071,6 +1073,8 @@
         "chat.model-picker-text",
         "chat.model-select",
         "chat.pending-announcer",
+        "chat.provider",
+        "chat.provider-label",
         "chat.send",
         "chat.session-actions",
         "chat.session-actions-icon",
@@ -1307,6 +1311,7 @@
         "chat.model-agent",
         "chat.model-label",
         "chat.pending-announcer",
+        "chat.queue-button",
         "chat.row-meta",
         "chat.session-actions",
         "chat.session-actions-icon",

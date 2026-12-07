@@ -5,7 +5,7 @@
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
 // `result`, `paths`, `mentionResults`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`, `inputFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`.
+// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -90,6 +90,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * host sends no `agents` or no `pickers` strings shows no picker and keeps the read-only header; an
  * older webview ignores the new fields and shows the model ID and the agent name as before; an older
  * host drops the new command messages.
+ * Still 3 with the compact input toolbar (`ViewSession.provider`, `ChatStrings.toolbar`; SPEC-CHAT-02,
+ * SPEC-CFG-07, #202, #193): the provider name and the strings are optional. A webview whose host sends
+ * no `toolbar` keeps the placeholder, shows no Queue button and no tooltip on Send; one whose host
+ * sends no `provider` shows the model alone; an older webview ignores both. The message `pageFocus`
+ * (issue 202) is new: an older host drops it, an older webview never sends it, and either way the
+ * context key of F2 and Delete stays false, so the keys do nothing in the chat editor.
  * Still 3 with the metrics, the clock times and the usage indicator (`ViewSession.usage`,
  * `ViewMessage.at` and `step`, `ViewPart.at` and `duration` of a text part, `ViewTool.at`,
  * `ChatStrings.metrics`; SPEC-CHAT-14, -15, #166): every field and string is optional. A webview
@@ -260,6 +266,27 @@ export interface ContextStrings {
 }
 
 /**
+ * The texts of the compact input toolbar (SPEC-CHAT-02, #202, #193). Optional: a host that sends
+ * none keeps the placeholder in every state and has no Queue button.
+ */
+export interface ToolbarStrings {
+  /** "Send (Enter)": the tooltip of Send (the default key; it can be rebound). */
+  sendTitle: string;
+  /** "Queue": the button next to Stop while the session works. */
+  queue: string;
+  /** "Queue (Enter)": its tooltip. */
+  queueTitle: string;
+  /** "Queue a message: it is sent when OpenCode is done": hint and name of the text box while the session works. */
+  hintWorking: string;
+  /** "Queue a message: it is sent after the held messages": the same while messages are held. */
+  hintHeld: string;
+  /** "Enter to queue · Shift+Enter for a new line": the key hint while the session works (Enter queues). */
+  keyHintQueue: string;
+  /** "Provider": the screen reader label of the provider in the header. */
+  provider: string;
+}
+
+/**
  * The texts of the model and agent pickers (SPEC-CFG-07). Optional: a host that sends none has no
  * pickers, and the header stays read-only.
  */
@@ -375,7 +402,7 @@ export interface ChatStrings {
   answerFinishedFiles: string;
   answerFailed: string;
   answerStopped: string;
-  /** Accessible name of the input box. */
+  /** Accessible name of the input box while it does not queue: the text of `placeholder` (#202). */
   input: string;
   /** Placeholder of the input box. */
   placeholder: string;
@@ -459,7 +486,7 @@ export interface ChatStrings {
    * whose host sends none shows no button.
    */
   grants?: GrantsStrings;
-  /** The key hint in the toolbar of the input box: the default keys of Send and a new line. */
+  /** The default keys of Send and a new line: the accessible description of the text box (not drawn, #202). */
   keyHint: string;
   /** "Message {0} of {1}": the polite announcement of a recalled message (SPEC-CHAT-18), counted from the newest. */
   recallMessage: string;
@@ -474,6 +501,8 @@ export interface ChatStrings {
   context?: ContextStrings;
   /** The model and agent pickers (SPEC-CFG-07); none: no pickers. */
   pickers?: PickerStrings;
+  /** The compact toolbar: Send and Queue, the hints of the text box (#202); none: as before. */
+  toolbar?: ToolbarStrings;
   /** "Working: {0}": the activity row while a tool call runs, {0} its name and target. */
   workingOn: string;
   /** The screen reader labels of the model and the agent in the header. */
@@ -796,6 +825,12 @@ export interface ViewSession {
   model?: string;
   /** The agent the session uses (`build`, `plan`, ...), from the same sources as `model`. */
   agent?: string;
+  /**
+   * The provider of the model as it reads (SPEC-CFG-07): the catalog's name of its provider, for
+   * example "Anthropic". Never set means unknown (the model is not in the catalog): the header and
+   * the tooltip name the model alone.
+   */
+  provider?: string;
   /**
    * How the model reads (SPEC-CFG-07): the catalog's name of `model`, else its ID, and its variant in
    * brackets unless it is `default`. Never set means `model` is shown as it is.
@@ -1671,6 +1706,15 @@ export interface InputFocusMessage {
   focused: boolean;
 }
 
+/**
+ * The page got or lost the focus outside its fields and lists (webview/page-keys.ts): the host sets
+ * the context key of the keybindings of Rename (F2) and Delete (SPEC-SES-02, issue 202).
+ */
+export interface PageFocusMessage {
+  type: 'pageFocus';
+  focused: boolean;
+}
+
 /** The history was scrolled to the top: the host loads the next older page (SPEC-API-10). */
 export interface LoadOlderMessage {
   type: 'loadOlder';
@@ -1786,6 +1830,7 @@ export type WebviewMessage =
   | StateSavedMessage
   | LoadOlderMessage
   | InputFocusMessage
+  | PageFocusMessage
   | ResolvePathsMessage
   | MentionQueryMessage
   | MentionPickMessage;
@@ -1872,7 +1917,8 @@ export const WEBVIEW_ACTIONS = {
   /** Sends the draft (SPEC-CHAT-05): the host has the webview post it (`run`). */
   send: {
     command: COMMANDS.chatSend,
-    elements: ['chat.send'],
+    // Queue (#193) is the same command: while the session works, Send queues the draft.
+    elements: ['chat.send', 'chat.queue-button'],
     needsSession: true,
     run: 'send',
   },

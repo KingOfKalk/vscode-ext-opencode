@@ -1284,6 +1284,7 @@ export const PICKERS: Step[] = [
     init({
       session: session({
         modelLabel: 'Claude Sonnet 4 (high)',
+        provider: 'Anthropic',
         agents: [
           { name: 'build', description: 'The default agent: builds and changes files' },
           { name: 'plan', description: 'Plans without changing files' },
