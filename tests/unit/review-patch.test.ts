@@ -964,7 +964,7 @@ describe('classify: text, binary, too large, deleted, renamed (FR-CHG-18)', () =
     file: string,
     status: 'added' | 'deleted' | 'modified',
     patch: string,
-    extra: { more?: boolean; sizeBytes?: number } = {},
+    extra: { more?: boolean; sizeBytes?: number; additions?: number; deletions?: number } = {},
   ) => ({ file, status, patch, ...extra });
 
   const classes = (...input: Parameters<typeof classify>) => value(classify(...input));
@@ -1016,7 +1016,7 @@ describe('classify: text, binary, too large, deleted, renamed (FR-CHG-18)', () =
     expect(marker).toMatchObject({ content: 'binary', textDiff: false });
     expect(early).toMatchObject({ content: 'binary', textDiff: false });
     expect(late).toMatchObject({ content: 'text' });
-    expect(empty).toMatchObject({ content: 'text', textDiff: true, patch: { hunks: [] } });
+    expect(empty).toMatchObject({ content: 'unknown', textDiff: false, patch: { hunks: [] } });
   });
 
   it('too large: a side above maxTextSizeKB (UTF-8), the size on disk, the parse limits', () => {
@@ -1120,6 +1120,7 @@ describe('classify: text, binary, too large, deleted, renamed (FR-CHG-18)', () =
       file: 'a.txt',
       status: 'modified',
       truncated: false,
+      lossy: false,
       textDiff: false,
       content: 'tooLarge',
     });
@@ -1164,6 +1165,89 @@ describe('classify: text, binary, too large, deleted, renamed (FR-CHG-18)', () =
         'malformed',
       ]);
     }
+  });
+});
+
+describe("OpenCode 2.4.1–2.4.3's patches as #225 probed them", () => {
+  it('reads git headers with a quoted `"`, octal UTF-8, a tab after a blank, non-ASCII as is', () => {
+    const quoted = one(
+      'diff --git "a/say \\"hi\\".txt" "b/say \\"hi\\".txt"\nindex 1..2 100644\n' +
+        '--- "a/say \\"hi\\".txt"\n+++ "b/say \\"hi\\".txt"\n@@ -1 +1 @@\n-a\n+b\n',
+    );
+    expect(quoted).toMatchObject({ oldPath: 'say "hi".txt', newPath: 'say "hi".txt' });
+    const octal = one(
+      'diff --git "a/Gr\\303\\274\\303\\237e.txt" "b/Gr\\303\\274\\303\\237e.txt"\n' +
+        '--- "a/Gr\\303\\274\\303\\237e.txt"\n+++ "b/Gr\\303\\274\\303\\237e.txt"\n@@ -1 +1 @@\n-a\n+b\n',
+    );
+    expect(octal).toMatchObject({ oldPath: 'Grüße.txt', newPath: 'Grüße.txt' });
+    const blank = one(
+      'diff --git a/with space.txt b/with space.txt\n--- a/with space.txt\t\n+++ b/with space.txt\t\n@@ -1 +1 @@\n-a\n+b\n',
+    );
+    expect(blank).toMatchObject({ oldPath: 'with space.txt', newPath: 'with space.txt' });
+    const unicode = one(
+      'diff --git a/Grüße.txt b/Grüße.txt\n--- a/Grüße.txt\n+++ b/Grüße.txt\n@@ -1 +1 @@\n-a\n+b\n',
+    );
+    expect(unicode).toMatchObject({ oldPath: 'Grüße.txt', newPath: 'Grüße.txt' });
+    // A header alone keeps the paths of `diff --git`, quoted or not.
+    expect(one('diff --git "a/x\\ty" "b/x\\ty"\n')).toMatchObject({
+      oldPath: 'x\ty',
+      newPath: 'x\ty',
+    });
+    // A quote that does not close is no quoted path: the line is kept as it is.
+    expect(one('--- "a/x\n+++ "b/x\n')).toMatchObject({ oldPath: '"a/x', newPath: '"b/x' });
+  });
+
+  const change = (patch: string, additions: number, deletions: number) => ({
+    file: 'f',
+    status: 'modified' as 'added' | 'deleted' | 'modified',
+    patch,
+    additions,
+    deletions,
+  });
+
+  it('a header-only placeholder with counts (past the 10 MB cap) is truncated, not text', () => {
+    const placeholders = [
+      'diff --git a/big.txt b/big.txt\nindex 1..2 100644\n--- a/big.txt\n+++ b/big.txt\n',
+      'diff --git a/big.txt b/big.txt\n',
+    ];
+    for (const patch of placeholders) {
+      const [entry] = value(classify([change(patch, 120, 7)]));
+      expect(entry).toMatchObject({ content: 'unknown', truncated: true, textDiff: false });
+    }
+  });
+
+  it('an empty patch with 0/0 counts (a binary file) is unknown, not text', () => {
+    for (const status of ['added', 'deleted', 'modified'] as const) {
+      const [entry] = value(classify([{ ...change('', 0, 0), status }]));
+      expect(entry).toMatchObject({ content: 'unknown', truncated: false, textDiff: false });
+    }
+    // With counts, an empty patch leaves lines out too.
+    expect(value(classify([change('', 3, 0)]))[0]).toMatchObject({ truncated: true });
+  });
+
+  it('U+FFFD (bytes that are no UTF-8) is lossy: shown, never restored', () => {
+    const patch = full([' a', '-caf\uFFFD', '+cafe', ' b']);
+    const [entry] = value(classify([change(patch, 1, 1)]));
+    expect(entry).toMatchObject({ content: 'text', lossy: true, textDiff: true });
+    expect(reverseApply('a\ncafe\nb\n', one(patch))).toMatchObject({
+      status: 'error',
+      error: { code: 'lossy' },
+    });
+    // Only on the new side: what goes back is whole.
+    const added = full([' a', '-cafe', '+caf\uFFFD', ' b']);
+    expect(value(classify([change(added, 1, 1)]))[0]).toMatchObject({ lossy: true });
+    expect(applied(reverseApply('a\ncaf\uFFFD\nb\n', one(added)))).toBe('a\ncafe\nb\n');
+    expect(value(classify([change(full(['-a', '+b']), 1, 1)]))[0]).toMatchObject({
+      lossy: false,
+    });
+  });
+
+  it('a jsdiff patch of a tool call (P11) reads as the diff route does', () => {
+    const tool = one(
+      `Index: src/a.ts\n${'='.repeat(67)}\n--- src/a.ts\n+++ src/a.ts\n@@ -1,3 +1,3 @@\n x\n-y\n+z\n w\n`,
+    );
+    expect(tool).toMatchObject({ oldPath: 'src/a.ts', newPath: 'src/a.ts' });
+    expect(value(compact(tool.hunks))).toHaveLength(1);
   });
 });
 

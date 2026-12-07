@@ -14,7 +14,7 @@
 // and their starts agree with the lines the hunks before them add and remove; a no-newline marker
 // is the last line of its side in the file. Anything else is a typed error, never a guess. Lenient
 // only where every diff tool is: an empty line in a hunk is an empty context line, and old jsdiff's
-// `-1,0` start of a first hunk without old lines reads as `-0,0`. Quoted git paths stay quoted.
+// `-1,0` start of a first hunk without old lines reads as `-0,0`. Quoted git paths are unquoted.
 //
 // Bounded: the text of a patch or of a file is at most `maxLength` UTF-16 units and `maxLines`
 // lines (checked before the text is split; callers pass `limitsForTextSize`, the defaults are hard
@@ -91,6 +91,8 @@ export type PatchErrorCode =
   | 'binary'
   /** The hunks do not cover the file from its first line without gaps. */
   | 'notFullContext'
+  /** A removed line holds U+FFFD, OpenCode's stand-in for bytes that are no UTF-8 (#225). */
+  | 'lossy'
   /** A failure this module did not expect (a bug); never thrown. */
   | 'internal';
 
@@ -330,14 +332,102 @@ function finish(draft: Draft): FilePatch {
   return file;
 }
 
-/** The path of a `---`/`+++` line: no `\r`, no tab and what follows it, git's prefix dropped. */
+/** git's escapes in a quoted path, besides octal bytes. */
+const ESCAPES: Readonly<Record<string, string>> = {
+  a: '\x07',
+  b: '\b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  v: '\v',
+  '"': '"',
+  '\\': '\\',
+};
+
+/**
+ * A path git quoted (`"a/x\"y"`: C escapes, octal bytes of UTF-8 such as `\303\274`): the path
+ * and the text after the closing quote; `undefined` if `text` starts with none or is no such path.
+ */
+function unquote(text: string): { path: string; rest: string } | undefined {
+  if (!text.startsWith('"')) return undefined;
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  const add = (part: string) => {
+    for (const byte of encoder.encode(part)) bytes.push(byte);
+  };
+  let i = 1;
+  while (i < text.length) {
+    const char = text.charAt(i);
+    if (char === '"') {
+      return { path: new TextDecoder().decode(new Uint8Array(bytes)), rest: text.slice(i + 1) };
+    }
+    if (char !== '\\') {
+      const point = text.codePointAt(i) ?? 0;
+      const whole = String.fromCodePoint(point);
+      add(whole);
+      i += whole.length;
+      continue;
+    }
+    const octal = /^[0-7]{1,3}/.exec(text.slice(i + 1, i + 4));
+    if (octal !== null) {
+      bytes.push(parseInt(octal[0], 8) & 0xff);
+      i += 1 + octal[0].length;
+      continue;
+    }
+    const escaped = ESCAPES[text.charAt(i + 1)];
+    if (escaped === undefined) return undefined;
+    add(escaped);
+    i += 2;
+  }
+  return undefined;
+}
+
+/**
+ * The path of a `---`/`+++` line: no `\r`, unquoted (git quotes a name with `"`, a control or,
+ * unless told otherwise, a non-ASCII character), no tab and what follows it (git puts a tab after a
+ * name with a blank; jsdiff a tab before its header), git's prefix dropped.
+ */
 function headerPath(rest: string, git: boolean, prefix: 'a/' | 'b/'): string | undefined {
-  let path = rest.endsWith('\r') ? rest.slice(0, -1) : rest;
-  const tab = path.indexOf('\t');
-  if (tab !== -1) path = path.slice(0, tab);
-  if (path === '/dev/null') return undefined;
+  let path = stripCr(rest);
+  const quoted = unquote(path);
+  if (quoted !== undefined) {
+    path = quoted.path;
+  } else {
+    const tab = path.indexOf('\t');
+    if (tab !== -1) path = path.slice(0, tab);
+    if (path === '/dev/null') return undefined;
+  }
   if (git && path.startsWith(prefix)) path = path.slice(2);
   return path;
+}
+
+/** A path as git's `rename from`/`rename to` have it, quoted or not. */
+function pathOf(text: string): string {
+  const quoted = unquote(text);
+  return quoted !== undefined && quoted.rest === '' ? quoted.path : text;
+}
+
+/** The two paths of `diff --git a/… b/…`, quoted or not, without the prefixes. */
+function gitPaths(text: string): [string, string] | undefined {
+  let old: string;
+  let rest: string;
+  const quoted = unquote(text);
+  if (quoted !== undefined) {
+    old = quoted.path;
+    rest = quoted.rest;
+  } else {
+    const at = text.search(/ "?b\//);
+    if (at === -1) return undefined;
+    old = text.slice(0, at);
+    rest = text.slice(at);
+  }
+  if (!rest.startsWith(' ')) return undefined;
+  rest = rest.slice(1);
+  const second = unquote(rest);
+  const neu = second === undefined ? rest : second.rest === '' ? second.path : undefined;
+  if (neu === undefined || !old.startsWith('a/') || !neu.startsWith('b/')) return undefined;
+  return [old.slice(2), neu.slice(2)];
 }
 
 function stripCr(text: string): string {
@@ -474,12 +564,8 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
 
     if (line.startsWith('diff --git ')) {
       const current = start(true);
-      const paths = stripCr(line.slice('diff --git '.length));
-      const split = paths.startsWith('a/') ? paths.indexOf(' b/') : -1;
-      if (split !== -1) {
-        current.oldPath = paths.slice(2, split);
-        current.newPath = paths.slice(split + 3);
-      }
+      const paths = gitPaths(stripCr(line.slice('diff --git '.length)));
+      if (paths !== undefined) [current.oldPath, current.newPath] = paths;
       continue;
     }
 
@@ -535,11 +621,11 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
         continue;
       }
       if (line.startsWith('rename from ')) {
-        draft.renameFrom = stripCr(line.slice('rename from '.length));
+        draft.renameFrom = pathOf(stripCr(line.slice('rename from '.length)));
         continue;
       }
       if (line.startsWith('rename to ')) {
-        draft.renameTo = stripCr(line.slice('rename to '.length));
+        draft.renameTo = pathOf(stripCr(line.slice('rename to '.length)));
         continue;
       }
       if (GIT_IGNORED.test(line)) continue;
@@ -919,7 +1005,8 @@ export type ApplyResult =
  * file patches of `parsePatch` only. A hunk without new lines has nothing to be found by:
  * it applies only where the change emptied the whole file and the file is still empty (a deleted
  * file reads as empty); anywhere else it is a conflict. A deleted file (`+++ /dev/null`) needs an
- * empty current file.
+ * empty current file. A removed line with U+FFFD is the error `lossy`: OpenCode sends bytes that
+ * are no UTF-8 as U+FFFD (#225), so the patch does not hold what to restore.
  */
 export function reverseApply(
   current: string,
@@ -961,6 +1048,15 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
   const compacted = compact(file.hunks, context);
   if (!compacted.ok) return { status: 'error', error: compacted.error };
   const hunks = compacted.value;
+  // A removed line with U+FFFD stands for bytes that are no UTF-8 (OpenCode 2.4.x, #225): putting
+  // it back would write U+FFFD in their place.
+  for (const hunk of hunks) {
+    for (const line of hunk.lines) {
+      if (line.kind === 'removed' && line.text.includes('\uFFFD')) {
+        return applyError('lossy', 'a line to restore holds U+FFFD');
+      }
+    }
+  }
 
   if (file.isDeleted && current !== '') {
     return { status: 'conflict', hunk: 0, reason: 'noMatch' };
@@ -1104,11 +1200,13 @@ function utf8Size(text: string, start: number, stop: number): number {
 }
 
 /** A change to classify: OpenCode's `FileDiff.Info`, and the file's size if the host knows it. */
-export type ChangeInput = Pick<FileDiffInfo, 'file' | 'patch' | 'status'> & {
-  readonly more?: boolean;
-  /** The size in bytes on disk (`workspace.fs.stat`), of the removed file for a deletion. */
-  readonly sizeBytes?: number;
-};
+export type ChangeInput = Pick<FileDiffInfo, 'file' | 'patch' | 'status'> &
+  Partial<Pick<FileDiffInfo, 'additions' | 'deletions'>> & {
+    /** Not sent by OpenCode 2.4.1–2.4.3 (#225); read if a later version sends it. */
+    readonly more?: boolean;
+    /** The size in bytes on disk (`workspace.fs.stat`), of the removed file for a deletion. */
+    readonly sizeBytes?: number;
+  };
 
 export interface ClassifyOptions extends PatchLimits {
   /** `opencode.diff.maxTextSizeKB`; clamped to 1–10,240, default 512. */
@@ -1121,13 +1219,26 @@ export interface Classification {
   readonly status: FileDiffInfo['status'];
   /**
    * `binary`: a binary patch or a NUL in the first 8 KB of a side; `tooLarge`: a side or the file
-   * above `maxTextSizeKB`, or a patch above the parse limits; `malformed`: the patch did not parse.
+   * above `maxTextSizeKB`, or a patch above the parse limits; `malformed`: the patch did not parse;
+   * `unknown`: no lines at all (an empty or header-only patch). OpenCode 2.4.x sends a binary file
+   * as an empty patch with 0/0 counts (#225), so `unknown` with 0/0 is a binary or an empty file;
+   * the host may look at the file.
    */
-  readonly content: 'text' | 'binary' | 'tooLarge' | 'malformed';
+  readonly content: 'text' | 'binary' | 'tooLarge' | 'malformed' | 'unknown';
   /** One half of a rename: a deleted and an added file with the same content, or git's headers. */
   readonly rename?: { readonly role: 'from' | 'to'; readonly other: string };
-  /** OpenCode marked the patch with `more` (what it leaves out: #225). */
+  /**
+   * The patch leaves lines out: `more`, or no lines while the counts are not 0/0 (OpenCode's
+   * placeholder for the files past the 10 MB cap of one diff call, #225). The host fetches the
+   * patch again with `context=3`.
+   */
   readonly truncated: boolean;
+  /**
+   * A side holds U+FFFD, OpenCode's stand-in for bytes that are no UTF-8 (#225): the patch does
+   * not hold the file's bytes, so nothing restores the file from it (`reverseApply` refuses a
+   * removed line with it; a deleted file is not recreated from `sides`).
+   */
+  readonly lossy: boolean;
   /** A text diff is shown: text content, not deleted, not part of a rename. */
   readonly textDiff: boolean;
   /**
@@ -1257,7 +1368,7 @@ function classifyOne(
   const status: FileDiffInfo['status'] =
     change?.status === 'added' || change?.status === 'deleted' ? change.status : 'modified';
   const truncated = change?.more === true;
-  const base = { file, status, truncated, textDiff: false };
+  const base = { file, status, truncated, lossy: false, textDiff: false };
   const parsed = parse(change?.patch, limits);
   if (!parsed.ok) {
     if (parsed.error.code === 'tooLarge') return { ...base, content: 'tooLarge' };
@@ -1288,15 +1399,25 @@ function classifyOne(
   if (patch.binary || isBinary(sidePrefix(patch, onOld)) || isBinary(sidePrefix(patch, onNew))) {
     return { ...named, patch, content: 'binary' };
   }
+  // No lines: a binary or empty file (0/0, #225), or OpenCode's placeholder for a file past the
+  // 10 MB cap of one diff call (counts kept, lines left out).
+  if (patch.hunks.length === 0) {
+    const counted = [change.additions, change.deletions].some(
+      (count) => typeof count === 'number' && count > 0,
+    );
+    return { ...named, patch, content: 'unknown', truncated: truncated || counted };
+  }
   const tooLarge =
     (typeof change.sizeBytes === 'number' && change.sizeBytes > limit) ||
     sideSize(patch, onOld, limit) > limit ||
     sideSize(patch, onNew, limit) > limit;
   // Without the parsed patch: nothing keeps it in memory for a change that shows no diff.
   if (tooLarge) return { ...named, content: 'tooLarge' };
+  const lossy = patch.hunks.some((hunk) => hunk.lines.some((line) => line.text.includes('\uFFFD')));
   return {
     ...named,
     patch,
+    lossy,
     content: 'text',
     textDiff: status !== 'deleted' && rename === undefined,
   };
