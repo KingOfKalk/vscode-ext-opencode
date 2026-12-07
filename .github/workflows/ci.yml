@@ -573,11 +573,11 @@ jobs:
         run: npm run build 2>&1 | tee "$RUNNER_TEMP/logs/build.log"
       - name: Resolve the Playwright version
         id: playwright
-        env:
-          IMAGE: ${{ job.container.image }}
         run: |
           version="$(node -p "require('@playwright/test/package.json').version")"
-          tag="${IMAGE#*:v}"
+          # The job context does not hold the container image, so read it from this file.
+          image="$(grep -m1 -o 'mcr.microsoft.com/playwright:v[0-9.]*-noble' .github/workflows/ci.yml)"
+          tag="${image#*:v}"
           tag="${tag%%-*}"
           if [ "$tag" != "$version" ]; then
             echo "::error::The E2E container image has Playwright $tag but package-lock.json has $version. Change the image tag and digest of the E2E job in .github/workflows/ci.yml to v$version-noble."
