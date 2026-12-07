@@ -70,6 +70,15 @@ export interface CommittedRevert {
 }
 
 /**
+ * A step that ended or failed with changed files (`session.step.ended`, `.failed`): the paths its
+ * `files` named, relative to the Git root (`probes-review` P1).
+ */
+export interface SteppedFiles {
+  sessionID: string;
+  files: readonly string[];
+}
+
+/**
  * Whether message ID `a` comes before `b`. OpenCode's IDs ascend (`msg_` and a time-based hex
  * part), so the order of two IDs is the order of their messages; the contract test
  * `review.test.ts` checks it.
@@ -153,6 +162,12 @@ export interface StoreChange {
   filesystem: readonly FilesystemChange[];
   /** The reverts committed (`session.revert.committed`), in order; empty for none. */
   committed: readonly CommittedRevert[];
+  /**
+   * The steps that ended or failed with changed files, in order; empty for none. The guard of
+   * open editors (SPEC-CHG-08) tells the agent's writes from others' by them: the index of a turn
+   * keeps its paths, not when each step wrote them.
+   */
+  stepped: readonly SteppedFiles[];
 }
 
 /** Who asked: a permission request or a form, with the tool call that asked, if known. */
@@ -307,6 +322,7 @@ export class StoreState {
   readonly review = new Map<string, ReviewIndex>();
   private filesystem: FilesystemChange[] = [];
   private committed: CommittedRevert[] = [];
+  private stepped: SteppedFiles[] = [];
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -448,6 +464,7 @@ export class StoreState {
       settledForms: this.settledForms,
       filesystem: this.filesystem,
       committed: this.committed,
+      stepped: this.stepped,
     };
     this.kinds = new Set();
     this.touched = new Set();
@@ -457,6 +474,7 @@ export class StoreState {
     this.settledForms = [];
     this.filesystem = [];
     this.committed = [];
+    this.stepped = [];
     return change;
   }
 
@@ -583,6 +601,8 @@ export class StoreState {
       if (turn.paths.size >= MAX_INDEXED_PATHS) turn.more++;
       else turn.paths.add(file);
     }
+    // All of the step's files, also past the turn's cap: the guard of open editors (SPEC-CHG-08).
+    if (files.length > 0) this.stepped.push({ sessionID, files });
     // A step without files changes nothing the review manager reads; one with files does, also
     // when it changed a file again that an earlier step changed.
     if (files.length > 0 || changed) this.touch('changes', sessionID);

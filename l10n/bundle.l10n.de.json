@@ -569,5 +569,16 @@
   "{0} more models match. Type to narrow the list.": "{0} weitere Modelle passen. Tippen Sie, um die Liste einzugrenzen.",
   "\"{0}\" is not a model that can be selected.": "„{0}“ ist kein Modell, das ausgewählt werden kann.",
   "Select an agent. It applies from the next model step.": "Wählen Sie einen Agenten. Er gilt ab dem nächsten Modellschritt.",
-  "{0} more agents are not listed.": "{0} weitere Agenten sind nicht aufgeführt."
+  "{0} more agents are not listed.": "{0} weitere Agenten sind nicht aufgeführt.",
+  "OpenCode changed {0}, which has unsaved changes.": "OpenCode hat {0} geändert. Die Datei hat ungespeicherte Änderungen.",
+  "Compare": "Vergleichen",
+  "Keep my version": "Meine Version behalten",
+  "Use agent’s version": "Version des Agenten verwenden",
+  "OpenCode changed {0} files with unsaved changes.": "OpenCode hat {0} Dateien mit ungespeicherten Änderungen geändert.",
+  "Keep my versions": "Meine Versionen behalten",
+  "Use agent’s versions": "Versionen des Agenten verwenden",
+  "Select a file to compare with its version on disk": "Wählen Sie eine Datei, um sie mit ihrer Version auf dem Datenträger zu vergleichen",
+  "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.": "Die Version von OpenCode für {0} Dateien verwenden? Ihre ungespeicherten Änderungen daran werden verworfen.",
+  "{0} changed in the editor since; your unsaved changes were kept.": "{0} wurde seitdem im Editor geändert. Ihre ungespeicherten Änderungen wurden behalten.",
+  "Could not load OpenCode’s version of {0}; your unsaved changes were kept.": "Die Version von OpenCode für {0} konnte nicht geladen werden. Ihre ungespeicherten Änderungen wurden behalten."
 }

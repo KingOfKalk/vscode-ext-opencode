@@ -569,5 +569,16 @@
   "{0} more models match. Type to narrow the list.": "{0} more models match. Type to narrow the list.",
   "\"{0}\" is not a model that can be selected.": "\"{0}\" is not a model that can be selected.",
   "Select an agent. It applies from the next model step.": "Select an agent. It applies from the next model step.",
-  "{0} more agents are not listed.": "{0} more agents are not listed."
+  "{0} more agents are not listed.": "{0} more agents are not listed.",
+  "OpenCode changed {0}, which has unsaved changes.": "OpenCode changed {0}, which has unsaved changes.",
+  "Compare": "Compare",
+  "Keep my version": "Keep my version",
+  "Use agent’s version": "Use agent’s version",
+  "OpenCode changed {0} files with unsaved changes.": "OpenCode changed {0} files with unsaved changes.",
+  "Keep my versions": "Keep my versions",
+  "Use agent’s versions": "Use agent’s versions",
+  "Select a file to compare with its version on disk": "Select a file to compare with its version on disk",
+  "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.": "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.",
+  "{0} changed in the editor since; your unsaved changes were kept.": "{0} changed in the editor since; your unsaved changes were kept.",
+  "Could not load OpenCode’s version of {0}; your unsaved changes were kept.": "Could not load OpenCode’s version of {0}; your unsaved changes were kept."
 }
