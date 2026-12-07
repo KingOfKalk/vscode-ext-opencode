@@ -1673,10 +1673,31 @@ const stepSpacing: Fixture = {
   ],
 };
 
+/**
+ * An open list lies in the window and the page does not scroll sideways (#204): at 320 px with a
+ * larger font its smallest width (20em) was more than the window, and it ended past the right edge.
+ */
+export async function expectInWindow(page: Page, id: string): Promise<void> {
+  const sizes = await page.evaluate((target) => {
+    const box = document.querySelector(`[data-oc-id="${target}"]`)?.getBoundingClientRect();
+    const root = document.documentElement;
+    return {
+      left: box?.left ?? 0,
+      right: box?.right ?? 0,
+      window: root.clientWidth,
+      sideways: root.scrollWidth - root.clientWidth,
+    };
+  }, id);
+  expect(sizes.left, `${id} starts in the window`).toBeGreaterThanOrEqual(0);
+  expect(sizes.right, `${id} ends in the window`).toBeLessThanOrEqual(sizes.window + 0.5);
+  expect(sizes.sideways, 'the page scrolls sideways').toBe(0);
+}
+
 /** Opens the list of the approval mode picker with a click, and waits for it. */
 export async function openApprovalList(page: Page): Promise<void> {
   await page.locator('[data-oc-id="chat.approval-picker"]').click();
   await expect(page.getByRole('listbox')).toBeVisible();
+  await expectInWindow(page, 'chat.approval-list');
 }
 
 /** Closes the list of the approval mode picker with Escape, and waits for it to go. */
@@ -2365,6 +2386,7 @@ const agentsOf = (count: number): ViewAgent[] =>
 export async function openAgentList(page: Page): Promise<void> {
   await page.locator('[data-oc-id="chat.agent-picker"]').click();
   await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
+  await expectInWindow(page, 'chat.agent-list');
 }
 
 /** Closes the list of the agent picker with Escape, and waits for it to go. */
@@ -2984,6 +3006,7 @@ const modelsAnswer = (
 export async function openModelList(page: Page): Promise<void> {
   await page.locator('[data-oc-id="chat.model-picker"]').click();
   await expect(page.getByRole('combobox', { name: 'Filter models' })).toBeFocused();
+  await expectInWindow(page, 'chat.model-popup');
 }
 
 /** Closes the model list with Escape, and waits for it to go. */
@@ -3019,12 +3042,11 @@ async function expectModelListFits(page: Page): Promise<void> {
       popup: box('chat.model-popup')?.right ?? 0,
       filter: box('chat.model-filter')?.right ?? Number.POSITIVE_INFINITY,
       listSideways: list ? list.scrollWidth - list.clientWidth : 0,
-      pageSideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   });
   expect(sizes.filter, 'the filter inside the popup').toBeLessThanOrEqual(sizes.popup);
   expect(sizes.listSideways, 'the model list scrolls sideways').toBe(0);
-  expect(sizes.pageSideways, 'the page scrolls sideways').toBe(0);
+  await expectInWindow(page, 'chat.model-popup');
 }
 
 /**
@@ -3048,13 +3070,17 @@ const modelList: Fixture = {
     {
       label: 'the models by provider, the current one checked, the providers not set up last',
       message: modelsAnswer(0, LIST_MODELS, [{ providerID: 'openai', name: 'OpenAI' }]),
+      // An act, so the grid checks it at every width and font size too (it runs no `shows`).
+      act: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(4);
+        await expectModelListFits(page);
+      },
       shows: async (page) => {
         await expect(
           page.getByRole('option', { name: 'Claude Sonnet 5.5, Anthropic, current' }),
         ).toHaveAttribute('aria-selected', 'true');
         await expect(page.getByRole('option')).toHaveCount(4);
         await expect(page.locator('[data-oc-id="chat.model-check-icon"]')).toHaveCount(1);
-        await expectModelListFits(page);
       },
     },
     {
@@ -3093,11 +3119,10 @@ const modelList: Fixture = {
         await closeModelList(page);
         await openModelList(page);
         await page.keyboard.press('End');
-      },
-      shows: async (page) => {
         await showsModelStatus('more')(page);
         await expectModelListFits(page);
       },
+      shows: showsModelStatus('more'),
     },
   ],
 };

@@ -58,7 +58,8 @@
   z-index: 10;
   /* As wide as its texts, one line each where the window allows (as VS Code's Quick Pick). */
   width: max-content;
-  min-width: var(--oc-picker-min-width);
+  /* 20em, but never wider than the window: at 320 px with a larger font 20em is more (#204). */
+  min-width: min(var(--oc-picker-min-width), var(--oc-picker-max-width));
   max-width: var(--oc-picker-max-width);
 
   /* An agent can have many options (200 at most): the list scrolls instead of leaving the window. */
@@ -130,7 +131,7 @@
   overflow-wrap: anywhere;
 }
 
-/* The note after the last option ("12 more agents are not shown."). */
+/* The note after the last option ("12 more agents are not listed."). */
 .oc-listbox-note {
   padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
 }
@@ -149,7 +150,8 @@
   flex-direction: column;
   gap: var(--oc-row-reach);
   width: max-content;
-  min-width: var(--oc-picker-min-width);
+  /* 20em, but never wider than the window: at 320 px with a larger font 20em is more (#204). */
+  min-width: min(var(--oc-picker-min-width), var(--oc-picker-max-width));
   max-width: var(--oc-picker-max-width);
   max-height: var(--oc-model-list-max-share);
   margin: 0 0 var(--oc-inner-gap);

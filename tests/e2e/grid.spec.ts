@@ -777,6 +777,8 @@ const WIDE = [
   'the toolbar fixture',
   'the toolbar-de fixture',
   'the model-list fixture',
+  // The lists of the pickers lie in a window of 320 px at every font size (#204).
+  'the approval fixture',
 ];
 const WIDTHS = [320, 1600];
 
