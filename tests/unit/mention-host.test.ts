@@ -1,6 +1,7 @@
-// SPEC-CHAT-09 (#169, security review): the VS Code glue of the @-mentions (chat/mentionHost.ts)
-// with the real ignore check of the Git extension's API (contextCommands.ts `ignoreStatus`), the
-// real resolver on a real file system with links, and the sanitizing of OpenCode's finder.
+// SPEC-CHAT-09 (#169, security review; #220): the VS Code glue of the @-mentions
+// (chat/mentionHost.ts) with the real ignore check of the Git extension's API (contextCommands.ts
+// `ignoreStatus`), the real resolver on a real file system with links, hidden files and `.git`,
+// and the sanitizing of OpenCode's finder.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +17,7 @@ import {
   MAX_IGNORE_CHECKS,
 } from '../../src/chat/contextCommands';
 import { finderEntries, MAX_FINDER_PATH_LENGTH, MentionService } from '../../src/chat/mentionHost';
-import type { MentionTarget } from '../../src/chat/mentions';
+import { MAX_INDEX_FILES, type MentionTarget } from '../../src/chat/mentions';
 import { gitInitialized, gitStateListenerCount, mock, Uri } from './vscode-mock';
 
 /** Paths whose `lstat` fails with `EACCES` (a folder above the workspace that cannot be read). */
@@ -448,8 +449,73 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
     });
   });
 
+  describe('hidden files and folders with the Git extension (#220)', () => {
+    const hidden = ['.prettierrc.json', '.github/workflows/ci.yml', '.env', '.git/config'];
+    beforeEach(() => {
+      mkdirSync(file('.github', 'workflows'), { recursive: true });
+      writeFileSync(file('.prettierrc.json'), '{}');
+      writeFileSync(file('.github', 'workflows', 'ci.yml'), '');
+      // The mock's findFiles lists them whatever its globs: the index sorts them out itself.
+      mock.files.push(...hidden.map((each) => Uri.file(file(...each.split('/')))));
+    });
+
+    it('lists the visible files, then the hidden ones without .git in the room left', async () => {
+      mock.gitIgnored = new Set();
+      await search('');
+      expect(mock.findFilesCalls).toEqual([
+        { include: '**/*', exclude: '{**/.*,**/.*/**}', max: MAX_INDEX_FILES + 1 },
+        {
+          include: '{**/.*,**/.*/**}',
+          exclude: '{**/.git,**/.git/**}',
+          max: MAX_INDEX_FILES - mock.files.length + 1,
+        },
+      ]);
+    });
+
+    it('tracked hidden files and folders are offered; .env in .gitignore is not; nothing in .git is offered or asked', async () => {
+      mock.gitIgnored = new Set([file('.env')]);
+      const found = labels(await search(''));
+      expect(found).toEqual(
+        expect.arrayContaining([
+          'src/a.ts',
+          '.prettierrc.json',
+          '.github/',
+          '.github/workflows/',
+          '.github/workflows/ci.yml',
+        ]),
+      );
+      expect(found).not.toContain('.env');
+      expect(found.filter((label) => label.startsWith('.git/') || label === 'cfg/')).toEqual([]);
+      expect(labels(await search('ci.yml'))).toEqual(['.github/workflows/ci.yml']);
+      expect(await search('config')).toEqual([]);
+      const inGit = `${file('.git')}${path.sep}`;
+      expect(mock.gitAsked.flat().filter((asked) => asked.startsWith(inGit))).toEqual([]);
+    });
+
+    it('no repository, Git off or Restricted Mode: hidden files are not offered, visible ones are', async () => {
+      rmSync(file('.git'), { recursive: true });
+      for (const setup of ['no repository', 'Git off', 'Restricted Mode'] as const) {
+        mock.gitNoRepository = setup === 'no repository';
+        mock.gitOff = setup === 'Git off';
+        mock.trusted = setup !== 'Restricted Mode';
+        mock.gitIgnored = new Set();
+        const found = labels(await search(''));
+        expect(found).toContain('src/a.ts');
+        expect(found.filter((label) => label.startsWith('.'))).toEqual([]);
+      }
+    });
+
+    it('Git does not answer in 3 s: hidden files are not offered; once it answers, they are', async () => {
+      mock.gitHangs = true;
+      expect(await search('prettier')).toEqual([]);
+      mock.gitHangs = false;
+      mock.gitIgnored = new Set();
+      expect(labels(await search('prettier'))).toEqual(['.prettierrc.json']);
+    }, 15_000);
+  });
+
   describe("OpenCode's finder past the index's cap (finding 7)", () => {
-    it('drops absolute, leaving, hidden and too long entries; keeps plain ones', () => {
+    it('drops absolute, leaving, .git and too long entries; keeps plain and hidden ones (#220)', () => {
       const entries = (written: string[]) =>
         finderEntries(
           work,
@@ -467,14 +533,27 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
           '//srv/share',
           '\\\\srv\\share',
           '.git/config',
-          'a/.env',
+          '.git',
+          '.git/',
+          'a/.GIT/HEAD',
+          'sub/.git',
+          '.git./x',
           '',
           '/',
           'x'.repeat(5000),
           'src/a.ts',
           'src/',
+          'a/.env',
+          '.github/ci.yml',
+          '.gitignore',
         ]),
-      ).toEqual([path.join('src', 'a.ts'), 'src']);
+      ).toEqual([
+        path.join('src', 'a.ts'),
+        'src',
+        path.join('a', '.env'),
+        path.join('.github', 'ci.yml'),
+        '.gitignore',
+      ]);
       // A path of exactly the cap is read; one more character is not.
       const longest = `${'d/'.repeat(MAX_FINDER_PATH_LENGTH / 2 - 1)}ab`;
       expect(longest).toHaveLength(MAX_FINDER_PATH_LENGTH);
@@ -497,8 +576,9 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
     });
 
     it('a search past the cap offers only what passes every filter', async () => {
-      // Git answers (the workspace has a .git): nothing is ignored.
-      mock.gitIgnored = new Set();
+      // Git answers (the workspace has a .git): only .env is ignored.
+      mock.gitIgnored = new Set([file('.env')]);
+      writeFileSync(file('.prettierrc.json'), '{}');
       mock.files = Array.from({ length: 3 }, (_, index) =>
         Uri.file(file('src', `f${String(index)}.ts`)),
       );
@@ -513,8 +593,10 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
         { path: '../work/src/a.ts' },
         { path: '/etc/passwd' },
         { path: 'missing.ts' },
+        { path: '.git/config' },
+        { path: '.prettierrc.json' },
       ];
-      expect(labels(await search('a'))).toEqual(['src/a.ts']);
+      expect(labels(await search('a'))).toEqual(['src/a.ts', '.prettierrc.json']);
     });
   });
 });

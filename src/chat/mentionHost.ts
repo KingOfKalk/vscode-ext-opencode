@@ -7,10 +7,9 @@ import * as vscode from 'vscode';
 import type { ApiClient } from '../api/client';
 import { type Json, str } from '../api/json';
 import { contextHost, ignoreStatus } from './contextCommands';
-import { isInside } from './files';
+import { inGitFolder, isInside } from './files';
 import {
   globMatcher,
-  isHiddenPath,
   MAX_EXCLUDE_PATTERN_LENGTH,
   MAX_EXCLUDE_PATTERNS,
   type MentionAgent,
@@ -20,8 +19,11 @@ import {
   type MentionTarget,
 } from './mentions';
 
-/** `findFiles` leaves these out besides `files.exclude`: hidden files and folders. */
-const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
+/** Hidden files and folders: the listing of the visible files leaves them out, the other has them. */
+export const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
+
+/** Never listed (#220): a `.git` folder and what is in it, or a `.git` file. */
+export const GIT_GLOBS = ['**/.git', '**/.git/**'];
 
 export interface MentionServiceDeps {
   /** The client while connected. */
@@ -60,6 +62,7 @@ export class MentionService implements vscode.Disposable {
     const host: MentionHost = {
       folders,
       list: (max) => this.list(max),
+      listHidden: (max) => this.listHidden(max),
       excluded: (relative) => this.excluded(relative),
       ignored: (paths) => ignoreStatus(paths),
       // One resolver per answer: its cache lasts the checks of that answer.
@@ -106,17 +109,34 @@ export class MentionService implements vscode.Disposable {
   }
 
   /**
-   * `findFiles` of the files the index may hold: `files.exclude` applies (the exclude glob comes on
-   * top), the glob leaves out hidden files and `search.exclude`, as Quick Open does, so a large
-   * `node_modules` does not fill the cap.
+   * `findFiles` of the visible files the index may hold: `files.exclude` applies (the exclude glob
+   * comes on top), the glob leaves out hidden files and `search.exclude`, as Quick Open does, so a
+   * large `node_modules` does not fill the cap.
    */
-  private async list(max: number): Promise<string[]> {
+  private list(max: number): Promise<string[]> {
+    return this.listed('**/*', HIDDEN_GLOBS, max, 'files');
+  }
+
+  /**
+   * `findFiles` of the hidden files the index may hold (#220): `files.exclude` and `search.exclude`
+   * apply as for `list`, and nothing in `.git` is listed, whatever `files.exclude` says.
+   */
+  private listHidden(max: number): Promise<string[]> {
+    return this.listed(`{${HIDDEN_GLOBS.join(',')}}`, GIT_GLOBS, max, 'hidden files');
+  }
+
+  private async listed(
+    include: string,
+    left: readonly string[],
+    max: number,
+    what: string,
+  ): Promise<string[]> {
     const extra = patternsOf('search')
       .filter((pattern) => pattern.length <= MAX_EXCLUDE_PATTERN_LENGTH && !/[{},]/.test(pattern))
       .slice(0, MAX_EXCLUDE_PATTERNS);
-    const exclude = `{${[...HIDDEN_GLOBS, ...extra].join(',')}}`;
-    const found = await vscode.workspace.findFiles('**/*', exclude, max);
-    this.deps.log.debug(`Mentions: the index found ${String(found.length)} files`);
+    const exclude = `{${[...left, ...extra].join(',')}}`;
+    const found = await vscode.workspace.findFiles(include, exclude, max);
+    this.deps.log.debug(`Mentions: the index found ${String(found.length)} ${what}`);
     return found.filter((uri) => uri.scheme === 'file').map((uri) => uri.fsPath);
   }
 
@@ -177,8 +197,9 @@ export const MAX_FINDER_PATH_LENGTH = 4096;
 /**
  * The finder's entries (relative paths, a folder's with `/` or `type: "directory"`) as file system
  * paths in `root`, at most `limit`. An entry that is empty, longer than `MAX_FINDER_PATH_LENGTH`,
- * absolute (`/etc/passwd`, `C:x`, `//srv/share`), has a `..` segment (with either separator) or a
- * hidden one (`.git/config`, `a/.env`) is dropped; the rest is filtered like the index
+ * absolute (`/etc/passwd`, `C:x`, `//srv/share`), has a `..` segment (with either separator) or is
+ * in `.git` (`.git/config`, `a/.GIT/x`) is dropped; a hidden one (`.github/ci.yml`, `a/.env`) is
+ * kept (#220) and needs Git's "not ignored" there; the rest is filtered like the index
  * (chat/mentions.ts) and checked by the resolver before the webview sees it.
  */
 export function finderEntries(
@@ -199,7 +220,7 @@ export function finderEntries(
     if (nodePath.isAbsolute(relative)) continue;
     if (relative.split(/[\\/]/).some((part) => part === '..')) continue;
     const joined = nodePath.join(root, relative);
-    if (!isInside(nodePath, root, joined) || isHiddenPath(relative)) continue;
+    if (!isInside(nodePath, root, joined) || inGitFolder(relative)) continue;
     entries.push({ path: joined, kind: folder ? 'folder' : 'file' });
   }
   return entries;
