@@ -38,10 +38,18 @@ export interface ListboxGroup<T> {
   options: readonly T[];
 }
 
+/** The element IDs of an option: each has the state `active`. */
+export type ListboxOptionId =
+  | 'chat.approval-option'
+  | 'chat.completion-option'
+  | 'chat.agent-option'
+  | 'chat.model-option'
+  | 'chat.model-login-option';
+
 /** The IDs of the list's elements (docs/ui-elements.md); the option's has the state `active`. */
 export interface ListboxIds {
   list: ElementId;
-  option: 'chat.approval-option' | 'chat.completion-option' | 'chat.agent-option';
+  option: ListboxOptionId;
   group?: ElementId;
   groupLabel?: ElementId;
   groupOptions?: ElementId;
@@ -62,6 +70,12 @@ interface ListboxProps<T> {
   /** The DOM `id` of an option, for `aria-activedescendant`. */
   optionId: (option: T) => string;
   keyOf: (option: T) => string;
+  /** The element ID of an option where it is not `ids.option` (the model list's logins, issue 204). */
+  optionElement?: (option: T) => ListboxOptionId;
+  /** The accessible name of an option, where its text says more or less ("…, Anthropic, current"). */
+  optionLabel?: (option: T) => string;
+  /** The DOM `id` of what describes an option (an element it renders), if anything does. */
+  optionDescribedBy?: (option: T) => string | undefined;
   /** `aria-selected`: the current mode of a picker, the active entry of a popup. */
   selected: (option: T, index: number) => boolean;
   /** What an option shows. */
@@ -120,11 +134,16 @@ export function Listbox<T>(props: ListboxProps<T>) {
     return (
       <li
         key={`o:${props.keyOf(each)}`}
-        {...elementProps(ids.option, at === active ? 'active' : undefined)}
+        {...elementProps(
+          props.optionElement?.(each) ?? ids.option,
+          at === active ? 'active' : undefined,
+        )}
         id={optionId(each)}
         class={props.optionClass}
         role="option"
         aria-selected={props.selected(each, at) ? 'true' : 'false'}
+        aria-label={props.optionLabel?.(each)}
+        aria-describedby={props.optionDescribedBy?.(each)}
         onMouseMove={(event) => {
           // A move the browser makes up after a scroll or a layout change has no distance.
           if (event.movementX === 0 && event.movementY === 0) return;

@@ -85,11 +85,19 @@
   }
 }
 
-/* On a narrow editor the mode is cut with "…" before the toolbar overflows (SPEC-CHAT-02). */
+/*
+ * On a narrow editor the mode is cut with "…" before the toolbar overflows (SPEC-CHAT-02); the
+ * narrow layout shows the icon only, with neither the text nor the chevron (#216, tokens.css).
+ */
 .oc-picker-text {
+  display: var(--oc-toolbar-label-display);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.oc-picker-button > .oc-picker-chevron {
+  display: var(--oc-toolbar-label-display);
 }
 
 /*
@@ -109,6 +117,8 @@
 .oc-input-slot > .oc-picker {
   position: static;
   flex: 0 1 auto;
+  /* Never narrower than its icon and chevron (#216): no icon lies under the next control. */
+  min-width: var(--oc-toolbar-control-min);
 }
 
 .oc-input-slot > .oc-picker-model {
@@ -123,4 +133,54 @@
 /* The note after the last option ("12 more agents are not shown."). */
 .oc-listbox-note {
   padding: var(--oc-row-reach) calc(var(--oc-box-padding-in-border) - var(--oc-line));
+}
+
+/*
+ * The model list (SPEC-CFG-07, #204): above the toolbar from its left edge, as the agent list, its
+ * border on the edge column; the filter on top, then the entries in groups by provider, which
+ * scroll, then the status line. As wide as its texts where the window allows.
+ */
+.oc-model-popup {
+  position: absolute;
+  bottom: 100%;
+  left: calc(var(--oc-box-padding-in-border) - var(--oc-indent));
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: var(--oc-row-reach);
+  width: max-content;
+  min-width: var(--oc-picker-min-width);
+  max-width: var(--oc-picker-max-width);
+  max-height: var(--oc-model-list-max-share);
+  margin: 0 0 var(--oc-inner-gap);
+  padding: var(--oc-row-reach) 0;
+}
+
+/* The filter: a text field on the text column, as wide as the list. */
+.oc-model-filter {
+  flex: none;
+  width: auto;
+  margin: 0 calc(var(--oc-box-padding-in-border) - var(--oc-line));
+}
+
+.oc-model-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The name and what OpenCode says of the model: one line where the list is wide enough. */
+.oc-model-option-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--oc-inner-gap);
+  min-width: 0;
+}
+
+.oc-model-status {
+  margin: 0;
+  padding: 0 var(--oc-box-padding-in-border);
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
 }

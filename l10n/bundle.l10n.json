@@ -522,5 +522,15 @@
   "The model and the agent cannot be changed in the chat of a subagent.": "The model and the agent cannot be changed in the chat of a subagent.",
   "Mentions": "Mentions",
   "Files and folders": "Files and folders",
-  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text."
+  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.",
+  "Filter models": "Filter models",
+  "{0}, {1}": "{0}, {1}",
+  "{0}, {1}, current": "{0}, {1}, current",
+  "Loading models...": "Loading models...",
+  "No models. Log in to a provider, or try again in a moment.": "No models. Log in to a provider, or try again in a moment.",
+  "No model matches the filter.": "No model matches the filter.",
+  "{0} more models match. Type to narrow the list.": "{0} more models match. Type to narrow the list.",
+  "\"{0}\" is not a model that can be selected.": "\"{0}\" is not a model that can be selected.",
+  "Select an agent. It applies from the next model step.": "Select an agent. It applies from the next model step.",
+  "{0} more agents are not listed.": "{0} more agents are not listed."
 }

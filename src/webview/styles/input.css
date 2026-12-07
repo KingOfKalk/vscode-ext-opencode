@@ -172,7 +172,7 @@
   /* The lists of the pickers open above it (picker.css). */
   position: relative;
   display: flex;
-  gap: var(--oc-grid);
+  gap: var(--oc-toolbar-gap);
   align-items: center;
   justify-content: flex-end;
   padding: 0 var(--oc-box-padding-in-border) var(--oc-box-padding-in-border);
@@ -191,10 +191,40 @@
 }
 
 /*
- * The controls take the room that is left, so the usage and Send or Queue and Stop end the row on
- * the right (the key hint is no longer drawn, #202); with no control, the rest still ends there.
+ * The controls are items of the toolbar itself (#216): each keeps its smallest width (picker.css)
+ * while the usage and the texts give way, which a box of their own, shrinking as one, could not
+ * promise. The last one takes the room that is left, so the usage and Send or Queue and Stop end
+ * the row on the right (the key hint is no longer drawn, #202); with no control, the rest still
+ * ends there.
  */
 .oc-input-controls {
-  flex: 1 1 0;
-  gap: var(--oc-inner-gap);
+  display: contents;
+
+  & > :last-child {
+    margin-right: auto;
+  }
+}
+
+/* Send, Queue and Stop of the toolbar are never shrunk or wrapped (#216). */
+.oc-input-toolbar > .oc-button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/*
+ * Queue and Stop of the toolbar: their icon and their text; the narrow layout shows the icon only,
+ * with less padding (tokens.css).
+ */
+.oc-input-toolbar > :is(.oc-queue-button, .oc-stop-button) {
+  --oc-button-padding-inline: var(--oc-toolbar-button-padding-inline);
+
+  & > .oc-toolbar-label {
+    display: var(--oc-toolbar-button-label-display);
+  }
+}
+
+.oc-queue-button {
+  display: inline-flex;
+  gap: var(--oc-control-gap);
+  align-items: center;
 }

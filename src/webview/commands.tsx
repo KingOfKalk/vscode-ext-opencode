@@ -25,7 +25,8 @@ type StopId = 'chat.stop' | 'chat.activity-stop';
  * subagents (SPEC-SUB-05). While a Stop is under way it says "Stopping..." and does nothing, and
  * so it does while not connected; `aria-disabled` keeps it focusable, so the focus stays on it. A
  * function, not a component: in the input toolbar, Stop and Send are then one `button` element,
- * which keeps the focus when the one turns into the other.
+ * which keeps the focus when the one turns into the other. Its text is its accessible name and its
+ * tooltip too: the narrow input toolbar shows the icon only (issue 216, tokens.css).
  */
 export function stopButton(
   id: StopId,
@@ -37,19 +38,24 @@ export function stopButton(
 ) {
   const stopping = session.stopping === true;
   const disabled = stopping || !connected;
+  const text = stopping ? strings.stopping : strings.stop;
   return (
     <button
       {...elementProps(id, stopping ? 'stopping' : undefined)}
       ref={ref}
       class="oc-button oc-stop-button"
       type="button"
+      aria-label={text}
+      title={text}
       aria-disabled={disabled ? 'true' : undefined}
       onClick={() => {
         if (!disabled) postCommand(api, session.id, WEBVIEW_ACTIONS.cancel);
       }}
     >
       <Codicon id="chat.stop-icon" name="debug-stop" />
-      {stopping ? strings.stopping : strings.stop}
+      <span {...elementProps('chat.stop-text')} class="oc-toolbar-label">
+        {text}
+      </span>
     </button>
   );
 }

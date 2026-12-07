@@ -946,10 +946,6 @@ function run(
     case 'jumpToLatest':
       controls.jump();
       return;
-    // SPEC-CFG-07: the Command Palette opens the agent picker of the toolbar.
-    case 'selectAgent':
-      state.agentPickerRequest.value++;
-      return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':
       if (message.first === true) {

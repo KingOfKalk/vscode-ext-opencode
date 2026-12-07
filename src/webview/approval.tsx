@@ -141,7 +141,7 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
         <span {...elementProps('chat.approval-text')} class="oc-picker-text">
           {strings.approval.modes[mode]}
         </span>
-        <Codicon id="chat.approval-chevron-icon" name="chevron-down" />
+        <Codicon id="chat.approval-chevron-icon" name="chevron-down" extra="oc-picker-chevron" />
       </button>
       {open && (
         <Listbox

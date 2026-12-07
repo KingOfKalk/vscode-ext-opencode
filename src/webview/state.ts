@@ -33,6 +33,7 @@ import {
   mergeContextItems,
 } from '../chat/contextItems';
 import { NOT_RECALLING, type Recall } from './input/recall';
+import { type ModelsAnswer, modelsAnswerOf } from './models';
 import { fingerprint, messageCandidates } from './paths';
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
@@ -205,10 +206,19 @@ export class ChatState {
   /** The last focus request the input box carried out: each one focuses once, not on a remount. */
   focusHandled = 0;
   /**
-   * The header's agent or the Command Palette (`run` `selectAgent`) asks for the agent picker's list
-   * (SPEC-CFG-07); the picker opens it on every increase.
+   * The header's agent asks for the agent picker's list (SPEC-CFG-07); the picker opens it on every
+   * increase.
    */
   readonly agentPickerRequest = signal(0);
+  /** The header's model asks for the model list the same way (SPEC-CFG-07, issue 204). */
+  readonly modelPickerRequest = signal(0);
+  /**
+   * The host's last answer to a query of the model list (SPEC-CFG-07, issue 204): the list applies it
+   * only if `seq` is its newest query's.
+   */
+  readonly modelsAnswer = signal<ModelsAnswer | undefined>(undefined);
+  /** The number of the next query of the model list: rising, from 0 on every (re)load. */
+  modelsSeq = 0;
   /**
    * The input box or the activity row's Stop had the focus when it went: what replaces it takes
    * the focus.
@@ -619,6 +629,13 @@ export class ChatState {
           .map(viewMentionOf)
           .filter((entry): entry is ViewMention => entry !== undefined);
         this.mentionResults.value = { seq, entries };
+        return true;
+      }
+      case 'models': {
+        // SPEC-CFG-07 (issue 204): the entries that are entries (models.ts).
+        const answer = modelsAnswerOf(message);
+        if (!answer) return false;
+        this.modelsAnswer.value = answer;
         return true;
       }
       default:

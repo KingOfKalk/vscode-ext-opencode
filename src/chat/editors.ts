@@ -33,6 +33,7 @@ import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
+import { viewModels } from './pickerCommands';
 import {
   type AddContextMessage,
   type AddDraftMessage,
@@ -54,6 +55,7 @@ import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
   PatchTracker,
+  sessionChoice,
   tabTitle,
   type ViewState,
   viewConnection,
@@ -212,8 +214,11 @@ export interface ChatEditorDeps {
   forms?: FormReplies;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
-  /** The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. */
-  pickers?: Pick<PickerCatalog, 'state' | 'onDidChange'>;
+  /**
+   * The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. The model list
+   * of the page reads it again when it opens (`refresh`, #204).
+   */
+  pickers?: Pick<PickerCatalog, 'state' | 'onDidChange' | 'refresh'>;
   /** The session grants (SPEC-PERM-09, #177): the toolbar's button shows how many a chat has. */
   grants?: SessionGrantCounts;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
@@ -262,6 +267,7 @@ const TYPES = new Set([
   'resolvePaths',
   'mentionQuery',
   'mentionPick',
+  'modelsQuery',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -318,6 +324,8 @@ class ChatPanel {
   checkingPaths = false;
   /** The newest @-mention query and what the newest answers offered (SPEC-CHAT-09, #169). */
   readonly mentions = new MentionSession();
+  /** The newest query of the model list (SPEC-CFG-07, #204): only it is answered. */
+  modelsSeq = -1;
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -802,11 +810,6 @@ export class ChatEditors implements vscode.Disposable {
   reportResult(sessionID: string, action: 'model' | 'agent', outcome: ActionOutcome): void {
     const chat = this.panels.get(sessionID);
     if (chat) this.postResult(chat, action, outcome);
-  }
-
-  /** The chat editor of a session opens its agent picker (`opencode.session.selectAgent`). */
-  openAgentPicker(sessionID: string): void {
-    this.run('selectAgent', sessionID, undefined);
   }
 
   private close(sessionID: unknown): void {
@@ -1686,6 +1689,8 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else if (message.agent !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { agent: message.agent });
+        else if (message.model !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { model: message.model });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
@@ -1743,6 +1748,24 @@ export class ChatEditors implements vscode.Disposable {
         } else {
           await this.deps.mentions.add(chat.sessionID, { kind: target.kind, path: target.path });
         }
+        return;
+      }
+      case 'modelsQuery': {
+        // SPEC-CFG-07 (#204): the lists as they are now (a login or a new model since the last event
+        // counts, #210), for the newest query of the chat editor only. A subagent's session has no
+        // pickers (its chat editor gets no lists), so it gets no answer either.
+        const pickers = this.deps.pickers;
+        if (!pickers || this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
+        chat.modelsSeq = message.seq;
+        await pickers.refresh();
+        if (chat.modelsSeq !== message.seq || !chat.ready) return;
+        const current = sessionChoice(this.deps.store, chat.sessionID).model;
+        chat.post({
+          type: 'models',
+          protocol: PROTOCOL,
+          seq: message.seq,
+          ...viewModels(pickers.state.models, current, vscode.env.language),
+        });
         return;
       }
     }
