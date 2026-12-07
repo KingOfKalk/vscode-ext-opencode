@@ -169,3 +169,21 @@
 .oc-usage-extra {
   display: var(--oc-usage-extra-display);
 }
+
+/*
+ * What the room of the usage (`oc-status`, input.css) does not hold is left out whole, not cut
+ * with "…" (#229): below the room of "12.6k tokens · $0.0116 · context 34 %" only the context
+ * fill stays, as in the narrow layout, and below the room of "34 %" nothing. The sizes are in
+ * the font size of the toolbar.
+ */
+@container oc-status (width < 20em) {
+  .oc-usage-extra {
+    display: none;
+  }
+}
+
+@container oc-status (width < 3em) {
+  .oc-usage {
+    display: none;
+  }
+}

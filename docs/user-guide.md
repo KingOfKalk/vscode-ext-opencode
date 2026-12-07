@@ -228,6 +228,20 @@ The extension keeps track of the files the agent changed, per answer: everything
 - **Final with your next message:** the revert is kept, also across a restart, until you send your next message (or send held messages, or compact the session); then the messages from that point on are gone and the files stay as they are.
 - **While OpenCode works**, nothing can be reverted: the buttons say "Stop the agent first to revert." Stop it first, also when only a subagent works. While the extension is not connected to OpenCode, the buttons do nothing.
 
+#### Review mode
+
+Each session has a review mode: whether the files an agent changed are offered for review once its task is done. It is shown as an icon and **Per task** (its full name, "Review: Per task", is its tooltip) in the toolbar below the input box, right of the approval mode:
+
+- **Per task** (every new session starts so, unless you set another default): the changes of a task are offered for review when the task ends.
+- **No review:** no review step; the changes are not offered for review.
+
+To switch, click the picker (or reach it with Tab and press Enter, Space or Down), choose the mode with the arrow keys and press Enter; Escape closes the list. **OpenCode: Set Review Mode** does the same with a Quick Pick for the active chat editor. At 480 px and less the picker shows its icon only; its name stays the same for screen readers and the tooltip.
+
+- **Subagents:** the mode goes to the subagents of the session, at any depth, and a subagent that starts while you switch, or later, gets the mode of its session. A fork keeps the mode of the session it was made from.
+- **Default:** the setting **OpenCode > Review Mode: Default** (`opencode.reviewMode.default`) is the mode of every session you create from now on. It is **Per task** or **No review**; any other value counts as **Per task**. A session that has no mode of its own (one made by another program, or by an older version of the extension) follows the setting; a mode you chose stays. A workspace that you have not trusted cannot change it; only your own settings count there.
+- **Kept:** the mode is stored in OpenCode with the session, so it stays after a reload of the window and other windows see it. If it cannot be stored (for example while the extension is not connected), the input box says so and the picker keeps showing the mode OpenCode has.
+- **Set elsewhere:** a mode another program wrote counts when it is **Per task** or **No review**; any other value is ignored and the default counts, until you choose a mode.
+
 ## Status Bar and notifications
 
 The OpenCode item on the left of the Status Bar, the badge of the Sessions view and notifications tell you who works and who waits for you, without opening each session.

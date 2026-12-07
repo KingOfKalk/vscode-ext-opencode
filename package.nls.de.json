@@ -65,5 +65,11 @@
   "command.queue.sendAll.title": "Zurückgehaltene Nachrichten und Entwurf senden",
   "command.queue.removeHeldAndSend.title": "Zurückgehaltene Nachrichten entfernen und Entwurf senden",
   "command.chat.slashCommands.title": "Slash-Befehl einfügen",
-  "command.slashCommands.resetAllowed.title": "Erlaubte Slash-Befehle zurücksetzen"
+  "command.slashCommands.resetAllowed.title": "Erlaubte Slash-Befehle zurücksetzen",
+  "command.session.setReviewMode.title": "Prüfmodus festlegen",
+  "config.reviewMode.default.markdownDescription": "Der Prüfmodus neuer Sitzungen: ob die vom Agenten geänderten Dateien nach jeder Aufgabe geprüft werden oder gar nicht. Eine Sitzung behält ihren eigenen Modus; ändern Sie ihn im Chat oder mit **OpenCode: Prüfmodus festlegen**. Gilt für ab jetzt erstellte Sitzungen und für Sitzungen ohne eigenen Modus.",
+  "config.reviewMode.default.perTask.label": "Pro Aufgabe",
+  "config.reviewMode.default.none.label": "Keine",
+  "config.reviewMode.default.perTask": "Die Änderungen einer Aufgabe werden am Ende der Aufgabe zur Prüfung angeboten.",
+  "config.reviewMode.default.none": "Kein Prüfschritt: Die Änderungen werden nicht zur Prüfung angeboten."
 }

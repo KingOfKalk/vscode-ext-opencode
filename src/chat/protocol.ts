@@ -140,6 +140,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * (`diffQuery`, `diff`; SPEC-CHG-01, -02, -03, FR-CHG-01, -18; v0.5.0, #227): the review of v0.5.0
  * builds on them, and a webview of 3 would show an answer's changed files only as the count of its
  * announcement, with no way to review them.
+ * The review mode (`ViewSession.review`, `ChatStrings.review`, `CommandMessage.reviewMode`, the
+ * action `setReviewMode`, the result `review`; SPEC-CHG-11, FR-CHG-12, #229) is no change of the
+ * number: all of them are optional or new. A webview shows the picker only when its host sends both
+ * the mode and the strings, so an older host never gets the command; an older webview ignores them
+ * and shows no picker. The saved state is unchanged.
  * Still 4 with the lists under the answers (#228, unreleased 4): `ChatStrings.changes`, the
  * webview action `toggleWhole` and its run action, `MAX_VIEW_CHANGES` 1,000 instead of 200, and the
  * route of `diffQuery`, `ViewTurnChanges.reverted` and `ChangesStrings.headingReverted`.
@@ -239,6 +244,21 @@ export const QUEUE_TEXT_LENGTH = 200;
 
 /** The approval mode of a session (SPEC-PERM-04): `ApprovalMode` of permissions/modes.ts. */
 export type ViewApprovalMode = 'asConfigured' | 'unattended';
+
+/** The review mode of a session (SPEC-CHG-11): `ReviewMode` of permissions/modes.ts. */
+export type ViewReviewMode = 'perTask' | 'none';
+
+/** The texts of the review mode picker (SPEC-CHG-11, FR-CHG-12). */
+export interface ReviewStrings {
+  /** "Review: {0}": the picker's accessible name and tooltip, {0} the mode. */
+  current: string;
+  /** "Review mode": the accessible name of the list. */
+  label: string;
+  /** The name of each mode. */
+  modes: Record<ViewReviewMode, string>;
+  /** What each mode does, under its name in the list. */
+  descriptions: Record<ViewReviewMode, string>;
+}
 
 /** The texts of the approval mode picker and the header's badge (SPEC-PERM-01, -04). */
 export interface ApprovalStrings {
@@ -550,6 +570,11 @@ export interface ChatStrings {
   permissionNotes: Record<ViewPermissionNote, string>;
   /** The approval mode picker and the "Unattended" badge (SPEC-PERM-01, -04). */
   approval: ApprovalStrings;
+  /**
+   * The review mode picker (SPEC-CHG-11, FR-CHG-12, #229). Optional: a webview whose host sends
+   * none shows no picker.
+   */
+  review?: ReviewStrings;
   /**
    * The session grants button of the input toolbar (SPEC-PERM-09, #177). Optional: a webview
    * whose host sends none shows no button.
@@ -1125,6 +1150,11 @@ export interface ViewSession {
    * without approval modes) means no picker and no badge.
    */
   approval?: ViewApprovalMode;
+  /**
+   * The review mode of the session (SPEC-CHG-11, FR-CHG-12): the picker in the input toolbar shows
+   * it. Never set (a session not known yet, or a host without review modes) means no picker.
+   */
+  review?: ViewReviewMode;
   /**
    * How many session grants (patterns, as the list of `opencode.approvals.show` counts them) the
    * session and its subagent sessions have (SPEC-PERM-09, #177): the toolbar's button shows it.
@@ -1776,6 +1806,7 @@ export type ResultAction =
   | 'continue'
   | 'reply'
   | 'approval'
+  | 'review'
   | 'form'
   | 'model'
   | 'agent'
@@ -2037,6 +2068,8 @@ export interface CommandMessage {
   step?: string[];
   /** The approval mode the user chose in the picker (SPEC-PERM-04). */
   mode?: ViewApprovalMode;
+  /** The review mode the user chose in the picker (SPEC-CHG-11). */
+  reviewMode?: ViewReviewMode;
   /**
    * The agent the user chose in the picker (SPEC-CFG-07): its name, at most `MAX_AGENT_NAME_LENGTH`
    * characters; the host switches only to an agent of its list.
@@ -2248,7 +2281,7 @@ export interface WebviewAction {
    * The argument of the command message: the code to copy, the block it acts on, the failed
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
-   * mode chosen (`mode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
+   * mode chosen (`mode`), or the review mode chosen (`reviewMode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
    * and an optional `reason`), or the file link to open (`path`), or a queued message (`item`), or
    * the model chosen (`model`).
    */
@@ -2259,6 +2292,7 @@ export interface WebviewAction {
     | 'request'
     | 'denial'
     | 'mode'
+    | 'reviewMode'
     | 'agent'
     | 'model'
     | 'answer'
@@ -2472,6 +2506,16 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.approval-option'],
     needsSession: true,
     arg: 'mode',
+  },
+  /**
+   * An option of the review mode picker (SPEC-CHG-11, FR-CHG-12): sets the review mode of the
+   * session and its subagent sessions.
+   */
+  setReviewMode: {
+    command: COMMANDS.sessionSetReviewMode,
+    elements: ['chat.review-option'],
+    needsSession: true,
+    arg: 'reviewMode',
   },
   /**
    * The `...` button of the header (SPEC-SES-02, decision 7.1): a Quick Pick of the session

@@ -282,12 +282,18 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'input-bar',
+    // Wide enough for the approval mode, the review mode and the session grants to show their text
+    // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).
+    width: 1100,
     state: 'an idle session with three session grants and a draft',
     steps: states.INPUT_BAR,
     scope: 'chat.input-area',
   },
   {
     name: 'context-chips',
+    // Wide enough for the approval mode, the review mode and the session grants to show their text
+    // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).
+    width: 1100,
     state: 'chips of every kind, two with a badge, and the text of Fix with OpenCode',
     steps: states.CONTEXT,
     scope: 'chat.input-area',
@@ -334,6 +340,9 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'approval',
+    // Wide enough for the approval mode, the review mode and the session grants to show their text
+    // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).
+    width: 1100,
     state: 'a session run unattended, the list of approval modes open',
     steps: states.APPROVAL,
     scope: 'chat.app',
@@ -361,6 +370,36 @@ export const IMAGES: Shot[] = [
       'chat.approval-option-text',
       'chat.approval-option-label',
       'chat.approval-option-description',
+    ],
+  },
+  {
+    name: 'review',
+    // Wide enough for the approval mode, the review mode and the session grants to show their text
+    // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).
+    width: 1100,
+    state: 'a session in the review mode Per task, the list of review modes open',
+    steps: states.REVIEW,
+    scope: 'chat.app',
+    height: 520,
+    // The review mode only, as for the approval mode: the rest is labelled in the other pictures.
+    only: [
+      'chat.app',
+      'chat.input-row',
+      'chat.input-toolbar',
+      'chat.approval',
+      'chat.review',
+      'chat.review-picker',
+      'chat.review-icon',
+      'chat.review-text',
+      'chat.review-chevron-icon',
+      'chat.review-list',
+      'chat.review-option',
+      'chat.review-option-mark',
+      'chat.review-check-icon',
+      'chat.review-option-text',
+      'chat.review-option-label',
+      'chat.review-option-description',
+      'chat.grants',
     ],
   },
   {

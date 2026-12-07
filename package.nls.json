@@ -65,5 +65,11 @@
   "command.queue.sendAll.title": "Send Held Messages and Draft",
   "command.queue.removeHeldAndSend.title": "Remove Held Messages and Send Draft",
   "command.chat.slashCommands.title": "Insert Slash Command",
-  "command.slashCommands.resetAllowed.title": "Reset Allowed Slash Commands"
+  "command.slashCommands.resetAllowed.title": "Reset Allowed Slash Commands",
+  "command.session.setReviewMode.title": "Set Review Mode",
+  "config.reviewMode.default.markdownDescription": "The review mode of new sessions: whether the files an agent changed are reviewed after each task, or not at all. A session keeps its own mode; change it in the chat or with **OpenCode: Set Review Mode**. Applies to sessions created from now on and to sessions that have no mode of their own.",
+  "config.reviewMode.default.perTask.label": "Per task",
+  "config.reviewMode.default.none.label": "No review",
+  "config.reviewMode.default.perTask": "The changes of a task are offered for review when the task ends.",
+  "config.reviewMode.default.none": "No review step: the changes are not offered for review."
 }

@@ -1,11 +1,13 @@
 // What the input box holds besides the text (SPEC-CHAT-02): the toolbar's controls, in the order
-// `[+] [/] Agent Model Approval Grants` (decision B.2; the grants button is issue 177), the status before
+// `[+] [/] Agent Model Approval Review Grants` (decision B.2; the grants button is issue 177, the
+// review mode SPEC-CHG-11), the status before
 // Send (usage, running subagents), the chips row above the text, and the completion sources of the
 // text. Each feature of v0.4.0 fills its own slot here, not the input box: an empty slot renders
 // nothing.
 import type { ComponentChildren } from 'preact';
 import type { ChatStrings, ViewSession } from '../../chat/protocol';
 import { ApprovalPicker } from '../approval';
+import { ReviewPicker } from '../reviewMode';
 import { AgentPicker, ModelPicker } from '../pickers';
 import { UsageIndicator } from '../metrics';
 import { AddContextButton, ContextChips } from './chips';
@@ -45,6 +47,7 @@ export const TOOLBAR_SLOTS = [
   'agent',
   'model',
   'approval',
+  'review',
   'grants',
 ] as const;
 
@@ -93,7 +96,11 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }
     approval: session?.presence === 'known' && (
       <ApprovalPicker session={session} strings={strings} api={api} />
     ),
-    // SPEC-PERM-09 (issue 177): "N session grants", next to it; nothing at 0.
+    // SPEC-CHG-11: the review mode, next to the approval mode; nothing for a host that sends none.
+    review: session?.presence === 'known' && (
+      <ReviewPicker session={session} strings={strings} api={api} />
+    ),
+    // SPEC-PERM-09 (issue 177): "N session grants", next to the review mode; nothing at 0.
     grants: session?.presence === 'known' && (
       <GrantsButton session={session} strings={strings} api={api} />
     ),

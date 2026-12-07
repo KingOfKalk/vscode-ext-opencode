@@ -710,6 +710,81 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
+  it('review mode (SPEC-CHG-11): `perTask` or `none`, with the review picker only, for its own known session', () => {
+    const reviewMode = (value: unknown, command: string = COMMANDS.sessionSetReviewMode) =>
+      check({ type: 'command', sessionID: 'ses_a', command, reviewMode: value, extra: 1 });
+    for (const value of ['perTask', 'none'] as const) {
+      expect(reviewMode(value)).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.sessionSetReviewMode,
+          reviewMode: value,
+        },
+      });
+    }
+    // Without a mode the host asks with a Quick Pick.
+    expect(
+      check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSetReviewMode }),
+    ).toMatchObject({ ok: true });
+    // Any other value, of any type or size, is no review mode: also "perChange", which joins in
+    // v0.7.0, and the approval modes.
+    for (const value of [
+      'perChange',
+      'PerTask',
+      'None',
+      'unattended',
+      '',
+      'x'.repeat(10_000),
+      true,
+      1,
+      null,
+      {},
+      ['none'],
+    ]) {
+      expect(reviewMode(value), JSON.stringify(value)).toEqual({ ok: false, reason: 'shape' });
+    }
+    // Not with another command, not with the approval mode's argument, not for another session.
+    expect(reviewMode('none', COMMANDS.sessionSetApprovalMode)).toEqual({
+      ok: false,
+      reason: 'argument-not-allowed',
+    });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetReviewMode,
+        mode: 'unattended',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetApprovalMode,
+        reviewMode: 'none',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetReviewMode,
+        reviewMode: 'none',
+        request: 'per_1',
+      }),
+    ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_b',
+        command: COMMANDS.sessionSetReviewMode,
+        reviewMode: 'none',
+      }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+  });
+
   it('agent (SPEC-CFG-07): a name of 1 to 256 characters, with the agent picker only', () => {
     const agent = (value: unknown, command: string = COMMANDS.sessionSelectAgent) =>
       check({ type: 'command', sessionID: 'ses_a', command, agent: value, extra: 1 });

@@ -13,6 +13,21 @@ describe('createSession (SPEC-SES-02, SPEC-INST-12)', () => {
     });
   });
 
+  it('writes the review mode at creation (SPEC-CHG-11, FR-CHG-17.1): both modes, and none without one', async () => {
+    for (const review of ['perTask', 'none'] as const) {
+      const client = { createSession: vi.fn().mockResolvedValue({ id: 'ses_1' }) };
+      expect(await createSession(client, '/work', review)).toEqual({ ok: true, id: 'ses_1' });
+      expect(client.createSession).toHaveBeenCalledExactlyOnceWith({
+        location: { directory: '/work' },
+        metadata: { 'vscodeExt.modes': { review } },
+      });
+    }
+    // The review mode is the only key a new session gets: no approval mode (as configured).
+    const client = { createSession: vi.fn().mockResolvedValue({ id: 'ses_2' }) };
+    await createSession(client, '/work');
+    expect(client.createSession.mock.calls[0]?.[0]).not.toHaveProperty('metadata');
+  });
+
   it('reports the error type and message of OpenCode', async () => {
     const client = {
       createSession: vi

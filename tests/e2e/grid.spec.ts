@@ -225,6 +225,8 @@ const PLACES: Place[] = [
   { id: 'chat.context-add-icon', left: { box: 'text' } },
   { id: 'chat.approval-list', left: { box: 'edge' } },
   { id: 'chat.approval-option-mark', left: { box: 'text' } },
+  { id: 'chat.review-list', left: { box: 'edge' } },
+  { id: 'chat.review-option-mark', left: { box: 'text' } },
   // The model list (SPEC-CFG-07, #204): its border on the edge column as the other lists', its
   // check marks, group headings and status line on the text column.
   { id: 'chat.model-popup', left: { box: 'edge' } },
@@ -723,7 +725,13 @@ const CASES: Case[] = [
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),
   fixture('shell-pending', ['chat.permission-command-text']),
   fixture('shell-pending-1000', ['chat.permission-command-text']),
-  fixture('approval', ['chat.approval-list', 'chat.approval-option-mark', 'chat.context-add-icon']),
+  fixture('approval', [
+    'chat.approval-list',
+    'chat.approval-option-mark',
+    'chat.review-list',
+    'chat.review-option-mark',
+    'chat.context-add-icon',
+  ]),
   fixture('queue', [
     'chat.queue',
     'chat.queue-heading',

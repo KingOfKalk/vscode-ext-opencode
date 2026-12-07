@@ -356,8 +356,15 @@ describe('chat editor webview', () => {
         const button = screen.getAllByRole('button').find((each) => !done.has(name(each)));
         if (!button) return;
         done.add(name(button));
-        // The approval mode picker only opens its list; its options run the command, below.
-        if (button.getAttribute('data-oc-id') === 'chat.approval-picker') continue;
+        // The approval and review mode pickers only open their list; their options run the command,
+        // below.
+        if (
+          ['chat.approval-picker', 'chat.review-picker'].includes(
+            button.getAttribute('data-oc-id') ?? '',
+          )
+        ) {
+          continue;
+        }
         // Cancel of the held question only closes it; below.
         if (button.getAttribute('data-oc-id') === 'chat.queue-held-cancel') continue;
         // So do the agent and model pickers and the header's agent and model: the option of the list
@@ -507,6 +514,27 @@ describe('chat editor webview', () => {
       },
     ]);
     seen.add(WEBVIEW_ACTIONS.setApprovalMode.command);
+    // The review mode picker (SPEC-CHG-11): the option of the other mode runs the command with the
+    // review mode, its only argument.
+    await host(
+      init({
+        session: { ...init().session, approval: 'asConfigured', review: 'perTask' },
+        messages: [],
+      }),
+    );
+    check();
+    fireEvent.click(screen.getByRole('button', { name: /Review: Per task/ }));
+    posted = [];
+    fireEvent.click(screen.getByRole('option', { name: /No review/ }));
+    expect(posted).toEqual([
+      {
+        type: 'command',
+        command: WEBVIEW_ACTIONS.setReviewMode.command,
+        sessionID: 'ses_a',
+        reviewMode: 'none',
+      },
+    ]);
+    seen.add(WEBVIEW_ACTIONS.setReviewMode.command);
     // The model and agent pickers (SPEC-CFG-07, issue 204): the model button opens the list and asks
     // the host for the models; an option of the list runs the command with the model, its only
     // argument, a provider that is not set up the login. An option of the agent list runs the
