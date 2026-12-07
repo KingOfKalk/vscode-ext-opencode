@@ -381,6 +381,8 @@
         "chat.history-spacer-before",
         "chat.md-paragraph",
         "chat.message-heading",
+        "chat.revert",
+        "chat.revert-icon",
         "chat.step-dot",
         "chat.text-part",
         "chat.user-message",
