@@ -246,6 +246,12 @@ export interface ChatEditorDeps {
   /** The slash commands (SPEC-CHAT-08): without them, none are offered or run. */
   commands?: SlashCommands;
   /**
+   * `/rename <title>` (SPEC-CHAT-08, #222): renames a session without the input box, as Rename does
+   * (`SessionManager.rename`: the same checks and messages). Without it the command says OpenCode is
+   * not connected.
+   */
+  rename?: (sessionID: string, title: string) => Promise<ActionOutcome>;
+  /**
    * The @-mentions (SPEC-CHAT-09, #169; chat/mentionHost.ts): what the popup offers, and the file or
    * folder a pick adds through the checks of the `+`. Without it the webview gets no strings for
    * them and opens no popup for `@`.
@@ -1006,7 +1012,8 @@ export class ChatEditors implements vscode.Disposable {
    * SPEC-CHAT-08 (FR-CHAT-07.2): one of the extension's own commands, sent from the input box.
    * `/new` opens a new session in a new chat editor, the text after it its draft; `/compact`
    * compacts the session (refused while it or a subagent works); `/models` and `/agents` open the
-   * pickers. The others take no text after them. The command leaves the draft once it ran; the
+   * pickers; `/rename` alone opens the Rename input box, with a text it renames the session of this
+   * chat editor to it (the checks and messages of Rename). The others take no text after them. The command leaves the draft once it ran; the
    * chips stay, for the next message.
    */
   private async clientCommand(
@@ -1025,7 +1032,7 @@ export class ChatEditors implements vscode.Disposable {
         undefined,
         [],
       );
-    if (name !== 'new' && rest !== '') {
+    if (name !== 'new' && name !== 'rename' && rest !== '') {
       done({
         ok: false,
         error: t(
@@ -1060,6 +1067,23 @@ export class ChatEditors implements vscode.Disposable {
         // Its progress Notification and the chat editor's "Compacting..." say how it goes.
         void vscode.commands.executeCommand(COMMANDS.sessionCompact, sessionID);
         return;
+      // Alone, it is the Rename of F2 and the `...` menu: its input box (not awaited, so the send is
+      // answered at once). With a text, no input box: the checks and messages of Rename without it.
+      // Any session may be renamed, a subagent's and a working one too, as the Sessions view allows.
+      case 'rename': {
+        if (rest === '') {
+          done({ ok: true });
+          void vscode.commands.executeCommand(COMMANDS.sessionRename, sessionID);
+          return;
+        }
+        const { rename } = this.deps;
+        done(
+          rename
+            ? await rename(sessionID, rest)
+            : { ok: false, error: t('Not connected to OpenCode.') },
+        );
+        return;
+      }
       // Typed in the chat, they open the lists in the chat (issue 204); the Command Palette's
       // commands show a Quick Pick. A subagent's chat has no pickers: its parent chose its model
       // and agent (SPEC-CFG-07), so the command is refused there, not dropped without a word.
