@@ -129,6 +129,8 @@ const PLACES: Place[] = [
   // (issue 203: status · duration · ⓘ · time) ends on the right text column, the time last.
   { id: 'chat.metrics', left: { box: 'text' }, right: { box: 'text' } },
   { id: 'chat.answer-status', left: { box: 'text' }, right: { box: 'text' } },
+  // The time of a user message (issue 221): below its box, on the same right text column.
+  { id: 'chat.time', parent: 'chat.user-message', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.answer-status', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-toggle', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
@@ -720,7 +722,12 @@ const CASES: Case[] = [
   fixture('toolbar-de', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.stop']),
   // The model list (#204): loading, groups, filtered, none, and 1,000 models.
   fixture('model-list', ['chat.model-popup', 'chat.model-option-mark', 'chat.model-status']),
-  fixture('metrics', ['chat.metrics', 'chat.answer-status', 'chat.metrics-details']),
+  fixture('metrics', [
+    'chat.metrics',
+    'chat.answer-status',
+    'chat.metrics-details',
+    'chat.time in chat.user-message',
+  ]),
   fixture('completion', [
     'chat.completion',
     'chat.completion-option-mark',
