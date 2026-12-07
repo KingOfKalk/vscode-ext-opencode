@@ -1602,10 +1602,13 @@ export const CHANGES: Step[] = [
 export const FEW_CHANGES =
   '[data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';
 
-/** The notes of a block: its files still being read, a failed read, no snapshots (SPEC-CHG-02). */
+/**
+ * The notes of a block: its files still being read, a failed read, no snapshots (SPEC-CHG-02); and
+ * a block a staged revert took back (SPEC-CHG-07).
+ */
 export const CHANGES_NOTES: Step[] = [
   send(
-    'reading, failed and without snapshots',
+    'reading, failed, without snapshots and reverted',
     init({
       messages: [
         user('msg_n1', 'Look around.'),
@@ -1622,6 +1625,16 @@ export const CHANGES_NOTES: Step[] = [
         {
           ...assistant('msg_n6', [text('Done.')]),
           changes: { turn: 'msg_n5', state: 'snapshotsOff', files: [] },
+        },
+        user('msg_n7', 'Rename the helper.'),
+        {
+          ...assistant('msg_n8', [text('Renamed.')]),
+          changes: {
+            turn: 'msg_n7',
+            state: 'ready',
+            files: [changedFile('src/helper.ts')],
+            reverted: true,
+          },
         },
       ],
     }),

@@ -303,6 +303,7 @@ export function chatStrings(t: Translate): ChatStrings {
     // The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228).
     changes: {
       heading: t('Changed files ({0})', '{0}'),
+      headingReverted: t('Changed files ({0}), reverted', '{0}'),
       kinds: { added: t('added'), modified: t('modified'), deleted: t('deleted') },
       states: {
         unreviewed: t('Not reviewed'),

@@ -571,6 +571,7 @@
   "Select an agent. It applies from the next model step.": "Select an agent. It applies from the next model step.",
   "{0} more agents are not listed.": "{0} more agents are not listed.",
   "Changed files ({0})": "Changed files ({0})",
+  "Changed files ({0}), reverted": "Changed files ({0}), reverted",
   "added": "added",
   "modified": "modified",
   "deleted": "deleted",

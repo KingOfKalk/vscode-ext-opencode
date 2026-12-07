@@ -4483,6 +4483,47 @@ describe('ChatEditors', () => {
       expect(patches(panel()).length).toBe(before + 1);
     });
 
+    it('a staged revert marks the blocks from its boundary on as reverted, and undoing it unmarks them (SPEC-CHG-07)', () => {
+      lists.set('ses_a msg_5', turnOf([row('src/b.ts')], { turn: 'msg_5' }));
+      changed?.('ses_a', 'msg_5');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const sentSince = (before: number) =>
+        patches(panel())
+          .slice(before)
+          .flatMap((patch) => patch.messages ?? [])
+          .filter((message) => message.changes !== undefined);
+      const stage = (messageID: string) => {
+        const before = patches(panel()).length;
+        store.applyEvent(
+          ev('session.revert.staged', { sessionID: 'ses_a', revert: { messageID, files: [] } }),
+        );
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        return sentSince(before);
+      };
+      // 1 reverted turn: the boundary is the second turn's user message; only its block is sent.
+      const one = stage('msg_5');
+      expect(one.map((message) => [message.id, message.changes?.reverted])).toEqual([
+        ['msg_6', true],
+      ]);
+      // n: the boundary moves back to the first turn; its block is reverted too.
+      const two = stage('msg_1');
+      expect(two.map((message) => [message.id, message.changes?.reverted])).toEqual([
+        ['msg_3', true],
+      ]);
+      // 0: undone; both blocks are sent again without the mark.
+      const before = patches(panel()).length;
+      store.applyEvent(ev('session.revert.cleared', { sessionID: 'ses_a' }));
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(
+        sentSince(before)
+          .map((message) => [message.id, message.changes?.reverted])
+          .sort(),
+      ).toEqual([
+        ['msg_3', undefined],
+        ['msg_6', undefined],
+      ]);
+    });
+
     it("answers a diffQuery of a listed change with the manager's patch, under the query's seq", async () => {
       panel().receive({
         type: 'diffQuery',

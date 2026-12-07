@@ -249,6 +249,45 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       ).toBeDefined();
     });
 
+    it('a staged revert (SPEC-CHG-07): a reverted block is dimmed and its heading says so; 0, 1, n', async () => {
+      const turns = (reverted: boolean[]): ViewMessage[] =>
+        reverted.flatMap((each, index) => [
+          { id: `msg_u${String(index)}`, role: 'user' as const, text: 'Go' },
+          {
+            ...answer(
+              turn([row(`f${String(index)}.ts`)], {
+                turn: `msg_u${String(index)}`,
+                ...(each ? { reverted: true as const } : {}),
+              }),
+            ),
+            id: `msg_a${String(index)}`,
+          },
+        ]);
+      const states = () => byID('chat.changes').map((each) => each.getAttribute('data-oc-state'));
+      // 0 reverted.
+      await show(turns([false]));
+      expect(states()).toEqual(['ready']);
+      expect(screen.getByRole('region', { name: 'Changed files (1)' })).toBeDefined();
+      stop?.();
+      // 1 of 2: only the later one.
+      await show(turns([false, true]));
+      expect(states()).toEqual(['ready', 'reverted']);
+      expect(screen.getByRole('region', { name: 'Changed files (1), reverted' })).toBeDefined();
+      // Its rows still open their diffs.
+      expect(byID('chat.change-toggle')).toHaveLength(2);
+      stop?.();
+      // n: all of them.
+      await show(turns([true, true, true]));
+      expect(states()).toEqual(['reverted', 'reverted', 'reverted']);
+    });
+
+    it('a reverted block in German', async () => {
+      await show(MESSAGES(turn([row('a.ts')], { reverted: true })), 'de');
+      expect(
+        screen.getByRole('region', { name: 'Geänderte Dateien (1), zurückgesetzt' }),
+      ).toBeDefined();
+    });
+
     it('the review states in words', async () => {
       await show(
         MESSAGES(

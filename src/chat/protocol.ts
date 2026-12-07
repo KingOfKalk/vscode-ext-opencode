@@ -142,7 +142,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * announcement, with no way to review them.
  * Still 4 with the lists under the answers (#228, unreleased 4): `ChatStrings.changes`, the
  * webview action `toggleWhole` and its run action, `MAX_VIEW_CHANGES` 1,000 instead of 200, and the
- * route of `diffQuery`. Saved state is unchanged.
+ * route of `diffQuery`, `ViewTurnChanges.reverted` and `ChangesStrings.headingReverted`. Saved state
+ * is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -606,6 +607,8 @@ export interface ChatStrings {
 export interface ChangesStrings {
   /** "Changed files ({0})": the heading of the block, {0} the number of files of the turn. */
   heading: string;
+  /** "Changed files ({0}), reverted": the heading of a block whose turn a staged revert took back. */
+  headingReverted: string;
   /** The kind of a change in words, as the row shows it: "added", "modified", "deleted". */
   kinds: Record<ViewChangeKind, string>;
   /** The review state in words: "Not reviewed", "Accepted", "Discarded". */
@@ -1567,6 +1570,11 @@ export interface ViewTurnChanges {
   files: ViewChange[];
   /** How many more files the turn changed. */
   moreChanges?: number;
+  /**
+   * A staged revert took the turn back (SPEC-CHG-07): its answer is from the boundary on (OpenCode's
+   * message IDs ascend), so the block is shown dimmed until the revert is undone or committed.
+   */
+  reverted?: true;
 }
 
 /** A turn lists at most this many changed files in a message; `moreChanges` counts the rest. */

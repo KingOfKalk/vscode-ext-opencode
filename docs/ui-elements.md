@@ -242,11 +242,11 @@ The files a turn changed, under the last message of its answer, below its status
 
 ![A diff in the whole-file view, cut, and the note of a diff whose change went; a turn of 55 files with Show all](ui/changes-diff.png)
 
-![The notes of a block: its files still being read, a read that failed, and no snapshots](ui/changes-notes.png)
+![The notes of a block: its files still being read, a read that failed, and no snapshots; a block a staged revert took back, dimmed](ui/changes-notes.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
-| `chat.changes` | Changed files | assistant message, the last of an answer, below its status row | the files the turn changed, a region named by its heading; `reading` until the first read of the turn came, `failed` when it could not be read (rows of an earlier read stay) | `reading`, `ready`, `failed` |
+| `chat.changes` | Changed files | assistant message, the last of an answer, below its status row | the files the turn changed, a region named by its heading; `reading` until the first read of the turn came, `failed` when it could not be read (rows of an earlier read stay) | `reading`, `ready`, `failed`, `reverted`: a staged revert took the turn back (its answer is from the boundary on, SPEC-CHG-07): the heading says ", reverted", the heading and paths are dimmed by colour, an open diff's box is dashed |
 | `chat.changes-heading` | Changed files heading | changed files | "Changed files (n)": the turn's files, also those past the list | – |
 | `chat.changes-note` | Changed files note | changed files, or in its place | "Reading the changed files...", "The changed files could not be read.", "N more files are not listed here. …" (past 1,000 files), or in place of the block "Changes are not tracked here: …" (no snapshots, F4) | `snapshots-off`, `reading`, `failed`, `more` |
 | `chat.changes-list` | Changed files list | changed files | one row per file, in OpenCode's path order | – |

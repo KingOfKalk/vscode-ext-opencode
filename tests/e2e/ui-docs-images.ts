@@ -130,10 +130,11 @@ export const IMAGES: Shot[] = [
   },
   {
     name: 'changes-notes',
-    state: 'a block reading, one whose read failed, the note without snapshots',
+    state:
+      'a block reading, one whose read failed, the note without snapshots, a block a staged revert took back',
     steps: states.CHANGES_NOTES,
     scope: 'chat.history',
-    height: 760,
+    height: 900,
   },
   {
     name: 'tools-open',

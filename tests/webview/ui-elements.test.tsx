@@ -378,6 +378,13 @@ const CHANGES_NOTES: ViewMessage[][] = [
     { id: 'msg_ch7', role: 'user', text: 'Again.' },
     assistant('msg_ch8', { changes: { turn: 'msg_ch7', state: 'snapshotsOff', files: [] } }),
   ],
+  // A staged revert took the turn back (SPEC-CHG-07).
+  [
+    { id: 'msg_ch9', role: 'user', text: 'Again.' },
+    assistant('msg_ch10', {
+      changes: { turn: 'msg_ch9', state: 'ready', files: [change('d.ts')], reverted: true },
+    }),
+  ],
 ];
 /** What the webview posted to the host: the diff queries are answered from it. */
 const uiPosted: unknown[] = [];

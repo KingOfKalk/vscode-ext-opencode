@@ -16,13 +16,19 @@ export interface TurnEnd {
   files: boolean;
   /** It ran a tool call: with no snapshots it may have changed files nobody listed (F4). */
   tools: boolean;
+  /**
+   * A staged revert took it back (SPEC-CHG-07): its last message is not before the boundary
+   * (OpenCode's message IDs ascend, so a boundary off the loaded pages counts too).
+   */
+  reverted: boolean;
 }
 
 /**
  * The last assistant message of every turn of a history that a diff can name (not a synthetic
- * turn, P4), by its ID: the block of changed files goes under it, by the answer's footer.
+ * turn, P4), by its ID: the block of changed files goes under it, by the answer's footer. `boundary`:
+ * the message a staged revert goes back to (`SessionRecord.revert.messageID`), if any.
  */
-export function turnEnds(messages: readonly Message[]): Map<string, TurnEnd> {
+export function turnEnds(messages: readonly Message[], boundary?: string): Map<string, TurnEnd> {
   const ends = new Map<string, TurnEnd>();
   const byId = new Map(messages.map((message) => [message.id, message]));
   for (const turn of turnsOf(messages)) {
@@ -35,7 +41,9 @@ export function turnEnds(messages: readonly Message[]): Map<string, TurnEnd> {
       last = id;
       tools ||= message.parts.some((part) => part.kind === 'tool');
     }
-    if (last !== undefined) ends.set(last, { turn: turn.id, files: turn.files.length > 0, tools });
+    if (last === undefined) continue;
+    const reverted = boundary !== undefined && last >= boundary;
+    ends.set(last, { turn: turn.id, files: turn.files.length > 0, tools, reverted });
   }
   return ends;
 }
@@ -45,7 +53,7 @@ export function turnEnds(messages: readonly Message[]): Map<string, TurnEnd> {
  * files (0 files: no block), a synthetic or reverted turn (`unavailable`) or a turn whose first
  * read has not come while its steps named no file; a note in place of the block where OpenCode
  * keeps no snapshots, for a turn that ran a tool call (it may have changed files, F4); else the
- * list, with the sizes of binary files that `size` knows.
+ * list, with the sizes of binary files that `size` knows. A turn a staged revert took back says so.
  */
 export function shownChanges(
   changes: ViewTurnChanges | undefined,
@@ -54,7 +62,8 @@ export function shownChanges(
 ): ViewTurnChanges | undefined {
   if (!changes || changes.state === 'unavailable') return undefined;
   if (changes.state === 'snapshotsOff') {
-    return end.tools ? { turn: changes.turn, state: 'snapshotsOff', files: [] } : undefined;
+    if (!end.tools) return undefined;
+    return { turn: changes.turn, state: 'snapshotsOff', files: [], ...reverted(end) };
   }
   if (changes.files.length === 0 && (changes.state === 'ready' || !end.files)) return undefined;
   const files = changes.files.map((file) => {
@@ -62,8 +71,10 @@ export function shownChanges(
     const bytes = size(file.path);
     return bytes === undefined ? file : { ...file, size: bytes };
   });
-  return { ...changes, files };
+  return { ...changes, files, ...reverted(end) };
 }
+
+const reverted = (end: TurnEnd): { reverted?: true } => (end.reverted ? { reverted: true } : {});
 
 /** At most this many sizes are kept, the oldest go first; and this many stats run at once. */
 export const MAX_KEPT_SIZES = 5_000;

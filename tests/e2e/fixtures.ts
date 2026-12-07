@@ -3349,7 +3349,8 @@ export async function toggleWholeDiff(page: Page): Promise<void> {
 
 /**
  * The changed files under an answer and their diffs (SPEC-CHG-02, -03, FR-CHG-18, #228): every kind
- * of row, a diff open in both views, 1,000 files with Show all, and the note without snapshots.
+ * of row, a diff open in both views, 1,000 files with Show all, the note without snapshots, and a
+ * block a staged revert took back (SPEC-CHG-07).
  */
 const changes: Fixture = {
   name: 'changes',
@@ -3417,6 +3418,16 @@ const changes: Fixture = {
       message: init({ messages: changesTurn([], { state: 'snapshotsOff' }) }),
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.changes-note"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'a staged revert took the turn back: the block dimmed (SPEC-CHG-07)',
+      message: init({ messages: changesTurn(CHANGED_FILES, { reverted: true }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes"]')).toHaveAttribute(
+          'data-oc-state',
+          'reverted',
+        );
       },
     },
   ],

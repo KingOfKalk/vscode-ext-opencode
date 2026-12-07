@@ -30,6 +30,23 @@
   margin-top: var(--oc-inner-gap);
 }
 
+/*
+ * A turn a staged revert took back (SPEC-CHG-07): dimmed like its message, by colour and not by
+ * opacity, so its text keeps a readable contrast; an open diff's box is dashed.
+ */
+.oc-changes[data-oc-state='reverted'] {
+  & .oc-changes-heading,
+  & .oc-change-path,
+  & .oc-change-name {
+    color: var(--vscode-descriptionForeground);
+  }
+
+  & .oc-diff,
+  & .oc-diff-bar {
+    border-style: dashed;
+  }
+}
+
 /* A row without a diff (binary, too large): where the chevron would be, the room it takes. */
 .oc-change-static {
   display: flex;

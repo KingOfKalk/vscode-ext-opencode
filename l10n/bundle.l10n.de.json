@@ -571,6 +571,7 @@
   "Select an agent. It applies from the next model step.": "Wählen Sie einen Agenten. Er gilt ab dem nächsten Modellschritt.",
   "{0} more agents are not listed.": "{0} weitere Agenten sind nicht aufgeführt.",
   "Changed files ({0})": "Geänderte Dateien ({0})",
+  "Changed files ({0}), reverted": "Geänderte Dateien ({0}), zurückgesetzt",
   "added": "hinzugefügt",
   "modified": "geändert",
   "deleted": "gelöscht",

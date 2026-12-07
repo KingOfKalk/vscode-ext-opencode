@@ -6,7 +6,8 @@
 // diff. 50 rows first, then "Show all N" (`opencode.chat.showAll`); a turn with more files than a
 // message holds points to the session's changes. Where OpenCode keeps no snapshots, one note
 // stands in the block's place. Paths are untrusted text: shown with their hidden characters as
-// escapes, never as markup.
+// escapes, never as markup. While a staged revert took the turn back (SPEC-CHG-07), the block is
+// dimmed like its message ("reverted") and its heading says so.
 import {
   type ChangesStrings,
   type ViewChange,
@@ -223,12 +224,22 @@ export function ChangesBlock({
   const shown = all ? changes.files : changes.files.slice(0, SHOWN_CHANGES);
   return (
     <section
-      {...elementProps('chat.changes', changes.state === 'loading' ? 'reading' : changes.state)}
+      {...elementProps(
+        'chat.changes',
+        changes.reverted === true
+          ? 'reverted'
+          : changes.state === 'loading'
+            ? 'reading'
+            : changes.state,
+      )}
       class="oc-changes"
       aria-labelledby={heading}
     >
       <h3 {...elementProps('chat.changes-heading')} class="oc-changes-heading" id={heading}>
-        {format(strings.heading, fmt.exact(total, language))}
+        {format(
+          changes.reverted === true ? strings.headingReverted : strings.heading,
+          fmt.exact(total, language),
+        )}
       </h3>
       {changes.state === 'loading' && changes.files.length === 0 && (
         <p {...elementProps('chat.changes-note', 'reading')} class="oc-note" role="status">

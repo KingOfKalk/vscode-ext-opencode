@@ -46,6 +46,7 @@ const end = (extra: Partial<TurnEnd> = {}): TurnEnd => ({
   turn: 'msg_1',
   files: true,
   tools: true,
+  reverted: false,
   ...extra,
 });
 const none = () => undefined;
@@ -64,8 +65,8 @@ describe('turnEnds: the message under which a turn shows its changes', () => {
       ),
     );
     expect([...ends]).toEqual([
-      ['msg_3', { turn: 'msg_1', files: true, tools: true }],
-      ['msg_6', { turn: 'msg_5', files: false, tools: false }],
+      ['msg_3', { turn: 'msg_1', files: true, tools: true, reverted: false }],
+      ['msg_6', { turn: 'msg_5', files: false, tools: false, reverted: false }],
     ]);
   });
 
@@ -84,6 +85,30 @@ describe('turnEnds: the message under which a turn shows its changes', () => {
     const two = turnEnds(messages(user('msg_1'), assistant('msg_2'), assistant('msg_3')));
     expect([...one.keys()]).toEqual(['msg_2']);
     expect([...two.keys()]).toEqual(['msg_3']);
+  });
+
+  it('a staged revert (SPEC-CHG-07): the turns whose answer is not before its boundary, 0, 1 or n', () => {
+    const history = messages(
+      user('msg_1'),
+      assistant('msg_2'),
+      idle('msg_3'),
+      user('msg_4'),
+      assistant('msg_5'),
+      idle('msg_6'),
+      user('msg_7'),
+      assistant('msg_8'),
+    );
+    const reverted = (boundary?: string) =>
+      [...turnEnds(history, boundary)].filter(([, end]) => end.reverted).map(([id]) => id);
+    // 0: no revert, or a boundary past every answer.
+    expect(reverted()).toEqual([]);
+    expect(reverted('msg_9')).toEqual([]);
+    // 1: the last turn; an assistant message as the boundary takes its turn's answer from there.
+    expect(reverted('msg_7')).toEqual(['msg_8']);
+    expect(reverted('msg_8')).toEqual(['msg_8']);
+    // n: from the first turn on; a boundary off the loaded pages (older) counts too.
+    expect(reverted('msg_4')).toEqual(['msg_5', 'msg_8']);
+    expect(reverted('msg_0')).toEqual(['msg_2', 'msg_5', 'msg_8']);
   });
 
   it('names 1,000 turns of a long history in one pass', () => {
@@ -131,6 +156,15 @@ describe('shownChanges: what goes under the answer (SPEC-CHG-02)', () => {
       );
       expect(shownChanges(list, end(), none)).toEqual(list);
     }
+  });
+
+  it('a reverted turn says so: its list and its note without snapshots', () => {
+    const list = turn([row('a.ts')]);
+    expect(shownChanges(list, end({ reverted: true }), none)).toEqual({ ...list, reverted: true });
+    expect(shownChanges(list, end(), none)).toEqual(list);
+    expect(
+      shownChanges(turn([], { state: 'snapshotsOff' }), end({ reverted: true }), none),
+    ).toEqual(turn([], { state: 'snapshotsOff', reverted: true }));
   });
 
   it('a binary file that is not deleted gets the size the host read; others keep theirs', () => {

@@ -990,8 +990,13 @@ export class ChatEditors implements vscode.Disposable {
     const version = this.deps.store.messageVersion(chat.sessionID, id);
     const end = this.deps.review ? ends.get(id) : undefined;
     if (!end) return version;
-    const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}`;
+    const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}${end.reverted ? 1 : 0}`;
     return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}`;
+  }
+
+  /** The message a staged revert of the chat editor's session goes back to (SPEC-CHG-07), if any. */
+  private revertBoundary(chat: ChatPanel): string | undefined {
+    return this.deps.store.session(chat.sessionID)?.revert?.messageID;
   }
 
   /** The message as the webview shows it, with its turn's changes if it ends one (SPEC-CHG-02). */
@@ -1827,7 +1832,9 @@ export class ChatEditors implements vscode.Disposable {
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
     const messages = this.deps.store.messages(chat.sessionID);
-    const ends = this.deps.review ? turnEnds(messages) : new Map<string, TurnEnd>();
+    const ends = this.deps.review
+      ? turnEnds(messages, this.revertBoundary(chat))
+      : new Map<string, TurnEnd>();
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages,
       version: (id) => this.versionOf(chat, ends, id),
@@ -2122,7 +2129,7 @@ export class ChatEditors implements vscode.Disposable {
   /** The webview (re)loaded: everything from the store, then the focus if it was asked for. */
   private init(chat: ChatPanel): void {
     const ends = this.deps.review
-      ? turnEnds(this.deps.store.messages(chat.sessionID))
+      ? turnEnds(this.deps.store.messages(chat.sessionID), this.revertBoundary(chat))
       : new Map<string, TurnEnd>();
     const state = this.viewState(chat, ends);
     chat.tracker.reset(state, (id) => this.versionOf(chat, ends, id));

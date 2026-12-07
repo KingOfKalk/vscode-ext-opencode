@@ -109,7 +109,7 @@ export const ELEMENT_STATES = {
   'chat.tool-show-all': [],
   'chat.tool-error-label': [],
   'chat.tool-error': [],
-  'chat.changes': ['reading', 'ready', 'failed'],
+  'chat.changes': ['reading', 'ready', 'failed', 'reverted'],
   'chat.changes-heading': [],
   'chat.changes-note': ['snapshots-off', 'reading', 'failed', 'more'],
   'chat.changes-list': [],
