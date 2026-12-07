@@ -21,7 +21,7 @@ import {
   utf8Length,
 } from '../../src/review/manager';
 import { REVIEW_KEY, type ReviewStates } from '../../src/review/states';
-import { SessionStore } from '../../src/store/store';
+import { SessionStore, UNKNOWN_TURN } from '../../src/store/store';
 
 let counter = 0;
 const ev = (type: string, data: Json): ApiEvent => {
@@ -1054,6 +1054,12 @@ describe('verification 2 of the review manager', () => {
     time: { created },
   });
   const idle = (id: string, created: number) => ({ id, type: 'idle', time: { created } });
+  const assistant = (id: string, created: number) => ({
+    id,
+    type: 'assistant',
+    time: { created },
+    content: [],
+  });
   const paths = (sessionID: string, turn: string) =>
     manager?.changes(sessionID, turn)?.changes.map((change) => change.path);
 
@@ -1148,11 +1154,15 @@ describe('verification 2 of the review manager', () => {
     startTurn('ses_a', 'msg_u1');
     step('ses_a', ['a.ts']);
     await vi.advanceTimersByTimeAsync(COALESCE_MS);
-    messages.mockResolvedValue([user('msg_u1', 10)]);
     resyncWorking();
     step('ses_a', ['b.ts']);
+    const stepB = `msg_a${String(steps)}`;
     resyncWorking();
     step('ses_a', ['c.ts']);
+    const stepC = `msg_a${String(steps)}`;
+    // The latest page holds the turn's steps: the stretch the second resync set apart is merged
+    // by its step (X3 of #228), not by being the newest.
+    messages.mockResolvedValue([assistant(stepC, 40), assistant(stepB, 30), user('msg_u1', 10)]);
     await vi.advanceTimersByTimeAsync(4 * COALESCE_MS);
     expect([...(store.reviewTurn('ses_a', 'msg_u1')?.paths ?? [])].sort()).toEqual([
       'a.ts',
@@ -1341,5 +1351,222 @@ describe('cutPatch, verification 2', () => {
     const over = cutPatch('x'.repeat(MAX_DIFF_CHARS + 1));
     expect(over.cutLine).toBe(true);
     expect(over.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
+  });
+});
+
+describe('verification 3 of the review manager (X1–X3 of #228)', () => {
+  const resyncWorking = () =>
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  const user = (id: string, created: number) => ({
+    id,
+    type: 'user',
+    text: 'go',
+    time: { created },
+  });
+  const assistant = (id: string, created: number) => ({
+    id,
+    type: 'assistant',
+    time: { created },
+    content: [],
+  });
+  /** A latest page of `count` assistant messages: the user message is on an older page. */
+  const page = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      assistant(`msg_x${String(100 + i)}`, 100 + i),
+    ).reverse();
+  const failingWhole = (failing: (from: string) => boolean) =>
+    fakeClient((_id, query) => {
+      if (query.context === undefined && failing(query.from ?? '')) {
+        throw new OpenCodeError(500, 'ServerError', 'boom', {});
+      }
+      return [diff('a.ts')];
+    });
+
+  it.each([1, 10, 100])(
+    'X1: %i turns without files ending while a whole read keeps failing: no read of it before RETRY_AFTER_MS',
+    async (count) => {
+      const { client, calls } = failingWhole((from) => from === 'msg_u1');
+      const review = managerOf(client);
+      startTurn('ses_a', 'msg_u1');
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      const reads = () => calls.filter((call) => call.query.from === 'msg_u1').length;
+      const first = reads();
+      expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: false });
+      for (let i = 0; i < count; i++) {
+        startTurn('ses_a', `msg_v${String(1000 + i)}`);
+        endTurn('ses_a');
+        await flush();
+      }
+      expect(reads()).toBe(first);
+      // After the throttle the next idle tries it again: one compact and one whole read.
+      await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+      startTurn('ses_a', 'msg_w1');
+      endTurn('ses_a');
+      await flush();
+      expect(reads()).toBe(first + 2);
+    },
+  );
+
+  it.each([0, 1, 100])(
+    'X1: %i cached turns whose whole read fails: two idles read none of them again at once',
+    async (count) => {
+      const { client, calls } = failingWhole((from) => from.startsWith('msg_h'));
+      const review = managerOf(client);
+      for (let i = 0; i < count; i++) review.changes('ses_a', `msg_h${String(1000 + i)}`);
+      await vi.advanceTimersByTimeAsync(100);
+      const before = calls.filter((call) => (call.query.from ?? '').startsWith('msg_h')).length;
+      expect(before).toBe(2 * count);
+      for (const id of ['msg_z1', 'msg_z2']) {
+        startTurn('ses_a', id);
+        endTurn('ses_a');
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(calls.filter((call) => (call.query.from ?? '').startsWith('msg_h'))).toHaveLength(
+        before,
+      );
+    },
+  );
+
+  it('X2: a naming that failed once while the turn ran is tried again: the turn ending within RETRY_AFTER_MS is named', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts'), diff('b.ts'), diff('c.ts')]);
+    const review = managerOf(client);
+    messages.mockRejectedValueOnce(new OpenCodeError(0, 'NetworkError', 'down', {}));
+    messages.mockResolvedValue([user('msg_u1', 10)]);
+    // Connected in the middle of the turn.
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    for (const file of ['a.ts', 'b.ts', 'c.ts']) {
+      step('ses_a', [file]);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toBeUndefined();
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts', 'b.ts', 'c.ts']));
+    // One failed read and one that named it, not one per step.
+    expect(messages).toHaveBeenCalledTimes(2);
+    // A root session reads the named turn whole.
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+  });
+
+  it('X2: while the turn runs, a throttled naming is tried again once the time is up, without more steps', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    messages.mockRejectedValueOnce(new OpenCodeError(0, 'NetworkError', 'down', {}));
+    messages.mockResolvedValue([user('msg_u1', 10)]);
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    step('ses_a', ['b.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(messages).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    expect(messages).toHaveBeenCalledTimes(2);
+    expect(store.runningTurn('ses_a')?.id).toBe('msg_u1');
+  });
+
+  it('X2: an unnamed turn that ended whose naming keeps failing is tried once, not in a loop', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    messages.mockRejectedValue(new OpenCodeError(0, 'NetworkError', 'down', {}));
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+    expect(messages).toHaveBeenCalledTimes(2);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toBeDefined();
+  });
+
+  it('X2: an unnamed turn that ended is named by its step once the history shows it ended', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    messages.mockRejectedValueOnce(new OpenCodeError(0, 'NetworkError', 'down', {}));
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    const stepID = `msg_a${String(steps)}`;
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    endTurn('ses_a');
+    messages.mockResolvedValue([
+      { id: 'msg_i', type: 'idle', time: { created: 30 } },
+      assistant(stepID, 20),
+      user('msg_u1', 10),
+    ]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts']));
+  });
+
+  it('X3: a resynced unnamed turn does not absorb the next turn; a revert to its step drops the next turn', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    // Turn A is long: its user message is not on the latest page.
+    messages.mockResolvedValue(page(50));
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    const stepA = `msg_a${String(steps)}`;
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // The stream was down: A ended and B (msg_u9) began.
+    resyncWorking();
+    await flush();
+    messages.mockResolvedValue([user('msg_u9', 900), ...page(10)]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    // The resync's naming found no step of A on the page: A stays unnamed, and is not named
+    // after B (the newest turn that has not ended).
+    expect(store.reviewTurn('ses_a', 'msg_u9')).toBeUndefined();
+    step('ses_a', ['b.ts']);
+    // B's step goes to a turn of its own, named once the throttle allows.
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS + COALESCE_MS);
+    expect(store.reviewTurn('ses_a', 'msg_u9')?.paths).toEqual(new Set(['b.ts']));
+    expect(store.unnamedTurns('ses_a').map((turn) => [...turn.paths])).toEqual([['a.ts']]);
+    expect(review.changes('ses_a', 'msg_u9')?.changes.map((change) => change.path)).toEqual([
+      'a.ts',
+    ]);
+    endTurn('ses_a');
+    await flush();
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: stepA }));
+    expect(store.reviewTurn('ses_a', 'msg_u9')).toBeUndefined();
+    expect(review.cacheSize.turns).toBe(0);
+  });
+
+  it('X3: a turn set apart is merged into the named turn only when its step is on the page', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    messages.mockResolvedValue(page(50));
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    const stepA = `msg_a${String(steps)}`;
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    resyncWorking();
+    await flush();
+    // The same turn went on: its step and its user message are on the page.
+    messages.mockResolvedValue([assistant(stepA, 20), user('msg_u1', 10)]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    step('ses_a', ['b.ts']);
+    await vi.advanceTimersByTimeAsync(2 * COALESCE_MS);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts', 'b.ts']));
+    expect(store.unnamedTurns('ses_a')).toEqual([]);
+  });
+
+  it('X3: the webview cannot name an unnamed turn', () => {
+    const { client } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    resyncWorking();
+    step('ses_a', ['b.ts']);
+    for (const turn of store.unnamedTurns('ses_a')) {
+      expect(review.changes('ses_a', turn.id)).toBeUndefined();
+      expect(review.hasChange('ses_a', turn.id, 'a.ts')).toBe(false);
+    }
+    expect(review.hasChange('ses_a', '\u0000anything', 'a.ts')).toBe(false);
   });
 });

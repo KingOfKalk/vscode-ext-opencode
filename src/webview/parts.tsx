@@ -11,6 +11,7 @@
 import { Component, type ComponentChildren } from 'preact';
 import {
   type ChatStrings,
+  type DiffView,
   type RevertStrings,
   type ViewMessage,
   type ViewPart,
@@ -21,12 +22,14 @@ import {
   type WebviewAction,
 } from '../chat/protocol';
 import type { TurnMetrics } from '../chat/metrics';
+import { blockKey, domId } from './blocks';
+import { ChangesBlock } from './changes';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
 import * as fmt from './format';
-import { format } from './state';
+import { type DiffEntry, format } from './state';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
 export const OUTPUT_LINES = 200;
@@ -56,6 +59,17 @@ export interface PartsContext {
   resolvePaths?: (message: ViewMessage) => void;
   /** Counts the turns that ended: a message on screen asks again after each (SPEC-CHAT-12). */
   turnsEnded?: number;
+  /** The diffs asked for and their answers (SPEC-CHG-03, issue 228), by `diffKey`. */
+  diffs?: ReadonlyMap<string, DiffEntry>;
+  /** The change rows that show the whole file in place of the compact diff (`toggleWhole`). */
+  whole?: ReadonlySet<string>;
+  /**
+   * Asks the host for the diff of a change on screen, if the newest query of it is not for this
+   * `print` (its kind and counts) already; without it no row opens a diff.
+   */
+  askDiff?: (turn: string, path: string, view: DiffView, print: string) => void;
+  /** A diff left the screen: its patch goes (`ChatState.dropDiff`). */
+  dropDiff?: (turn: string, path: string, view: DiffView) => void;
   /**
    * The revert (SPEC-CHG-07): its strings, without which no user message has a revert button; the
    * boundary of a staged revert, from which on the messages are dimmed; whether a revert or its
@@ -114,14 +128,7 @@ const TOOL_DOTS: Record<ViewTool['status'], DotState> = {
   interrupted: 'interrupted',
 };
 
-/** The key of a block, for `toggleBlock` and `showAll`: unique in the session. */
-export const blockKey = (messageID: string, kind: string, id: string | number): string =>
-  `${messageID}/${kind}/${String(id)}`;
-
-/** An element ID (the `id` attribute) for `aria-controls`, from a block key. */
-const domId = (key: string): string =>
-  // Every other character as `_<code point>_`, `_` too: two keys never get the same ID.
-  `oc-block-${key.replace(/[^A-Za-z0-9-]/gu, (char) => `_${(char.codePointAt(0) ?? 0).toString(16)}_`)}`;
+export { blockKey };
 
 /** The button of a block: chevron, then what it shows; `aria-expanded` and the key. */
 function Disclosure({
@@ -732,6 +739,10 @@ export class MessageView extends Component<MessageViewProps> {
               })
             }
           />
+        )}
+        {/* SPEC-CHG-02 (issue 228): the files the turn changed, by the footer of its answer. */}
+        {message.changes && (
+          <ChangesBlock messageID={message.id} changes={message.changes} context={context} />
         )}
       </article>
     );

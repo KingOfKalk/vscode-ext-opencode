@@ -245,6 +245,10 @@ export const mock = {
   findFilesCalls: [] as { include: string; exclude: unknown; max?: number }[],
   /** The folders `workspace.fs.stat` knows by their path; anything else is a file. */
   directories: new Set<string>(),
+  /** The sizes `workspace.fs.stat` gives by path (#228); anything else is 0 bytes. */
+  sizes: new Map<string, number>(),
+  /** The paths `workspace.fs.stat` was asked for, in order (#228). */
+  statted: [] as string[],
   /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
   gitIgnored: undefined as Set<string> | undefined,
   /** The Git extension finds no repository for any path (#169: not opened yet). */
@@ -295,6 +299,8 @@ export const mock = {
     mock.findFilesCalls = [];
     mock.watchers = [];
     mock.directories.clear();
+    mock.sizes.clear();
+    mock.statted.length = 0;
     mock.gitIgnored = undefined;
     mock.gitHangs = false;
     mock.gitNoRepository = false;
@@ -590,10 +596,13 @@ export const workspace = {
     return Promise.resolve(mock.files.slice(0, max));
   },
   fs: {
-    stat: (uri: Uri) =>
-      Promise.resolve({
+    stat: (uri: Uri) => {
+      mock.statted.push(uri.fsPath);
+      return Promise.resolve({
         type: mock.directories.has(uri.fsPath) ? FileType.Directory : FileType.File,
-      }),
+        size: mock.sizes.get(uri.fsPath) ?? 0,
+      });
+    },
   },
 };
 

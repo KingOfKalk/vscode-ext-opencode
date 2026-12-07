@@ -15,8 +15,12 @@
 //   files, so nothing in the list is older than the list.
 // - Once a session is idle, every cached turn of it that is not final is read again (a turn a
 //   resync closed, a turn asked for while it ran). A failed read, a whole read that failed after a
-//   good compact one, and the naming of an unnamed turn are tried again after `RETRY_AFTER_MS`,
-//   never in a loop with a view that asks on every change.
+//   good compact one (also at idle, X1 of #228), and the naming of an unnamed turn are tried again
+//   after `RETRY_AFTER_MS`, never in a loop with a view that asks on every change.
+// - An unnamed turn is named from the latest page of the history: by one of its steps, else (the
+//   newest, unless a resync closed it) as the newest turn that has not ended. A turn a resync
+//   closed is set apart from the next step's turn and merged only by its steps (X3 of #228); an
+//   unnamed turn that ended is named once more after the throttle (X2 of #228).
 // - The cache is bounded: at most `MAX_CACHED_TURNS` turns and `MAX_CACHED_CHARS` characters of
 //   patches, the least recently used go first (their reads are aborted) and are read again when
 //   asked for, also by a diff query or review states. The list of a turn is built once per read.
@@ -65,6 +69,7 @@ import {
   type CommittedRevert,
   type IndexedTurn,
   isBefore,
+  isUnnamed,
   type StoreChange,
   UNKNOWN_TURN,
 } from '../store/state';
@@ -148,9 +153,10 @@ export interface ReviewStore {
   reviewTurns(sessionID: string): readonly IndexedTurn[];
   reviewTurn(sessionID: string, turnID: string): IndexedTurn | undefined;
   runningTurn(sessionID: string): IndexedTurn | undefined;
+  unnamedTurns(sessionID: string): readonly IndexedTurn[];
   snapshots(sessionID: string): boolean | undefined;
   isOpen(sessionID: string): boolean;
-  nameTurn(sessionID: string, turnID: string): void;
+  nameTurn(sessionID: string, turnID: string, unnamed?: string): void;
   onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
 }
 
@@ -348,6 +354,8 @@ export class ReviewManager {
   private readonly waiting: (() => void)[] = [];
   /** When naming a session's unnamed turn last failed: tried again after `RETRY_AFTER_MS`. */
   private readonly namingFailedAt = new Map<string, number>();
+  /** The naming of a session's unnamed turn that ended, waiting for `RETRY_AFTER_MS` (X2 of #228). */
+  private readonly namingTimers = new Map<string, unknown>();
 
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
@@ -367,6 +375,8 @@ export class ReviewManager {
       if (live.timer !== undefined) this.timers.clear(live.timer);
     }
     this.live.clear();
+    for (const timer of this.namingTimers.values()) this.timers.clear(timer);
+    this.namingTimers.clear();
     for (const [key, entry] of [...this.entries]) this.drop(key, entry);
     // Reads waiting for a slot end now: their entries are gone.
     const waiting = this.waiting.splice(0);
@@ -394,7 +404,7 @@ export class ReviewManager {
    * stale, or it failed a while ago. Undefined for a session the store does not know.
    */
   changes(sessionID: string, turn: string): TurnChanges | undefined {
-    if (this.disposed || !this.deps.store.session(sessionID) || turn === UNKNOWN_TURN) {
+    if (this.disposed || !this.deps.store.session(sessionID) || isUnnamed(turn)) {
       return undefined;
     }
     const entry = this.entries.get(keyOf(sessionID, turn));
@@ -458,7 +468,7 @@ export class ReviewManager {
    * the webview is ever read.
    */
   hasChange(sessionID: string, turn: string, path: string): boolean {
-    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+    if (this.disposed || isUnnamed(turn) || !this.deps.store.session(sessionID)) {
       return false;
     }
     const entry = this.entries.get(keyOf(sessionID, turn));
@@ -548,7 +558,7 @@ export class ReviewManager {
    * turn's.
    */
   private async loaded(sessionID: string, turn: string): Promise<Entry | undefined> {
-    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+    if (this.disposed || isUnnamed(turn) || !this.deps.store.session(sessionID)) {
       return undefined;
     }
     let entry = this.entries.get(keyOf(sessionID, turn));
@@ -1023,8 +1033,10 @@ export class ReviewManager {
     const eager = this.eager(sessionID);
     for (const entry of [...this.entries.values()]) {
       if (entry.sessionID !== sessionID || entry.final || entry === finished) continue;
-      // A failed or unavailable read has its own retry.
+      // A failed or unavailable read has its own retry, and so has a whole read that failed after
+      // a good compact one: not before `RETRY_AFTER_MS` (X1 of #228).
       if (entry.state === 'failed' || entry.state === 'unavailable') continue;
+      if (entry.wholeFailed && !this.retry(entry)) continue;
       entry.stale = true;
       if (eager) void this.ensure(entry);
     }
@@ -1033,6 +1045,9 @@ export class ReviewManager {
   private dropSession(sessionID: string): void {
     this.metadataSeen.delete(sessionID);
     this.namingFailedAt.delete(sessionID);
+    const naming = this.namingTimers.get(sessionID);
+    if (naming !== undefined) this.timers.clear(naming);
+    this.namingTimers.delete(sessionID);
     const live = this.live.get(sessionID);
     if (live?.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
@@ -1058,24 +1073,23 @@ export class ReviewManager {
   private async readLive(sessionID: string): Promise<void> {
     const live = this.live.get(sessionID);
     if (!live || this.disposed) return;
-    let turn = live.turn;
-    if (turn === UNKNOWN_TURN) {
+    if (live.turn === UNKNOWN_TURN) {
       // One history read per `RETRY_AFTER_MS` while the turn has no name (its user message is not
-      // on the latest page), not one per step (N1 of verification 2).
-      const failedAt = this.namingFailedAt.get(sessionID);
-      if (failedAt !== undefined && this.now() - failedAt < RETRY_AFTER_MS) return;
-      const named = await this.nameRunningTurn(sessionID);
-      if (this.disposed || !this.deps.store.session(sessionID)) return;
-      if (named === undefined) {
-        this.namingFailedAt.set(sessionID, this.now());
+      // on the latest page), not one per step (N1 of verification 2). A throttled read is tried
+      // again once the time is up, while the turn runs (X2 of #228).
+      const wait = this.namingWait(sessionID);
+      if (wait > 0) {
+        live.timer ??= this.timers.set(() => {
+          live.timer = undefined;
+          void this.readLive(sessionID);
+        }, wait);
         return;
       }
-      this.namingFailedAt.delete(sessionID);
-      if (this.live.get(sessionID) !== live) return;
-      live.turn = named;
-      turn = named;
-      this.deps.store.nameTurn(sessionID, named);
+      await this.nameTurns(sessionID);
+      if (this.disposed || !this.deps.store.session(sessionID)) return;
+      if (this.live.get(sessionID) !== live || live.turn === UNKNOWN_TURN) return;
     }
+    const turn = live.turn;
     if (!this.eager(sessionID)) {
       // Named only: the turn is read when asked for.
       this.live.delete(sessionID);
@@ -1087,13 +1101,23 @@ export class ReviewManager {
     await this.ensure(entry);
   }
 
+  /** How long naming must wait after it last failed (ms); 0: it may run now. */
+  private namingWait(sessionID: string): number {
+    const failedAt = this.namingFailedAt.get(sessionID);
+    return failedAt === undefined ? 0 : Math.max(0, failedAt + RETRY_AFTER_MS - this.now());
+  }
+
   /** The turn ended: one more compact read, and the whole files; returns the entry it reads. */
   private finish(sessionID: string): Entry | undefined {
     const live = this.live.get(sessionID);
     if (!live) return undefined;
     if (live.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
-    if (live.turn === UNKNOWN_TURN || !this.eager(sessionID)) return undefined;
+    if (live.turn === UNKNOWN_TURN) {
+      this.nameEnded(sessionID);
+      return undefined;
+    }
+    if (!this.eager(sessionID)) return undefined;
     const entry = this.entryOf(sessionID, live.turn);
     entry.final = false;
     entry.stale = true;
@@ -1102,22 +1126,97 @@ export class ReviewManager {
   }
 
   /**
-   * The user message of a running turn the extension saw only in the middle (it connected then,
-   * or a resync found the session working): the latest page of the history names it.
+   * An unnamed turn ended (X2 of #228): naming is tried once more, when the throttle allows, so
+   * that a turn whose naming failed once does not stay unnamed for good. Once named, a root or an
+   * open session reads it; a failure leaves it to the next naming (another unnamed turn).
    */
-  private async nameRunningTurn(sessionID: string): Promise<string | undefined> {
+  private nameEnded(sessionID: string): void {
+    const pending = this.namingTimers.get(sessionID);
+    if (pending !== undefined) this.timers.clear(pending);
+    this.namingTimers.set(
+      sessionID,
+      this.timers.set(() => {
+        this.namingTimers.delete(sessionID);
+        void (async () => {
+          const named = await this.nameTurns(sessionID);
+          if (named === undefined || this.disposed || !this.eager(sessionID)) return;
+          // A turn named while it runs again is the live read's.
+          if (this.live.has(sessionID) || !this.deps.store.reviewTurn(sessionID, named)) return;
+          const entry = this.entryOf(sessionID, named);
+          entry.indexed = true;
+          entry.final = false;
+          entry.stale = true;
+          await this.ensure(entry);
+        })();
+      }, this.namingWait(sessionID)),
+    );
+  }
+
+  /**
+   * Names the session's unnamed turns from the latest page of its history (it connected in the
+   * middle of a turn, or a resync found the session working), in one read:
+   * - a turn whose step is on the page is that step's turn (X3 of #228): a turn set apart is
+   *   named only so, and merged only into the turn its steps belong to;
+   * - else `UNKNOWN_TURN`, if it is the newest turn of the index and no resync closed it, is the
+   *   newest turn of the page that has not ended.
+   * Returns the name `UNKNOWN_TURN` got, if any; a failed read, or no name for it, is remembered
+   * (`namingFailedAt`) and tried again after `RETRY_AFTER_MS`.
+   */
+  private async nameTurns(sessionID: string): Promise<string | undefined> {
+    const { store } = this.deps;
     const client = this.deps.client();
-    if (!client) return undefined;
+    const unnamed = store.unnamedTurns(sessionID);
+    if (!client || unnamed.length === 0) return undefined;
+    let history: HistoryTurn[];
     try {
-      const turns = turnsOf(historyOf(await client.messages(sessionID)));
-      return turns.findLast((turn) => !turn.synthetic && !turn.ended)?.id;
+      history = turnsOf(historyOf(await client.messages(sessionID)));
     } catch (error) {
       this.deps.log.debug(
         `Could not name the running turn of session ${sessionID}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      this.namingFailedAt.set(sessionID, this.now());
       return undefined;
     }
+    if (this.disposed || !store.session(sessionID)) return undefined;
+    const turnOf = new Map<string, string>();
+    for (const turn of history) {
+      if (turn.synthetic) continue;
+      for (const message of turn.messages) turnOf.set(message, turn.id);
+    }
+    let named: string | undefined;
+    for (const turn of unnamed) {
+      const id = turn.id;
+      // Named, replaced or gone while the history was read.
+      if (store.reviewTurn(sessionID, id) !== turn) continue;
+      let name: string | undefined;
+      for (const step of turn.steps) {
+        name = turnOf.get(step);
+        if (name !== undefined) break;
+      }
+      // Without a step on the page, only the newest unnamed turn is named after the newest turn
+      // that has not ended, and not one a resync closed: the session may have begun another turn
+      // while the stream was down (X3 of #228).
+      if (
+        name === undefined &&
+        id === UNKNOWN_TURN &&
+        turn.resynced !== true &&
+        store.reviewTurns(sessionID).at(-1) === turn
+      ) {
+        name = history.findLast((candidate) => !candidate.synthetic && !candidate.ended)?.id;
+      }
+      if (name === undefined) continue;
+      if (id === UNKNOWN_TURN) {
+        named = name;
+        // The live read follows the turn under its name, so that the store's change does not end it.
+        const live = this.live.get(sessionID);
+        if (live?.turn === UNKNOWN_TURN) live.turn = name;
+      }
+      store.nameTurn(sessionID, name, id);
+    }
+    if (named === undefined) this.namingFailedAt.set(sessionID, this.now());
+    else this.namingFailedAt.delete(sessionID);
+    return named;
   }
 }

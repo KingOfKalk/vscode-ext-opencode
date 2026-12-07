@@ -18,6 +18,11 @@ import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
 import {
   CLIENT_SLASH_COMMANDS,
+  CHANGED_FILES,
+  changedFile,
+  changesTurn,
+  CONFIG_DIFF,
+  configDiff,
   CONTEXT_CHIPS,
   expandTools,
   hostCommand,
@@ -1590,4 +1595,100 @@ export const QUEUE_QUESTION: Step[] = [
       await expect(page.locator('[data-oc-id="chat.queue-send-all"]')).toBeFocused();
     },
   },
+];
+
+/** Switches the open diff of row `which` between the whole file and the compact diff. */
+async function toggleWhole(page: Page, which = 0): Promise<void> {
+  const button = page.locator('[data-oc-id="chat.diff-whole-toggle"]').nth(which);
+  const block = await button.getAttribute('data-block');
+  if (block === null) throw new Error('no diff to switch');
+  await page.evaluate(
+    (data) => {
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    },
+    { type: 'run', protocol: PROTOCOL, action: 'toggleWhole', block } satisfies HostMessage,
+  );
+}
+
+/** The changed files of an answer (SPEC-CHG-02, #228): every kind of row, one open, its compact diff. */
+export const CHANGES: Step[] = [
+  send('five changed files of every kind', init({ messages: changesTurn(CHANGED_FILES) })),
+  { label: 'the first row opened', act: (page) => expand(page, 'chat.change-toggle') },
+  send('its compact diff came', configDiff(0, 'compact')),
+];
+
+/** Rows 4 to 50 of a list of changed files are left out of the picture: Show all fits in it. */
+export const FEW_CHANGES =
+  '[data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';
+
+/**
+ * The notes of a block: its files still being read, a failed read, no snapshots (SPEC-CHG-02); and
+ * a block a staged revert took back (SPEC-CHG-07).
+ */
+export const CHANGES_NOTES: Step[] = [
+  send(
+    'reading, failed, without snapshots and reverted',
+    init({
+      messages: [
+        user('msg_n1', 'Look around.'),
+        {
+          ...assistant('msg_n2', [text('Reading.')]),
+          changes: { turn: 'msg_n1', state: 'loading', files: [] },
+        },
+        user('msg_n3', 'Try again.'),
+        {
+          ...assistant('msg_n4', [text('Done.')]),
+          changes: { turn: 'msg_n3', state: 'failed', files: [changedFile('README.md')] },
+        },
+        user('msg_n5', 'Outside Git.'),
+        {
+          ...assistant('msg_n6', [text('Done.')]),
+          changes: { turn: 'msg_n5', state: 'snapshotsOff', files: [] },
+        },
+        user('msg_n7', 'Rename the helper.'),
+        {
+          ...assistant('msg_n8', [text('Renamed.')]),
+          changes: {
+            turn: 'msg_n7',
+            state: 'ready',
+            files: [changedFile('src/helper.ts')],
+            reverted: true,
+          },
+        },
+      ],
+    }),
+  ),
+];
+
+/** The whole file, cut, the note of a diff whose change went, 55 files with Show all (SPEC-CHG-03). */
+export const CHANGES_DIFF: Step[] = [
+  send(
+    'a turn of 55 files, 3 more not listed',
+    init({
+      messages: changesTurn(
+        [
+          changedFile('src/build/config.ts'),
+          changedFile('src/gone.ts'),
+          ...Array.from({ length: 53 }, (_, index) => changedFile(`src/f${String(index)}.ts`)),
+        ],
+        { moreChanges: 3 },
+      ),
+    }),
+  ),
+  { label: 'the config row opened', act: (page) => expand(page, 'chat.change-toggle', 0) },
+  { label: 'switched to the whole file', act: (page) => toggleWhole(page) },
+  send('the whole file came, cut', {
+    ...configDiff(1, 'whole', `${CONFIG_DIFF}\\ No newline at end of file\n`),
+    moreLines: 120,
+  } as HostMessage),
+  { label: 'a row whose change went', act: (page) => expand(page, 'chat.change-toggle', 1) },
+  send('the host no longer has it', {
+    type: 'diff',
+    protocol: PROTOCOL,
+    seq: 2,
+    turn: 'msg_c1',
+    path: 'src/gone.ts',
+    view: 'compact',
+    reason: 'gone',
+  }),
 ];

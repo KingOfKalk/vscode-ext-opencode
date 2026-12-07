@@ -3,7 +3,7 @@
 // (`ChatStrings.metrics`). Pure: no DOM. An unusable input (not a number, a date out of range, a
 // language `Intl` does not know) gives a fallback or an empty text, never an exception: the
 // numbers come from OpenCode.
-import type { MetricsStrings } from '../chat/protocol';
+import type { ChangesStrings, MetricsStrings } from '../chat/protocol';
 
 /**
  * `Intl.DateTimeFormat` objects are costly to make: one per language and kind. A language `Intl`
@@ -177,4 +177,26 @@ export function percent(used: number, limit: number, strings: MetricsStrings, la
   return share > MAX_PERCENT
     ? `>${fill(strings.percent, plain(MAX_PERCENT, language, 0))}`
     : fill(strings.percent, plain(share, language, 0));
+}
+
+/**
+ * A file size (FR-CHG-18, issue 228): "512 B" below a kibibyte, else one decimal in KB, MB or GB of
+ * 1,024: "1.2 KB", "2.0 MB". Negative or unusable gives "0 B".
+ */
+export function fileSize(bytes: number, strings: ChangesStrings, language: string): string {
+  const value = Number.isFinite(bytes) ? Math.max(0, Math.round(bytes)) : 0;
+  if (value < 1024) return fill(strings.bytes, plain(value, language, 0));
+  const units = [strings.kilobytes, strings.megabytes, strings.gigabytes];
+  let scaled = value / 1024;
+  let unit = 0;
+  // 1,023.96 KB is "1024.0 KB" rounded: it is "1.0 MB".
+  while (Math.round(scaled * 10) / 10 >= 1024 && unit < units.length - 1) {
+    scaled /= 1024;
+    unit++;
+  }
+  const text =
+    number(language, 'size', { minimumFractionDigits: 1, maximumFractionDigits: 1 })?.format(
+      scaled,
+    ) ?? scaled.toFixed(1);
+  return fill(units[unit] ?? strings.gigabytes, text);
 }

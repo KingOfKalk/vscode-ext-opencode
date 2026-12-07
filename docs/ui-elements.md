@@ -236,6 +236,51 @@ The clock time of a step and the status row of an answer (FR-CHAT-23, SPEC-CHAT-
 | `chat.metrics-value` | Metrics value | metrics row | the model or models, the token counts in full, the cost, the times | – |
 | `chat.metrics-steps` | Metrics steps | metrics details | how many steps the answer has: "1 answer step", "3 answer steps" | – |
 
+### Changed files
+
+The files a turn changed, under the last message of its answer, below its status row (SPEC-CHG-02, FR-CHG-01, -18; #228). The heading counts the turn's files; one row per file: the path (the folder gives way first, with an ellipsis, so the file's name stays), what happened to it, `+a −r` and the review state; 50 rows, then "Show all N files" (up to 1,000; past that a note points to the session's changes). A text change opens into its diff like a tool call opens; a binary file, a deleted one and one past `opencode.diff.maxTextSizeKB` show their kind and size instead and open nothing. The diff (SPEC-CHG-03) shows the line numbers of both sides, a +/− glyph and VS Code's diff colours; "Whole file" switches it to the whole file (removed lines struck through) and "Compact diff" back. Where OpenCode keeps no snapshots, one note stands in the block's place. Paths and diff lines are untrusted text: hidden characters show as escapes (`chat.permission-escape`).
+
+![The changed files of an answer: one row open with its compact diff, binary, deleted and too large rows, and the review states](ui/changes.png)
+
+![A diff in the whole-file view, cut, and the note of a diff whose change went; a turn of 55 files with Show all](ui/changes-diff.png)
+
+![The notes of a block: its files still being read, a read that failed, and no snapshots; a block a staged revert took back, dimmed](ui/changes-notes.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.changes` | Changed files | assistant message, the last of an answer, below its status row | the files the turn changed, a region named by its heading; `reading` until the first read of the turn came, `failed` when it could not be read (rows of an earlier read stay) | `reading`, `ready`, `failed`, `reverted`: a staged revert took the turn back (its answer is from the boundary on, SPEC-CHG-07): the heading says ", reverted", the heading and paths are dimmed by colour, an open diff's box is dashed |
+| `chat.changes-heading` | Changed files heading | changed files | "Changed files (n)": the turn's files, also those past the list | – |
+| `chat.changes-note` | Changed files note | changed files, or in its place | "Reading the changed files...", "The changed files could not be read.", "N more files are not listed here. …" (past 1,000 files), or in place of the block "Changes are not tracked here: …" (no snapshots, F4) | `snapshots-off`, `reading`, `failed`, `more` |
+| `chat.changes-list` | Changed files list | changed files | one row per file, in OpenCode's path order | – |
+| `chat.changes-show-all` | Show all files | below the first 50 rows | "Show all N files": runs `opencode.chat.showAll` | – |
+| `chat.change` | Changed file | changed files list | one file; the state is its kind | `added`, `modified`, `deleted` |
+| `chat.change-toggle` | Changed file button | changed file with a text diff | the row; opens or closes its diff: runs `opencode.chat.toggleBlock`. Its name is `chat.change-spoken`, the row in words: "src/a.ts, modified, 3 lines added, 1 removed, Not reviewed" | `expanded` |
+| `chat.change-row` | Changed file row | changed file without a diff (binary, deleted, too large) | the same row as text, with room where the chevron would be | – |
+| `chat.change-spoken` | Changed file for screen readers | changed file button or row | the row in words: "img/logo.png, added, binary, 2.0 MB, Not reviewed"; visually hidden. The path and the end of the row are hidden from screen readers | – |
+| `chat.change-shown` | Changed file as shown | changed file row | what the row shows, hidden from screen readers (they read `chat.change-spoken`) | – |
+| `chat.change-path` | Path | changed file button or row | the path relative to the Git root; the whole path is its hover text | – |
+| `chat.change-folder` | Folder | path | the folder with its last slash; cut with an ellipsis first | – |
+| `chat.change-name` | File name | path | the file's name | – |
+| `chat.change-meta` | End of the row | changed file button or row | kind, binary or too large, size, line counts and state, right-aligned, a "·" between them | – |
+| `chat.change-kind` | Kind | end of the row | "added", "modified" or "deleted" | `added`, `modified`, `deleted` |
+| `chat.change-note` | Why no diff | end of the row | "binary" or "too large for a diff" (FR-CHG-18) | – |
+| `chat.change-size` | Size | end of the row | the size of a file without a diff: "2.0 MB" (`workspace.fs.stat` for a binary file in a workspace folder; the old side for a deleted one) | – |
+| `chat.change-lines` | Line counts | end of the row | the lines added and removed; none for a binary file | – |
+| `chat.change-added` | Lines added | line counts | "+3" | – |
+| `chat.change-removed` | Lines removed | line counts | "−1" | – |
+| `chat.change-state` | Review state | end of the row | "Not reviewed", "Accepted" or "Discarded" (SPEC-CHG-05) | `unreviewed`, `accepted`, `discarded` |
+| `chat.diff` | Diff | open changed file | the diff of one file; the state is the view shown, or why there is none: `reading` until the host's answer came; `truncated`: the whole file was past OpenCode's cap, the compact diff stands in | `reading`, `compact`, `whole`, `binary`, `too-large`, `truncated`, `gone`, `failed` |
+| `chat.diff-bar` | Diff bar | diff | the buttons above the lines | – |
+| `chat.diff-whole-toggle` | Whole file | diff bar | "Whole file", in the whole view "Compact diff": runs `opencode.review.toggleWhole` | – |
+| `chat.diff-note` | Diff note | diff | "Loading the diff...", why there is no diff or not the one asked for, "N more lines are not shown." (cut at 5,000 lines or 1 MiB), "The last line is cut." | – |
+| `chat.diff-lines` | Diff lines | diff | the lines, a group named "Diff of <path>"; scrolls past about 25 lines and to the side, and takes the focus for the arrow keys | – |
+| `chat.diff-line` | Diff line | diff lines | one line of the patch: added, removed, context, a hunk header, or "No newline at end of file" | `added`, `removed`, `context`, `hunk`, `no-newline` |
+| `chat.diff-number` | Line number | diff line | the number in the old file, then in the new one; hidden from screen readers and not copied | – |
+| `chat.diff-glyph` | Glyph | diff line | "+" or "−"; hidden from screen readers and not copied | – |
+| `chat.diff-text` | Line text | diff line | the line, as `ins`, `del` or text; removed lines are struck through in the whole view | – |
+| `chat.diff-spoken` | Line for screen readers | line text | "added line 12: ", "removed line 9: ", "line 4: "; visually hidden and not copied | – |
+| `chat.diff-hunk-text` | Hunk header | diff line | "@@ -1,3 +1,3 @@" or "No newline at end of file" | – |
+
 ### Unknown content and notes
 
 What ends or interrupts a step.
@@ -789,6 +834,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.copyCode` | OpenCode: Copy Code | Command Palette in a chat editor, Copy of a code block | copies a code block; from the Command Palette the one with the focus, else the last | – |
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
+| `command.opencode.review.toggleWhole` | OpenCode: Switch Between Whole File and Compact Diff | Command Palette in a chat editor, Whole file | switches an open diff under an answer between the whole file and the compact diff (SPEC-CHG-03); from the Command Palette the one with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
 | `command.opencode.chat.openFile` | OpenCode: Open File Link | Command Palette in a chat editor, file links of answers and tool rows | opens the file of a file link beside the chat editor, if the host finds it in a workspace folder again; from the Command Palette the file link with the focus (SPEC-CHAT-12) | – |
 | `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor; while the session works it goes to the queue, and while messages are held the queue asks first (SPEC-CHAT-05, -07) | – |

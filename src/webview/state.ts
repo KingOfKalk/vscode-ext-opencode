@@ -6,9 +6,14 @@ import {
   type ChatStrings,
   type ContextItem,
   type ContextStrings,
+  type DiffMessage,
+  type DiffQueryMessage,
+  type DiffReason,
+  type DiffView,
   type HeldChoice,
   type HostMessage,
   MAX_CONTEXT_ITEMS,
+  MAX_DIFF_CHARS,
   MAX_FEEDBACK_LENGTH,
   MAX_MENTION_DESCRIPTION_LENGTH,
   MAX_MENTION_KEY_LENGTH,
@@ -37,6 +42,56 @@ import {
 import { NOT_RECALLING, type Recall } from './input/recall';
 import { type ModelsAnswer, modelsAnswerOf } from './models';
 import { fingerprint, messageCandidates } from './paths';
+
+/** The diff of a change asked for (SPEC-CHG-03, issue 228): its newest query, and the answer to it once it came. */
+export interface DiffEntry {
+  seq: number;
+  /** The change as it was when asked (its kind and counts): a change that changed again asks anew. */
+  print: string;
+  answer?: DiffAnswer;
+}
+
+/** What a `diff` answer holds, checked. */
+export type DiffAnswer = Pick<DiffMessage, 'view' | 'patch' | 'moreLines' | 'cutLine' | 'reason'>;
+
+/**
+ * The diffs kept at most: each holds up to 1 MiB of patch, the least recently asked go first. Only
+ * the diffs of open rows on screen are kept (`dropDiff`); this is the backstop.
+ */
+export const MAX_KEPT_DIFFS = 50;
+
+/** The key of a change's diff in one view. */
+export const diffKey = (turn: string, path: string, view: DiffView): string =>
+  JSON.stringify([turn, path, view]);
+
+const DIFF_VIEWS: ReadonlySet<string> = new Set<DiffView>(['compact', 'whole']);
+const DIFF_REASONS: ReadonlySet<string> = new Set<DiffReason>([
+  'binary',
+  'tooLarge',
+  'truncated',
+  'gone',
+  'failed',
+]);
+
+/** A `diff` of the host as far as it is one: undefined for anything else. */
+export function diffOf(
+  value: unknown,
+): { seq: number; turn: string; path: string; answer: DiffAnswer } | undefined {
+  if (!isRecord(value)) return undefined;
+  const { seq, turn, path, view, patch, moreLines, cutLine, reason } = value;
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return undefined;
+  if (typeof turn !== 'string' || typeof path !== 'string') return undefined;
+  if (typeof view !== 'string' || !DIFF_VIEWS.has(view)) return undefined;
+  const answer: DiffAnswer = { view: view as DiffView };
+  // A patch past the cap is cut here too: the host never sends one, a bug must not hang the page.
+  if (typeof patch === 'string') answer.patch = patch.slice(0, MAX_DIFF_CHARS);
+  if (typeof moreLines === 'number' && Number.isSafeInteger(moreLines) && moreLines > 0) {
+    answer.moreLines = moreLines;
+  }
+  if (cutLine === true) answer.cutLine = true;
+  if (typeof reason === 'string' && DIFF_REASONS.has(reason)) answer.reason = reason as DiffReason;
+  return { seq, turn, path, answer };
+}
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -330,6 +385,15 @@ export class ChatState {
   readonly turnsEnded = signal(0);
   /** What each message asked last (`pathsRequest`): the turn and a fingerprint of its candidates. */
   private readonly askedPaths = new Map<string, { turn: number; print: string }>();
+  /**
+   * The diffs of changes asked for (SPEC-CHG-03, issue 228), by `diffKey`: at most `MAX_KEPT_DIFFS`, the
+   * least recently asked first. A row that opens again asks again.
+   */
+  readonly diffs = signal<ReadonlyMap<string, DiffEntry>>(new Map());
+  /** The number of the next diff query: rising, from 0 on every (re)load. */
+  diffSeq = 0;
+  /** The change rows that show the whole file in place of the compact diff (`toggleWhole`). */
+  readonly whole = signal<ReadonlySet<string>>(new Set());
 
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
@@ -441,6 +505,52 @@ export class ChatState {
     this.expanded.value = new Map(this.expanded.value).set(block, open);
   }
 
+  /**
+   * The `diffQuery` to post for a change on screen (SPEC-CHG-03, issue 228), or undefined if its newest
+   * query is for the change as it is (`print`: its kind and counts) already.
+   */
+  diffQuery(
+    turn: string,
+    path: string,
+    view: DiffView,
+    print: string,
+  ): DiffQueryMessage | undefined {
+    const sessionID = this.sessionID.peek();
+    if (sessionID === undefined) return undefined;
+    const key = diffKey(turn, path, view);
+    const before = this.diffs.peek().get(key);
+    // Asked already: nothing changes, so a render that asks again changes nothing either.
+    if (before?.print === print) return undefined;
+    const diffs = new Map(this.diffs.peek());
+    const seq = this.diffSeq++;
+    diffs.delete(key);
+    // The answer to the query before stays until the new one comes, so the diff does not flicker.
+    diffs.set(key, before?.answer ? { seq, print, answer: before.answer } : { seq, print });
+    while (diffs.size > MAX_KEPT_DIFFS) {
+      const oldest = diffs.keys().next().value;
+      if (oldest === undefined) break;
+      diffs.delete(oldest);
+    }
+    this.diffs.value = diffs;
+    return { type: 'diffQuery', sessionID, turn, path, view, seq };
+  }
+
+  /** A diff left the screen (its row closed, switched view, or scrolled away): it is asked for again. */
+  dropDiff(turn: string, path: string, view: DiffView): void {
+    const key = diffKey(turn, path, view);
+    if (!this.diffs.peek().has(key)) return;
+    const diffs = new Map(this.diffs.peek());
+    diffs.delete(key);
+    this.diffs.value = diffs;
+  }
+
+  /** Switches a change row between the whole file and the compact diff (`toggleWhole`). */
+  toggleWhole(block: string): void {
+    const whole = new Set(this.whole.value);
+    if (!whole.delete(block)) whole.add(block);
+    this.whole.value = whole;
+  }
+
   /** Shows the whole output of a tool block. */
   showAllOf(block: string): void {
     if (this.showAll.value.has(block)) return;
@@ -470,6 +580,8 @@ export class ChatState {
             this.feedbackDrafts.value = new Map();
             this.fileLinks.value = new Map();
             this.askedPaths.clear();
+            this.diffs.value = new Map();
+            this.whole.value = new Set();
             this.queueBusy.value = new Map();
             this.queueCardBusy.value = undefined;
             this.queueAsked.clear();
@@ -656,6 +768,21 @@ export class ChatState {
           .map(viewMentionOf)
           .filter((entry): entry is ViewMention => entry !== undefined);
         this.mentionResults.value = { seq, entries };
+        return true;
+      }
+      case 'diff': {
+        // SPEC-CHG-03 (issue 228): only the answer to the newest query of that change.
+        const diff = diffOf(message);
+        if (!diff) return false;
+        // A whole file past OpenCode's cap comes as `compact` (`truncated`): the query's view counts.
+        for (const view of DIFF_VIEWS) {
+          const key = diffKey(diff.turn, diff.path, view as DiffView);
+          const entry = this.diffs.peek().get(key);
+          if (entry?.seq !== diff.seq) continue;
+          this.diffs.value = new Map(this.diffs.peek()).set(key, { ...entry, answer: diff.answer });
+          return true;
+        }
+        // An answer to an older query, or to a row that closed since: not shown.
         return true;
       }
       case 'models': {
