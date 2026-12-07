@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-03
+updated: 2026-12-07
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -40,6 +40,18 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 - AC-1 Given the agent edits two files in one turn, then the chat editor lists both files under that answer, and the session's "Changes" list shows them grouped by message.
 
+**How v0.5.0 builds it** (#227; `src/review/manager.ts`, `src/review/states.ts`, the review index of `src/store/state.ts`; the lists that show it follow with #228):
+
+- **Turn:** named by the ID of the user message that started it, the `from` of the diff. OpenCode's turn runs from the first user message after the session was idle to its next idle marker; a message steered into a running turn belongs to it. A synthetic message (a subagent's result) starts an execution that no diff names: such a turn is `unavailable`. `from` must be a user message (an assistant's is 400, an unknown one 404, both `unavailable`).
+- **Index:** the store keeps, for every known session, its turns with the paths their steps changed (`session.step.ended` with `files`), from `inbox.delivered` of a user or synthetic message to the end of the execution; at most 500 turns per session and 2,000 paths per turn (`more` past that). A step of a turn whose user message the store did not see (connected in the middle) goes to an unnamed turn that the manager names from the history.
+- **Reads:** while a turn runs, each step that changed files reads the diff with `context=3`, at most one read per session every 250 ms (a burst of 50 steps is at most 2 reads); at the end of the turn once more with `context=3`, then once without `context` (the whole files, one hunk each). A turn that ended with both reads is final and never read again. Eagerly only for root sessions and sessions with a chat editor; any other turn is read when asked for. A failed read is tried again when asked for, at most every 5 s.
+- **Cache:** at most 100 turns and 32 Mi characters of patches, least recently used first; an evicted turn is read again when asked for. A resync reads again what is not final; a deleted session, a committed revert (`session.revert.committed` drops the turns from its boundary on) and the cap take the cache along.
+- **No snapshots** (no Git, `snapshots: false`): the diff is `[]` and the assistant's record has no `snapshot`: `snapshotsOff`.
+- **Paths:** `file` of the diff is relative to the Git root. The webview asks for a diff by `(sessionID, turn, path)` (`diffQuery`); the host answers only for a triple the manager lists, from the patches OpenCode sent; it never reads a path the webview names.
+- **Revert state:** `SessionRecord.revert` from the record, the snapshot and `session.revert.staged`, `.cleared` and `.committed`; the client has `sessionDiff`, `revertStage`, `revertClear`, `revertCommit` and `synthetic`. A 409 `SessionBusyError` (stage, clear or commit while the session works) is a `BusyError`.
+- **Review states (deviation, decision 5 of #16):** stored as `{turns: {[turnID]: {at, files: {[path]: "accepted" | "discarded"}}}, acceptedBefore?}` instead of `{[turnID]: {[path]: state}}`: `unreviewed` is no entry, at most 2,000 entries; past that the oldest turns go and every turn that started at or before `acceptedBefore` counts as accepted (one turn larger than the cap keeps its discarded entries only). Written through the `MetadataWriter` of the modes, every other key kept, one write per burst.
+- Logs name session IDs and counts, never a path or a patch.
+
 ## SPEC-CHG-02 Change lists in the chat editor
 
 **Traces:** FR-CHG-01, FR-CHG-08, FR-CHG-18
@@ -52,6 +64,8 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 - AC-1 Given the agent adds a 2 MB PNG, then the list shows "added, binary, 2.0 MB" without a diff.
 - AC-2 Given the agent deletes `old.ts`, then the list shows "deleted, 1.2 KB" and "Discard" restores the file.
+
+**How v0.5.0 builds it** (#227, the data; the lists come with #228): the host sends a turn's changes as `ViewTurnChanges` (`PROTOCOL` 4): its state (`loading`, `ready`, `failed`, `snapshotsOff`, `unavailable`) and at most 200 `ViewChange` rows `{path, kind, added, removed, binary?, size?, tooLarge?, state}`, then `moreChanges`. The kinds of FR-CHG-18 come from OpenCode's data, without a file read: a binary change is an empty patch with 0/0 counts; `size` is the bytes of the new side (the old one for a deletion), counted from the whole-file patch; past `opencode.diff.maxTextSizeKB` (an integer from 1 to 10,240, default 512) the row is `tooLarge` and no text diff is sent. A whole-file patch without a hunk but with counts is past OpenCode's 10 MB cap of one call: the compact patch stands in. One `diff` answer is cut at 5,000 lines or 1 MiB (`moreLines`, `cutLine`). The size of a binary file (`workspace.fs.stat`) is left to the lists (#228).
 
 ## SPEC-CHG-03 Compact diff and whole-file view
 

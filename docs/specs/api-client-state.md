@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-04
+updated: 2026-12-07
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -62,23 +62,24 @@ The store reduces events by type. All events carry `sessionID` where they concer
 | `session.created`, `session.renamed`, `session.deleted`, `session.archived`, `session.forked`, `session.moved`, `session.metadata.updated`, `session.permissions` | Upsert or remove the session record |
 | `session.execution.started`; `session.execution.succeeded`, `.failed`, `.interrupted`; `session.retry.scheduled` | Server status: `busy` from the start, `idle` from a terminal event, `retry` from a scheduled retry until the next step event. `session.status` and `session.idle` are in the event schema, but 2.4.1–2.4.3 do not send them (`baseline` "streams a turn with reasoning, text, usage and a durable history") |
 | `session.execution.started`, `.succeeded`, `.failed`, `.interrupted` | Turn outcome; drives done, error, cancelled |
-| `session.step.started`, `.first-token`, `.streamed`, `.ended`, `.failed` | Step lifecycle, timings, tokens, files changed (`step.ended.files`) |
+| `session.step.started`, `.first-token`, `.streamed`, `.ended`, `.failed` | Step lifecycle, timings, tokens, files changed (`step.ended.files`); `.ended` with files also goes to the review index of its session's turn (SPEC-CHG-01, v0.5.0) |
 | `session.text.started`, `.delta`, `.ended`; `session.reasoning.*` | Streaming text and reasoning parts. `ordinal` counts per kind within the assistant message (text 0, reasoning 0), `.ended` carries the whole text |
 | `session.tool.input.started`, `.delta`, `.ended`; `session.tool.called`, `.progress`, `.success`, `.failed` | Tool call parts (incl. `subagent`, `todowrite`) |
 | `session.usage.updated` | Session tokens and cost, as totals of the session (set, not added) |
-| `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages. A delivered user item is the user message, with the inbox ID as message ID: the store creates it from the enqueued item |
+| `session.inbox.enqueued`, `.delivered`, `.cancelled`, `.delivery.changed` | Queued user messages. A delivered user item is the user message, with the inbox ID as message ID: the store creates it from the enqueued item. A delivered user or synthetic item starts a turn of the review index unless one runs (a steered message belongs to it); the end of the execution ends it (SPEC-CHG-01, v0.5.0) |
 | `session.compaction.started`, `.delta`, `.ended`, `.failed` | Compaction progress |
 | `session.agent.selected`, `session.model.selected` | Active agent and model |
 | `permission.asked`, `permission.replied` (a reject is `reply: "reject"`) | Pending permission requests |
 | `form.created`, `form.replied`, `form.cancelled` | Pending questions and forms |
 | `mcp.status.changed` | MCP server status (SPEC-CFG-08) |
 | `model.updated`, `provider.updated`, `integration.updated`, `models-dev.refreshed`, `credential.updated`, `credential.switched` | Nothing is kept; the store reports a change of kind `catalog`, and the provider check reads the catalog again (SPEC-CFG-09) |
-| `filesystem.changed` | Changed paths for the review manager (SPEC-CHG) |
+| `session.revert.staged`, `.cleared`, `.committed` | The session's staged revert (`SessionRecord.revert`); a commit drops it, the messages and the review index's turns from its boundary `to` on (SPEC-CHG-07, v0.5.0) |
+| `filesystem.changed` | The changed path and its kind (`add`, `change`, `unlink`), as a change of kind `filesystem` for the review manager; OpenCode sends it only for watched files (SPEC-CHG-08, v0.5.0) |
 | anything else | Ignored, logged once per type at debug level |
 
 The exact payload fields are taken from the generated types of the pinned version; the mapping above is covered by contract tests (SPEC-DIST-04). 2.4.1–2.4.3 have no `session.updated`, `session.message`, `session.message.content.updated`, `session.usage.recorded` or `permission.rejected` (`baseline` "documents every route of the API baseline and every mapped event type in /openapi.json"): durable messages come from the `.ended` events of their parts and from `GET /api/session/{sessionID}/message`.
 
-Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `session.viewed`, `session.synthetic`, ...) are "anything else": logged once per type at debug. The types of this table that later sub-issues reduce (compaction, MCP, filesystem, catalog changes) are ignored without a log line until then.
+Unmapped events that 2.4.1–2.4.3 do send (`session.instructions.updated`, `session.viewed`, `session.synthetic`, ...) are "anything else": logged once per type at debug. The types of this table that later sub-issues reduce (compaction, MCP, catalog changes) are ignored without a log line until then.
 
 ## SPEC-API-04 Connection state
 
