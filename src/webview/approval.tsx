@@ -117,7 +117,7 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
   // The button shows the mode only (issue 202); "Approval: As configured" is its name and tooltip.
   const full = format(strings.approval.current, strings.approval.modes[mode]);
   return (
-    <div {...elementProps('chat.approval')} ref={root} class="oc-picker">
+    <div {...elementProps('chat.approval')} ref={root} class="oc-picker oc-picker-fixed">
       <button
         {...elementProps('chat.approval-picker', open ? 'expanded' : undefined)}
         ref={button}

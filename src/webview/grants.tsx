@@ -36,7 +36,7 @@ export function GrantsButton({ session, strings, api }: Props) {
   const text = grantsText(session.grants, strings);
   if (text === undefined || strings.grants === undefined) return null;
   return (
-    <div {...elementProps('chat.grants')} class="oc-picker">
+    <div {...elementProps('chat.grants')} class="oc-picker oc-picker-fixed oc-picker-grants">
       <button
         {...elementProps('chat.grants-button')}
         class="oc-picker-button"

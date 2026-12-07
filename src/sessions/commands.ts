@@ -8,6 +8,7 @@ import { isRecord } from '../api/json';
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { Logger } from '../log/logger';
 import type { RunningInstance } from '../instance/process';
+import type { ReviewMode } from '../permissions/modes';
 import { notifyText, safeType } from '../ui/safeText';
 import type { PickEntry } from '../ui/sessionOverview';
 import type { SessionRow } from '../ui/sessionRows';
@@ -34,6 +35,8 @@ export interface SessionCommandDeps {
   /** The clock for the double click (default `Date.now`). */
   now?(): number;
   openGuide(section: string): Promise<void>;
+  /** The review mode a new session starts with (`opencode.reviewMode.default`, SPEC-CHG-11). */
+  reviewDefault?(): ReviewMode;
 }
 
 /** Two clicks on one row within this time are a double click (the usual double-click time). */
@@ -89,7 +92,11 @@ async function newSession(deps: SessionCommandDeps): Promise<string | undefined>
   const instance = await deps.ensureInstance();
   const client = deps.connection.client;
   if (!instance || !client) return undefined;
-  const created: CreateOutcome = await createSession(client, deps.rootFolder());
+  const created: CreateOutcome = await createSession(
+    client,
+    deps.rootFolder(),
+    deps.reviewDefault?.(),
+  );
   if (!created.ok) {
     const type = safeType(created.type);
     deps.logger.warn(`Creating a session failed: ${type}`);

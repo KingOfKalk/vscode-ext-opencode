@@ -31,7 +31,10 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "%capabilities.untrustedWorkspaces.description%"
+      "description": "%capabilities.untrustedWorkspaces.description%",
+      "restrictedConfigurations": [
+        "opencode.reviewMode.default"
+      ]
     }
   },
   "contributes": {
@@ -190,6 +193,11 @@
       {
         "command": "opencode.session.setApprovalMode",
         "title": "%command.session.setApprovalMode.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.session.setReviewMode",
+        "title": "%command.session.setReviewMode.title%",
         "category": "OpenCode"
       },
       {
@@ -383,6 +391,23 @@
           "scope": "machine",
           "markdownDescription": "%config.binaryPath.markdownDescription%"
         },
+        "opencode.reviewMode.default": {
+          "type": "string",
+          "enum": [
+            "perTask",
+            "none"
+          ],
+          "default": "perTask",
+          "enumItemLabels": [
+            "%config.reviewMode.default.perTask.label%",
+            "%config.reviewMode.default.none.label%"
+          ],
+          "enumDescriptions": [
+            "%config.reviewMode.default.perTask%",
+            "%config.reviewMode.default.none%"
+          ],
+          "markdownDescription": "%config.reviewMode.default.markdownDescription%"
+        },
         "opencode.diff.maxTextSizeKB": {
           "type": "integer",
           "default": 512,
@@ -551,6 +576,10 @@
         },
         {
           "command": "opencode.session.setApprovalMode",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.setReviewMode",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

@@ -163,7 +163,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   const full = format(strs.agentCurrent, label);
   const hint = none ? strs.noAgents : strs.appliesLater;
   return (
-    <div {...elementProps('chat.agent-select')} ref={root} class="oc-picker">
+    <div {...elementProps('chat.agent-select')} ref={root} class="oc-picker oc-picker-role">
       <button
         {...elementProps('chat.agent-picker', open ? 'expanded' : undefined)}
         ref={button}
