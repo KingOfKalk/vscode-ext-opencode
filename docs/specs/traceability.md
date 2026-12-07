@@ -116,13 +116,13 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-09 | Must | SPEC-CHG-03 | specified |
 | FR-CHG-10 | Must | SPEC-CHG-10 | specified |
 | FR-CHG-11 | Must | SPEC-CHG-04, SPEC-CHG-10, SPEC-SUB-04 | specified |
-| FR-CHG-12 | Must | SPEC-CHG-11 | specified |
+| FR-CHG-12 | Must | SPEC-CHG-11 | specified; "per task" and "none" in v0.5.0, "per change" in v0.7.0 (#229) |
 | FR-CHG-21 | Must | SPEC-CHG-09, SPEC-PERM-06 | specified |
 | FR-CHG-13 | Should | - | extension point (changes-review) |
 | FR-CHG-14 | Should | - | extension point (changes-review) |
 | FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified |
 | FR-CHG-16 | Must | SPEC-CHG-06 | specified |
-| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified |
+| FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229) |
 | FR-CHG-18 | Must | SPEC-CHG-02 | specified |
 | FR-CHG-19 | Must | SPEC-CHG-07 | specified |
 | FR-CHG-20 | Must | SPEC-CHG-07 | specified |
