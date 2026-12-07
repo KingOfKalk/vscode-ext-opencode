@@ -148,10 +148,11 @@ export interface KnownFocusRing {
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. So
- * is Revert of a user message hovered and focused (#230), on the toolbar hover background over the
- * history (#323233), as the "..." of the session actions over the header. The approval mode picker of the input toolbar (#81) and the `+` of the context chips next to it
- * (issue 168), and the `/` of the slash commands (issue 170), take the first decision over: their
- * ring lies outside the button, also on its toolbar hover background while it is hovered or
+ * is Revert of a user message hovered and focused (#230, owner sign-off 2026-12-07), on the toolbar
+ * hover background over the history (#323233), as the "..." of the session actions over the
+ * header. The approval mode picker of the input toolbar (#81) and the `+` of the context chips next
+ * to it (issue 168), and the `/` of the slash commands (issue 170), take the first decision over:
+ * their ring lies outside the button, also on its toolbar hover background while it is hovered or
  * focused, next to Send on the input background (owner decision, issue 202); so does Queue (issue
  * 193). The other three themes reach 3:1 everywhere.
  */
@@ -205,7 +206,8 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
     against: '#323233',
     reason:
       'focusBorder on toolbar.hoverBackground over the history (Revert of a user message hovered ' +
-      "and focused), 2.82:1, as on VS Code's toolbar buttons (as Copy and the session actions)",
+      "and focused), 2.82:1, as on VS Code's toolbar buttons (as Copy and the session actions; " +
+      'owner sign-off 2026-12-07)',
   },
 ];
 

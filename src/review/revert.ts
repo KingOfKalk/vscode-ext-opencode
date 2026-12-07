@@ -12,11 +12,15 @@
 // The pre-checks (FR-CHG-19) run before anything changes. Each file of the turns at stake is
 // compared with what it should be now: the agent's last "after" (the newest turn that changed it),
 // or, for a file a staged revert restored, its "before" in the earliest reverted turn that changed
-// it. Both come from the whole-file patches of OpenCode's turn diffs (`sides` of patch.ts). A file
-// that differs, or has unsaved changes in an editor, is one the user (or another tool) changed; a
-// file whose sides cannot be rebuilt (binary, past OpenCode's 10 MB cap, not UTF-8, a turn whose
-// diff could not be read) cannot be compared and is named too. Logs name session IDs and counts,
-// never a path or a text.
+// it. Both come from the whole-file patches of OpenCode's turn diffs (`sides` of patch.ts), kept
+// as digests only. A file that differs, or has unsaved changes in an editor, is one the user (or
+// another tool) changed; so is one whose "after" in a turn is not its "before" in the next turn
+// that changed it: the revert restores the earliest "before", and a change in between is lost. A
+// file that cannot be compared is named too: its sides cannot be rebuilt (binary, past OpenCode's
+// 10 MB cap, not UTF-8), its turn's diff was not read, the steps changed it but the diff does not
+// list it (changed and changed back), a staged revert restored it but no diff read lists it, or no
+// Git root was found. Logs name session IDs and counts, never a path or a text.
+import { createHash } from 'node:crypto';
 import * as nodePath from 'node:path';
 import type { DiffQuery } from '../api/client';
 import { OpenCodeError } from '../api/errors';
@@ -24,6 +28,7 @@ import { isRecord, type Json, records, str } from '../api/json';
 import { patchFiles, toolFile } from '../chat/tools';
 import {
   type FileDiff,
+  MAX_REVERT_FILES,
   type Message,
   parseFileDiff,
   type SessionRecord,
@@ -70,6 +75,11 @@ export interface RevertStore {
   snapshots(sessionID: string): boolean | undefined;
   /** The turns the events since the connection named (the review index): where each starts. */
   reviewTurns(sessionID: string): readonly { id: string }[];
+  /**
+   * The answer of `revert/stage` (the `Session.Revert`): the revert at once, so a second `/undo`
+   * right after sees the new boundary before `session.revert.staged` arrives.
+   */
+  applyStagedRevert?(sessionID: string, staged: Json | undefined): void;
 }
 
 /** What the planner needs of the client of the running instance (`ApiClient` has it). */
@@ -178,15 +188,41 @@ export function fileSides(diff: FileDiff): TurnFile {
   };
 }
 
+/**
+ * One side of a file as a pre-check keeps it: a digest of its text, `null` for no file, or not
+ * known. 100 turns with patches of up to 10 MB each would not fit in memory as texts.
+ */
+type Digest = { known: true; hash: string | null } | { known: false };
+
+const UNKNOWN_DIGEST: Digest = { known: false };
+
+const hashOf = (text: string) => createHash('sha256').update(text, 'utf8').digest('base64');
+
+function digestOf(side: Side): Digest {
+  if (!side.known) return UNKNOWN_DIGEST;
+  return { known: true, hash: side.text === null ? null : hashOf(side.text) };
+}
+
+const digestsOf = (file: TurnFile) => ({
+  before: digestOf(file.before),
+  after: digestOf(file.after),
+});
+
+/** Whether two sides are the same; undefined if either is not known. */
+function sameDigest(a: Digest, b: Digest): boolean | undefined {
+  if (!a.known || !b.known) return undefined;
+  return a.hash === b.hash;
+}
+
 /** Whether a file is now as it should be; undefined if that cannot be said. */
-function same(now: FileNow, expected: Side): boolean | undefined {
+function same(now: FileNow, expected: Digest): boolean | undefined {
   if (now.state === 'unreadable' || !expected.known) return undefined;
   // Unsaved changes in an editor are the user's, whatever they are (FR-CHG-19).
   if (now.state === 'text' && now.dirty) return false;
-  if (expected.text === null) return now.state === 'missing';
+  if (expected.hash === null) return now.state === 'missing';
   if (now.state === 'missing') return false;
-  if (now.state === 'link') return now.target === expected.text;
-  return now.text === expected.text;
+  if (now.state === 'link') return hashOf(now.target) === expected.hash;
+  return hashOf(now.text) === expected.hash;
 }
 
 /** A turn of the history: its ID (the user message that started it), messages and step files. */
@@ -236,6 +272,11 @@ export class RevertPlanner {
   /** While the session or any subagent of it works or retries, nothing reverts (FR-CHG-20). */
   blocked(sessionID: string): boolean {
     return this.deps.store.treeBusy(sessionID);
+  }
+
+  /** Whether the instance is connected: without it nothing is checked or reverted. */
+  connected(): boolean {
+    return this.deps.client() !== undefined;
   }
 
   /** The staged revert's boundary, if any. */
@@ -305,11 +346,15 @@ export class RevertPlanner {
     return this.check(sessionID, undefined, signal);
   }
 
-  /** `revert/stage {messageID, files: true}`. */
+  /**
+   * `revert/stage {messageID, files: true}`. Its answer (the `Session.Revert`) goes to the store at
+   * once: a second `/undo` right after starts from the new boundary.
+   */
   async stage(sessionID: string, messageID: string): Promise<RevertOutcome> {
-    return this.call(sessionID, 'stage', (client) =>
-      client.revertStage(sessionID, messageID, true).then(() => undefined),
-    );
+    return this.call(sessionID, 'stage', async (client) => {
+      const staged = await client.revertStage(sessionID, messageID, true);
+      this.deps.store.applyStagedRevert?.(sessionID, staged);
+    });
   }
 
   /** `DELETE …/revert`: Undo revert. */
@@ -359,7 +404,8 @@ export class RevertPlanner {
    * A pre-check. `target`: a revert to before it (or a move of the boundary to it); undefined:
    * Undo revert. The turns at stake are those from the earlier of the target and the staged
    * boundary on: a stage that moves the boundary starts from the snapshot before the first stage,
-   * so every file restored so far is at stake too.
+   * so every file restored so far is at stake too. Undo revert puts back only the files of the
+   * revert (`revert.files`, P7): only those are compared. An aborted `signal` throws.
    */
   private async check(
     sessionID: string,
@@ -370,7 +416,8 @@ export class RevertPlanner {
     const result: PreCheck = { changed: [], unchecked: [], notRestored: [], snapshotsOff: false };
     const record = store.session(sessionID);
     if (!record) return result;
-    const staged = record.revert?.messageID;
+    const revert = record.revert;
+    const staged = revert?.messageID;
     const start =
       target === undefined
         ? staged
@@ -378,20 +425,33 @@ export class RevertPlanner {
           ? staged
           : target;
     if (start === undefined) return result;
-    if (target !== undefined && store.snapshots(sessionID) === false) result.snapshotsOff = true;
+    // No file is restored only where OpenCode says so: steps without snapshots, or a staged
+    // revert without its snapshot (P5). A folder without a Git root found here says nothing.
+    if (
+      target !== undefined &&
+      (store.snapshots(sessionID) === false || (revert !== undefined && !revert.snapshot))
+    ) {
+      result.snapshotsOff = true;
+    }
+    // Undo revert touches the files of the revert only (a revert of messages only touches none);
+    // a list cut at MAX_REVERT_FILES may name too few, so then every file is at stake.
+    const scope =
+      target === undefined && revert && revert.files.length < MAX_REVERT_FILES
+        ? new Set(revert.files.map((file) => file.file))
+        : undefined;
+    const inScope = (path: string) => scope === undefined || scope.has(path);
+    if (scope?.size === 0) return result;
     const turns = this.history(sessionID).filter((turn) => reaches(turn, start));
     const directory = record.directory;
-    const root = directory === undefined ? undefined : await files.root(directory);
-    const unchecked = new Set<string>();
-    if (root === undefined) {
-      // No Git: OpenCode keeps no snapshots here, so a revert restores no file (P5).
-      if (target !== undefined) result.snapshotsOff = true;
-      log.debug(`No Git root for the pre-check of session ${sessionID}`);
-      return result;
+    let root: string | undefined;
+    try {
+      root = directory === undefined ? undefined : await files.root(directory);
+    } catch {
+      root = undefined;
     }
-    // The sides of every file of every turn at stake, oldest turn first.
+    // The digests of both sides of every file of every turn at stake, oldest turn first.
     const read = await pooled(turns, DIFF_READS, async (turn) => {
-      if (turn.synthetic) return undefined;
+      if (turn.synthetic || signal?.aborted) return undefined;
       const client = this.deps.client();
       if (!client) return undefined;
       try {
@@ -399,7 +459,7 @@ export class RevertPlanner {
         return raw
           .map(parseFileDiff)
           .filter((diff): diff is FileDiff => diff !== undefined)
-          .map((diff) => ({ path: diff.file, sides: fileSides(diff) }));
+          .map((diff) => ({ path: diff.file, sides: digestsOf(fileSides(diff)) }));
       } catch (error) {
         log.debug(
           `A turn diff of session ${sessionID} could not be read for a pre-check: ${
@@ -409,22 +469,39 @@ export class RevertPlanner {
         return undefined;
       }
     });
+    signal?.throwIfAborted();
     /** What each file should be now: the restored "before", else the agent's last "after". */
-    const expected = new Map<string, Side>();
+    const expected = new Map<string, Digest>();
     const restored = new Set<string>();
     const tracked = new Set<string>();
+    const unchecked = new Set<string>();
+    /** Changed between two turns: one's "after" is not the next one's "before" (FR-CHG-19). */
+    const between = new Set<string>();
+    /** The "after" of the last turn reverted to `target` that changed each file. */
+    const lastAfter = new Map<string, Digest>();
     turns.forEach((turn, index) => {
       const list = read[index];
+      for (const path of turn.files) tracked.add(path);
       // A turn whose diff is not known (a subagent's result starts one, a failed read): the files
       // its steps named cannot be compared.
-      for (const path of turn.files) tracked.add(path);
       if (!list) {
-        for (const path of turn.files) unchecked.add(path);
+        for (const path of turn.files) {
+          if (inScope(path)) unchecked.add(path);
+          lastAfter.delete(path);
+        }
         return;
       }
+      // A file its steps changed that its diff does not list (changed and changed back): the
+      // revert restores it all the same (P6), but there is nothing to compare it with.
+      const listedPaths = new Set(list.map((entry) => entry.path));
+      for (const path of turn.files) {
+        if (!listedPaths.has(path) && inScope(path)) unchecked.add(path);
+      }
       const reverted = staged !== undefined && reaches(turn, staged);
+      const toTarget = target !== undefined && reaches(turn, target);
       for (const { path, sides: both } of list) {
         tracked.add(path);
+        if (!inScope(path)) continue;
         if (reverted) {
           if (!restored.has(path)) {
             restored.add(path);
@@ -433,24 +510,51 @@ export class RevertPlanner {
         } else if (!restored.has(path)) {
           expected.set(path, both.after);
         }
+        // The revert restores the "before" of the earliest turn: a change between two of its
+        // turns (the user's, another tool's) is lost too.
+        if (toTarget) {
+          const previous = lastAfter.get(path);
+          if (previous !== undefined) {
+            const equal = sameDigest(previous, both.before);
+            if (equal === false) between.add(path);
+            else if (equal === undefined) unchecked.add(path);
+          }
+          lastAfter.set(path, both.after);
+        }
       }
     });
-    // Undo revert puts back what the revert names: a file no diff lists cannot be compared.
-    if (target === undefined) {
-      for (const file of record.revert?.files ?? []) {
-        if (!expected.has(file.file)) unchecked.add(file.file);
-      }
+    // A staged revert restored these: a file no diff read here lists (its turn on a page of the
+    // history not loaded, a diff not read) cannot be compared.
+    for (const file of revert?.files ?? []) {
+      if (!expected.has(file.file) && inScope(file.file)) unchecked.add(file.file);
     }
     const paths = [...expected.keys()];
-    const now = await pooled(paths, FILE_READS, (path) => files.read(root, path));
-    paths.forEach((path, index) => {
-      const want = expected.get(path) ?? UNKNOWN;
-      const verdict = same(now[index] ?? { state: 'unreadable' }, want);
-      if (verdict === false) result.changed.push(path);
-      else if (verdict === undefined) unchecked.add(path);
-    });
-    result.unchecked = [...unchecked].filter((path) => !result.changed.includes(path));
-    if (target !== undefined && !result.snapshotsOff) {
+    const changed = new Set(between);
+    if (root === undefined) {
+      // No Git root found for the session's folder: nothing can be read where OpenCode's paths
+      // start, so every file at stake is named as one that could not be compared.
+      log.debug(`No Git root for the pre-check of session ${sessionID}`);
+      for (const path of paths) unchecked.add(path);
+    } else {
+      const base = root;
+      const now = await pooled(paths, FILE_READS, (path) =>
+        signal?.aborted
+          ? Promise.resolve<FileNow>({ state: 'unreadable' })
+          : files.read(base, path),
+      );
+      signal?.throwIfAborted();
+      paths.forEach((path, index) => {
+        const verdict = same(
+          now[index] ?? { state: 'unreadable' },
+          expected.get(path) ?? UNKNOWN_DIGEST,
+        );
+        if (verdict === false) changed.add(path);
+        else if (verdict === undefined) unchecked.add(path);
+      });
+    }
+    result.changed = [...changed];
+    result.unchecked = [...unchecked].filter((path) => !changed.has(path));
+    if (target !== undefined && !result.snapshotsOff && root !== undefined) {
       result.notRestored = await this.notRestored(
         sessionID,
         turns.filter((turn) => reaches(turn, target)),
@@ -459,6 +563,7 @@ export class RevertPlanner {
         directory ?? root,
         signal,
       );
+      signal?.throwIfAborted();
     }
     result.changed.sort(byPath);
     result.unchecked.sort(byPath);

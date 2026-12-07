@@ -602,5 +602,7 @@
   "There is no earlier message to undo.": "Es gibt keine frühere Nachricht zum Rückgängigmachen.",
   "There is nothing to redo.": "Es gibt nichts wiederherzustellen.",
   "Revert to before which message? It and everything after it are undone, files included.": "Auf den Stand vor welcher Nachricht zurücksetzen? Sie und alles danach werden rückgängig gemacht, auch Dateien.",
-  "Reverted": "Zurückgesetzt"
+  "Reverted": "Zurückgesetzt",
+  "The revert changed while you were asked. Nothing was changed.": "Das Zurücksetzen wurde geändert, während Sie gefragt wurden. Es wurde nichts geändert.",
+  "Checking the files before the revert…": "Die Dateien werden vor dem Zurücksetzen geprüft…"
 }

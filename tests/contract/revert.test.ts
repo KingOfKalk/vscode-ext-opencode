@@ -1,7 +1,8 @@
 // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07, FR-CHG-04, -05, -19,
 // decisions 3, 11 and 12 of #16) through the extension's planner against the released OpenCode
 // binaries and the mock LLM: the targets, the pre-checks on real turn diffs (also while a revert
-// is staged), stage, clear and commit, a revert another client made, and the commit before a send.
+// is staged), stage, clear and commit, a revert another client made, the commit before a send and
+// before a compaction, a change between two turns, and a file changed and changed back in a turn.
 // OpenCode's snapshots need Git: the tests start OpenCode in a fresh repository.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,12 @@ function repo(sandbox: Sandbox): void {
   git(sandbox.work, 'add', '-A');
   git(sandbox.work, 'commit', '-qm', 'init');
 }
+
+/** OpenCode's request for a compaction summary, and a summary in its template. */
+const SUMMARY_PROMPT = 'You MUST use this format for your response';
+const summaryRequest = (request: { text: string }) =>
+  request.text.includes(SUMMARY_PROMPT) || fromUser(SUMMARY_PROMPT)(request as never);
+const SUMMARY = '## Objective\nAnswer the question.';
 
 function toolTurn(setup: Setup, marker: string, calls: ToolCall[]): void {
   setup.mock.script(
@@ -128,9 +135,10 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     expect((await planner.checkRevert(id, t2)).changed).toEqual([]);
     writeFileSync(join(setup.sandbox.work, 'one.txt'), 'one\n');
 
-    // /undo: to before T2. The files of T2 go back; the store has the revert.
+    // /undo: to before T2. The files of T2 go back; the store has the revert at once, from the
+    // answer of the stage (a second /undo right after starts from it).
     expect(await planner.stage(id, t2)).toEqual({ ok: true });
-    await until('the store has the revert', () => planner.boundary(id) === t2);
+    expect(planner.boundary(id)).toBe(t2);
     expect(read(setup, 'a.txt')).toBe('beta\n');
     expect(read(setup, 'two.txt')).toBeNull();
     expect(planner.targets(id).map((target) => target.reverted)).toEqual([true, false]);
@@ -210,5 +218,96 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     expect(planner.isTarget(id, t1)).toBe(true);
     expect(read(setup, 'one.txt')).toBe('one\n');
     expect(read(setup, 'two.txt')).toBeNull();
+  });
+
+  it('names a change between two turns, and a file changed and changed back in a turn (FR-CHG-19, P1, P2)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [
+      { name: 'edit', args: { path: 'a.txt', oldString: 'alpha', newString: 'beta' } },
+    ]);
+    const t1 = await send(setup, id, 'T1 one edit');
+    // The user edits the file between the turns; the next turn starts from the user's text.
+    writeFileSync(join(setup.sandbox.work, 'a.txt'), 'mine\n');
+    toolTurn(setup, 'T2', [
+      { name: 'edit', args: { path: 'a.txt', oldString: 'mine', newString: 'gamma' } },
+    ]);
+    const t2 = await send(setup, id, 'T2 on the user text');
+    // A revert to before T1 restores "alpha": the user's "mine" is lost too.
+    expect(await planner.checkRevert(id, t1)).toEqual({
+      changed: ['a.txt'],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+    expect(isClean(await planner.checkRevert(id, t2))).toBe(true);
+
+    // T3 changes the file and changes it back, in two steps: its diff has no change of it.
+    setup.mock.script(
+      {
+        kind: 'tools',
+        when: both(fromUser('T3'), notAfterTool),
+        calls: [{ name: 'edit', args: { path: 'a.txt', oldString: 'gamma', newString: 'delta' } }],
+      },
+      {
+        kind: 'tools',
+        when: both(fromUser('T3'), afterTool),
+        calls: [{ name: 'edit', args: { path: 'a.txt', oldString: 'delta', newString: 'gamma' } }],
+      },
+      { kind: 'text', when: both(fromUser('T3'), afterTool), text: 'Done.' },
+    );
+    const t3 = await send(setup, id, 'T3 there and back');
+    expect(read(setup, 'a.txt')).toBe('gamma\n');
+    writeFileSync(join(setup.sandbox.work, 'a.txt'), 'mine again\n');
+    const check = await planner.checkRevert(id, t3);
+    expect(check.unchecked).toEqual(['a.txt']);
+    // The revert restores it all the same (P6): the user's text is gone.
+    expect(await planner.stage(id, t3)).toEqual({ ok: true });
+    await until('staged', () => planner.boundary(id) === t3);
+    expect(read(setup, 'a.txt')).toBe('gamma\n');
+  });
+
+  it('a compaction makes a staged revert final: OpenCode’s own, and Compact commits it first (decision 12 of #16)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'T1', [{ name: 'write', args: { path: 'one.txt', content: 'one\n' } }]);
+    await send(setup, id, 'T1 a file');
+    toolTurn(setup, 'T2', [{ name: 'write', args: { path: 'two.txt', content: 'two\n' } }]);
+    const t2 = await send(setup, id, 'T2 another');
+
+    // Probe: OpenCode's own compaction while a revert is staged (another client) makes the revert
+    // final first, as a prompt does (P7): the reverted turn is gone, its files stay reverted.
+    expect(await planner.stage(id, t2)).toEqual({ ok: true });
+    setup.mock.script({ kind: 'text', when: summaryRequest, text: SUMMARY });
+    await setup.second().compact(id);
+    await until(
+      'the compaction ended',
+      () => store.compactionOf(id) !== undefined && idle(setup, id)(),
+    );
+    await until('the revert is final', () => store.session(id)?.revert === undefined);
+    const raw = (await setup.connection.client?.messages(id)) ?? [];
+    expect(raw.some((message) => message.id === t2)).toBe(false);
+    expect(raw.some((message) => message.type === 'compaction')).toBe(true);
+    expect(read(setup, 'two.txt')).toBeNull();
+
+    // The extension's Compact: the revert is final first.
+    const id2 = await newSession(setup);
+    store.registerOpenSessions(() => [id, id2]);
+    toolTurn(setup, 'U1', [{ name: 'write', args: { path: 'u1.txt', content: 'u1\n' } }]);
+    await send(setup, id2, 'U1 a file');
+    toolTurn(setup, 'U2', [{ name: 'write', args: { path: 'u2.txt', content: 'u2\n' } }]);
+    const u2 = await send(setup, id2, 'U2 another');
+    expect(await planner.stage(id2, u2)).toEqual({ ok: true });
+    setup.mock.script({ kind: 'text', when: summaryRequest, text: SUMMARY });
+    expect(await setup.actions.compact(id2)).toEqual({ ok: true });
+    expect(store.session(id2)?.revert).toBeUndefined();
+    await until('the reverted turn is gone', () => !planner.isTarget(id2, u2));
+    expect(read(setup, 'u2.txt')).toBeNull();
   });
 });

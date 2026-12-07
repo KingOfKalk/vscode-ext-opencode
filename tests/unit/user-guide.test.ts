@@ -219,7 +219,7 @@ describe('docs/user-guide.md: revert and undo revert (SPEC-CHG-07)', () => {
       '**Revert anyway**',
       '**Undo anyway**',
       '**Undo revert**',
-      'until you send your next message (or send held messages)',
+      'until you send your next message (or send held messages, or compact the session)',
       'Stop the agent first to revert.',
     ]) {
       expect(guide, phrase).toContain(phrase);

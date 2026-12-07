@@ -886,6 +886,24 @@ describe('chat editor webview', () => {
       expect(reverts()[0]?.getAttribute('aria-disabled')).toBe('true');
     });
 
+    it('is inert while not connected, and sends nothing', async () => {
+      await run(
+        init({
+          session: idle,
+          connection: { state: 'connecting', text: 'x', retry: false },
+          messages: turns(2),
+        }),
+      );
+      posted = [];
+      for (const button of reverts()) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
+      }
+      expect(posted).toEqual([]);
+      await host(init({ session: idle, messages: turns(2) }));
+      expect(reverts()[0]?.getAttribute('aria-disabled')).toBeNull();
+    });
+
     it('dims the messages from the boundary on, says so to screen readers, and shows the banner', async () => {
       await run(
         init({ session: { ...idle, revert: { messageID: 'msg_0001u' } }, messages: turns(3) }),

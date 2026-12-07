@@ -1040,7 +1040,9 @@ const interrupted: Fixture = {
 /**
  * A staged revert (SPEC-CHG-07): the messages from the boundary on dimmed (text in the description
  * colour, a dashed box and timeline), the banner with Undo revert; then held messages, which the
- * banner says make the revert final; then a subagent works, so Revert and Undo revert are inert.
+ * banner says make the revert final; then a subagent works, so Revert and Undo revert are inert;
+ * then, not connected, they are inert, and so are Edit and Remove of the held message; then, the
+ * revert undone and connected again, the session itself works: Revert of each message is inert.
  */
 const REVERTED_HISTORY: ViewMessage[] = [
   user('msg_1', 'Add a cache to the store'),
@@ -1106,6 +1108,38 @@ const revert: Fixture = {
       message: patch({
         session: session({ revert: { messageID: 'msg_3' }, subagents: 1 }),
       }),
+    },
+    {
+      label: 'not connected: Revert, Undo revert and the held message inert',
+      message: patch({
+        session: session({
+          revert: { messageID: 'msg_3' },
+          held: true,
+          queue: [{ id: 'msg_q1', text: 'Use a map instead' }],
+        }),
+        connection: { state: 'connecting', text: 'Connecting to OpenCode', retry: false },
+      }),
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.queue-edit"][aria-disabled="true"]'),
+        ).toHaveCount(1);
+        await expect(
+          page.locator('[data-oc-id="chat.revert"][aria-disabled="true"]').first(),
+        ).toBeAttached();
+      },
+    },
+    {
+      label: 'the session works: Revert inert',
+      message: patch({
+        session: session({ ...WORKING }),
+        connection: { state: 'connected', text: '', retry: false },
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.revert-notice"]')).toHaveCount(0);
+        await expect(
+          page.locator('[data-oc-id="chat.revert"][aria-disabled="true"]').first(),
+        ).toBeAttached();
+      },
     },
   ],
 };

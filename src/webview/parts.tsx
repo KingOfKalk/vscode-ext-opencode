@@ -58,10 +58,16 @@ export interface PartsContext {
   turnsEnded?: number;
   /**
    * The revert (SPEC-CHG-07): its strings, without which no user message has a revert button; the
-   * boundary of a staged revert, from which on the messages are dimmed; and whether a revert or
-   * its undo is on its way, so the buttons wait for its result.
+   * boundary of a staged revert, from which on the messages are dimmed; whether a revert or its
+   * undo is on its way, so the buttons wait for its result; and whether the page is not connected
+   * (`offline`), when nothing reverts.
    */
-  revert?: { strings: RevertStrings; boundary?: string | undefined; reverting: boolean };
+  revert?: {
+    strings: RevertStrings;
+    boundary?: string | undefined;
+    reverting: boolean;
+    offline?: boolean;
+  };
 }
 
 /**
@@ -736,13 +742,14 @@ export class MessageView extends Component<MessageViewProps> {
  * "Revert to before this message" (SPEC-CHG-07, FR-CHG-04): an icon button in the empty line below
  * the message's box, at its left, shown while the pointer is over the message or the focus is in
  * it, as Copy of a code block. Inert (`aria-disabled`, so it keeps the focus) while the session or a
- * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), and while a revert
- * is on its way. The host reverts only to a user message the store lists.
+ * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not
+ * connected, and while a revert is on its way. The host reverts only to a user message the store lists.
  */
 function RevertButton({ message, context }: MessageProps) {
   const revert = context.revert;
   if (!revert) return null;
-  const inert = context.treeBusy || revert.reverting;
+  const stuck = context.treeBusy || revert.offline === true;
+  const inert = stuck || revert.reverting;
   return (
     <button
       {...elementProps('chat.revert')}
@@ -753,7 +760,7 @@ function RevertButton({ message, context }: MessageProps) {
       aria-disabled={inert ? 'true' : undefined}
       onClick={() => {
         // While a revert is on its way, `command` sends nothing (it reads the current wait).
-        if (context.treeBusy) return;
+        if (stuck) return;
         context.command(WEBVIEW_ACTIONS.revert, { message: message.id });
       }}
     >

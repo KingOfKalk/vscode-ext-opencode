@@ -232,6 +232,8 @@ export const mock = {
   activeTextEditor: undefined as FakeTextEditor | undefined,
   visibleTextEditors: [] as FakeTextEditor[],
   textDocuments: [] as FakeTextDocument[],
+  /** The open notebooks (`workspace.notebookDocuments`): their URI and whether they are dirty. */
+  notebookDocuments: [] as { uri: Uri; isDirty: boolean }[],
   diagnostics: new Map<string, FakeDiagnostic[]>(),
   /** The URIs of the text tabs, all in the first group. */
   tabs: [] as Uri[],
@@ -286,6 +288,7 @@ export const mock = {
     mock.activeTextEditor = undefined;
     mock.visibleTextEditors = [];
     mock.textDocuments = [];
+    mock.notebookDocuments = [];
     mock.diagnostics.clear();
     mock.tabs = [];
     mock.files = [];
@@ -441,10 +444,26 @@ export const window = {
       token: FakeProgress['token'],
     ) => Promise<R>,
   ): Promise<R> => {
+    const listeners = new Set<() => void>();
     const progress: FakeProgress = {
       options,
       reports: [],
-      token: { isCancellationRequested: false, onCancellationRequested: () => disposable },
+      token: {
+        isCancellationRequested: false,
+        onCancellationRequested: (listener?: () => void) => {
+          if (!listener) return disposable;
+          listeners.add(listener);
+          return {
+            dispose: () => {
+              listeners.delete(listener);
+            },
+          };
+        },
+      },
+      cancel: () => {
+        progress.token.isCancellationRequested = true;
+        for (const listener of listeners) listener();
+      },
     };
     mock.progress.push(progress);
     return task({ report: (value) => progress.reports.push(value) }, progress.token);
@@ -562,6 +581,9 @@ export const workspace = {
   },
   get textDocuments() {
     return mock.textDocuments;
+  },
+  get notebookDocuments() {
+    return mock.notebookDocuments;
   },
   findFiles: (include: string, exclude: unknown, max?: number) => {
     mock.findFilesCalls.push({ include, exclude, max });
@@ -911,7 +933,12 @@ export class FakeQuickPick<T> {
 export interface FakeProgress {
   options: unknown;
   reports: { message?: string; increment?: number }[];
-  token: { isCancellationRequested: boolean; onCancellationRequested: () => { dispose(): void } };
+  token: {
+    isCancellationRequested: boolean;
+    onCancellationRequested: (listener?: () => void) => { dispose(): void };
+  };
+  /** The user presses Cancel: the token's listeners run. */
+  cancel(): void;
 }
 
 /** A watcher of `workspace.createFileSystemWatcher`: the tests fire its events. */

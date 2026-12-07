@@ -808,6 +808,8 @@ export function App(props: Props) {
   const revertStrings = strings?.revert;
   const boundary = session?.revert?.messageID;
   const reverting = state.reverting.value;
+  // Not connected: nothing reverts, the buttons are inert as while the agent works.
+  const offline = state.connection.value?.state !== 'connected';
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
     () =>
@@ -853,7 +855,9 @@ export function App(props: Props) {
               if (request) api.postMessage(request);
             },
             turnsEnded,
-            ...(revertStrings ? { revert: { strings: revertStrings, boundary, reverting } } : {}),
+            ...(revertStrings
+              ? { revert: { strings: revertStrings, boundary, reverting, offline } }
+              : {}),
           }
         : undefined,
     [
@@ -869,6 +873,7 @@ export function App(props: Props) {
       revertStrings,
       boundary,
       reverting,
+      offline,
       sessionID,
       api,
       state,

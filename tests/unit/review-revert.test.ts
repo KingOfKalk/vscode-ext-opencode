@@ -20,7 +20,7 @@ import {
   RevertPlanner,
 } from '../../src/review/revert';
 import type { Message, SessionRecord, ToolPart } from '../../src/store/model';
-import { parseFileDiff } from '../../src/store/model';
+import { parseFileDiff, parseRevert } from '../../src/store/model';
 
 const SID = 'ses_r';
 
@@ -99,6 +99,8 @@ interface World {
   connected: boolean;
   /** The turns of the review index: where turns start in messages without `idle` records. */
   starts: string[];
+  /** The Git root lookup fails (a file system error). */
+  rootFails?: boolean;
 }
 
 function worldOf(turns: readonly TurnSpec[] = []): World {
@@ -149,10 +151,16 @@ function setup(world: World) {
       treeBusy: () => world.busy,
       snapshots: () => world.snapshots,
       reviewTurns: () => world.starts.map((start) => ({ id: start })),
+      // As the store does: the answer's revert at once.
+      applyStagedRevert: (_sessionID, staged) => {
+        const revert = parseRevert(staged);
+        if (revert) world.record.revert = revert;
+      },
     },
     client: () => (world.connected ? client : undefined),
     files: {
-      root: () => Promise.resolve(world.root),
+      root: () =>
+        world.rootFails ? Promise.reject(new Error('EACCES')) : Promise.resolve(world.root),
       read: async (_root, path) => {
         reads.files++;
         reads.maxFiles = Math.max(reads.maxFiles, reads.files);
@@ -168,11 +176,12 @@ function setup(world: World) {
 
 const text = (value: string, dirty = false): FileNow => ({ state: 'text', text: value, dirty });
 
-/** Stages a revert in the world, as `session.revert.staged` would. */
-function stage(world: World, messageID: string, files: Json[] = []): void {
+/** Stages a revert in the world, as `session.revert.staged` would (with its snapshot). */
+function stage(world: World, messageID: string, files: Json[] = [], snapshot = true): void {
   world.record.revert = {
     messageID,
     files: files.map(parseFileDiff).filter((file) => file !== undefined),
+    ...(snapshot ? { snapshot: 'snap_1' } : {}),
   };
 }
 
@@ -386,12 +395,14 @@ describe('the pre-check of a revert (FR-CHG-19)', () => {
     expect(reads.maxDiffs).toBeLessThanOrEqual(DIFF_READS);
   });
 
-  it('says no file is restored without Git or with snapshots off', async () => {
-    const world = worldOf([{ files: ['a.ts'] }]);
-    world.root = undefined;
+  it('says no file is restored only when OpenCode says so: snapshots off, a revert without its snapshot', async () => {
+    const world = worldOf([{ files: ['a.ts'] }, { files: ['b.ts'] }]);
+    world.diffs.set(turn(1), [change('b.ts')]);
+    stage(world, turn(1), [change('b.ts')], false);
+    world.disk.set('b.ts', text('old\n'));
     const { planner } = setup(world);
     expect((await planner.checkRevert(SID, turn(0))).snapshotsOff).toBe(true);
-    world.root = '/work';
+    delete world.record.revert;
     world.snapshots = false;
     world.diffs.set(turn(0), [change('a.ts')]);
     world.disk.set('a.ts', text('new\n'));
@@ -459,6 +470,129 @@ describe('the pre-check of a revert (FR-CHG-19)', () => {
     expect(isClean(await planner.checkRevert(SID, turn(2)))).toBe(true);
   });
 
+  it('names a file the user changed between two turns: the revert restores the earliest "before" (P1)', async () => {
+    const world = worldOf([{ files: ['a.ts'] }, { files: ['a.ts'] }]);
+    world.diffs.set(turn(0), [change('a.ts', 'v0', 'v1')]);
+    // The user edited it to "mine" before turn 2; turn 2 started from there.
+    world.diffs.set(turn(1), [change('a.ts', 'mine', 'v2')]);
+    world.disk.set('a.ts', text('v2\n'));
+    const { planner } = setup(world);
+    expect(await planner.checkRevert(SID, turn(0))).toEqual({
+      changed: ['a.ts'],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+    // A revert of turn 2 only restores "mine": nothing is lost.
+    expect(isClean(await planner.checkRevert(SID, turn(1)))).toBe(true);
+  });
+
+  it('cannot compare a file between two turns whose side is not known (n: 3 turns)', async () => {
+    const world = worldOf([{ files: ['a.ts', 'b.ts'] }, { files: ['b.ts'] }, { files: ['a.ts'] }]);
+    world.diffs.set(turn(0), [change('a.ts', 'v0', 'v1'), change('b.ts', 'b0', 'b1')]);
+    world.diffs.set(turn(1), [
+      { file: 'b.ts', status: 'modified', additions: 0, deletions: 0, patch: '' },
+    ]);
+    world.diffs.set(turn(2), [change('a.ts', 'v1', 'v2')]);
+    world.disk.set('a.ts', text('v2\n'));
+    const { planner } = setup(world);
+    const check = await planner.checkRevert(SID, turn(0));
+    expect(check.changed).toEqual([]);
+    expect(check.unchecked).toEqual(['b.ts']);
+  });
+
+  it('finds one edit between turn 50 and 51 of 100 turns (very large)', async () => {
+    const world = worldOf(Array.from({ length: 100 }, () => ({ files: ['a.ts'] })));
+    for (let index = 0; index < 100; index++) {
+      const before = index === 50 ? 'mine' : `v${String(index)}`;
+      world.diffs.set(turn(index), [change('a.ts', before, `v${String(index + 1)}`)]);
+    }
+    world.disk.set('a.ts', text('v100\n'));
+    const { planner } = setup(world);
+    expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['a.ts']);
+    expect(isClean(await planner.checkRevert(SID, turn(50)))).toBe(true);
+  });
+
+  it('cannot compare a file the steps changed that the turn diff does not list (changed and changed back, P2)', async () => {
+    const world = worldOf([{ files: ['a.ts'] }]);
+    world.diffs.set(turn(0), []);
+    world.disk.set('a.ts', text('mine\n'));
+    const { planner } = setup(world);
+    const check = await planner.checkRevert(SID, turn(0));
+    expect(check.unchecked).toEqual(['a.ts']);
+    expect(isClean(check)).toBe(false);
+  });
+
+  it('names 30 files the steps changed and the diff does not list (n)', async () => {
+    const paths = Array.from({ length: 30 }, (_, index) => `f${String(index).padStart(2, '0')}`);
+    const world = worldOf([{ files: [...paths, 'listed.ts'] }]);
+    world.diffs.set(turn(0), [change('listed.ts')]);
+    world.disk.set('listed.ts', text('new\n'));
+    const { planner } = setup(world);
+    expect((await planner.checkRevert(SID, turn(0))).unchecked).toEqual(paths);
+  });
+
+  it('cannot compare a file a staged revert restored whose turn is on a page not loaded (P3, /redo)', async () => {
+    // The boundary is on turn 1, on a page of the history not loaded: turns 2 and 3 are.
+    const world = worldOf([{ files: ['old.ts'] }, { files: ['b.ts'] }, { files: ['c.ts'] }]);
+    world.messages = world.messages.slice(3);
+    world.diffs.set(turn(1), [change('b.ts')]);
+    world.diffs.set(turn(2), [change('c.ts')]);
+    stage(world, turn(0), [change('old.ts'), change('b.ts'), change('c.ts')]);
+    world.disk.set('old.ts', text('mine\n'));
+    world.disk.set('b.ts', text('old\n'));
+    world.disk.set('c.ts', text('old\n'));
+    const { planner } = setup(world);
+    expect(planner.redoTarget(SID)).toEqual({ kind: 'stage', id: turn(1) });
+    const check = await planner.checkRevert(SID, turn(1));
+    expect(check.changed).toEqual([]);
+    expect(check.unchecked).toEqual(['old.ts']);
+  });
+
+  it('names every file as not compared when no Git root is found; snapshots are not off for that (P4, P5)', async () => {
+    const world = worldOf([{ files: ['a.ts', 'b.ts'] }]);
+    world.diffs.set(turn(0), [change('a.ts'), change('b.ts')]);
+    world.root = undefined;
+    const { planner } = setup(world);
+    const none = { changed: [], unchecked: ['a.ts', 'b.ts'], notRestored: [], snapshotsOff: false };
+    expect(await planner.checkRevert(SID, turn(0))).toEqual(none);
+    // P5: a session without a folder; a lookup that fails.
+    delete world.record.directory;
+    expect(await planner.checkRevert(SID, turn(0))).toEqual(none);
+    world.record.directory = '/work';
+    world.root = '/work';
+    world.rootFails = true;
+    expect(await planner.checkRevert(SID, turn(0))).toEqual(none);
+    // Undo revert (P4): the files of the revert, not compared.
+    stage(world, turn(0), [change('a.ts')]);
+    expect(await planner.checkUndo(SID)).toEqual({ ...none, unchecked: ['a.ts'] });
+  });
+
+  it('stops once its signal is aborted', async () => {
+    const paths = Array.from({ length: 500 }, (_, index) => `f${String(index).padStart(3, '0')}`);
+    const world = worldOf([{ files: paths }]);
+    world.diffs.set(
+      turn(0),
+      paths.map((path) => change(path)),
+    );
+    const { planner, client } = setup(world);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(planner.checkRevert(SID, turn(0), controller.signal)).rejects.toThrow();
+    expect(client.sessionDiff).not.toHaveBeenCalled();
+  });
+
+  it('compares files of several MB by their digests', async () => {
+    const big = 'x'.repeat(4 * 1024 * 1024);
+    const world = worldOf([{ files: ['big.txt'] }]);
+    world.diffs.set(turn(0), [change('big.txt', 'old', big)]);
+    world.disk.set('big.txt', text(`${big}\n`));
+    const { planner } = setup(world);
+    expect(isClean(await planner.checkRevert(SID, turn(0)))).toBe(true);
+    world.disk.set('big.txt', text(`${big}y\n`));
+    expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['big.txt']);
+  });
+
   it('returns an empty check for an unknown session', async () => {
     const { planner } = setup(worldOf());
     expect(isClean(await planner.checkRevert('ses_unknown', 'msg_x'))).toBe(true);
@@ -490,6 +624,24 @@ describe('the pre-check of Undo revert (decision 11 of #16)', () => {
     expect(check.changed).toEqual(['b.ts']);
   });
 
+  it('compares only the files of the revert: a revert of messages only asks nothing', async () => {
+    const world = worldOf([{ files: ['a.ts', 'b.ts'] }]);
+    world.diffs.set(turn(0), [change('a.ts'), change('b.ts')]);
+    world.disk.set('a.ts', text('mine\n'));
+    world.disk.set('b.ts', text('mine\n'));
+    stage(world, turn(0), []);
+    const { planner, client } = setup(world);
+    expect(isClean(await planner.checkUndo(SID))).toBe(true);
+    expect(client.sessionDiff).not.toHaveBeenCalled();
+    stage(world, turn(0), [change('a.ts')]);
+    expect(await planner.checkUndo(SID)).toEqual({
+      changed: ['a.ts'],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+  });
+
   it('never says snapshots are off for Undo revert', async () => {
     const world = worldOf([{ files: ['a.ts'] }]);
     stage(world, turn(0));
@@ -500,6 +652,27 @@ describe('the pre-check of Undo revert (decision 11 of #16)', () => {
 });
 
 describe('OpenCode’s calls (FR-CHG-20)', () => {
+  it('hands the answer of the stage to the store: a second /undo right after starts from it', async () => {
+    const world = worldOf([{}, {}, {}]);
+    const { planner, client } = setup(world);
+    client.revertStage.mockResolvedValueOnce({ messageID: turn(2), snapshot: 'snap_1', files: [] });
+    expect(await planner.stage(SID, turn(2))).toEqual({ ok: true });
+    expect(planner.boundary(SID)).toBe(turn(2));
+    expect(planner.undoTarget(SID)).toBe(turn(1));
+    // An answer without a boundary changes nothing.
+    client.revertStage.mockResolvedValueOnce({ files: [] });
+    expect(await planner.stage(SID, turn(1))).toEqual({ ok: true });
+    expect(planner.boundary(SID)).toBe(turn(2));
+  });
+
+  it('is connected only with a client', () => {
+    const world = worldOf([{}]);
+    const { planner } = setup(world);
+    expect(planner.connected()).toBe(true);
+    world.connected = false;
+    expect(planner.connected()).toBe(false);
+  });
+
   it('stages, clears and commits', async () => {
     const { planner, client } = setup(worldOf([{}]));
     expect(await planner.stage(SID, turn(0))).toEqual({ ok: true });

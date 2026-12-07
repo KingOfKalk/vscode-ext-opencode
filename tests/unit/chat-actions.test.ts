@@ -729,6 +729,8 @@ describe('ChatActionRunner', () => {
 
   describe('a staged revert is made final before a send (SPEC-CHG-07, decision 12 of #16)', () => {
     let commitFails: Error | undefined;
+    /** The commit wakes the session (a waiting subagent result goes on). */
+    let commitWakes = false;
     const staged = () =>
       store.applyEvent(
         ev('session.revert.staged', {
@@ -739,13 +741,16 @@ describe('ChatActionRunner', () => {
 
     beforeEach(() => {
       commitFails = undefined;
+      commitWakes = false;
       const base = client;
       if (!base) throw new Error('no client');
       client = {
         ...base,
         revertCommit: (sessionID) => {
           calls.push(['revertCommit', sessionID]);
-          return commitFails ? Promise.reject(commitFails) : Promise.resolve();
+          if (commitFails) return Promise.reject(commitFails);
+          if (commitWakes) working();
+          return Promise.resolve();
         },
       };
     });
@@ -784,16 +789,57 @@ describe('ChatActionRunner', () => {
       ]);
     });
 
-    it('commits it after "Remove held and send" removed the held ones', async () => {
+    it('commits it before "Remove held and send" removes the held ones', async () => {
       held(2);
       staged();
       expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true });
       expect(calls.map(([name]) => name)).toEqual([
-        'cancelInbox',
-        'cancelInbox',
         'revertCommit',
+        'cancelInbox',
+        'cancelInbox',
         'prompt',
       ]);
+    });
+
+    it.each([1, 3, 30])(
+      'a failed commit before "Remove held and send" keeps the %i held messages',
+      async (n) => {
+        held(n);
+        staged();
+        commitFails = new OpenCodeError(400, 'BadRequest', 'No revert', undefined);
+        expect(await actions.send('ses_a', 'next', [], 'remove')).toMatchObject({ ok: false });
+        expect(calls).toEqual([['revertCommit', 'ses_a']]);
+        expect(actions.held('ses_a')).toHaveLength(n);
+      },
+    );
+
+    it('reads whether the session works after the commit: one the commit woke gets the message queued', async () => {
+      staged();
+      commitWakes = true;
+      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['prompt', 'ses_a', { text: 'next', delivery: 'queue' }],
+      ]);
+    });
+
+    it('commits it before a compaction; a failed commit compacts nothing', async () => {
+      staged();
+      const outcome = actions.compact('ses_a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['compact', 'ses_a'],
+      ]);
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.compaction.ended', { sessionID: 'ses_a' }));
+      store.applyEvent(ev('session.execution.succeeded', { sessionID: 'ses_a' }));
+      expect(await outcome).toEqual({ ok: true });
+      calls.length = 0;
+      staged();
+      commitFails = new OpenCodeError(400, 'BadRequest', 'No revert', undefined);
+      expect(await actions.compact('ses_a')).toMatchObject({ ok: false });
+      expect(calls).toEqual([['revertCommit', 'ses_a']]);
     });
 
     it('sends nothing when the commit fails, and says why', async () => {

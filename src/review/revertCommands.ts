@@ -42,6 +42,12 @@ const MAX_ROOT_DEPTH = 64;
 /** A file larger than this is not read for a comparison: it cannot be compared. */
 export const MAX_COMPARED_BYTES = 64 * 1024 * 1024;
 
+/** A pre-check that takes longer than this shows a notification with Cancel. */
+export const PROGRESS_DELAY_MS = 500;
+
+/** A boundary that moves while the user is asked is checked again at most this many times. */
+export const MAX_CHECKS = 3;
+
 const OK: ActionOutcome = { ok: true };
 
 /** The message of a revert that did not work (FR-CHG-19, -20). */
@@ -122,6 +128,56 @@ async function confirm(check: PreCheck, kind: Kind): Promise<boolean> {
   return answer === go;
 }
 
+/**
+ * Runs a pre-check; one that takes longer than PROGRESS_DELAY_MS shows a notification with Cancel
+ * (500 files and 100 turn diffs take a while). Undefined: the user cancelled it.
+ */
+async function withProgress(
+  check: (signal: AbortSignal) => Promise<PreCheck>,
+): Promise<PreCheck | undefined> {
+  const controller = new AbortController();
+  const work = check(controller.signal);
+  const settled = work.then(
+    () => undefined,
+    () => undefined,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = await Promise.race([
+    settled.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(true);
+      }, PROGRESS_DELAY_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (slow) {
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: t('Checking the files before the revert…'),
+        cancellable: true,
+      },
+      async (_progress, token) => {
+        const listener = token.onCancellationRequested(() => {
+          controller.abort();
+        });
+        try {
+          await settled;
+        } finally {
+          listener.dispose();
+        }
+      },
+    );
+  }
+  try {
+    return await work;
+  } catch (error) {
+    if (controller.signal.aborted) return undefined;
+    throw error;
+  }
+}
+
 /** The time of a message for the Quick Pick, in the display language. */
 const timeOf = (at: number) =>
   new Date(at).toLocaleString(vscode.env.language, { dateStyle: 'short', timeStyle: 'short' });
@@ -136,7 +192,8 @@ export class RevertActions implements RevertControl {
   ) {}
 
   async revert(sessionID: string, messageID?: string): Promise<ActionOutcome> {
-    if (this.planner.blocked(sessionID)) return outcomeOf({ ok: false, reason: 'busy' }, false);
+    const refused = this.refusal(sessionID, false);
+    if (refused) return refused;
     let target = messageID;
     if (target === undefined) {
       const targets = this.planner.targets(sessionID);
@@ -168,6 +225,8 @@ export class RevertActions implements RevertControl {
   }
 
   async undoRevert(sessionID: string): Promise<ActionOutcome> {
+    const refused = this.refusal(sessionID, true);
+    if (refused) return refused;
     if (this.planner.boundary(sessionID) === undefined) {
       return { ok: false, error: t('Nothing is reverted in this session.') };
     }
@@ -175,6 +234,8 @@ export class RevertActions implements RevertControl {
   }
 
   async undo(sessionID: string): Promise<ActionOutcome> {
+    const refused = this.refusal(sessionID, false);
+    if (refused) return refused;
     const target = this.planner.undoTarget(sessionID);
     if (target === undefined) {
       return {
@@ -189,11 +250,44 @@ export class RevertActions implements RevertControl {
   }
 
   async redo(sessionID: string): Promise<ActionOutcome> {
+    const refused = this.refusal(sessionID, false);
+    if (refused) return refused;
     const next = this.planner.redoTarget(sessionID);
     if (!next) return { ok: false, error: t('There is nothing to redo.') };
     return this.exclusive(sessionID, () =>
       next.kind === 'stage' ? this.stageTo(sessionID, next.id) : this.clear(sessionID),
     );
+  }
+
+  /** Busy or not connected: nothing is checked or asked (FR-CHG-20). */
+  private refusal(sessionID: string, undo: boolean): ActionOutcome | undefined {
+    if (this.planner.blocked(sessionID)) return outcomeOf({ ok: false, reason: 'busy' }, undo);
+    if (!this.planner.connected()) return outcomeOf({ ok: false, reason: 'disconnected' }, undo);
+    return undefined;
+  }
+
+  /**
+   * The pre-check and, if it found something, the modal, until the boundary stays as it was while
+   * the user was asked (another client may move or commit the revert meanwhile): true to go on.
+   * A pre-check the user cancelled, or a No, is false; an outcome stops it: busy, not connected, or
+   * what `still` says when the action no longer applies.
+   */
+  private async approved(
+    sessionID: string,
+    kind: Kind,
+    check: (signal: AbortSignal) => Promise<PreCheck>,
+    still: () => ActionOutcome | undefined,
+  ): Promise<boolean | ActionOutcome> {
+    for (let round = 0; round < MAX_CHECKS; round++) {
+      const refused = this.refusal(sessionID, kind === 'undo') ?? still();
+      if (refused) return refused;
+      const boundary = this.planner.boundary(sessionID);
+      const found = await withProgress(check);
+      if (found === undefined) return false;
+      if (!(await confirm(found, kind))) return false;
+      if (this.planner.boundary(sessionID) === boundary) return true;
+    }
+    return { ok: false, error: t('The revert changed while you were asked. Nothing was changed.') };
   }
 
   private async exclusive(
@@ -213,9 +307,16 @@ export class RevertActions implements RevertControl {
 
   /** The pre-check, its modal, then the stage; nothing changes before the user said yes. */
   private async stageTo(sessionID: string, target: string): Promise<ActionOutcome> {
-    if (this.planner.blocked(sessionID)) return outcomeOf({ ok: false, reason: 'busy' }, false);
-    const check = await this.planner.checkRevert(sessionID, target);
-    if (!(await confirm(check, 'revert'))) return OK;
+    const go = await this.approved(
+      sessionID,
+      'revert',
+      (signal) => this.planner.checkRevert(sessionID, target, signal),
+      () =>
+        this.planner.isTarget(sessionID, target)
+          ? undefined
+          : { ok: false, error: t('This message is no longer in the session.') },
+    );
+    if (go !== true) return go === false ? OK : go;
     const outcome = await this.planner.stage(sessionID, target);
     if (outcome.ok) this.log.info('Reverted a session');
     return outcomeOf(outcome, false);
@@ -223,9 +324,16 @@ export class RevertActions implements RevertControl {
 
   /** Undo revert: the pre-check (decision 11 of #16), its modal, then `DELETE …/revert`. */
   private async clear(sessionID: string): Promise<ActionOutcome> {
-    if (this.planner.blocked(sessionID)) return outcomeOf({ ok: false, reason: 'busy' }, true);
-    const check = await this.planner.checkUndo(sessionID);
-    if (!(await confirm(check, 'undo'))) return OK;
+    const go = await this.approved(
+      sessionID,
+      'undo',
+      (signal) => this.planner.checkUndo(sessionID, signal),
+      () =>
+        this.planner.boundary(sessionID) === undefined
+          ? { ok: false, error: t('Nothing is reverted in this session.') }
+          : undefined,
+    );
+    if (go !== true) return go === false ? OK : go;
     const outcome = await this.planner.clear(sessionID);
     if (outcome.ok) this.log.info('Undid the revert of a session');
     return outcomeOf(outcome, true);
@@ -235,6 +343,39 @@ export class RevertActions implements RevertControl {
 /** Whether two paths name the same file, as the platform compares them. */
 const samePath = (a: string, b: string) =>
   process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
+
+/** Its real path (links resolved), or the path itself if it has none (a missing file). */
+async function real(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * The unsaved text of an editor of the file: a text editor or a notebook (its text is not read:
+ * unsaved changes count whatever they are), also one opened through a link to it (their real
+ * paths are compared). Undefined: no editor has unsaved changes to it.
+ */
+async function unsaved(file: string): Promise<string | undefined> {
+  const open = [
+    ...vscode.workspace.textDocuments
+      .filter((document) => document.isDirty)
+      .map((document) => ({ uri: document.uri, text: () => document.getText() })),
+    ...vscode.workspace.notebookDocuments
+      .filter((notebook) => notebook.isDirty)
+      .map((notebook) => ({ uri: notebook.uri, text: () => '' })),
+  ].filter((editor) => editor.uri.scheme === 'file');
+  if (open.length === 0) return undefined;
+  const direct = open.find((editor) => samePath(editor.uri.fsPath, file));
+  if (direct) return direct.text();
+  const target = await real(file);
+  for (const editor of open) {
+    if (samePath(await real(editor.uri.fsPath), target)) return editor.text();
+  }
+  return undefined;
+}
 
 /**
  * The file system of the pre-checks (FR-CHG-19), as the user sees it: an editor's unsaved text
@@ -283,10 +424,8 @@ export function workspaceFiles(
         if (parent !== realFolder && !isInside(nodePath, realFolder, parent)) {
           return { state: 'unreadable' };
         }
-        const document = vscode.workspace.textDocuments.find(
-          (open) => open.uri.scheme === 'file' && samePath(open.uri.fsPath, file),
-        );
-        if (document?.isDirty) return { state: 'text', text: document.getText(), dirty: true };
+        const editor = await unsaved(file);
+        if (editor !== undefined) return { state: 'text', text: editor, dirty: true };
         let kind;
         try {
           kind = await lstat(file);

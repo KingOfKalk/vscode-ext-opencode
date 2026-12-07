@@ -602,5 +602,7 @@
   "There is no earlier message to undo.": "There is no earlier message to undo.",
   "There is nothing to redo.": "There is nothing to redo.",
   "Revert to before which message? It and everything after it are undone, files included.": "Revert to before which message? It and everything after it are undone, files included.",
-  "Reverted": "Reverted"
+  "Reverted": "Reverted",
+  "The revert changed while you were asked. Nothing was changed.": "The revert changed while you were asked. Nothing was changed.",
+  "Checking the files before the revert…": "Checking the files before the revert…"
 }
