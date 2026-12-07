@@ -23,6 +23,8 @@ import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { RevertActions, workspaceFiles } from './review/revertCommands';
 import { SaveRecorder } from './review/saves';
+import { OpenEditorGuard } from './review/openEditors';
+import { vscodeOpenEditorsHost } from './review/openEditorsHost';
 import { ReviewStates } from './review/states';
 import {
   registerSessionCommands,
@@ -114,6 +116,17 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     instance.logger,
   );
+  // Files the agent changes while they have unsaved changes in an editor (SPEC-CHG-08): a warning
+  // with Compare, Keep my version and Use agent's version; logs name counts, never a path.
+  const editorsHost = vscodeOpenEditorsHost();
+  const openEditors = new OpenEditorGuard({
+    store: instance.store,
+    client: connectedClient,
+    rootFolder: () => instance.rootFolder(),
+    host: editorsHost,
+    log: instance.logger,
+    t,
+  });
   // Rename and Delete (SPEC-SES-02); a title is never logged.
   const sessionManager = new SessionManager({
     store: instance.store,
@@ -340,6 +353,8 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
     { dispose: () => review.dispose() },
+    { dispose: () => openEditors.dispose() },
+    editorsHost,
     { dispose: () => pickerCommands.dispose() },
     { dispose: () => calls.dispose() },
     { dispose: () => permissions.dispose() },

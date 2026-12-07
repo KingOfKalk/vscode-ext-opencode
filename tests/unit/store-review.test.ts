@@ -310,6 +310,47 @@ describe('filesystem.changed (SPEC-CHG-08, P10)', () => {
   });
 });
 
+describe('the files of each step (SPEC-CHG-08)', () => {
+  it('reports every step with files once, also a file again and past the cap, none without', () => {
+    deliver('ses_a', 'msg_u1');
+    step('ses_a');
+    expect(changes.at(-1)?.stepped ?? []).toEqual([]);
+    step('ses_a', ['a.ts']);
+    expect(changes.at(-1)?.stepped).toEqual([
+      expect.objectContaining({ sessionID: 'ses_a', files: ['a.ts'] }),
+    ]);
+    // The same file in a later step: the index keeps it once, the step names it again.
+    step('ses_a', ['a.ts', 'b.ts']);
+    expect(changes.at(-1)?.stepped).toEqual([
+      expect.objectContaining({ sessionID: 'ses_a', files: ['a.ts', 'b.ts'] }),
+    ]);
+    const many = Array.from({ length: MAX_INDEXED_PATHS + 10 }, (_, i) => `f${String(i)}.ts`);
+    step('ses_a', many);
+    expect(changes.at(-1)?.stepped[0]?.files).toHaveLength(MAX_INDEXED_PATHS + 10);
+    // A failed step keeps what it wrote (P3).
+    apply(
+      ev('session.step.failed', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_f',
+        files: ['c.ts'],
+        error: { type: 'x', message: 'x' },
+      }),
+    );
+    // With the step's ID: a step that ended and then failed (Stop) is one step (review 1, minor 5).
+    expect(changes.at(-1)?.stepped).toEqual([
+      { sessionID: 'ses_a', stepID: 'msg_f', files: ['c.ts'] },
+    ]);
+    // Steps in one batch come in order; the next change starts empty.
+    store.batch(() => {
+      step('ses_a', ['d.ts']);
+      step('ses_a', ['e.ts']);
+    });
+    expect(changes.at(-1)?.stepped.map(({ files }) => files)).toEqual([['d.ts'], ['e.ts']]);
+    end('ses_a');
+    expect(changes.at(-1)?.stepped).toEqual([]);
+  });
+});
+
 describe('turnsOf and the history (SPEC-CHG-01)', () => {
   const parse = (raw: Json[]) =>
     raw.map(parseMessage).filter((message): message is Message => message !== undefined);
