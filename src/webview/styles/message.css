@@ -25,7 +25,7 @@
 
 /*
  * A new turn: one empty line above the user's message, after the small tail of the answer before
- * it, and one between it and the answer.
+ * it, and one between it and the answer (the line of its time, issue 221).
  */
 .oc-message-user {
   padding: var(--oc-block-gap) 0;

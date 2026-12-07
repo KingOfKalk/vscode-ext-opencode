@@ -127,6 +127,7 @@ describe('docs/user-guide.md: slash commands (SPEC-CHAT-08, #170)', () => {
       '`/compact`',
       '`/models`',
       '`/agents`',
+      '`/rename`',
       'without the permission card',
       '**Run** is remembered',
       'is no command are sent as a message',
