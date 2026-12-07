@@ -580,6 +580,51 @@ describe('chat editor webview', () => {
       items: [{ kind: 'file', uri: 'file:///work/a.ts', label: 'a.ts' }],
     });
     check();
+    // The changed files under an answer (issue 228): a row opens (Toggle Block), its diff switches
+    // to the whole file (Switch Between Whole File and Compact Diff), 51 rows show all.
+    await host(
+      init({
+        messages: [
+          {
+            id: 'msg_c',
+            role: 'assistant',
+            parts: [{ kind: 'text', text: 'Done.', state: 'done' }],
+            changes: {
+              turn: 'msg_u',
+              state: 'ready',
+              files: Array.from({ length: 51 }, (_, index) => ({
+                path: `src/f${String(index)}.ts`,
+                kind: 'modified' as const,
+                added: 1,
+                removed: 1,
+                state: 'unreviewed' as const,
+              })),
+            },
+          },
+        ],
+      }),
+    );
+    posted = [];
+    await host({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'toggleBlock',
+      block: 'msg_c/change/src/f0.ts',
+    });
+    const query = posted.find((each) => (each as { type?: string }).type === 'diffQuery') as
+      { seq: number; turn: string; path: string; view: 'compact' } | undefined;
+    expect(query).toMatchObject({ turn: 'msg_u', path: 'src/f0.ts', view: 'compact' });
+    await host({
+      type: 'diff',
+      protocol: PROTOCOL,
+      seq: query?.seq ?? 0,
+      turn: 'msg_u',
+      path: 'src/f0.ts',
+      view: 'compact',
+      patch: '@@ -1 +1 @@\n-a\n+b\n',
+    });
+    expect(root.querySelector('[data-oc-id="chat.diff-whole-toggle"]')).not.toBeNull();
+    check();
     await host(init({ session: { ...init().session, presence: 'deleted' } }));
     check();
     expect([...seen].sort()).toEqual(actions.map((action) => action.command).sort());

@@ -111,6 +111,16 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'the empty input box under the open model list (#204; the list covers it): axe reads no ' +
       'text where the list covers it (an empty input box without the list over it is no finding)',
   },
+  {
+    theme,
+    fixture: 'changes',
+    reason: 'nonBmp',
+    id: 'chat.diff-glyph',
+    decision:
+      'the "−" (U+2212) of a removed line of a diff (issue 228), which axe takes for an icon and ' +
+      'does not measure: hidden from screen readers, in the colour of the line number next to it ' +
+      'on the same background, which axe measures and passes',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -300,6 +310,8 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   connection: ['chat.session-actions-icon', 'chat.status-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],
   quotes: ['chat.session-actions-icon', 'chat.status-icon'],
+  // The changed files under an answer (#228): the chevrons of the rows.
+  changes: ['chat.disclosure-icon', 'chat.session-actions-icon', 'chat.status-icon'],
   colours: [
     'chat.copy-icon',
     'chat.disclosure-icon',

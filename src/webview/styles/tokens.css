@@ -161,6 +161,14 @@
   /* The line numbers of a code block: at least two digits wide. */
   --oc-gutter-min-width: 2ch;
 
+  /*
+   * A diff under an answer (SPEC-CHG-03, #228): each line number at least four digits wide, the
+   * +/− glyph one column; it shows at most about 25 lines before it scrolls.
+   */
+  --oc-diff-number-width: 4ch;
+  --oc-diff-glyph-width: 2ch;
+  --oc-diff-max-height: 25lh;
+
   /* Fonts: the UI font for text, the editor font for code. */
   --oc-font-family: var(--vscode-font-family);
   --oc-font-size: var(--vscode-font-size);
