@@ -99,7 +99,8 @@ export interface CheckedPath {
  *   the workspace is not trusted) and no `.git` is in its folder or any folder above
  *   it, up to the file system root.
  * The @-mentions offer a path only for `not-ignored` and `no-repository` (owner decision on #169:
- * fail closed when a repository exists); the chips' badge shows only for `ignored`.
+ * fail closed when a repository exists), a hidden path only for `not-ignored` (#220); the chips'
+ * badge shows only for `ignored`.
  */
 export type IgnoreStatus = 'ignored' | 'not-ignored' | 'unknown' | 'no-repository';
 

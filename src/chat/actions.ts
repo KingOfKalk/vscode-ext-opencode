@@ -408,6 +408,12 @@ export class ChatActionRunner {
     // Escape twice, or two Stop buttons: one cascade.
     const running = this.cancels.get(sessionID);
     if (running) return running;
+    // Nothing to stop: not "stopping" for a moment either (no "Stopping..." and no Stop that
+    // flashes in the input toolbar, issue 219), and no watch that would stop the next turn.
+    if (!this.deps.client()) {
+      return Promise.resolve({ ok: false, error: this.deps.t('Not connected to OpenCode.') });
+    }
+    if (!this.deps.store.treeBusy(sessionID)) return Promise.resolve(OK);
     const cancel = this.runCancel(sessionID).finally(() => {
       this.cancels.delete(sessionID);
       this.stoppingChanged(sessionID);
@@ -770,9 +776,6 @@ export class ChatActionRunner {
 
   private async runCancel(sessionID: string): Promise<ActionOutcome> {
     const { t } = this.deps;
-    if (!this.deps.client()) return { ok: false, error: t('Not connected to OpenCode.') };
-    // Escape in an idle session: nothing to stop, and no watch that would stop the next turn.
-    if (!this.deps.store.treeBusy(sessionID)) return OK;
     try {
       await this.cascade.cancel(sessionID);
       return OK;
