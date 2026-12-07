@@ -75,6 +75,8 @@ export interface CommittedRevert {
  */
 export interface SteppedFiles {
   sessionID: string;
+  /** The step: its assistant message (`assistantMessageID`). */
+  stepID: string;
   files: readonly string[];
 }
 
@@ -602,7 +604,7 @@ export class StoreState {
       else turn.paths.add(file);
     }
     // All of the step's files, also past the turn's cap: the guard of open editors (SPEC-CHG-08).
-    if (files.length > 0) this.stepped.push({ sessionID, files });
+    if (files.length > 0) this.stepped.push({ sessionID, stepID, files });
     // A step without files changes nothing the review manager reads; one with files does, also
     // when it changed a file again that an earlier step changed.
     if (files.length > 0 || changed) this.touch('changes', sessionID);

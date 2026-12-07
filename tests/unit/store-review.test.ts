@@ -304,10 +304,14 @@ describe('the files of each step (SPEC-CHG-08)', () => {
     step('ses_a');
     expect(changes.at(-1)?.stepped ?? []).toEqual([]);
     step('ses_a', ['a.ts']);
-    expect(changes.at(-1)?.stepped).toEqual([{ sessionID: 'ses_a', files: ['a.ts'] }]);
+    expect(changes.at(-1)?.stepped).toEqual([
+      expect.objectContaining({ sessionID: 'ses_a', files: ['a.ts'] }),
+    ]);
     // The same file in a later step: the index keeps it once, the step names it again.
     step('ses_a', ['a.ts', 'b.ts']);
-    expect(changes.at(-1)?.stepped).toEqual([{ sessionID: 'ses_a', files: ['a.ts', 'b.ts'] }]);
+    expect(changes.at(-1)?.stepped).toEqual([
+      expect.objectContaining({ sessionID: 'ses_a', files: ['a.ts', 'b.ts'] }),
+    ]);
     const many = Array.from({ length: MAX_INDEXED_PATHS + 10 }, (_, i) => `f${String(i)}.ts`);
     step('ses_a', many);
     expect(changes.at(-1)?.stepped[0]?.files).toHaveLength(MAX_INDEXED_PATHS + 10);
@@ -320,7 +324,10 @@ describe('the files of each step (SPEC-CHG-08)', () => {
         error: { type: 'x', message: 'x' },
       }),
     );
-    expect(changes.at(-1)?.stepped).toEqual([{ sessionID: 'ses_a', files: ['c.ts'] }]);
+    // With the step's ID: a step that ended and then failed (Stop) is one step (review 1, minor 5).
+    expect(changes.at(-1)?.stepped).toEqual([
+      { sessionID: 'ses_a', stepID: 'msg_f', files: ['c.ts'] },
+    ]);
     // Steps in one batch come in order; the next change starts empty.
     store.batch(() => {
       step('ses_a', ['d.ts']);

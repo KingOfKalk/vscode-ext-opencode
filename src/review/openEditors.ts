@@ -6,26 +6,30 @@
 //   (FR-CHG-07, AC-2): "OpenCode changed <name>, which has unsaved changes." with Compare, Keep my
 //   version and Use agent's version; more than `MAX_SINGLE_NOTIFICATIONS` files at once are one
 //   notification, whose Compare opens a Quick Pick. Neither version is discarded without the user's
-//   choice: Keep my version does nothing (VS Code's save conflict handling applies on save), and
-//   Use agent's version reverts only a document that has had unsaved changes without a break since
-//   the notification came (one saved, reverted or closed in between is left alone).
+//   choice: Keep my version does nothing (VS Code's save conflict handling applies on save; the
+//   agent's next write warns again), and Use agent's version reverts only a document that has had
+//   unsaved changes without a break since the notification came (one saved, reverted or closed in
+//   between is left alone), asks again if it was edited since, and stops a group at the first
+//   document it could not revert safely (review 1 of #246).
 // - "The file changed on disk": a VS Code `FileSystemWatcher` over the workspace, and OpenCode's
 //   `filesystem.changed` for the files it watches (`POST /api/experimental/fs/watch`; 2.4.1–2.4.3,
 //   `probes-review` P10). The events come in no order and may repeat: each says only "this file
-//   changed", and none is counted.
+//   changed", and none is counted. An event up to `SAVE_QUIET_MS` after the user saved the
+//   document is the user's own save.
 // - "The agent changed it": a step of a session named the file in `step.ended.files` (relative to
 //   the Git root of the session's folder). A step ends after its writes and the watchers report in
 //   their own time, so an event waits up to `CANDIDATE_TTL_MS` for a step that names its file, and
 //   a step counts for events up to `AGENT_GRACE_MS` after it. One step's mention gives at most one
-//   notification per file, however many events its write caused.
+//   notification per document, however many events its write caused (a step that ended and then
+//   failed is one step).
 // - Only documents of files inside a workspace folder by their real path: a file outside, or a
-//   symbolic link out of the folders, is ignored.
-// - One notification per file at a time: events while one is pending, or after Keep my version
-//   until the document is saved, reverted or closed, add none. Events of one burst (debounced by
-//   `BURST_MS`, at most `BURST_MAX_MS`) are notified together.
+//   symbolic link out of the folders, is ignored. A file open by two paths (a link) warns for each.
+// - One notification per document at a time: events while one is pending add none. Events of one
+//   burst (debounced by `BURST_MS`, at most `BURST_MAX_MS`) are notified together.
 // - The watch set of OpenCode: the open documents whose files a session's steps changed, at most
 //   `MAX_WATCHED` (those with unsaved changes first). A file leaves it when its document closes or
-//   the last session that changed it goes away; all leave it on dispose.
+//   the last session that changed it goes away; all leave it on dispose. A file no step named yet
+//   is seen by the `FileSystemWatcher` only.
 // - It starts with the first change of the store: activation does no I/O (SPEC-INST-02).
 // Logs name counts, never a path. No VS Code API here (openEditorsHost.ts is the VS Code side):
 // the unit tests drive it with a fake host, a real store and a fake client.
@@ -48,6 +52,12 @@ export const MAX_WATCHED = 100;
 export const MAX_AGENT_FILES = 5_000;
 /** Changes of the watch set are sent to OpenCode at most this often. */
 export const WATCH_SYNC_MS = 500;
+/** An event this soon after the user saved the document is the save's (review 1, minor 4). */
+export const SAVE_QUIET_MS = 2_000;
+/** A folder without a Git root is looked at again after this long (review 1, minor 9). */
+export const ROOT_RETRY_MS = 60_000;
+/** A warning names at most this many other documents that lost their unsaved changes. */
+export const MAX_NAMED = 10;
 
 export interface Disposable {
   dispose(): void;
@@ -67,6 +77,19 @@ export interface OpenDocument {
 /** A document opened, closed, saved, or its unsaved state changed. */
 export interface DocumentChange extends OpenDocument {
   open: boolean;
+  /** The user saved it. */
+  saved?: boolean;
+}
+
+/**
+ * What a revert did. `reverted`: the document has its file's text; `notActive`: it could not be
+ * made the active editor and tab, so the command did not run; `changed`: its version is not the
+ * one given, so nothing ran; `failed`: it is not open, or still has unsaved changes. `others`: the
+ * documents (paths) that lost their unsaved changes while the command ran.
+ */
+export interface RevertResult {
+  outcome: 'reverted' | 'notActive' | 'changed' | 'failed';
+  others: readonly string[];
 }
 
 /** An entry of the Quick Pick of Compare. */
@@ -98,8 +121,13 @@ export interface OpenEditorsHost {
   info(message: string): void;
   /** Opens the comparison of the document with its file on disk. */
   compare(path: string): PromiseLike<void>;
-  /** Loads the file from disk into its document, dropping the unsaved changes; whether it worked. */
-  revert(path: string): PromiseLike<boolean>;
+  /** The version of an open document (each edit adds one); undefined if it is not open. */
+  version(path: string): number | undefined;
+  /**
+   * Loads the file from disk into its document, dropping the unsaved changes, if the document
+   * still has `version` (any if undefined). Never another document: see `RevertResult`.
+   */
+  revert(path: string, version?: number): PromiseLike<RevertResult>;
   /** The path as the workspace shows it (relative to its folder). */
   relativePath(path: string): string;
 }
@@ -142,6 +170,8 @@ interface Doc {
   inside?: boolean;
   /** The latest resolution; an older one that ends later changes nothing. */
   resolving?: object;
+  /** When the user last saved it. */
+  savedAt?: number;
 }
 
 /** A file event on a document with unsaved changes, waiting for a step that names the file. */
@@ -151,10 +181,14 @@ interface Candidate {
   last: number;
 }
 
-/** A step's mention of a file: when, and a sequence number, so that one mention notifies once. */
+/**
+ * A step's mention of a file: when, a sequence number, so that one mention notifies once, and the
+ * step (session and assistant message), so that a step that ended and then failed is one mention.
+ */
 interface Stamp {
   at: number;
   seq: number;
+  step: string;
 }
 
 /** A notification shown for a document, until it is answered or closed. */
@@ -164,6 +198,15 @@ interface Pending {
   name: string;
   /** The document left its unsaved state since (saved, reverted or closed). */
   stale: boolean;
+  /** The document's version when the notification came. */
+  version: number | undefined;
+}
+
+/** A folder's Git root, and whether there was none, to look again after `ROOT_RETRY_MS`. */
+interface Root {
+  root: Promise<string | undefined>;
+  at: number;
+  none: boolean;
 }
 
 /** A file a session's step changed, for the watch set. */
@@ -174,20 +217,22 @@ interface AgentFile {
 
 export class OpenEditorGuard {
   private readonly docs = new Map<string, Doc>();
-  private readonly byReal = new Map<string, Doc>();
+  /** The documents of each real path: a file may be open by its path and through a link. */
+  private readonly byReal = new Map<string, Set<Doc>>();
   private readonly candidates = new Map<string, Candidate>();
   private readonly ready = new Map<string, Doc>();
   private readonly pending = new Map<string, Pending>();
-  /** Documents whose user chose Keep my version: no notification until they leave the unsaved state. */
-  private readonly kept = new Set<string>();
   /** By real path (`keyOf`). */
   private readonly stamps = new Map<string, Stamp>();
-  /** The sequence number of the last mention that notified, by real path. */
+  /**
+   * The sequence number of the last mention that notified, by document: Keep my version answers
+   * that mention, and a later step's mention notifies again (review 1, major 2).
+   */
   private readonly consumed = new Map<string, number>();
   private readonly agentFiles = new Map<string, AgentFile>();
   /** The files OpenCode watches for the guard: by real path, with the location and relative path. */
   private readonly watched = new Map<string, { directory: string; path: string }>();
-  private readonly roots = new Map<string, Promise<string | undefined>>();
+  private readonly roots = new Map<string, Root>();
   private folders: Promise<string[]>;
   private readonly subscriptions: Disposable[];
   private readonly timers: Timers;
@@ -203,6 +248,8 @@ export class OpenEditorGuard {
   private syncAgain?: { force: boolean };
   private disposed = false;
   private started = false;
+  /** The reverts so far: one runs at a time. */
+  private reverting: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: OpenEditorsDeps) {
     this.timers = deps.timers ?? {
@@ -265,8 +312,27 @@ export class OpenEditorGuard {
 
   // Documents
 
+  /** Paths compare without case where the file system usually ignores it (Windows, macOS). */
   private keyOf(path: string): string {
-    return (this.deps.platform ?? process.platform) === 'win32' ? path.toLowerCase() : path;
+    const platform = this.deps.platform ?? process.platform;
+    return platform === 'win32' || platform === 'darwin' ? path.toLowerCase() : path;
+  }
+
+  private addReal(doc: Doc): void {
+    if (doc.realKey === undefined) return;
+    let docs = this.byReal.get(doc.realKey);
+    if (!docs) {
+      docs = new Set();
+      this.byReal.set(doc.realKey, docs);
+    }
+    docs.add(doc);
+  }
+
+  private removeReal(doc: Doc): void {
+    if (doc.realKey === undefined) return;
+    const docs = this.byReal.get(doc.realKey);
+    docs?.delete(doc);
+    if (docs?.size === 0) this.byReal.delete(doc.realKey);
   }
 
   private readFolders(): Promise<string[]> {
@@ -280,6 +346,7 @@ export class OpenEditorGuard {
 
   private foldersChanged(): void {
     this.folders = this.readFolders();
+    this.roots.clear();
     for (const doc of this.docs.values()) this.resolve(doc, true);
     this.scheduleWatchSync();
   }
@@ -311,15 +378,11 @@ export class OpenEditorGuard {
           this.folders,
         ]);
         if (doc.resolving !== resolving) return;
-        if (doc.realKey !== undefined && this.byReal.get(doc.realKey) === doc) {
-          this.byReal.delete(doc.realKey);
-        }
+        this.removeReal(doc);
         doc.real = real;
         doc.realKey = real === undefined ? undefined : this.keyOf(real);
         doc.inside = real !== undefined && folders.some((folder) => this.within(folder, real));
-        if (doc.realKey !== undefined && this.docs.get(doc.key) === doc) {
-          this.byReal.set(doc.realKey, doc);
-        }
+        if (this.docs.get(doc.key) === doc) this.addReal(doc);
         this.evaluate(doc.key);
         this.scheduleWatchSync();
       })(),
@@ -339,25 +402,24 @@ export class OpenEditorGuard {
       if (!doc) return;
       this.leaveDirty(key);
       this.docs.delete(key);
-      if (doc.realKey !== undefined && this.byReal.get(doc.realKey) === doc) {
-        this.byReal.delete(doc.realKey);
-      }
+      this.consumed.delete(key);
+      this.removeReal(doc);
       this.scheduleWatchSync();
       return;
     }
-    this.upsert(change);
+    const doc = this.upsert(change);
+    if (change.saved === true) doc.savedAt = this.now();
     if (!change.dirty) this.leaveDirty(key);
   }
 
   /**
    * The document has no unsaved changes any more (saved, reverted, undone, closed): its waiting
-   * events, its Keep my version and its pending notification end. A notification still on screen
-   * then changes nothing when clicked, also if the document has new unsaved changes by then.
+   * events and its pending notification end. A notification still on screen then changes nothing
+   * when clicked, also if the document has new unsaved changes by then.
    */
   private leaveDirty(key: string): void {
     this.candidates.delete(key);
     this.ready.delete(key);
-    this.kept.delete(key);
     const pending = this.pending.get(key);
     if (pending) pending.stale = true;
   }
@@ -383,24 +445,35 @@ export class OpenEditorGuard {
     if (this.disposed) return;
     const at = this.now();
     const key = this.keyOf(path);
-    const doc = this.docs.get(key) ?? this.byReal.get(key);
-    if (doc) {
-      this.candidate(doc, at);
+    // Every document of the file: by this path, by the same real path, or this path as a real one.
+    const found = new Set<Doc>();
+    const direct = this.docs.get(key);
+    if (direct) {
+      found.add(direct);
+      if (direct.realKey !== undefined) {
+        for (const doc of this.byReal.get(direct.realKey) ?? []) found.add(doc);
+      }
+    }
+    for (const doc of this.byReal.get(key) ?? []) found.add(doc);
+    if (found.size > 0) {
+      for (const doc of found) this.candidate(doc, at);
       return;
     }
     // The watcher sees every file of the workspace: only a document's path is looked up.
     if (!fromOpenCode) return;
     void this.track(
       this.deps.host.realpath(path).then((real) => {
-        const found = real === undefined ? undefined : this.byReal.get(this.keyOf(real));
-        if (found) this.candidate(found, at);
+        if (real === undefined) return;
+        for (const doc of this.byReal.get(this.keyOf(real)) ?? []) this.candidate(doc, at);
       }),
     );
   }
 
   private candidate(doc: Doc, at: number): void {
     if (this.disposed || !doc.dirty || this.docs.get(doc.key) !== doc) return;
-    if (this.pending.has(doc.key) || this.kept.has(doc.key)) return;
+    if (this.pending.has(doc.key)) return;
+    // The user's own save, reported after the user typed on.
+    if (doc.savedAt !== undefined && at - doc.savedAt < SAVE_QUIET_MS) return;
     // A document whose file was not there when it opened: the file may be there now.
     if (doc.real === undefined && doc.inside === false) {
       doc.inside = undefined;
@@ -415,7 +488,8 @@ export class OpenEditorGuard {
   /** Steps named changed files: each is the agent's now, for events around this time. */
   private stepped(entries: readonly SteppedFiles[]): void {
     const at = this.now();
-    for (const { sessionID, files } of entries) {
+    for (const { sessionID, stepID, files } of entries) {
+      const step = `${sessionID} ${stepID}`;
       void this.track(
         this.rootOf(sessionID).then((root) => {
           if (root === undefined || this.disposed) return;
@@ -423,8 +497,11 @@ export class OpenEditorGuard {
             const real = inside(root, file);
             if (real === undefined) continue;
             const key = this.keyOf(real);
-            this.stamps.delete(key);
-            this.stamps.set(key, { at, seq: ++this.seq });
+            // The same step again (ended, then failed on Stop): the same write.
+            if (this.stamps.get(key)?.step !== step) {
+              this.stamps.delete(key);
+              this.stamps.set(key, { at, seq: ++this.seq, step });
+            }
             const known = this.agentFiles.get(key);
             this.agentFiles.delete(key);
             this.agentFiles.set(key, {
@@ -443,12 +520,20 @@ export class OpenEditorGuard {
   /** The real Git root of a session's folder (the paths of its steps are relative to it). */
   private rootOf(sessionID: string): Promise<string | undefined> {
     const directory = this.deps.store.session(sessionID)?.directory ?? this.deps.rootFolder();
-    let root = this.roots.get(directory);
-    if (!root) {
-      root = this.deps.host.gitRoot(directory).catch(() => undefined);
-      this.roots.set(directory, root);
-    }
-    return root;
+    const now = this.now();
+    const known = this.roots.get(directory);
+    // None found: it may be a repository by now (git init).
+    if (known && !(known.none && now - known.at >= ROOT_RETRY_MS)) return known.root;
+    const entry: Root = { root: Promise.resolve(undefined), at: now, none: false };
+    entry.root = this.deps.host
+      .gitRoot(directory)
+      .catch(() => undefined)
+      .then((root) => {
+        entry.none = root === undefined;
+        return root;
+      });
+    this.roots.set(directory, entry);
+    return entry.root;
   }
 
   /** Drops the oldest mentions past the bound, and those too old to match any event. */
@@ -457,7 +542,6 @@ export class OpenEditorGuard {
     for (const [key, stamp] of this.stamps) {
       if (stamp.at >= oldest && this.stamps.size <= this.maxAgentFiles) break;
       this.stamps.delete(key);
-      this.consumed.delete(key);
     }
     for (const key of this.agentFiles.keys()) {
       if (this.agentFiles.size <= this.maxAgentFiles) break;
@@ -512,8 +596,8 @@ export class OpenEditorGuard {
       }
       const stamp = this.stamps.get(doc.realKey);
       if (!stamp || stamp.at < candidate.first - AGENT_GRACE_MS) continue;
-      if (stamp.seq <= (this.consumed.get(doc.realKey) ?? 0)) continue;
-      this.consumed.set(doc.realKey, stamp.seq);
+      if (stamp.seq <= (this.consumed.get(docKey) ?? 0)) continue;
+      this.consumed.set(docKey, stamp.seq);
       this.candidates.delete(docKey);
       this.ready.set(docKey, doc);
       added = true;
@@ -532,16 +616,18 @@ export class OpenEditorGuard {
     this.burst = undefined;
     if (this.disposed) return;
     const docs = [...this.ready.values()].filter(
-      (doc) =>
-        doc.dirty &&
-        this.docs.get(doc.key) === doc &&
-        !this.pending.has(doc.key) &&
-        !this.kept.has(doc.key),
+      (doc) => doc.dirty && this.docs.get(doc.key) === doc && !this.pending.has(doc.key),
     );
     this.ready.clear();
     if (docs.length === 0) return;
     const entries = docs.map((doc): Pending => {
-      const entry = { key: doc.key, path: doc.path, name: basename(doc.path), stale: false };
+      const entry: Pending = {
+        key: doc.key,
+        path: doc.path,
+        name: basename(doc.path),
+        stale: false,
+        version: this.deps.host.version(doc.path),
+      };
       this.pending.set(doc.key, entry);
       return entry;
     });
@@ -585,7 +671,7 @@ export class OpenEditorGuard {
           continue;
         }
         if (answer === keep) this.keep([entry]);
-        else if (answer === use) await this.useAgentVersion([entry]);
+        else if (answer === use) await this.useAgentVersion([entry], false);
         return;
       }
     } finally {
@@ -648,7 +734,7 @@ export class OpenEditorGuard {
           );
           if (this.disposed) return;
           if (!confirmed) continue;
-          await this.useAgentVersion(left);
+          await this.useAgentVersion(left, true);
         }
         return;
       }
@@ -658,52 +744,158 @@ export class OpenEditorGuard {
   }
 
   private keep(entries: readonly Pending[]): void {
-    for (const entry of entries) if (this.live(entry)) this.kept.add(entry.key);
-    this.deps.log.info(`Kept the user's version of ${String(entries.length)} files`);
+    // Nothing to do: the mention is answered (`consumed`); the agent's next write warns again.
+    const kept = entries.filter((entry) => this.live(entry)).length;
+    this.deps.log.info(`Kept the user's version of ${String(kept)} files`);
   }
 
   /**
-   * Loads the files from disk into their documents. A document that left its unsaved state since
-   * the notification and has new unsaved changes keeps them: the user chose for the old ones.
+   * Loads the files from disk into their documents, one after the other (also across
+   * notifications: each revert makes its document the active editor). Only documents that still
+   * have the unsaved changes of the notification: one saved or closed since is left alone, one
+   * with new unsaved changes after a save keeps them, one edited since is asked about once more
+   * (review 1, major 3). A group stops at the first document that could not be reverted safely
+   * (review 1, blocker 1).
    */
-  private async useAgentVersion(entries: readonly Pending[]): Promise<void> {
-    const { t } = this.deps;
-    let loaded = 0;
+  private useAgentVersion(entries: readonly Pending[], group: boolean): Promise<void> {
+    const run = this.reverting.then(() => this.revertAll(entries, group));
+    this.reverting = run.catch(() => undefined);
+    return run;
+  }
+
+  private async revertAll(entries: readonly Pending[], group: boolean): Promise<void> {
+    const { t, host } = this.deps;
     let kept = 0;
-    let failed = 0;
+    const todo: { entry: Pending; version: number | undefined }[] = [];
     for (const entry of entries) {
-      if (this.disposed) return;
       const doc = this.docs.get(entry.key);
-      // Closed: there is nothing to load into.
-      if (!doc) continue;
-      if (doc.dirty && entry.stale) {
+      // Closed, or saved or reverted since: nothing to load (minor 7).
+      if (!doc?.dirty) continue;
+      if (entry.stale) {
         kept++;
-        this.deps.host.info(
+        host.info(
           t('{0} changed in the editor since; your unsaved changes were kept.', entry.name),
         );
         continue;
       }
-      let done: boolean;
-      try {
-        done = await this.deps.host.revert(entry.path);
-      } catch {
-        done = false;
+      todo.push({ entry, version: host.version(entry.path) });
+    }
+    // Edited since the notification: those edits were not part of the choice.
+    const edited = todo.filter(({ entry, version }) => version !== entry.version);
+    if (edited.length > 0) {
+      const confirmed = await host.confirm(
+        group
+          ? t(
+              '{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?',
+              edited.length,
+            )
+          : t(
+              '{0} changed in the editor since the warning. Discard all its unsaved changes?',
+              edited[0]?.entry.name ?? '',
+            ),
+        group ? t('Use agent’s versions') : t('Use agent’s version'),
+      );
+      if (this.disposed) return;
+      if (!confirmed) {
+        kept += edited.length;
+        if (group) {
+          host.info(
+            t(
+              '{0} files changed in the editor since the warning; your unsaved changes to them were kept.',
+              edited.length,
+            ),
+          );
+        }
+        const skip = new Set(edited);
+        todo.splice(0, todo.length, ...todo.filter((item) => !skip.has(item)));
       }
-      if (done) {
+    }
+    let loaded = 0;
+    let failed = 0;
+    let lost = 0;
+    for (const [index, { entry, version }] of todo.entries()) {
+      if (this.disposed) return;
+      if (!this.docs.get(entry.key)?.dirty) continue;
+      let result: RevertResult;
+      try {
+        result = await host.revert(entry.path, version);
+      } catch {
+        result = { outcome: 'failed', others: [] };
+      }
+      if (this.disposed) return;
+      const rest = todo.length - index - 1;
+      let stop = false;
+      if (result.others.length > 0) {
+        lost += result.others.length;
+        this.lost(result.others);
+      }
+      if (result.outcome === 'reverted') {
         loaded++;
+      } else if (result.outcome === 'changed') {
+        kept++;
+        host.info(
+          t('{0} changed in the editor since; your unsaved changes were kept.', entry.name),
+        );
+      } else if (result.outcome === 'notActive') {
+        failed++;
+        stop = true;
+        host.info(
+          rest > 0
+            ? t(
+                'Could not show {0} as the active editor, so OpenCode’s version was not loaded; the other {1} files keep your unsaved changes too.',
+                entry.name,
+                rest,
+              )
+            : t(
+                'Could not show {0} as the active editor, so OpenCode’s version was not loaded; your unsaved changes were kept.',
+                entry.name,
+              ),
+        );
       } else {
         failed++;
-        this.deps.host.info(
+        host.info(
           t(
             'Could not load OpenCode’s version of {0}; your unsaved changes were kept.',
             entry.name,
           ),
         );
       }
+      if (!stop && result.others.length > 0 && rest > 0) {
+        stop = true;
+        host.info(
+          t(
+            'Stopped after {0}: other files lost their unsaved changes as well. The other {1} files keep your unsaved changes.',
+            entry.name,
+            rest,
+          ),
+        );
+      }
+      if (stop) {
+        kept += rest;
+        break;
+      }
     }
     this.deps.log.info(
-      `Loaded OpenCode's version of ${String(loaded)} files (${String(kept)} changed since, ${String(failed)} failed)`,
+      `Loaded OpenCode's version of ${String(loaded)} files (${String(kept)} kept, ${String(failed)} failed, ${String(lost)} other files lost their unsaved changes)`,
     );
+  }
+
+  /** Other documents lost their unsaved changes with a revert: named, with the way back. */
+  private lost(paths: readonly string[]): void {
+    const { t, host } = this.deps;
+    const names = paths.map((path) => basename(path));
+    const message =
+      names.length === 1
+        ? t(
+            '{0} lost its unsaved changes too; Undo in its editor brings them back.',
+            names[0] ?? '',
+          )
+        : t(
+            '{0} other files lost their unsaved changes too ({1}); Undo in their editors brings them back.',
+            names.length,
+            [...names.slice(0, MAX_NAMED), ...(names.length > MAX_NAMED ? ['…'] : [])].join(', '),
+          );
+    this.shown(Promise.resolve(host.warn(message)).then(() => undefined));
   }
 
   // The watch set of OpenCode
@@ -780,7 +972,11 @@ export class OpenEditorGuard {
         if (this.watched.has(key) && !force) continue;
         try {
           await client.watchFile(watch.directory, watch.path);
-          if (this.disposed) return;
+          // Gone meanwhile: the watch would stay for 24 hours (review 1, minor 6).
+          if (this.disposed) {
+            void client.unwatchFile(watch.directory, watch.path).catch(() => undefined);
+            return;
+          }
           this.watched.set(key, watch);
         } catch {
           failed++;

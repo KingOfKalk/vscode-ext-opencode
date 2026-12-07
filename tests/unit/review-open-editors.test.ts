@@ -20,6 +20,9 @@ import {
   OpenEditorGuard,
   type OpenEditorsHost,
   type PickItem,
+  type RevertResult,
+  ROOT_RETRY_MS,
+  SAVE_QUIET_MS,
   WATCH_SYNC_MS,
 } from '../../src/review/openEditors';
 import { SessionStore } from '../../src/store/store';
@@ -58,7 +61,13 @@ class FakeHost implements OpenEditorsHost {
   infos: string[] = [];
   compared: string[] = [];
   reverted: string[] = [];
+  /** The version given with each revert. */
+  revertVersions: (number | undefined)[] = [];
   revertWorks = true;
+  /** What a revert reports instead of the default (the VS Code side's checks, tested on their own). */
+  revertResult?: (path: string) => RevertResult | undefined;
+  /** The version of each document; each edit adds one. */
+  versions = new Map<string, number>();
   calls = 0;
   private readonly fileListeners = new Set<(path: string) => void>();
   private readonly docListeners = new Set<(change: DocumentChange) => void>();
@@ -114,11 +123,17 @@ class FakeHost implements OpenEditorsHost {
     this.compared.push(path);
     return Promise.resolve();
   }
-  revert(path: string) {
+  version(path: string) {
+    return this.docs.has(path) ? (this.versions.get(path) ?? 1) : undefined;
+  }
+  revert(path: string, version?: number): Promise<RevertResult> {
     this.reverted.push(path);
-    if (!this.revertWorks) return Promise.resolve(false);
+    this.revertVersions.push(version);
+    const result = this.revertResult?.(path);
+    if (result) return Promise.resolve(result);
+    if (!this.revertWorks) return Promise.resolve({ outcome: 'failed', others: [] });
     this.set(path, false);
-    return Promise.resolve(true);
+    return Promise.resolve({ outcome: 'reverted', others: [] });
   }
   relativePath(path: string) {
     return path.replace(/^\/ws\//, '');
@@ -127,6 +142,17 @@ class FakeHost implements OpenEditorsHost {
   /** The watcher saw the file change. */
   touch(path: string): void {
     for (const listener of [...this.fileListeners]) listener(path);
+  }
+  /** The user types in a document with unsaved changes: its version goes up. */
+  edit(path: string): void {
+    this.versions.set(path, (this.versions.get(path) ?? 1) + 1);
+  }
+  /** The user saves a document: no unsaved changes, and VS Code says it was a save. */
+  save(path: string): void {
+    this.docs.set(path, { path, dirty: false });
+    for (const listener of [...this.docListeners]) {
+      listener({ path, dirty: false, open: true, saved: true });
+    }
   }
   /** A document opens, or its unsaved state changes (`dirty`), or it closes (`undefined`). */
   set(path: string, dirty: boolean | undefined): void {
@@ -157,7 +183,10 @@ let host: FakeHost;
 let guard: OpenEditorGuard;
 let connected = true;
 
-function makeGuard(limits?: { watched?: number; agentFiles?: number }): OpenEditorGuard {
+function makeGuard(
+  limits?: { watched?: number; agentFiles?: number },
+  platform: NodeJS.Platform = 'linux',
+): OpenEditorGuard {
   return new OpenEditorGuard({
     store,
     client: () => (connected ? client : undefined),
@@ -166,6 +195,7 @@ function makeGuard(limits?: { watched?: number; agentFiles?: number }): OpenEdit
     log,
     t,
     limits,
+    platform,
   });
 }
 
@@ -180,6 +210,19 @@ function step(files: string[], sessionID = 'ses_a'): void {
       finish: 'stop',
       cost: 0,
       tokens: {},
+      snapshot: 'snap',
+      files,
+    }),
+  );
+}
+
+/** The last step failed after it ended, with the same files: on Stop, 2.4.3 sends both. */
+function stepFailed(files: string[], sessionID = 'ses_a'): void {
+  store.applyEvent(
+    ev('session.step.failed', {
+      sessionID,
+      assistantMessageID: `msg_a${String(steps)}`,
+      error: { type: 'aborted', message: 'Stopped' },
       snapshot: 'snap',
       files,
     }),
@@ -498,10 +541,18 @@ describe('how many files: one each up to three, one together for more', () => {
     ]);
     host.warnings[0]?.answer(KEEP_ALL);
     await settle();
+    expect(log.info).toHaveBeenCalledWith("Kept the user's version of 1000 files");
+    // The same writes reported again: nothing; the next step that writes them all: one again.
+    for (const path of paths) host.touch(path);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
     for (const path of paths) host.touch(path);
     step(names(1_000));
     await settle();
-    expect(host.warnings).toHaveLength(1);
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed 1000 files with unsaved changes.',
+      'OpenCode changed 1000 files with unsaved changes.',
+    ]);
     expect(host.reverted).toEqual([]);
   });
 
@@ -543,18 +594,18 @@ describe('the answers: neither version is lost without the user’s choice', () 
     return path;
   }
 
-  it('Keep my version reverts nothing and adds no notification until the document is saved', async () => {
+  it('Keep my version reverts nothing; the same write adds no notification, a later step of the agent does (review 1, major 2)', async () => {
     const path = await warned();
     host.warnings[0]?.answer(KEEP);
     await settle();
+    // The watchers report the same write again: no step named the file since.
     host.touch(path);
-    step(['a.ts']);
+    store.applyEvent(ev('filesystem.changed', { file: path, event: 'change' }));
     await settle(CANDIDATE_TTL_MS);
     expect(host.warnings).toHaveLength(1);
     expect(host.reverted).toEqual([]);
-    // Saved, then edited again: the next change of the agent warns again.
-    host.set(path, false);
-    host.set(path, true);
+    // An hour later the agent writes the file again, the document still unsaved: warned again.
+    await settle(60 * 60_000);
     host.touch(path);
     step(['a.ts']);
     await settle();
@@ -623,6 +674,286 @@ describe('the answers: neither version is lost without the user’s choice', () 
     host.warnings[0]?.answer(COMPARE);
     await settle();
     expect(host.warnings).toHaveLength(1);
+  });
+});
+
+describe('review 1: Use agent’s version reverts only what the user chose', () => {
+  async function warnedOne(): Promise<string> {
+    const [path = ''] = open(['a.ts']);
+    await settle();
+    host.touch(path);
+    step(['a.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+    return path;
+  }
+  /** `n` files warned about together; Use agent's versions chosen and confirmed. */
+  async function usedAll(n: number, before?: (paths: string[]) => void): Promise<string[]> {
+    const paths = open(names(n));
+    await settle();
+    for (const path of paths) host.touch(path);
+    step(names(n));
+    await settle();
+    host.warnings[0]?.answer(USE_ALL);
+    await settle();
+    before?.(paths);
+    host.confirms[0]?.answer(true);
+    await settle();
+    return paths;
+  }
+  const notActive = (at: string) => (path: string) =>
+    path === at ? ({ outcome: 'notActive', others: [] } as const) : undefined;
+
+  it('blocker 1 (c): 4 files, the 2nd cannot be made the active editor: the group stops there, the rest keep their changes', async () => {
+    host.revertResult = notActive('/ws/f0001.ts');
+    const paths = await usedAll(4);
+    expect(host.reverted).toEqual(paths.slice(0, 2));
+    expect(paths.slice(1).map((path) => host.docs.get(path)?.dirty)).toEqual([true, true, true]);
+    expect(host.infos).toEqual([
+      'Could not show f0001.ts as the active editor, so OpenCode’s version was not loaded; the other 2 files keep your unsaved changes too.',
+    ]);
+  });
+
+  it('blocker 1 (c): 1,000 files, the 1st cannot be made the active editor: nothing else is reverted', async () => {
+    host.revertResult = notActive('/ws/f0000.ts');
+    const paths = await usedAll(1_000);
+    expect(host.reverted).toEqual([paths[0]]);
+    expect(host.infos).toEqual([
+      'Could not show f0000.ts as the active editor, so OpenCode’s version was not loaded; the other 999 files keep your unsaved changes too.',
+    ]);
+  });
+
+  it('blocker 1 (c): 1 file that cannot be made the active editor keeps its changes', async () => {
+    const path = await warnedOne();
+    host.revertResult = notActive(path);
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.docs.get(path)?.dirty).toBe(true);
+    expect(host.infos).toEqual([
+      'Could not show a.ts as the active editor, so OpenCode’s version was not loaded; your unsaved changes were kept.',
+    ]);
+  });
+
+  it('blocker 1 (b): 0 other documents lost changes: no further warning', async () => {
+    await warnedOne();
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('blocker 1 (b): 1 other document lost its changes: a warning names it, with Undo', async () => {
+    const path = await warnedOne();
+    open(['b.ts']);
+    host.revertResult = (at) => {
+      host.set(at, false);
+      return { outcome: 'reverted', others: ['/ws/b.ts'] };
+    };
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.reverted).toEqual([path]);
+    expect(host.warnings.slice(1).map(({ message, actions }) => ({ message, actions }))).toEqual([
+      {
+        message: 'b.ts lost its unsaved changes too; Undo in its editor brings them back.',
+        actions: [],
+      },
+    ]);
+  });
+
+  it('blocker 1 (b): 30 other documents lost changes: one warning names 10 of them; the group stops', async () => {
+    const others = open(names(40).slice(10));
+    host.revertResult = (at) => {
+      host.set(at, false);
+      return { outcome: 'reverted', others };
+    };
+    const paths = await usedAll(4);
+    expect(host.reverted).toEqual([paths[0]]);
+    expect(host.warnings.slice(1).map(({ message }) => message)).toEqual([
+      `30 other files lost their unsaved changes too (${names(20).slice(10).join(', ')}, …); Undo in their editors brings them back.`,
+    ]);
+    expect(host.infos).toEqual([
+      'Stopped after f0000.ts: other files lost their unsaved changes as well. The other 3 files keep your unsaved changes.',
+    ]);
+  });
+
+  it('major 3: edits since the warning: a modal asks first; Cancel keeps them', async () => {
+    const path = await warnedOne();
+    host.edit(path);
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.confirms.map(({ message, action }) => ({ message, action }))).toEqual([
+      {
+        message: 'a.ts changed in the editor since the warning. Discard all its unsaved changes?',
+        action: USE,
+      },
+    ]);
+    host.confirms[0]?.answer(false);
+    await settle();
+    expect(host.reverted).toEqual([]);
+    expect(host.docs.get(path)?.dirty).toBe(true);
+  });
+
+  it('major 3: edits since the warning, confirmed: reverted, with the version the user confirmed', async () => {
+    const path = await warnedOne();
+    host.edit(path);
+    host.warnings[0]?.answer(USE);
+    await settle();
+    host.confirms[0]?.answer(true);
+    await settle();
+    expect(host.reverted).toEqual([path]);
+    expect(host.revertVersions).toEqual([2]);
+  });
+
+  it('major 3: no edits since the warning: no modal, the version of the warning', async () => {
+    const path = await warnedOne();
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.confirms).toEqual([]);
+    expect(host.reverted).toEqual([path]);
+    expect(host.revertVersions).toEqual([1]);
+  });
+
+  it('major 3: typed again between the modal and the revert: kept, and said', async () => {
+    const path = await warnedOne();
+    host.revertResult = () => ({ outcome: 'changed', others: [] });
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.docs.get(path)?.dirty).toBe(true);
+    expect(host.infos).toEqual([
+      'a.ts changed in the editor since; your unsaved changes were kept.',
+    ]);
+  });
+
+  it('major 3: 2 of 4 files edited since the group warning: one more modal; Cancel keeps those 2', async () => {
+    const paths = open(names(4));
+    await settle();
+    for (const path of paths) host.touch(path);
+    step(names(4));
+    await settle();
+    host.edit(paths[1] ?? '');
+    host.edit(paths[2] ?? '');
+    host.warnings[0]?.answer(USE_ALL);
+    await settle();
+    host.confirms[0]?.answer(true);
+    await settle();
+    expect(host.confirms[1]?.message).toBe(
+      '2 of these files changed in the editor since the warning. Discard all their unsaved changes too?',
+    );
+    host.confirms[1]?.answer(false);
+    await settle();
+    expect(host.reverted).toEqual([paths[0], paths[3]]);
+    expect(host.infos).toEqual([
+      '2 files changed in the editor since the warning; your unsaved changes to them were kept.',
+    ]);
+  });
+
+  it('minor 7: a document saved before Use is not reverted (1, and 1 of 4)', async () => {
+    const path = await warnedOne();
+    host.set(path, false);
+    host.warnings[0]?.answer(USE);
+    await settle();
+    expect(host.reverted).toEqual([]);
+    host.warnings.length = 0;
+    host.confirms.length = 0;
+    const paths = await usedAll(4, (all) => host.set(all[1] ?? '', false));
+    expect(host.reverted).toEqual([paths[0], paths[2], paths[3]]);
+  });
+});
+
+describe('review 1: which events and steps count', () => {
+  it('minor 4: the watcher event of the user’s own save is not the agent’s; a write after SAVE_QUIET_MS is', async () => {
+    const [path = ''] = open(['a.ts'], false);
+    await settle();
+    // The agent wrote while the document was clean; the user types, saves and types on.
+    step(['a.ts']);
+    await settle();
+    host.set(path, true);
+    host.save(path);
+    host.set(path, true);
+    host.touch(path);
+    store.applyEvent(ev('filesystem.changed', { file: path, event: 'change' }));
+    await settle(SAVE_QUIET_MS - 500);
+    expect(host.warnings).toEqual([]);
+    await settle(SAVE_QUIET_MS);
+    host.touch(path);
+    step(['a.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('minor 5: a step that ended and then failed (Stop) with the same files warns once', async () => {
+    const [path = ''] = open(['a.ts']);
+    await settle();
+    host.touch(path);
+    step(['a.ts']);
+    stepFailed(['a.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+    host.warnings[0]?.answer(undefined);
+    await settle();
+    host.touch(path);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('minor 8: a file open by its path and through a link, both unsaved: a warning for each', async () => {
+    host.links.set('/ws/link.ts', '/ws/a.ts');
+    open(['a.ts', 'link.ts']);
+    await settle();
+    store.applyEvent(ev('filesystem.changed', { file: '/ws/a.ts', event: 'change' }));
+    step(['a.ts']);
+    await settle();
+    expect(host.warnings.map(({ message }) => message).sort()).toEqual([
+      'OpenCode changed a.ts, which has unsaved changes.',
+      'OpenCode changed link.ts, which has unsaved changes.',
+    ]);
+  });
+
+  it('minor 9: no Git root yet: looked for again after ROOT_RETRY_MS', async () => {
+    host.gitRoots.clear();
+    const [path = ''] = open(['a.ts']);
+    await settle();
+    host.touch(path);
+    step(['a.ts']);
+    await settle();
+    expect(host.warnings).toEqual([]);
+    host.gitRoots.set('/ws', '/ws');
+    await settle(ROOT_RETRY_MS);
+    host.touch(path);
+    step(['a.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it.each([
+    ['darwin', 1],
+    ['win32', 1],
+    ['linux', 0],
+  ] as const)(
+    'minor 10: on %s a watcher path in another case is the same file: %i warning',
+    async (platform, count) => {
+      guard.dispose();
+      guard = makeGuard(undefined, platform);
+      // It starts with the store's next change.
+      session('ses_c');
+      const [path = ''] = open(['a.ts']);
+      await settle();
+      host.touch(path.toUpperCase());
+      step(['a.ts']);
+      await settle();
+      expect(host.warnings).toHaveLength(count);
+    },
+  );
+
+  it('minor 11: Keep my versions logs the files kept, not those notified', async () => {
+    const paths = open(names(4));
+    await settle();
+    for (const path of paths) host.touch(path);
+    step(names(4));
+    await settle();
+    host.set(paths[0] ?? '', false);
+    host.warnings[0]?.answer(KEEP_ALL);
+    await settle();
+    expect(log.info).toHaveBeenCalledWith("Kept the user's version of 3 files");
   });
 });
 
@@ -730,6 +1061,26 @@ describe('the files OpenCode watches (fs/watch)', () => {
     guard.dispose();
     await Promise.resolve();
     expect(client.unwatchFile).toHaveBeenCalledTimes(MAX_WATCHED);
+  });
+
+  it('minor 6 of review 1: a watch still on its way when the guard goes is ended once it arrives', async () => {
+    let arrive: () => void = () => undefined;
+    client.watchFile.mockImplementationOnce((directory: string, path: string) => {
+      watchCalls.push(`watch ${directory} ${path}`);
+      return new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+    });
+    open(['a.ts']);
+    await sync();
+    step(['a.ts']);
+    await guard.settled();
+    await vi.advanceTimersByTimeAsync(WATCH_SYNC_MS);
+    expect(watchCalls).toEqual(['watch /ws a.ts']);
+    guard.dispose();
+    arrive();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watchCalls).toEqual(['watch /ws a.ts', 'unwatch /ws a.ts']);
   });
 
   it('a file outside the root folder is left to the FileSystemWatcher', async () => {

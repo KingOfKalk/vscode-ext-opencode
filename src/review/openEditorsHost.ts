@@ -3,9 +3,12 @@
 // the revert of one document. Nothing is watched or read before the guard starts (SPEC-INST-02).
 //
 // Use agent's version reverts with `workbench.action.files.revert`. That command takes no document:
-// it reverts the selection of the Open Editors view when that list has the focus, else the active
-// editor. So the document is shown first, with the focus, in the group that has it, and the command
-// runs only if the active editor is then that document: never another one.
+// it runs in the renderer on the selection of the Open Editors view when that list has the focus,
+// else on the active editor, and the extension host sees the renderer's state a round trip late.
+// So (review 1 of #246, blocker 1): the document is shown first, with the focus, in the group that
+// has it; the command runs only if the host then sees it as the active editor and as the active
+// tab of the active group, with the version the user confirmed; and every other document that lost
+// its unsaved changes meanwhile is reported, so that the guard names it (Undo brings them back).
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
@@ -15,6 +18,7 @@ import {
   findGitRoot,
   type OpenEditorsHost,
   type PickItem,
+  type RevertResult,
 } from './openEditors';
 
 const isFile = (document: vscode.TextDocument) => document.uri.scheme === 'file';
@@ -30,12 +34,14 @@ export function vscodeOpenEditorsHost(): OpenEditorsHost & Disposable {
   /** The unsaved state each document had at its last event: VS Code reports every edit. */
   let dirty: Map<string, boolean> | undefined;
   const listeners = new Set<(change: DocumentChange) => void>();
-  const fire = (document: vscode.TextDocument, open: boolean) => {
+  const fire = (document: vscode.TextDocument, open: boolean, saved = false) => {
     if (!isFile(document) || !dirty) return;
     const path = document.uri.fsPath;
     if (!open) dirty.delete(path);
     else dirty.set(path, document.isDirty);
-    for (const listener of [...listeners]) listener({ path, dirty: document.isDirty, open });
+    const change: DocumentChange = { path, dirty: document.isDirty, open };
+    if (saved) change.saved = true;
+    for (const listener of [...listeners]) listener(change);
   };
   const watchDocuments = () => {
     if (dirty) return;
@@ -45,7 +51,7 @@ export function vscodeOpenEditorsHost(): OpenEditorsHost & Disposable {
     }
     own(vscode.workspace.onDidOpenTextDocument((document) => fire(document, true)));
     own(vscode.workspace.onDidCloseTextDocument((document) => fire(document, false)));
-    own(vscode.workspace.onDidSaveTextDocument((document) => fire(document, true)));
+    own(vscode.workspace.onDidSaveTextDocument((document) => fire(document, true, true)));
     own(
       vscode.workspace.onDidChangeTextDocument(({ document }) => {
         if (isFile(document) && dirty?.get(document.uri.fsPath) !== document.isDirty) {
@@ -117,24 +123,41 @@ export function vscodeOpenEditorsHost(): OpenEditorsHost & Disposable {
         vscode.Uri.file(path),
       );
     },
-    revert: async (path) => {
+    version: (path) => fileOf(path)?.version,
+    revert: async (path, version): Promise<RevertResult> => {
       const document = fileOf(path);
-      if (!document) return false;
+      if (!document) return { outcome: 'failed', others: [] };
+      if (!document.isDirty) return { outcome: 'reverted', others: [] };
+      const changed = () => version !== undefined && document.version !== version;
+      if (changed()) return { outcome: 'changed', others: [] };
       const uri = document.uri.toString();
+      const isTarget = (input: unknown) =>
+        input instanceof vscode.TabInputText && input.uri.toString() === uri;
       const group = vscode.window.tabGroups.all.find((candidate) =>
-        candidate.tabs.some(
-          (tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === uri,
-        ),
+        candidate.tabs.some((tab) => isTarget(tab.input)),
       );
       await vscode.window.showTextDocument(document, {
         viewColumn: group?.viewColumn,
         preview: false,
         preserveFocus: false,
       });
+      // Typed in meanwhile: not what the user confirmed.
+      if (changed()) return { outcome: 'changed', others: [] };
       // Never another document: the command reverts whatever is active.
-      if (vscode.window.activeTextEditor?.document !== document) return false;
+      if (
+        vscode.window.activeTextEditor?.document !== document ||
+        !isTarget(vscode.window.tabGroups.activeTabGroup.activeTab?.input)
+      ) {
+        return { outcome: 'notActive', others: [] };
+      }
+      const before = vscode.workspace.textDocuments.filter(
+        (other) => other !== document && other.isDirty,
+      );
       await vscode.commands.executeCommand('workbench.action.files.revert');
-      return !document.isDirty;
+      const others = before
+        .filter((other) => !other.isDirty)
+        .map((other) => (other.uri.scheme === 'file' ? other.uri.fsPath : other.uri.path));
+      return { outcome: document.isDirty ? 'failed' : 'reverted', others };
     },
     relativePath: (path) => vscode.workspace.asRelativePath(path),
     dispose: () => {
