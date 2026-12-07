@@ -174,8 +174,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  column-gap: var(--oc-inner-gap);
   min-width: 0;
+  column-gap: var(--oc-inner-gap);
 }
 
 .oc-model-status {

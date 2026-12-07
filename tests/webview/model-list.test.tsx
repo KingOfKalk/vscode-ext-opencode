@@ -176,7 +176,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(document.activeElement).toBe(filter());
       expect(filter().getAttribute('role')).toBe('combobox');
       expect(filter().getAttribute('aria-label')).toBe('Filter models');
-      expect(status()?.getAttribute('data-oc-state')).toBe('loading');
+      expect(status()?.getAttribute('data-oc-state')).toBe('searching');
       expect(status()?.textContent).toBe('Loading models...');
       expect(screen.queryByRole('listbox')).toBeNull();
       // The list lies in the toolbar, as the lists of the other pickers.
@@ -379,7 +379,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(queries().map((query) => query.seq)).toEqual([0, 1]);
       await answer([GPT], {}, 0);
       expect(screen.queryByRole('listbox')).toBeNull();
-      expect(status()?.getAttribute('data-oc-state')).toBe('loading');
+      expect(status()?.getAttribute('data-oc-state')).toBe('searching');
       await answer([SONNET], {}, 1);
       expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
         'Claude Sonnet 5.5, Anthropic',

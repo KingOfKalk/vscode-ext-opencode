@@ -314,7 +314,7 @@ export const ELEMENT_STATES = {
   'chat.model-option-text': [],
   'chat.model-option-label': [],
   'chat.model-option-description': [],
-  'chat.model-status': ['loading', 'no-models', 'no-matches', 'more'],
+  'chat.model-status': ['searching', 'no-models', 'no-matches', 'more'],
   'chat.approval': [],
   'chat.approval-picker': ['expanded'],
   'chat.approval-icon': [],

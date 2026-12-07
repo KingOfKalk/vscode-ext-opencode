@@ -338,9 +338,19 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.agent-picker-icon',
     'chat.approval-icon',
     'chat.model-picker-icon',
+    'chat.queue-button-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],
+  // The narrow toolbar in German (#216): Queue and Stop as icons beside the pickers.
+  'toolbar-de': [
+    'chat.approval-icon',
+    'chat.queue-button-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
+  ],
+  // The model list (#204): the check mark of the current model.
+  'model-list': ['chat.model-check-icon', 'chat.model-picker-icon', 'chat.status-icon'],
   metrics: [
     'chat.answer-status-icon',
     'chat.disclosure-icon',

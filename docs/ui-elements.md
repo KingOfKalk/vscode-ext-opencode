@@ -566,9 +566,11 @@ What goes with the next message (SPEC-CHAT-09, FR-CTX-05, #168): files, folders 
 
 ### Model and agent
 
-The agent and model pickers of the input toolbar, and the header's "model · agent", which opens them (SPEC-CFG-07). The model picker is a button: the host shows a Quick Pick (VS Code's, with its own filter), so only the button is in the page. The agent list is the page's own.
+The agent and model pickers of the input toolbar, and the header's "model · agent", which opens them (SPEC-CFG-07). Both lists are the page's own, above the toolbar, as the approval mode's (#204, the rule for dialogs in [SPEC-CHAT-02](specs/chat-editor.md)); the model list has a filter on top. The Command Palette's Select Model and Select Agent show a Quick Pick with the same entries.
 
 ![The agent list open above the toolbar with its agent and model pickers, the header's model and agent as buttons](ui/pickers.png)
+
+![The model list open above the toolbar: the filter, the models in groups by provider with the current one checked, the same model of a second provider, "Not set up" last, and the status line](ui/model-list.png)
 
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
@@ -603,7 +605,7 @@ The agent and model pickers of the input toolbar, and the header's "model · age
 | `chat.model-option-text` | Option text | each option of the model list | the name, then the description: on one line where the list is wide enough | – |
 | `chat.model-option-label` | Option name | option text | the model's name, or the provider's; a long one breaks | – |
 | `chat.model-option-description` | Option description | option text | the provider and, where OpenCode says it, the context limit and the price ("Anthropic · 200K context ·  in,  out per 1M tokens"); "Log in to use its models" for a provider that is not set up; the option's accessible description | – |
-| `chat.model-status` | Model list status | model list popup, bottom, when there is something to say | "Loading models..." (`loading`), "No models. Log in to a provider, or try again in a moment." (`no-models`), "No model matches the filter." (`no-matches`), "{0} more models match. Type to narrow the list." and "{0} more models are not listed." (`more`); said by the input box's polite announcer, all but "Loading" | `loading`, `no-models`, `no-matches`, `more` |
+| `chat.model-status` | Model list status | model list popup, bottom, when there is something to say | "Loading models..." (`searching`), "No models. Log in to a provider, or try again in a moment." (`no-models`), "No model matches the filter." (`no-matches`), "{0} more models match. Type to narrow the list." and "{0} more models are not listed." (`more`); said by the input box's polite announcer, all but "Loading" | `searching`, `no-models`, `no-matches`, `more` |
 
 ### Usage indicator
 

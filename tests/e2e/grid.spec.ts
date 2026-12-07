@@ -210,6 +210,11 @@ const PLACES: Place[] = [
   { id: 'chat.context-add-icon', left: { box: 'text' } },
   { id: 'chat.approval-list', left: { box: 'edge' } },
   { id: 'chat.approval-option-mark', left: { box: 'text' } },
+  // The model list (SPEC-CFG-07, #204): its border on the edge column as the other lists', its
+  // check marks, group headings and status line on the text column.
+  { id: 'chat.model-popup', left: { box: 'edge' } },
+  { id: 'chat.model-option-mark', left: { box: 'text' } },
+  { id: 'chat.model-status', left: { content: 'text' } },
   // The completion popup (#164): its border on the edge columns as the input box's, its icons,
   // group headings and status line on the text column.
   { id: 'chat.completion', left: { box: 'edge' }, right: { box: 'edge' } },
@@ -711,6 +716,10 @@ const CASES: Case[] = [
   // The compact toolbar (issue 202): Send, Queue and Stop end on the right text column, one line at
   // 320 px with a model and a provider of 200 characters.
   fixture('toolbar', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.send', 'chat.stop']),
+  // The narrow layout of the toolbar (#216): held and stopping in German, every control shown.
+  fixture('toolbar-de', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.stop']),
+  // The model list (#204): loading, groups, filtered, none, and 1,000 models.
+  fixture('model-list', ['chat.model-popup', 'chat.model-option-mark', 'chat.model-status']),
   fixture('metrics', ['chat.metrics', 'chat.answer-status', 'chat.metrics-details']),
   fixture('completion', [
     'chat.completion',
@@ -766,6 +775,8 @@ const WIDE = [
   'the context-chips fixture',
   'the slash-commands fixture',
   'the toolbar fixture',
+  'the toolbar-de fixture',
+  'the model-list fixture',
 ];
 const WIDTHS = [320, 1600];
 

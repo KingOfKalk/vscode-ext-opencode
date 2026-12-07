@@ -3549,7 +3549,11 @@ describe('ChatEditors', () => {
       await ready();
       editors.addContext('ses_a', [chip]);
       await sendText('/models', { contextItems: [chip] });
-      expect(posted(panel())).toContainEqual({ type: 'run', protocol: PROTOCOL, action: 'modelList' });
+      expect(posted(panel())).toContainEqual({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: 'modelList',
+      });
       expect(executed).not.toContainEqual([COMMANDS.sessionSelectModel, 'ses_a']);
       expect(lastResult()).toEqual({
         type: 'result',

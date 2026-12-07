@@ -285,7 +285,7 @@ const modelOptionId = (entry: ModelEntry) =>
 
 /** The status line of the model list, with its state (docs/ui-elements.md). */
 interface ModelStatus {
-  state: 'loading' | 'no-models' | 'no-matches' | 'more';
+  state: 'searching' | 'no-models' | 'no-matches' | 'more';
   text: string;
 }
 
@@ -328,7 +328,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   const status = ((): ModelStatus | undefined => {
     if (!open || texts === undefined) return undefined;
     if (answer === undefined || shown === undefined)
-      return { state: 'loading', text: texts.loading };
+      return { state: 'searching', text: texts.loading };
     if (answer.models.length === 0) return { state: 'no-models', text: texts.none };
     if (count === 0) return { state: 'no-matches', text: texts.noMatch };
     const parts: string[] = [];
@@ -422,7 +422,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
       lastSaid.current = undefined;
       return;
     }
-    const said = status?.state === 'loading' ? undefined : status?.text;
+    const said = status?.state === 'searching' ? undefined : status?.text;
     if (said === undefined || said === lastSaid.current) return;
     lastSaid.current = said;
     state.inputSaid.value = { text: said, count: state.inputSaid.peek().count + 1 };

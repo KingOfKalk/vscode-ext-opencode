@@ -326,6 +326,13 @@ export const IMAGES: Shot[] = [
     height: 560,
   },
   {
+    name: 'model-list',
+    state: 'the model list open: groups by provider, the current model checked, not set up last',
+    steps: states.MODEL_LIST,
+    scope: 'chat.app',
+    height: 640,
+  },
+  {
     name: 'slash-commands',
     state: 'the slash commands: the list the `/` of the toolbar opened, Chat and OpenCode',
     steps: states.SLASH_COMMANDS,
