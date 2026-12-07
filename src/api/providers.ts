@@ -25,6 +25,7 @@
 // load in progress and ends `unknown`. No VS Code API here: the unit tests drive it with fakes
 // and fake timers.
 import type { StoreChange } from '../store/store';
+import { CatalogReader } from './catalogReader';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
 import { OpenCodeError } from './errors';
@@ -108,6 +109,11 @@ export interface ProviderCheckOptions {
    * limits of the models from it (SPEC-CHAT-14).
    */
   onCatalog?: (catalog: Catalog) => void;
+  /**
+   * The reader of the catalog that the pickers share (#189): both read at the same moments, so
+   * they make one set of requests. Without one the check reads on its own.
+   */
+  reader?: CatalogReader;
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
   /** Catalog events come in bursts (a load sends several); they start one read after this. */
@@ -145,8 +151,13 @@ export class ProviderCheck {
   private readonly listeners = new Set<Listener>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
+  private readonly reader: CatalogReader;
+  /** The reader the check made itself, to dispose with it. */
+  private readonly ownReader: CatalogReader | undefined;
 
   constructor(private readonly options: ProviderCheckOptions) {
+    this.ownReader = options.reader ? undefined : new CatalogReader(options);
+    this.reader = options.reader ?? (this.ownReader as CatalogReader);
     this.subscriptions = [
       options.connection.onDidChangeState((status) => this.follow(status)),
       options.store.onDidChange((change) => {
@@ -170,13 +181,14 @@ export class ProviderCheck {
 
   /** Reads the catalog again, e.g. after the user came back from the login terminal. */
   refresh(): void {
-    if (this.options.connection.status.state === 'connected') this.check();
+    if (this.options.connection.status.state === 'connected') this.check(true);
   }
 
   dispose(): void {
     this.disposed = true;
     this.cancel();
     for (const subscription of this.subscriptions) subscription.dispose();
+    this.ownReader?.dispose();
     this.listeners.clear();
   }
 
@@ -207,22 +219,27 @@ export class ProviderCheck {
     }, this.options.debounceMs ?? DEBOUNCE_MS);
   }
 
-  private check(): void {
+  /** `fresh`: a read of the catalog that is in flight began before this call and is not joined. */
+  private check(fresh = false): void {
     this.cancel();
     const run = this.run;
     // A later check keeps the answer it has until the new one is there: no flicker on a change.
     if (this.current === 'unknown') this.set('checking');
-    void this.read(run, this.abort.signal);
+    void this.read(run, this.abort.signal, fresh);
   }
 
-  private async read(run: number, signal: AbortSignal): Promise<void> {
+  private async read(run: number, signal: AbortSignal, fresh: boolean): Promise<void> {
     const delays = this.options.retryDelaysMs ?? RETRY_DELAYS_MS;
     let pending!: 'empty' | 'loading';
     for (let attempt = 0; ; attempt++) {
       const client = this.options.connection.client;
       if (!client) return;
       try {
-        const catalog = await client.catalog(this.options.directory(), signal);
+        // Only the first try asks for newer data than a read in flight; a re-read of an empty
+        // catalog may join one that began after its wait.
+        const catalog = await this.reader.read(client, this.options.directory(), signal, {
+          fresh: fresh && attempt === 0,
+        });
         if (run !== this.run) return;
         this.options.onCatalog?.(catalog);
         const verdict = judgeCatalog(catalog);
