@@ -342,12 +342,13 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.model-picker-icon',
     'chat.status-icon',
   ],
-  // The compact toolbar (issues 202, 193): the icons of the three pickers, Stop beside Queue.
+  // The compact toolbar (issues 202, 193, #219): the icons of the three pickers, Send, Queue and Stop.
   toolbar: [
     'chat.agent-picker-icon',
     'chat.approval-icon',
     'chat.model-picker-icon',
     'chat.queue-button-icon',
+    'chat.send-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],

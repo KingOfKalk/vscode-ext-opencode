@@ -204,7 +204,7 @@ describe('chat editor webview', () => {
     // to latest, Send), working with a permission card, a card of two shell requests that does not
     // list all its commands and a question (Allow once, Allow all and its confirmation, Allow for
     // this session, Save for this project, Deny... and its step, Submit, Dismiss... and its step,
-    // Stop), only subagents working (Stop in the activity row), and deleted (Close).
+    // Stop), only subagents working (Send and Stop), and deleted (Close).
     const long = Array.from({ length: 250 }, (_, index) => `line ${String(index)}`).join('\n');
     const messages: ViewMessage[] = [
       ...MESSAGES,
@@ -440,7 +440,7 @@ describe('chat editor webview', () => {
       vi.advanceTimersByTime(GRANT_SETTLE_MS);
     });
     check();
-    // Only subagents work: Send, and Stop in the activity row.
+    // Only subagents work: Send, and Stop at the right end of the toolbar.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
     // The `/` of the slash commands (SPEC-CHAT-08), from a host that sends them.
@@ -626,7 +626,7 @@ describe('chat editor webview', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Fix the build' })).toBeTruthy();
   });
 
-  it('#43: drops the view of a protocol 1 host, whose busy meant the tree: no Idle with Stop', async () => {
+  it('#43: drops the view of a protocol 1 host, whose busy meant the tree: no Queue for an idle session', async () => {
     // A VSIX of the same version installed without a reload: the old host code still runs, the
     // new webview code loads. While only a subagent works, that host sends the idle parent as busy.
     await run(init({ messages: [], session: { ...init().session, status: 'idle', subagents: 1 } }));
@@ -635,8 +635,10 @@ describe('chat editor webview', () => {
       protocol: 1,
       session: { ...init().session, status: 'idle', statusText: 'Idle', busy: true },
     });
-    expect(root.querySelector('[data-oc-id="chat.stop"]')).toBeNull();
+    // Only the subagent works: Send and, at the right end, Stop (#219); the dropped patch made no Queue.
+    expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
     expect(root.querySelector('[data-oc-id="chat.activity-text"]')?.textContent).toBe(
       '1 subagent is working',
     );
@@ -867,7 +869,7 @@ describe('chat editor webview', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
   });
 
-  it("moves the focus to Close when the deleted notice replaces the focused activity row's Stop", async () => {
+  it('moves the focus to Close when the deleted notice replaces the focused Stop of the toolbar (#219)', async () => {
     await run(init({ session: { ...init().session, subagents: 1 } }));
     screen.getByRole('button', { name: 'Stop' }).focus();
     await host({
@@ -1193,7 +1195,7 @@ describe('chat editor webview', () => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
     });
 
-    it('SPEC-CHAT-05, -07: while only subagents work, Send stays and the activity row offers Stop', async () => {
+    it('SPEC-CHAT-05, -07: while only subagents work, Send stays and Stop is in the input toolbar, not in the activity row (#219)', async () => {
       await run(init({ messages: [] }));
       await host({
         type: 'patch',
@@ -1202,8 +1204,10 @@ describe('chat editor webview', () => {
       });
       const activity = root.querySelector<HTMLElement>('[data-oc-id="chat.activity"]');
       expect(activity?.textContent).toContain('2 subagents are working');
-      const stop = within(activity as HTMLElement).getByRole('button', { name: 'Stop' });
-      expect(stop.getAttribute('data-oc-id')).toBe('chat.activity-stop');
+      expect(within(activity as HTMLElement).queryByRole('button')).toBeNull();
+      const stop = screen.getByRole('button', { name: 'Stop' });
+      expect(stop.getAttribute('data-oc-id')).toBe('chat.stop');
+      expect(stop.closest('[data-oc-id="chat.input-toolbar"]')).not.toBeNull();
       expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1);
       posted = [];
       fireEvent.click(stop);
@@ -1255,16 +1259,17 @@ describe('chat editor webview', () => {
         session: { ...working, stopping: true, statusText: 'Still' },
       });
       expect(said()).toBe(announcement);
-      // The parent stopped; a subagent still ends its interrupt: Send, and Stopping... in the row.
+      // The parent stopped; a subagent still ends its interrupt: Send, and Stopping... still at the right end.
       await host({
         type: 'patch',
         protocol: PROTOCOL,
         session: { ...init().session, status: 'cancelled', subagents: 1, stopping: true },
       });
-      expect(screen.getByRole('button', { name: 'Send' })).toBe(stop);
-      const row = screen.getByRole('button', { name: 'Stopping...' });
-      expect(row.getAttribute('data-oc-id')).toBe('chat.activity-stop');
-      expect(row.getAttribute('aria-disabled')).toBe('true');
+      // Queue turns into Send; Stop stays the same element, in place (#219).
+      expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Stopping...' })).toBe(stop);
+      expect(stop.getAttribute('data-oc-id')).toBe('chat.stop');
+      expect(stop.getAttribute('aria-disabled')).toBe('true');
       expect(said()?.textContent).toBe('The answer was stopped');
       // For a moment nothing works; then a cancelled subagent's result starts a parent turn that
       // the watch stops. The host's flag holds throughout: no Stop flickers, nothing said twice.
@@ -1390,7 +1395,7 @@ describe('chat editor webview', () => {
       }
     });
 
-    it('keeps the focus when Stop turns into Send, and hands it to the input box when the row Stop goes', async () => {
+    it('Send keeps the focus when it turns into Queue and back, and takes it when Stop goes (#219)', async () => {
       await run(init({ messages: [] }));
       await host({
         type: 'patch',
@@ -1400,6 +1405,7 @@ describe('chat editor webview', () => {
       const stop = screen.getByRole('button', { name: 'Stop' });
       stop.focus();
       await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Send' }));
       await host({
         type: 'patch',
@@ -1409,7 +1415,17 @@ describe('chat editor webview', () => {
       screen.getByRole('button', { name: 'Stop' }).focus();
       await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
       expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole('textbox'));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Send' }));
+      // Send is Queue while the session works, the same element: the focus stays on it.
+      const send = screen.getByRole('button', { name: 'Send' });
+      send.focus();
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...init().session, busy: true },
+      });
+      expect(screen.getByRole('button', { name: 'Queue' })).toBe(send);
+      expect(document.activeElement).toBe(send);
     });
 
     it("shows the error block with the cause, OpenCode's message and Retry (SPEC-CHAT-16 AC-1)", async () => {

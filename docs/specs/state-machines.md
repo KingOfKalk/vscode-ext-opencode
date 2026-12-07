@@ -295,7 +295,7 @@ stateDiagram-v2
 | 8 | `done` | `check`, green | "Done" | – |
 | 9 | `idle` | `circle-outline` | "Idle" | – |
 
-Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", with Stop (section 11). The Sessions view lists working and waiting sessions first.
+Whatever the session's own status, while only its subagents work the activity row says "1 subagent is working" or "N subagents are working", and Stop stays in the input toolbar (section 11). The Sessions view lists working and waiting sessions first.
 
 ### Interrupted sessions
 
@@ -474,14 +474,15 @@ stateDiagram-v2
 
 ## 11. Send and Stop
 
-`src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts`, `view.ts` (SPEC-CHAT-05, -07). The button at the right of the input box is Send while the session itself is idle and Stop while it works. Subagents run in the background and do not block Send: while only they work, Send stays and the activity row offers its own Stop. A send is on its way until the host answers; meanwhile another send is ignored.
+`src/webview/app.tsx`, `state.ts`, `src/chat/actions.ts`, `view.ts` (SPEC-CHAT-05, -07). Stop is always the last button at the right end of the input toolbar while the session or a subagent works (#219); left of it stands Queue while the session itself works and Send otherwise, and Send alone when nothing works. A Stop that is under way keeps its place for the moment in which nothing works any more ("Send and Stopping..."); Escape or Stop in an idle session starts no Stop at all (nothing to stop: the host says nothing is stopping). Subagents run in the background and do not block Send: while only they work, Send stays, with Stop right of it. A send is on its way until the host answers; meanwhile another send is ignored.
 
 ```mermaid
 stateDiagram-v2
   state "Send" as send
   state "Send, message on its way" as sending
-  state "Send, and Stop in the activity row" as subagents
-  state "Stop" as stop
+  state "Send and Stop" as subagents
+  state "Queue and Stop" as stop
+  state "Send and Stopping..." as stopping
   [*] --> send
   send --> sending: Enter or Send with a draft that can be sent
   subagents --> sending: Enter or Send with a draft that can be sent
@@ -492,6 +493,10 @@ stateDiagram-v2
   subagents --> stop: the session starts working
   stop --> subagents: the session's turn ends, subagents work on
   stop --> send: the session and its subagents are idle
+  stop --> stopping: nothing works, a Stop is still under way
+  subagents --> stopping: nothing works, a Stop is still under way
+  stopping --> send: the cancel is over
+  stopping --> stop: a turn starts during the watch
 ```
 
 - After the result the button is whichever of the other states fits the session then.
@@ -503,12 +508,13 @@ stateDiagram-v2
 | --- | --- |
 | Send | "Send" at the right of the input box; Enter sends. Not connected: "Not connected to OpenCode. Your message is kept." above the input. Too long: "The message is too long: 262,144 characters at most." |
 | Send, message on its way | "Send", but Enter and Send do nothing until the result. Success: the sent text leaves the draft and the history jumps to the latest. Failure: "The message was not sent. OpenCode reported: …" (or "A message to this session is already on its way.", "OpenCode is still working on this session. Wait for it or stop it."), the draft is kept |
-| Send, and Stop in the activity row | "Send" in the input box; above it the activity row "1 subagent is working" or "N subagents are working", with Stop at its end |
-| Stop | "Stop" (`debug-stop` icon) in place of Send; Escape in the input box does the same. The activity row says what happens |
+| Send and Stop | "Send", and "Stop" at the right end of the toolbar; above the input the activity row "1 subagent is working" or "N subagents are working", with no button |
+| Queue and Stop | "Queue" (Send turned into it) and "Stop" at the right end; Escape in the input box stops too (as in "Send and Stop"). The activity row says what happens |
+| Send and Stopping... | "Send", and "Stopping..." (inert) at the right end, as long as the Stop is under way after nothing works any more (the cancel's 2 s watch); it ends without a Stop button. It is never started by an idle session |
 
 ### A Stop button
 
-Every Stop (input toolbar, activity row, pending area) is the same button with the same states. "Stopping..." holds from the click or Escape until the cancel cascade, its 2 s watch and its re-check are over (section 12); the host decides it (`ChatActionRunner.stopping`), so Escape and the Command Palette show it too.
+The Stop of the input toolbar is the only Stop button (#219), with these states. "Stopping..." holds from the click or Escape until the cancel cascade, its 2 s watch and its re-check are over (section 12); the host decides it (`ChatActionRunner.stopping`), so Escape and the Command Palette show it too.
 
 ```mermaid
 stateDiagram-v2

@@ -51,6 +51,8 @@ interface Place {
   parent?: string;
   left?: Edges;
   right?: Edges;
+  /** Only where nothing with a `data-oc-id` follows it in its row: Send ends the toolbar unless Stop does (#219). */
+  endsRow?: true;
   /** A dot of the timeline: its centre on the 1px line at the edge column. */
   dot?: true;
   /**
@@ -223,7 +225,7 @@ const PLACES: Place[] = [
   { id: 'chat.completion-option-mark', left: { box: 'text' } },
   { id: 'chat.completion-group-label', left: { content: 'text' } },
   { id: 'chat.completion-status', left: { content: 'text' } },
-  { id: 'chat.send', right: { box: 'text' } },
+  { id: 'chat.send', right: { box: 'text' }, endsRow: true },
   { id: 'chat.stop', right: { box: 'text' } },
   { id: 'chat.jump-to-latest', right: { box: 'text' } },
   // The queue (SPEC-CHAT-05, -07): a card of the pending area, its question a step as the cards'.
@@ -402,6 +404,7 @@ function measureGrid(spec: {
 
   for (const rule of spec.places) {
     all(rule.id, rule.parent).forEach((element, index) => {
+      if (rule.endsRow && element.nextElementSibling?.hasAttribute('data-oc-id')) return;
       const frame = frameOf(element);
       const box = element.getBoundingClientRect();
       const inner = content(element);
@@ -715,8 +718,8 @@ const CASES: Case[] = [
     'chat.input-row (stack)',
     'chat.context-add-icon',
   ]),
-  // The compact toolbar (issue 202): Send, Queue and Stop end on the right text column, one line at
-  // 320 px with a model and a provider of 200 characters.
+  // The compact toolbar (issue 202): Stop, or Send while nothing works, ends on the right text
+  // column (#219), one line at 320 px with a model and a provider of 200 characters.
   fixture('toolbar', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.send', 'chat.stop']),
   // The narrow layout of the toolbar (#216): held and stopping in German, every control shown.
   fixture('toolbar-de', ['chat.input-toolbar', 'chat.input-row (stack)', 'chat.stop']),

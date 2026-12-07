@@ -140,7 +140,7 @@
 
   /*
    * The input toolbar (#216): the gap between its controls; whether the pickers show their text and
-   * chevron, and Queue and Stop their text; the inline padding of Queue and Stop; the narrowest a
+   * chevron, and Send, Queue and Stop their text; the inline padding of those three; the narrowest a
    * picker gets: its icon, its chevron, their gaps and its padding and border. The narrow layout
    * changes them (below).
    */
@@ -177,7 +177,7 @@
  * The narrow layout of the input toolbar (SPEC-CHAT-02, #216). In every width a picker keeps its
  * icon and its chevron (--oc-toolbar-control-min): its text is cut first, and the usage gives way
  * before it; nothing wraps, and no control lies over another.
- * - 720px and less: Queue and Stop show their icon only (their text is their accessible name and
+ * - 720px and less: Send, Queue and Stop show their icon only (their text is their accessible name and
  *   tooltip), as German "Einreihen" and "Wird gestoppt..." do not fit beside the pickers.
  * - 480px and less: the pickers show their icon only too (the whole text stays their name and
  *   tooltip), the controls stand closer, and the usage keeps the context fill only.
