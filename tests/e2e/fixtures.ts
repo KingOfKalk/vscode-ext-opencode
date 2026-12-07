@@ -2785,10 +2785,12 @@ const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
     provider: 'Anthropic',
     agents: [{ name: 'build' }, { name: 'plan' }],
     approval: 'asConfigured',
-    review: 'perTask',
     usage: { ...TOOLBAR_USAGE, cost: 0.0102 },
     ...extra,
   });
+/** The same with the review mode: the German toolbar shows every control (#229). */
+const toolbarSessionDe = (extra: Partial<ViewSession> = {}): ViewSession =>
+  toolbarSession({ review: 'perTask', ...extra });
 const toolbar: Fixture = {
   name: 'toolbar',
   steps: [
@@ -3038,7 +3040,7 @@ const toolbarDe: Fixture = {
       message: init({
         language: 'de',
         strings: deStrings,
-        session: toolbarSession({
+        session: toolbarSessionDe({
           ...WORKING,
           held: true,
           stopping: true,
@@ -3064,7 +3066,7 @@ const toolbarDe: Fixture = {
     {
       label: 'only subagents work, in German: Send and Stop, every control shown (#219)',
       message: patch({
-        session: toolbarSession({
+        session: toolbarSessionDe({
           ...WORKING,
           busy: undefined,
           subagents: 2,
@@ -3079,7 +3081,7 @@ const toolbarDe: Fixture = {
     {
       label: 'only subagents work and a Stop is under way, in German',
       message: patch({
-        session: toolbarSession({
+        session: toolbarSessionDe({
           ...WORKING,
           busy: undefined,
           subagents: 30,
@@ -3095,7 +3097,7 @@ const toolbarDe: Fixture = {
     {
       label: 'unattended, a model and a provider of 200 characters, in German',
       message: patch({
-        session: toolbarSession({
+        session: toolbarSessionDe({
           ...WORKING,
           held: true,
           stopping: true,
