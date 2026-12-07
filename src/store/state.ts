@@ -56,6 +56,27 @@ export interface FilesystemChange {
 }
 
 /**
+ * A committed revert (`session.revert.committed`, SPEC-CHG-07): OpenCode dropped the messages of
+ * the session from `to` on (`probes-review` P7). `holder` is the turn that kept the part before
+ * the boundary, when the boundary was inside a turn (a step, a steered message, or a message the
+ * index does not know): its diff changed, so it is read again.
+ */
+export interface CommittedRevert {
+  sessionID: string;
+  to: string;
+  holder?: string;
+  /** The index placed `to` (a turn or one of its steps): `holder` is exact, also when absent. */
+  known?: true;
+}
+
+/**
+ * Whether message ID `a` comes before `b`. OpenCode's IDs ascend (`msg_` and a time-based hex
+ * part), so the order of two IDs is the order of their messages; the contract test
+ * `review.test.ts` checks it.
+ */
+export const isBefore = (a: string, b: string) => a < b;
+
+/**
  * One turn of a session in the review index (F5, SPEC-CHG-01): the work on one user message, from
  * its delivery to the end of the session's execution, with the paths its steps changed. The index
  * covers every session, also those without a chat editor, from the events since the extension
@@ -125,6 +146,8 @@ export interface StoreChange {
   settledForms: readonly SettledForm[];
   /** The files OpenCode reported changed (`filesystem.changed`), in order; empty for none. */
   filesystem: readonly FilesystemChange[];
+  /** The reverts committed (`session.revert.committed`), in order; empty for none. */
+  committed: readonly CommittedRevert[];
 }
 
 /** Who asked: a permission request or a form, with the tool call that asked, if known. */
@@ -278,6 +301,7 @@ export class StoreState {
    */
   readonly review = new Map<string, ReviewIndex>();
   private filesystem: FilesystemChange[] = [];
+  private committed: CommittedRevert[] = [];
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -418,6 +442,7 @@ export class StoreState {
       settled: this.settled,
       settledForms: this.settledForms,
       filesystem: this.filesystem,
+      committed: this.committed,
     };
     this.kinds = new Set();
     this.touched = new Set();
@@ -426,6 +451,7 @@ export class StoreState {
     this.settled = [];
     this.settledForms = [];
     this.filesystem = [];
+    this.committed = [];
     return change;
   }
 
@@ -451,15 +477,13 @@ export class StoreState {
    * so does a synthetic message on an idle session (a subagent's result, P4), as a turn no diff
    * names. A user message also starts a turn after a synthetic one: `from` takes the first user
    * message after the session was idle. A type the store does not know counts as a user message.
+   * A message steered into a turn the extension saw only in the middle (`UNKNOWN_TURN`) does not
+   * name it: the turn is its first user message's, which the review manager reads from the history.
    */
   deliver(sessionID: string, messageID: string, synthetic: boolean, at: number): void {
     const index = this.reviewIndex(sessionID);
     const current = index.current;
-    if (current && (synthetic || !current.synthetic)) {
-      // Steered into the running turn. A turn of a message the extension missed gets its ID now.
-      if (current.id === UNKNOWN_TURN && !synthetic) this.rename(sessionID, current, messageID);
-      return;
-    }
+    if (current && (synthetic || !current.synthetic)) return;
     // The steps of a synthetic turn's execution after this message are the user turn's.
     if (current) current.open = false;
     // A turn of the same ID (a replayed event) goes on with what it has.
@@ -486,29 +510,42 @@ export class StoreState {
   /** The session's execution ended (SPEC-CHG-01): its turn ends with it. */
   endTurn(sessionID: string): void {
     const index = this.review.get(sessionID);
-    const current = index?.current;
-    if (!index || !current) return;
+    if (!index) return;
+    // Also without a current turn (a resync closed it): the review manager reads the newest one.
+    this.touch('changes', sessionID);
+    const current = index.current;
+    if (!current) return;
     current.open = false;
     delete index.current;
-    this.touch('changes', sessionID);
   }
 
   /**
-   * A step ended (`session.step.ended`): its changed files go to the session's current turn, and
-   * whether it had a snapshot (F4). Without a current turn (the extension connected in the middle
-   * of one), the files go to a turn of `UNKNOWN_TURN`, which the review manager names later
-   * (`nameTurn`).
+   * A resync found the session working (SPEC-CHG-01): its turn may have ended and another begun
+   * while the stream was down, so the turn the index had is closed and the next step goes to an
+   * unnamed turn (`UNKNOWN_TURN`), which the review manager names from the history. If it is the
+   * same turn, naming merges them again.
+   */
+  resyncWorking(sessionID: string): void {
+    this.endTurn(sessionID);
+  }
+
+  /**
+   * A step ended or failed (`session.step.ended`, `.failed`): its changed files go to the
+   * session's current turn, and whether it had a snapshot (F4; `undefined`: the event does not
+   * say). Without a current turn (the extension connected in the middle of one, or a resync), the
+   * files go to a new turn of `UNKNOWN_TURN`, which the review manager names later (`nameTurn`);
+   * an unnamed turn that already ended is replaced, as it is another turn's.
    */
   indexStep(
     sessionID: string,
     stepID: string,
     files: readonly string[],
-    snapshot: boolean,
+    snapshot: boolean | undefined,
     at: number,
   ): void {
     const index = this.reviewIndex(sessionID);
-    const changed = index.snapshots !== snapshot;
-    index.snapshots = snapshot;
+    const changed = snapshot !== undefined && index.snapshots !== snapshot;
+    if (snapshot !== undefined) index.snapshots = snapshot;
     let turn = index.current;
     if (!turn) {
       if (files.length === 0) {
@@ -516,7 +553,8 @@ export class StoreState {
         return;
       }
       turn = index.turns.get(UNKNOWN_TURN);
-      if (!turn) {
+      if (!turn?.open) {
+        index.turns.delete(UNKNOWN_TURN);
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
       }
@@ -585,24 +623,49 @@ export class StoreState {
 
   /**
    * A revert was committed (`session.revert.committed {to}`, SPEC-CHG-07): OpenCode dropped the
-   * messages from `to` on (`probes-review` P7), so their turns go from the index too: the turn `to`
-   * started and every later one, or, for a step as the boundary, every turn after the step's.
+   * messages from `to` on (`probes-review` P7), so their turns go from the index too, and the
+   * review manager hears of it (`StoreChange.committed`):
+   * - `to` started a turn: that turn and every later one go;
+   * - `to` is a step of a turn: every later turn goes, and that turn (the holder) loses its steps
+   *   from `to` on. Its paths stay as they were (the index does not know which step changed
+   *   which), so they may name a file the turn no longer changed; its diff says.
+   * - `to` is a message the index does not know (a steered prompt, a turn older than the index,
+   *   a step past the step cap): every turn from `to` on in ID order goes (`isBefore`), and so does
+   *   an unnamed turn, whose place is not known; the last turn before `to` is the holder.
    */
-  dropTurnsFrom(sessionID: string, to: string): void {
+  commitRevert(sessionID: string, to: string): void {
+    const commit: CommittedRevert = { sessionID, to };
+    this.committed.push(commit);
+    this.touch('changes', sessionID);
     const index = this.review.get(sessionID);
     if (!index) return;
     const turns = [...index.turns.values()];
-    let start = turns.findIndex((turn) => turn.id === to);
-    if (start < 0) {
-      const holder = turns.findIndex((turn) => turn.steps.has(to));
-      if (holder < 0) return;
-      start = holder + 1;
+    let gone: IndexedTurn[];
+    let holder: IndexedTurn | undefined;
+    const start = turns.findIndex((turn) => turn.id === to);
+    const owner = start < 0 ? turns.findIndex((turn) => turn.steps.has(to)) : -1;
+    if (start >= 0) {
+      gone = turns.slice(start);
+    } else if (owner >= 0) {
+      gone = turns.slice(owner + 1);
+      holder = turns[owner];
+      if (holder) {
+        let cut = false;
+        for (const step of [...holder.steps]) {
+          cut ||= step === to;
+          if (cut) holder.steps.delete(step);
+        }
+      }
+    } else {
+      gone = turns.filter((turn) => turn.id === UNKNOWN_TURN || !isBefore(turn.id, to));
+      holder = turns.filter((turn) => !gone.includes(turn)).at(-1);
     }
-    for (const turn of turns.slice(start)) {
+    for (const turn of gone) {
       index.turns.delete(turn.id);
       if (index.current === turn) delete index.current;
     }
-    this.touch('changes', sessionID);
+    if (holder) commit.holder = holder.id;
+    if (start >= 0 || owner >= 0) commit.known = true;
   }
 
   messageLog(sessionID: string): MessageLog {

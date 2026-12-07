@@ -784,7 +784,9 @@ stateDiagram-v2
   ready --> ready: read again (a step, the turn's end, a resync); the rows stay
   ready --> final: the turn ended, and the whole files are read
   failed --> ready: asked again after 5 s, or a resync
-  final --> [*]: evicted, session deleted, revert committed
+  unavailable --> ready: a resync reads it again, and the diff arrived
+  final --> ready: a revert committed inside the turn (read again)
+  final --> [*]: evicted, session deleted, a revert committed at or before its start
 ```
 
 The host sends the state with the rows (`ViewTurnChanges`, protocol 4); the lists that show it come with #228.
@@ -793,10 +795,10 @@ The host sends the state with the rows (`ViewTurnChanges`, protocol 4); the list
 | --- | --- |
 | `loading` | no read has answered yet |
 | `ready` | up to 200 rows (path, kind, `+added -removed`, size, review state), then the count of the rest (`moreChanges`) |
-| `ready`, final | the same; nothing reads the turn again (snapshots do not change) |
+| `ready`, final | the same; nothing reads the turn again (snapshots do not change), unless a revert is committed inside it |
 | `failed` | the read failed; asking again after 5 s or a resync reads again |
 | `snapshotsOff` | OpenCode keeps no snapshots (no Git, or `snapshots: false`) |
-| `unavailable` | no diff names this turn (a subagent's result, a reverted message) |
+| `unavailable` | no diff names this turn (a subagent's result, a reverted message); a resync reads it again |
 
 ### Review state of one change
 

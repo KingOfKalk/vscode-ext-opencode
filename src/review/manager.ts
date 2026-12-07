@@ -2,27 +2,33 @@
 // and turn, read from OpenCode's turn diff (`GET /api/session/{sessionID}/diff`).
 //
 // - A turn is named by the ID of the user message that started it (`from` of the diff). The store's
-//   review index (F5) says which turns of which sessions changed files; for a session with a chat
-//   editor its history says it too (`turnsOf`). A synthetic turn (a subagent's result) has no
-//   diff: `unavailable` (`probes-review` P4).
-// - While a turn runs, every `step.ended` with files reads its diff with 3 lines of context, at
-//   most one read per session every 250 ms (a burst of steps is one read, or two if steps come
-//   while it runs). When the turn ends it reads it once more, and once the whole files (no
-//   `context`, one hunk per file). Eagerly only for root sessions and sessions with a chat editor;
-//   any other turn is read when asked for (`changes`). A turn that ended and has both reads is
-//   final: snapshots do not change, so nothing reads it again.
+//   review index (F5) says which turns of which sessions changed files (ended and stopped steps);
+//   for a session with a chat editor its history says it too (`turnsOf`). A synthetic turn (a
+//   subagent's result) has no diff: `unavailable` (`probes-review` P4).
+// - While a turn runs, every step with files reads its diff with 3 lines of context, at most one
+//   read per session every 250 ms (a burst of steps is one read, or two if steps come while it
+//   runs). When the turn ends it reads it once more, and once the whole files (no `context`, one
+//   hunk per file). Eagerly only for root sessions and sessions with a chat editor; any other turn
+//   is read when asked for (`changes`), and an unnamed turn is named for every session. A turn that
+//   ended and has both reads is final: snapshots do not change, so nothing reads it again, unless a
+//   revert is committed inside it. A compact read of a turn that is not final drops its whole
+//   files, so nothing in the list is older than the list.
 // - The cache is bounded: at most `MAX_CACHED_TURNS` turns and `MAX_CACHED_CHARS` characters of
-//   patches, the least recently used go first and are read again when asked for.
-// - A resync reads again what is not final; a deleted session, a turn that leaves the index (a
-//   committed revert, `probes-review` P7) or the cap takes its cache along.
+//   patches, the least recently used go first (their reads are aborted) and are read again when
+//   asked for, also by a diff query or review states. The list of a turn is built once per read.
+// - A resync reads again what is not final; a deleted session, a committed revert (the turns from
+//   its boundary on, by ID order for those the index does not have; `probes-review` P7) or the cap
+//   takes its cache along.
 // - No snapshots (no Git, `snapshots: false`): the diff is `[]` and the steps have no snapshot:
 //   `snapshotsOff` (F4, P5).
 // - Kinds per change (FR-CHG-18): OpenCode's sign of a binary file is an empty patch with 0/0
-//   counts; a whole-file patch without a hunk but with counts is past the 10 MB cap of one call
-//   (`truncated`: no "before" side, the compact patch stands in); a file larger than
-//   `opencode.diff.maxTextSizeKB` gets no text diff (`tooLarge`).
+//   counts, in the compact read; a whole-file patch without a hunk, while the counts or the compact
+//   patch show lines, is past the 10 MB cap of one call (`truncated`: no "before" side, the compact
+//   patch stands in); a file larger than `opencode.diff.maxTextSizeKB` gets no text diff
+//   (`tooLarge`).
 // - The webview asks for a diff by `(sessionID, turn, path)`; the manager answers only for a change
-//   it lists (`hasChange`), from the patches OpenCode sent: no path of the webview is ever read.
+//   it lists, after reading the turn if its list is not in the cache, from the patches OpenCode
+//   sent: no path of the webview is ever read.
 // - Review states (decision 5 of #16) live in the session's metadata (states.ts).
 // Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
 // drive it with a real store and a fake client.
@@ -49,7 +55,13 @@ import {
   type SessionRecord,
   turnsOf,
 } from '../store/model';
-import { type IndexedTurn, type StoreChange, UNKNOWN_TURN } from '../store/state';
+import {
+  type CommittedRevert,
+  type IndexedTurn,
+  isBefore,
+  type StoreChange,
+  UNKNOWN_TURN,
+} from '../store/state';
 import {
   type ReviewState,
   reviewOf,
@@ -122,6 +134,7 @@ export interface ReviewStore {
   session(id: string): SessionRecord | undefined;
   serverStatus(id: string): ServerStatus;
   messages(sessionID: string): readonly Message[];
+  reviewTurns(sessionID: string): readonly IndexedTurn[];
   reviewTurn(sessionID: string, turnID: string): IndexedTurn | undefined;
   runningTurn(sessionID: string): IndexedTurn | undefined;
   snapshots(sessionID: string): boolean | undefined;
@@ -162,7 +175,7 @@ interface Entry {
   indexed: boolean;
   /** The last compact read, in OpenCode's path order. */
   compact?: FileDiff[];
-  /** The last whole-file read. */
+  /** The last whole-file read; cleared by a later compact read of a turn that is not final. */
   whole?: Map<string, FileDiff>;
   final: boolean;
   /** Read again on the next ask (a resync, a step, the turn's end). */
@@ -171,8 +184,14 @@ interface Entry {
   failedAt?: number;
   chars: number;
   reading?: Promise<void>;
+  /** The read of the whole files for a `whole` view while the turn runs: one at a time. */
+  readingWhole?: Promise<void>;
   /** Asked again while a read ran: one more read after it. */
   again: boolean;
+  /** Its list, built once per read (`turnChanges`), and by path. */
+  list?: { changes: Change[]; byPath: Map<string, Change> };
+  /** Aborts its reads when it goes (eviction, a drop, `dispose`). */
+  abort: AbortController;
 }
 
 const keyOf = (sessionID: string, turn: string) => JSON.stringify([sessionID, turn]);
@@ -204,9 +223,14 @@ const hasHunk = (patch: string) => patch.startsWith('@@') || patch.includes('\n@
 export const isBinary = (diff: FileDiff) =>
   diff.patch === '' && diff.additions === 0 && diff.deletions === 0;
 
-/** A whole-file patch past the 10 MB cap of one call: a header without a hunk, counts kept (P2). */
-export const isTruncated = (diff: FileDiff) =>
-  !hasHunk(diff.patch) && diff.additions + diff.deletions > 0;
+/**
+ * A whole-file patch past the 10 MB cap of one call (P2): a header without a hunk, while the
+ * change has lines, by its counts or by its compact patch (a binary file past the cap has 0/0
+ * counts in both, and no hunk in either).
+ */
+export const isTruncated = (whole: FileDiff, compact?: FileDiff) =>
+  !hasHunk(whole.patch) &&
+  (whole.additions + whole.deletions > 0 || (compact !== undefined && hasHunk(compact.patch)));
 
 /**
  * The bytes of one side of a whole-file patch: the context and `-` lines before, the context and
@@ -237,9 +261,9 @@ export function sideBytes(patch: string, side: 'before' | 'after'): number {
 }
 
 /**
- * A patch cut for the webview (SPEC-CHG-03): at most `maxLines` lines and `maxChars` characters,
- * whole lines only, except a first line longer than `maxChars`, which is cut (`cutLine`).
- * `moreLines` counts the lines left out.
+ * A patch cut for the webview (SPEC-CHG-03): at most `maxLines` lines and `maxChars` characters
+ * with their newlines, whole lines only, except a first line longer than that, which is cut
+ * (`cutLine`, never inside a surrogate pair). `moreLines` counts the lines left out.
  */
 export function cutPatch(
   patch: string,
@@ -251,27 +275,26 @@ export function cutPatch(
   if (lines.at(-1) === '') lines.pop();
   let chars = 0;
   let taken = 0;
-  let cutLine: true | undefined;
   for (const line of lines) {
-    if (taken >= maxLines) break;
-    if (chars + line.length + 1 > maxChars) {
-      if (taken === 0) {
-        taken = 1;
-        cutLine = true;
-      }
-      break;
-    }
+    if (taken >= maxLines || chars + line.length + 1 > maxChars) break;
     chars += line.length + 1;
     taken++;
   }
-  if (taken === lines.length) return { patch };
-  const kept = lines.slice(0, taken);
-  if (cutLine) kept[0] = (kept[0] ?? '').slice(0, maxChars);
-  const cut: { patch: string; moreLines?: number; cutLine?: true } = {
-    patch: `${kept.join('\n')}\n`,
-  };
+  const cut: { patch: string; moreLines?: number; cutLine?: true } = { patch: '' };
+  if (taken === 0 && lines.length > 0 && maxLines > 0) {
+    // A first line longer than the whole budget: its start, and its newline.
+    const first = lines[0] ?? '';
+    let end = Math.max(0, maxChars - 1);
+    const last = first.charCodeAt(end - 1);
+    if (end > 0 && last >= 0xd800 && last <= 0xdbff) end--;
+    cut.patch = `${first.slice(0, end)}\n`;
+    cut.cutLine = true;
+    taken = 1;
+  } else {
+    if (taken === lines.length) return { patch };
+    cut.patch = taken === 0 ? '' : `${lines.slice(0, taken).join('\n')}\n`;
+  }
   if (lines.length > taken) cut.moreLines = lines.length - taken;
-  if (cutLine) cut.cutLine = true;
   return cut;
 }
 
@@ -286,7 +309,7 @@ function historyOf(raw: readonly Json[]): Message[] {
 
 export class ReviewManager {
   private readonly entries = new Map<string, Entry>();
-  /** The running turn each session reads eagerly, with its timer. */
+  /** The running turn each session follows, with its timer. */
   private readonly live = new Map<string, { turn: string; timer?: unknown }>();
   private readonly listeners = new Set<(sessionID: string, turn: string) => void>();
   private readonly reviews = new WeakMap<Json, StoredReview>();
@@ -318,8 +341,9 @@ export class ReviewManager {
       if (live.timer !== undefined) this.timers.clear(live.timer);
     }
     this.live.clear();
-    this.entries.clear();
+    for (const [key, entry] of [...this.entries]) this.remove(key, entry);
     this.listeners.clear();
+    this.metadataSeen.clear();
     this.chars = 0;
   }
 
@@ -397,10 +421,21 @@ export class ReviewManager {
     return view;
   }
 
-  /** Whether the manager lists this change (the check of every webview message that names one). */
+  /**
+   * Whether a webview message may name this change (the check of every message that names one).
+   * A turn whose list is in the cache: only a change it lists. A turn the manager knows (the index
+   * or the history) but has not read yet, or whose list left the cache: any path, because
+   * `diff()` and `setStates()` read the turn first and answer only for what it lists; no path of
+   * the webview is ever read.
+   */
   hasChange(sessionID: string, turn: string, path: string): boolean {
+    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+      return false;
+    }
     const entry = this.entries.get(keyOf(sessionID, turn));
-    return entry !== undefined && this.find(entry, path) !== undefined;
+    if (entry?.compact) return this.find(entry, path) !== undefined;
+    const info = this.info(sessionID, turn);
+    return !info.synthetic && info.known;
   }
 
   /** The review state of a change (decision 5 of #16). */
@@ -415,8 +450,9 @@ export class ReviewManager {
 
   /**
    * Sets the review states of changes of a turn (decision 5 of #16), in one metadata write per
-   * burst; paths the manager does not list are left out. Resolves once written; rejects if the
-   * write failed.
+   * burst. Reads the turn first if its list is not in the cache (not read yet, evicted); paths it
+   * does not list are left out. Resolves once written; rejects if the turn could not be read or
+   * the write failed.
    */
   async setStates(
     sessionID: string,
@@ -424,15 +460,19 @@ export class ReviewManager {
     files: ReadonlyMap<string, ReviewState>,
   ): Promise<void> {
     const { states } = this.deps;
-    const listed = new Map([...files].filter(([path]) => this.hasChange(sessionID, turn, path)));
-    if (!states || listed.size === 0) return;
+    if (!states || files.size === 0) return;
+    const entry = await this.loaded(sessionID, turn);
+    if (!entry?.compact) throw new Error('The changes of this turn could not be read.');
+    const listed = new Map([...files].filter(([path]) => this.find(entry, path) !== undefined));
+    if (listed.size === 0) return;
     await states.set(sessionID, turn, this.turnStart(sessionID, turn) ?? this.now(), listed);
   }
 
   /**
    * The patch of one change for the webview (SPEC-CHG-03), cut to `MAX_DIFF_LINES` lines and
-   * `MAX_DIFF_CHARS` characters. `whole` reads the whole files once if the turn has no such read
-   * yet. Undefined for a change the manager does not list.
+   * `MAX_DIFF_CHARS` characters. Reads the turn first if its list is not in the cache; `whole`
+   * reads the whole files once if the turn has no such read yet. Undefined for a change the
+   * manager does not list.
    */
   async diff(
     sessionID: string,
@@ -440,12 +480,13 @@ export class ReviewManager {
     path: string,
     view: DiffView,
   ): Promise<DiffAnswer | undefined> {
-    const entry = this.entries.get(keyOf(sessionID, turn));
+    const entry = await this.loaded(sessionID, turn);
     if (!entry || this.find(entry, path) === undefined) return undefined;
     this.use(entry);
     if (view === 'whole' && !entry.whole) await this.readWhole(entry);
-    if (this.entries.get(keyOf(sessionID, turn)) !== entry)
+    if (this.entries.get(keyOf(sessionID, turn)) !== entry) {
       return { turn, path, view, reason: 'gone' };
+    }
     const compact = entry.compact?.find((diff) => diff.file === path);
     const whole = entry.whole?.get(path);
     const any = compact ?? whole;
@@ -456,7 +497,9 @@ export class ReviewManager {
       return { turn, path, view, reason: 'tooLarge' };
     }
     if (view === 'whole') {
-      if (whole && !isTruncated(whole)) return { turn, path, view, ...cutPatch(whole.patch) };
+      if (whole && !isTruncated(whole, compact)) {
+        return { turn, path, view, ...cutPatch(whole.patch) };
+      }
       if (!compact) return { turn, path, view, reason: whole ? 'truncated' : 'failed' };
       return { turn, path, view: 'compact', reason: 'truncated', ...cutPatch(compact.patch) };
     }
@@ -465,6 +508,25 @@ export class ReviewManager {
   }
 
   // Internals
+
+  /**
+   * The turn's entry with a list, read if needed (not read yet, evicted, stale); undefined for a
+   * turn the manager does not know or cannot have (synthetic, an unknown session).
+   */
+  private async loaded(sessionID: string, turn: string): Promise<Entry | undefined> {
+    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+      return undefined;
+    }
+    let entry = this.entries.get(keyOf(sessionID, turn));
+    if (!entry) {
+      const info = this.info(sessionID, turn);
+      if (info.synthetic || !info.known) return undefined;
+      entry = this.entryOf(sessionID, turn);
+    }
+    if (!entry.compact || entry.stale) await this.ensure(entry);
+    else if (entry.reading) await entry.reading;
+    return this.entries.get(keyOf(sessionID, turn)) === entry ? entry : undefined;
+  }
 
   private emit(sessionID: string, turn: string): void {
     for (const listener of [...this.listeners]) {
@@ -482,7 +544,7 @@ export class ReviewManager {
     const metadata = this.deps.store.session(sessionID)?.metadata ?? {};
     let review = this.reviews.get(metadata);
     if (!review) {
-      review = reviewOf(metadata);
+      review = reviewOf(metadata, this.now());
       this.reviews.set(metadata, review);
     }
     return review;
@@ -492,18 +554,30 @@ export class ReviewManager {
   private info(
     sessionID: string,
     turn: string,
-  ): { at?: number; synthetic: boolean; empty?: boolean; running: boolean } {
+  ): { at?: number; synthetic: boolean; empty?: boolean; running: boolean; known: boolean } {
     const { store } = this.deps;
     const indexed = store.reviewTurn(sessionID, turn);
     const history: HistoryTurn | undefined = turnsOf(store.messages(sessionID)).find(
       (candidate) => candidate.id === turn,
     );
+    const working = store.serverStatus(sessionID) !== 'idle';
+    // After a resync the session may work without a current turn (`resyncWorking`): its newest
+    // turn may still run, so it is not read as ended until the next turn or the end says.
+    const newest = working && !store.runningTurn(sessionID) && store.reviewTurns(sessionID).at(-1);
     const running =
       store.runningTurn(sessionID)?.id === turn ||
-      (history !== undefined && !history.ended && store.serverStatus(sessionID) !== 'idle');
-    const info: { at?: number; synthetic: boolean; empty?: boolean; running: boolean } = {
+      (newest !== false && newest?.id === turn) ||
+      (history !== undefined && !history.ended && working);
+    const info: {
+      at?: number;
+      synthetic: boolean;
+      empty?: boolean;
+      running: boolean;
+      known: boolean;
+    } = {
       synthetic: indexed?.synthetic === true || history?.synthetic === true,
       running,
+      known: indexed !== undefined || history !== undefined,
     };
     const at = indexed?.at ?? history?.at;
     if (at !== undefined) info.at = at;
@@ -529,6 +603,7 @@ export class ReviewManager {
         state: 'loading',
         chars: 0,
         again: false,
+        abort: new AbortController(),
       };
       this.entries.set(key, entry);
     }
@@ -544,40 +619,51 @@ export class ReviewManager {
   }
 
   private find(entry: Entry, path: string): Change | undefined {
-    return this.turnChanges(entry).changes.find((change) => change.path === path);
+    this.turnChanges(entry);
+    return entry.list?.byPath.get(path);
   }
 
+  /** The turn's changes; the list is built once per read (`entry.list`), not per call. */
   private turnChanges(entry: Entry): TurnChanges {
+    entry.list ??= this.listOf(entry);
+    return {
+      sessionID: entry.sessionID,
+      turn: entry.turn,
+      state: entry.state,
+      changes: entry.list.changes,
+      final: entry.final,
+      reading: entry.reading !== undefined,
+    };
+  }
+
+  private listOf(entry: Entry): { changes: Change[]; byPath: Map<string, Change> } {
     const changes: Change[] = [];
-    const seen = new Set<string>();
+    const byPath = new Map<string, Change>();
+    const compactOf = new Map((entry.compact ?? []).map((diff) => [diff.file, diff]));
     const add = (diff: FileDiff) => {
-      if (seen.has(diff.file)) return;
-      seen.add(diff.file);
+      if (byPath.has(diff.file)) return;
+      const compact = compactOf.get(diff.file);
       const whole = entry.whole?.get(diff.file);
-      const counts = whole ?? diff;
+      const truncated = whole !== undefined && isTruncated(whole, compact);
+      // A truncated whole read keeps its counts, but only the compact read says what it is.
+      const counts = whole && !truncated ? whole : (compact ?? diff);
       const change: Change = {
         path: diff.file,
         kind: counts.status,
         added: counts.additions,
         removed: counts.deletions,
-        binary: isBinary(counts),
-        truncated: whole !== undefined && isTruncated(whole),
+        binary: isBinary(compact ?? counts),
+        truncated,
       };
-      if (whole && !change.binary && !change.truncated) {
+      if (whole && !change.binary && !truncated) {
         change.size = sideBytes(whole.patch, whole.status === 'deleted' ? 'before' : 'after');
       }
       changes.push(change);
+      byPath.set(change.path, change);
     };
     for (const diff of entry.compact ?? []) add(diff);
     for (const diff of entry.whole?.values() ?? []) add(diff);
-    return {
-      sessionID: entry.sessionID,
-      turn: entry.turn,
-      state: entry.state,
-      changes,
-      final: entry.final,
-      reading: entry.reading !== undefined,
-    };
+    return { changes, byPath };
   }
 
   private setChars(entry: Entry): void {
@@ -592,13 +678,14 @@ export class ReviewManager {
   private evict(keep: Entry): void {
     for (const [key, entry] of this.entries) {
       if (this.entries.size <= this.maxTurns && this.chars <= this.maxChars) return;
-      if (entry === keep || entry.reading) continue;
+      if (entry === keep || entry.reading || entry.readingWhole) continue;
       this.remove(key, entry);
     }
   }
 
   private remove(key: string, entry: Entry): void {
-    this.entries.delete(key);
+    if (this.entries.get(key) === entry) this.entries.delete(key);
+    entry.abort.abort();
     this.chars -= entry.chars;
     entry.chars = 0;
   }
@@ -626,30 +713,43 @@ export class ReviewManager {
     const running = this.info(sessionID, turn).running;
     entry.stale = false;
     entry.again = false;
+    // A turn that runs (again: a resync, a merged unnamed turn) is not final.
+    if (running) entry.final = false;
     const compact = await this.fetch(entry, COMPACT_CONTEXT);
     if (!compact) return this.done(entry);
     entry.compact = compact;
+    // The whole files of an earlier read are older than this one: they go, so that no count or
+    // size is older than the list.
+    if (!entry.final) entry.whole = undefined;
+    entry.list = undefined;
     if (compact.length === 0 && this.deps.store.snapshots(sessionID) === false) {
       entry.state = 'snapshotsOff';
     } else {
       entry.state = 'ready';
     }
-    if (!running && !entry.again) {
+    if (!running && !entry.again && !entry.final) {
       const whole = await this.fetch(entry, undefined);
       if (whole) {
         entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+        entry.list = undefined;
         entry.final = !entry.again && !this.info(sessionID, turn).running;
       }
     }
     this.done(entry);
   }
 
-  /** The whole files of a turn for a `whole` view while it runs (not final). */
-  private async readWhole(entry: Entry): Promise<void> {
-    const whole = await this.fetch(entry, undefined);
-    if (!whole) return;
-    entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
-    this.done(entry);
+  /** The whole files of a turn for a `whole` view while it runs (not final): one read at a time. */
+  private readWhole(entry: Entry): Promise<void> {
+    entry.readingWhole ??= (async () => {
+      const whole = await this.fetch(entry, undefined);
+      if (!whole) return;
+      entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+      entry.list = undefined;
+      this.done(entry);
+    })().finally(() => {
+      entry.readingWhole = undefined;
+    });
+    return entry.readingWhole;
   }
 
   private done(entry: Entry): void {
@@ -669,19 +769,29 @@ export class ReviewManager {
     }
     const query: DiffQuery = { from: entry.turn };
     if (context !== undefined) query.context = context;
+    const { signal } = entry.abort;
     try {
-      const raw = await client.sessionDiff(entry.sessionID, query);
+      const raw = await client.sessionDiff(entry.sessionID, query, signal);
+      if (signal.aborted) return undefined;
       return raw.map(parseFileDiff).filter((diff): diff is FileDiff => diff !== undefined);
     } catch (error) {
+      // The entry went (evicted, dropped, disposed): nothing to say.
+      if (signal.aborted) return undefined;
       if (error instanceof OpenCodeError && (error.status === 404 || error.status === 400)) {
-        // An unknown or reverted message, or no user message: no diff names this turn.
-        entry.state = 'unavailable';
-        entry.final = true;
-        entry.compact = [];
-        entry.whole = undefined;
         this.deps.log.debug(
           `No diff of a turn of session ${entry.sessionID}: ${String(error.status)} ${error.type}`,
         );
+        if (context === undefined && entry.compact !== undefined && entry.state === 'ready') {
+          // Only the whole read: the turn went meanwhile (a revert); the next ask reads it again.
+          entry.stale = true;
+          return undefined;
+        }
+        // An unknown or reverted message, or no user message: no diff names this turn. Not final:
+        // a resync reads it again.
+        entry.state = 'unavailable';
+        entry.compact = [];
+        entry.whole = undefined;
+        entry.list = undefined;
         return undefined;
       }
       // Tried again on an ask after `RETRY_AFTER_MS`, or after the next resync.
@@ -704,6 +814,7 @@ export class ReviewManager {
 
   private onStoreChange(change: StoreChange): void {
     if (this.disposed) return;
+    for (const commit of change.committed) this.committed(commit);
     if (change.reset) {
       // Only a final turn is sure not to have changed while the stream was down.
       for (const entry of this.entries.values()) if (!entry.final) entry.stale = true;
@@ -720,6 +831,40 @@ export class ReviewManager {
     const steps = change.kinds.has('changes');
     if (!steps && !change.kinds.has('sessions')) return;
     for (const sessionID of change.sessionIDs) this.follow(sessionID, steps);
+  }
+
+  /**
+   * A revert was committed (SPEC-CHG-07): the turns from its boundary on go, also those the index
+   * does not have (read from the history, older than the index), by ID order (`isBefore`); the
+   * turn that held the boundary (the store's `holder`, else the last cached turn before it) is read
+   * again on the next ask, as its diff changed.
+   */
+  private committed({ sessionID, to, holder, known }: CommittedRevert): void {
+    const { store } = this.deps;
+    let before: Entry | undefined;
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.sessionID !== sessionID) continue;
+      const gone = entry.indexed
+        ? store.reviewTurn(sessionID, entry.turn) === undefined
+        : !isBefore(entry.turn, to);
+      if (gone) {
+        this.remove(key, entry);
+        this.emit(sessionID, entry.turn);
+      } else if (!known && (!before || isBefore(before.turn, entry.turn))) {
+        before = entry;
+      }
+    }
+    const held =
+      holder !== undefined
+        ? this.entries.get(keyOf(sessionID, holder))
+        : known
+          ? undefined
+          : before;
+    if (held) {
+      held.final = false;
+      held.stale = true;
+      this.emit(sessionID, held.turn);
+    }
   }
 
   /**
@@ -750,14 +895,21 @@ export class ReviewManager {
     const running = store.runningTurn(sessionID);
     const live = this.live.get(sessionID);
     if (live && live.turn !== running?.id) this.finish(sessionID);
-    if (
-      running &&
-      !running.synthetic &&
-      (running.paths.size > 0 || running.more > 0) &&
-      this.eager(sessionID)
-    ) {
-      this.schedule(sessionID, running.id);
+    if (!running && !live && store.serverStatus(sessionID) === 'idle') {
+      // The session ended a turn the manager stopped following (a resync closed it while the
+      // session worked): the newest turn's entry is read once more, now that it ended.
+      const newest = store.reviewTurns(sessionID).at(-1);
+      const entry = newest && this.entries.get(keyOf(sessionID, newest.id));
+      const readable = entry?.state === 'ready' || entry?.state === 'snapshotsOff';
+      if (entry && readable && !entry.final && !entry.reading && this.eager(sessionID)) {
+        entry.stale = true;
+        void this.ensure(entry);
+      }
     }
+    if (!running || running.synthetic || (running.paths.size === 0 && running.more === 0)) return;
+    // An unnamed turn is named for every session (the index keeps it right); its diff is read
+    // eagerly only for roots and open sessions.
+    if (running.id === UNKNOWN_TURN || this.eager(sessionID)) this.schedule(sessionID, running.id);
   }
 
   private dropSession(sessionID: string): void {
@@ -795,6 +947,11 @@ export class ReviewManager {
       turn = named;
       this.deps.store.nameTurn(sessionID, named);
     }
+    if (!this.eager(sessionID)) {
+      // Named only: the turn is read when asked for.
+      this.live.delete(sessionID);
+      return;
+    }
     const entry = this.entryOf(sessionID, turn);
     entry.indexed = this.deps.store.reviewTurn(sessionID, turn) !== undefined;
     entry.stale = true;
@@ -807,15 +964,16 @@ export class ReviewManager {
     if (!live) return;
     if (live.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
-    if (live.turn === UNKNOWN_TURN) return;
+    if (live.turn === UNKNOWN_TURN || !this.eager(sessionID)) return;
     const entry = this.entryOf(sessionID, live.turn);
+    entry.final = false;
     entry.stale = true;
     void this.ensure(entry);
   }
 
   /**
-   * The user message of a running turn the extension saw only in the middle (it connected then):
-   * the latest page of the history names it.
+   * The user message of a running turn the extension saw only in the middle (it connected then,
+   * or a resync found the session working): the latest page of the history names it.
    */
   private async nameRunningTurn(sessionID: string): Promise<string | undefined> {
     const client = this.deps.client();

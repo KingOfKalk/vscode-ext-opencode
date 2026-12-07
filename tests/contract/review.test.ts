@@ -11,6 +11,7 @@ import { BusyError } from '../../src/api/errors';
 import { MetadataWriter } from '../../src/permissions/modes';
 import { ReviewManager } from '../../src/review/manager';
 import { REVIEW_KEY, ReviewStates } from '../../src/review/states';
+import { isBefore } from '../../src/store/state';
 import { cleanUp, type Sandbox } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
@@ -110,7 +111,8 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
       // The store's index: the turn of the user message, ended, with the paths of its steps.
       const indexed = store.reviewTurn(id, turn);
       expect(indexed).toMatchObject({ id: turn, open: false });
-      expect(indexed?.paths.size).toBe(2);
+      // The paths of the steps are those of the diff: relative to the Git root.
+      expect([...(indexed?.paths ?? [])].sort()).toEqual(['a.txt', 'new.txt']);
       expect(store.snapshots(id)).toBe(true);
       expect(lastAssistant(setup, id).snapshot).toBe(true);
 
@@ -180,6 +182,8 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
     const client = connection.client;
     if (!client) throw new Error('not connected');
     const blocked = await start(setup, id, 'BLOCK');
+    // OpenCode's IDs ascend: the order of two IDs is the order of their messages (`isBefore`).
+    expect(isBefore(first, blocked)).toBe(true);
     await until('the shell call runs', () => existsSync(join(setup.sandbox.work, 'run.txt')));
     expect(store.reviewTurn(id, blocked)?.open).toBe(true);
     const busy = await client.revertStage(id, first).catch((error: unknown) => error);
@@ -191,6 +195,44 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
     await until('the store has the revert', () => store.session(id)?.revert !== undefined);
     await client.revertClear(id);
     await until('the revert is cleared', () => store.session(id)?.revert === undefined);
+  });
+
+  it('Stop after a write lists the files: the stopped step names them, and the manager reads them (B1 of review 1, probes-review P3)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, connection } = setup;
+    const manager = managerOf(setup);
+    try {
+      const id = await newSession(setup);
+      setup.store.registerOpenSessions(() => [id]);
+      const flag = join(setup.sandbox.root, 'never.flag');
+      toolTurn(setup, 'STOP', [
+        {
+          name: 'shell',
+          args: {
+            command: `printf 1 > s1.txt && printf 2 > s2.txt && printf 3 > s3.txt && while [ ! -f ${flag} ]; do sleep 0.1; done`,
+          },
+        },
+      ]);
+      const turn = await start(setup, id, 'STOP');
+      await until('the shell call wrote', () => existsSync(join(setup.sandbox.work, 's3.txt')));
+      const client = connection.client;
+      if (!client) throw new Error('not connected');
+      await client.interrupt(id);
+      await until('the turn ended', ended(setup, id, turn));
+      expect([...(store.reviewTurn(id, turn)?.paths ?? [])].sort()).toEqual([
+        's1.txt',
+        's2.txt',
+        's3.txt',
+      ]);
+      await until('the turn is final', () => manager.changes(id, turn)?.final === true);
+      expect(manager.changes(id, turn)?.changes.map((change) => change.path)).toEqual([
+        's1.txt',
+        's2.txt',
+        's3.txt',
+      ]);
+    } finally {
+      manager.dispose();
+    }
   });
 
   it('without a Git repository there are no snapshots: the turn is snapshotsOff (SPEC-CHG-01, probes-review P5)', async () => {

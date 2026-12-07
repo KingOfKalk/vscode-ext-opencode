@@ -225,3 +225,92 @@ describe('ReviewStates: one write per burst, through the MetadataWriter (SPEC-CH
     expect(reviewOf(opencode.metadata()).turns.t1?.files).toEqual({ 'b.ts': 'accepted' });
   });
 });
+
+describe('review 1 of the review states', () => {
+  it('M9: keeps the keys of a later version, in the review object and in its turns, and turns of another shape', () => {
+    const metadata: Json = {
+      [REVIEW_KEY]: {
+        version: 2,
+        tasks: { task_1: { turns: ['t1'] } },
+        acceptedBefore: 1,
+        turns: {
+          t1: { at: 5, files: { 'a.ts': 'accepted' }, task: 'task_1', summary: { n: 1 } },
+          t2: 'a later shape',
+          t3: { at: 6, task: 'task_1' },
+        },
+      },
+    };
+    const written = withStates(metadata, new Map([['t4', turn(7, [['b.ts', 'discarded']])]]), 100);
+    expect(written).toEqual({
+      [REVIEW_KEY]: {
+        version: 2,
+        tasks: { task_1: { turns: ['t1'] } },
+        acceptedBefore: 1,
+        turns: {
+          t1: { at: 5, files: { 'a.ts': 'accepted' }, task: 'task_1', summary: { n: 1 } },
+          t2: 'a later shape',
+          t3: { at: 6, task: 'task_1' },
+          t4: { at: 7, files: { 'b.ts': 'discarded' } },
+        },
+      },
+    });
+  });
+
+  it('M9: a turn whose entries all go back to unreviewed stays while it has other keys', () => {
+    const metadata = {
+      [REVIEW_KEY]: { turns: { t1: { at: 5, files: { 'a.ts': 'accepted' }, task: 'x' } } },
+    };
+    expect(withStates(metadata, new Map([['t1', turn(5, [['a.ts', 'unreviewed']])]]), 100)).toEqual(
+      {
+        [REVIEW_KEY]: { turns: { t1: { at: 5, files: {}, task: 'x' } } },
+      },
+    );
+  });
+
+  it('minor 2: a state just written is never the first to go: the oldest turn written now keeps its discarded entry', () => {
+    let metadata: Json = {};
+    for (const [id, at] of [
+      ['t2', 20],
+      ['t3', 30],
+    ] as const) {
+      metadata =
+        withStates(
+          metadata,
+          new Map([
+            [
+              id,
+              turn(
+                at,
+                paths(1000).map((p): [string, ReviewState] => [p, 'accepted']),
+              ),
+            ],
+          ]),
+          100,
+        ) ?? metadata;
+    }
+    metadata =
+      withStates(metadata, new Map([['t1', turn(10, [['old.ts', 'discarded']])]]), 100) ?? {};
+    const review = reviewOf(metadata, 100);
+    expect(stateOf(review, 't1', 'old.ts', 10)).toBe('discarded');
+    expect(Object.keys(review.turns).sort()).toEqual(['t1', 't3']);
+  });
+
+  it('minor 2: an acceptedBefore later than now (another clock) is ignored', () => {
+    const metadata = { [REVIEW_KEY]: { turns: {}, acceptedBefore: 5_000 } };
+    expect(reviewOf(metadata, 1_000).acceptedBefore).toBeUndefined();
+    expect(stateOf(reviewOf(metadata, 1_000), 't1', 'a.ts', 900)).toBe('unreviewed');
+    expect(reviewOf(metadata, 5_000).acceptedBefore).toBe(5_000);
+  });
+
+  it.each(['toString', 'constructor', 'hasOwnProperty', 'valueOf'])(
+    'minor 3: %s as a path is a path, not an inherited key: unreviewed for it writes nothing',
+    (path) => {
+      expect(
+        withStates({}, new Map([['t1', turn(1, [[path, 'unreviewed']])]]), 100),
+      ).toBeUndefined();
+      const written = withStates({}, new Map([['t1', turn(1, [[path, 'accepted']])]]), 100);
+      expect(stateOf(reviewOf(written, 100), 't1', path, 1)).toBe('accepted');
+      expect(stateOf(reviewOf({}, 100), 't1', path, 1)).toBe('unreviewed');
+    },
+  );
+});

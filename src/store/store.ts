@@ -613,10 +613,12 @@ export class SessionStore {
       }
       for (const id of [...state.flags.keys()]) if (!sessions.has(id)) state.flags.delete(id);
       // The review index stays (it comes from the events, SPEC-CHG-01), but a session that is gone
-      // takes its own along, and a turn whose execution ended while the stream was down ends.
+      // takes its own along, and a turn whose execution ended while the stream was down ends. A
+      // session that works may have begun another turn meanwhile: its next step names it again.
       for (const id of [...state.review.keys()]) {
         if (!sessions.has(id)) state.review.delete(id);
         else if (state.status.get(id) === 'idle') state.endTurn(id);
+        else state.resyncWorking(id);
       }
       // A turn that ended while we were away still ends as "done" (SPEC-API-06 AC-2).
       for (const [id, session] of sessions) {

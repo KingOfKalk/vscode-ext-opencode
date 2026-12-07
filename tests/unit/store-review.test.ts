@@ -375,3 +375,122 @@ describe('turnsOf and the history (SPEC-CHG-01)', () => {
     expect(turns.every((turn) => turn.ended)).toBe(true);
   });
 });
+
+describe('review 1: the index across stops, commits and resyncs (F5, SPEC-CHG-01, SPEC-CHG-07)', () => {
+  const failed = (id: string, stepID: string, files?: string[], snapshot?: string) =>
+    apply(
+      ev('session.step.failed', {
+        sessionID: id,
+        assistantMessageID: stepID,
+        error: { type: 'aborted', message: 'Stopped' },
+        ...(snapshot ? { snapshot } : {}),
+        ...(files ? { files } : {}),
+      }),
+    );
+
+  it.each([0, 1, 3, 1000])(
+    'B1: a stopped or failed step with %i files names them in its turn (P3: partial output stays in the diff)',
+    (count) => {
+      const files = Array.from({ length: count }, (_, i) => `f${String(i)}.ts`);
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      failed('ses_a', 'msg_a_stop', files, 'snap');
+      apply(ev('session.execution.interrupted', { sessionID: 'ses_a' }));
+      expect(store.reviewTurn('ses_a', 'msg_u1')).toMatchObject({ open: false });
+      expect([...(store.reviewTurn('ses_a', 'msg_u1')?.paths ?? [])]).toEqual(files);
+      expect(store.snapshots('ses_a')).toBe(true);
+    },
+  );
+
+  it('B1: a failed step without a snapshot does not say snapshots are off', () => {
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts'], true);
+    failed('ses_a', 'msg_a_fail', ['b.ts']);
+    expect(store.snapshots('ses_a')).toBe(true);
+    expect([...(store.runningTurn('ses_a')?.paths ?? [])]).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('M1: a commit whose boundary is older than the index drops every turn from it on (IDs ascend) and reports it', () => {
+    for (const user of ['msg_002', 'msg_004', 'msg_006']) {
+      start('ses_a');
+      deliver('ses_a', user);
+      step('ses_a', ['a.ts']);
+      end('ses_a');
+    }
+    changes = [];
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_003' }));
+    expect(store.reviewTurns('ses_a').map((turn) => turn.id)).toEqual(['msg_002']);
+    expect(changes.flatMap((change) => change.committed)).toEqual([
+      { sessionID: 'ses_a', to: 'msg_003', holder: 'msg_002' },
+    ]);
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_001' }));
+    expect(store.reviewTurns('ses_a')).toEqual([]);
+  });
+
+  it('M3: a commit at a step keeps the steps before it in their turn and names the turn as the holder', () => {
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    const first = step('ses_a', ['a.ts']);
+    const second = step('ses_a', ['b.ts']);
+    const third = step('ses_a', ['c.ts']);
+    end('ses_a');
+    changes = [];
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: second }));
+    expect([...(store.reviewTurn('ses_a', 'msg_u1')?.steps ?? [])]).toEqual([first]);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.steps.has(third)).toBe(false);
+    expect(changes.flatMap((change) => change.committed)).toEqual([
+      { sessionID: 'ses_a', to: second, holder: 'msg_u1', known: true },
+    ]);
+  });
+
+  it('M4: an unnamed turn that ended is not reused by the next unnamed turn', () => {
+    start('ses_a');
+    step('ses_a', ['old.ts']);
+    end('ses_a');
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toMatchObject({ open: false });
+    start('ses_a');
+    step('ses_a', ['new.ts']);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toMatchObject({
+      open: true,
+      paths: new Set(['new.ts']),
+    });
+  });
+
+  it('M4: a prompt steered into an unnamed turn does not name it after itself', () => {
+    start('ses_a');
+    step('ses_a', ['a.ts']);
+    deliver('ses_a', 'msg_steered');
+    expect(store.runningTurn('ses_a')?.id).toBe(UNKNOWN_TURN);
+    expect(store.reviewTurn('ses_a', 'msg_steered')).toBeUndefined();
+  });
+
+  it('M5: a resync while the session works closes its turn; a step of the next turn does not go to it', () => {
+    start('ses_a');
+    deliver('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+    expect(store.runningTurn('ses_a')).toBeUndefined();
+    // The turn ended and another began while the stream was down: its step goes to an unnamed turn.
+    step('ses_a', ['b.ts']);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts']));
+    expect(store.runningTurn('ses_a')).toMatchObject({
+      id: UNKNOWN_TURN,
+      paths: new Set(['b.ts']),
+    });
+    // Named after the same turn (it went on), the two merge again.
+    store.nameTurn('ses_a', 'msg_u1');
+    expect(store.runningTurn('ses_a')).toMatchObject({
+      id: 'msg_u1',
+      open: true,
+      paths: new Set(['a.ts', 'b.ts']),
+    });
+  });
+});

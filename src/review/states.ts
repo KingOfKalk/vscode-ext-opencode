@@ -4,13 +4,17 @@
 // - Only `accepted` and `discarded` are written; a change without an entry is `unreviewed`.
 // - At most `MAX_REVIEW_ENTRIES` entries in all: past that, the oldest turns go whole and every
 //   change of a turn that started at or before `acceptedBefore` counts as accepted, unless an entry
-//   says otherwise. A single turn past the cap keeps its `discarded` entries only.
+//   says otherwise; never a turn of the write at hand goes first. Turns left past the cap keep their
+//   `discarded` entries only.
 // - Shape: `{turns: {[turnID]: {at, files: {[path]: "accepted" | "discarded"}}}, acceptedBefore?}`.
 //   `at` is when the turn started (epoch ms), so the oldest turns are known without the history.
-//   The object leaves room for the keys of later versions (the task of a result summary, #235).
+//   Keys this version does not know (in the review object, in a turn, turns of another shape) are
+//   written back as they came, so an older version keeps a later one's data (#235). An
+//   `acceptedBefore` later than now is ignored.
 // - Every write goes through `MetadataWriter` (SPEC-CHG-11): read, change this key, keep every
 //   other one, also those of other clients, write the whole object, one write per session at a
-//   time. The states of one burst (Accept all of 1,000 files) are one write.
+//   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
+//   that write at once: the last write wins (OpenCode has no compare-and-set).
 // No VS Code API here: the unit tests drive it with a fake writer.
 import { isRecord, type Json, num } from '../api/json';
 import type { MetadataWriter } from '../permissions/modes';
@@ -33,13 +37,20 @@ export type StoredState = Exclude<ReviewState, 'unreviewed'>;
 export interface StoredTurn {
   /** When the turn started (epoch ms). */
   at: number;
+  /** A null-prototype object: `toString` and the like are no paths. */
   files: Record<string, StoredState>;
+  /** The turn's other keys (a later version's, #235), written back as they came. */
+  rest?: Json;
 }
 
 export interface StoredReview {
   turns: Record<string, StoredTurn>;
   /** Every change of a turn that started at or before this time counts as accepted. */
   acceptedBefore?: number;
+  /** The review object's other keys (a later version's), written back as they came. */
+  rest?: Json;
+  /** Entries of `turns` this version cannot read (a later version's shape), written back as they came. */
+  otherTurns?: Json;
 }
 
 const isStored = (value: unknown): value is StoredState =>
@@ -48,23 +59,53 @@ const isStored = (value: unknown): value is StoredState =>
 /** A turn ID or path to keep: not empty, not too long, and no key that would change a prototype. */
 const isKey = (key: string) => key !== '' && key !== '__proto__' && key.length <= MAX_KEY_LENGTH;
 
-/** The review states of a session's metadata, read leniently: anything malformed is left out. */
-export function reviewOf(metadata: unknown): StoredReview {
+const own = <T>(record: Record<string, T>, key: string): T | undefined =>
+  Object.hasOwn(record, key) ? record[key] : undefined;
+
+/** The keys of `raw` but `known`, as they came; undefined if there are none. */
+function restOf(raw: Json, known: readonly string[]): Json | undefined {
+  const rest: Json = {};
+  let any = false;
+  for (const [key, value] of Object.entries(raw)) {
+    if (known.includes(key) || key === '__proto__') continue;
+    rest[key] = value;
+    any = true;
+  }
+  return any ? rest : undefined;
+}
+
+/**
+ * The review states of a session's metadata, read leniently: a malformed state is left out, and
+ * keys this version does not know are kept for the next write. An `acceptedBefore` later than
+ * `now` (another client's clock or a bug) is ignored: it would mark every change accepted.
+ */
+export function reviewOf(metadata: unknown, now: number = Date.now()): StoredReview {
   const raw = isRecord(metadata) ? metadata[REVIEW_KEY] : undefined;
-  const review: StoredReview = { turns: {} };
+  const review: StoredReview = { turns: Object.create(null) as Record<string, StoredTurn> };
   if (!isRecord(raw)) return review;
+  const rest = restOf(raw, ['turns', 'acceptedBefore']);
+  if (rest) review.rest = rest;
   const before = num(raw.acceptedBefore);
-  if (before !== undefined && Number.isFinite(before)) review.acceptedBefore = before;
+  if (before !== undefined && Number.isFinite(before) && before <= now) {
+    review.acceptedBefore = before;
+  }
   if (!isRecord(raw.turns)) return review;
   for (const [turnID, turn] of Object.entries(raw.turns)) {
-    if (!isKey(turnID) || !isRecord(turn) || !isRecord(turn.files)) continue;
-    const at = num(turn.at);
-    if (at === undefined || !Number.isFinite(at)) continue;
-    const files: Record<string, StoredState> = {};
+    if (!isKey(turnID)) continue;
+    const at = isRecord(turn) ? num(turn.at) : undefined;
+    if (!isRecord(turn) || !isRecord(turn.files) || at === undefined || !Number.isFinite(at)) {
+      review.otherTurns ??= {};
+      review.otherTurns[turnID] = turn;
+      continue;
+    }
+    const files = Object.create(null) as Record<string, StoredState>;
     for (const [path, state] of Object.entries(turn.files)) {
       if (isKey(path) && isStored(state)) files[path] = state;
     }
-    review.turns[turnID] = { at, files };
+    const stored: StoredTurn = { at, files };
+    const turnRest = restOf(turn, ['at', 'files']);
+    if (turnRest) stored.rest = turnRest;
+    review.turns[turnID] = stored;
   }
   return review;
 }
@@ -79,8 +120,8 @@ export function stateOf(
   path: string,
   at: number | undefined,
 ): ReviewState {
-  const turn = Object.hasOwn(review.turns, turnID) ? review.turns[turnID] : undefined;
-  const entry = turn && Object.hasOwn(turn.files, path) ? turn.files[path] : undefined;
+  const turn = own(review.turns, turnID);
+  const entry = turn ? own(turn.files, path) : undefined;
   if (entry) return entry;
   const started = turn?.at ?? at;
   return review.acceptedBefore !== undefined &&
@@ -96,68 +137,99 @@ export interface TurnStates {
   files: ReadonlyMap<string, ReviewState>;
 }
 
+const turnJson = (turn: StoredTurn): Json => ({
+  ...turn.rest,
+  at: turn.at,
+  files: Object.fromEntries(Object.entries(turn.files)),
+});
+
 /**
  * The metadata with new review states: `changes` by turn ID, each path set (`unreviewed` removes
  * its entry), trimmed to `MAX_REVIEW_ENTRIES`. Every other key is kept, also those of other
- * clients. Undefined if nothing changes (no write).
+ * clients and those of the review object and its turns that this version does not know. Undefined
+ * if nothing changes (no write).
  */
 export function withStates(
   metadata: Json,
   changes: ReadonlyMap<string, TurnStates>,
+  now: number = Date.now(),
 ): Json | undefined {
-  const review = reviewOf(metadata);
+  const review = reviewOf(metadata, now);
   const turns = new Map(Object.entries(review.turns));
   let changed = false;
   for (const [turnID, update] of changes) {
     if (!isKey(turnID)) continue;
-    const turn = turns.get(turnID) ?? { at: update.at, files: {} };
+    const turn = turns.get(turnID) ?? {
+      at: update.at,
+      files: Object.create(null) as Record<string, StoredState>,
+    };
     for (const [path, state] of update.files) {
-      if (!isKey(path) || (turn.files[path] ?? 'unreviewed') === state) continue;
+      if (!isKey(path) || (own(turn.files, path) ?? 'unreviewed') === state) continue;
       changed = true;
       if (state === 'unreviewed') delete turn.files[path];
       else turn.files[path] = state;
     }
-    if (Object.keys(turn.files).length > 0) turns.set(turnID, turn);
+    if (Object.keys(turn.files).length > 0 || turn.rest) turns.set(turnID, turn);
     else turns.delete(turnID);
   }
   if (!changed) return undefined;
-  const trimmed = trim(turns, review.acceptedBefore);
-  const next: Json = { turns: Object.fromEntries(trimmed.turns) };
+  const trimmed = trim(turns, review.acceptedBefore, new Set(changes.keys()));
+  const next: Json = {
+    ...review.rest,
+    turns: {
+      ...review.otherTurns,
+      ...Object.fromEntries([...trimmed.turns].map(([id, turn]) => [id, turnJson(turn)])),
+    },
+  };
   if (trimmed.acceptedBefore !== undefined) next.acceptedBefore = trimmed.acceptedBefore;
   return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
 }
 
 /**
- * At most `MAX_REVIEW_ENTRIES` entries: the oldest turns go (by `at`, then ID), and the time of
- * the newest one that went becomes `acceptedBefore`. A single turn past the cap keeps its
- * `discarded` entries (in path order, up to the cap), the rest count as accepted.
+ * At most `MAX_REVIEW_ENTRIES` entries. First the oldest turns go whole (by `at`, then ID), but
+ * never one of this write (`written`): a state just set must not flip; the time of the newest
+ * one that went becomes `acceptedBefore`. If that is not enough, the turns left keep their
+ * `discarded` entries only, oldest first, their accepted ones implied by `acceptedBefore`; and if
+ * even the discarded ones are too many, the first `MAX_REVIEW_ENTRIES` in turn and path order stay.
  */
 function trim(
   turns: Map<string, StoredTurn>,
   acceptedBefore: number | undefined,
+  written: ReadonlySet<string>,
 ): { turns: Map<string, StoredTurn>; acceptedBefore?: number } {
-  const count = () => [...turns.values()].reduce((n, t) => n + Object.keys(t.files).length, 0);
-  let total = count();
+  const size = (turn: StoredTurn) => Object.keys(turn.files).length;
+  let total = [...turns.values()].reduce((n, turn) => n + size(turn), 0);
   if (total <= MAX_REVIEW_ENTRIES) return { turns, acceptedBefore };
   const order = [...turns.entries()].sort(([a, x], [b, y]) => x.at - y.at || (a < b ? -1 : 1));
   let before = acceptedBefore;
   const later = (at: number) => (before === undefined ? at : Math.max(before, at));
   for (const [turnID, turn] of order) {
     if (total <= MAX_REVIEW_ENTRIES) break;
-    if (turns.size > 1) {
-      turns.delete(turnID);
-      total -= Object.keys(turn.files).length;
-      before = later(turn.at);
-      continue;
-    }
-    // The last turn left: its accepted entries are implied by `acceptedBefore`.
-    const discarded = Object.keys(turn.files)
-      .filter((path) => turn.files[path] === 'discarded')
-      .sort()
-      .slice(0, MAX_REVIEW_ENTRIES);
-    turn.files = Object.fromEntries(discarded.map((path) => [path, 'discarded' as const]));
+    if (written.has(turnID)) continue;
+    turns.delete(turnID);
+    total -= size(turn);
     before = later(turn.at);
-    total = discarded.length;
+  }
+  for (const [turnID, turn] of order) {
+    if (total <= MAX_REVIEW_ENTRIES) break;
+    if (!turns.has(turnID)) continue;
+    const discarded = Object.keys(turn.files).filter((path) => turn.files[path] === 'discarded');
+    total -= size(turn) - discarded.length;
+    const files = Object.create(null) as Record<string, StoredState>;
+    for (const path of discarded) files[path] = 'discarded';
+    turn.files = files;
+    before = later(turn.at);
+  }
+  let left = MAX_REVIEW_ENTRIES;
+  for (const [turnID, turn] of order) {
+    if (!turns.has(turnID)) continue;
+    const paths = Object.keys(turn.files).sort();
+    if (paths.length > left) {
+      const files = Object.create(null) as Record<string, StoredState>;
+      for (const path of paths.slice(0, left)) files[path] = 'discarded';
+      turn.files = files;
+    }
+    left -= Math.min(left, paths.length);
   }
   return before === undefined ? { turns } : { turns, acceptedBefore: before };
 }

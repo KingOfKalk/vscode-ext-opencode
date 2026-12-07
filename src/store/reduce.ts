@@ -219,19 +219,62 @@ const stepStarted = ofMessage((context, message) => {
   message.time.created = num(context.data.started) ?? message.time.created;
 });
 
-/** The paths of `step.ended.files`; undefined if the event has no list. */
+/** The paths of `step.ended.files` / `step.failed.files`; undefined if the event has no list. */
 const stepFiles = (value: unknown): string[] | undefined =>
   Array.isArray(value)
     ? value.filter((file): file is string => typeof file === 'string')
     : undefined;
 
+/**
+ * Whether a step had a snapshot (F4): an ended step without one has none (no Git, snapshots
+ * off); a failed step without one says nothing (it may have failed before its snapshot).
+ */
+const stepSnapshot = (context: Context, ended: boolean): boolean | undefined =>
+  str(context.data.snapshot) !== undefined ? true : ended ? false : undefined;
+
+/**
+ * A step ended or failed: its files go to the review index, which covers every session, also
+ * those without a chat editor (F5). A stopped or failed step keeps what it wrote, so its files
+ * are in the turn's diff too (`probes-review` P3).
+ */
+function indexStep(context: Context, ended: boolean): void {
+  const sessionID = sessionIDOf(context);
+  const stepID = need(context, 'assistantMessageID', str(context.data.assistantMessageID));
+  if (!context.state.sessions.has(sessionID)) return;
+  const files = stepFiles(context.data.files) ?? [];
+  context.state.indexStep(sessionID, stepID, files, stepSnapshot(context, ended), context.now);
+}
+
+/** The step's files and snapshot on its message (`AssistantMessage.files`, `.snapshot`). */
+function stepChanges(
+  context: Context,
+  message: ReturnType<StoreState['assistant']>,
+  ended: boolean,
+): void {
+  const files = stepFiles(context.data.files);
+  if (files) message.files = files;
+  const snapshot = stepSnapshot(context, ended);
+  if (snapshot !== undefined) message.snapshot = snapshot;
+}
+
 const stepEnded = ofMessage((context, message) => {
   message.finish = str(context.data.finish) ?? message.finish;
   message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
   message.cost = num(context.data.cost) ?? message.cost;
-  const files = stepFiles(context.data.files);
-  if (files) message.files = files;
-  message.snapshot = str(context.data.snapshot) !== undefined;
+  stepChanges(context, message, true);
+  message.time.completed = context.now;
+  message.complete = true;
+  finishParts(message, context.now);
+});
+
+const stepFailed = ofMessage((context, message, sessionID) => {
+  message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+  if (message.error.type === INVALID_REQUEST && context.state.compactionFailed.has(sessionID)) {
+    message.overflow = true;
+  }
+  message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
+  message.cost = num(context.data.cost) ?? message.cost;
+  stepChanges(context, message, false);
   message.time.completed = context.now;
   message.complete = true;
   finishParts(message, context.now);
@@ -284,7 +327,7 @@ const REDUCERS: Record<string, Reducer> = {
     const to = need(context, 'to', str(context.data.to));
     delete session.revert;
     touchSession(context, session);
-    context.state.dropTurnsFrom(sessionID, to);
+    context.state.commitRevert(sessionID, to);
     context.state.dropMessagesFrom(sessionID, to);
   }),
   'session.agent.selected': ofSession((context, session) => {
@@ -378,27 +421,14 @@ const REDUCERS: Record<string, Reducer> = {
     message.time.streamed = context.now;
   }),
   'session.step.ended': (context) => {
-    // The review index covers every session, also those without a chat editor (F5).
-    const sessionID = sessionIDOf(context);
-    const stepID = need(context, 'assistantMessageID', str(context.data.assistantMessageID));
-    const files = stepFiles(context.data.files);
-    const snapshot = str(context.data.snapshot) !== undefined;
-    if (context.state.sessions.has(sessionID)) {
-      context.state.indexStep(sessionID, stepID, files ?? [], snapshot, context.now);
-    }
+    indexStep(context, true);
     stepEnded(context);
   },
-  'session.step.failed': ofMessage((context, message, sessionID) => {
-    message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
-    if (message.error.type === INVALID_REQUEST && context.state.compactionFailed.has(sessionID)) {
-      message.overflow = true;
-    }
-    message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
-    message.cost = num(context.data.cost) ?? message.cost;
-    message.time.completed = context.now;
-    message.complete = true;
-    finishParts(message, context.now);
-  }),
+  // A stopped or failed step keeps what it wrote: its files are in the turn's diff (P3).
+  'session.step.failed': (context) => {
+    indexStep(context, false);
+    stepFailed(context);
+  },
 
   'session.text.started': textEvent('text', 'started'),
   'session.text.delta': textEvent('text', 'delta'),

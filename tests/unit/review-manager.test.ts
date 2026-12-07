@@ -175,7 +175,7 @@ describe('cutPatch (SPEC-CHG-03): 5,000 lines or 1 MB, "N more lines"', () => {
     const one = cutPatch(huge);
     expect(one.cutLine).toBe(true);
     expect(one.moreLines).toBe(1);
-    expect(one.patch.length).toBe(MAX_DIFF_CHARS + 1);
+    expect(one.patch.length).toBe(MAX_DIFF_CHARS);
   });
 });
 
@@ -539,7 +539,8 @@ describe('ReviewManager: which turns it reads, and when (SPEC-CHG-01)', () => {
     for (const turn of ['msg_gone', 'msg_assistant']) {
       review.changes('ses_a', turn);
       await flush();
-      expect(review.changes('ses_a', turn)).toMatchObject({ state: 'unavailable', final: true });
+      // Not final: a resync reads it again (minor 6 of review 1).
+      expect(review.changes('ses_a', turn)).toMatchObject({ state: 'unavailable', final: false });
     }
   });
 
@@ -676,5 +677,339 @@ describe('ReviewManager: which turns it reads, and when (SPEC-CHG-01)', () => {
     await flush();
     expect(calls.length).toBeGreaterThan(0);
     expect(review.changes('ses_a', 'msg_u1')?.state).toBe('ready');
+  });
+});
+
+describe('review 1 of the review manager', () => {
+  const snapshot = (active: Json = {}) =>
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active,
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+
+  it('B1: Stop after a write lists the files: a failed step names them, and the ended turn is read', async () => {
+    const files = ['a.ts', 'b.ts', 'c.ts'];
+    const { client, calls } = fakeClient(() => files.map((file) => diff(file)));
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    apply(
+      ev('session.step.failed', {
+        sessionID: 'ses_a',
+        assistantMessageID: 'msg_a_stop',
+        error: { type: 'aborted', message: 'Stopped' },
+        snapshot: 'snap',
+        files,
+      }),
+      ev('session.execution.interrupted', { sessionID: 'ses_a' }),
+    );
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(review.changes('ses_a', 'msg_u1')?.changes.map((change) => change.path)).toEqual(files);
+  });
+
+  it('M1, M2: a commit older than the index drops the indexed turns and the turns read from the history', async () => {
+    const { client } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    // A turn read when asked for (not in the index), and one in the index.
+    review.changes('ses_a', 'msg_004');
+    await flush();
+    startTurn('ses_a', 'msg_006');
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.cacheSize.turns).toBe(2);
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_002' }));
+    expect(review.cacheSize.turns).toBe(0);
+    expect(store.reviewTurns('ses_a')).toEqual([]);
+    expect(review.hasChange('ses_a', 'msg_006', 'a.ts')).toBe(false);
+    expect(review.hasChange('ses_a', 'msg_004', 'a.ts')).toBe(false);
+  });
+
+  it('M3: a commit at a step of a final turn reads that turn again', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    step('ses_a', ['b.ts']);
+    const boundary = `msg_a${String(steps)}`;
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+    const before = calls.length;
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: boundary }));
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(false);
+    await flush();
+    expect(calls.slice(before).map((call) => call.query)).toEqual([
+      { from: 'msg_u1', context: 3 },
+      { from: 'msg_u1' },
+    ]);
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+  });
+
+  it('M4: an unnamed turn after an ended one starts fresh, and is named also for a session read only when asked', async () => {
+    const { client, messages } = fakeClient(() => [diff('new.ts')]);
+    managerOf(client);
+    apply(created('ses_child', { parentID: 'ses_a' }));
+    apply(ev('session.execution.started', { sessionID: 'ses_child' }));
+    step('ses_child', ['old.ts']);
+    endTurn('ses_child');
+    messages.mockResolvedValue([
+      { id: 'msg_c2', type: 'user', text: 'go', time: { created: 20 } },
+      { id: 'msg_idle', type: 'idle', time: { created: 10 } },
+    ]);
+    apply(ev('session.execution.started', { sessionID: 'ses_child' }));
+    step('ses_child', ['new.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(store.reviewTurn('ses_child', 'msg_c2')).toMatchObject({
+      open: true,
+      paths: new Set(['new.ts']),
+    });
+  });
+
+  it('M5: a resync while the session works keeps the next turn out of the old one, and reads the old one once it ended', async () => {
+    const { client, calls, messages } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    snapshot({ ses_a: { type: 'running' } });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // Still the newest turn of a working session: not read as ended.
+    expect(calls.map((call) => call.query)).toEqual([
+      { from: 'msg_u1', context: 3 },
+      { from: 'msg_u1', context: 3 },
+    ]);
+    // Another turn began while the stream was down.
+    messages.mockResolvedValue([
+      { id: 'msg_u2', type: 'user', text: 'next', time: { created: 30 } },
+      { id: 'msg_idle', type: 'idle', time: { created: 20 } },
+      { id: 'msg_u1', type: 'user', text: 'go', time: { created: 10 } },
+    ]);
+    step('ses_a', ['b.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts']));
+    expect(store.runningTurn('ses_a')?.id).toBe('msg_u2');
+    expect(review.changes('ses_a', 'msg_u2')).toBeDefined();
+  });
+
+  it('M5: a turn closed by a resync is read whole once the session is idle', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    snapshot({ ses_a: { type: 'running' } });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    endTurn('ses_a');
+    await flush();
+    expect(calls.at(-1)?.query).toEqual({ from: 'msg_u1' });
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+  });
+
+  it('M6: the whole files of a running turn go when a newer compact read comes', async () => {
+    let added = 1;
+    const { client } = fakeClient(() => [diff('a.ts', { additions: added })]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    await review.diff('ses_a', 'msg_u1', 'a.ts', 'whole');
+    added = 5;
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.changes('ses_a', 'msg_u1')?.changes[0]?.added).toBe(5);
+  });
+
+  it.each([1, 20, 1000])(
+    'M7: %i whole views of a running turn at once are one read',
+    async (count) => {
+      const { client, calls } = fakeClient(() => [diff('a.ts')]);
+      const review = managerOf(client);
+      startTurn('ses_a', 'msg_u1');
+      step('ses_a', ['a.ts']);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      const before = calls.length;
+      const answers = await Promise.all(
+        Array.from({ length: count }, () => review.diff('ses_a', 'msg_u1', 'a.ts', 'whole')),
+      );
+      expect(calls.length - before).toBe(1);
+      expect(answers.every((answer) => answer?.patch !== undefined)).toBe(true);
+    },
+  );
+
+  it('M8: an evicted turn still takes review states and diff queries: it is read again first', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set }, limits: { turns: 1 } });
+    for (const user of ['msg_u1', 'msg_u2']) {
+      startTurn('ses_a', user);
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    expect(review.cacheSize.turns).toBe(1);
+    expect(review.hasChange('ses_a', 'msg_u1', 'a.ts')).toBe(true);
+    const before = calls.length;
+    await review.setStates('ses_a', 'msg_u1', new Map([['a.ts', 'accepted']]));
+    expect(calls.length).toBeGreaterThan(before);
+    expect(set).toHaveBeenCalledWith(
+      'ses_a',
+      'msg_u1',
+      expect.any(Number),
+      new Map([['a.ts', 'accepted']]),
+    );
+    expect((await review.diff('ses_a', 'msg_u2', 'a.ts', 'compact'))?.patch).toContain('+new');
+  });
+
+  it('M8: review states of a turn still loading wait for its list; a turn that cannot be read rejects', async () => {
+    let fail = false;
+    const { client } = fakeClient(() => {
+      if (fail) throw new OpenCodeError(500, 'http.500', 'boom', {});
+      return [diff('a.ts')];
+    });
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set } });
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    expect(review.changes('ses_a', 'msg_u1')?.state).toBe('loading');
+    await review.setStates('ses_a', 'msg_u1', new Map([['a.ts', 'discarded']]));
+    expect(set).toHaveBeenCalledTimes(1);
+    endTurn('ses_a');
+    await flush();
+    fail = true;
+    startTurn('ses_a', 'msg_u2');
+    await expect(
+      review.setStates('ses_a', 'msg_u2', new Map([['a.ts', 'accepted']])),
+    ).rejects.toThrow('could not be read');
+    expect(review.hasChange('ses_a', 'msg_unknown', 'a.ts')).toBe(false);
+  });
+
+  it('M10: a binary file past the 10 MB cap is binary, not a 0-byte text file', async () => {
+    const placeholder = `Index: big.png\n${'='.repeat(67)}\n--- big.png\t\n+++ big.png\t\n`;
+    const { client } = fakeClient((_id, query) => [
+      query.context === undefined
+        ? { file: 'big.png', status: 'added', additions: 0, deletions: 0, patch: placeholder }
+        : { file: 'big.png', status: 'added', additions: 0, deletions: 0, patch: '' },
+    ]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['big.png']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.viewChanges('ses_a', 'msg_u1')?.files).toEqual([
+      { path: 'big.png', kind: 'added', added: 0, removed: 0, binary: true, state: 'unreviewed' },
+    ]);
+    expect((await review.diff('ses_a', 'msg_u1', 'big.png', 'whole'))?.reason).toBe('binary');
+  });
+
+  it('M10: a text file past the cap is truncated by the compact hunk, also with 0/0 counts in the placeholder', async () => {
+    const placeholder = `Index: big.txt\n${'='.repeat(67)}\n--- big.txt\t\n+++ big.txt\t\n`;
+    const { client } = fakeClient((_id, query) => [
+      query.context === undefined
+        ? { file: 'big.txt', status: 'modified', additions: 0, deletions: 0, patch: placeholder }
+        : diff('big.txt'),
+    ]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['big.txt']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(review.changes('ses_a', 'msg_u1')?.changes[0]).toMatchObject({
+      truncated: true,
+      binary: false,
+      added: 1,
+      removed: 1,
+    });
+    expect(review.changes('ses_a', 'msg_u1')?.changes[0]?.size).toBeUndefined();
+  });
+
+  it.each([0, 1, 1000])(
+    'M11: the list of %i changes is built once per read, not per call',
+    async (count) => {
+      const { client } = fakeClient(() =>
+        Array.from({ length: count }, (_, i) => diff(`f${String(i)}.ts`)),
+      );
+      const review = managerOf(client);
+      review.changes('ses_a', 'msg_u1');
+      await flush();
+      const first = review.changes('ses_a', 'msg_u1')?.changes;
+      expect(first).toHaveLength(count);
+      expect(review.changes('ses_a', 'msg_u1')?.changes).toBe(first);
+      review.hasChange('ses_a', 'msg_u1', 'f0.ts');
+      expect(review.changes('ses_a', 'msg_u1')?.changes).toBe(first);
+    },
+  );
+
+  it('minor 6: a whole read that is 404 keeps the compact list; the next ask reads again', async () => {
+    let whole404 = true;
+    const { client } = fakeClient((_id, query) => {
+      if (query.context === undefined && whole404) {
+        throw new OpenCodeError(404, 'MessageNotFoundError', 'gone', {});
+      }
+      return [diff('a.ts')];
+    });
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: false });
+    expect(review.changes('ses_a', 'msg_u1')?.changes).toHaveLength(1);
+    whole404 = false;
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: true });
+  });
+
+  it('minor 7: dispose and a drop abort the reads on their way, and log nothing', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const client: ReviewClient = {
+      sessionDiff: (_id, _query, signal) => {
+        signals.push(signal);
+        return new Promise<Json[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new OpenCodeError(0, 'AbortError', 'aborted', {}));
+          });
+        });
+      },
+      messages: () => Promise.resolve([]),
+    };
+    const review = managerOf(client);
+    apply(created('ses_b'));
+    review.changes('ses_a', 'msg_u1');
+    review.changes('ses_b', 'msg_b1');
+    apply(ev('session.deleted', { sessionID: 'ses_b' }));
+    expect(signals[1]?.aborted).toBe(true);
+    expect(signals[0]?.aborted).toBe(false);
+    review.dispose();
+    expect(signals[0]?.aborted).toBe(true);
+    await flush();
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('cutPatch, review 1 (minor 1)', () => {
+  it('cuts a single line over 1 MiB, within the budget with its newline', () => {
+    const one = cutPatch(`+${'b'.repeat(MAX_DIFF_CHARS * 2)}`);
+    expect(one.cutLine).toBe(true);
+    expect(one.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
+    expect(one.moreLines).toBeUndefined();
+  });
+
+  it.each(['+', '++'])('never splits a surrogate pair (prefix %s)', (prefix) => {
+    const one = cutPatch(`${prefix}${'😀'.repeat(MAX_DIFF_CHARS)}`);
+    const last = one.patch.charCodeAt(one.patch.length - 2);
+    expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+    expect(one.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
+  });
+
+  it('a patch of exactly the budget is whole; one character more is cut', () => {
+    const exact = `+${'c'.repeat(MAX_DIFF_CHARS - 2)}\n`;
+    expect(cutPatch(exact)).toEqual({ patch: exact });
+    const over = cutPatch(`+${'c'.repeat(MAX_DIFF_CHARS - 1)}\n`);
+    expect(over.cutLine).toBe(true);
+    expect(over.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
   });
 });
