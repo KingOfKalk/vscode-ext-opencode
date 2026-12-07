@@ -77,6 +77,12 @@ export const COMMANDS = {
   chatToggleBlock: 'opencode.chat.toggleBlock',
   /** SPEC-CHAT-04: shows the whole output of a tool call; arguments as for `chatToggleBlock`. */
   chatShowAll: 'opencode.chat.showAll',
+  /**
+   * SPEC-CHG-03, FR-CHG-09: switches the diff of a changed file between the compact diff and the
+   * whole file (arguments: the session ID and `{block}`); without them, the change that has the
+   * focus in the active chat editor.
+   */
+  reviewToggleWhole: 'opencode.review.toggleWhole',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**

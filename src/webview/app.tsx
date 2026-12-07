@@ -725,7 +725,7 @@ function Deleted({ state, api }: Props) {
   const session = state.session.value;
   if (!strings || !session) return null;
   return (
-    <div {...elementProps('chat.deleted-notice')} class="oc-deleted" role="alert">
+    <div {...elementProps('chat.deleted-notice')} class="oc-session-notice" role="alert">
       <p {...elementProps('chat.deleted-text')}>{strings.deleted}</p>
       <button
         {...elementProps('chat.close')}
@@ -758,6 +758,8 @@ export function App(props: Props) {
   const treeBusy = busy || (session?.subagents ?? 0) > 0;
   const retrying = state.retrying.value;
   const turnsEnded = state.turnsEnded.value;
+  const diffs = state.diffs.value;
+  const whole = state.whole.value;
   // One object while nothing in it changes: the messages render again only when it does.
   const markdown = useMemo<MarkdownContext | undefined>(
     () =>
@@ -798,9 +800,19 @@ export function App(props: Props) {
               if (request) api.postMessage(request);
             },
             turnsEnded,
+            // SPEC-CHG-03 (issue 228): the diffs of the change rows that are open.
+            diffs,
+            whole,
+            askDiff: (turn, path, view, print) => {
+              const query = state.diffQuery(turn, path, view, print);
+              if (query) api.postMessage(query);
+            },
+            dropDiff: (turn, path, view) => state.dropDiff(turn, path, view),
           }
         : undefined,
     [
+      diffs,
+      whole,
       strings,
       language,
       markdown,
@@ -909,6 +921,10 @@ function run(
     }
     case 'showAll':
       if (block !== undefined) state.showAllOf(block);
+      return;
+    // SPEC-CHG-03 (issue 228): the diff of the change row named or focused.
+    case 'toggleWhole':
+      if (block?.includes('/change/') === true) state.toggleWhole(block);
       return;
     case 'jumpToLatest':
       controls.jump();

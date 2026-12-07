@@ -1,0 +1,582 @@
+// @vitest-environment jsdom
+// SPEC-CHG-02 per message, SPEC-CHG-03, FR-CHG-01, -08, -09, -18, FR-UI-01 (#228): the changed
+// files under an answer and their diffs, as a user and a screen reader get them, driven by host
+// messages, queried by role first.
+import { act, fireEvent, screen, within } from '@testing-library/preact';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type {
+  DiffMessage,
+  DiffQueryMessage,
+  HostMessage,
+  ViewChange,
+  ViewMessage,
+  ViewTurnChanges,
+} from '../../src/chat/protocol';
+import { MAX_DIFF_LINES, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
+import { chatStrings } from '../../src/chat/strings';
+import { start } from '../../src/webview/app';
+import { SHOWN_CHANGES } from '../../src/webview/changes';
+import { diffLines } from '../../src/webview/diff';
+import { MAX_KEPT_DIFFS } from '../../src/webview/state';
+
+const DE = JSON.parse(
+  readFileSync(join(import.meta.dirname, '..', '..', 'l10n', 'bundle.l10n.de.json'), 'utf8'),
+) as Record<string, string>;
+
+const row = (path: string, extra: Partial<ViewChange> = {}): ViewChange => ({
+  path,
+  kind: 'modified',
+  added: 1,
+  removed: 1,
+  state: 'unreviewed',
+  ...extra,
+});
+const turn = (files: ViewChange[], extra: Partial<ViewTurnChanges> = {}): ViewTurnChanges => ({
+  turn: 'msg_1',
+  state: 'ready',
+  files,
+  ...extra,
+});
+const answer = (changes?: ViewTurnChanges): ViewMessage => ({
+  id: 'msg_2',
+  role: 'assistant',
+  parts: [{ kind: 'text', text: 'Done.', state: 'done' }],
+  ...(changes ? { changes } : {}),
+});
+const MESSAGES = (changes?: ViewTurnChanges): ViewMessage[] => [
+  { id: 'msg_1', role: 'user', text: 'Go' },
+  answer(changes),
+];
+
+/** A patch of one hunk: `count` lines replaced at line `at`, with three lines of context. */
+function patchOf(count: number, at = 1): string {
+  const lines = [`Index: a.ts`, '='.repeat(10), '--- a.ts\t', '+++ a.ts\t'];
+  lines.push(`@@ -${String(at)},${String(count)} +${String(at)},${String(count)} @@`);
+  for (let index = 0; index < count; index++) lines.push(`-old ${String(index)}`);
+  for (let index = 0; index < count; index++) lines.push(`+new ${String(index)}`);
+  return `${lines.join('\n')}\n`;
+}
+
+describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
+  let posted: unknown[];
+  let stop: (() => void) | undefined;
+  let root: HTMLElement;
+  const api = {
+    postMessage: (message: unknown) => posted.push(message),
+    getState: () => undefined,
+    setState: () => undefined,
+  };
+  const host = (message: HostMessage) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { data: message }));
+    });
+  const strings = (language = 'en') =>
+    chatStrings((key, ...args) =>
+      ((language === 'de' ? DE[key] : undefined) ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
+        String(args[Number(index)]),
+      ),
+    );
+  const initOf = (messages: ViewMessage[], language = 'en'): HostMessage => ({
+    type: 'init',
+    protocol: PROTOCOL,
+    sessionID: 'ses_a',
+    language,
+    strings: strings(language),
+    theme: 'dark',
+    session: {
+      id: 'ses_a',
+      title: 'Session',
+      status: 'idle',
+      statusText: 'Idle',
+      icon: 'circle-outline',
+      presence: 'known',
+    },
+    connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
+    messages,
+  });
+  const show = async (messages: ViewMessage[], language = 'en') => {
+    stop = start(api, root);
+    await host(initOf(messages, language));
+  };
+  /** Clicks a button and, as the host does, runs its command in the page (FR-UI-01). */
+  const click = async (button: HTMLElement) => {
+    const before = posted.length;
+    fireEvent.click(button);
+    const sent = posted.slice(before).at(-1) as { command?: string; block?: string } | undefined;
+    const action = Object.values(WEBVIEW_ACTIONS).find((entry) => entry.command === sent?.command);
+    expect(action, 'the button runs a command').toBeDefined();
+    if (action && 'run' in action && action.run !== 'copyCode') {
+      await host({
+        type: 'run',
+        protocol: PROTOCOL,
+        action: action.run,
+        ...(sent?.block !== undefined ? { block: sent.block } : {}),
+      });
+    }
+  };
+  const byID = (id: string) =>
+    Array.from(root.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`));
+  const queries = () =>
+    posted.filter(
+      (message): message is DiffQueryMessage => (message as DiffQueryMessage).type === 'diffQuery',
+    );
+  const answerDiff = (query: DiffQueryMessage | undefined, extra: Partial<DiffMessage>) =>
+    host({
+      type: 'diff',
+      protocol: PROTOCOL,
+      seq: query?.seq ?? -1,
+      turn: query?.turn ?? '',
+      path: query?.path ?? '',
+      view: query?.view ?? 'compact',
+      ...extra,
+    });
+  const toggle = (name: RegExp | string) => screen.getByRole('button', { name });
+
+  beforeEach(() => {
+    posted = [];
+    root = document.createElement('div');
+    document.body.append(root);
+  });
+
+  afterEach(() => {
+    stop?.();
+    stop = undefined;
+    root.remove();
+  });
+
+  describe('the list', () => {
+    it('0 files: no block, and none for an answer without changes', async () => {
+      await show(MESSAGES());
+      expect(byID('chat.changes')).toEqual([]);
+      expect(screen.queryByRole('heading', { name: /Changed files/ })).toBeNull();
+    });
+
+    it('1 file: the heading counts it, the row says path, kind, lines and state', async () => {
+      await show(MESSAGES(turn([row('src/app.ts', { added: 3, removed: 1 })])));
+      const block = screen.getByRole('region', { name: 'Changed files (1)' });
+      const button = within(block).getByRole('button', {
+        name: 'src/app.ts, modified, 3 lines added, 1 removed, Not reviewed',
+      });
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(byID('chat.change-added')[0]?.textContent).toBe('+3');
+      expect(byID('chat.change-removed')[0]?.textContent).toBe('−1');
+      // The folder and the name apart: the folder gives way first.
+      expect(byID('chat.change-folder')[0]?.textContent).toBe('src/');
+      expect(byID('chat.change-name')[0]?.textContent).toBe('app.ts');
+    });
+
+    it('30 files: all rows, no Show all', async () => {
+      const files = Array.from({ length: 30 }, (_, index) => row(`f${String(index)}.ts`));
+      await show(MESSAGES(turn(files)));
+      expect(byID('chat.change')).toHaveLength(30);
+      expect(byID('chat.changes-show-all')).toEqual([]);
+    });
+
+    it(`1,000 files: ${String(SHOWN_CHANGES)} rows, then Show all (opencode.chat.showAll) shows all`, async () => {
+      const files = Array.from({ length: 1000 }, (_, index) => row(`f${String(index)}.ts`));
+      await show(MESSAGES(turn(files, { moreChanges: 20 })));
+      expect(screen.getByRole('region', { name: 'Changed files (1,020)' })).toBeDefined();
+      expect(byID('chat.change')).toHaveLength(SHOWN_CHANGES);
+      expect(screen.getByText(/^20 more files are not listed here/)).toBeDefined();
+      await click(toggle('Show all 1,000 files'));
+      expect(byID('chat.change')).toHaveLength(1000);
+      expect(byID('chat.changes-show-all')).toEqual([]);
+    });
+
+    it('a 2 MB PNG: "added, binary, 2.0 MB", no diff to open (AC-1 of SPEC-CHG-02)', async () => {
+      await show(
+        MESSAGES(
+          turn([
+            row('img/logo.png', {
+              kind: 'added',
+              added: 0,
+              removed: 0,
+              binary: true,
+              size: 2 * 1024 * 1024,
+            }),
+          ]),
+        ),
+      );
+      const shown = byID('chat.change-shown')[0];
+      expect(shown?.textContent).toContain('added');
+      expect(byID('chat.change-spoken')[0]?.textContent).toBe(
+        'img/logo.png, added, binary, 2.0 MB, Not reviewed',
+      );
+      expect(byID('chat.change-toggle')).toEqual([]);
+      expect(byID('chat.change-lines')).toEqual([]);
+    });
+
+    it('a deleted file: "deleted, 1.2 KB", no diff (AC-2 of SPEC-CHG-02, FR-CHG-18)', async () => {
+      await show(
+        MESSAGES(turn([row('old.ts', { kind: 'deleted', added: 0, removed: 40, size: 1229 })])),
+      );
+      expect(byID('chat.change-spoken')[0]?.textContent).toBe(
+        'old.ts, deleted, 1.2 KB, 0 lines added, 40 removed, Not reviewed',
+      );
+      expect(byID('chat.change-toggle')).toEqual([]);
+    });
+
+    it('a file past the size limit says so, with its size, and opens no diff', async () => {
+      await show(MESSAGES(turn([row('big.json', { size: 900 * 1024, tooLarge: true })])));
+      expect(byID('chat.change-spoken')[0]?.textContent).toBe(
+        'big.json, modified, too large for a diff, 900.0 KB, 1 lines added, 1 removed, Not reviewed',
+      );
+    });
+
+    it('a path of 260 characters: whole in the name and the hover, cut by the style sheet only', async () => {
+      const path = `${'deep/'.repeat(50)}file-name.ts`.slice(-260);
+      expect(path).toHaveLength(260);
+      await show(MESSAGES(turn([row(path)])));
+      expect(byID('chat.change-path')[0]?.getAttribute('title')).toBe(path);
+      expect(toggle(new RegExp(`^${path.replace(/[.]/g, '\\.')}, modified`))).toBeDefined();
+      expect(byID('chat.change-name')[0]?.textContent).toBe('file-name.ts');
+    });
+
+    it('bidi characters and markup in a name: shown as escapes and text, never markup', async () => {
+      const path = 'src/‮gpj.exe<img src=x onerror=alert(1)>.ts';
+      await show(MESSAGES(turn([row(path)])));
+      expect(root.querySelector('img')).toBeNull();
+      const name = byID('chat.change-name')[0];
+      expect(name?.textContent).toBe('\\u{202E}gpj.exe<img src=x onerror=alert(1)>.ts');
+      expect(name?.textContent).not.toContain('‮');
+      expect(
+        toggle(
+          'src/\\u{202E}gpj.exe<img src=x onerror=alert(1)>.ts, modified, 1 lines added, 1 removed, Not reviewed',
+        ),
+      ).toBeDefined();
+    });
+
+    it('a staged revert (SPEC-CHG-07): a reverted block is dimmed and its heading says so; 0, 1, n', async () => {
+      const turns = (reverted: boolean[]): ViewMessage[] =>
+        reverted.flatMap((each, index) => [
+          { id: `msg_u${String(index)}`, role: 'user' as const, text: 'Go' },
+          {
+            ...answer(
+              turn([row(`f${String(index)}.ts`)], {
+                turn: `msg_u${String(index)}`,
+                ...(each ? { reverted: true as const } : {}),
+              }),
+            ),
+            id: `msg_a${String(index)}`,
+          },
+        ]);
+      const states = () => byID('chat.changes').map((each) => each.getAttribute('data-oc-state'));
+      // 0 reverted.
+      await show(turns([false]));
+      expect(states()).toEqual(['ready']);
+      expect(screen.getByRole('region', { name: 'Changed files (1)' })).toBeDefined();
+      stop?.();
+      // 1 of 2: only the later one.
+      await show(turns([false, true]));
+      expect(states()).toEqual(['ready', 'reverted']);
+      expect(screen.getByRole('region', { name: 'Changed files (1), reverted' })).toBeDefined();
+      // Its rows still open their diffs.
+      expect(byID('chat.change-toggle')).toHaveLength(2);
+      stop?.();
+      // n: all of them.
+      await show(turns([true, true, true]));
+      expect(states()).toEqual(['reverted', 'reverted', 'reverted']);
+    });
+
+    it('a reverted block in German', async () => {
+      await show(MESSAGES(turn([row('a.ts')], { reverted: true })), 'de');
+      expect(
+        screen.getByRole('region', { name: 'Geänderte Dateien (1), zurückgesetzt' }),
+      ).toBeDefined();
+    });
+
+    it('the review states in words', async () => {
+      await show(
+        MESSAGES(
+          turn([
+            row('a.ts', { state: 'accepted' }),
+            row('b.ts', { state: 'discarded' }),
+            row('c.ts'),
+          ]),
+        ),
+      );
+      expect(byID('chat.change-state').map((each) => each.textContent)).toEqual([
+        'Accepted',
+        'Discarded',
+        'Not reviewed',
+      ]);
+    });
+
+    it('reading, failed, and no snapshots: a note each', async () => {
+      await show(MESSAGES(turn([], { state: 'loading' })));
+      expect(screen.getByText('Reading the changed files...').getAttribute('role')).toBe('status');
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [answer(turn([row('a.ts')], { state: 'failed' }))],
+      });
+      expect(screen.getByText('The changed files could not be read.')).toBeDefined();
+      expect(byID('chat.change')).toHaveLength(1);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        messages: [answer(turn([], { state: 'snapshotsOff' }))],
+      });
+      expect(byID('chat.changes')).toEqual([]);
+      expect(byID('chat.changes-note')[0]?.textContent).toMatch(/^Changes are not tracked here/);
+    });
+
+    it('updates live while the turn runs: the same file changed in 5 steps', async () => {
+      await show(MESSAGES(turn([row('a.ts', { added: 1, removed: 0 })], { state: 'loading' })));
+      await click(toggle(/^a\.ts, modified/));
+      for (let step = 2; step <= 5; step++) {
+        await host({
+          type: 'patch',
+          protocol: PROTOCOL,
+          messages: [
+            answer(turn([row('a.ts', { added: step, removed: 0 })], { state: 'loading' })),
+          ],
+        });
+        expect(toggle(new RegExp(`^a\\.ts, modified, ${String(step)} lines added`))).toBeDefined();
+      }
+      // The open diff was asked for again after each step: the newest query counts.
+      expect(queries().map((query) => query.seq)).toEqual([0, 1, 2, 3, 4]);
+    });
+
+    it('German: the heading, kinds, states and counts in German', async () => {
+      await show(MESSAGES(turn([row('a.ts', { kind: 'added', added: 1200, removed: 0 })])), 'de');
+      expect(screen.getByRole('heading', { name: 'Geänderte Dateien (1)' })).toBeDefined();
+      expect(byID('chat.change-kind')[0]?.textContent).toBe(DE.added);
+      expect(byID('chat.change-state')[0]?.textContent).toBe(DE['Not reviewed']);
+      expect(byID('chat.change-added')[0]?.textContent).toBe('+1.200');
+    });
+  });
+
+  describe('the diff (SPEC-CHG-03)', () => {
+    const open = async (changes = turn([row('src/a.ts')])) => {
+      await show(MESSAGES(changes));
+      await click(toggle(/^src\/a\.ts, modified/));
+      return queries().at(-1);
+    };
+
+    it('opens on click: asks the host (diffQuery) once, then shows "Loading the diff..."', async () => {
+      const query = await open();
+      expect(query).toEqual({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 0,
+      });
+      expect(toggle(/^src\/a\.ts/).getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByText('Loading the diff...').getAttribute('role')).toBe('status');
+      // A render that asks again changes nothing.
+      await host({ type: 'theme', protocol: PROTOCOL, theme: 'light' });
+      expect(queries()).toHaveLength(1);
+    });
+
+    it('a 1-line diff: both line numbers, the glyphs, and "removed line 1" for a screen reader', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(1) });
+      const lines = byID('chat.diff-line');
+      expect(lines.map((line) => line.dataset.ocState)).toEqual(['hunk', 'removed', 'added']);
+      expect(byID('chat.diff-spoken').map((each) => each.textContent)).toEqual([
+        'removed line 1: ',
+        'added line 1: ',
+      ]);
+      expect(byID('chat.diff-glyph').map((each) => each.textContent)).toEqual(['−', '+']);
+      expect(lines[1]?.querySelector('del')?.textContent).toBe('removed line 1: old 0');
+      expect(lines[2]?.querySelector('ins')?.textContent).toBe('added line 1: new 0');
+      expect(byID('chat.diff-number').map((each) => each.textContent)).toEqual(['1', '', '', '1']);
+      expect(screen.getByRole('group', { name: 'Diff of src/a.ts' }).tabIndex).toBe(0);
+    });
+
+    it('AC-1: a 400-line file with one changed line shows 8 lines', async () => {
+      const query = await open();
+      const patch = [
+        '@@ -197,7 +197,7 @@',
+        ' line 197',
+        ' line 198',
+        ' line 199',
+        '-line 200',
+        '+line 200 changed',
+        ' line 201',
+        ' line 202',
+        ' line 203',
+        '',
+      ].join('\n');
+      await answerDiff(query, { patch });
+      const shown = byID('chat.diff-line').filter((line) => line.dataset.ocState !== 'hunk');
+      expect(shown).toHaveLength(8);
+      expect(byID('chat.diff-spoken').map((each) => each.textContent)).toEqual([
+        'line 197: ',
+        'line 198: ',
+        'line 199: ',
+        'removed line 200: ',
+        'added line 200: ',
+        'line 201: ',
+        'line 202: ',
+        'line 203: ',
+      ]);
+    });
+
+    it(`50,000 changed lines: the host's first ${String(MAX_DIFF_LINES)}, then how many more`, async () => {
+      const query = await open();
+      const patch = patchOf(50_000).split('\n').slice(0, MAX_DIFF_LINES).join('\n');
+      await answerDiff(query, { patch, moreLines: 100_004 - MAX_DIFF_LINES });
+      expect(byID('chat.diff-line').length).toBeLessThanOrEqual(MAX_DIFF_LINES);
+      expect(screen.getByText('95,004 more lines are not shown.')).toBeDefined();
+    });
+
+    it('a line cut at 1 MiB says so', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: `@@ -1 +1 @@\n+${'x'.repeat(1000)}`, cutLine: true });
+      expect(screen.getByText('The last line is cut.')).toBeDefined();
+    });
+
+    it('Whole file (opencode.review.toggleWhole) asks for the whole view, and Compact diff back', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(1) });
+      await click(toggle('Whole file'));
+      const whole = queries().at(-1);
+      expect(whole?.view).toBe('whole');
+      expect(byID('chat.diff')[0]?.dataset.ocState).toBe('reading');
+      await answerDiff(whole, { patch: `@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n` });
+      expect(byID('chat.diff')[0]?.dataset.ocState).toBe('whole');
+      await click(toggle('Compact diff'));
+      // The compact view left the screen and is asked for again.
+      expect(queries().at(-1)?.view).toBe('compact');
+    });
+
+    it('a whole file past the cap comes as the compact diff, with the reason', async () => {
+      const query = await open();
+      await click(toggle('Whole file'));
+      await answerDiff(queries().at(-1), {
+        view: 'compact',
+        reason: 'truncated',
+        patch: patchOf(1),
+      });
+      expect(query?.view).toBe('compact');
+      expect(
+        screen.getByText('The whole file is too large to read: this is the compact diff.'),
+      ).toBeDefined();
+      expect(byID('chat.diff')[0]?.dataset.ocState).toBe('truncated');
+    });
+
+    it('gone and failed: the reason in words, no lines', async () => {
+      for (const reason of ['gone', 'failed'] as const) {
+        const query = await open();
+        await answerDiff(query, { reason });
+        expect(byID('chat.diff')[0]?.dataset.ocState).toBe(reason);
+        expect(byID('chat.diff-line')).toEqual([]);
+        stop?.();
+        stop = undefined;
+        posted = [];
+      }
+    });
+
+    it('takes only the answer to the newest query of a change; a stale or malformed one is dropped', async () => {
+      const query = await open();
+      await answerDiff({ ...(query as DiffQueryMessage), seq: 99 }, { patch: patchOf(1) });
+      await host({
+        type: 'diff',
+        protocol: PROTOCOL,
+        seq: 0,
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'sideways',
+      } as never);
+      expect(byID('chat.diff-line')).toEqual([]);
+      await answerDiff(query, { patch: patchOf(1) });
+      expect(byID('chat.diff-line')).toHaveLength(3);
+    });
+
+    it('closing the row drops its diff; opening it again asks again', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(1) });
+      await click(toggle(/^src\/a\.ts/));
+      expect(byID('chat.diff')).toEqual([]);
+      await click(toggle(/^src\/a\.ts/));
+      expect(queries().map((each) => each.seq)).toEqual([0, 1]);
+    });
+
+    it('a resync (the same session sent again): the open diff stays; a change that changed asks again', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(1) });
+      // The same list again: nothing to ask, the diff as it was.
+      await host(initOf(MESSAGES(turn([row('src/a.ts')]))));
+      expect(queries()).toHaveLength(1);
+      expect(byID('chat.diff-line')).toHaveLength(3);
+      // The file changed while the view was away: asked again, the old lines kept until it comes.
+      await host(initOf(MESSAGES(turn([row('src/a.ts', { added: 2, removed: 2 })]))));
+      expect(queries().map((each) => each.seq)).toEqual([0, 1]);
+      expect(byID('chat.diff-line')).toHaveLength(3);
+      await answerDiff(queries().at(-1), { patch: patchOf(2) });
+      expect(byID('chat.diff-line')).toHaveLength(5);
+    });
+
+    it(`${String(MAX_KEPT_DIFFS + 1)} rows open at once: each asks once, none asks without end`, async () => {
+      const files = Array.from({ length: MAX_KEPT_DIFFS + 1 }, (_, index) =>
+        row(`f${String(index)}.ts`),
+      );
+      await show(MESSAGES(turn(files)));
+      await click(toggle(`Show all ${String(MAX_KEPT_DIFFS + 1)} files`));
+      for (const button of byID('chat.change-toggle')) await click(button);
+      await host({ type: 'theme', protocol: PROTOCOL, theme: 'light' });
+      expect(queries()).toHaveLength(MAX_KEPT_DIFFS + 1);
+    });
+
+    it('the patch is text: markup and bidi characters in a line are never markup', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: '@@ -0,0 +1 @@\n+<img src=x onerror=alert(1)>‮evil\n' });
+      expect(root.querySelector('img')).toBeNull();
+      expect(byID('chat.diff-text')[0]?.textContent).toBe(
+        'added line 1: <img src=x onerror=alert(1)>\\u{202E}evil',
+      );
+    });
+  });
+});
+
+describe('diffLines: a unified diff, leniently', () => {
+  it('leaves out the file headers and counts each hunk by its header', () => {
+    const lines = diffLines(
+      [
+        'Index: a.ts',
+        '===',
+        '--- a.ts',
+        '+++ a.ts',
+        '@@ -3,2 +3,2 @@',
+        '--- x',
+        '+++ y',
+        ' z',
+        '',
+      ].join('\n'),
+    );
+    expect(lines.map(({ kind, text, old, new: next }) => ({ kind, text, old, new: next }))).toEqual(
+      [
+        { kind: 'hunk', text: '@@ -3,2 +3,2 @@', old: undefined, new: undefined },
+        { kind: 'removed', text: '-- x', old: 3, new: undefined },
+        { kind: 'added', text: '++ y', old: undefined, new: 3 },
+        { kind: 'context', text: 'z', old: 4, new: 4 },
+      ],
+    );
+  });
+
+  it('several hunks, a missing newline at the end, CRLF and an empty patch', () => {
+    const lines = diffLines(
+      '@@ -1 +1 @@\r\n-a\r\n+b\r\n\\ No newline at end of file\n@@ -9 +9,2 @@\n x\n+y\n',
+    );
+    expect(lines.map((line) => line.kind)).toEqual([
+      'hunk',
+      'removed',
+      'added',
+      'noNewline',
+      'hunk',
+      'context',
+      'added',
+    ]);
+    expect(lines[2]?.text).toBe('b');
+    expect(lines.at(-1)?.new).toBe(10);
+    expect(diffLines('')).toEqual([]);
+    expect(diffLines('Index: a.ts\n===\n')).toEqual([]);
+  });
+});

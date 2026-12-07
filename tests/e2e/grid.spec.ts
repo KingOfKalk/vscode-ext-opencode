@@ -137,6 +137,14 @@ const PLACES: Place[] = [
   { id: 'chat.row-meta', parent: 'chat.reasoning-toggle', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
   { id: 'chat.metrics-details', left: { box: 'text' }, right: { box: 'text' } },
+  // The changed files under an answer (#228): the block and its diffs boxes on the text column, a
+  // row's content on it as a tool row's.
+  ...['chat.changes', 'chat.diff'].map((id): Place => ({
+    id,
+    left: { box: 'text' },
+    right: { box: 'text' },
+  })),
+  { id: 'chat.change-toggle', left: { content: 'text' }, right: { content: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -505,9 +513,11 @@ function measureGrid(spec: {
   }
 
   // Native sizes: every button and text field at least a row high (but the link buttons, Show
-  // all and Manage saved approvals, which are text), every checkbox 16 px.
+  // all, Whole file and Manage saved approvals, which are text), every checkbox 16 px.
   const textButtons = new Set([
     'chat.tool-show-all',
+    'chat.changes-show-all',
+    'chat.diff-whole-toggle',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',
     // The model and the agent of the header: buttons that look like text, as the others.
@@ -661,6 +671,7 @@ const CASES: Case[] = [
   ]),
   fixture('steps', ['chat.assistant-message (stack)', 'chat.tool-part', 'chat.error-block'], 9000),
   fixture('history', ['chat.assistant-message', 'chat.error-block']),
+  fixture('changes', ['chat.changes', 'chat.change-toggle', 'chat.diff']),
   {
     name: 'n: 1000 messages, scrolled up: Jump to latest',
     checks: ['chat.jump-to-latest'],

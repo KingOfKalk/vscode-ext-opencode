@@ -145,6 +145,10 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * number: all of them are optional or new. A webview shows the picker only when its host sends both
  * the mode and the strings, so an older host never gets the command; an older webview ignores them
  * and shows no picker. The saved state is unchanged.
+ * Still 4 with the lists under the answers (#228, unreleased 4): `ChatStrings.changes`, the
+ * webview action `toggleWhole` and its run action, `MAX_VIEW_CHANGES` 1,000 instead of 200, and the
+ * route of `diffQuery`, `ViewTurnChanges.reverted` and `ChangesStrings.headingReverted`. Saved state
+ * is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -617,6 +621,66 @@ export interface ChatStrings {
    * webview never asks a host that does not answer.
    */
   mentions?: MentionStrings;
+  /**
+   * The changed files under an answer and their diffs (SPEC-CHG-02, -03; #228). Never set (an older
+   * host): the webview shows no list of changes.
+   */
+  changes?: ChangesStrings;
+}
+
+/** The texts of the changed files under an answer and of their diffs (SPEC-CHG-02, -03). */
+export interface ChangesStrings {
+  /** "Changed files ({0})": the heading of the block, {0} the number of files of the turn. */
+  heading: string;
+  /** "Changed files ({0}), reverted": the heading of a block whose turn a staged revert took back. */
+  headingReverted: string;
+  /** The kind of a change in words, as the row shows it: "added", "modified", "deleted". */
+  kinds: Record<ViewChangeKind, string>;
+  /** The review state in words: "Not reviewed", "Accepted", "Discarded". */
+  states: Record<ViewReviewState, string>;
+  /** "+{0}" and "−{0}": the lines added and removed, as the row shows them. */
+  added: string;
+  removed: string;
+  /** "{0} lines added, {1} removed": the counts for a screen reader. */
+  lines: string;
+  /** "binary": a binary change (FR-CHG-18). */
+  binary: string;
+  /** "too large for a diff": a change past `opencode.diff.maxTextSizeKB` (FR-CHG-18). */
+  tooLarge: string;
+  /** "{0} B", "{0} KB", "{0} MB", "{0} GB": a file size, {0} the number in the display language. */
+  bytes: string;
+  kilobytes: string;
+  megabytes: string;
+  gigabytes: string;
+  /** "Show all {0} files": the block shows 50 rows first. */
+  showAll: string;
+  /** "{0} more files are not listed here." The turn changed more files than a message holds. */
+  more: string;
+  /** "Reading the changed files...": the first read of the turn's changes is on its way. */
+  loading: string;
+  /** "The changed files could not be read.": the read failed (it is tried again). */
+  failed: string;
+  /** The note in place of the block where OpenCode keeps no snapshots (F4). */
+  snapshotsOff: string;
+  /** "Whole file" and "Compact diff": the button that switches a diff (`opencode.review.toggleWhole`). */
+  wholeFile: string;
+  compact: string;
+  /** "Diff of {0}": the accessible name of a diff, {0} the path. */
+  diff: string;
+  /** "Loading the diff...". */
+  diffLoading: string;
+  /** Why a diff has no patch (`DiffReason`). */
+  reasons: Record<DiffReason, string>;
+  /** "{0} more lines are not shown.": the diff was cut at 5,000 lines or 1 MiB. */
+  moreLines: string;
+  /** "The last line is cut.": a line longer than 1 MiB. */
+  cutLine: string;
+  /** "added line {0}", "removed line {0}", "line {0}": each line of a diff for a screen reader. */
+  addedLine: string;
+  removedLine: string;
+  contextLine: string;
+  /** "No newline at end of file". */
+  noNewline: string;
 }
 
 /** The texts of the slash commands (SPEC-CHAT-08). */
@@ -1536,10 +1600,15 @@ export interface ViewTurnChanges {
   files: ViewChange[];
   /** How many more files the turn changed. */
   moreChanges?: number;
+  /**
+   * A staged revert took the turn back (SPEC-CHG-07): its answer is from the boundary on (OpenCode's
+   * message IDs ascend), so the block is shown dimmed until the revert is undone or committed.
+   */
+  reverted?: true;
 }
 
 /** A turn lists at most this many changed files in a message; `moreChanges` counts the rest. */
-export const MAX_VIEW_CHANGES = 200;
+export const MAX_VIEW_CHANGES = 1_000;
 
 /** A `diff` holds at most this many lines of a patch, and at most `MAX_DIFF_CHARS` characters. */
 export const MAX_DIFF_LINES = 5_000;
@@ -1643,6 +1712,8 @@ export interface AddDraftMessage {
  * the list of slash commands opens (SPEC-CHAT-08). `agentList`, `modelList`: the agent list or the
  * model list of the toolbar opens, for `/agents` and `/models` typed in the chat (SPEC-CFG-07,
  * #204: what starts in the chat opens the list in the chat; the Command Palette a Quick Pick).
+ * `toggleWhole`: the diff of the changed file `block` names (else the one that has the focus)
+ * switches between the compact diff and the whole file (SPEC-CHG-03, #228).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1663,7 +1734,8 @@ export type WebviewRunAction =
   | 'removeHeldAndSend'
   | 'slashCommands'
   | 'agentList'
-  | 'modelList';
+  | 'modelList'
+  | 'toggleWhole';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -2211,7 +2283,12 @@ export const WEBVIEW_ACTIONS = {
   /** Expands or collapses a thinking, tool or generic block (SPEC-CHAT-04). */
   toggleBlock: {
     command: COMMANDS.chatToggleBlock,
-    elements: ['chat.reasoning-toggle', 'chat.tool-toggle', 'chat.unknown-toggle'],
+    elements: [
+      'chat.reasoning-toggle',
+      'chat.tool-toggle',
+      'chat.unknown-toggle',
+      'chat.change-toggle',
+    ],
     needsSession: false,
     arg: 'block',
     run: 'toggleBlock',
@@ -2219,10 +2296,18 @@ export const WEBVIEW_ACTIONS = {
   /** Shows the whole output of a tool call that was cut after 200 lines (SPEC-CHAT-04). */
   showAll: {
     command: COMMANDS.chatShowAll,
-    elements: ['chat.tool-show-all'],
+    elements: ['chat.tool-show-all', 'chat.changes-show-all'],
     needsSession: false,
     arg: 'block',
     run: 'showAll',
+  },
+  /** Switches the diff of a changed file between compact and the whole file (SPEC-CHG-03). */
+  toggleWhole: {
+    command: COMMANDS.reviewToggleWhole,
+    elements: ['chat.diff-whole-toggle'],
+    needsSession: false,
+    arg: 'block',
+    run: 'toggleWhole',
   },
   /** Pins the history to the newest content again (FR-CHAT-22). */
   jumpToLatest: {
