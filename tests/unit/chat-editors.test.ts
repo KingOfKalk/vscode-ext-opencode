@@ -3970,7 +3970,7 @@ describe('ChatEditors', () => {
         expect(results(child).at(-1)?.ok).toBe(true);
       });
 
-      it('says so when OpenCode is not connected,, and keeps the draft', async () => {
+      it('says so when OpenCode is not connected and keeps the draft', async () => {
         await ready();
         managerClient = undefined;
         await sendText('/rename Later');
