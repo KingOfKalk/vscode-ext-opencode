@@ -78,27 +78,28 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
         String(args[Number(index)]),
       ),
     );
+  const initOf = (messages: ViewMessage[], language = 'en'): HostMessage => ({
+    type: 'init',
+    protocol: PROTOCOL,
+    sessionID: 'ses_a',
+    language,
+    strings: strings(language),
+    theme: 'dark',
+    session: {
+      id: 'ses_a',
+      title: 'Session',
+      status: 'idle',
+      statusText: 'Idle',
+      icon: 'circle-outline',
+      presence: 'known',
+    },
+    connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
+    messages,
+  });
   const show = async (messages: ViewMessage[], language = 'en') => {
     stop = start(api, root);
-    await host({
-      type: 'init',
-      protocol: PROTOCOL,
-      sessionID: 'ses_a',
-      language,
-      strings: strings(language),
-      theme: 'dark',
-      session: {
-        id: 'ses_a',
-        title: 'Session',
-        status: 'idle',
-        statusText: 'Idle',
-        icon: 'circle-outline',
-        presence: 'known',
-      },
-      connection: { state: 'connected', text: '', retry: false },
-      history: { older: false, loadingOlder: false },
-      messages,
-    });
+    await host(initOf(messages, language));
   };
   /** Clicks a button and, as the host does, runs its command in the page (FR-UI-01). */
   const click = async (button: HTMLElement) => {
@@ -457,6 +458,21 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(byID('chat.diff')).toEqual([]);
       await click(toggle(/^src\/a\.ts/));
       expect(queries().map((each) => each.seq)).toEqual([0, 1]);
+    });
+
+    it('a resync (the same session sent again): the open diff stays; a change that changed asks again', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(1) });
+      // The same list again: nothing to ask, the diff as it was.
+      await host(initOf(MESSAGES(turn([row('src/a.ts')]))));
+      expect(queries()).toHaveLength(1);
+      expect(byID('chat.diff-line')).toHaveLength(3);
+      // The file changed while the view was away: asked again, the old lines kept until it comes.
+      await host(initOf(MESSAGES(turn([row('src/a.ts', { added: 2, removed: 2 })]))));
+      expect(queries().map((each) => each.seq)).toEqual([0, 1]);
+      expect(byID('chat.diff-line')).toHaveLength(3);
+      await answerDiff(queries().at(-1), { patch: patchOf(2) });
+      expect(byID('chat.diff-line')).toHaveLength(5);
     });
 
     it(`${String(MAX_KEPT_DIFFS + 1)} rows open at once: each asks once, none asks without end`, async () => {
