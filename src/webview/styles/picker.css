@@ -138,21 +138,21 @@
  * - 74em: both.
  * Below 480 px of the window the narrow layout does it for every picker.
  */
-@container oc-box (width < 50em) {
+@container oc-box (width < 57em) {
   .oc-picker-fixed {
     --oc-toolbar-label-display: none;
     --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
   }
 }
 
-@container oc-box (width < 62em) {
+@container oc-box (width < 68em) {
   .oc-input-toolbar:is(:has(.oc-stop-button), :has(.oc-picker-grants)) .oc-picker-fixed {
     --oc-toolbar-label-display: none;
     --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
   }
 }
 
-@container oc-box (width < 74em) {
+@container oc-box (width < 80em) {
   .oc-input-toolbar:has(.oc-stop-button):has(.oc-picker-grants) .oc-picker-fixed {
     --oc-toolbar-label-display: none;
     --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
@@ -227,8 +227,20 @@
  * In the last 100 px before the narrow layout the controls stand as close as there (tokens.css): the
  * icons of the three above and Queue and Stop need what the gaps between ten controls give.
  */
-@container oc-box (width < 40em) {
+@container oc-box (width < 56em) {
   .oc-input-toolbar {
     --oc-toolbar-gap: var(--oc-control-gap);
+  }
+}
+
+/*
+ * With Queue, Stop and the grants button in the last 40 em before the narrow layout even the icons
+ * of the three above leave too little room for the name of the agent: it gives way to its icon too,
+ * as the narrow layout does, and the model keeps its name.
+ */
+@container oc-box (width < 40em) {
+  .oc-input-toolbar:has(.oc-stop-button):has(.oc-picker-grants) .oc-picker-role {
+    --oc-toolbar-label-display: none;
+    --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
   }
 }

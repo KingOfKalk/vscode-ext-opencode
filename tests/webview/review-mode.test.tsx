@@ -117,6 +117,8 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(classes('chat.approval')).not.toContain('oc-picker-grants');
     expect(classes('chat.review')).not.toContain('oc-picker-grants');
     expect(byId('chat.agent-select')[0]?.className).not.toContain('oc-picker-fixed');
+    // The agent alone gives way to its icon with Queue, Stop and the grants button in a narrow editor.
+    expect(byId('chat.agent-select')[0]?.className).toContain('oc-picker-role');
     expect(byId('chat.model-select')[0]?.className).not.toContain('oc-picker-fixed');
     // Without grants there is no grants picker for the rules to look for.
     await patch({ grants: 0 });

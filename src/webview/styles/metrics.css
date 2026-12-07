@@ -176,7 +176,7 @@
  * fill stays, as in the narrow layout, and below the room of "34 %" nothing. The sizes are in
  * the font size of the toolbar.
  */
-@container oc-status (width < 17em) {
+@container oc-status (width < 20em) {
   .oc-usage-extra {
     display: none;
   }
