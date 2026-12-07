@@ -15,7 +15,7 @@ import { splitSlash } from './slashText';
  * The extension's own commands (FR-CHAT-07.2): OpenCode does not run them. `/undo` and `/redo` come
  * with the revert of v0.5.0 (#170 decision 5.1).
  */
-export const CLIENT_COMMANDS = ['new', 'compact', 'models', 'agents'] as const;
+export const CLIENT_COMMANDS = ['new', 'compact', 'models', 'agents', 'rename'] as const;
 
 export type ClientCommand = (typeof CLIENT_COMMANDS)[number];
 
@@ -58,6 +58,7 @@ export function viewCommands(catalog: readonly CatalogCommand[], t: Translate): 
     compact: t('Compact this session to free up its context'),
     models: t('Select the model of this session'),
     agents: t('Select the agent of this session'),
+    rename: t('Rename this session'),
   };
   const list: ViewSlashCommand[] = CLIENT_COMMANDS.map((name) => ({
     name,

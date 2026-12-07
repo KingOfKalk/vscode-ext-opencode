@@ -358,6 +358,34 @@ describe('splitSlash and slashCall (SPEC-CHAT-08): which command a text that is 
     });
   });
 
+  it("/rename names the extension's command alone and with a title, whatever the title holds (#222)", () => {
+    expect(slashCall('/rename', () => false)).toEqual({ kind: 'client', name: 'rename', text: '' });
+    expect(slashCall('/rename x', () => false)).toEqual({
+      kind: 'client',
+      name: 'rename',
+      text: 'x',
+    });
+    expect(slashCall('/rename   two  words \n', () => false)).toEqual({
+      kind: 'client',
+      name: 'rename',
+      text: 'two  words',
+    });
+    const long = 'y'.repeat(10_000);
+    expect(slashCall(`/rename ${long}`, () => false)).toEqual({
+      kind: 'client',
+      name: 'rename',
+      text: long,
+    });
+    // A text that starts with a space is a message; OpenCode's own `rename` wins only from the list.
+    expect(slashCall(' /rename x', () => false)).toBeUndefined();
+    expect(slashCall('/rename x', (name) => name === 'rename')).toMatchObject({ kind: 'client' });
+    expect(slashCall('/rename x', (name) => name === 'rename', 'opencode')).toEqual({
+      kind: 'opencode',
+      name: 'rename',
+      text: 'x',
+    });
+  });
+
   it("runs OpenCode's commands, a name of 10,000 characters too; an unknown `/xyz` is a message", () => {
     expect(slashCall('/review src', has)).toEqual({
       kind: 'opencode',
@@ -412,19 +440,20 @@ describe('viewCommands (SPEC-CHAT-08): the list of the chat editors', () => {
       },
       { name: 'models', description: 'Select the model of this session', source: 'client' },
       { name: 'agents', description: 'Select the agent of this session', source: 'client' },
+      { name: 'rename', description: 'Rename this session', source: 'client' },
     ]);
   });
 
   it("then OpenCode's, 1 and 100, in its order, a clashing name too", () => {
     const one = viewCommands([{ name: 'init', description: 'Create AGENTS.md' }], t);
-    expect(one.slice(4)).toEqual([
+    expect(one.slice(5)).toEqual([
       { name: 'init', description: 'Create AGENTS.md', source: 'opencode' },
     ]);
     const hundred = viewCommands(
       Array.from({ length: 100 }, (_, index) => ({ name: `c${String(index)}` })),
       t,
     );
-    expect(hundred).toHaveLength(104);
+    expect(hundred).toHaveLength(105);
     expect(viewCommands([{ name: 'new' }], t).filter((one) => one.name === 'new')).toEqual([
       expect.objectContaining({ source: 'client' }),
       { name: 'new', source: 'opencode' },
@@ -438,7 +467,7 @@ describe('viewCommands (SPEC-CHAT-08): the list of the chat editors', () => {
         names.map((name) => ({ name })),
         t,
       )
-        .slice(4)
+        .slice(5)
         .map((one) => one.name),
     ).toEqual(names.slice(0, 2));
   });
