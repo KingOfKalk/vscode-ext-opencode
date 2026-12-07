@@ -853,7 +853,8 @@
         "chat.input-toolbar",
         "chat.key-hint",
         "chat.send",
-        "chat.stop-icon"
+        "chat.stop-icon",
+        "chat.stop-text"
       ]
     },
     "compacting.png": {
@@ -872,8 +873,11 @@
         "chat.input-toolbar",
         "chat.key-hint",
         "chat.queue-button",
+        "chat.queue-button-icon",
+        "chat.queue-button-text",
         "chat.stop",
-        "chat.stop-icon"
+        "chat.stop-icon",
+        "chat.stop-text"
       ]
     },
     "input-bar.png": {
@@ -1086,6 +1090,34 @@
         "chat.title",
         "chat.user-message",
         "chat.user-text"
+      ]
+    },
+    "model-list.png": {
+      "state": "the model list open: groups by provider, the current model checked, not set up last",
+      "ids": [
+        "chat.app",
+        "chat.input-row",
+        "chat.input-toolbar",
+        "chat.model-check-icon",
+        "chat.model-filter",
+        "chat.model-group",
+        "chat.model-group-label",
+        "chat.model-group-options",
+        "chat.model-list",
+        "chat.model-login-option",
+        "chat.model-option",
+        "chat.model-option-description",
+        "chat.model-option-label",
+        "chat.model-option-mark",
+        "chat.model-option-name",
+        "chat.model-option-text",
+        "chat.model-picker",
+        "chat.model-picker-chevron-icon",
+        "chat.model-picker-icon",
+        "chat.model-picker-text",
+        "chat.model-popup",
+        "chat.model-select",
+        "chat.model-status"
       ]
     },
     "slash-commands.png": {
@@ -1371,6 +1403,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.queue-button",
+        "chat.queue-button-icon",
+        "chat.queue-button-text",
         "chat.row-meta",
         "chat.session-actions",
         "chat.session-actions-icon",
@@ -1380,6 +1414,7 @@
         "chat.step-dot",
         "chat.stop",
         "chat.stop-icon",
+        "chat.stop-text",
         "chat.text-part",
         "chat.title",
         "chat.tool-details",
