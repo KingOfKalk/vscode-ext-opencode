@@ -2948,6 +2948,8 @@ describe('ChatEditors', () => {
         review: {
           mode: (id) => modes.get(id) ?? 'perTask',
           intent: (id) => intents.get(id) ?? modes.get(id) ?? 'perTask',
+          // `modes` holds the sessions with a mode of their own: the others follow the default.
+          needsWrite: (id, mode) => (intents.get(id) ?? modes.get(id)) !== mode,
           set: (id, mode) => {
             sets.push([id, mode]);
             if (outcome.ok) modes.set(id, mode);
@@ -3031,7 +3033,8 @@ describe('ChatEditors', () => {
       expect(sets).toEqual([]);
     });
 
-    it('the same mode again does nothing; a value that is no review mode is dropped, also "perChange" and the approval modes', async () => {
+    it('the same mode again does nothing for a session that has it of its own; a value that is no review mode is dropped, also "perChange" and the approval modes', async () => {
+      modes.set('ses_a', 'perTask');
       await openers.open('ses_a');
       panel().receive({ type: 'ready' });
       await pick('perTask');
@@ -3046,6 +3049,18 @@ describe('ChatEditors', () => {
       intents.set('ses_a', 'none');
       await pick('none');
       expect(sets).toEqual([]);
+      await pick('perTask');
+      expect(sets).toEqual([['ses_a', 'perTask']]);
+    });
+
+    it('a session that follows the default is written when its own mode is picked, also the default: a mode you chose stays when the setting changes', async () => {
+      // No mode of its own: it shows "per task", the default.
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.review).toBe('perTask');
+      await pick('perTask');
+      expect(sets).toEqual([['ses_a', 'perTask']]);
+      // Now it has one: the same pick is none.
       await pick('perTask');
       expect(sets).toEqual([['ses_a', 'perTask']]);
     });
@@ -3072,7 +3087,7 @@ describe('ChatEditors', () => {
         ]),
       ).toEqual([
         ['Per task', 'current'],
-        ['None', undefined],
+        ['No review', undefined],
       ]);
       expect(sets).toEqual([]);
       mock.pick = (items) => items[1];

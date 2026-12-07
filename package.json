@@ -31,7 +31,10 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "%capabilities.untrustedWorkspaces.description%"
+      "description": "%capabilities.untrustedWorkspaces.description%",
+      "restrictedConfigurations": [
+        "opencode.reviewMode.default"
+      ]
     }
   },
   "contributes": {

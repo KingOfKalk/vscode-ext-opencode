@@ -509,7 +509,7 @@ describe('chat editor webview', () => {
     check();
     fireEvent.click(screen.getByRole('button', { name: /Review: Per task/ }));
     posted = [];
-    fireEvent.click(screen.getByRole('option', { name: /None/ }));
+    fireEvent.click(screen.getByRole('option', { name: /No review/ }));
     expect(posted).toEqual([
       {
         type: 'command',

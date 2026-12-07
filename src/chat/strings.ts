@@ -230,7 +230,7 @@ export function chatStrings(t: Translate): ChatStrings {
       label: t('Review mode'),
       modes: {
         perTask: t('Per task'),
-        none: t('None'),
+        none: t('No review'),
       },
       descriptions: {
         perTask: t('The changes of a task are offered for review when the task ends.'),

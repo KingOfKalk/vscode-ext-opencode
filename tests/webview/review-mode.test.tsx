@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // SPEC-CHG-11, FR-CHG-12 (#229): the review mode picker of the input toolbar, in the app. It stands
 // next to the approval mode picker and follows it: a button with the icon and the mode ("Review:
-// Per task" is its name), a list of "Per task" and "None" above it with the keys of a drop-down,
+// Per task" is its name), a list of "Per task" and "No review" above it with the keys of a drop-down,
 // and a choice runs `opencode.session.setReviewMode` with the mode. Nothing shows for a host that
 // sends no mode or no strings; the narrow layout hides the text, not the name. EN and DE.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
@@ -101,10 +101,32 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(picker().hasAttribute('data-oc-state')).toBe(false);
   });
 
-  it('shows "None" for a session in it, and the host\'s next mode without a new button', async () => {
+  it('the approval mode, the review mode and the session grants give way to their icon before the agent and the model (container rules of picker.css, #229): they carry oc-picker-fixed, the grants also oc-picker-grants; the agent and the model do not', async () => {
+    await open({
+      grants: 3,
+      agent: 'build',
+      agents: [{ name: 'build' }, { name: 'plan' }],
+      model: 'claude-sonnet-5-5',
+      modelLabel: 'Claude Sonnet 5.5',
+    });
+    const classes = (id: string) => byId(id)[0]?.className;
+    expect(classes('chat.approval')).toContain('oc-picker-fixed');
+    expect(classes('chat.review')).toContain('oc-picker-fixed');
+    expect(classes('chat.grants')).toContain('oc-picker-fixed');
+    expect(classes('chat.grants')).toContain('oc-picker-grants');
+    expect(classes('chat.approval')).not.toContain('oc-picker-grants');
+    expect(classes('chat.review')).not.toContain('oc-picker-grants');
+    expect(byId('chat.agent-select')[0]?.className).not.toContain('oc-picker-fixed');
+    expect(byId('chat.model-select')[0]?.className).not.toContain('oc-picker-fixed');
+    // Without grants there is no grants picker for the rules to look for.
+    await patch({ grants: 0 });
+    expect(byId('chat.grants')).toHaveLength(0);
+  });
+
+  it('shows "No review" for a session in it, and the host\'s next mode without a new button', async () => {
     await open({ review: 'none' });
-    expect(picker().textContent).toBe('None');
-    expect(picker().getAttribute('aria-label')).toBe('Review: None');
+    expect(picker().textContent).toBe('No review');
+    expect(picker().getAttribute('aria-label')).toBe('Review: No review');
     const before = picker();
     await patch({ review: 'perTask' });
     expect(picker()).toBe(before);
@@ -151,7 +173,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(document.activeElement).toBe(list);
     expect(options().map((option) => option.textContent)).toEqual([
       `Per task${String(strings.review?.descriptions.perTask)}`,
-      `None${String(strings.review?.descriptions.none)}`,
+      `No review${String(strings.review?.descriptions.none)}`,
     ]);
     expect(options().map((option) => option.getAttribute('aria-selected'))).toEqual([
       'true',
@@ -166,7 +188,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(document.activeElement).toBe(picker());
   });
 
-  it('choosing "None" with a click runs the command with the mode and closes the list; the picker shows what the host sends', async () => {
+  it('choosing "No review" with a click runs the command with the mode and closes the list; the picker shows what the host sends', async () => {
     await open();
     fireEvent.click(picker());
     await act(() => undefined);
@@ -185,7 +207,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     // Not saved yet (or never): still the mode the host sent.
     expect(picker().textContent).toBe('Per task');
     await patch({ review: 'none' });
-    expect(picker().textContent).toBe('None');
+    expect(picker().textContent).toBe('No review');
   });
 
   it('keys: Down opens it on the current mode; Down and Up move, Home and End jump, Enter and Space choose, Escape and Shift+Tab close it', async () => {
@@ -256,7 +278,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     expect(byId('chat.review-option')).toHaveLength(2);
     expect(byId('chat.review-option-label').map((label) => label.textContent)).toEqual([
       'Per task',
-      'None',
+      'No review',
     ]);
     expect(byId('chat.review-option-description')).toHaveLength(2);
   });

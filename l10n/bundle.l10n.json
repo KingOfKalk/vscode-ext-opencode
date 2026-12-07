@@ -573,7 +573,7 @@
   "Open the chat editor of a session to set its review mode.": "Open the chat editor of a session to set its review mode.",
   "The review mode was not saved: {0}": "The review mode was not saved: {0}",
   "Per task": "Per task",
-  "None": "None",
+  "No review": "No review",
   "The changes of a task are offered for review when the task ends.": "The changes of a task are offered for review when the task ends.",
   "No review step: the changes are not offered for review.": "No review step: the changes are not offered for review.",
   "Review mode": "Review mode",

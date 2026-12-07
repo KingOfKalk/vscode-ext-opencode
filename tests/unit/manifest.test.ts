@@ -49,7 +49,13 @@ interface Manifest {
   devDependencies: Record<string, string>;
   scripts: Record<string, string>;
   activationEvents?: string[];
-  capabilities?: { untrustedWorkspaces?: { supported: string; description: string } };
+  capabilities?: {
+    untrustedWorkspaces?: {
+      supported: string;
+      description: string;
+      restrictedConfigurations?: string[];
+    };
+  };
   contributes: {
     commands: Command[];
     configuration: { title: string; properties: Record<string, Setting> };
@@ -150,6 +156,14 @@ describe('package.json manifest', () => {
     expect(english(pkg.capabilities?.untrustedWorkspaces?.description)).toBe(
       'OpenCode runs an agent that can read and change files and run commands. It starts only in trusted workspaces.',
     );
+  });
+
+  it('an untrusted workspace cannot set the review mode default of the user (SPEC-CHG-11, #229): it is a restricted setting, and every restricted setting exists', () => {
+    const restricted = pkg.capabilities?.untrustedWorkspaces?.restrictedConfigurations ?? [];
+    expect(restricted).toEqual(['opencode.reviewMode.default']);
+    for (const key of restricted) {
+      expect(Object.keys(pkg.contributes.configuration.properties), key).toContain(key);
+    }
   });
 });
 
@@ -521,7 +535,7 @@ describe('settings', () => {
     expect(setting?.enumItemLabels).toHaveLength(2);
     expect(english(setting?.markdownDescription)).toContain('review mode of new sessions');
     expect(english(setting?.enumItemLabels?.[0])).toBe('Per task');
-    expect(english(setting?.enumItemLabels?.[1])).toBe('None');
+    expect(english(setting?.enumItemLabels?.[1])).toBe('No review');
     const german = JSON.parse(
       readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
     ) as Record<string, string>;

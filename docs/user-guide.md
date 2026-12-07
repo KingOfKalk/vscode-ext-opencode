@@ -220,12 +220,12 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 Each session has a review mode: whether the files an agent changed are offered for review once its task is done. It is shown as an icon and **Per task** (its full name, "Review: Per task", is its tooltip) in the toolbar below the input box, right of the approval mode:
 
 - **Per task** (every new session starts so, unless you set another default): the changes of a task are offered for review when the task ends.
-- **None:** no review step; the changes are not offered for review.
+- **No review:** no review step; the changes are not offered for review.
 
 To switch, click the picker (or reach it with Tab and press Enter, Space or Down), choose the mode with the arrow keys and press Enter; Escape closes the list. **OpenCode: Set Review Mode** does the same with a Quick Pick for the active chat editor. At 480 px and less the picker shows its icon only; its name stays the same for screen readers and the tooltip.
 
 - **Subagents:** the mode goes to the subagents of the session, at any depth, and a subagent that starts while you switch, or later, gets the mode of its session. A fork keeps the mode of the session it was made from.
-- **Default:** the setting **OpenCode > Review Mode: Default** (`opencode.reviewMode.default`) is the mode of every session you create from now on. It is **Per task** or **None**; any other value counts as **Per task**. A session that has no mode of its own (one made by another program, or by an older version of the extension) follows the setting; a mode you chose stays.
+- **Default:** the setting **OpenCode > Review Mode: Default** (`opencode.reviewMode.default`) is the mode of every session you create from now on. It is **Per task** or **No review**; any other value counts as **Per task**. A session that has no mode of its own (one made by another program, or by an older version of the extension) follows the setting; a mode you chose stays.
 - **Kept:** the mode is stored in OpenCode with the session, so it stays after a reload of the window and other windows see it. If it cannot be stored (for example while the extension is not connected), the input box says so and the picker keeps showing the mode OpenCode has.
 - **Set elsewhere:** a mode another program wrote counts when it is **Per task** or **None**; any other value is ignored and the default counts, until you choose a mode.
 

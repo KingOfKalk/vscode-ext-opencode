@@ -188,8 +188,13 @@ export interface ApprovalControl {
 /** The review modes of the sessions (permissions/reviewModes.ts, `ReviewModes`). */
 export interface ReviewControl {
   mode(sessionID: string): ViewReviewMode;
-  /** The mode a switch in progress wants: a switch to it is none. */
+  /** The mode a switch in progress wants, else the one that counts (the Quick Pick marks it). */
   intent(sessionID: string): ViewReviewMode;
+  /**
+   * Whether a switch to the mode writes anything: not when the session has it of its own already
+   * (or is about to) and so do its subagent sessions. A session that follows the default has none.
+   */
+  needsWrite(sessionID: string, mode: ViewReviewMode): boolean;
   set(
     sessionID: string,
     mode: ViewReviewMode,
@@ -1532,7 +1537,7 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     const mode = given ?? (await this.pickReviewMode(review.intent(chat.sessionID)));
-    if (mode === undefined || mode === review.intent(chat.sessionID)) return;
+    if (mode === undefined || !review.needsWrite(chat.sessionID, mode)) return;
     const outcome = await review.set(chat.sessionID, mode);
     this.refresh(chat);
     if (outcome.ok) {
@@ -1560,7 +1565,7 @@ export class ChatEditors implements vscode.Disposable {
       },
       {
         mode: 'none',
-        label: t('None'),
+        label: t('No review'),
         detail: t('No review step: the changes are not offered for review.'),
       },
     ];

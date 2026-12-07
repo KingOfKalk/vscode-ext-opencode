@@ -997,8 +997,9 @@ const describeButton = (button: Locator) =>
       disabled,
       inert,
       // Text as axe sees it: axe leaves out text of symbols only (the `/` of the slash commands),
-      // as it does an icon.
-      hasText: /[\p{L}\p{N}]/u.test(ownText),
+      // as it does an icon, and text that is not drawn (a picker that shows its icon only, #229):
+      // `innerText` has only what is drawn.
+      hasText: /[\p{L}\p{N}]/u.test((element as HTMLElement).innerText),
     };
   });
 

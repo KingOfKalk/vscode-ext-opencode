@@ -133,6 +133,20 @@ export function withReview(metadata: unknown, mode: ReviewMode): Json {
   return { ...base, [MODES_KEY]: { ...modes, review: mode } };
 }
 
+/**
+ * The metadata without a review mode of its own (the undo of `withReview`): every other key kept,
+ * also those of `vscodeExt.modes`; the object itself goes when nothing else is in it.
+ */
+export function withoutReview(metadata: unknown): Json {
+  const base = isRecord(metadata) ? metadata : {};
+  if (!isRecord(base[MODES_KEY])) return { ...base };
+  const rest = Object.fromEntries(
+    Object.entries(base[MODES_KEY]).filter(([key]) => key !== 'review'),
+  );
+  const others = Object.fromEntries(Object.entries(base).filter(([key]) => key !== MODES_KEY));
+  return Object.keys(rest).length === 0 ? others : { ...others, [MODES_KEY]: rest };
+}
+
 /** What the writer needs of the client of the running instance (`ApiClient` has both). */
 export interface MetadataClient {
   session(sessionID: string): Promise<Json | undefined>;

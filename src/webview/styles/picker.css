@@ -126,6 +126,39 @@
   flex-shrink: 4;
 }
 
+/*
+ * The approval mode, the review mode and the session grants (`oc-picker-fixed`) have texts of
+ * their own, short and known: before the toolbar cuts the text of an agent or a model, they give
+ * way to their icon (the narrow layout of tokens.css, for these three only). What each needs
+ * depends on what else stands in the toolbar: Queue and Stop (a Stop is there while the session
+ * works) and the grants button, each about 100 px; the widths are those of the German texts, with
+ * a margin, in the font size of the toolbar:
+ * - 50em: neither of them,
+ * - 62em: one of them,
+ * - 74em: both.
+ * Below 480 px of the window the narrow layout does it for every picker.
+ */
+@container oc-box (width < 50em) {
+  .oc-picker-fixed {
+    --oc-toolbar-label-display: none;
+    --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
+  }
+}
+
+@container oc-box (width < 62em) {
+  .oc-input-toolbar:is(:has(.oc-stop-button), :has(.oc-picker-grants)) .oc-picker-fixed {
+    --oc-toolbar-label-display: none;
+    --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
+  }
+}
+
+@container oc-box (width < 74em) {
+  .oc-input-toolbar:has(.oc-stop-button):has(.oc-picker-grants) .oc-picker-fixed {
+    --oc-toolbar-label-display: none;
+    --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));
+  }
+}
+
 /* A name from OpenCode that is one long word breaks instead of widening the list. */
 .oc-picker-wrap {
   overflow-wrap: anywhere;
@@ -188,4 +221,14 @@
   padding: 0 var(--oc-box-padding-in-border);
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
+}
+
+/*
+ * In the last 100 px before the narrow layout the controls stand as close as there (tokens.css): the
+ * icons of the three above and Queue and Stop need what the gaps between ten controls give.
+ */
+@container oc-box (width < 40em) {
+  .oc-input-toolbar {
+    --oc-toolbar-gap: var(--oc-control-gap);
+  }
 }

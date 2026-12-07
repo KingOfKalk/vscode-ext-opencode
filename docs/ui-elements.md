@@ -660,7 +660,7 @@ The review mode picker of the input toolbar with its list open, between the appr
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `chat.review` | Review mode | input controls, of a known session, after the approval mode | the picker and its list; nothing for a host that sends no review mode | – |
-| `chat.review-picker` | Review mode picker | review mode | an icon and the mode ("Per task" or "None"); its accessible name and the first line of its tooltip are "Review: Per task", the second the description of the mode; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
+| `chat.review-picker` | Review mode picker | review mode | an icon and the mode ("Per task" or "No review"); its accessible name and the first line of its tooltip are "Review: Per task", the second the description of the mode; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
 | `chat.review-icon` | Review icon | review mode picker | the diff (`diff`) per task, the slashed circle (`circle-slash`) none; hidden from screen readers | – |
 | `chat.review-text` | Review text | review mode picker | the mode in words; cut with "…" before the toolbar overflows, and hidden in the narrow layout (480 px and less) | – |
 | `chat.review-chevron-icon` | Review chevron | review mode picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
@@ -669,7 +669,7 @@ The review mode picker of the input toolbar with its list open, between the appr
 | `chat.review-option-mark` | Option mark | review mode option, first | the column of the check mark, so the texts line up | – |
 | `chat.review-check-icon` | Check mark | option mark, of the current mode | the check mark (`check`), hidden from screen readers | – |
 | `chat.review-option-text` | Option text | review mode option | the name and the description of the mode | – |
-| `chat.review-option-label` | Option name | option text | "Per task" or "None" | – |
+| `chat.review-option-label` | Option name | option text | "Per task" or "No review" | – |
 | `chat.review-option-description` | Option description | option text | what the mode does: "The changes of a task are offered for review when the task ends." or "No review step: the changes are not offered for review." | – |
 
 ### Slash commands
@@ -816,7 +816,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.compact` | OpenCode: Compact Session | Command Palette, Sessions view row menu, the `...` menu of a chat editor | compacts the session; refused while it works; "Compacting..." in the chat editor and a progress Notification until it ended (SPEC-SES-02, FR-SES-06) | – |
 | `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact, Saved approvals... and Delete for the session of a chat editor (SPEC-SES-02, SPEC-PERM-09) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
-| `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per task" or "None" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
+| `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per task" or "No review" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
 | `command.opencode.queue.edit` | OpenCode: Edit Queued Message | Command Palette in a chat editor, Edit of a queued message | removes a queued or held message and puts its text back in the draft (a message with files, subagents or skills is refused); from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.remove` | OpenCode: Remove Queued Message | Command Palette in a chat editor, Remove of a queued message | removes a queued or held message; from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.removeAll` | OpenCode: Remove All Queued Messages | Command Palette in a chat editor, Remove all of the queue | removes every queued or held message of the session (SPEC-CHAT-05) | – |

@@ -89,7 +89,7 @@ const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
   ...extra,
 });
 
-const init = (extra: Partial<InitMessage> = {}): InitMessage => ({
+export const init = (extra: Partial<InitMessage> = {}): InitMessage => ({
   type: 'init',
   protocol: PROTOCOL,
   sessionID: 'ses_e2e',
@@ -110,7 +110,7 @@ const patch = (extra: Omit<PatchMessage, 'type' | 'protocol'>): PatchMessage => 
   ...extra,
 });
 
-const user = (id: string, text: string): ViewMessage => ({ id, role: 'user', text });
+export const user = (id: string, text: string): ViewMessage => ({ id, role: 'user', text });
 
 const tool = (extra: Partial<ViewTool> & Pick<ViewTool, 'id' | 'name' | 'status'>): ViewTool => ({
   kind: 'tool',
@@ -119,7 +119,7 @@ const tool = (extra: Partial<ViewTool> & Pick<ViewTool, 'id' | 'name' | 'status'
   ...extra,
 });
 
-const WORKING = {
+export const WORKING = {
   status: 'working',
   statusText: 'Working',
   icon: 'sync~spin',
@@ -1796,7 +1796,7 @@ const approval: Fixture = {
       act: closeApprovalList,
     },
     { label: 'unattended, the list of modes open', act: openApprovalList },
-    // The review mode (SPEC-CHG-11, #229): per task shown above; its list, then None.
+    // The review mode (SPEC-CHG-11, #229): per task shown above; its list, then no review.
     {
       label: 'the list of review modes open, per task checked',
       message: patch({
@@ -1809,7 +1809,7 @@ const approval: Fixture = {
       },
     },
     {
-      label: 'the review mode None, the list of review modes open',
+      label: 'the review mode No review, the list of review modes open',
       message: patch({
         session: session({ ...WORKING, approval: 'unattended', review: 'none' }),
         messages: unattendedTurn,
@@ -2777,7 +2777,7 @@ const TOOLBAR_USAGE = {
   tokens: { input: 40_000, output: 9900, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
   context: { used: 2000, limit: 100_000 },
 };
-const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
+export const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
   session({
     agent: 'build',
     model: 'claude-sonnet-5-5',
@@ -2785,12 +2785,10 @@ const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
     provider: 'Anthropic',
     agents: [{ name: 'build' }, { name: 'plan' }],
     approval: 'asConfigured',
+    review: 'perTask',
     usage: { ...TOOLBAR_USAGE, cost: 0.0102 },
     ...extra,
   });
-/** The same with the review mode: the German toolbar shows every control (#229). */
-const toolbarSessionDe = (extra: Partial<ViewSession> = {}): ViewSession =>
-  toolbarSession({ review: 'perTask', ...extra });
 const toolbar: Fixture = {
   name: 'toolbar',
   steps: [
@@ -3021,7 +3019,7 @@ export async function expectStopAtRightEnd(page: Page): Promise<void> {
 }
 
 /** The German texts, as the host sends them with VS Code in German. */
-const deStrings = chatStrings((key, ...args) =>
+export const deStrings = chatStrings((key, ...args) =>
   ((de as Record<string, string>)[key] ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
     String(args[Number(index)]),
   ),
@@ -3040,7 +3038,7 @@ const toolbarDe: Fixture = {
       message: init({
         language: 'de',
         strings: deStrings,
-        session: toolbarSessionDe({
+        session: toolbarSession({
           ...WORKING,
           held: true,
           stopping: true,
@@ -3066,7 +3064,7 @@ const toolbarDe: Fixture = {
     {
       label: 'only subagents work, in German: Send and Stop, every control shown (#219)',
       message: patch({
-        session: toolbarSessionDe({
+        session: toolbarSession({
           ...WORKING,
           busy: undefined,
           subagents: 2,
@@ -3081,7 +3079,7 @@ const toolbarDe: Fixture = {
     {
       label: 'only subagents work and a Stop is under way, in German',
       message: patch({
-        session: toolbarSessionDe({
+        session: toolbarSession({
           ...WORKING,
           busy: undefined,
           subagents: 30,
@@ -3097,7 +3095,7 @@ const toolbarDe: Fixture = {
     {
       label: 'unattended, a model and a provider of 200 characters, in German',
       message: patch({
-        session: toolbarSessionDe({
+        session: toolbarSession({
           ...WORKING,
           held: true,
           stopping: true,

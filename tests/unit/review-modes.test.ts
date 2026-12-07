@@ -10,6 +10,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import {
+  ApprovalModes,
   DEFAULT_REVIEW_MODE,
   explicitReview,
   MetadataWriter,
@@ -188,10 +189,10 @@ describe('ReviewModes', () => {
     time: { created: 1, updated: 1 },
     ...extra,
   });
-  const snapshot = (sessions: Json[]) =>
+  const snapshot = (sessions: Json[], active: Record<string, Json> = {}) =>
     store.applySnapshot({
       sessions,
-      active: {},
+      active,
       permissions: [],
       forms: [],
       messages: new Map(),
@@ -411,9 +412,32 @@ describe('ReviewModes', () => {
       expect(await modes.set('ses_p', 'none')).toEqual({ ok: true });
       expect(opencode.writes).toHaveLength(1001);
       expect(new Set(written()).size).toBe(1001);
+      // A long tree is said once in the log, with the number of sessions and nothing else.
+      expect(lines.filter((line) => line.includes('one after the other'))).toEqual([
+        'info Review mode switch of session ses_p writes 1001 sessions, one after the other',
+      ]);
       opencode.calls.length = 0;
       await modes.set('ses_p', 'none');
       expect(opencode.calls).toEqual(['GET ses_p']);
+    });
+
+    it('a switch over 100 subagent sessions or fewer is not logged as long; 101 is', async () => {
+      for (const [count, long] of [
+        [0, false],
+        [1, false],
+        [100, false],
+        [101, true],
+      ] as const) {
+        lines.length = 0;
+        tree(count, PER_TASK);
+        start();
+        await modes.set('ses_p', 'none');
+        expect(
+          lines.some((line) => line.includes('one after the other')),
+          String(count),
+        ).toBe(long);
+        modes.dispose();
+      }
     });
 
     it('a child that fails does not stop the others; the outcome counts it with the first message', async () => {
@@ -527,6 +551,124 @@ describe('ReviewModes', () => {
       ).toBe(true);
     });
 
+    it('a child created while the write of its parent is on its way gives the mode back when that write fails: it keeps what it had', async () => {
+      tree(1, PER_TASK);
+      start();
+      opencode.hold = true;
+      const switching = modes.set('ses_p', 'none');
+      await flush();
+      // OpenCode copied the parent's mode into the new child; the child is written meanwhile.
+      opencode.metadata.set('ses_new', PER_TASK);
+      created('ses_new', 'ses_p', PER_TASK);
+      await flush();
+      expect(modes.intent('ses_new')).toBe('none');
+      // The write of the parent fails, the one of the child goes through.
+      opencode.failing.add('ses_p');
+      opencode.hold = false;
+      for (const held of opencode.holds) held.open();
+      expect(await switching).toEqual({ ok: false, error: 'boom', failed: 1 });
+      await flush();
+      expect(opencode.metadata.get('ses_new')).toEqual(PER_TASK);
+      expect(opencode.metadata.get('ses_p')).toEqual(PER_TASK);
+      expect(opencode.metadata.get('ses_c0')).toEqual(PER_TASK);
+      expect(modes.mode('ses_new')).toBe('perTask');
+      expect(modes.intent('ses_new')).toBe('perTask');
+    });
+
+    it('a child that had no mode of its own gets none back, every other key kept', async () => {
+      tree(0, PER_TASK);
+      start();
+      opencode.hold = true;
+      const switching = modes.set('ses_p', 'none');
+      await flush();
+      opencode.metadata.set('ses_new', { 'other.client': { a: [1] } });
+      created('ses_new', 'ses_p', { 'other.client': { a: [1] } });
+      await flush();
+      opencode.failing.add('ses_p');
+      opencode.hold = false;
+      for (const held of opencode.holds) held.open();
+      await switching;
+      await flush();
+      expect(opencode.metadata.get('ses_new')).toEqual({ 'other.client': { a: [1] } });
+      expect(explicitReview(store.session('ses_new')?.metadata)).toBeUndefined();
+    });
+
+    it("a child the user switched meanwhile keeps the user's choice when the parent's write fails", async () => {
+      tree(0, PER_TASK);
+      start();
+      opencode.hold = true;
+      const switching = modes.set('ses_p', 'none');
+      await flush();
+      opencode.metadata.set('ses_new', PER_TASK);
+      created('ses_new', 'ses_p', PER_TASK);
+      await flush();
+      // The child itself is switched to "none" (its own switch: a newer one than its inheritance).
+      const own = modes.set('ses_new', 'none');
+      await flush();
+      opencode.failing.add('ses_p');
+      for (let round = 0; round < 10; round++) {
+        opencode.hold = false;
+        for (const held of opencode.holds) held.open();
+        await flush();
+      }
+      await Promise.all([switching, own]);
+      expect(opencode.metadata.get('ses_new')).toEqual(NONE);
+      expect(modes.mode('ses_new')).toBe('none');
+    });
+
+    it('a parent whose write goes through leaves its new children as they are', async () => {
+      tree(0, PER_TASK);
+      start();
+      opencode.hold = true;
+      const switching = modes.set('ses_p', 'none');
+      await flush();
+      opencode.metadata.set('ses_new', PER_TASK);
+      created('ses_new', 'ses_p', PER_TASK);
+      await flush();
+      opencode.hold = false;
+      for (const held of opencode.holds) held.open();
+      expect(await switching).toEqual({ ok: true });
+      await flush();
+      expect(opencode.metadata.get('ses_new')).toEqual(NONE);
+    });
+
+    it('a switch to the mode a session already has, of its own, writes nothing; one that follows the default has none, so its mode is written and stays when the setting changes', async () => {
+      tree(0, PER_TASK);
+      start();
+      expect(modes.needsWrite('ses_p', 'perTask')).toBe(false);
+      expect(modes.needsWrite('ses_p', 'none')).toBe(true);
+      // No mode of its own: following the default "per task".
+      snapshot([session('ses_f')]);
+      opencode.metadata.set('ses_f', undefined);
+      expect(modes.mode('ses_f')).toBe('perTask');
+      expect(modes.needsWrite('ses_f', 'perTask')).toBe(true);
+      expect(await modes.set('ses_f', 'perTask')).toEqual({ ok: true });
+      expect(opencode.metadata.get('ses_f')).toEqual(PER_TASK);
+      expect(modes.needsWrite('ses_f', 'perTask')).toBe(false);
+      defaultMode = 'none';
+      expect(modes.mode('ses_f')).toBe('perTask');
+      // A switch in progress counts as the mode it is about to write.
+      opencode.hold = true;
+      const switching = modes.set('ses_f', 'none');
+      await flush();
+      expect(modes.needsWrite('ses_f', 'none')).toBe(false);
+      expect(modes.needsWrite('ses_f', 'perTask')).toBe(true);
+      opencode.hold = false;
+      for (const held of opencode.holds) held.open();
+      await switching;
+    });
+
+    it('a subagent session that differs makes a switch to the same mode of its parent a write', () => {
+      snapshot([
+        session('ses_p', { metadata: PER_TASK }),
+        session('ses_c0', { parentID: 'ses_p', metadata: PER_TASK }),
+        session('ses_c1', { parentID: 'ses_p', metadata: NONE }),
+      ]);
+      start();
+      expect(modes.needsWrite('ses_p', 'perTask')).toBe(true);
+      expect(modes.targets('ses_p', 'perTask')).toEqual(['ses_p', 'ses_c1']);
+    });
+
     it('a second switch while the first is on its way takes over: every session ends in the last mode', async () => {
       tree(2, PER_TASK);
       start();
@@ -545,6 +687,79 @@ describe('ReviewModes', () => {
       for (const id of ['ses_p', 'ses_c0', 'ses_c1']) {
         expect(opencode.metadata.get(id), id).toEqual(PER_TASK);
         expect(modes.intent(id), id).toBe('perTask');
+      }
+    });
+  });
+
+  describe('beside the approval mode on one MetadataWriter (SPEC-CHG-11)', () => {
+    /** Both modes of the extension, written through one writer, as `extension.ts` builds them. */
+    const approvals: ApprovalModes[] = [];
+    afterEach(() => {
+      for (const approval of approvals.splice(0)) approval.dispose();
+    });
+    const both = () => {
+      const writer = new MetadataWriter(() => (opencode.connected ? opencode : undefined));
+      const log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
+      const approval = new ApprovalModes({ store, writer, log });
+      modes = new ReviewModes({ store, writer, defaultMode: () => defaultMode, log });
+      approvals.push(approval);
+      return approval;
+    };
+    const OTHER = { 'other.client': { keep: [1, 2, 3] }, 'vscodeExt.grants': [{ action: 'read' }] };
+
+    it('both keys survive when the two are set at the same time on one session, in either order, with the first write held', async () => {
+      for (const order of ['approval first', 'review first'] as const) {
+        snapshot([session('ses_a', { metadata: OTHER })]);
+        opencode.metadata.set('ses_a', OTHER);
+        opencode.writes.length = 0;
+        const approval = both();
+        opencode.hold = true;
+        const switches =
+          order === 'approval first'
+            ? [approval.set('ses_a', 'unattended'), modes.set('ses_a', 'none')]
+            : [modes.set('ses_a', 'none'), approval.set('ses_a', 'unattended')];
+        await flush();
+        // One write at a time: the second waits for the first, then reads what it wrote.
+        expect(opencode.holds).toHaveLength(1);
+        opencode.holds[0]?.open();
+        await flush();
+        opencode.hold = false;
+        for (const held of opencode.holds) held.open();
+        await Promise.all(switches);
+        expect(opencode.metadata.get('ses_a'), order).toEqual({
+          ...OTHER,
+          [MODES_KEY]: { approval: 'unattended', review: 'none' },
+        });
+        opencode.holds.length = 0;
+        modes.dispose();
+      }
+    });
+
+    it('30 subagent sessions: both modes on every one of them, none lost', async () => {
+      // A running child is what the approval mode widens: they all work.
+      const children = Array.from({ length: 30 }, (_, index) => `ses_c${String(index)}`);
+      snapshot(
+        [
+          session('ses_p', { metadata: OTHER }),
+          ...children.map((id) => session(id, { parentID: 'ses_p', metadata: OTHER })),
+        ],
+        Object.fromEntries(children.map((id) => [id, { type: 'running' }])),
+      );
+      for (const id of ['ses_p', ...children]) opencode.metadata.set(id, OTHER);
+      const approval = both();
+      const [first, second] = await Promise.all([
+        approval.set('ses_p', 'unattended'),
+        modes.set('ses_p', 'none'),
+      ]);
+      expect(first).toEqual({ ok: true });
+      expect(second).toEqual({ ok: true });
+      for (let index = 0; index < 30; index++) {
+        const metadata = opencode.metadata.get(`ses_c${String(index)}`) as Record<string, unknown>;
+        expect(metadata[MODES_KEY], String(index)).toEqual({
+          approval: 'unattended',
+          review: 'none',
+        });
+        expect(metadata['other.client']).toEqual(OTHER['other.client']);
       }
     });
   });

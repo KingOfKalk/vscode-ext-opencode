@@ -17,7 +17,12 @@
 //   mode. If the write of the session fails, its children are not written.
 // - A child created while a switch is on its way (or later) gets what is wanted for its parent
 //   (FR-CHG-17.2): the mode of the switch in progress, else the one the parent's metadata names.
-//   A parent without a mode of its own passes on nothing: the child is on the default as well.
+//   A parent without a mode of its own passes on nothing: the child is on the default as well. If
+//   the write of that parent then fails, the child gets back what it had: it must not keep a mode
+//   its parent did not get.
+// - One request per session, one after the other (OpenCode answers each in turn): a tree of 1,000
+//   subagent sessions is some 2,000 requests (a read and a write each), so a switch over 100
+//   sessions says so in the log.
 //
 // No VS Code API here: the unit tests drive it with a real store and a fake client.
 import type { StoreChange } from '../store/state';
@@ -29,7 +34,20 @@ import {
   reviewOf,
   type SwitchOutcome,
   withReview,
+  withoutReview,
 } from './modes';
+
+/** A switch over more subagent sessions than this is logged as a long one (one request each). */
+export const LONG_SWITCH = 100;
+
+/** A child created while its parent's switch was on its way, and the mode it had before. */
+interface Follower {
+  childID: string;
+  /** The number of the child's own write: a newer switch has another one. */
+  switchNo: number;
+  mode: ReviewMode;
+  before: ReviewMode | undefined;
+}
 
 export interface ReviewModesDeps {
   store: Pick<ModesStore, 'session' | 'sessions' | 'descendants' | 'onDidChange'>;
@@ -43,6 +61,8 @@ export class ReviewModes {
   /** What a switch in progress wants per session, with its number: a newer switch takes over. */
   private readonly wanted = new Map<string, { mode: ReviewMode; switchNo: number }>();
   private switches = 0;
+  /** The children created while a switch's write of its session was on its way, by switch. */
+  private readonly followers = new Map<number, Follower[]>();
   /** The sessions seen: a session that is not one of them is new. */
   private known = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -71,6 +91,18 @@ export class ReviewModes {
    */
   intent(sessionID: string): ReviewMode {
     return this.wanted.get(sessionID)?.mode ?? this.mode(sessionID);
+  }
+
+  /**
+   * Whether a switch of the session to `mode` writes anything: the session does not have it of its
+   * own yet (one that follows the default has none, and choosing the default pins it: a later change
+   * of the setting must not move it), or a subagent session does not have it.
+   */
+  needsWrite(sessionID: string, mode: ReviewMode): boolean {
+    const own =
+      this.wanted.get(sessionID)?.mode ??
+      explicitReview(this.deps.store.session(sessionID)?.metadata);
+    return own !== mode || this.targets(sessionID, mode).length > 1;
   }
 
   /** Call after `opencode.reviewMode.default` changed: sessions without a mode of their own follow it. */
@@ -115,12 +147,28 @@ export class ReviewModes {
     const switchNo = ++this.switches;
     // At once, before any write: a child created meanwhile sees what this switch is about to do.
     for (const id of targets) this.wanted.set(id, { mode, switchNo });
+    // A child the user switches themselves is theirs now: no give-back of an older switch's failure.
+    const claimed = new Set(targets);
+    for (const [no, list] of this.followers) {
+      this.followers.set(
+        no,
+        list.filter((follower) => !claimed.has(follower.childID)),
+      );
+    }
     this.deps.log.info(
       `Review mode of session ${sessionID} set to ${mode}` +
         (targets.length > 1 ? ` with ${String(targets.length - 1)} subagent sessions` : ''),
     );
+    // One request each, one after the other: say so for a long tree (session IDs and counts only).
+    if (targets.length - 1 > LONG_SWITCH) {
+      this.deps.log.info(
+        `Review mode switch of session ${sessionID} writes ${String(targets.length)} sessions, one after the other`,
+      );
+    }
     let first: string | undefined;
     let failed = 0;
+    let sessionFailed = false;
+    this.followers.set(switchNo, []);
     try {
       for (const [index, id] of targets.entries()) {
         // A newer switch wants another mode for it: its own writes do it.
@@ -131,15 +179,42 @@ export class ReviewModes {
           failed++;
           first ??= error instanceof Error ? error.message : String(error);
           // The session did not get the mode: its children do not either.
-          if (index === 0) break;
+          if (index === 0) {
+            sessionFailed = true;
+            break;
+          }
         }
       }
+      // Children created meanwhile took the mode of the switch: give back what they had.
+      if (sessionFailed) await this.giveBack(this.followers.get(switchNo) ?? []);
     } finally {
+      this.followers.delete(switchNo);
       for (const id of targets) {
         if (this.wanted.get(id)?.switchNo === switchNo) this.wanted.delete(id);
       }
     }
     return first === undefined ? { ok: true } : { ok: false, error: first, failed };
+  }
+
+  /**
+   * Gives the children that took the mode of a failed switch what they had before, unless they
+   * have another mode by now (a newer switch, or a choice of another window): the switch did not
+   * happen for their parent, so it must not for them. Best effort: a failure is logged only.
+   */
+  private async giveBack(followers: readonly Follower[]): Promise<void> {
+    for (const { childID, switchNo, mode, before } of followers) {
+      try {
+        await this.deps.writer.update(childID, (metadata) => {
+          const wanted = this.wanted.get(childID);
+          if (wanted !== undefined && wanted.switchNo !== switchNo) return undefined;
+          if (explicitReview(metadata) !== mode) return undefined;
+          return before === undefined ? withoutReview(metadata) : withReview(metadata, before);
+        });
+        this.deps.log.debug(`Gave back the review mode of session ${childID}`);
+      } catch {
+        this.deps.log.warn(`Giving back the review mode of session ${childID} failed`);
+      }
+    }
   }
 
   /** Writes the mode of one session, unless a newer switch wants another one by now. */
@@ -197,6 +272,16 @@ export class ReviewModes {
     if (parent === undefined) return;
     if (explicitReview(store.session(childID)?.metadata) === parent) return;
     const switchNo = ++this.switches;
+    // The parent's switch in progress: if it fails for the parent, the child gives the mode back.
+    const parentSwitch = this.wanted.get(parentID)?.switchNo;
+    if (parentSwitch !== undefined) {
+      this.followers.get(parentSwitch)?.push({
+        childID,
+        switchNo,
+        mode: parent,
+        before: explicitReview(store.session(childID)?.metadata),
+      });
+    }
     this.wanted.set(childID, { mode: parent, switchNo });
     this.deps.log.debug(`Subagent session ${childID} gets the review mode ${parent}`);
     this.write(childID, parent)

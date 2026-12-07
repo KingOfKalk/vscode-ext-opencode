@@ -98,7 +98,7 @@ export function ReviewPicker({ session, strings, api }: PickerProps) {
   // and tooltip.
   const full = format(texts.current, texts.modes[mode]);
   return (
-    <div {...elementProps('chat.review')} ref={root} class="oc-picker">
+    <div {...elementProps('chat.review')} ref={root} class="oc-picker oc-picker-fixed">
       <button
         {...elementProps('chat.review-picker', open ? 'expanded' : undefined)}
         ref={button}
