@@ -950,6 +950,10 @@ function run(
     case 'selectAgent':
       state.agentPickerRequest.value++;
       return;
+    // SPEC-CHAT-08: the `/` button or the Command Palette opens the slash command list.
+    case 'slashCommands':
+      state.slashRequest.value++;
+      return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':
       if (message.first === true) {

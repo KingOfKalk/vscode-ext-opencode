@@ -718,6 +718,13 @@ const CASES: Case[] = [
     'chat.completion-status',
     'chat.completion-group-label',
   ]),
+  fixture('slash-commands', [
+    'chat.completion',
+    'chat.completion-option-mark',
+    'chat.completion-status',
+    'chat.completion-group-label',
+    'chat.context-add-icon',
+  ]),
   message('n: a line of 10,000 characters in a code block', longLine('a code block', 10_000), [
     'chat.code-block',
   ]),
@@ -757,6 +764,7 @@ const WIDE = [
   'the completion fixture',
   'the queue fixture',
   'the context-chips fixture',
+  'the slash-commands fixture',
   'the toolbar fixture',
 ];
 const WIDTHS = [320, 1600];

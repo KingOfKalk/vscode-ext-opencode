@@ -221,6 +221,16 @@ export const COMMANDS = {
    * index); without them, the chip that has the focus in the active chat editor, else its last one.
    */
   chatRemoveContext: 'opencode.chat.removeContext',
+  /**
+   * SPEC-CHAT-08: the `/` of a chat editor's input box (argument: its session ID), else of the active
+   * one: puts `/` at the start of the text and opens the list of slash commands.
+   */
+  chatSlashCommands: 'opencode.chat.slashCommands',
+  /**
+   * SPEC-CHAT-08 (#170 owner decision 3): after a modal, forgets the Runs of OpenCode's commands kept
+   * in this workspace, so each asks again before it runs.
+   */
+  resetAllowedCommands: 'opencode.slashCommands.resetAllowed',
 } as const;
 
 /** The webview panels (SPEC-CHAT-01). */
@@ -306,6 +316,11 @@ export const WORKSPACE_STATE = {
    * Session IDs and items (checked paths as `file:` URIs), capped.
    */
   contextGrants: 'opencode.chat.contextGrants',
+  /**
+   * The custom commands the user allowed to run in this workspace (SPEC-CHAT-08, #170): a SHA-256 of
+   * each name, at most 500 (chat/slash.ts).
+   */
+  allowedCommands: 'opencode.chat.allowedCommands',
 } as const;
 
 /** The user guide in the .vsix (SPEC-DIST-03). */

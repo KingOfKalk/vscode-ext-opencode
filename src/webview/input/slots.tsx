@@ -13,6 +13,7 @@ import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
 import { mentionSource } from './mentions';
+import { SlashButton, slashSource } from './slash';
 
 /** What the input box offers its slots. */
 export interface InputHandle {
@@ -66,7 +67,7 @@ export type SlotsFactory = (context: SlotContext) => InputSlots;
  * (SPEC-CHAT-09), when the host sends their strings, the agent, model and approval pickers, the
  * session grants button, and the usage indicator (SPEC-CHAT-14) before Send.
  */
-export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
+export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }) => ({
   status: session?.usage && strings.metrics && (
     <UsageIndicator usage={session.usage} strings={strings} language={state.language.value} />
   ),
@@ -75,6 +76,12 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
     context: session?.presence === 'known' && strings.context && (
       <AddContextButton state={state} api={api} strings={strings.context} />
     ),
+    // SPEC-CHAT-08: the `/` of the slash commands, for a known session of a host that has them.
+    commands: session?.presence === 'known' &&
+      strings.slash &&
+      state.commands.value !== undefined && (
+        <SlashButton state={state} api={api} input={input} strings={strings.slash} />
+      ),
     // SPEC-CFG-07: the agent and the model of a known session (each only with the host's strings).
     agent: session?.presence === 'known' && (
       <AgentPicker state={state} session={session} strings={strings} api={api} />
@@ -98,7 +105,10 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api }) => ({
 export type SourcesFactory = (state: ChatState, api: WebviewApi) => readonly CompletionSource[];
 
 /**
- * The completion sources of this version: the @-mentions (SPEC-CHAT-09, issue 169). The slash commands
- * (SPEC-CHAT-08) add theirs here.
+ * The completion sources of this version: the slash commands (SPEC-CHAT-08) and the @-mentions
+ * (SPEC-CHAT-09, issue 169).
  */
-export const completionSources: SourcesFactory = (state, api) => [mentionSource(state, api)];
+export const completionSources: SourcesFactory = (state, api) => [
+  slashSource(state),
+  mentionSource(state, api),
+];

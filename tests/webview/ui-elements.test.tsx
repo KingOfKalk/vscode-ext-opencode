@@ -536,8 +536,12 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.agent-picker"]')?.click(),
   // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode; with
-  // three session grants (issue 177): their button.
-  init({ messages: [], session: session({ approval: 'unattended', grants: 3 }) }),
+  // three session grants (issue 177): their button; the `/` of the slash commands (SPEC-CHAT-08).
+  init({
+    messages: [],
+    session: session({ approval: 'unattended', grants: 3 }),
+    commands: [{ name: 'new', source: 'client' }],
+  }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
   // The times, the footer of an answer expanded, and the usage of the session (SPEC-CHAT-14, -15).
   init({

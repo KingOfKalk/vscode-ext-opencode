@@ -349,5 +349,12 @@ export function chatStrings(t: Translate): ChatStrings {
       stepsOne: t('1 answer step'),
     },
     openFile: t('Open {0}', '{0}'),
+    // The slash commands (SPEC-CHAT-08).
+    slash: {
+      list: t('Commands'),
+      button: t('Slash Commands'),
+      client: t('Chat'),
+      opencode: t('OpenCode'),
+    },
   };
 }

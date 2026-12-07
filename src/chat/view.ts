@@ -36,6 +36,7 @@ import type {
   ViewPending,
   ViewQueued,
   ViewSession,
+  ViewSlashCommand,
   ViewStep,
   ViewTokens,
   ViewUsage,
@@ -802,6 +803,11 @@ export interface ViewState {
   connection: ViewConnection;
   history: ViewHistory;
   messages: ViewMessage[];
+  /**
+   * The slash commands (SPEC-CHAT-08); none without them. The same array until the list changes:
+   * a patch compares it by identity, as it can be long.
+   */
+  commands?: ViewSlashCommand[];
 }
 
 /** The messages of the store for a patch, with what tells which changed. */
@@ -822,6 +828,7 @@ export class PatchTracker {
   private session = '';
   private connection = '';
   private history = '';
+  private commands: ViewSlashCommand[] | undefined;
   private order: string[] = [];
   private readonly sent = new Map<string, string>();
   /** The store version of each message when it was last compared. */
@@ -834,6 +841,7 @@ export class PatchTracker {
     this.session = JSON.stringify(state.session);
     this.connection = JSON.stringify(state.connection);
     this.history = JSON.stringify(state.history);
+    this.commands = state.commands;
     this.order = state.messages.map((message) => message.id);
     this.sent.clear();
     this.versions.clear();
@@ -883,6 +891,12 @@ export class PatchTracker {
     if (history !== this.history) {
       this.history = history;
       patch.history = head.history;
+      changed = true;
+    }
+    // SPEC-CHAT-08: by identity; the host makes a new list only when it changed.
+    if (head.commands !== undefined && head.commands !== this.commands) {
+      this.commands = head.commands;
+      patch.commands = head.commands;
       changed = true;
     }
     const messages: ViewMessage[] = [];

@@ -116,6 +116,33 @@ describe('docs/user-guide.md: files, folders and lines as context (SPEC-CHAT-09,
   });
 });
 
+describe('docs/user-guide.md: slash commands (SPEC-CHAT-08, #170)', () => {
+  it('names the command, the lists, the built-ins and warns before a custom command runs', () => {
+    expect(guide).toContain(`**OpenCode: ${nls['command.chat.slashCommands.title'] ?? ''}**`);
+    for (const phrase of [
+      '**Slash commands:**',
+      '**Chat**',
+      '**OpenCode**',
+      '`/new`',
+      '`/compact`',
+      '`/models`',
+      '`/agents`',
+      'without the permission card',
+      '**Run** is remembered',
+      'is no command are sent as a message',
+      '`/undo` and `/redo` come in a later version',
+      `**OpenCode: ${nls['command.slashCommands.resetAllowed.title'] ?? ''}**`,
+      '**Do Not Run**',
+      '**Open File**',
+      'a changed file (after a pull, say) asks again',
+      'a text with `` !` `` is refused',
+      'runs when it is queued, not when OpenCode gets to it',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
+  });
+});
+
 describe('docs/user-guide.md: recalling earlier messages (SPEC-CHAT-18)', () => {
   it('explains the keys, the draft, the lines, the exceptions and the announcement', () => {
     for (const phrase of [

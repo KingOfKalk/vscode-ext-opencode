@@ -13,6 +13,7 @@ import type {
   ViewPart,
   ViewPending,
   ViewSession,
+  ViewSlashCommand,
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -2606,6 +2607,108 @@ export const contextChips: Fixture = {
   ],
 };
 
+/** The extension's own slash commands, as the host lists them (SPEC-CHAT-08). */
+export const CLIENT_SLASH_COMMANDS: ViewSlashCommand[] = [
+  { name: 'new', description: 'Start a new session in a new chat editor', source: 'client' },
+  { name: 'compact', description: 'Compact this session to free up its context', source: 'client' },
+  { name: 'models', description: 'Select the model of this session', source: 'client' },
+  { name: 'agents', description: 'Select the agent of this session', source: 'client' },
+];
+/** OpenCode's commands as the host lists them: a description each, some long. */
+export const OPENCODE_SLASH_COMMANDS: ViewSlashCommand[] = [
+  { name: 'init', description: 'Create or update AGENTS.md', source: 'opencode' },
+  {
+    name: 'review',
+    description: 'Review changes [commit|branch|pr], defaults to uncommitted',
+    source: 'opencode',
+  },
+  {
+    name: 'release-notes',
+    description:
+      `Write the release notes of the changes since the last tag ${'and sort them by area '.repeat(12)}`.slice(
+        0,
+        299,
+      ) + '…',
+    source: 'opencode',
+  },
+];
+const opencodeCommands = (count: number): ViewSlashCommand[] =>
+  Array.from({ length: count }, (_, index) => ({
+    name: `task-${String(index + 1)}`,
+    description: `Project command ${String(index + 1)}`,
+    source: 'opencode',
+  }));
+
+/**
+ * The slash commands (SPEC-CHAT-08, #170), with the real completion source of the release bundle:
+ * the `/` of the toolbar; 0 commands of OpenCode (the extension's 4), 1, n (with a long
+ * description), very large (100, and a name of 200 characters); the list filtered.
+ */
+export const slashCommands: Fixture = {
+  name: 'slash-commands',
+  steps: [
+    {
+      label: "0: only the extension's commands, the / in the toolbar",
+      message: init({
+        session: session({ approval: 'asConfigured' }),
+        messages: [user('msg_1', 'Fix the build')],
+        commands: CLIENT_SLASH_COMMANDS,
+      }),
+      act: typeInto('/'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.commands-button"]')).toBeVisible();
+        await showsEntries(4)(page);
+        await expect(page.getByRole('group')).toHaveCount(1);
+      },
+    },
+    {
+      label: "1: one of OpenCode's",
+      message: {
+        type: 'patch',
+        protocol: PROTOCOL,
+        commands: [...CLIENT_SLASH_COMMANDS, ...OPENCODE_SLASH_COMMANDS.slice(0, 1)],
+      },
+      act: typeInto('/'),
+      shows: showsEntries(5),
+    },
+    {
+      label: "n: OpenCode's under their heading, one with a long description",
+      message: {
+        type: 'patch',
+        protocol: PROTOCOL,
+        commands: [...CLIENT_SLASH_COMMANDS, ...OPENCODE_SLASH_COMMANDS],
+      },
+      act: typeInto('/'),
+      shows: async (page) => {
+        await showsEntries(7)(page);
+        await expect(page.getByRole('group')).toHaveCount(2);
+      },
+    },
+    {
+      label: 'filtered: /re finds the names that start with it, then those that contain it',
+      act: typeInto('/re'),
+      shows: showsEntries(2),
+    },
+    {
+      label: 'very large: 100 of OpenCode and a name of 200 characters, 100 shown',
+      message: {
+        type: 'patch',
+        protocol: PROTOCOL,
+        commands: [
+          ...CLIENT_SLASH_COMMANDS,
+          { name: 'n'.repeat(200), description: 'A long name', source: 'opencode' },
+          ...opencodeCommands(100),
+        ],
+      },
+      act: typeInto('/'),
+      shows: async (page) => {
+        await showsEntries(100)(page);
+        await showsStatus('more')(page);
+      },
+    },
+  ],
+};
+
 /**
  * The compact input toolbar (SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01, SPEC-CHAT-14; issues 202 and
  * 193): the pickers as an icon and a value, the usage with a cost of 0, a tiny and a large one, the
@@ -2739,4 +2842,5 @@ export const FIXTURES: Fixture[] = [
   pickers,
   toolbar,
   metrics,
+  slashCommands,
 ];

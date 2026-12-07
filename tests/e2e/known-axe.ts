@@ -140,9 +140,10 @@ export interface KnownFocusRing {
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
  * approval mode picker of the input toolbar (#81) and the `+` of the context chips next to it
- * (issue 168) take the first decision over: their ring lies outside the button, also on its toolbar
- * hover background while it is hovered or focused, next to Send on the input background (owner
- * decision, issue 202); so does Queue (issue 193). The other three themes reach 3:1 everywhere.
+ * (issue 168), and the `/` of the slash commands (issue 170), take the first decision over: their
+ * ring lies outside the button, also on its toolbar hover background while it is hovered or
+ * focused, next to Send on the input background (owner decision, issue 202); so does Queue (issue
+ * 193). The other three themes reach 3:1 everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
@@ -153,6 +154,7 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'chat.stop',
       'chat.approval-picker',
       'chat.context-add',
+      'chat.commands-button',
     ],
     ring: '#0078d4',
     against: '#313131',
@@ -348,6 +350,14 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.stop-icon',
     'chat.tool-icon',
     'chat.tool-status-icon',
+  ],
+  // The slash commands (SPEC-CHAT-08, #170): the `+` before the `/`, the icons of the list's entries.
+  'slash-commands': [
+    'chat.approval-chevron-icon',
+    'chat.approval-icon',
+    'chat.completion-option-icon',
+    'chat.context-add-icon',
+    'chat.status-icon',
   ],
   buttons: [
     'chat.approval-chevron-icon',

@@ -34,6 +34,8 @@ export type ChangeKind =
   | 'flags'
   /** Providers, models or credentials changed: the catalog of OpenCode has to be read again. */
   | 'catalog'
+  /** The commands of OpenCode changed (`command.updated`): the slash commands read them again (SPEC-CHAT-08). */
+  | 'commands'
   /** The context limits of the models changed (`SessionStore.setModelLimits`, SPEC-CHAT-14). */
   | 'models';
 

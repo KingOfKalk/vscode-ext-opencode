@@ -226,12 +226,15 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       // items it added to this chat editor itself (chat/contextGrants.ts, in editors.ts).
       const items = sentContextItems(raw.contextItems);
       if (!items) return undefined;
+      // SPEC-CHAT-08: OpenCode's command of a clashing name, chosen from the list; nothing else.
+      if (raw.slash !== undefined && raw.slash !== 'opencode') return undefined;
       return {
         type: 'send',
         sessionID: raw.sessionID,
         text: raw.text,
         ...(held === undefined ? {} : { held }),
         ...(items.length > 0 ? { contextItems: items } : {}),
+        ...(raw.slash === 'opencode' ? { slash: 'opencode' as const } : {}),
       };
     }
     case 'inputFocus':

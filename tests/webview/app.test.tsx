@@ -434,6 +434,9 @@ describe('chat editor webview', () => {
     // Only subagents work: Send, and Stop in the activity row.
     await host(init({ session: { ...init().session, subagents: 1 }, messages: [] }));
     check();
+    // The `/` of the slash commands (SPEC-CHAT-08), from a host that sends them.
+    await host(init({ commands: [{ name: 'new', source: 'client' }], messages: [] }));
+    check();
     // Two held messages (SPEC-CHAT-05, -07): Send queue now, Remove all, Edit and Remove; then a
     // send with a draft asks first: Send all and Remove held and send; its Cancel sends nothing.
     const held = {

@@ -5,6 +5,7 @@ import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
 import { MentionService } from './chat/mentionHost';
 import { ModelAgentCommands } from './chat/pickerCommands';
+import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
 import { COMMANDS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
@@ -164,6 +165,12 @@ export function activate(context: vscode.ExtensionContext): void {
     // SPEC-INST-08: nothing is approved while the server stops.
     paused: () => instance.manager.isStopping,
   });
+  // The slash commands of the chat editors and the reset of their answers (SPEC-CHAT-08, #170).
+  const slash = slashCommandSetup({
+    catalog: instance.commands,
+    state: workspaceState,
+    rootFolder: () => instance.rootFolder(),
+  });
   // The @-mentions of the input box (SPEC-CHAT-09, #169): the index of the workspace's files, the
   // finder of OpenCode past its cap and the subagents of the catalog; logs name counts only.
   const mentions = new MentionService({
@@ -189,6 +196,9 @@ export function activate(context: vscode.ExtensionContext): void {
     grants,
     tap: protocolLog,
     contextGrants: workspacePersistence(workspaceState, WORKSPACE_STATE.contextGrants, host.logger),
+    // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for before it runs (#170)
+    // and the answer kept per command and template as a digest; with the reset command.
+    commands: slash.commands,
     mentions: {
       search: (query, signal) => mentions.search(query, signal),
       // A picked file or folder goes through the checks of the `+` into this chat editor.
@@ -247,6 +257,7 @@ export function activate(context: vscode.ExtensionContext): void {
     sessions,
     mentions,
     chats,
+    slash.disposable,
     notifier,
     waitsThrottle,
     instance.store.onDidChange((change) => {

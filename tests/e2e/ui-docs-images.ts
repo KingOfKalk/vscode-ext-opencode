@@ -326,6 +326,13 @@ export const IMAGES: Shot[] = [
     height: 560,
   },
   {
+    name: 'slash-commands',
+    state: 'the slash commands: the list the `/` of the toolbar opened, Chat and OpenCode',
+    steps: states.SLASH_COMMANDS,
+    scope: 'chat.app',
+    height: 560,
+  },
+  {
     name: 'completion',
     state: 'the completion popup of fake sources: ten commands, the popup full',
     steps: states.COMPLETION,

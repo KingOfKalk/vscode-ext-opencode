@@ -19,6 +19,8 @@ const MAX_PAGES = 100;
 export type CreateSessionBody =
   operations['session.create']['requestBody']['content']['application/json'];
 export type PromptBody = operations['session.prompt']['requestBody']['content']['application/json'];
+export type CommandBody =
+  operations['session.command']['requestBody']['content']['application/json'];
 export type UpdateSessionBody =
   operations['session.update']['requestBody']['content']['application/json'];
 export type PermissionReplyBody =
@@ -535,6 +537,31 @@ export class ApiClient {
       `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(inboxID)}`,
       { body: { delivery: 'steer' } },
     );
+  }
+
+  /**
+   * `GET /api/command?location[directory]=…` (SPEC-CHAT-08, F5): the commands of the location as
+   * `{name, description?}`, nothing else (no source, no template). Empty until the catalog of the
+   * location has loaded (the first call starts that; `command.updated` announces it).
+   */
+  async commands(directory: string, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      dataOf(
+        await this.request('GET', '/api/command', {
+          query: { 'location[directory]': directory },
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/command` `{name, text, files?, agents?, delivery?}` (SPEC-CHAT-08,
+   * F4): OpenCode renders the command's template with `text` as its arguments and sends it like a
+   * prompt; 204 without a body. An unknown name is 404 `CommandNotFoundError`. Never retried.
+   */
+  async command(sessionID: string, body: CommandBody): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/command`, { body });
   }
 
   /** `POST /api/session/{sessionID}/interrupt`. */
