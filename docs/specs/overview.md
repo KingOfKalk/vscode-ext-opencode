@@ -162,7 +162,7 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | |
 | `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | |
-| `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles`; ignores `.gitignore` (SPEC-CHAT-09) |
+| `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles`, an index of at most 50,000 files; the finder beyond it. It ignores `.gitignore`, `files.exclude` and hidden files, so the extension filters its entries (SPEC-CHAT-09) |
 | SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database |
 | `[EXPERIMENTAL]` `experimental.todo` config key | Todo tool | CHAT, CFG | Set via `OPENCODE_CONFIG_CONTENT` |
 | `[EXPERIMENTAL]` `/api/experimental/session/stats`, `/export`, `/import` | Could requirements only | | Not used in v1 |

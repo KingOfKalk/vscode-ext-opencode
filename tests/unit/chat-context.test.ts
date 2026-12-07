@@ -30,6 +30,8 @@ interface FakeFile {
   /** The bytes of the names of a folder's entries (default: 10 a name). */
   names?: number;
   unsaved?: string;
+  /** Where a link at this path leads (an absolute path in the workspace folder; #169). */
+  target?: string;
   /** The text of its document (saved); undefined: it cannot be read as text. */
   text?: string;
 }
@@ -49,7 +51,15 @@ function host(
     check: (path, kind) => {
       checks.push(path);
       const file = files[path];
-      return Promise.resolve(file?.kind === kind ? path : undefined);
+      if (file?.kind !== kind) return Promise.resolve(undefined);
+      const target = file.target ?? path;
+      const relative = (each: string) => each.slice(ROOT.length + 1);
+      return Promise.resolve({
+        path,
+        relative: relative(path),
+        target,
+        targetRelative: relative(target),
+      });
     },
     size: (path) => {
       const file = files[path];
@@ -281,6 +291,58 @@ describe('contextItemFor (adding a chip)', () => {
         host(files),
       ),
     ).toEqual({ ok: false, error: 'a.bin cannot be read as text.' });
+  });
+
+  it('refuses a path in a .git folder, or behind a link to one (#169), in any case', async () => {
+    const files: Record<string, FakeFile> = {
+      [`${ROOT}/.git/config`]: { kind: 'file', size: 10 },
+      [`${ROOT}/.GIT/config`]: { kind: 'file', size: 10 },
+      [`${ROOT}/.git`]: { kind: 'folder', entries: 3 },
+      [`${ROOT}/cfg/config`]: { kind: 'file', size: 10, target: `${ROOT}/.git/config` },
+      [`${ROOT}/cfg`]: { kind: 'folder', entries: 3, target: `${ROOT}/.git` },
+      [`${ROOT}/a/.git/HEAD`]: { kind: 'file', size: 10 },
+      [`${ROOT}/.gitignore`]: { kind: 'file', size: 10 },
+      [`${ROOT}/.github/x.yml`]: { kind: 'file', size: 10 },
+    };
+    const refused = (label: string) => ({
+      ok: false,
+      error: `${label} is in the .git folder of a repository. It is not sent to OpenCode.`,
+    });
+    const fake = host(files);
+    for (const [path, kind, label] of [
+      ['.git/config', 'file', '.git/config'],
+      ['.GIT/config', 'file', '.GIT/config'],
+      ['.git', 'folder', '.git/'],
+      ['cfg/config', 'file', 'cfg/config'],
+      ['cfg', 'folder', 'cfg/'],
+      ['a/.git/HEAD', 'file', 'a/.git/HEAD'],
+    ] as const) {
+      expect(await contextItemFor({ kind, path: `${ROOT}/${path}` }, fake)).toEqual(refused(label));
+    }
+    // Names that only start like it are files like any other.
+    expect((await contextItemFor({ kind: 'file', path: `${ROOT}/.gitignore` }, fake)).ok).toBe(
+      true,
+    );
+    expect((await contextItemFor({ kind: 'file', path: `${ROOT}/.github/x.yml` }, fake)).ok).toBe(
+      true,
+    );
+    // And at send, for an item added before.
+    expect(await prepareContext('x', [item('cfg/config')], fake, { inline: true })).toEqual(
+      refused('cfg/config'),
+    );
+  });
+
+  it('names the target of a link in the path, so the ignore badge can judge it (#169)', async () => {
+    const fake = host({
+      [`${ROOT}/notes.txt`]: { kind: 'file', size: 10, target: `${ROOT}/.env` },
+      [`${ROOT}/plain.txt`]: { kind: 'file', size: 10 },
+    });
+    const linked = await contextItemFor({ kind: 'file', path: `${ROOT}/notes.txt` }, fake);
+    expect(linked).toMatchObject({ ok: true, target: `${ROOT}/.env` });
+    // The chip is the link's, as the user named it.
+    expect(linked.ok && linked.item).toMatchObject({ kind: 'file', label: 'notes.txt' });
+    const plain = await contextItemFor({ kind: 'file', path: `${ROOT}/plain.txt` }, fake);
+    expect(plain.ok && 'target' in plain).toBe(false);
   });
 
   it('never reads the document of a path the resolver refused', async () => {

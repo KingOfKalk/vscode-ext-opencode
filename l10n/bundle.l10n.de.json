@@ -426,6 +426,7 @@
   "The input box is empty.": "Das Eingabefeld ist leer.",
   "Context items cannot be sent from here.": "Kontextelemente können von hier aus nicht gesendet werden.",
   "{0} is no file or folder in the workspace. Only those can be sent to OpenCode.": "{0} ist keine Datei und kein Ordner im Arbeitsbereich. Nur diese können an OpenCode gesendet werden.",
+  "{0} is in the .git folder of a repository. It is not sent to OpenCode.": "{0} liegt im .git-Ordner eines Repositorys. Es wird nicht an OpenCode gesendet.",
   "{0} is larger than {1} MB. Send some lines of it instead.": "{0} ist größer als {1} MB. Senden Sie stattdessen einige Zeilen daraus.",
   "{0} has more than {1} entries. Send a folder inside it instead.": "{0} hat mehr als {1} Einträge. Senden Sie stattdessen einen Ordner darin.",
   "The files of this message are larger than {0} MB together. Remove some of them.": "Die Dateien dieser Nachricht sind zusammen größer als {0} MB. Entfernen Sie einige davon.",
@@ -512,5 +513,8 @@
   "The workspace has no files to add.": "Der Arbeitsbereich hat keine Dateien zum Hinzufügen.",
   "Arrow keys move between the items; Delete removes one.": "Pfeiltasten wechseln zwischen den Elementen; Entf entfernt eines.",
   "{0} is larger than {1} MB and not open in an editor. Open it to send lines of it.": "{0} ist größer als {1} MB und in keinem Editor geöffnet. Öffnen Sie die Datei, um Zeilen daraus zu senden.",
-  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden."
+  "The model and the agent cannot be changed in the chat of a subagent.": "Modell und Agent können im Chat eines Subagenten nicht geändert werden.",
+  "Mentions": "Erwähnungen",
+  "Files and folders": "Dateien und Ordner",
+  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Wird mit der Nachricht gespeichert. OpenCode ruft den Subagenten nicht auf; das Modell liest den @Namen in Ihrem Text."
 }

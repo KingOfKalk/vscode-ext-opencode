@@ -5,6 +5,7 @@ import {
   capText,
   codePoints,
   escapeHidden,
+  hasHidden,
   NOTIFY_LENGTH,
   notifyText,
   safeType,
@@ -73,5 +74,34 @@ describe('safeType', () => {
     expect(safeType('two\nlines')).toBe('Error');
     expect(safeType(42)).toBe('Error');
     expect(safeType(undefined)).toBe('Error');
+  });
+});
+
+describe('hasHidden (#169)', () => {
+  it('finds one hidden character anywhere: control, bidi, zero-width, BOM, a Unicode tag, a lone surrogate', () => {
+    for (const char of [
+      '\u0000',
+      '\t',
+      '\n',
+      '\u007F',
+      '\u0085',
+      '\u200B',
+      '\u200D',
+      '\u202E',
+      '\u2066',
+      '\u2028',
+      '\uFEFF',
+      String.fromCodePoint(0xe0041),
+      '\uD800',
+    ]) {
+      expect(hasHidden(`a${char}b`)).toBe(true);
+    }
+  });
+
+  it('0, 1 and very many plain characters have none', () => {
+    expect(hasHidden('')).toBe(false);
+    expect(hasHidden('a')).toBe(false);
+    expect(hasHidden('src/Übersicht 数据 😀.ts'.repeat(10_000))).toBe(false);
+    expect(hasHidden(`${'a'.repeat(100_000)}\u202E`)).toBe(true);
   });
 });

@@ -250,6 +250,24 @@ describe('the key order of the input box (keys.ts)', () => {
     expect(inputKey(press('ArrowDown', open))).toEqual({ kind: 'recall' });
   });
 
+  it('2: Enter while the entries load does nothing: no send, no accept (#169); then it accepts', () => {
+    for (const popup of ['open', 'active'] as const) {
+      expect(inputKey(press('Enter', { popup, loading: true })), popup).toEqual({ kind: 'wait' });
+    }
+    // Tab, Escape and the moves keep their meaning; Shift+Enter is still a newline.
+    expect(inputKey(press('Tab', { popup: 'active', loading: true }))).toEqual({ kind: 'accept' });
+    expect(inputKey(press('Escape', { popup: 'open', loading: true }))).toEqual({ kind: 'close' });
+    expect(inputKey(press('Enter', { popup: 'open', loading: true, shiftKey: true }))).toEqual({
+      kind: 'default',
+    });
+    // Ready: Enter accepts the active entry, or sends when nothing matched.
+    expect(inputKey(press('Enter', { popup: 'active', loading: false }))).toEqual({
+      kind: 'accept',
+    });
+    expect(inputKey(press('Enter', { popup: 'open', loading: false }))).toEqual({ kind: 'send' });
+    expect(inputKey(press('Enter', { popup: 'closed', loading: true }))).toEqual({ kind: 'send' });
+  });
+
   it('2: with a modifier the popup takes nothing: Shift+Tab goes back, Shift+Enter is a newline', () => {
     const active = { popup: 'active' as const };
     expect(inputKey(press('Tab', { ...active, shiftKey: true }))).toEqual({ kind: 'default' });

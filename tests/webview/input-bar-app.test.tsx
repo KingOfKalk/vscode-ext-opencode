@@ -132,7 +132,10 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
 
   describe('the release: no source, no popup', () => {
     it('`/` and `@` stay text; the text area stays a text box; the keys are as before', async () => {
-      await open([], false);
+      // An older host: no strings for the @-mentions (#169), so `@` opens nothing either.
+      stop = start(api, root);
+      await host({ ...init(), strings: { ...strings, mentions: undefined } });
+      field().focus();
       await type('/');
       expect(popup()).toBeNull();
       await type('@src');
@@ -518,7 +521,11 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       await type('see @pending');
       expect(options()).toHaveLength(3);
       expect(status()).toBeNull();
+      // Enter waits for the newer entries (issue 169); Tab accepts the shown one.
       expect(await press('Enter')).toBe(false);
+      expect(field().value).toBe('see @pending');
+      expect(forwarded).toEqual([]);
+      expect(await press('Tab')).toBe(false);
       expect(field().value).toBe('see @src/a.ts ');
       await type('see @pending0');
       expect(options()).toHaveLength(0);
