@@ -2,13 +2,15 @@
 // decisions 3, 11 and 12 of #16) through the extension's planner against the released OpenCode
 // binaries and the mock LLM: the targets, the pre-checks on real turn diffs (also while a revert
 // is staged), stage, clear and commit, a revert another client made, the commit before a send and
-// before a compaction, a change between two turns, and a file changed and changed back in a turn.
+// before a compaction, a change between two turns, a file changed and changed back in a turn, a
+// file the user saved while a shell call ran (C1b of #247), and CRLF files under `text=auto` (C2).
 // OpenCode's snapshots need Git: the tests start OpenCode in a fresh repository.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type FileNow, isClean, RevertPlanner, type RevertFiles } from '../../src/review/revert';
+import { SaveRecorder } from '../../src/review/saves';
 import { cleanUp, type Sandbox } from './harness';
 import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
 import { closeStacks, connect, idle, newSession, type Setup, until } from './stack';
@@ -211,9 +213,16 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     await until('the history is back', () => planner.isTarget(id, t2), 30_000);
     expect(isClean(await planner.checkUndo(id))).toBe(true);
 
-    // A message from the chat editor: the revert is made final first, then the message goes.
-    expect(await setup.actions.send(id, 'NEXT after the revert')).toEqual({ ok: true });
+    // A message from the chat editor: the revert is made final first, then the message goes,
+    // queued (the commit may wake the session, U1); a queued prompt to an idle session runs (P7).
+    expect(await setup.actions.send(id, 'NEXT after the revert')).toEqual({
+      ok: true,
+      queued: true,
+    });
     await until('committed', () => store.session(id)?.revert === undefined);
+    await until('the queued message ran', () =>
+      planner.targets(id).some((target) => target.text.includes('NEXT after the revert')),
+    );
     await until('the reverted turn is gone', () => !planner.isTarget(id, t2));
     expect(planner.isTarget(id, t1)).toBe(true);
     expect(read(setup, 'one.txt')).toBe('one\n');
@@ -309,5 +318,74 @@ describe.each(TARGETS)('OpenCode $version: revert and undo revert', ({ binary, v
     expect(store.session(id2)?.revert).toBeUndefined();
     await until('the reverted turn is gone', () => !planner.isTarget(id2, u2));
     expect(read(setup, 'u2.txt')).toBeNull();
+  });
+
+  it('names a file the user saved while a shell call ran, which the step snapshot took in (C1b of #247)', async () => {
+    const setup = await connect(binary, version, {
+      beforeStart: (sandbox) => {
+        repo(sandbox);
+        writeFileSync(join(sandbox.work, 'notes.txt'), 'notes\n');
+      },
+    });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    // The host's record of the saves in VS Code (`onDidSaveTextDocument`), fed by hand here.
+    const saves = new SaveRecorder({
+      store,
+      root: (directory) => filesOf(setup).root(directory),
+      inWorkspace: () => true,
+      log: { debug: () => {} },
+    });
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'S1', [
+      { name: 'write', args: { path: 'one.txt', content: 'one\n' } },
+      { name: 'shell', args: { command: 'touch started.flag && sleep 4' } },
+    ]);
+    const item = await setup.connection.client?.prompt(id, { text: 'S1 a file and a slow shell' });
+    const t1 = (item as { id?: unknown } | undefined)?.id;
+    if (typeof t1 !== 'string') throw new Error('no user message');
+    await until('the shell call runs', () => existsSync(join(setup.sandbox.work, 'started.flag')));
+    writeFileSync(join(setup.sandbox.work, 'notes.txt'), 'my notes during the shell call\n');
+    await saves.saved(join(setup.sandbox.work, 'notes.txt'));
+    await until('the turn ended', ended(setup, id, t1), 30_000);
+    // The step snapshot took the save in as the agent's "after": the disk matches it.
+    const diff = (await setup.connection.client?.sessionDiff(id, { from: t1 })) ?? [];
+    expect(diff.map((entry) => (entry as { file?: unknown }).file)).toContain('notes.txt');
+    const check = await planner.checkRevert(id, t1);
+    expect(check.changed).toEqual(['notes.txt']);
+    expect(isClean(check)).toBe(false);
+    // A save after the turn ended is not the turn's.
+    await saves.saved(join(setup.sandbox.work, 'one.txt'));
+    expect([...(store.reviewTurn(id, t1)?.saved ?? [])]).toEqual(['notes.txt']);
+  });
+
+  it('a CRLF file under `* text=auto` (snapshots in LF) is not named; a real change in it is (C2 of #247)', async () => {
+    const setup = await connect(binary, version, {
+      beforeStart: (sandbox) => {
+        git(sandbox.work, 'init', '-q', '-b', 'main');
+        writeFileSync(join(sandbox.work, '.gitattributes'), '* text=auto\n');
+        writeFileSync(join(sandbox.work, 'crlf.txt'), 'one\r\ntwo\r\n');
+        git(sandbox.work, 'add', '-A');
+        git(sandbox.work, 'commit', '-qm', 'init');
+      },
+    });
+    const { store } = setup;
+    const planner = plannerOf(setup);
+    const id = await newSession(setup);
+    store.registerOpenSessions(() => [id]);
+    toolTurn(setup, 'C1', [
+      { name: 'edit', args: { path: 'crlf.txt', oldString: 'two', newString: 'deux' } },
+    ]);
+    const t1 = await send(setup, id, 'C1 edit');
+    expect(read(setup, 'crlf.txt')).toBe('one\r\ndeux\r\n');
+    expect(await planner.checkRevert(id, t1)).toEqual({
+      changed: [],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+    writeFileSync(join(setup.sandbox.work, 'crlf.txt'), 'one\r\nmine\r\n');
+    expect((await planner.checkRevert(id, t1)).changed).toEqual(['crlf.txt']);
   });
 });

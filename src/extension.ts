@@ -21,6 +21,7 @@ import { Notifier } from './notify/notifier';
 import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { RevertActions, workspaceFiles } from './review/revertCommands';
+import { SaveRecorder } from './review/saves';
 import { ReviewStates } from './review/states';
 import {
   registerSessionCommands,
@@ -87,11 +88,27 @@ export function activate(context: vscode.ExtensionContext): void {
   // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07): the pre-checks
   // compare the files of the turns at stake with the turn diffs (FR-CHG-19); logs name session IDs
   // and counts, never a path.
+  const revertFiles = workspaceFiles();
+  // The files the user saves while a turn runs: a step's snapshot takes them in as the agent's
+  // (C1b), so the pre-check names them from this record.
+  const saves = new SaveRecorder({
+    store: instance.store,
+    root: (directory) => revertFiles.root(directory),
+    inWorkspace: (path) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path)) !== undefined,
+    log: instance.logger,
+  });
+  const onSave = (uri: vscode.Uri) => {
+    if (uri.scheme === 'file') void saves.saved(uri.fsPath);
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((document) => onSave(document.uri)),
+    vscode.workspace.onDidSaveNotebookDocument((notebook) => onSave(notebook.uri)),
+  );
   const revert = new RevertActions(
     new RevertPlanner({
       store: instance.store,
       client: connectedClient,
-      files: workspaceFiles(),
+      files: revertFiles,
       log: instance.logger,
     }),
     instance.logger,

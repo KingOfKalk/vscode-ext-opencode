@@ -101,6 +101,8 @@ interface World {
   starts: string[];
   /** The Git root lookup fails (a file system error). */
   rootFails?: boolean;
+  /** The files the user saved in VS Code while a turn ran (`saves.ts`), by the turn's ID. */
+  saved?: Map<string, { saved: string[]; more?: number }>;
 }
 
 function worldOf(turns: readonly TurnSpec[] = []): World {
@@ -150,7 +152,14 @@ function setup(world: World) {
       messages: (sessionID) => (sessionID === SID ? world.messages : []),
       treeBusy: () => world.busy,
       snapshots: () => world.snapshots,
-      reviewTurns: () => world.starts.map((start) => ({ id: start })),
+      reviewTurns: () => [
+        ...world.starts.filter((start) => !world.saved?.has(start)).map((start) => ({ id: start })),
+        ...[...(world.saved ?? [])].map(([start, { saved, more }]) => ({
+          id: start,
+          saved: new Set(saved),
+          ...(more === undefined ? {} : { savedMore: more }),
+        })),
+      ],
       // As the store does: the answer's revert at once.
       applyStagedRevert: (_sessionID, staged) => {
         const revert = parseRevert(staged);
@@ -553,9 +562,13 @@ describe('the pre-check of a revert (FR-CHG-19)', () => {
     const world = worldOf([{ files: ['a.ts', 'b.ts'] }]);
     world.diffs.set(turn(0), [change('a.ts'), change('b.ts')]);
     world.root = undefined;
-    const { planner } = setup(world);
+    const { planner, log } = setup(world);
     const none = { changed: [], unchecked: ['a.ts', 'b.ts'], notRestored: [], snapshotsOff: false };
     expect(await planner.checkRevert(SID, turn(0))).toEqual(none);
+    // The files OpenCode does not restore are not looked for then: the log says so.
+    expect(log.debug).toHaveBeenCalledWith(
+      `No Git root for the pre-check of session ${SID}: no file is compared, and files OpenCode does not restore are not looked for`,
+    );
     // P5: a session without a folder; a lookup that fails.
     delete world.record.directory;
     expect(await planner.checkRevert(SID, turn(0))).toEqual(none);
@@ -596,6 +609,144 @@ describe('the pre-check of a revert (FR-CHG-19)', () => {
   it('returns an empty check for an unknown session', async () => {
     const { planner } = setup(worldOf());
     expect(isClean(await planner.checkRevert('ses_unknown', 'msg_x'))).toBe(true);
+  });
+});
+
+describe('the files the user saved while a turn ran (FR-CHG-19, C1b of the verification of #247)', () => {
+  /** A turn whose diff lists `files`, each on disk as the agent's "after" (the step's snapshot). */
+  function saving(turns: number, files: (index: number) => string[]): World {
+    const world = worldOf(Array.from({ length: turns }, (_, index) => ({ files: files(index) })));
+    for (let index = 0; index < turns; index++) {
+      world.diffs.set(
+        turn(index),
+        files(index).map((path) => change(path)),
+      );
+      for (const path of files(index)) world.disk.set(path, text('new\n'));
+    }
+    world.saved = new Map();
+    return world;
+  }
+
+  it('finds nothing without a save (0)', async () => {
+    const world = saving(1, () => ['one.txt', 'notes.txt']);
+    world.saved?.set(turn(0), { saved: [] });
+    const { planner } = setup(world);
+    expect(isClean(await planner.checkRevert(SID, turn(0)))).toBe(true);
+  });
+
+  it('names a file saved while a tool call ran, which the step snapshot took in as the agent’s (1)', async () => {
+    // C1b: the diff lists notes.txt with the user's text as "after", and the disk has it.
+    const world = saving(1, () => ['one.txt', 'notes.txt']);
+    world.saved?.set(turn(0), { saved: ['notes.txt'] });
+    const { planner } = setup(world);
+    const check = await planner.checkRevert(SID, turn(0));
+    expect(check).toEqual({
+      changed: ['notes.txt'],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+    expect(isClean(check)).toBe(false);
+  });
+
+  it('names the saves of the reverted turns only, and only files the revert restores (n)', async () => {
+    const world = saving(3, (index) =>
+      Array.from({ length: 10 }, (_, i) => `t${String(index)}/f${String(i)}.ts`),
+    );
+    for (let index = 0; index < 3; index++) {
+      world.saved?.set(turn(index), {
+        saved: [`t${String(index)}/f0.ts`, `t${String(index)}/f1.ts`, 'untouched.txt'],
+      });
+    }
+    const { planner } = setup(world);
+    // A revert to turn 1: the saves of turn 0 are not at stake; untouched.txt is not restored.
+    const check = await planner.checkRevert(SID, turn(1));
+    expect(check.changed).toEqual(['t1/f0.ts', 't1/f1.ts', 't2/f0.ts', 't2/f1.ts']);
+    expect(check.unchecked).toEqual([]);
+  });
+
+  it('names 1,000 saved files (very large)', async () => {
+    const files = Array.from({ length: 1_000 }, (_, i) => `f${String(i).padStart(4, '0')}.ts`);
+    const world = saving(1, () => files);
+    world.saved?.set(turn(0), { saved: files });
+    const { planner } = setup(world);
+    expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(files);
+  });
+
+  it('cannot compare the other files at stake when a turn had more saves than it kept', async () => {
+    const world = saving(2, (index) => [`a${String(index)}.ts`, `b${String(index)}.ts`]);
+    world.saved?.set(turn(1), { saved: ['a1.ts'], more: 1 });
+    const { planner } = setup(world);
+    const check = await planner.checkRevert(SID, turn(0));
+    expect(check.changed).toEqual(['a1.ts']);
+    expect(check.unchecked).toEqual(['a0.ts', 'b0.ts', 'b1.ts']);
+  });
+
+  it('names a save of a turn the extension saw only in the middle (not named yet)', async () => {
+    const world = saving(1, () => ['notes.txt']);
+    world.saved?.set('', { saved: ['notes.txt'] });
+    const { planner } = setup(world);
+    expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['notes.txt']);
+  });
+
+  it('does not count a save for Undo revert: it puts back the turn’s "after", the user’s save', async () => {
+    const world = saving(1, () => ['notes.txt']);
+    world.saved?.set(turn(0), { saved: ['notes.txt'] });
+    stage(world, turn(0), [change('notes.txt')]);
+    world.disk.set('notes.txt', text('old\n'));
+    const { planner } = setup(world);
+    expect(isClean(await planner.checkUndo(SID))).toBe(true);
+  });
+});
+
+describe('CRLF line ends (C2 of the verification of #247)', () => {
+  it('does not name a CRLF file whose snapshot has LF (`.gitattributes` text), nor the other way', async () => {
+    const world = worldOf([{ files: ['crlf.txt', 'lf.txt', 'mixed.txt'] }]);
+    world.diffs.set(turn(0), [
+      {
+        file: 'crlf.txt',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: patch('crlf.txt', ['one', 'two'], ['one', 'deux']),
+      },
+      {
+        file: 'lf.txt',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: patch('lf.txt', ['one\r', 'two\r'], ['one\r', 'deux\r']),
+      },
+      change('mixed.txt'),
+    ]);
+    world.disk.set('crlf.txt', text('one\r\ndeux\r\n'));
+    world.disk.set('lf.txt', text('one\ndeux\n'));
+    world.disk.set('mixed.txt', text('new\r\n'));
+    const { planner } = setup(world);
+    expect(await planner.checkRevert(SID, turn(0))).toEqual({
+      changed: [],
+      unchecked: [],
+      notRestored: [],
+      snapshotsOff: false,
+    });
+  });
+
+  it('still names a real change in a CRLF file, and unsaved changes in one', async () => {
+    const world = worldOf([{ files: ['a.txt', 'b.txt'] }]);
+    world.diffs.set(turn(0), [
+      {
+        file: 'a.txt',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: patch('a.txt', ['one', 'two'], ['one', 'deux']),
+      },
+      change('b.txt'),
+    ]);
+    world.disk.set('a.txt', text('one\r\nmine\r\n'));
+    world.disk.set('b.txt', text('new\r\n', true));
+    const { planner } = setup(world);
+    expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['a.txt', 'b.txt']);
   });
 });
 

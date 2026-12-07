@@ -760,13 +760,39 @@ describe('ChatActionRunner', () => {
       expect(calls).toEqual([['prompt', 'ses_a', { text: 'next' }]]);
     });
 
-    it('commits the revert, then sends the message', async () => {
+    it('commits the revert, then queues the message: the commit may wake the session', async () => {
       staged();
-      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true });
+      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true, queued: true });
       expect(calls).toEqual([
         ['revertCommit', 'ses_a'],
-        ['prompt', 'ses_a', { text: 'next' }],
+        ['prompt', 'ses_a', { text: 'next', delivery: 'queue' }],
       ]);
+    });
+
+    it('queues the message when the wake-up after the commit arrives after its answer (U1, #41)', async () => {
+      staged();
+      const base = client;
+      if (!base) throw new Error('no client');
+      client = {
+        ...base,
+        revertCommit: (sessionID) => {
+          calls.push(['revertCommit', sessionID]);
+          // The stream lags behind the API: the wake-up comes after the 204.
+          setTimeout(working, 0);
+          return Promise.resolve();
+        },
+      };
+      const outcome = actions.send('ses_a', 'next');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await outcome).toEqual({ ok: true, queued: true });
+      expect(calls.at(-1)).toEqual(['prompt', 'ses_a', { text: 'next', delivery: 'queue' }]);
+    });
+
+    it('queues the message after "Remove held and send" committed a revert', async () => {
+      held(2);
+      staged();
+      expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true, queued: true });
+      expect(calls.at(-1)).toEqual(['prompt', 'ses_a', { text: 'next', delivery: 'queue' }]);
     });
 
     it.each([1, 3, 30])('commits it before "Send queue now" steers %i held', async (n) => {
@@ -792,7 +818,7 @@ describe('ChatActionRunner', () => {
     it('commits it before "Remove held and send" removes the held ones', async () => {
       held(2);
       staged();
-      expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true });
+      expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true, queued: true });
       expect(calls.map(([name]) => name)).toEqual([
         'revertCommit',
         'cancelInbox',

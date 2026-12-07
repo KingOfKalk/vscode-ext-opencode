@@ -313,11 +313,12 @@ export class ChatActionRunner {
         };
       }
       // A staged revert becomes final first (decision 12 of #16), before held messages are
-      // removed: a commit that fails leaves them where they are. Whether the session works is read
-      // after it: the commit may wake the session.
-      const refused = await this.commitRevert(client, sessionID);
-      if (refused) return refused;
-      const busy = store.serverStatus(sessionID) !== 'idle';
+      // removed: a commit that fails leaves them where they are. After a commit the message is
+      // queued: the commit may wake the session (a waiting subagent result goes on), and the
+      // stream tells it only after the answer (#41, U1); a queued prompt to an idle session runs.
+      const commit = await this.commitRevert(client, sessionID);
+      if (commit.refused) return commit.refused;
+      const busy = commit.committed || store.serverStatus(sessionID) !== 'idle';
       if (waiting.length > 0 && held === 'remove') {
         const failed = await this.removeAll(
           client,
@@ -346,30 +347,34 @@ export class ChatActionRunner {
    * SPEC-CHG-07, decision 12 of #16: a staged revert becomes final before anything is sent from
    * the chat editor. A prompt makes it final by itself (P7), but held messages steered after a Stop
    * run with the revert still staged, and the model would see the reverted messages; so the
-   * extension makes it final first, for prompts, commands, held messages and a compaction alike. Nothing to do
-   * while the session works (OpenCode refuses a revert then) or without a staged revert. Undefined:
-   * go on; else the outcome that stops the send.
+   * extension makes it final first, for prompts, commands, held messages and a compaction alike.
+   * Nothing to do while the session works (OpenCode refuses a revert then) or without a staged
+   * revert. `refused`: the outcome that stops the send; `committed`: a commit happened.
    */
   private async commitRevert(
     client: ActionClient,
     sessionID: string,
-  ): Promise<ActionOutcome | undefined> {
+  ): Promise<{ refused?: ActionOutcome; committed: boolean }> {
     const { t, store, log } = this.deps;
-    if (store.session(sessionID)?.revert === undefined || !client.revertCommit) return undefined;
-    if (store.serverStatus(sessionID) !== 'idle') return undefined;
+    const none = { committed: false };
+    if (store.session(sessionID)?.revert === undefined || !client.revertCommit) return none;
+    if (store.serverStatus(sessionID) !== 'idle') return none;
     try {
       await client.revertCommit(sessionID);
       log.debug(`Made the revert of session ${sessionID} final before a send`);
-      return undefined;
+      return { committed: true };
     } catch (error) {
       const { type, message } = describe(error);
       log.warn(`Making a revert final failed: ${safeType(type)}`);
       return {
-        ok: false,
-        error: t(
-          'The revert could not be made final, so nothing was sent. OpenCode reported: {0}',
-          notifyText(message),
-        ),
+        committed: false,
+        refused: {
+          ok: false,
+          error: t(
+            'The revert could not be made final, so nothing was sent. OpenCode reported: {0}',
+            notifyText(message),
+          ),
+        },
       };
     }
   }
@@ -702,7 +707,7 @@ export class ChatActionRunner {
       const first = this.held(sessionID)[0];
       if (!first) return { ok: false, error: t('There are no held messages.') };
       // A steered held message would run with a staged revert still staged (P7): final first.
-      const refused = await this.commitRevert(ready.client, sessionID);
+      const { refused } = await this.commitRevert(ready.client, sessionID);
       if (refused) return refused;
       // The user wants them now: a cancel still watching the session lets the execution run.
       this.cascade.endWatch(sessionID);
@@ -797,7 +802,7 @@ export class ChatActionRunner {
     if (!ready.ok) return ready.outcome;
     // A staged revert becomes final first, as before a send (decision 12 of #16): the summary
     // must not take in the reverted messages.
-    const refused = await this.commitRevert(ready.client, sessionID);
+    const { refused } = await this.commitRevert(ready.client, sessionID);
     if (refused) return refused;
     const idleBefore = store.session(sessionID)?.time.idle;
     // The compaction is wanted like a message: a cancel still watching lets it run.

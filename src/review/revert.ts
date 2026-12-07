@@ -19,7 +19,9 @@
 // file that cannot be compared is named too: its sides cannot be rebuilt (binary, past OpenCode's
 // 10 MB cap, not UTF-8), its turn's diff was not read, the steps changed it but the diff does not
 // list it (changed and changed back), a staged revert restored it but no diff read lists it, or no
-// Git root was found. Logs name session IDs and counts, never a path or a text.
+// Git root was found. A file the user saved in VS Code while a reverted turn ran is named as
+// changed (`saves.ts`): a step's snapshot takes such a save in as the agent's. Line ends alone
+// (CRLF against LF) are no change. Logs name session IDs and counts, never a path or a text.
 import { createHash } from 'node:crypto';
 import * as nodePath from 'node:path';
 import type { DiffQuery } from '../api/client';
@@ -35,6 +37,7 @@ import {
   subagentChild,
   turnsOf,
 } from '../store/model';
+import { isUnnamed } from '../store/state';
 import { parsePatch, sides } from './patch';
 
 /** A modal names at most this many files per list, then "and N more" (SPEC-CHG-07). */
@@ -73,8 +76,13 @@ export interface RevertStore {
   messages(sessionID: string): readonly Message[];
   treeBusy(id: string): boolean;
   snapshots(sessionID: string): boolean | undefined;
-  /** The turns the events since the connection named (the review index): where each starts. */
-  reviewTurns(sessionID: string): readonly { id: string }[];
+  /**
+   * The turns the events since the connection named (the review index): where each starts, and
+   * the files the user saved in VS Code while it ran (`saves.ts`), at most `MAX_SAVED_PATHS`.
+   */
+  reviewTurns(
+    sessionID: string,
+  ): readonly { id: string; saved?: ReadonlySet<string>; savedMore?: number }[];
   /**
    * The answer of `revert/stage` (the `Session.Revert`): the revert at once, so a second `/undo`
    * right after sees the new boundary before `session.revert.staged` arrives.
@@ -192,15 +200,24 @@ export function fileSides(diff: FileDiff): TurnFile {
  * One side of a file as a pre-check keeps it: a digest of its text, `null` for no file, or not
  * known. 100 turns with patches of up to 10 MB each would not fit in memory as texts.
  */
-type Digest = { known: true; hash: string | null } | { known: false };
+type Digest =
+  /** `lf`: the digest with CRLF turned into LF, for a text that has CR (C2). */
+  { known: true; hash: string | null; lf?: string } | { known: false };
 
 const UNKNOWN_DIGEST: Digest = { known: false };
 
 const hashOf = (text: string) => createHash('sha256').update(text, 'utf8').digest('base64');
 
+/** The text with every CRLF turned into LF. */
+const toLf = (text: string) => text.replace(/\r\n/g, '\n');
+
 function digestOf(side: Side): Digest {
   if (!side.known) return UNKNOWN_DIGEST;
-  return { known: true, hash: side.text === null ? null : hashOf(side.text) };
+  if (side.text === null) return { known: true, hash: null };
+  const hash = hashOf(side.text);
+  return side.text.includes('\r')
+    ? { known: true, hash, lf: hashOf(toLf(side.text)) }
+    : { known: true, hash };
 }
 
 const digestsOf = (file: TurnFile) => ({
@@ -222,7 +239,11 @@ function same(now: FileNow, expected: Digest): boolean | undefined {
   if (expected.hash === null) return now.state === 'missing';
   if (now.state === 'missing') return false;
   if (now.state === 'link') return hashOf(now.target) === expected.hash;
-  return hashOf(now.text) === expected.hash;
+  if (hashOf(now.text) === expected.hash) return true;
+  // Line ends only (C2): with `.gitattributes` `text`, `text=auto` or `eol`, OpenCode's snapshot
+  // keeps LF while the disk has CRLF (or the other way); a change of line ends alone is no change.
+  const lf = expected.lf ?? expected.hash;
+  return (now.text.includes('\r') || expected.lf !== undefined) && hashOf(toLf(now.text)) === lf;
 }
 
 /** A turn of the history: its ID (the user message that started it), messages and step files. */
@@ -401,6 +422,26 @@ export class RevertPlanner {
   }
 
   /**
+   * The files the user saved in VS Code while one of `turns` ran (the review index, `saves.ts`),
+   * and whether a turn had more than it kept. A turn the extension saw only in the middle and has
+   * not named yet counts too: it is a recent one.
+   */
+  private saves(
+    sessionID: string,
+    turns: readonly HistoryTurn[],
+  ): { paths: Set<string>; more: boolean } {
+    const ids = new Set(turns.map((turn) => turn.id));
+    const paths = new Set<string>();
+    let more = false;
+    for (const indexed of this.deps.store.reviewTurns(sessionID)) {
+      if (!ids.has(indexed.id) && !isUnnamed(indexed.id)) continue;
+      for (const path of indexed.saved ?? []) paths.add(path);
+      if ((indexed.savedMore ?? 0) > 0) more = true;
+    }
+    return { paths, more };
+  }
+
+  /**
    * A pre-check. `target`: a revert to before it (or a move of the boundary to it); undefined:
    * Undo revert. The turns at stake are those from the earlier of the target and the staged
    * boundary on: a stage that moves the boundary starts from the snapshot before the first stage,
@@ -530,10 +571,29 @@ export class RevertPlanner {
     }
     const paths = [...expected.keys()];
     const changed = new Set(between);
+    // Files the user saved in VS Code while a reverted turn ran (`saves.ts`, C1b): a step's
+    // snapshot took such a save in as the agent's, so the disk matches the turn diff, and the
+    // revert would restore the file's old text. Each one the revert restores is named as changed;
+    // past the cap of a turn, every other file at stake cannot be compared. Undo revert puts back
+    // the turns' "after", which has the saves: they do not count for it.
+    if (target !== undefined) {
+      const atStake = new Set([...tracked, ...(revert?.files ?? []).map((file) => file.file)]);
+      const saves = this.saves(
+        sessionID,
+        turns.filter((turn) => reaches(turn, target)),
+      );
+      for (const path of saves.paths) if (atStake.has(path)) changed.add(path);
+      if (saves.more) {
+        for (const path of atStake) if (!changed.has(path)) unchecked.add(path);
+      }
+    }
     if (root === undefined) {
       // No Git root found for the session's folder: nothing can be read where OpenCode's paths
-      // start, so every file at stake is named as one that could not be compared.
-      log.debug(`No Git root for the pre-check of session ${sessionID}`);
+      // start, so every file at stake is named as one that could not be compared, and the files
+      // OpenCode does not restore are not looked for (their paths start there too).
+      log.debug(
+        `No Git root for the pre-check of session ${sessionID}: no file is compared, and files OpenCode does not restore are not looked for`,
+      );
       for (const path of paths) unchecked.add(path);
     } else {
       const base = root;

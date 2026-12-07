@@ -109,6 +109,14 @@ export interface IndexedTurn {
    * step may be another turn's (X3 of #228).
    */
   resynced?: true;
+  /**
+   * The files the user saved in VS Code while it ran (SPEC-CHG-07), relative to the Git root, at
+   * most `MAX_SAVED_PATHS`: a step's snapshot takes in such a save made while a tool runs, so the
+   * turn diff counts it as the agent's, and a revert would restore it without a word (C1b).
+   */
+  saved?: Set<string>;
+  /** How many more files the user saved past `MAX_SAVED_PATHS`. */
+  savedMore?: number;
 }
 
 /** The review index of one session: its turns, oldest first. */
@@ -148,6 +156,16 @@ function capTurns(index: ReviewIndex): void {
 export const MAX_INDEXED_PATHS = 2_000;
 /** A turn of the index keeps this many step IDs. */
 export const MAX_INDEXED_STEPS = 1_000;
+/** A turn of the index keeps this many files the user saved; `IndexedTurn.savedMore` counts the rest. */
+export const MAX_SAVED_PATHS = 1_000;
+
+/** Adds a file the user saved to a turn (`IndexedTurn.saved`), within `MAX_SAVED_PATHS`. */
+function addSaved(turn: IndexedTurn, path: string): void {
+  turn.saved ??= new Set();
+  if (turn.saved.has(path)) return;
+  if (turn.saved.size < MAX_SAVED_PATHS) turn.saved.add(path);
+  else turn.savedMore = (turn.savedMore ?? 0) + 1;
+}
 
 /** What changed, for the views: a batch of changes is reported once. */
 export interface StoreChange {
@@ -624,6 +642,24 @@ export class StoreState {
     this.rename(sessionID, turn, id);
   }
 
+  /** The turns that run now, one per session at most (the sessions' `current` turns still open). */
+  runningTurns(): { sessionID: string; turn: IndexedTurn }[] {
+    const running: { sessionID: string; turn: IndexedTurn }[] = [];
+    for (const [sessionID, index] of this.review) {
+      if (index.current?.open) running.push({ sessionID, turn: index.current });
+    }
+    return running;
+  }
+
+  /**
+   * The user saved a file while `turn` ran (SPEC-CHG-07): it is kept with the turn, also when the
+   * turn ended since the save (the save's Git root is looked up first). A turn the index no
+   * longer has (capped, merged into another) takes it all the same; nothing reads it then.
+   */
+  recordSave(turn: IndexedTurn, path: string): void {
+    addSaved(turn, path);
+  }
+
   /** Gives a turn another ID at its place in the index. */
   private renameInPlace(index: ReviewIndex, turn: IndexedTurn, id: string): void {
     const turns = [...index.turns];
@@ -647,6 +683,8 @@ export class StoreState {
       for (const step of turn.steps) {
         if (existing.steps.size < MAX_INDEXED_STEPS) existing.steps.add(step);
       }
+      for (const path of turn.saved ?? []) addSaved(existing, path);
+      if (turn.savedMore) existing.savedMore = (existing.savedMore ?? 0) + turn.savedMore;
       existing.open ||= turn.open;
       if (index.current === turn) index.current = existing;
     } else {
