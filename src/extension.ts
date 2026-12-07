@@ -217,7 +217,7 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
-    review: reviewModes,
+    reviewMode: reviewModes,
     pickers: instance.pickers,
     grants,
     tap: protocolLog,

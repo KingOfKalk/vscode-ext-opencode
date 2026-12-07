@@ -2949,7 +2949,7 @@ describe('ChatEditors', () => {
         logger: { debug, info: () => undefined, warn: () => undefined },
         openers,
         start,
-        review: {
+        reviewMode: {
           mode: (id) => modes.get(id) ?? 'perTask',
           intent: (id) => intents.get(id) ?? modes.get(id) ?? 'perTask',
           // `modes` holds the sessions with a mode of their own: the others follow the default.

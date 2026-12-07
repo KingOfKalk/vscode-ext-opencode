@@ -255,7 +255,7 @@ export interface ChatEditorDeps {
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
   /** The review modes (SPEC-CHG-11): the picker shows only with them. */
-  review?: ReviewControl;
+  reviewMode?: ReviewControl;
   /**
    * The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. The model list
    * of the page reads it again when it opens (`refresh`, #204).
@@ -663,7 +663,9 @@ export class ChatEditors implements vscode.Disposable {
       // A grant added or revoked: the button of the chat and of its parents counts it (#177).
       ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
       // The default review mode changed: sessions without a mode of their own follow it.
-      ...(deps.review?.onDidChange ? [deps.review.onDidChange(() => this.refreshAll())] : []),
+      ...(deps.reviewMode?.onDidChange
+        ? [deps.reviewMode.onDidChange(() => this.refreshAll())]
+        : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       // The agent list and the model names of the pickers and the header (SPEC-CFG-07).
@@ -1637,7 +1639,7 @@ export class ChatEditors implements vscode.Disposable {
    */
   private async setReviewMode(sessionID: unknown, args: unknown): Promise<void> {
     const chat = this.target(sessionID);
-    const { review, store } = this.deps;
+    const { reviewMode: review, store } = this.deps;
     if (!chat || !review || store.session(chat.sessionID) === undefined) {
       if (sessionID === undefined) {
         void vscode.window.showInformationMessage(
@@ -1880,8 +1882,8 @@ export class ChatEditors implements vscode.Disposable {
         ...(this.deps.approval
           ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
           : {}),
-        ...(this.deps.review
-          ? { review: (id: string) => this.deps.review?.mode(id) ?? 'perTask' }
+        ...(this.deps.reviewMode
+          ? { review: (id: string) => this.deps.reviewMode?.mode(id) ?? 'perTask' }
           : {}),
         ...(this.deps.pickers
           ? {
