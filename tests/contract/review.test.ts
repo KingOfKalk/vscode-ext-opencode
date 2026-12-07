@@ -256,3 +256,44 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
     }
   });
 });
+
+describe.each(TARGETS)('OpenCode $version: the watches of open editors', ({ binary, version }) => {
+  it('watchFile makes OpenCode report the agent’s write with the step that names it; unwatchFile ends it (SPEC-CHG-08, probes-review P10)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, connection, sandbox } = setup;
+    const changed: string[] = [];
+    const stepped: string[][] = [];
+    const subscription = store.onDidChange((change) => {
+      for (const { file, event } of change.filesystem) changed.push(`${event} ${file}`);
+      for (const { files } of change.stepped) stepped.push([...files]);
+    });
+    try {
+      const id = await newSession(setup);
+      const client = connection.client;
+      if (!client) throw new Error('not connected');
+      await client.watchFile(sandbox.work, 'a.txt');
+      // Watching again resets the expiry: no error.
+      await client.watchFile(sandbox.work, 'a.txt');
+      toolTurn(setup, 'WATCHED', [
+        { name: 'write', args: { path: 'a.txt', content: 'watched\n' } },
+      ]);
+      await send(setup, id, 'WATCHED write');
+      const file = join(sandbox.work, 'a.txt');
+      await until('OpenCode reported the write', () => changed.includes(`change ${file}`));
+      expect(stepped).toContainEqual(['a.txt']);
+
+      await client.unwatchFile(sandbox.work, 'a.txt');
+      const before = changed.length;
+      toolTurn(setup, 'UNWATCHED', [
+        { name: 'write', args: { path: 'a.txt', content: 'unwatched\n' } },
+      ]);
+      await send(setup, id, 'UNWATCHED write');
+      // The watcher reports in its own time (P10): a bounded wait, then nothing new.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(changed.slice(before)).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe('unwatched\n');
+    } finally {
+      subscription.dispose();
+    }
+  });
+});

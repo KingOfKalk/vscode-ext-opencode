@@ -7,8 +7,16 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { fromUser, type LoggedRequest, type Reply, startMockLlm } from '../contract/mock-llm';
-import { FILES, HANGING, type MockLog, type MockTurn, PROMPTS } from './shared.mjs';
+import {
+  afterTool,
+  both,
+  fromUser,
+  type LoggedRequest,
+  notAfterTool,
+  type Reply,
+  startMockLlm,
+} from '../contract/mock-llm';
+import { EDIT, EDITED, FILES, HANGING, type MockLog, type MockTurn, PROMPTS } from './shared.mjs';
 
 const PROVIDER = 'mock';
 const MODEL = 'mock-model';
@@ -75,6 +83,16 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
     })),
     // SPEC-INST-07: never answered; VS Code quits while this turn works.
     { kind: 'hang', when: fromUser(HANGING) },
+    // SPEC-CHG-08: the agent writes both files of EDITED, then answers.
+    {
+      kind: 'tools',
+      when: both(fromUser(EDIT), notAfterTool),
+      calls: Object.values(EDITED).map(({ name, after }) => ({
+        name: 'write',
+        args: { path: name, content: after },
+      })),
+    },
+    { kind: 'text', when: both(fromUser(EDIT), afterTool), text: 'Done.' },
   );
 
   const finished = new Set<LoggedRequest>();
@@ -120,6 +138,7 @@ export async function startIntegrationMock(dir: string): Promise<IntegrationMock
     title: logged.title,
     prompts: KEYS.filter((key) => fromUser(PROMPTS[key])(logged)),
     hanging: fromUser(HANGING)(logged),
+    edit: fromUser(EDIT)(logged),
     aborted: logged.aborted,
     finished: finished.has(logged),
   });

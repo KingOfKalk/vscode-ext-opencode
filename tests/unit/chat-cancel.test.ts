@@ -54,6 +54,7 @@ class FakeStore {
       settledForms: [],
       filesystem: [],
       committed: [],
+      stepped: [],
     };
     for (const listener of [...this.listeners]) listener(change);
   }
