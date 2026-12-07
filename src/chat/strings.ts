@@ -314,7 +314,7 @@ export function chatStrings(t: Translate): ChatStrings {
       noAgent: t('Default agent'),
       appliesLater: t('Applies from the next model step.'),
       noAgents: t('No agents available.'),
-      moreAgents: t('{0} more agents are not shown.', '{0}'),
+      moreAgents: t('{0} more agents are not listed.', '{0}'),
       // The model list in the page (#204).
       models: {
         list: t('Models'),
@@ -328,6 +328,7 @@ export function chatStrings(t: Translate): ChatStrings {
         noMatch: t('No model matches the filter.'),
         moreMatch: t('{0} more models match. Type to narrow the list.', '{0}'),
         moreModels: t('{0} more models are not listed.', '{0}'),
+        moreProviders: t('{0} more providers that are not set up are not listed.', '{0}'),
       },
     },
     workingOn: t('Working: {0}', '{0}'),

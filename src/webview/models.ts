@@ -23,6 +23,8 @@ export interface ModelsAnswer {
   notSetUp: readonly ViewProviderLogin[];
   current?: ModelKey;
   moreModels: number;
+  /** Providers that are not set up the host left out (0 when it sends none). */
+  moreProviders: number;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -56,7 +58,7 @@ function providerOf(value: unknown): ViewProviderLogin | undefined {
  * model or provider that is none is dropped, and so is a second one of the same IDs.
  */
 export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer | undefined {
-  const { seq, models, notSetUp, current, moreModels } = message;
+  const { seq, models, notSetUp, current, moreModels, moreProviders } = message;
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) return undefined;
   if (!Array.isArray(models) || !Array.isArray(notSetUp)) return undefined;
   const seen = new Set<string>();
@@ -80,6 +82,10 @@ export function modelsAnswerOf(message: Record<string, unknown>): ModelsAnswer |
     moreModels:
       typeof moreModels === 'number' && Number.isSafeInteger(moreModels) && moreModels > 0
         ? moreModels
+        : 0,
+    moreProviders:
+      typeof moreProviders === 'number' && Number.isSafeInteger(moreProviders) && moreProviders > 0
+        ? moreProviders
         : 0,
   };
   if (isRecord(current) && isModelID(current.providerID) && isModelID(current.id)) {

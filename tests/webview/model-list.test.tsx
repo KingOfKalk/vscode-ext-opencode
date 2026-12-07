@@ -117,7 +117,12 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
   /** The host's answer to the newest query. */
   const answer = (
     models: ViewModel[],
-    extra: { notSetUp?: ViewProviderLogin[]; current?: ViewModel; moreModels?: number } = {},
+    extra: {
+      notSetUp?: ViewProviderLogin[];
+      current?: ViewModel;
+      moreModels?: number;
+      moreProviders?: number;
+    } = {},
     seq = queries().at(-1)?.seq ?? 0,
   ) =>
     host({
@@ -130,6 +135,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         ? { current: { providerID: extra.current.providerID, id: extra.current.id } }
         : {}),
       moreModels: extra.moreModels ?? 0,
+      ...(extra.moreProviders === undefined ? {} : { moreProviders: extra.moreProviders }),
     });
   /** Opens the list and answers with `models`. */
   const show = async (...args: Parameters<typeof answer>) => {
@@ -371,6 +377,20 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     it("no list in a subagent's chat: the host sends no agents, so there is no picker", async () => {
       await open({ agents: undefined });
       expect(byId('chat.model-picker')).toHaveLength(0);
+      // Asked for anyway (`run modelList` of an older host): no query, no list, no Quick Pick.
+      await host({ type: 'run', protocol: PROTOCOL, action: 'modelList' });
+      expect(queries()).toEqual([]);
+      expect(commands()).toEqual([]);
+      expect(byId('chat.model-popup')).toHaveLength(0);
+    });
+
+    it('the button controls the list while it is open, and nothing while it is closed', async () => {
+      await open();
+      expect(picker().getAttribute('aria-controls')).toBeNull();
+      await show([SONNET]);
+      expect(picker().getAttribute('aria-controls')).toBe(list().id);
+      await keys('Escape');
+      expect(picker().getAttribute('aria-controls')).toBeNull();
     });
   });
 
@@ -422,6 +442,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         models: [],
         notSetUp: [],
         moreModels: 0,
+        moreProviders: 0,
       });
       const huge = modelsAnswerOf({ seq: 1, models: many(MAX_ANSWER_MODELS + 5), notSetUp: [] });
       expect(huge?.models).toHaveLength(MAX_ANSWER_MODELS);
@@ -574,6 +595,34 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       await open();
       await show([SONNET], { moreModels: 25_000 });
       expect(status()?.textContent).toBe('25,000 more models are not listed.');
+    });
+
+    it('says how many providers that are not set up the host left out, as the Quick Pick does', async () => {
+      await open();
+      await show([SONNET], { notSetUp: [LATER], moreProviders: 1 });
+      expect(status()?.textContent).toBe('1 more providers that are not set up are not listed.');
+      await answer([SONNET], { notSetUp: [LATER], moreModels: 3, moreProviders: 12 });
+      expect(status()?.textContent).toBe(
+        '3 more models are not listed. 12 more providers that are not set up are not listed.',
+      );
+      // A count that is none (an older host sends no count at all) says nothing.
+      await answer([SONNET], { moreProviders: -1 });
+      expect(status()).toBeUndefined();
+    });
+
+    it('a new answer to the open query updates the list and the check mark (issue 204)', async () => {
+      await open();
+      await show([SONNET], { current: SONNET });
+      expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic, current']);
+      // The catalog read late, a login, a switch from the Command Palette: the host answers again.
+      await answer([OPUS, SONNET, GPT], { current: OPUS });
+      expect(names()).toEqual([
+        'Claude Opus 5.5, Anthropic, current',
+        'Claude Sonnet 5.5, Anthropic',
+        'GPT-6, OpenAI',
+      ]);
+      expect(byId('chat.model-check-icon')).toHaveLength(1);
+      expect(document.activeElement).toBe(filter());
     });
 
     it('a provider name of 200 characters stays whole: the style sheet breaks it', async () => {

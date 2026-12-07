@@ -484,7 +484,6 @@
   "Default agent": "Standard-Agent",
   "Applies from the next model step.": "Gilt ab dem nächsten Modellschritt.",
   "No agents available.": "Keine Agenten verfügbar.",
-  "{0} more agents are not shown.": "{0} weitere Agenten werden nicht angezeigt.",
   "at {0}": "um {0} Uhr",
   "on {0}": "am {0}",
   "{0} min {1} s": "{0} Min. {1} s",

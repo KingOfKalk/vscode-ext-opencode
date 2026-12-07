@@ -135,8 +135,10 @@ export function modelsOf(catalog: Catalog): PickModels {
   const providerNames = new Map(
     catalog.providers.map((provider) => [str(provider.id), str(provider.name)]),
   );
+  // An empty or blank name is none: the ID stands for it (the list drops a model without a
+  // provider name, issue 204).
   const nameOf = (providerID: string) =>
-    cut(providerNames.get(providerID) ?? providerID, TEXT_LENGTH);
+    cut(providerNames.get(providerID)?.trim() || providerID, TEXT_LENGTH);
   const models: PickModel[] = [];
   const missing = new Map<string, PickProvider>();
   for (const entry of catalog.models) {

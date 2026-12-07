@@ -133,7 +133,8 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * asks. The run action `selectAgent` is gone: the Command Palette's Select Agent is a Quick Pick
  * now; a webview ignores a run action it does not know, so an older host's does nothing. The run
  * actions `agentList` and `modelList` (`/agents`, `/models` typed in the chat) are new: an older
- * webview ignores them, and the lists do not open.
+ * webview ignores them, and the lists do not open. `models.moreProviders` and its text
+ * `PickerStrings.models.moreProviders` are optional: without them the list does not say it.
  * The saved state is unchanged.
  */
 export const PROTOCOL = 3;
@@ -322,7 +323,7 @@ export interface PickerStrings {
   appliesLater: string;
   /** "No agents available.": the open list has none. */
   noAgents: string;
-  /** "{0} more agents are not shown.": the list is cut. */
+  /** "{0} more agents are not listed.": the list is cut. */
   moreAgents: string;
   /**
    * The model list in the page (SPEC-CFG-07, #204). Optional: a host that sends none runs its Quick
@@ -355,6 +356,11 @@ export interface ModelListStrings {
   moreMatch: string;
   /** "{0} more models are not listed.": the host cut its list (`moreModels`). */
   moreModels: string;
+  /**
+   * "{0} more providers that are not set up are not listed.": the host cut that list
+   * (`moreProviders`). Absent from an older host.
+   */
+  moreProviders?: string;
 }
 
 /** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
@@ -1736,6 +1742,8 @@ export interface ModelsMessage {
   current?: ModelKey;
   /** Models the host left out (more than 20,000). */
   moreModels: number;
+  /** Providers that are not set up the host left out (more than 50); absent: none. */
+  moreProviders?: number;
 }
 
 export type HostMessage =

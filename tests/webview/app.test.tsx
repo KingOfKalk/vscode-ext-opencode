@@ -3923,10 +3923,10 @@ describe('chat editor webview', () => {
       const options = within(list).getAllByRole('option');
       expect(options).toHaveLength(200);
       expect(options[0]?.getAttribute('aria-selected')).toBe('true');
-      expect(list.textContent).toContain('1000 more agents are not shown.');
+      expect(list.textContent).toContain('1000 more agents are not listed.');
       // The note is no option: the list is described by it, so a screen reader announces it.
       const note = document.getElementById(list.getAttribute('aria-describedby') ?? 'none');
-      expect(note?.textContent).toBe('1000 more agents are not shown.');
+      expect(note?.textContent).toBe('1000 more agents are not listed.');
       expect(options.every((option) => !note?.contains(option))).toBe(true);
       keys('End');
       await act(() => undefined);

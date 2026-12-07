@@ -519,6 +519,34 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
         expect(reported).toEqual([]);
       });
 
+      it('switches nothing while the Quick Pick is open: one choice at a time', async () => {
+        let read: () => void = () => undefined;
+        refresh.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              read = resolve;
+            }),
+        );
+        const handler = mock.commands.get(COMMANDS.sessionSelectModel);
+        const picking = handler?.('ses_1');
+        await flush();
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'b' },
+        });
+        expect(switchModel).not.toHaveBeenCalled();
+        read();
+        await picking;
+        await flush();
+        // Closed: the next choice of the list switches.
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'b' },
+        });
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
+          providerID: 'acme',
+          id: 'b',
+        });
+      });
+
       it('reports "Not connected" while disconnected', async () => {
         connected = false;
         await run(COMMANDS.sessionSelectModel, 'ses_1', {

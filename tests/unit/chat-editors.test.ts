@@ -9,6 +9,7 @@ import type { ConnectionStatus } from '../../src/api/connection';
 import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
+import type { PickerState } from '../../src/api/pickers';
 import type { EditOutcome } from '../../src/chat/actions';
 import {
   type ChatActions,
@@ -25,6 +26,7 @@ import {
   type InitMessage,
   MAX_PROMPT_LENGTH,
   type MentionResultsMessage,
+  type ModelsMessage,
   type PatchMessage,
   type PathsMessage,
   PROTOCOL,
@@ -3348,6 +3350,181 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe('the model list (SPEC-CFG-07, #204)', () => {
+    const pickModel = (id: string, providerID = 'acme') => ({
+      providerID,
+      id,
+      name: `Model ${id}`,
+      providerName: providerID === 'acme' ? 'Acme' : providerID,
+    });
+    const lists = (models: ReturnType<typeof pickModel>[], moreProviders = 0): PickerState => ({
+      agents: [{ name: 'build' }],
+      moreAgents: 0,
+      models: { models, notSetUp: [], moreModels: 0, moreProviders },
+      loaded: true,
+    });
+    let state: PickerState;
+    let changed: (() => void) | undefined;
+    let refresh: Mock<() => Promise<void>>;
+
+    const make = () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        pickers: {
+          get state() {
+            return state;
+          },
+          onDidChange: (listener: () => void) => {
+            changed = listener;
+            return { dispose: () => (changed = undefined) };
+          },
+          refresh,
+        },
+      });
+    };
+    const answers = (target: FakeWebviewPanel) =>
+      posted(target).filter((message): message is ModelsMessage => message.type === 'models');
+    const query = async (seq: number, target = panel(), sessionID = 'ses_a') => {
+      target.receive({ type: 'modelsQuery', sessionID, seq });
+      await settle();
+    };
+    /** A change of the lists or of the session: the next throttled patch is due. */
+    const later = () => vi.advanceTimersByTimeAsync(PATCH_INTERVAL_MS * 2);
+
+    beforeEach(async () => {
+      state = lists([pickModel('a'), pickModel('b')]);
+      refresh = vi.fn<() => Promise<void>>(() => Promise.resolve());
+      make();
+      store.applyEvent(
+        ev('session.model.selected', {
+          sessionID: 'ses_a',
+          model: { providerID: 'acme', id: 'a' },
+        }),
+      );
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await settle();
+    });
+
+    it('answers a query after reading the catalog again, with the current model', async () => {
+      await query(0);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(answers(panel())).toEqual([
+        {
+          type: 'models',
+          protocol: PROTOCOL,
+          seq: 0,
+          models: [
+            { providerID: 'acme', id: 'a', name: 'Model a', provider: 'Acme' },
+            { providerID: 'acme', id: 'b', name: 'Model b', provider: 'Acme' },
+          ],
+          notSetUp: [],
+          moreModels: 0,
+          current: { providerID: 'acme', id: 'a' },
+        },
+      ]);
+      // Nothing changed: the patches after it send no second answer.
+      await later();
+      expect(answers(panel())).toHaveLength(1);
+    });
+
+    it('answers only the newest query: an older one that ends later gets none', async () => {
+      let first: () => void = () => undefined;
+      refresh.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            first = resolve;
+          }),
+      );
+      panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 0 });
+      await settle();
+      await query(1);
+      first();
+      await settle();
+      expect(answers(panel()).map((message) => message.seq)).toEqual([1]);
+    });
+
+    it("gives a subagent's chat no answer: it has no pickers", async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await openers.open('ses_c');
+      const child = panel(1);
+      child.receive({ type: 'ready' });
+      await settle();
+      await query(0, child, 'ses_c');
+      expect(refresh).not.toHaveBeenCalled();
+      state = lists([pickModel('c')]);
+      changed?.();
+      await later();
+      expect(answers(child)).toEqual([]);
+    });
+
+    it('posts nothing to a page that is not ready (hidden)', async () => {
+      let read: () => void = () => undefined;
+      refresh.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            read = resolve;
+          }),
+      );
+      panel().receive({ type: 'modelsQuery', sessionID: 'ses_a', seq: 0 });
+      await settle();
+      // Hidden while the catalog is read: the page has no DOM until it says `ready` again.
+      panel().setState({ visible: false });
+      const before = posted(panel()).length;
+      read();
+      await settle();
+      expect(posted(panel()).length).toBe(before);
+    });
+
+    it('sends the open list again when the lists change: a late catalog, a login (issue 204)', async () => {
+      state = lists([]);
+      await query(0);
+      expect(answers(panel()).at(-1)?.models).toEqual([]);
+      state = lists([pickModel('a'), pickModel('x', 'later')], 2);
+      changed?.();
+      await later();
+      const again = answers(panel());
+      expect(again.map((message) => message.seq)).toEqual([0, 0]);
+      expect(again.at(-1)?.models.map((model) => model.id)).toEqual(['a', 'x']);
+      expect(again.at(-1)?.moreProviders).toBe(2);
+    });
+
+    it('sends it again when the current model changes elsewhere (the Command Palette)', async () => {
+      await query(0);
+      store.applyEvent(
+        ev('session.model.selected', {
+          sessionID: 'ses_a',
+          model: { providerID: 'acme', id: 'b' },
+        }),
+      );
+      await later();
+      expect(answers(panel()).map((message) => message.current)).toEqual([
+        { providerID: 'acme', id: 'a' },
+        { providerID: 'acme', id: 'b' },
+      ]);
+    });
+
+    it('sends nothing before the first query, nor after the page reloaded', async () => {
+      state = lists([pickModel('c')]);
+      changed?.();
+      await later();
+      expect(answers(panel())).toEqual([]);
+      await query(0);
+      panel().receive({ type: 'ready' });
+      await settle();
+      state = lists([pickModel('d')]);
+      changed?.();
+      await later();
+      expect(answers(panel())).toHaveLength(1);
+    });
+  });
+
   describe('slash commands (SPEC-CHAT-08, #170)', () => {
     let send: Mock<ChatActions['send']>;
     let command: Mock<NonNullable<ChatActions['command']>>;
@@ -3572,6 +3749,36 @@ describe('ChatEditors', () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
       expect(command).not.toHaveBeenCalled();
+    });
+
+    it("/models and /agents in a subagent's chat are refused with a hint, no list is asked for (issue 204)", async () => {
+      await ready();
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await openers.open('ses_c');
+      const child = panel(1);
+      child.receive({ type: 'ready' });
+      await settle();
+      for (const name of ['models', 'agents']) {
+        child.receive({ type: 'send', sessionID: 'ses_c', text: `/${name}` });
+        await settle();
+        expect(results(child).at(-1)).toEqual({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: false,
+          error: 'The model and the agent cannot be changed in the chat of a subagent.',
+          contextItems: [],
+        });
+      }
+      expect(
+        posted(child).filter(
+          (message) =>
+            message.type === 'run' &&
+            (message.action === 'modelList' || message.action === 'agentList'),
+        ),
+      ).toEqual([]);
+      expect(executed).not.toContainEqual([COMMANDS.sessionSelectModel, 'ses_c']);
+      expect(send).not.toHaveBeenCalled();
     });
 
     it('/compact compacts the idle session; while it works it is refused and the draft stays', async () => {

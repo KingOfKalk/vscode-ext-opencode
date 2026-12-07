@@ -1278,7 +1278,7 @@ export const APPROVAL: Step[] = [
 /**
  * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
  * model pickers, and the agent list open on the other agent, with a description each and the note
- * that more agents are not shown.
+ * that more agents are not listed.
  */
 export const PICKERS: Step[] = [
   send(

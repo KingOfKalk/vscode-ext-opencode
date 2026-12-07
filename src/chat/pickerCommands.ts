@@ -219,6 +219,7 @@ export function viewModels(
     notSetUp: picks.notSetUp.map(({ providerID, name }) => ({ providerID, name })),
     moreModels: picks.moreModels,
   };
+  if (picks.moreProviders > 0) answer.moreProviders = picks.moreProviders;
   if (current && current.id !== '')
     answer.current = { providerID: current.providerID, id: current.id };
   return answer;
@@ -338,11 +339,18 @@ export class ModelAgentCommands implements vscode.Disposable {
       this.deps.log.debug('Ignored a model that is no model');
       return;
     }
+    // One choice at a time: while the Quick Pick is open, a choice of the list in the page is not
+    // a second switch (#204).
+    if (this.picking) return;
     if (given !== undefined) {
-      await this.chooseModel(sessionID, given);
+      this.picking = true;
+      try {
+        await this.chooseModel(sessionID, given);
+      } finally {
+        this.picking = false;
+      }
       return;
     }
-    if (this.picking) return;
     if (!this.deps.client()) {
       this.notConnected(sessionID, 'model');
       return;

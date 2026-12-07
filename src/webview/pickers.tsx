@@ -336,10 +336,17 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
     if (answer.moreModels > 0) {
       parts.push(format(texts.moreModels, answer.moreModels.toLocaleString(language)));
     }
+    if (answer.moreProviders > 0 && texts.moreProviders !== undefined) {
+      parts.push(format(texts.moreProviders, answer.moreProviders.toLocaleString(language)));
+    }
     return parts.length > 0 ? { state: 'more', text: parts.join(' ') } : undefined;
   })();
 
+  // The host sends the agent list with the pickers; without it (a subagent's chat, a host without
+  // the pickers) there is nothing to switch: no list, no query, no Quick Pick.
+  const usable = strs !== undefined && session.agents !== undefined;
   const show = (from: HTMLElement | null) => {
+    if (!usable) return;
     // A host without the list's strings shows its Quick Pick.
     if (texts === undefined) {
       api.postMessage({
@@ -411,6 +418,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
   useEffect(() => {
     if (request === seen.current) return;
     seen.current = request;
+    if (!usable) return;
     const from = document.activeElement;
     show(from instanceof HTMLElement && from !== document.body ? from : button.current);
     // `show` is new on every render; the request is what counts.
@@ -428,8 +436,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
     state.inputSaid.value = { text: said, count: state.inputSaid.peek().count + 1 };
   }, [state, open, status?.state, status?.text]);
 
-  // The host sends the agent list with the pickers; without it there is nothing to switch.
-  if (strs === undefined || session.agents === undefined) return null;
+  if (!usable) return null;
   const label = session.modelLabel ?? session.model ?? strs.noModel;
   // "Model: Claude Sonnet 5.5 (Anthropic)": the provider only where the catalog names it.
   const full = format(
@@ -447,6 +454,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
         type="button"
         aria-haspopup={texts === undefined ? 'dialog' : 'listbox'}
         aria-expanded={texts === undefined ? undefined : open ? 'true' : 'false'}
+        aria-controls={open && count > 0 ? MODEL_LIST_ID : undefined}
         aria-label={full}
         title={`${full}\n${strs.appliesLater}`}
         onClick={() => (open ? close() : show(button.current))}
