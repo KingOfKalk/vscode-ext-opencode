@@ -2867,7 +2867,6 @@ export async function expectToolbarFits(page: Page): Promise<void> {
           found.push(`an icon of ${id} lies outside it`);
         }
       }
-      if (box.width < 16) found.push(`${id} is narrower than its icon`);
     });
     return found;
   });

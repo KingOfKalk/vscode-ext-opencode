@@ -335,7 +335,7 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
           {/* Enter queues while the session works (Queue stands there), else it sends. */}
           {session?.busy === true && toolbar !== undefined ? toolbar.keyHintQueue : strings.keyHint}
         </span>
-        <div {...elementProps('chat.input-status')} class="oc-input-slot">
+        <div {...elementProps('chat.input-status')} class="oc-input-slot oc-input-status">
           {slots.status}
         </div>
         {/* Queue and Stop while the session itself works (issue 193; two plain buttons); its subagents

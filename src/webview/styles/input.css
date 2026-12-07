@@ -205,6 +205,14 @@
   }
 }
 
+/*
+ * The usage gives way before the pickers (#216): it shrinks eight times as fast, cut with "…"
+ * (metrics.css), so a picker keeps its value where the usage can give room.
+ */
+.oc-input-status {
+  flex: 0 8 auto;
+}
+
 /* Send, Queue and Stop of the toolbar are never shrunk or wrapped (#216). */
 .oc-input-toolbar > .oc-button {
   flex: none;

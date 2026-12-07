@@ -58,6 +58,8 @@
 
 /* At most 40 % of the line: on a narrow editor it is cut before the title is. */
 .oc-header-meta {
+  /* Its labels for screen readers (absolute, base.css) stay in it: the page gets no wider. */
+  position: relative;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 40%;

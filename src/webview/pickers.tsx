@@ -575,6 +575,9 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
                     <span
                       {...elementProps('chat.model-option-description')}
                       id={`${modelOptionId(entry)}-description`}
+                      // The accessible description of the option (aria-describedby), not part of its
+                      // name: the name says the visible name, the provider and "current".
+                      aria-hidden="true"
                       class="oc-picker-description"
                     >
                       {entry.kind === 'login'
