@@ -38,14 +38,16 @@ import {
   callKey,
   type Flag,
   type IndexedTurn,
+  isUnnamed,
   type MessageLog,
   noteKey,
   StoreState,
   type StoreChange,
+  UNKNOWN_TURN,
 } from './state';
 
 export type { Asker, ChangeKind, FilesystemChange, Flag, IndexedTurn, StoreChange } from './state';
-export { UNKNOWN_TURN } from './state';
+export { isUnnamed, UNKNOWN_TURN } from './state';
 export type { RetryInfo } from './model';
 
 /**
@@ -375,11 +377,19 @@ export class SessionStore {
   }
 
   /**
-   * The review manager read the user message of a turn the extension saw only in the middle
-   * (`UNKNOWN_TURN`): the turn gets its ID.
+   * The turns of a session that have no name yet (`UNKNOWN_TURN` and the turns set apart, X3 of
+   * #228), oldest first.
    */
-  nameTurn(sessionID: string, turnID: string): void {
-    this.state.nameTurn(sessionID, turnID);
+  unnamedTurns(sessionID: string): readonly IndexedTurn[] {
+    return this.reviewTurns(sessionID).filter((turn) => isUnnamed(turn.id));
+  }
+
+  /**
+   * The review manager read the user message of a turn the extension saw only in the middle
+   * (`unnamed`: `UNKNOWN_TURN` or a turn set apart): the turn gets its ID.
+   */
+  nameTurn(sessionID: string, turnID: string, unnamed = UNKNOWN_TURN): void {
+    this.state.nameTurn(sessionID, turnID, unnamed);
     this.flush();
   }
 
