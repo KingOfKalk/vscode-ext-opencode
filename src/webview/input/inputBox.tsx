@@ -12,12 +12,17 @@
 // plain text box. What the popup shows ("12 suggestions", "No matches", "Loading
 // suggestions...") is said through the polite announcer, as the recall's position is.
 import { computed } from '@preact/signals';
-import { Fragment } from 'preact';
+import { Fragment, type Ref } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useSignalEffect } from '@preact/signals';
-import { type ToolbarStrings, WEBVIEW_ACTIONS } from '../../chat/protocol';
+import {
+  type ChatStrings,
+  type ToolbarStrings,
+  type ViewSession,
+  WEBVIEW_ACTIONS,
+} from '../../chat/protocol';
 import { Codicon } from '../codicon';
-import { postCommand, stopButton } from '../commands';
+import { postCommand } from '../commands';
 import { elementProps } from '../elements';
 import { type ChatState, format, type WebviewApi } from '../state';
 import {
@@ -74,21 +79,27 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
     state.focusLost = false;
     ref.current.focus();
   });
-  /** Send or Stop: the last button of the toolbar, one element in every state. */
-  const last = useRef<HTMLButtonElement>(null);
-  /** Queue went while it had the focus (the session is done): Send takes it (issue 193). */
-  const queueLost = useRef(false);
+  /** Send or Queue: the button left of Stop, one element in every state (issue 219). */
+  const primary = useRef<HTMLButtonElement>(null);
+  /** Whether Stop was shown in the last render: a Stop under way keeps it, but never starts it. */
+  const stopShown = useRef(false);
+  /** Stop went while it had the focus (nothing works any more): Send takes it (issue 219). */
+  const stopLost = useRef(false);
   useLayoutEffect(() => {
-    if (!queueLost.current) return;
-    queueLost.current = false;
+    if (!stopLost.current) return;
+    stopLost.current = false;
     state.focusLost = false;
-    last.current?.focus();
+    primary.current?.focus();
   });
   // Removed while focused (the session was deleted): the deleted notice takes the focus.
   useLayoutEffect(() => {
     const input = ref.current;
     return () => {
-      if (input !== null && document.activeElement === input) {
+      const focused = document.activeElement;
+      // Send or Queue goes with the input box: the deleted notice takes the focus (its own refs
+      // are still set while its parent's cleanup runs).
+      if (primary.current !== null && focused === primary.current) state.focusLost = true;
+      if (input !== null && focused === input) {
         state.focusLost = true;
         reportFocus(api, state, false);
       }
@@ -193,8 +204,19 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
   // issue 202: the hint of the text box follows the state: idle, the session works, messages are held.
   // It is the placeholder, and in the two queueing states the accessible name too.
   const toolbar = strings.toolbar;
-  const queueing =
+  const hint =
     session?.held === true ? toolbar?.hintHeld : session?.busy ? toolbar?.hintWorking : undefined;
+  const busy = session?.busy === true;
+  /** Queue stands in place of Send while the session itself works. */
+  const queueing = busy && toolbar !== undefined;
+  /**
+   * Stop shows while the session or any of its subagents works. A Stop under way (SPEC-CHAT-07,
+   * "Stopping...") keeps it in the moment nothing works, so it does not jump away; it never
+   * starts it (nothing was working before: no Stop to keep).
+   */
+  const working =
+    busy || (session?.subagents ?? 0) > 0 || (session?.stopping === true && stopShown.current);
+  stopShown.current = working;
   const send = () => {
     const sessionID = state.sessionID.peek();
     if (sessionID !== undefined) postCommand(api, sessionID, WEBVIEW_ACTIONS.send);
@@ -250,9 +272,9 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         class="oc-input"
         // One line; the style sheet grows it with its content up to ten lines, at most 30% of the window (field-sizing).
         rows={1}
-        aria-label={queueing ?? strings.input}
+        aria-label={hint ?? strings.input}
         aria-describedby={KEY_HINT}
-        placeholder={queueing ?? strings.placeholder}
+        placeholder={hint ?? strings.placeholder}
         value={draft}
         onInput={(event) => {
           const field = event.currentTarget;
@@ -333,39 +355,36 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         </div>
         <span {...elementProps('chat.key-hint')} class="oc-visually-hidden" id={KEY_HINT}>
           {/* Enter queues while the session works (Queue stands there), else it sends. */}
-          {session?.busy === true && toolbar !== undefined ? toolbar.keyHintQueue : strings.keyHint}
+          {queueing ? toolbar.keyHintQueue : strings.keyHint}
         </span>
         <div {...elementProps('chat.input-status')} class="oc-input-slot oc-input-status">
           {slots.status}
         </div>
-        {/* Queue and Stop while the session itself works (issue 193; two plain buttons); its subagents
-            alone leave Send here. The last child is one `button` element in all states, so the focus
-            stays when Send turns into Stop; Queue hands it to Send when it goes. */}
-        {session?.busy === true && toolbar !== undefined && (
-          <QueueButton
-            strings={toolbar}
+        {/* Stop is always the last button, at the right end (issue 219), while the session or a
+            subagent works. Left of it stands Queue while the session itself works (issue 193; two
+            plain buttons), else Send (idle, or only subagents work). Send and Queue are one
+            `button` element, always there, so the focus stays when the one turns into the other;
+            Stop hands the focus to it when it goes. */}
+        <ToolbarPrimary
+          queueing={queueing}
+          strings={strings}
+          toolbar={toolbar}
+          connected={connected}
+          onSend={send}
+          buttonRef={primary}
+        />
+        {working && session && (
+          <ToolbarStop
+            session={session}
+            strings={strings}
             connected={connected}
-            onQueue={send}
+            api={api}
             focusLost={() => {
               // If the input box goes too (a deleted session), the deleted notice takes it.
               state.focusLost = true;
-              queueLost.current = true;
+              stopLost.current = true;
             }}
           />
-        )}
-        {session?.busy ? (
-          stopButton('chat.stop', session, strings, connected, api, last)
-        ) : (
-          <button
-            {...elementProps('chat.send')}
-            ref={last}
-            class="oc-button"
-            type="button"
-            title={toolbar?.sendTitle}
-            onClick={send}
-          >
-            {strings.send}
-          </button>
         )}
       </div>
     </div>
@@ -373,19 +392,74 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
 }
 
 /**
- * Queue beside Stop while the session itself works (issue 193): it runs Send, which queues
- * (SPEC-CHAT-05). Without a connection it is `aria-disabled` and does nothing, as Stop is. When it
- * goes while it has the focus (the session is done), it says so: `focusLost`.
+ * Send, or Queue while the session itself works (issue 193, issue 219), left of Stop: one `button`
+ * element in both states, so the focus stays when the one turns into the other. Queue runs Send,
+ * which queues (SPEC-CHAT-05); without a connection it is `aria-disabled` and does nothing, as Stop
+ * is. The text is the accessible name: the narrow toolbar shows the icon only (issue 216,
+ * tokens.css).
  */
-function QueueButton({
+function ToolbarPrimary({
+  queueing,
+  strings,
+  toolbar,
+  connected,
+  onSend,
+  buttonRef,
+}: {
+  queueing: boolean;
+  strings: ChatStrings;
+  toolbar: ToolbarStrings | undefined;
+  connected: boolean;
+  onSend: () => void;
+  buttonRef: Ref<HTMLButtonElement>;
+}) {
+  const text = queueing ? (toolbar?.queue ?? strings.send) : strings.send;
+  return (
+    <button
+      {...elementProps(queueing ? 'chat.queue-button' : 'chat.send')}
+      ref={buttonRef}
+      class="oc-button oc-toolbar-button"
+      type="button"
+      aria-label={text}
+      title={queueing ? toolbar?.queueTitle : toolbar?.sendTitle}
+      aria-disabled={queueing && !connected ? 'true' : undefined}
+      onClick={() => {
+        if (!queueing || connected) onSend();
+      }}
+    >
+      <Codicon
+        id={queueing ? 'chat.queue-button-icon' : 'chat.send-icon'}
+        name={queueing ? 'list-ordered' : 'send'}
+      />
+      <span
+        {...elementProps(queueing ? 'chat.queue-button-text' : 'chat.send-text')}
+        class="oc-toolbar-label"
+      >
+        {text}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Stop at the right end of the toolbar, its only place (issue 219, SPEC-CHAT-07): runs
+ * `opencode.chat.cancel`, which stops the session and its subagents (SPEC-SUB-05). While a Stop is
+ * under way it says "Stopping..." and does nothing, and so it does while not connected;
+ * `aria-disabled` keeps it focusable, so the focus stays on it. Its text is its accessible name and
+ * tooltip too: the narrow toolbar shows the icon only (issue 216, tokens.css). When it goes while
+ * it has the focus (nothing works any more), it says so: `focusLost`, and Send takes the focus.
+ */
+function ToolbarStop({
+  session,
   strings,
   connected,
-  onQueue,
+  api,
   focusLost,
 }: {
-  strings: ToolbarStrings;
+  session: ViewSession;
+  strings: ChatStrings;
   connected: boolean;
-  onQueue: () => void;
+  api: WebviewApi;
   focusLost: () => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
@@ -398,23 +472,25 @@ function QueueButton({
       if (button !== null && document.activeElement === button) lost.current();
     };
   }, []);
+  const stopping = session.stopping === true;
+  const disabled = stopping || !connected;
+  const text = stopping ? strings.stopping : strings.stop;
   return (
     <button
-      {...elementProps('chat.queue-button')}
+      {...elementProps('chat.stop', stopping ? 'stopping' : undefined)}
       ref={ref}
-      class="oc-button oc-queue-button"
+      class="oc-button oc-stop-button"
       type="button"
-      // Its text is its name: the narrow toolbar shows the icon only (issue 216, tokens.css).
-      aria-label={strings.queue}
-      title={strings.queueTitle}
-      aria-disabled={connected ? undefined : 'true'}
+      aria-label={text}
+      title={text}
+      aria-disabled={disabled ? 'true' : undefined}
       onClick={() => {
-        if (connected) onQueue();
+        if (!disabled) postCommand(api, session.id, WEBVIEW_ACTIONS.cancel);
       }}
     >
-      <Codicon id="chat.queue-button-icon" name="list-ordered" />
-      <span {...elementProps('chat.queue-button-text')} class="oc-toolbar-label">
-        {strings.queue}
+      <Codicon id="chat.stop-icon" name="debug-stop" />
+      <span {...elementProps('chat.stop-text')} class="oc-toolbar-label">
+        {text}
       </span>
     </button>
   );

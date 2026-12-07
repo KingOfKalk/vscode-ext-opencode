@@ -403,6 +403,31 @@ describe('ChatActionRunner', () => {
     });
   });
 
+  it('SPEC-CHAT-07, issue 219: Escape or Stop in an idle session is never "stopping", not for a moment either; nor is one while not connected', async () => {
+    const seen: boolean[] = [];
+    actions.onDidChangeStopping((id) => seen.push(actions.stopping(id)));
+    // Idle (0 working sessions): nothing to stop, nothing told, no hold on the queue.
+    const idle = actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(false);
+    expect(await idle).toEqual({ ok: true });
+    expect(await actions.cancel('ses_a')).toEqual({ ok: true });
+    // Not connected: the same, with its own error.
+    const connected = client;
+    client = undefined;
+    const offline = actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(false);
+    expect(await offline).toEqual({ ok: false, error: 'Not connected to OpenCode.' });
+    expect(seen).toEqual([]);
+    expect(calls).toEqual([]);
+    // One subagent working, a Stop that is real: told on, and told off again.
+    client = connected;
+    store.applyEvent(ev('session.execution.started', { sessionID: 'ses_c' }));
+    const real = actions.cancel('ses_a');
+    expect(actions.stopping('ses_a')).toBe(true);
+    await real;
+    expect(seen[0]).toBe(true);
+  });
+
   it('SPEC-CHAT-07: stopping from the Stop until the 2 s re-check is over, and told to the listeners', async () => {
     const changes: string[] = [];
     actions.onDidChangeStopping((id) => changes.push(id));

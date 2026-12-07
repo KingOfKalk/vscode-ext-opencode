@@ -1,13 +1,15 @@
-// SPEC-CHAT-09, FR-CTX-02, FR-SUB-06 (#169): the @-mentions on the host, with a fake host. What the
-// popup offers for 0, 1, 50 and very many matches, a workspace of 200,000 files (the index's cap,
-// then OpenCode's finder), queries of 256 characters and more, ignored, hidden and excluded files,
-// a path behind a link out of the workspace, 30 subagents, and the newest query only.
+// SPEC-CHAT-09, FR-CTX-02, FR-SUB-06 (#169, #220): the @-mentions on the host, with a fake host.
+// What the popup offers for 0, 1, 50 and very many matches, a workspace of 200,000 files (the
+// index's cap, then OpenCode's finder), queries of 256 characters and more, ignored, hidden and
+// excluded files, `.git`, a hidden folder of 50,000 files, a path behind a link out of the
+// workspace, 30 subagents, and the newest query only.
 import { describe, expect, it, vi } from 'vitest';
 import type { IgnoreStatus } from '../../src/chat/files';
 import {
   braceAlternatives,
   fuzzyScore,
   globMatcher,
+  HIDDEN_ANSWER_TTL_MS,
   INDEX_LIST_TIMEOUT_MS,
   isHiddenPath,
   MAX_EXCLUDE_FOLDERS,
@@ -20,15 +22,19 @@ import {
   MAX_EXCLUDE_STEP_WORK,
   MAX_EXCLUDE_WORK,
   MAX_GLOB_ALTERNATIVES,
+  MAX_HIDDEN_ROUNDS,
   MAX_INDEX_FILES,
   MAX_KEPT_ANSWERS,
+  MAX_MENTION_CANDIDATES,
   MENTION_SEARCH_TIMEOUT_MS,
   type MentionAgent,
   type MentionHost,
   MentionIndex,
   MentionSession,
   type MentionTarget,
+  MIN_CONFINE_SLICE,
   MIN_GROUP_RESULTS,
+  pathKey,
   rank,
   viewMention,
 } from '../../src/chat/mentions';
@@ -43,9 +49,16 @@ interface FakeOptions {
   excluded?: (relative: string) => boolean;
   /**
    * Ignored paths; 'fails': the host throws; 'unknown': a repository, but Git gives no answer;
-   * 'missing': the answer leaves the paths out; 'no-repository': no Git, or no repository.
+   * 'missing': the answer leaves the paths out; 'no-repository': no Git, or no repository; a
+   * function: the answer per path.
    */
-  ignored?: Set<string> | 'fails' | 'unknown' | 'missing' | 'no-repository';
+  ignored?:
+    | Set<string>
+    | 'fails'
+    | 'unknown'
+    | 'missing'
+    | 'no-repository'
+    | ((path: string) => IgnoreStatus);
   /** Paths the resolver refuses (a link out of the workspace). */
   outside?: Set<string>;
   /** Links in the workspace: a relative path and the relative target the resolver walks to. */
@@ -55,19 +68,33 @@ interface FakeOptions {
   folders?: { name: string; path: string }[];
   /** The listing of `findFiles`, instead of `files` (one that hangs). */
   list?: () => Promise<string[]>;
+  /** The listing of the hidden files, instead of the hidden ones of `files` (one that hangs). */
+  listHidden?: (max: number) => Promise<string[]>;
 }
+
+/** Whether a relative path of the fake is hidden: what the host's two listings split by. */
+const hiddenName = (relative: string) => relative.split('/').some((part) => part.startsWith('.'));
 
 function fakeHost(options: FakeOptions = {}) {
   const ignoredAsked: string[][] = [];
   const found: { query: string; limit: number }[] = [];
   const checked: string[] = [];
   const listed: number[] = [];
+  const listedHidden: number[] = [];
   const host: MentionHost = {
     folders: () => options.folders ?? [{ name: 'w', path: ROOT }],
     list: (max) => {
       listed.push(max);
       if (options.list) return options.list();
-      return Promise.resolve((options.files ?? []).slice(0, max).map(at));
+      const visible = (options.files ?? []).filter((each) => !hiddenName(each));
+      return Promise.resolve(visible.slice(0, max).map(at));
+    },
+    // As findFiles of the hidden files, but with `.git` too: the index refuses it itself.
+    listHidden: (max) => {
+      listedHidden.push(max);
+      if (options.listHidden) return options.listHidden(max);
+      const hidden = (options.files ?? []).filter(hiddenName);
+      return Promise.resolve(hidden.slice(0, max).map(at));
     },
     excluded: (relative) => options.excluded?.(relative) ?? false,
     ignored: (paths) => {
@@ -77,6 +104,11 @@ function fakeHost(options: FakeOptions = {}) {
       if (value === 'missing') return Promise.resolve(new Map<string, IgnoreStatus>());
       if (value === 'unknown' || value === 'no-repository') {
         return Promise.resolve(new Map(paths.map((path): [string, IgnoreStatus] => [path, value])));
+      }
+      if (typeof value === 'function') {
+        return Promise.resolve(
+          new Map(paths.map((path): [string, IgnoreStatus] => [path, value(path)])),
+        );
       }
       const ignored = value ?? new Set<string>();
       return Promise.resolve(
@@ -106,7 +138,7 @@ function fakeHost(options: FakeOptions = {}) {
     },
     subagents: () => options.agents ?? [],
   };
-  return { host, ignoredAsked, found, checked, listed };
+  return { host, ignoredAsked, found, checked, listed, listedHidden };
 }
 
 const search = (index: MentionIndex, query: string) =>
@@ -157,6 +189,17 @@ describe('fuzzy matching (SPEC-CHAT-09)', () => {
     expect(best[0]).toBe('src/file4999.ts');
     expect(best).toHaveLength(5);
     expect(rank(many, (path) => path, 'nothing-like-it', 5)).toEqual([]);
+  });
+
+  it('for the same score a visible path comes before a hidden one (#220)', () => {
+    const hidden = (path: string) => path.startsWith('.');
+    expect(rank(['.b', 'zz'], (path) => path, '', 10)).toEqual(['.b', 'zz']);
+    expect(rank(['.b', 'zz'], (path) => path, '', 10, hidden)).toEqual(['zz', '.b']);
+    // A better score still wins: the hidden exact name before a visible spread-out match.
+    expect(rank(['src/x-y-z.ts', '.xyz'], (path) => path, 'xyz', 10, hidden)).toEqual([
+      '.xyz',
+      'src/x-y-z.ts',
+    ]);
   });
 
   it('a query of 256 characters is matched, also against a path that long', () => {
@@ -687,14 +730,15 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       );
     });
 
-    it('a hidden or excluded file of the list is never offered', async () => {
+    it('an excluded file, or one in .git, of the list is never offered; a hidden one Git does not ignore is (#220)', async () => {
       const index = new MentionIndex(
         fakeHost({
-          files: ['.env', '.hidden/a.ts', 'node_modules/x/a.ts', 'src/a.ts'],
+          files: ['.env', '.hidden/a.ts', 'node_modules/x/a.ts', '.git/a', 'src/a.ts'],
           excluded: (relative) => relative.startsWith('node_modules'),
+          ignored: new Set([at('.env')]),
         }).host,
       );
-      expect(labels(await search(index, 'a'))).toEqual(['src/a.ts']);
+      expect(labels(await search(index, 'a'))).toEqual(['src/a.ts', '.hidden/a.ts']);
       expect(await search(index, 'env')).toEqual([]);
     });
 
@@ -707,8 +751,8 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       expect(found).toHaveLength(MAX_MENTION_RESULTS);
       expect(labels(found)).not.toContain('src/file0.ts');
       expect(labels(found)).not.toContain('src/file1.ts');
-      // Only what is offered is checked, and a refused one makes room for one more.
-      expect(fake.checked.length).toBeLessThanOrEqual(MAX_MENTION_RESULTS + 2);
+      // Only what is offered is checked, and the refused ones make room for one more slice.
+      expect(fake.checked.length).toBeLessThanOrEqual(MAX_MENTION_RESULTS + MIN_CONFINE_SLICE);
     });
 
     it('a link in the workspace is judged by its target: hidden, excluded or ignored targets are not offered', async () => {
@@ -800,19 +844,338 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
     });
   });
 
+  describe('hidden files and folders: offered when Git says they are not ignored (#220)', () => {
+    it('.prettierrc.json and .github/ tracked: offered; .env in .gitignore: not; visible ones first', async () => {
+      const fake = fakeHost({
+        files: ['.prettierrc.json', '.env', '.github/workflows/ci.yml', 'src/a.ts'],
+        ignored: new Set([at('.env')]),
+      });
+      const index = new MentionIndex(fake.host);
+      expect(labels(await search(index, 'prettierrc'))).toEqual(['.prettierrc.json']);
+      expect(await search(index, 'env')).toEqual([]);
+      expect(labels(await search(index, 'ci.yml'))).toEqual(['.github/workflows/ci.yml']);
+      expect(labels(await search(index, ''))).toEqual([
+        'src/',
+        '.github/',
+        '.prettierrc.json',
+        'src/a.ts',
+        '.github/workflows/',
+        '.github/workflows/ci.yml',
+      ]);
+      // Visible files listed first, the hidden ones in the room left.
+      expect(fake.listed).toEqual([MAX_INDEX_FILES + 1]);
+      expect(fake.listedHidden).toEqual([MAX_INDEX_FILES - 1 + 1]);
+      expect(index.hiddenIncomplete).toBe(false);
+    });
+
+    it('.git/config, sub/.git/x, a .git file, .GIT and .git. are never offered nor asked of Git, even if listed', async () => {
+      const inGit = ['.git/config', '.git/HEAD', 'sub/.git/x', 'mod/.git', '.GIT/y', '.git./z'];
+      const fake = fakeHost({
+        files: [...inGit, 'a.ts', '.gitignore'],
+        find: () => inGit.map((path) => ({ path: at(path), kind: 'file' as const })),
+      });
+      const index = new MentionIndex(fake.host);
+      expect(labels(await search(index, ''))).toEqual(['a.ts', '.gitignore']);
+      expect(await search(index, 'config')).toEqual([]);
+      expect(index.size).toBe(2);
+      // The watcher does not look at them.
+      const isFile = vi.fn(() => Promise.resolve(true));
+      await index.created(at('.git/objects/ab'), isFile);
+      await index.created(at('deep/er/.git/index'), isFile);
+      expect(isFile).not.toHaveBeenCalled();
+      // Nor does the finder past the cap bring them in.
+      const capped = new MentionIndex(
+        fakeHost({
+          files: ['a.ts', 'b.ts'],
+          find: () => inGit.map((path) => ({ path: at(path), kind: 'file' as const })),
+        }).host,
+        1,
+      );
+      expect(await search(capped, 'g')).toEqual([]);
+      expect(
+        [...fake.ignoredAsked.flat()].filter((path) => /\/\.git[./]|\/\.GIT\//.test(`${path}/`)),
+      ).toEqual([]);
+    });
+
+    it('no repository, no Git: a hidden file is not offered, a visible one is', async () => {
+      const fake = fakeHost({
+        files: ['.prettierrc.json', '.github/ci.yml', 'src/a.ts'],
+        ignored: 'no-repository',
+      });
+      expect(labels(await search(new MentionIndex(fake.host), ''))).toEqual(['src/', 'src/a.ts']);
+      // One path of many without a repository (a nested folder Git does not know): that one only.
+      const mixed = fakeHost({
+        files: ['.prettierrc.json', '.editorconfig', 'src/a.ts'],
+        ignored: (path) => (path === at('.editorconfig') ? 'no-repository' : 'not-ignored'),
+      });
+      expect(labels(await search(new MentionIndex(mixed.host), ''))).toEqual([
+        'src/',
+        '.prettierrc.json',
+        'src/a.ts',
+      ]);
+    });
+
+    it('Git fails, gives no answer, or leaves the path out: a hidden file is not offered, then is once Git answers', async () => {
+      for (const none of ['fails', 'unknown', 'missing'] as const) {
+        const options: FakeOptions = { files: ['.prettierrc.json'], ignored: none };
+        const index = new MentionIndex(fakeHost(options).host);
+        expect(await search(index, 'prettier')).toEqual([]);
+        options.ignored = new Set();
+        expect(labels(await search(index, 'prettier'))).toEqual(['.prettierrc.json']);
+      }
+    });
+
+    it('0, 1 and 1,000 hidden files: all in the index; 50 offered at most; visible ones first for the same score', async () => {
+      for (const count of [0, 1, 1000]) {
+        const hidden = files(count, (n) => `.cfg/h${String(n)}.json`);
+        const index = new MentionIndex(fakeHost({ files: [...hidden, 'src/a.ts'] }).host);
+        const found = labels(await search(index, 'h'));
+        expect(index.size).toBe(count + 1);
+        expect(found).toHaveLength(Math.min(count, MAX_MENTION_RESULTS));
+        if (count > 0) expect(found[0]).toBe('.cfg/h0.json');
+        const all = labels(await search(index, ''));
+        expect(all.slice(0, count > 0 ? 2 : 1)).toEqual(count > 0 ? ['src/', '.cfg/'] : ['src/']);
+        expect(all[count > 0 ? 2 : 1]).toBe('src/a.ts');
+      }
+    });
+
+    it('a hidden and a visible path of the same score: the visible one first', async () => {
+      const index = new MentionIndex(fakeHost({ files: ['.ab/c.ts', 'xab/c.ts'] }).host);
+      expect(labels(await search(index, 'c.ts'))).toEqual(['xab/c.ts', '.ab/c.ts']);
+    });
+
+    it('a hidden folder of 50,000 files (the cap): every visible file stays, ignored hidden matches crowd none out, the finder fills in', async () => {
+      const venv = files(MAX_INDEX_FILES, (n) => `.venv/lib/m${String(n)}.py`);
+      const visible = files(10, (n) => `src/am1_${String(n)}.ts`);
+      const fake = fakeHost({
+        files: [...venv, ...visible, '.github/ci.yml'],
+        ignored: (path) => (path.startsWith(at('.venv')) ? 'ignored' : 'not-ignored'),
+        find: () => [
+          { path: at('.github/ci.yml'), kind: 'file' },
+          { path: at('.venv/lib/m1.py'), kind: 'file' },
+          { path: at('.git/config'), kind: 'file' },
+        ],
+      });
+      const index = new MentionIndex(fake.host);
+      // An empty query: the index alone, the visible files and folders first.
+      expect(labels(await search(index, ''))).toEqual(['src/', ...visible]);
+      expect(fake.found).toEqual([]);
+      expect(index.size).toBe(MAX_INDEX_FILES);
+      expect(index.incomplete).toBe(false);
+      expect(index.hiddenIncomplete).toBe(true);
+      expect(fake.listedHidden).toEqual([MAX_INDEX_FILES - 10 + 1]);
+      // 11,111 hidden names start with "m1" (each ignored), and score above every visible match.
+      expect(labels(await search(index, 'm1')).sort()).toEqual([...visible].sort());
+      // A hidden file the index has no room for comes from the finder.
+      expect(labels(await search(index, 'ci.yml'))).toEqual(['.github/ci.yml']);
+      expect(fake.found).toHaveLength(2);
+    });
+
+    it('a hidden path of 256 characters, and a hidden name of 255, are offered', async () => {
+      const long = `.${'a'.repeat(250)}/b.ts`;
+      const name = `.${'x'.repeat(254)}`;
+      expect(long).toHaveLength(256);
+      const index = new MentionIndex(fakeHost({ files: [long, name] }).host);
+      expect(labels(await search(index, 'b.ts'))).toEqual([long]);
+      expect(labels(await search(index, 'xxxx'))).toEqual([name]);
+    });
+
+    it('links: a link to .git or to a hidden target is not offered; a hidden link is only with an answer about itself', async () => {
+      const fake = fakeHost({
+        files: ['.prettierrc.json', 'alias.json', 'cfg/config', '.alias', '.far', 'plain.txt'],
+        links: {
+          // A visible name for a hidden file Git does not ignore: the target rule stays.
+          'alias.json': '.prettierrc.json',
+          cfg: '.git',
+          'cfg/config': '.git/config',
+          // A hidden link next to its target: Git answers about both.
+          '.alias': 'plain.txt',
+          // A hidden link to another folder: Git is asked about the target only.
+          '.far': 'sub/plain.txt',
+        },
+      });
+      expect(labels(await search(new MentionIndex(fake.host), ''))).toEqual([
+        'plain.txt',
+        '.alias',
+        '.prettierrc.json',
+      ]);
+    });
+
+    it('the watcher: a hidden file comes and is offered; in a full index a visible file takes the place of a hidden one', async () => {
+      const index = new MentionIndex(fakeHost({ files: ['a.ts', '.h'] }).host, 2);
+      await search(index, '');
+      expect(index.hiddenIncomplete).toBe(false);
+      await index.created(at('b.ts'), () => Promise.resolve(true));
+      expect(labels(await search(index, ''))).toEqual(['a.ts', 'b.ts']);
+      expect(index.hiddenIncomplete).toBe(true);
+      expect(index.incomplete).toBe(false);
+      // A hidden one does not go in now; a visible one with no hidden one to drop: incomplete.
+      await index.created(at('.k'), () => Promise.resolve(true));
+      expect(index.size).toBe(2);
+      await index.created(at('c.ts'), () => Promise.resolve(true));
+      expect(index.incomplete).toBe(true);
+      // Room for it: a hidden file comes, and a hidden folder goes with its files.
+      const roomy = new MentionIndex(fakeHost({ files: ['a.ts'] }).host);
+      await search(roomy, '');
+      await roomy.created(at('.github/new.yml'), () => Promise.resolve(true));
+      expect(labels(await search(roomy, 'new'))).toEqual(['.github/new.yml']);
+      roomy.deleted(at('.github'));
+      expect(labels(await search(roomy, ''))).toEqual(['a.ts']);
+    });
+  });
+
+  describe('hidden files: kept answers, listings, crowding and load (security review of #220)', () => {
+    it('a hidden file\'s "not ignored" is kept 30 s, a visible file\'s until the rules change', async () => {
+      let clock = 1_000;
+      const options: FakeOptions = { files: ['.prettierrc.json', 'src/a.json'] };
+      const fake = fakeHost(options);
+      const index = new MentionIndex(fake.host, MAX_INDEX_FILES, INDEX_LIST_TIMEOUT_MS, {
+        now: () => clock,
+      });
+      expect(labels(await search(index, 'json'))).toEqual(['src/a.json', '.prettierrc.json']);
+      expect(fake.ignoredAsked).toHaveLength(1);
+      // Within the 30 s: kept, Git is not asked (a rule the extension does not see changed).
+      options.ignored = new Set([at('.prettierrc.json'), at('src/a.json')]);
+      clock += HIDDEN_ANSWER_TTL_MS - 1;
+      expect(labels(await search(index, 'json'))).toEqual(['src/a.json', '.prettierrc.json']);
+      expect(fake.ignoredAsked).toHaveLength(1);
+      // After it: the hidden file is asked again, the visible one is not.
+      clock += 1;
+      expect(labels(await search(index, 'json'))).toEqual(['src/a.json']);
+      expect(fake.ignoredAsked).toHaveLength(2);
+      expect(fake.ignoredAsked[1]).toEqual([at('.prettierrc.json')]);
+      // The rules changed (a .gitignore, .git/info/exclude, Git's settings): all asked again.
+      index.ignoreRulesChanged();
+      expect(await search(index, 'json')).toEqual([]);
+    });
+
+    it('an answer to a question asked before the rules changed is dropped: not kept, not used', async () => {
+      const fake = fakeHost({ files: ['.prettierrc.json', 'src/a.ts'] });
+      let change = true;
+      const host: MentionHost = {
+        ...fake.host,
+        ignored: (paths) => {
+          const answer = fake.host.ignored(paths);
+          // A .gitignore changes while Git answers.
+          if (change) index.ignoreRulesChanged();
+          change = false;
+          return answer;
+        },
+      };
+      const index = new MentionIndex(host);
+      expect(await search(index, '')).toEqual([]);
+      // Nothing was kept: the next query asks again and offers them.
+      expect(labels(await search(index, ''))).toEqual(['src/', '.prettierrc.json', 'src/a.ts']);
+      expect(fake.ignoredAsked).toHaveLength(2);
+    });
+
+    it('a hidden listing that hangs: the visible files answer from the index, the finder fills in, the late listing joins', async () => {
+      let deliver: (paths: string[]) => void = () => undefined;
+      const fake = fakeHost({
+        files: ['src/a.ts', 'src/b.ts'],
+        listHidden: () =>
+          new Promise((resolve) => {
+            deliver = resolve;
+          }),
+        find: () => [{ path: at('.github/ci.yml'), kind: 'file' }],
+      });
+      const index = new MentionIndex(fake.host, MAX_INDEX_FILES, INDEX_LIST_TIMEOUT_MS, {
+        hiddenListTimeoutMs: 20,
+      });
+      expect(labels(await search(index, ''))).toEqual(['src/', 'src/a.ts', 'src/b.ts']);
+      expect(index.incomplete).toBe(false);
+      expect(index.hiddenIncomplete).toBe(true);
+      expect(labels(await search(index, 'a.ts'))).toEqual(['src/a.ts']);
+      expect(labels(await search(index, 'ci'))).toEqual(['.github/ci.yml']);
+      deliver([at('.prettierrc.json')]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(index.hiddenIncomplete).toBe(false);
+      expect(index.size).toBe(3);
+      expect(labels(await search(index, 'prettier'))).toEqual(['.prettierrc.json']);
+    });
+
+    it('500 ignored .venv/release* do not hide a tracked .github/workflows/release.yml; Git refusals are kept out of the next ranking', async () => {
+      const venv = files(500, (n) => `.venv/release${String(n)}.py`);
+      const fake = fakeHost({
+        files: [...venv, '.github/workflows/release.yml'],
+        ignored: (path) => (path.startsWith(at('.venv')) ? 'ignored' : 'not-ignored'),
+      });
+      const index = new MentionIndex(fake.host);
+      expect(labels(await search(index, 'release'))).toEqual(['.github/workflows/release.yml']);
+      const asks = fake.ignoredAsked.length;
+      expect(asks).toBeLessThanOrEqual(
+        (MAX_HIDDEN_ROUNDS * MAX_MENTION_CANDIDATES) / MIN_CONFINE_SLICE,
+      );
+      // The refused ones are known now: the next query finds it at once, without asking Git.
+      expect(labels(await search(index, 'release'))).toEqual(['.github/workflows/release.yml']);
+      expect(fake.ignoredAsked).toHaveLength(asks);
+    });
+
+    it(`2,000 ignored hidden matches: at most ${String(MAX_HIDDEN_ROUNDS)} rounds of candidates are tried`, async () => {
+      const venv = files(2000, (n) => `.venv/release${String(n)}.py`);
+      const fake = fakeHost({
+        files: [...venv, '.github/workflows/release.yml'],
+        ignored: (path) => (path.startsWith(at('.venv')) ? 'ignored' : 'not-ignored'),
+      });
+      expect(await search(new MentionIndex(fake.host), 'release')).toEqual([]);
+      expect(fake.ignoredAsked.flat().length).toBeLessThanOrEqual(
+        MAX_HIDDEN_ROUNDS * MAX_MENTION_CANDIDATES,
+      );
+    });
+
+    it('400 candidates on a cold cache that Git cannot answer: a few Git checks, not one per candidate', async () => {
+      const fake = fakeHost({
+        files: [...files(200), ...files(200, (n) => `.c/file${String(n)}.ts`)],
+        ignored: 'unknown',
+      });
+      expect(await search(new MentionIndex(fake.host), 'file')).toEqual([]);
+      expect(fake.ignoredAsked.flat()).toHaveLength(400);
+      expect(fake.ignoredAsked.length).toBeLessThanOrEqual(400 / MIN_CONFINE_SLICE);
+    });
+
+    it('a workspace folder opened inside .git offers nothing of it', async () => {
+      const fake = fakeHost({
+        folders: [{ name: 'g', path: at('.git') }],
+        list: () => Promise.resolve([at('.git/config'), at('.git/a.txt')]),
+      });
+      const index = new MentionIndex(fake.host);
+      expect(await search(index, '')).toEqual([]);
+      expect(index.size).toBe(0);
+    });
+
+    it('the same file from the index and the finder comes once (normalized paths, drive letter case)', async () => {
+      const fake = fakeHost({
+        files: ['src/a.ts', '.h1', '.h2', '.h3'],
+        find: () => [
+          { path: `${ROOT}/src/./a.ts`, kind: 'file' },
+          { path: at('src/a.ts'), kind: 'file' },
+        ],
+      });
+      // Room for 2 of the 3 hidden files: the finder's entries join the index's.
+      const index = new MentionIndex(fake.host, 3);
+      expect(labels(await search(index, 'a.ts'))).toEqual(['src/a.ts']);
+      expect(index.hiddenIncomplete).toBe(true);
+      expect(fake.found).toHaveLength(1);
+      expect(pathKey('C:\\w\\a.ts')).toBe(pathKey('c:\\w\\a.ts'));
+      expect(pathKey('/w/src/./a.ts')).toBe(pathKey('/w/src/a.ts'));
+    });
+  });
+
   describe('200,000 files: the cap, then the finder of OpenCode', () => {
     const big = files(200_000, (index) => `pkg${String(index % 100)}/f${String(index)}.ts`);
 
     it('holds 50,000 files and asks the finder for a query; the finder is filtered like the index', async () => {
       const fake = fakeHost({
         files: big,
-        ignored: new Set([at('pkg1/ignored.ts')]),
+        ignored: new Set([at('pkg1/ignored.ts'), at('.env')]),
         excluded: (relative) => relative.startsWith('build'),
         outside: new Set([at('link/out.ts')]),
         find: () => [
           { path: at('pkg7/f199999.ts'), kind: 'file' },
           { path: at('pkg7'), kind: 'folder' },
           { path: at('.env'), kind: 'file' },
+          { path: at('.git/config'), kind: 'file' },
+          { path: at('pkg7/.git/HEAD'), kind: 'file' },
           { path: at('.hidden/x.ts'), kind: 'file' },
           { path: at('build/out.js'), kind: 'file' },
           { path: at('pkg1/ignored.ts'), kind: 'file' },
@@ -823,13 +1186,18 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       const index = new MentionIndex(fake.host);
       const found = await search(index, 'f199999');
       expect(fake.listed).toEqual([MAX_INDEX_FILES + 1]);
+      // No room left for hidden files: they are not listed (#220).
+      expect(fake.listedHidden).toEqual([]);
       expect(index.size).toBe(MAX_INDEX_FILES);
       expect(index.incomplete).toBe(true);
       expect(fake.found).toEqual([{ query: 'f199999', limit: 200 }]);
+      // In the finder's order; a hidden file Git does not ignore too (#220), never `.git`.
       expect(found).toEqual([
         { kind: 'file', path: at('pkg7/f199999.ts'), label: 'pkg7/f199999.ts' },
         { kind: 'folder', path: at('pkg7'), label: 'pkg7/' },
+        { kind: 'file', path: at('.hidden/x.ts'), label: '.hidden/x.ts' },
       ]);
+      expect(fake.ignoredAsked.flat().filter((path) => path.includes('.git'))).toEqual([]);
     });
 
     it('an empty query, or no OpenCode, is answered from the 50,000 the index holds', async () => {
@@ -862,7 +1230,7 @@ describe('MentionIndex (SPEC-CHAT-09, decision 4.1 a)', () => {
       expect(labels(await search(index, ''))).toEqual(['a.ts']);
     });
 
-    it('a hidden or excluded path is not looked at; a folder that comes is no file', async () => {
+    it('a path in .git or an excluded one is not looked at; a folder that comes is no file', async () => {
       const index = new MentionIndex(
         fakeHost({ files: ['a.ts'], excluded: (relative) => relative.startsWith('out') }).host,
       );

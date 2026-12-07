@@ -236,7 +236,7 @@ export class ChatState {
    */
   slashPick: string | undefined = undefined;
   /**
-   * The input box or the activity row's Stop had the focus when it went: what replaces it takes
+   * The input box or the toolbar's Stop had the focus when it went: what replaces it takes
    * the focus.
    */
   focusLost = false;
