@@ -184,7 +184,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // session IDs and modes only.
   const readReviewDefault = () =>
     reviewDefault(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.reviewModeDefault));
-  const review = new ReviewModes({
+  const reviewModes = new ReviewModes({
     store: instance.store,
     writer: metadataWriter,
     log: instance.logger,
@@ -217,7 +217,7 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
-    review,
+    review: reviewModes,
     pickers: instance.pickers,
     grants,
     tap: protocolLog,
@@ -312,10 +312,10 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => forms.dispose() },
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
-    { dispose: () => review.dispose() },
+    { dispose: () => reviewModes.dispose() },
     // Sessions without a review mode of their own follow the setting (SPEC-CHG-11).
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration(SETTINGS.reviewModeDefault)) review.defaultChanged();
+      if (event.affectsConfiguration(SETTINGS.reviewModeDefault)) reviewModes.defaultChanged();
     }),
     { dispose: () => grants.dispose() },
     ...registerSessionCommands(sessionDeps, newSession),
