@@ -290,6 +290,16 @@
         "command": "opencode.chat.removeContext",
         "title": "%command.chat.removeContext.title%",
         "category": "OpenCode"
+      },
+      {
+        "command": "opencode.chat.slashCommands",
+        "title": "%command.chat.slashCommands.title%",
+        "category": "OpenCode"
+      },
+      {
+        "command": "opencode.slashCommands.resetAllowed",
+        "title": "%command.slashCommands.resetAllowed.title%",
+        "category": "OpenCode"
       }
     ],
     "keybindings": [
@@ -589,6 +599,10 @@
         },
         {
           "command": "opencode.chat.removeContext",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.slashCommands",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         }
       ],

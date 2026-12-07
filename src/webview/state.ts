@@ -23,7 +23,9 @@ import {
   type ViewMention,
   type ViewMessage,
   type ViewSession,
+  type ViewSlashCommand,
 } from '../chat/protocol';
+import { splitSlash } from '../chat/slashText';
 import { type FormDraft, restoredDraft } from './formModel';
 import {
   contextItemOf,
@@ -219,6 +221,20 @@ export class ChatState {
   readonly modelsAnswer = signal<ModelsAnswer | undefined>(undefined);
   /** The number of the next query of the model list: rising, from 0 on every (re)load. */
   modelsSeq = 0;
+  /**
+   * The slash commands of the host (SPEC-CHAT-08): undefined from a host that sends none, then the
+   * input box offers no command.
+   */
+  readonly commands = signal<readonly ViewSlashCommand[] | undefined>(undefined);
+  /** The `/` button or the Command Palette (`run` `slashCommands`) asks for the list (SPEC-CHAT-08). */
+  readonly slashRequest = signal(0);
+  /** The last `slashRequest` carried out: each one opens the list once, not on a remount. */
+  slashHandled = 0;
+  /**
+   * The name of OpenCode's command chosen from the list whose name the extension has too (a clash,
+   * SPEC-CHAT-08): a send of a draft that starts with it says so (`SendMessage.slash`).
+   */
+  slashPick: string | undefined = undefined;
   /**
    * The input box or the activity row's Stop had the focus when it went: what replaces it takes
    * the focus.
@@ -452,6 +468,7 @@ export class ChatState {
             this.queueBusy.value = new Map();
             this.queueCardBusy.value = undefined;
             this.queueAsked.clear();
+            this.slashPick = undefined;
           }
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
@@ -461,6 +478,8 @@ export class ChatState {
           this.connection.value = typed.connection;
           this.history.value = typed.history ?? { older: false, loadingOlder: false };
           this.messages.value = typed.messages;
+          // SPEC-CHAT-08: a host without slash commands sends none, and the list is gone.
+          this.commands.value = slashCommandsOf(typed.commands);
           this.pruneFormDrafts();
           this.pruneQueue();
         });
@@ -474,6 +493,7 @@ export class ChatState {
           if (typed.session) this.session.value = typed.session;
           if (typed.connection) this.connection.value = typed.connection;
           if (typed.history) this.history.value = typed.history;
+          if (typed.commands !== undefined) this.commands.value = slashCommandsOf(typed.commands);
           if (typed.messages || typed.order) {
             const byId = new Map(this.messages.value.map((item) => [item.id, item]));
             // Without an order the host added nothing; a new message goes last all the same.
@@ -564,6 +584,7 @@ export class ChatState {
             }
             this.sending.value = false;
             this.sentText = undefined;
+            if (typed.ok) this.slashPick = undefined;
             // SPEC-CHAT-05: the message went to the queue; a screen reader hears it once.
             const said = this.strings.peek()?.queue?.queued;
             if (typed.ok && typed.queued === true && said !== undefined) {
@@ -725,12 +746,17 @@ export class ChatState {
     // again. They leave the row only once the result says the send (or the queueing) worked.
     const items = [...this.contextItems.peek()];
     this.sentItems = items;
+    // SPEC-CHAT-08: OpenCode's command of a clashing name, if that is what the list gave.
+    const command = splitSlash(text)?.name;
     return {
       type: 'send',
       sessionID,
       text,
       ...(held === undefined ? {} : { held }),
       ...(items.length > 0 ? { contextItems: items } : {}),
+      ...(command !== undefined && command === this.slashPick
+        ? { slash: 'opencode' as const }
+        : {}),
     };
   }
 
@@ -796,6 +822,31 @@ export interface SendRequest {
   held?: HeldChoice;
   /** The chips of the row (SPEC-CHAT-09); none when the row is empty. */
   contextItems?: ContextItem[];
+  /** OpenCode's command of a clashing name, chosen from the list (SPEC-CHAT-08). */
+  slash?: 'opencode';
+}
+
+/**
+ * The slash commands of a host message (SPEC-CHAT-08): the entries that are commands, each name
+ * once per source; undefined if it sent no list.
+ */
+export function slashCommandsOf(value: unknown): ViewSlashCommand[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const commands: ViewSlashCommand[] = [];
+  for (const raw of value as unknown[]) {
+    if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') continue;
+    if (raw.source !== 'client' && raw.source !== 'opencode') continue;
+    const key = `${raw.source}:${raw.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    commands.push(
+      typeof raw.description === 'string'
+        ? { name: raw.name, description: raw.description, source: raw.source }
+        : { name: raw.name, source: raw.source },
+    );
+  }
+  return commands;
 }
 
 /**

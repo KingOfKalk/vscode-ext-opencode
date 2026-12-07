@@ -17,10 +17,12 @@ import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import renderTurn from '../webview/fixtures/render-turn.json';
 import {
+  CLIENT_SLASH_COMMANDS,
   CONTEXT_CHIPS,
   expandTools,
   hostCommand,
   LONG_TAIL_COMMAND,
+  OPENCODE_SLASH_COMMANDS,
   QUESTION,
   readCard,
   savingCard,
@@ -1342,6 +1344,31 @@ export const COMPLETION_GROUPS: Step[] = [
 export const COMPLETION_STATUS: Step[] = [
   send('an idle session', init({ session: session({ approval: 'asConfigured' }), messages: [] })),
   { label: 'no matches', act: typeCompletion('/zzz') },
+];
+
+/**
+ * The slash commands (SPEC-CHAT-08, #170), with the real source of the release bundle: the `/`
+ * of the toolbar after the `+`, and the list it opens, the extension's commands under "Chat" and
+ * OpenCode's under "OpenCode".
+ */
+export const SLASH_COMMANDS: Step[] = [
+  send(
+    'an idle session of a host with slash commands',
+    init({
+      session: session({ approval: 'asConfigured' }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+      commands: [...CLIENT_SLASH_COMMANDS, ...OPENCODE_SLASH_COMMANDS],
+    }),
+  ),
+  {
+    // The `/` of the toolbar runs `opencode.chat.slashCommands` through the host, which hands it
+    // back: the run opens the list.
+    label: 'the list open from the `/` of the toolbar',
+    message: { type: 'run', protocol: PROTOCOL, action: 'slashCommands' },
+    act: async (page) => {
+      await expect(page.locator('[data-oc-id="chat.completion"]')).toBeVisible();
+    },
+  },
 ];
 
 /** A session that worked when OpenCode ended (SPEC-INST-07): the notice with Continue. */

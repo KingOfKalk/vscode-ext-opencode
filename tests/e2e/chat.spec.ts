@@ -996,7 +996,9 @@ const describeButton = (button: Locator) =>
       name: `${id}${state ? `[${state}]` : ''} "${text.slice(0, 40)}"${inert ? ' (inert)' : ''}`,
       disabled,
       inert,
-      hasText: ownText !== '',
+      // Text as axe sees it: axe leaves out text of symbols only (the `/` of the slash commands),
+      // as it does an icon.
+      hasText: /[\p{L}\p{N}]/u.test(ownText),
     };
   });
 
