@@ -34,3 +34,25 @@ export function errorMessage(body: unknown, fallback: string): string {
   }
   return typeof body === 'string' && body.trim() !== '' ? body.trim().slice(0, 500) : fallback;
 }
+
+/** The error type OpenCode gives a call on a session that works. */
+export const BUSY_ERROR = 'SessionBusyError';
+
+/**
+ * `SessionBusyError` (409): the session itself works, so OpenCode refuses the call. Stage, clear
+ * and commit of a revert answer so while the session runs (2.4.1–2.4.3, `probes-review` "P3, P6
+ * (SPEC-CHG-01, FR-CHG-20)"), a parent whose child works does not (P6). Every route's
+ * `SessionBusyError` is one, so a caller tells it apart without reading the type (SPEC-CHG-07,
+ * FR-CHG-20: "Stop the agent first to revert.").
+ */
+export class BusyError extends OpenCodeError {
+  constructor(
+    message: string,
+    raw: unknown,
+    /** The session OpenCode names as busy, if the body names one. */
+    readonly sessionID?: string,
+  ) {
+    super(409, BUSY_ERROR, message, raw);
+    this.name = 'BusyError';
+  }
+}

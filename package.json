@@ -402,6 +402,13 @@
             "%config.reviewMode.default.none%"
           ],
           "markdownDescription": "%config.reviewMode.default.markdownDescription%"
+        },
+        "opencode.diff.maxTextSizeKB": {
+          "type": "integer",
+          "default": 512,
+          "minimum": 1,
+          "maximum": 10240,
+          "markdownDescription": "%config.diff.maxTextSizeKB.markdownDescription%"
         }
       }
     },

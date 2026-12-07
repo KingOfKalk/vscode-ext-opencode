@@ -279,6 +279,8 @@ export const SETTINGS = {
   binaryPath: 'opencode.binaryPath',
   /** SPEC-CHG-11, FR-CHG-17.1: the review mode of new sessions, `perTask` or `none`. */
   reviewModeDefault: 'opencode.reviewMode.default',
+  /** SPEC-CHG-02, FR-CHG-18: the largest file shown as a text diff, in KB. */
+  diffMaxTextSizeKB: 'opencode.diff.maxTextSizeKB',
 } as const;
 
 /** Keys in `globalState`. */

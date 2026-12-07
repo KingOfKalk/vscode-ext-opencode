@@ -1314,3 +1314,76 @@ describe('the @-mentions (SPEC-CHAT-09, #169)', () => {
     expect(check(pick({ sessionID: 'ses_b' }))).toEqual({ ok: false, reason: 'wrong-session' });
   });
 });
+
+describe('diffQuery (SPEC-CHG-03, the rule of #16 for every webview message; #227)', () => {
+  const listed = {
+    ...sender,
+    hasChange: (sessionID: string, turn: string, path: string) =>
+      sessionID === 'ses_a' && turn === 'msg_u1' && path === 'src/a.ts',
+  };
+  const query = (extra: Record<string, unknown> = {}) => ({
+    type: 'diffQuery',
+    sessionID: 'ses_a',
+    turn: 'msg_u1',
+    path: 'src/a.ts',
+    view: 'compact',
+    seq: 0,
+    ...extra,
+  });
+
+  it('takes a change the review manager lists, in either view, and copies only its fields', () => {
+    for (const view of ['compact', 'whole']) {
+      expect(checkWebviewMessage(query({ view, seq: 7, extra: 'dropped' }), listed)).toEqual({
+        ok: true,
+        message: {
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_u1',
+          path: 'src/a.ts',
+          view,
+          seq: 7,
+        },
+      });
+    }
+  });
+
+  it('refuses a malformed query: no turn, an empty or too long path, another view, a bad number', () => {
+    for (const extra of [
+      { turn: undefined },
+      { turn: '' },
+      { turn: 'x'.repeat(257) },
+      { path: '' },
+      { path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+      { path: 7 },
+      { view: 'all' },
+      { view: undefined },
+      { seq: -1 },
+      { seq: 1.5 },
+      { seq: '1' },
+      { sessionID: 'ses a' },
+    ]) {
+      expect(checkWebviewMessage(query(extra), listed), JSON.stringify(extra)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
+  it('refuses another session, an unknown one, and a change the manager does not list (a made-up path or turn)', () => {
+    expect(checkWebviewMessage(query({ sessionID: 'ses_b' }), listed)).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(
+      checkWebviewMessage(query({ sessionID: 'ses_z' }), { ...listed, sessionID: 'ses_z' }),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+    for (const extra of [{ path: '../../etc/passwd' }, { path: 'src/b.ts' }, { turn: 'msg_u2' }]) {
+      expect(checkWebviewMessage(query(extra), listed)).toEqual({
+        ok: false,
+        reason: 'unknown-change',
+      });
+    }
+    // A host without a review manager answers no query.
+    expect(check(query())).toEqual({ ok: false, reason: 'unknown-change' });
+  });
+});

@@ -213,9 +213,17 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Stop and Restart:** **OpenCode: Stop Server** and **OpenCode: Restart Server** stop the working sessions first (after asking you), so they show **Cancelled**, not Interrupted. While they run, unattended mode approves nothing.
 - **Without a folder:** in a window without a folder, interrupted sessions are not detected: all such windows share one session database, and a session working in another window would look interrupted here. Open a folder to have them detected.
 
-## Review and undo changes
+### Review and undo changes
 
-### Review mode
+The extension keeps track of the files the agent changed, per answer: everything OpenCode did for one of your messages, including messages you sent while it worked.
+
+- **What it needs:** OpenCode records changes in snapshots, which need a Git repository in your workspace folder and snapshots switched on in your OpenCode configuration (on by default). Without them there are no changes to review.
+- **What it lists:** for each changed file its path (relative to the Git repository), whether it was added, modified or deleted, and how many lines were added and removed. A binary file, or one larger than the setting **OpenCode › Diff: Max Text Size KB** (`opencode.diff.maxTextSizeKB`, 512 KB by default, 1 to 10,240), is listed without a text diff. One answer lists up to 200 files and says how many more there are.
+- **Subagents:** the result a subagent returns to its main session starts work that has no changes of its own; the subagent's changes belong to its own session.
+- **Accepted and discarded:** what you accept or discard is kept in the session, so it is still there after a reload or in another window. Up to 2,000 decisions are kept per session; past that the oldest answers count as accepted.
+- **Undo:** OpenCode can undo an answer and everything after it: the files go back at once. The undo is kept, also across a restart, until you send your next message; then the messages from that answer on are gone and the files stay as they are.
+
+#### Review mode
 
 Each session has a review mode: whether the files an agent changed are offered for review once its task is done. It is shown as an icon and **Per task** (its full name, "Review: Per task", is its tooltip) in the toolbar below the input box, right of the approval mode:
 
@@ -225,9 +233,9 @@ Each session has a review mode: whether the files an agent changed are offered f
 To switch, click the picker (or reach it with Tab and press Enter, Space or Down), choose the mode with the arrow keys and press Enter; Escape closes the list. **OpenCode: Set Review Mode** does the same with a Quick Pick for the active chat editor. At 480 px and less the picker shows its icon only; its name stays the same for screen readers and the tooltip.
 
 - **Subagents:** the mode goes to the subagents of the session, at any depth, and a subagent that starts while you switch, or later, gets the mode of its session. A fork keeps the mode of the session it was made from.
-- **Default:** the setting **OpenCode > Review Mode: Default** (`opencode.reviewMode.default`) is the mode of every session you create from now on. It is **Per task** or **No review**; any other value counts as **Per task**. A session that has no mode of its own (one made by another program, or by an older version of the extension) follows the setting; a mode you chose stays.
+- **Default:** the setting **OpenCode > Review Mode: Default** (`opencode.reviewMode.default`) is the mode of every session you create from now on. It is **Per task** or **No review**; any other value counts as **Per task**. A session that has no mode of its own (one made by another program, or by an older version of the extension) follows the setting; a mode you chose stays. A workspace that you have not trusted cannot change it; only your own settings count there.
 - **Kept:** the mode is stored in OpenCode with the session, so it stays after a reload of the window and other windows see it. If it cannot be stored (for example while the extension is not connected), the input box says so and the picker keeps showing the mode OpenCode has.
-- **Set elsewhere:** a mode another program wrote counts when it is **Per task** or **None**; any other value is ignored and the default counts, until you choose a mode.
+- **Set elsewhere:** a mode another program wrote counts when it is **Per task** or **No review**; any other value is ignored and the default counts, until you choose a mode.
 
 ## Status Bar and notifications
 

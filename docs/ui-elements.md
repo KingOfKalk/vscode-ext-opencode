@@ -841,6 +841,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | --- | --- | --- | --- | --- |
 | `setting.opencode.binaryPath` | OpenCode: Binary Path | user or remote settings | the `opencode` program to run | – |
 | `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perTask` (the default) or `none`; sessions without a mode of their own follow it; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
+| `setting.opencode.diff.maxTextSizeKB` | OpenCode: Diff: Max Text Size KB | user, remote or workspace settings | the largest changed file, in KB, that the change lists show as a text diff; a larger one is listed with its kind and size only (FR-CHG-18, SPEC-CHG-01) | 1 to 10,240, default 512 |
 
 ## Context keys
 

@@ -19,6 +19,8 @@ import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/mode
 import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
+import { maxTextBytes, ReviewManager } from './review/manager';
+import { ReviewStates } from './review/states';
 import {
   registerSessionCommands,
   type SessionCommandDeps,
@@ -70,6 +72,17 @@ export function activate(context: vscode.ExtensionContext): void {
   // Every write of the extension to a session's metadata (the approval modes): read, modify, write
   // of the whole object, one write per session at a time (SPEC-CHG-11).
   const metadataWriter = new MetadataWriter(connectedClient);
+  // What the agent changed per session and turn (SPEC-CHG-01, -02; F5), from OpenCode's turn
+  // diffs, with the review states in each session's metadata (decision 5 of #16); logs name
+  // session IDs and counts, never a path or a patch.
+  const review = new ReviewManager({
+    store: instance.store,
+    client: connectedClient,
+    log: instance.logger,
+    maxTextBytes: () =>
+      maxTextBytes(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB)),
+    states: new ReviewStates(metadataWriter),
+  });
   // Rename and Delete (SPEC-SES-02); a title is never logged.
   const sessionManager = new SessionManager({
     store: instance.store,
@@ -292,6 +305,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // The Sessions view selects the session of the active chat editor (SPEC-SES-01).
     sessions.follow(chats),
     { dispose: () => actions.dispose() },
+    { dispose: () => review.dispose() },
     { dispose: () => pickerCommands.dispose() },
     { dispose: () => calls.dispose() },
     { dispose: () => permissions.dispose() },

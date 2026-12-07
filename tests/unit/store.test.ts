@@ -190,6 +190,7 @@ describe('a full turn (SPEC-API-03)', () => {
         cost: 0.0002,
         complete: true,
         incomplete: false,
+        snapshot: false,
       },
     ]);
     expect(store.inbox('ses_1')).toEqual([]);

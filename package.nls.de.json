@@ -6,6 +6,7 @@
   "command.instance.retry.title": "Serverstart wiederholen",
   "command.auth.login.title": "Bei einem Modellanbieter anmelden",
   "config.binaryPath.markdownDescription": "Pfad zur `opencode`-Programmdatei. Leer lassen, um `opencode` aus `PATH` zu verwenden. Legen Sie ihn in den Benutzer- oder Remote-Einstellungen fest; Arbeitsbereichseinstellungen können ihn nicht ändern.\n\nDie Erweiterung startet pro Fenster einen eigenen OpenCode-Server mit eigener Sitzungsdatenbank. Hier erstellte Sitzungen sind in einer separat gestarteten OpenCode-TUI nicht sichtbar; eine TUI sieht sie nur, wenn sie sich mit diesem Server verbindet.",
+  "config.diff.maxTextSizeKB.markdownDescription": "Größte geänderte Datei in KB, die die Änderungslisten als Textdiff zeigen (1 bis 10.240). Eine größere Datei wird nur mit Art und Größe aufgeführt, wie eine Binärdatei.",
   "command.session.new.title": "Neue Sitzung",
   "command.session.open.title": "Sitzung öffnen",
   "command.guide.open.title": "Benutzerhandbuch öffnen",
