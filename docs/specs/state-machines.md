@@ -691,8 +691,8 @@ An IME composition changes nothing until it ends. Moving the caret into an old t
 | State | What the user sees |
 | --- | --- |
 | `closed` | the text area, a plain text box; Enter sends, Escape stops, Tab moves the focus |
-| `open` | "Loading suggestions..." or "No matches" above the input box; the text area is a combobox that is not expanded; Escape closes; Enter and Tab as when `closed` |
-| `active` | up to 10 rows (at most 100 entries, then "N more. Type on to narrow the list."), the active one marked; the text area is an expanded combobox; Enter or Tab accepts, Escape closes, and none of them reaches VS Code |
+| `open` | "Loading suggestions..." or "No matches" above the input box; the text area is a combobox that is not expanded; Escape closes; Enter and Tab as when `closed`, but Enter does nothing while loading (#169) |
+| `active` | up to 10 rows (at most 100 entries, then "N more. Type on to narrow the list."), the active one marked; the text area is an expanded combobox; Enter or Tab accepts, Escape closes, and none of them reaches VS Code; while newer entries load, Enter does nothing (#169) |
 
 ## 16. Sessions view welcome content
 

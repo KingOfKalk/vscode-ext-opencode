@@ -124,6 +124,50 @@ test.describe('the completion popup, in the browser (SPEC-CHAT-02)', () => {
     expect(await value(page)).toBe('/');
   });
 
+  test('@-mentions (#169): Enter while the entries load does nothing, then Enter accepts', async ({
+    page,
+  }) => {
+    const chat = await openChat(page, DARK_MODERN);
+    await chat.send(init);
+    await page.locator(FIELD).focus();
+    // A fast "@src/a" and Enter: the host has not answered, so nothing is sent or accepted.
+    await page.keyboard.type('@src/a');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-oc-id="chat.completion-status"]')).toHaveAttribute(
+      'data-oc-state',
+      'searching',
+    );
+    expect(await value(page)).toBe('@src/a');
+    expect((await chat.forwarded()).filter(isKey)).toEqual([]);
+    // The query the host gets, 50 ms after the last key: the newest, numbered.
+    const queries = async () =>
+      (await chat.posted()).filter(
+        (message) => (message as { type?: unknown }).type === 'mentionQuery',
+      ) as { seq: number; query: string }[];
+    await expect.poll(async () => (await queries()).at(-1)?.query).toBe('src/a');
+    const seq = (await queries()).at(-1)?.seq ?? -1;
+    await chat.send({
+      type: 'mentionResults',
+      protocol: PROTOCOL,
+      seq,
+      entries: [
+        { key: '0', kind: 'file', label: 'src/a.ts' },
+        { key: '1', kind: 'agent', label: 'reviewer', description: 'Reviews code' },
+      ],
+    });
+    await expect(page.getByRole('listbox', { name: 'Mentions' }).getByRole('option')).toHaveCount(
+      2,
+    );
+    await page.keyboard.press('Enter');
+    expect(await value(page)).toBe('@src/a.ts ');
+    await expect(page.locator(POPUP)).toHaveCount(0);
+    expect((await chat.forwarded()).filter(isKey)).toEqual([]);
+    const posted = await chat.posted();
+    expect(posted).toContainEqual({ type: 'mentionPick', sessionID: 'ses_popup', seq, key: '0' });
+    expect(posted.some((message) => (message as { type?: unknown }).type === 'send')).toBe(false);
+    expect(chat.errors).toEqual([]);
+  });
+
   test('only a real pointer move makes an entry active: not opening or scrolling under it', async ({
     page,
   }) => {

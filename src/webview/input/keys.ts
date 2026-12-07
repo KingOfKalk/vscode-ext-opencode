@@ -5,6 +5,7 @@
 // | 1 | IME composes | all                                         | left to the IME                         |
 // | 2 | popup open   | Up, Down, Home, End, PageUp, PageDown (an entry) | move in the list                   |
 // |   |              | Enter, Tab (an entry is active)             | accept it: no send, no newline          |
+// |   |              | Enter (newer entries are loading)           | nothing: no send or accept (issue 169)  |
 // |   |              | Escape                                      | close the popup only, no Stop           |
 // | 3 | recall       | Up on the first line, Down on the last      | previous / next own message (#59)       |
 // | 4 | plain        | Enter                                       | send (VS Code's keybinding)             |
@@ -28,6 +29,11 @@ export interface InputKey {
   composing: boolean;
   /** The completion popup: closed, open, or open with an active entry to accept. */
   popup: 'closed' | 'open' | 'active';
+  /**
+   * The popup's source has not answered the text typed yet ("Loading suggestions...", or older
+   * entries while newer ones load). Optional: false without it.
+   */
+  loading?: boolean;
 }
 
 /** Where a key moves in the popup's list. */
@@ -43,6 +49,11 @@ export type KeyDecision =
   | { kind: 'accept' }
   /** Row 2: close the popup. */
   | { kind: 'close' }
+  /**
+   * Row 2: Enter while the entries load (owner decision of issue 169): it neither sends nor accepts, so
+   * a fast "@src/a" and Enter never sends a half-typed mention. Kept from the text area and VS Code.
+   */
+  | { kind: 'wait' }
   /** Row 3: ArrowUp or ArrowDown, which the recall may take (it decides on the lines). */
   | { kind: 'recall' }
   /** Row 4: plain Enter. No newline; VS Code's keybinding sends. */
@@ -65,8 +76,9 @@ export function inputKey(press: InputKey): KeyDecision {
   const modified = press.shiftKey || press.altKey || press.ctrlKey || press.metaKey;
   if (press.popup !== 'closed' && !modified) {
     if (press.key === 'Escape') return { kind: 'close' };
+    if (press.key === 'Enter' && press.loading === true) return { kind: 'wait' };
     // With no entry (loading, no matches) the keys are the text's: Home and End move the caret,
-    // Enter sends and Tab moves on, as without the popup.
+    // Enter sends (once the source answered: no matches) and Tab moves on, as without the popup.
     const move = MOVES[press.key];
     if (move && press.popup === 'active') return { kind: 'move', move };
     if ((press.key === 'Enter' || press.key === 'Tab') && press.popup === 'active') {

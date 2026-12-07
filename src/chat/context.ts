@@ -12,7 +12,9 @@
 //    folder: walked one segment at a time from the folder's real path, a link followed only to a
 //    target in a workspace folder, no UNC or device path, no Windows device name; a file must be a
 //    file, a folder a folder. A workspace folder itself is a folder of the workspace. Nothing here
-//    calls `realpath` on the path, and nothing else touches the path before this check.
+//    calls `realpath` on the path, and nothing else touches the path before this check. Nothing in
+//    a `.git` folder (it may hold tokens, `.git/config`), by its path or by the target a link on
+//    the way leads to (`cfg` -> `.git`, #169); the ignore badge looks at that target too.
 // 3. A file is at most `MAX_CONTEXT_FILE_BYTES` on disk, lines at most that much as text, a folder at
 //    most `MAX_FOLDER_ENTRIES` entries, and the files, lines and folder listings of one message at
 //    most `MAX_CONTEXT_BYTES` together (a listing counted by the names of its entries). OpenCode caps
@@ -39,6 +41,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Translate } from '../instance/messages';
 import type { UserFile } from '../store/model';
 import { escapeHidden, notifyText } from '../ui/safeText';
+import { type CheckedPath, inGitFolder } from './files';
 import { type ContextItem, MAX_PROMPT_LENGTH } from './protocol';
 
 /** A file sent as context is at most this large on disk, or as text (1 MiB). */
@@ -83,10 +86,10 @@ export interface FolderListing {
 /** What the checks need of the file system: the resolver of chat/files.ts, `stat`, `opendir`. */
 export interface ContextFileSystem {
   /**
-   * The checked path of `path` if it is a file (or a folder) in a workspace folder (rule 2), else
-   * undefined. Never throws.
+   * The checked path of `path` if it is a file (or a folder) in a workspace folder (rule 2), with
+   * the target its links lead to (chat/files.ts `locate`), else undefined. Never throws.
    */
-  check(path: string, kind: 'file' | 'folder'): Promise<string | undefined>;
+  check(path: string, kind: 'file' | 'folder'): Promise<CheckedPath | undefined>;
   /** The size of a file in bytes. Only for a checked path. */
   size(path: string): Promise<number>;
   /** The entries of a folder, counted up to `max + 1` at most. Only for a checked path. */
@@ -118,8 +121,12 @@ export interface ContextCandidate {
   end?: number;
 }
 
-/** A checked item: the chip, or why it is none. */
-export type ContextCheck = { ok: true; item: ContextItem } | { ok: false; error: string };
+/**
+ * A checked item: the chip, or why it is none. `target` is the file or folder a link in the path led
+ * to, when it is another one (#169): the ignore check badges the chip by it too.
+ */
+export type ContextCheck =
+  { ok: true; item: ContextItem; target?: string } | { ok: false; error: string };
 
 /** What a message with chips sends: the text with unsaved files appended, the files, the agents. */
 export type PreparedContext =
@@ -186,18 +193,28 @@ const tooLong = (t: Translate) =>
     MAX_PROMPT_LENGTH,
   );
 
-/** The checked path of an item's file or folder, or why there is none (rules 1 and 2). */
+/** The error of an item in a `.git` folder, or behind a link to one (rule 2). */
+const inGit = (item: { label: string }, t: Translate) =>
+  t('{0} is in the .git folder of a repository. It is not sent to OpenCode.', named(item));
+
+/**
+ * The checked path of an item's file or folder and the target its links lead to, or why there is
+ * none (rules 1 and 2).
+ */
 async function checkedPath(
   item: { kind: 'file' | 'folder' | 'selection'; uri: string; label: string },
   host: ContextHost,
-): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; path: string; target: string } | { ok: false; error: string }> {
   const path = pathOfFileUri(item.uri);
   const checked =
     path === undefined
       ? undefined
       : await host.check(path, item.kind === 'folder' ? 'folder' : 'file').catch(() => undefined);
   if (checked === undefined) return { ok: false, error: notInWorkspace(item, host.t) };
-  return { ok: true, path: checked };
+  if (inGitFolder(checked.relative) || inGitFolder(checked.targetRelative)) {
+    return { ok: false, error: inGit(item, host.t) };
+  }
+  return { ok: true, path: checked.path, target: checked.target };
 }
 
 /** Rule 3 for a file: its size, or why it is too large. */
@@ -311,12 +328,18 @@ export async function contextItemFor(
   };
   const found = await checkedPath(probe, host);
   if (!found.ok) return found;
+  // The ignore check badges the chip by the target of a link too (contextCommands.ts).
+  const linked = found.target === found.path ? {} : { target: found.target };
   const label = host.relative(found.path);
   const uri = contextUri(found.path);
   if (kind === 'folder') {
     const size = await folderSize(found.path, probe, host);
     if (!size.ok) return size;
-    return { ok: true, item: { kind, uri, label: label.endsWith('/') ? label : `${label}/` } };
+    return {
+      ok: true,
+      item: { kind, uri, label: label.endsWith('/') ? label : `${label}/` },
+      ...linked,
+    };
   }
   if (kind === 'selection') {
     const lines = candidateLines(candidate);
@@ -327,7 +350,7 @@ export async function contextItemFor(
       return { ok: false, error: tooLong(host.t) };
     }
     const badge = text.unsaved ? { unsaved: true as const } : {};
-    return { ok: true, item: { kind, uri, label, ...lines, ...badge } };
+    return { ok: true, item: { kind, uri, label, ...lines, ...badge }, ...linked };
   }
   const unsaved = host.unsaved(found.path);
   const size =
@@ -344,6 +367,7 @@ export async function contextItemFor(
   return {
     ok: true,
     item: { kind, uri, label, ...(unsaved === undefined ? {} : { unsaved: true as const }) },
+    ...linked,
   };
 }
 

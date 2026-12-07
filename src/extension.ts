@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import { ChatActionRunner } from './chat/actions';
-import { prepareSend, registerContextCommands } from './chat/contextCommands';
+import { addMentioned, prepareSend, registerContextCommands } from './chat/contextCommands';
 import { workspacePersistence } from './chat/contextGrants';
 import { ChatEditors } from './chat/editors';
+import { MentionService } from './chat/mentionHost';
 import { ModelAgentCommands } from './chat/pickerCommands';
 import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
@@ -170,8 +171,16 @@ export function activate(context: vscode.ExtensionContext): void {
     state: workspaceState,
     rootFolder: () => instance.rootFolder(),
   });
+  // The @-mentions of the input box (SPEC-CHAT-09, #169): the index of the workspace's files, the
+  // finder of OpenCode past its cap and the subagents of the catalog; logs name counts only.
+  const mentions = new MentionService({
+    client: connectedClient,
+    directory: () => instance.rootFolder(),
+    subagents: () => instance.pickers.state.subagents ?? [],
+    log: instance.logger,
+  });
   // Registers the session opener and the serializer of restored chat editors (SPEC-CHAT-01).
-  const chats = new ChatEditors({
+  const chats: ChatEditors = new ChatEditors({
     extensionUri: context.extensionUri,
     store: host.store,
     connection: host.connection,
@@ -190,6 +199,12 @@ export function activate(context: vscode.ExtensionContext): void {
     // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for before it runs (#170)
     // and the answer kept per command and template as a digest; with the reset command.
     commands: slash.commands,
+    mentions: {
+      search: (query, signal) => mentions.search(query, signal),
+      // A picked file or folder goes through the checks of the `+` into this chat editor.
+      add: (sessionID, candidate) =>
+        addMentioned({ chats, newSession, logger: instance.logger }, sessionID, candidate),
+    },
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.
@@ -240,6 +255,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const newSession = sessionCreator(sessionDeps);
   context.subscriptions.push(
     sessions,
+    mentions,
     chats,
     slash.disposable,
     notifier,

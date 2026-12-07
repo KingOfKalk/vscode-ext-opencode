@@ -1,0 +1,206 @@
+// The VS Code glue of the @-mentions (SPEC-CHAT-09, #169): the index of chat/mentions.ts over
+// `workspace.findFiles` and a file system watcher, the finder of OpenCode past the index's cap, the
+// ignore rules through the Git extension and the resolver of the clickable file paths. One per
+// window; every chat editor asks it. Logs name counts, never a path or a query.
+import * as nodePath from 'node:path';
+import * as vscode from 'vscode';
+import type { ApiClient } from '../api/client';
+import { type Json, str } from '../api/json';
+import { contextHost, ignoreStatus } from './contextCommands';
+import { isInside } from './files';
+import {
+  globMatcher,
+  isHiddenPath,
+  MAX_EXCLUDE_PATTERN_LENGTH,
+  MAX_EXCLUDE_PATTERNS,
+  type MentionAgent,
+  type MentionFolder,
+  type MentionHost,
+  MentionIndex,
+  type MentionTarget,
+} from './mentions';
+
+/** `findFiles` leaves these out besides `files.exclude`: hidden files and folders. */
+const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
+
+export interface MentionServiceDeps {
+  /** The client while connected. */
+  client(): ApiClient | undefined;
+  /** The session root folder: the location the finder searches (SPEC-INST-12). */
+  directory(): string;
+  /** The subagents of the catalog (api/pickers.ts `subagentsOf`). */
+  subagents(): readonly MentionAgent[];
+  log: { debug(message: string): void };
+}
+
+/** The workspace folders on this computer. */
+function folders(): MentionFolder[] {
+  return (vscode.workspace.workspaceFolders ?? [])
+    .filter((folder) => folder.uri.scheme === 'file')
+    .map((folder) => ({ name: folder.name, path: folder.uri.fsPath }));
+}
+
+/** The patterns of an exclude setting that are on (`true`); a `when` clause counts as off. */
+function patternsOf(section: 'files' | 'search'): string[] {
+  const value: unknown = vscode.workspace.getConfiguration(section).get('exclude', {});
+  if (typeof value !== 'object' || value === null) return [];
+  return Object.entries(value as Record<string, unknown>)
+    .filter(([, on]) => on === true)
+    .map(([pattern]) => pattern);
+}
+
+/** The @-mentions of the window: the index, and its glue to VS Code and OpenCode. */
+export class MentionService implements vscode.Disposable {
+  readonly index: MentionIndex;
+  private watcher: vscode.Disposable[] = [];
+  private excludedTest: ((relative: string) => boolean) | undefined;
+  private readonly subscriptions: vscode.Disposable[];
+
+  constructor(private readonly deps: MentionServiceDeps) {
+    const host: MentionHost = {
+      folders,
+      list: (max) => this.list(max),
+      excluded: (relative) => this.excluded(relative),
+      ignored: (paths) => ignoreStatus(paths),
+      // One resolver per answer: its cache lasts the checks of that answer.
+      checker: () => {
+        const checks = contextHost();
+        return (path, kind) => checks.check(path, kind);
+      },
+      find: (query, limit, signal) => this.find(query, limit, signal),
+      subagents: () => deps.subagents(),
+    };
+    this.index = new MentionIndex(host);
+    this.subscriptions = [
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.reset()),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (
+          event.affectsConfiguration('files.exclude') ||
+          event.affectsConfiguration('search.exclude')
+        ) {
+          this.reset();
+        }
+      }),
+    ];
+  }
+
+  /** The answer of the popup for `query` (chat/mentions.ts). */
+  search(query: string, signal: AbortSignal): Promise<MentionTarget[]> {
+    this.watch();
+    return this.index.search(query, signal);
+  }
+
+  dispose(): void {
+    for (const each of [...this.watcher, ...this.subscriptions]) each.dispose();
+    this.watcher = [];
+  }
+
+  private reset(): void {
+    this.excludedTest = undefined;
+    this.index.reset();
+  }
+
+  private excluded(relative: string): boolean {
+    this.excludedTest ??= globMatcher([...patternsOf('files'), ...patternsOf('search')]);
+    return this.excludedTest(relative);
+  }
+
+  /**
+   * `findFiles` of the files the index may hold: `files.exclude` applies (the exclude glob comes on
+   * top), the glob leaves out hidden files and `search.exclude`, as Quick Open does, so a large
+   * `node_modules` does not fill the cap.
+   */
+  private async list(max: number): Promise<string[]> {
+    const extra = patternsOf('search')
+      .filter((pattern) => pattern.length <= MAX_EXCLUDE_PATTERN_LENGTH && !/[{},]/.test(pattern))
+      .slice(0, MAX_EXCLUDE_PATTERNS);
+    const exclude = `{${[...HIDDEN_GLOBS, ...extra].join(',')}}`;
+    const found = await vscode.workspace.findFiles('**/*', exclude, max);
+    this.deps.log.debug(`Mentions: the index found ${String(found.length)} files`);
+    return found.filter((uri) => uri.scheme === 'file').map((uri) => uri.fsPath);
+  }
+
+  /** Watches the workspace once the index is asked for (SPEC-CHAT-09: "watched"). */
+  private watch(): void {
+    if (this.watcher.length > 0) return;
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*');
+    const isGitignore = (uri: vscode.Uri) => nodePath.basename(uri.fsPath) === '.gitignore';
+    this.watcher = [
+      watcher,
+      watcher.onDidCreate((uri) => {
+        if (uri.scheme !== 'file') return;
+        if (isGitignore(uri)) this.index.ignoreRulesChanged();
+        void this.index.created(uri.fsPath, async () => {
+          const stat = await vscode.workspace.fs.stat(uri);
+          return (stat.type & vscode.FileType.File) !== 0;
+        });
+      }),
+      watcher.onDidDelete((uri) => {
+        if (uri.scheme !== 'file') return;
+        if (isGitignore(uri)) this.index.ignoreRulesChanged();
+        this.index.deleted(uri.fsPath);
+      }),
+      watcher.onDidChange((uri) => {
+        if (uri.scheme === 'file' && isGitignore(uri)) this.index.ignoreRulesChanged();
+      }),
+    ];
+  }
+
+  /**
+   * The finder of OpenCode (`GET /api/fs/find`) in the session root folder, its entries as
+   * `finderEntries` reads them. Undefined without a connection or on an error.
+   */
+  private async find(
+    query: string,
+    limit: number,
+    signal: AbortSignal,
+  ): Promise<{ path: string; kind: 'file' | 'folder' }[] | undefined> {
+    const client = this.deps.client();
+    if (!client) return undefined;
+    const root = this.deps.directory();
+    let listed: Json[];
+    try {
+      listed = await client.findFiles(root, query, limit, signal);
+    } catch {
+      this.deps.log.debug('Mentions: the finder of OpenCode did not answer');
+      return undefined;
+    }
+    const entries = finderEntries(root, listed, limit);
+    this.deps.log.debug(`Mentions: the finder found ${String(entries.length)} entries`);
+    return entries;
+  }
+}
+
+/** The longest path of the finder that is read (characters). */
+export const MAX_FINDER_PATH_LENGTH = 4096;
+
+/**
+ * The finder's entries (relative paths, a folder's with `/` or `type: "directory"`) as file system
+ * paths in `root`, at most `limit`. An entry that is empty, longer than `MAX_FINDER_PATH_LENGTH`,
+ * absolute (`/etc/passwd`, `C:x`, `//srv/share`), has a `..` segment (with either separator) or a
+ * hidden one (`.git/config`, `a/.env`) is dropped; the rest is filtered like the index
+ * (chat/mentions.ts) and checked by the resolver before the webview sees it.
+ */
+export function finderEntries(
+  root: string,
+  listed: readonly Json[],
+  limit: number,
+): { path: string; kind: 'file' | 'folder' }[] {
+  const entries: { path: string; kind: 'file' | 'folder' }[] = [];
+  for (const entry of listed.slice(0, limit)) {
+    const written = str(entry.path);
+    if (written === undefined || written === '' || written.length > MAX_FINDER_PATH_LENGTH)
+      continue;
+    const folder = written.endsWith('/') || entry.type === 'directory';
+    let end = written.length;
+    while (end > 0 && written[end - 1] === '/') end--;
+    const relative = written.slice(0, end);
+    if (relative === '' || /^[\\/]/.test(relative) || /^[a-z]:/i.test(relative)) continue;
+    if (nodePath.isAbsolute(relative)) continue;
+    if (relative.split(/[\\/]/).some((part) => part === '..')) continue;
+    const joined = nodePath.join(root, relative);
+    if (!isInside(nodePath, root, joined) || isHiddenPath(relative)) continue;
+    entries.push({ path: joined, kind: folder ? 'folder' : 'file' });
+  }
+  return entries;
+}

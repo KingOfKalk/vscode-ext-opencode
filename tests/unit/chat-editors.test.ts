@@ -17,12 +17,14 @@ import {
   PATCH_INTERVAL_MS,
 } from '../../src/chat/editors';
 import { contentSecurityPolicy } from '../../src/chat/html';
+import type { MentionTarget } from '../../src/chat/mentions';
 import { type CommandRun, commandConfirmer, type Confirmation } from '../../src/chat/slashCommands';
 import {
   type AddContextMessage,
   type HostMessage,
   type InitMessage,
   MAX_PROMPT_LENGTH,
+  type MentionResultsMessage,
   type PatchMessage,
   type PathsMessage,
   PROTOCOL,
@@ -3719,6 +3721,195 @@ describe('ChatEditors', () => {
       await ready();
       await mock.commands.get(COMMANDS.chatSlashCommands)?.('ses_a');
       expect(last(panel())).toEqual({ type: 'run', protocol: PROTOCOL, action: 'slashCommands' });
+    });
+  });
+
+  describe('the @-mentions (SPEC-CHAT-09, #169, security review)', () => {
+    const file: MentionTarget = { kind: 'file', path: '/work/src/a.ts', label: 'src/a.ts' };
+    const reviewer: MentionTarget = { kind: 'agent', name: 'reviewer', description: 'Reviews' };
+    let search: Mock<(query: string, signal: AbortSignal) => Promise<MentionTarget[]>>;
+    let add: Mock<(sessionID: string, candidate: { kind: string; path: string }) => Promise<void>>;
+    const answers = () =>
+      posted(panel()).filter(
+        (message): message is MentionResultsMessage => message.type === 'mentionResults',
+      );
+
+    beforeEach(async () => {
+      search = vi.fn(() => Promise.resolve([file, reviewer]));
+      add = vi.fn(() => Promise.resolve());
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        mentions: { search, add },
+      });
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+    });
+
+    it('sends the strings only with the mentions: an older host or none gets no popup', () => {
+      expect(inits(panel())[0]?.strings.mentions).toEqual({
+        list: 'Mentions',
+        files: 'Files and folders',
+        agents: 'Subagents',
+      });
+    });
+
+    it('answers a query with entries by key: a label, never the path', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: 'a' });
+      await settle();
+      expect(search).toHaveBeenCalledWith('a', expect.any(AbortSignal));
+      expect(answers()).toEqual([
+        {
+          type: 'mentionResults',
+          protocol: PROTOCOL,
+          seq: 1,
+          entries: [
+            { key: '0', kind: 'file', label: 'src/a.ts' },
+            { key: '1', kind: 'agent', label: 'reviewer', description: 'Reviews' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(answers())).not.toContain('/work');
+    });
+
+    it('answers only the newest query; a late answer of an older one is never posted', async () => {
+      let release: (targets: MentionTarget[]) => void = () => undefined;
+      search.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: 'a' });
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 2, query: 'ab' });
+      await settle();
+      release([file]);
+      await settle();
+      expect(answers().map((answer) => answer.seq)).toEqual([2]);
+    });
+
+    it('a pick adds what the host offered: a file through the checks of the `+`, a subagent as an agent chip', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: '' });
+      await settle();
+      panel().receive({ type: 'mentionPick', sessionID: 'ses_a', seq: 1, key: '0' });
+      await settle();
+      expect(add).toHaveBeenCalledWith('ses_a', { kind: 'file', path: '/work/src/a.ts' });
+      panel().receive({ type: 'mentionPick', sessionID: 'ses_a', seq: 1, key: '1' });
+      await settle();
+      expect(
+        posted(panel())
+          .filter((message) => message.type === 'addContext')
+          .at(-1),
+      ).toEqual({
+        type: 'addContext',
+        protocol: PROTOCOL,
+        items: [{ kind: 'agent', name: 'reviewer', label: 'reviewer' }],
+        seq: expect.any(Number) as number,
+      });
+    });
+
+    it('a pick of a key it never offered, of an answer it never gave, or with a path adds nothing', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: '' });
+      await settle();
+      const before = posted(panel()).length;
+      for (const pick of [
+        { seq: 1, key: '9' },
+        { seq: 2, key: '0' },
+        { seq: 1, key: '/work/secret' },
+        { seq: 1, key: '0', sessionID: 'ses_b' },
+      ]) {
+        panel().receive({ type: 'mentionPick', sessionID: 'ses_a', ...pick });
+      }
+      await settle();
+      expect(add).not.toHaveBeenCalled();
+      expect(posted(panel()).length).toBe(before);
+    });
+
+    it('another chat editor cannot pick what this one was offered: the offers are per chat editor', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: '' });
+      await settle();
+      await openers.open('ses_b');
+      const other = mock.panels.at(-1) as FakeWebviewPanel;
+      other.receive({ type: 'ready' });
+      // Panel B, in its own session's name, names the seq and key of panel A's answer.
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '0' });
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '1' });
+      await settle();
+      expect(add).not.toHaveBeenCalled();
+      expect(posted(other).some((message) => message.type === 'addContext')).toBe(false);
+      // Its own answer it can pick, for its own session.
+      other.receive({ type: 'mentionQuery', sessionID: 'ses_b', seq: 1, query: '' });
+      await settle();
+      other.receive({ type: 'mentionPick', sessionID: 'ses_b', seq: 1, key: '0' });
+      await settle();
+      expect(add.mock.calls).toEqual([['ses_b', { kind: 'file', path: '/work/src/a.ts' }]]);
+    });
+
+    it('a flood of 1,000 queries runs at most 2 searches and posts only the last answer', async () => {
+      let release: () => void = () => undefined;
+      search.mockImplementation(
+        (_query, signal) =>
+          new Promise((resolve) => {
+            release = () => resolve([file]);
+            signal.addEventListener('abort', () => resolve([file]));
+          }),
+      );
+      for (let seq = 1; seq <= 1000; seq++) {
+        panel().receive({
+          type: 'mentionQuery',
+          sessionID: 'ses_a',
+          seq,
+          query: `q${String(seq)}`,
+        });
+      }
+      await settle();
+      release();
+      await settle();
+      expect(search.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(search.mock.calls.at(-1)?.[0]).toBe('q1000');
+      expect(answers().map((answer) => answer.seq)).toEqual([1000]);
+    });
+
+    it('a webview that loads again counts from the start; what it was offered before is gone', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 5, query: '' });
+      await settle();
+      panel().receive({ type: 'ready' });
+      panel().receive({ type: 'mentionPick', sessionID: 'ses_a', seq: 5, key: '0' });
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: 'a' });
+      await settle();
+      expect(add).not.toHaveBeenCalled();
+      expect(answers().map((answer) => answer.seq)).toEqual([5, 1]);
+    });
+
+    it('a query longer than 256 characters is dropped, and never searched', async () => {
+      panel().receive({ type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: 'q'.repeat(257) });
+      await settle();
+      expect(search).not.toHaveBeenCalled();
+      expect(answers()).toEqual([]);
+    });
+
+    it('without the mentions the strings have none, and a query is not answered', async () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+      });
+      await openers.open('ses_b');
+      const other = mock.panels.at(-1) as FakeWebviewPanel;
+      other.receive({ type: 'ready' });
+      expect(inits(other)[0]?.strings.mentions).toBeUndefined();
+      other.receive({ type: 'mentionQuery', sessionID: 'ses_b', seq: 1, query: 'a' });
+      await settle();
+      expect(posted(other).some((message) => message.type === 'mentionResults')).toBe(false);
     });
   });
 });

@@ -30,6 +30,7 @@ import {
   savedSessionID,
 } from './checks';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
+import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
@@ -239,6 +240,19 @@ export interface ChatEditorDeps {
   contextGrants?: GrantPersistence;
   /** The slash commands (SPEC-CHAT-08): without them, none are offered or run. */
   commands?: SlashCommands;
+  /**
+   * The @-mentions (SPEC-CHAT-09, #169; chat/mentionHost.ts): what the popup offers, and the file or
+   * folder a pick adds through the checks of the `+`. Without it the webview gets no strings for
+   * them and opens no popup for `@`.
+   */
+  mentions?: MentionProvider;
+}
+
+/** What the chat editors need of the @-mentions (SPEC-CHAT-09, #169). */
+export interface MentionProvider {
+  search(query: string, signal: AbortSignal): Promise<MentionTarget[]>;
+  /** Adds a picked file or folder to the chips of the chat editor of `sessionID`, checked. */
+  add(sessionID: string, candidate: { kind: 'file' | 'folder'; path: string }): Promise<void>;
 }
 
 /** What the chat editors need for the slash commands (SPEC-CHAT-08). */
@@ -275,6 +289,8 @@ const TYPES = new Set([
   'loadOlder',
   'inputFocus',
   'resolvePaths',
+  'mentionQuery',
+  'mentionPick',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -324,6 +340,8 @@ class ChatPanel {
   readonly pathsPending = new Map<string, string[]>();
   /** A batch is being checked: one at a time per chat editor. */
   checkingPaths = false;
+  /** The newest @-mention query and what the newest answers offered (SPEC-CHAT-09, #169). */
+  readonly mentions = new MentionSession();
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -718,6 +736,8 @@ export class ChatEditors implements vscode.Disposable {
           this.grants.closed(sessionID);
         }
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
+        // SPEC-CHAT-09 (#169): a search on its way is dropped, and nothing it offered can be picked.
+        chat.mentions.dispose();
         this.activeChanged();
         this.openEmitter.fire();
       }),
@@ -1814,6 +1834,34 @@ export class ChatEditors implements vscode.Disposable {
         }
         await this.checkPaths(chat);
         return;
+      case 'mentionQuery': {
+        // SPEC-CHAT-09 (#169): only the newest query of the chat editor is answered.
+        const mentions = this.deps.mentions;
+        if (!mentions) return;
+        const entries = await chat.mentions.query(message.seq, message.query, (query, signal) =>
+          mentions.search(query, signal),
+        );
+        if (entries && chat.ready) {
+          chat.post({ type: 'mentionResults', protocol: PROTOCOL, seq: message.seq, entries });
+        }
+        return;
+      }
+      case 'mentionPick': {
+        // What the host offered under that key, never a path of the webview's.
+        const target = chat.mentions.offered(message.seq, message.key);
+        if (!target || !this.deps.mentions) {
+          this.deps.logger.debug('Dropped a mention pick of an entry the host did not offer');
+          return;
+        }
+        if (target.kind === 'agent') {
+          this.addContext(chat.sessionID, [
+            { kind: 'agent', name: target.name, label: target.name },
+          ]);
+        } else {
+          await this.deps.mentions.add(chat.sessionID, { kind: target.kind, path: target.path });
+        }
+        return;
+      }
     }
   }
 
@@ -1822,12 +1870,16 @@ export class ChatEditors implements vscode.Disposable {
     const state = this.viewState(chat);
     chat.tracker.reset(state, (id) => this.deps.store.messageVersion(chat.sessionID, id));
     chat.ready = true;
+    // A (re)loaded webview counts its mention queries from the start (SPEC-CHAT-09, #169).
+    chat.mentions.reset();
+    const { mentions, ...strings } = chatStrings(t);
     chat.post({
       type: 'init',
       protocol: PROTOCOL,
       sessionID: chat.sessionID,
       language: vscode.env.language,
-      strings: chatStrings(t),
+      // Without the @-mentions the webview opens no popup for `@` (it would wait for no answer).
+      strings: this.deps.mentions && mentions ? { ...strings, mentions } : strings,
       theme: themeKind(vscode.window.activeColorTheme.kind),
       ...state,
     });

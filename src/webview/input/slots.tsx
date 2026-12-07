@@ -12,6 +12,7 @@ import { AddContextButton, ContextChips } from './chips';
 import { GrantsButton } from '../grants';
 import type { ChatState, WebviewApi } from '../state';
 import type { CompletionSource } from './completion';
+import { mentionSource } from './mentions';
 import { SlashButton, slashSource } from './slash';
 
 /** What the input box offers its slots. */
@@ -104,7 +105,10 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }
 export type SourcesFactory = (state: ChatState, api: WebviewApi) => readonly CompletionSource[];
 
 /**
- * The completion sources of this version: the slash commands (SPEC-CHAT-08). The @-mentions
- * (SPEC-CHAT-09) add theirs here.
+ * The completion sources of this version: the slash commands (SPEC-CHAT-08) and the @-mentions
+ * (SPEC-CHAT-09, issue 169).
  */
-export const completionSources: SourcesFactory = (state) => [slashSource(state)];
+export const completionSources: SourcesFactory = (state, api) => [
+  slashSource(state),
+  mentionSource(state, api),
+];

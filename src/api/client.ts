@@ -451,6 +451,29 @@ export class ApiClient {
   }
 
   /**
+   * `GET /api/fs/find?query=…&limit=…&location[directory]=…`: files and folders of the location
+   * whose relative path matches `query` (fuzzy, case-insensitive), best first, as `{path, type}`;
+   * a folder's path ends with `/` (SPEC-CHAT-09, probe P9 in `probes-instance`). It ignores
+   * `.gitignore`, `files.exclude` and hidden files: the caller filters (chat/mentions.ts). A query
+   * of 100,000 characters is refused with 431, so the caller caps it.
+   */
+  async findFiles(
+    directory: string,
+    query: string,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<Json[]> {
+    return records(
+      dataOf(
+        await this.request('GET', '/api/fs/find', {
+          query: { 'location[directory]': directory, query, limit: String(limit) },
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
    * `POST /api/session/{sessionID}/model` with `{model: {providerID, id, variant?}}` (SPEC-CFG-07):
    * 204. OpenCode checks nothing, so the caller offers only models that are usable; the turn after
    * a model that is not fails with `provider.no-route`. Applies from the next model step. Never

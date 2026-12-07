@@ -93,3 +93,15 @@ const TYPE = /^[A-Za-z0-9_.:-]{1,64}$/;
 export function safeType(type: unknown): string {
   return typeof type === 'string' && TYPE.test(type) ? type : 'Error';
 }
+
+/** One hidden character anywhere in a text (the class of `HIDDEN`). */
+const HAS_HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * Whether a text has a hidden character (`HIDDEN`: control, bidi, zero-width, a Unicode tag of the
+ * U+E0000 block, a lone surrogate, ...): a name with one can show as another name, or carry text
+ * nobody sees (the @-mentions drop such names, SPEC-CHAT-09, #169).
+ */
+export function hasHidden(text: string): boolean {
+  return HAS_HIDDEN.test(text);
+}
