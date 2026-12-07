@@ -67,6 +67,8 @@ const ROUTES = [
   'POST /api/session/{sessionID}/revert/commit',
   'DELETE /api/session/{sessionID}/revert',
   'POST /api/session/{sessionID}/synthetic',
+  'POST /api/experimental/fs/watch',
+  'DELETE /api/experimental/fs/watch',
   'GET /api/permission/request',
   'GET /api/session/{sessionID}/permission',
   'POST /api/session/{sessionID}/permission/{requestID}/reply',

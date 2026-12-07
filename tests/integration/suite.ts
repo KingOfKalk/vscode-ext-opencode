@@ -1,17 +1,28 @@
 // The Integration suite (SPEC-DIST-05): runs in the extension host of a real VS Code, next to the
 // installed .vsix, with a real OpenCode and the mock LLM. It drives the extension only as a user
 // does, through commands, and observes only logs, `window.tabGroups`, commands and the turn log of
-// the mock (decision 7 of #14): the .vsix has no test API. The driver runs it; run.mjs bundles
+// the mock (decision 7 of #14): the .vsix has no test API. One check calls a module of the
+// extension's source directly, bundled into the suite: the revert of open editors (SPEC-CHG-08),
+// whose safety depends on the real VS Code. The driver runs it; run.mjs bundles
 // both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
 // profile: the chat editors come back, the session that worked is interrupted (SPEC-INST-07, -09).
 // Each phase ends by quitting VS Code.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEW_TYPES, VIEWS } from '../../src/ids';
+import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
-import { FILES, HANGING, type MockLog, OPENCODE_VERSION, PROMPTS } from './shared.mjs';
+import {
+  EDIT,
+  EDITED,
+  FILES,
+  HANGING,
+  type MockLog,
+  OPENCODE_VERSION,
+  PROMPTS,
+} from './shared.mjs';
 
 /** The chat editors per group at the end of phase 1, for phase 2. */
 const LAYOUT = 'layout.json';
@@ -262,6 +273,159 @@ async function openAgainFocuses(): Promise<void> {
   );
 }
 
+/** The log line of the guard of open editors when it warns about `files` files (SPEC-CHG-08). */
+const warned = (files: number) =>
+  `OpenCode changed ${String(files)} files that have unsaved changes; notified`;
+const warnings = () =>
+  ownLog()
+    .split('\n')
+    .filter((line) => line.includes('; notified')).length;
+
+/**
+ * SPEC-CHG-08 AC-1 and AC-2: the agent writes two files open in the active group, `saved` without
+ * and `dirty` with unsaved changes. `saved` shows the agent's text without a question; `dirty`
+ * keeps the user's text in the editor, the disk has the agent's, and the warning comes for it alone
+ * (the suite sees no notification: the log says so). In the end `dirty` is reverted and both are
+ * closed, so that phase 2 finds no unsaved file.
+ */
+async function filesUnderEditors(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  assert.ok(folder, 'no workspace folder');
+  const uri = (name: string) => vscode.Uri.joinPath(folder, name);
+  const disk = (name: string) => readFileSync(uri(name).fsPath, 'utf8');
+  const { saved, dirty } = EDITED;
+  const savedDoc = await vscode.workspace.openTextDocument(uri(saved.name));
+  const dirtyDoc = await vscode.workspace.openTextDocument(uri(dirty.name));
+  await vscode.window.showTextDocument(savedDoc, { preview: false });
+  const editor = await vscode.window.showTextDocument(dirtyDoc, { preview: false });
+  const mine = '// the user types here\n';
+  assert.ok(
+    await editor.edit((edit) => edit.insert(new vscode.Position(0, 0), mine)),
+    'the edit was not applied',
+  );
+  assert.ok(dirtyDoc.isDirty, `${dirty.name} has no unsaved changes`);
+  assert.ok(!savedDoc.isDirty, `${saved.name} has unsaved changes`);
+  const before = warnings();
+  // A chat editor in front again: Send goes to its session.
+  await execute(`${VIEWS.sessions}.focus`);
+  await execute('list.focusFirst');
+  await execute('list.select');
+  await execute(COMMANDS.sessionOpen, { selected: true, focus: true });
+  await until(`a chat editor is active: ${describeTabs()}`, () =>
+    chatTabs().some(({ active }) => active),
+  );
+  await sendText('D', EDIT, () => mockLog().turns.some((turn) => turn.edit));
+  await until(
+    'the agent wrote both files',
+    () => disk(saved.name) === saved.after && disk(dirty.name) === dirty.after,
+    60,
+  );
+  // AC-1: the new content, no unsaved changes, no warning.
+  await until(`${saved.name} shows the agent's text`, () => savedDoc.getText() === saved.after);
+  assert.ok(!savedDoc.isDirty, `${saved.name} has unsaved changes after the agent's write`);
+  // AC-2: the warning for one file; the user's text stays, the disk has the agent's.
+  await until('the warning came', () => ownLog().includes(warned(1)), 60);
+  assert.equal(warnings(), before + 1, 'more than one warning');
+  assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the user’s text was not kept');
+  assert.ok(dirtyDoc.isDirty, `${dirty.name} lost its unsaved changes`);
+  assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agent’s text');
+  // Tidy up: the user's text goes (in the group that shows it), the editors close, the chat
+  // editors stay as they were.
+  await vscode.window.showTextDocument(dirtyDoc, { viewColumn: groupOf(dirtyDoc) });
+  await execute('workbench.action.files.revert');
+  await until(`${dirty.name} is reverted`, () => !dirtyDoc.isDirty);
+  await within(30, 'closing the text editors', vscode.window.tabGroups.close(textTabs()));
+  await until(`no text editor is open: ${describeTabs()}`, () => textTabs().length === 0);
+  assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
+}
+
+/** The text editors of all groups. */
+const textTabs = () =>
+  vscode.window.tabGroups.all.flatMap((group) =>
+    group.tabs.filter((tab) => tab.input instanceof vscode.TabInputText),
+  );
+
+/** The group that shows a document. */
+const groupOf = (document: vscode.TextDocument) =>
+  vscode.window.tabGroups.all.find((group) =>
+    group.tabs.some(
+      (tab) =>
+        tab.input instanceof vscode.TabInputText &&
+        tab.input.uri.toString() === document.uri.toString(),
+    ),
+  )?.viewColumn;
+
+/**
+ * SPEC-CHG-08, review 1 of #246 (blocker 1, d): the revert of Use agent's version on the real VS
+ * Code (openEditorsHost.ts, called directly). The document has unsaved changes in group 2, another
+ * one with unsaved changes is the active editor of group 1: only the document is reverted, the
+ * other keeps its text. A version other than the one the user confirmed reverts nothing. Undo in
+ * the reverted document brings its text back, as the warning about other reverted documents says.
+ */
+async function revertHitsOnlyItsDocument(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  assert.ok(folder, 'no workspace folder');
+  const focused = vscode.window.tabGroups.activeTabGroup.viewColumn;
+  const typed = '// typed by the user\n';
+  const file = (name: string) => {
+    const uri = vscode.Uri.joinPath(folder, name);
+    writeFileSync(uri.fsPath, 'export const value = 0;\n');
+    return uri;
+  };
+  const target = await vscode.workspace.openTextDocument(file('revert-target.ts'));
+  const other = await vscode.workspace.openTextDocument(file('revert-other.ts'));
+  const type = async (document: vscode.TextDocument, viewColumn: vscode.ViewColumn) => {
+    const editor = await vscode.window.showTextDocument(document, { viewColumn, preview: false });
+    assert.ok(
+      await editor.edit((edit) => edit.insert(new vscode.Position(0, 0), typed)),
+      'the edit was not applied',
+    );
+  };
+  await type(target, vscode.ViewColumn.Two);
+  await type(other, vscode.ViewColumn.One);
+  assert.equal(vscode.window.activeTextEditor?.document, other, 'the other one is not active');
+  const host = vscodeOpenEditorsHost();
+  try {
+    assert.deepEqual(
+      await within(30, 'the revert', host.revert(target.uri.fsPath, target.version - 1)),
+      { outcome: 'changed', others: [] },
+      'a version the user did not confirm was reverted',
+    );
+    assert.ok(target.isDirty, 'the target lost its unsaved changes without a confirmed version');
+    assert.deepEqual(
+      await within(30, 'the revert', host.revert(target.uri.fsPath, target.version)),
+      { outcome: 'reverted', others: [] },
+      'the revert did not report the target alone',
+    );
+    assert.ok(!target.isDirty, 'the target kept its unsaved changes');
+    assert.equal(groupOf(target), vscode.ViewColumn.Two, 'the target left its group');
+    assert.ok(other.isDirty, 'the other document lost its unsaved changes');
+    assert.equal(other.getText(), `${typed}export const value = 0;\n`, 'the other text changed');
+    // Undo brings the text a revert dropped back.
+    await vscode.window.showTextDocument(target, { viewColumn: vscode.ViewColumn.Two });
+    await execute('undo');
+    await until('Undo brought the reverted text back', () => target.getText().startsWith(typed));
+  } finally {
+    host.dispose();
+  }
+  // Tidy up: both reverted in their groups and closed, the files removed, the focus back.
+  for (const document of [target, other]) {
+    await vscode.window.showTextDocument(document, { viewColumn: groupOf(document) });
+    await execute('workbench.action.files.revert');
+  }
+  await until('both are reverted', () => !target.isDirty && !other.isDirty);
+  await within(30, 'closing the text editors', vscode.window.tabGroups.close(textTabs()));
+  await until(`no text editor is open: ${describeTabs()}`, () => textTabs().length === 0);
+  rmSync(target.uri.fsPath, { force: true });
+  rmSync(other.uri.fsPath, { force: true });
+  await execute(
+    focused === vscode.ViewColumn.One
+      ? 'workbench.action.focusFirstEditorGroup'
+      : 'workbench.action.focusSecondEditorGroup',
+  );
+  assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
+}
+
 /** The chat editors per group, in the order of the groups: `[2, 1]` is 2, then 1. */
 const perGroup = () => {
   const counts = new Map<vscode.ViewColumn, number>();
@@ -347,6 +511,14 @@ const CHECKS: Record<string, Check[]> = {
     [
       'opening an open session focuses its tab, no second one (SPEC-CHAT-01 AC-1)',
       openAgainFocuses,
+    ],
+    [
+      'a file the agent writes: shown if saved, kept and warned about if unsaved (SPEC-CHG-08 AC-1, AC-2)',
+      filesUnderEditors,
+    ],
+    [
+      'Use agent’s version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
+      revertHitsOnlyItsDocument,
     ],
     ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
     [

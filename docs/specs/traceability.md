@@ -110,8 +110,8 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-03 | Must | SPEC-CHG-05 | specified |
 | FR-CHG-04 | Must | SPEC-CHG-07 | specified |
 | FR-CHG-05 | Must | SPEC-CHG-07 | specified |
-| FR-CHG-06 | Must | SPEC-CHG-08 | specified |
-| FR-CHG-07 | Must | SPEC-CHG-08 | specified |
+| FR-CHG-06 | Must | SPEC-CHG-08 | specified; built in v0.5.0 (#231): VS Code reloads documents without unsaved changes, the guard leaves them alone |
+| FR-CHG-07 | Must | SPEC-CHG-08 | specified; built in v0.5.0 (#231): the warning with Compare, Keep my version and Use agent's version; the "per change" hold note follows with that mode |
 | FR-CHG-08 | Must | SPEC-CHG-02, SPEC-CHG-03 | specified; the compact diff under each answer built in v0.5.0 (#228; `tests/webview/changes.test.tsx`, the `changes` E2E fixture) |
 | FR-CHG-09 | Must | SPEC-CHG-03 | specified; Whole file and Compact diff in place built in v0.5.0 (#228; `tests/webview/changes.test.tsx`); Open diff follows with #230 |
 | FR-CHG-10 | Must | SPEC-CHG-10 | specified |

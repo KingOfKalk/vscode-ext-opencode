@@ -69,7 +69,10 @@ const ALWAYS_PLURAL: Record<string, string> = {
   'Deny these {0} requests': 'a card of several requests',
   'More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.':
     'limit MAX_STEP',
+  'OpenCode changed {0} files with unsaved changes.': 'the branch for two or more; one has its own text',
   'Show all {0} files': 'the block lists 50 first',
+  'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':
+    'the branch for two or more; one has its own text',
   'Show all {0} lines': 'the output is cut after 200 lines',
   'The answers are too long: {0} characters at most.': 'limit MAX_ANSWER_LENGTH',
   'The draft would be too long: {0} characters at most.': 'limit MAX_PROMPT_LENGTH',
@@ -88,6 +91,10 @@ const ALWAYS_PLURAL: Record<string, string> = {
     'an argument cut past 500 characters',
   '{0} context items added': 'announced by count only from four chips',
   '{0} has more than {1} entries. Send a folder inside it instead.': 'limit of a folder',
+  '{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?':
+    '"1 of these files": the noun names the group of two or more',
+  '{0} other files lost their unsaved changes too ({1}); Undo in their editors brings them back.':
+    'the branch for two or more; one has its own text',
   '{0} items were not added. The first: {1}': 'the branch for two or more; one says its own text',
   '{0} of {1} tokens': 'the context limit of a model, in thousands',
   '{0} requests': 'the heading of a card of several requests',
