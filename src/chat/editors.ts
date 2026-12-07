@@ -2,6 +2,7 @@
 // editor tab, the serializer that brings them back after a reload (SPEC-INST-09), and the host
 // side of the protocol. The decisions live in the modules next to this one: checks.ts (untrusted
 // sender), html.ts (content security policy), view.ts (what the webview shows), strings.ts.
+import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
 import { OpenCodeError } from '../api/errors';
@@ -12,6 +13,7 @@ import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
 import type { OpenTarget, SessionOpeners } from '../sessions/actions';
+import type { Message } from '../store/model';
 import type { SessionStore, StoreChange } from '../store/store';
 import { signalLabel } from '../notify/signals';
 import { notifyText } from '../ui/safeText';
@@ -29,6 +31,7 @@ import {
   savedDraft,
   savedSessionID,
 } from './checks';
+import { ChangeSizes, shownChanges, type TurnEnd, turnEnds } from './changes';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
@@ -39,6 +42,8 @@ import {
   type AddContextMessage,
   type AddDraftMessage,
   type ContextItem,
+  type DiffMessage,
+  type DiffView,
   type FormValue,
   type HeldChoice,
   type HostMessage,
@@ -48,7 +53,9 @@ import {
   type RunMessage,
   type ThemeKind,
   type ViewApprovalMode,
+  type ViewMessage,
   type ViewSlashCommand,
+  type ViewTurnChanges,
   type WebviewMessage,
   type WebviewRunAction,
 } from './protocol';
@@ -65,7 +72,6 @@ import {
   viewConnection,
   viewHistory,
   viewMessage,
-  viewMessages,
   viewSession,
 } from './view';
 
@@ -257,6 +263,24 @@ export interface ChatEditorDeps {
    * them and opens no popup for `@`.
    */
   mentions?: MentionProvider;
+  /**
+   * The review manager (SPEC-CHG-02, -03; #228): the changed files under each answer and their
+   * diffs. Without it, no lists and no diffs.
+   */
+  review?: ChangesSource;
+}
+
+/** What the chat editors need of the review manager (`ReviewManager` has all of it; #228). */
+export interface ChangesSource {
+  viewChanges(sessionID: string, turn: string): ViewTurnChanges | undefined;
+  hasChange(sessionID: string, turn: string, path: string): boolean;
+  diff(
+    sessionID: string,
+    turn: string,
+    path: string,
+    view: DiffView,
+  ): Promise<Omit<DiffMessage, 'type' | 'protocol' | 'seq'> | undefined>;
+  onDidChange(listener: (sessionID: string, turn: string) => void): { dispose(): void };
 }
 
 /** What the chat editors need of the @-mentions (SPEC-CHAT-09, #169). */
@@ -304,6 +328,7 @@ const TYPES = new Set([
   'mentionQuery',
   'mentionPick',
   'modelsQuery',
+  'diffQuery',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -367,6 +392,11 @@ class ChatPanel {
    * current model. The answer is sent again when the lists or the current model change.
    */
   modelsSent: { seq: number; lists: unknown; current: string } | undefined;
+  /**
+   * How often each turn's changes changed (a read came, a review state, a size; #228): part of the
+   * version of the message that ends the turn, so that a patch sends it again.
+   */
+  readonly changesRevision = new Map<string, number>();
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -448,9 +478,21 @@ export class ChatEditors implements vscode.Disposable {
   private lastTextColumn: vscode.ViewColumn | undefined;
   /** The context items the host added to each session's chips row: all a send may carry (SPEC-CHAT-09). */
   private readonly grants: ContextGrants;
+  /** The sizes of binary changed files (FR-CHG-18, #228), read on the host. */
+  private readonly sizes: ChangeSizes;
 
   constructor(private readonly deps: ChatEditorDeps) {
     this.grants = new ContextGrants(deps.contextGrants);
+    this.sizes = new ChangeSizes(
+      (sessionID, path) => this.changeSize(sessionID, path),
+      (sessionID, turn) => this.changesChanged(sessionID, turn),
+    );
+    this.disposables.push(this.sizes);
+    if (deps.review) {
+      this.disposables.push(
+        deps.review.onDidChange((sessionID, turn) => this.changesChanged(sessionID, turn)),
+      );
+    }
     this.disposables.push(
       this.activeEmitter,
       this.openEmitter,
@@ -473,6 +515,12 @@ export class ChatEditors implements vscode.Disposable {
       ),
       vscode.commands.registerCommand(COMMANDS.chatShowAll, (sessionID?: unknown, args?: unknown) =>
         this.run('showAll', sessionID, args),
+      ),
+      // SPEC-CHG-03 (#228): the diff named in `{block}`, else the focused one, switches between the
+      // whole file and the compact diff.
+      vscode.commands.registerCommand(
+        COMMANDS.reviewToggleWhole,
+        (sessionID?: unknown, args?: unknown) => this.run('toggleWhole', sessionID, args),
       ),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
@@ -772,6 +820,7 @@ export class ChatEditors implements vscode.Disposable {
           // SPEC-CHAT-09: its chips went with the tab, listed or not (#197).
           chat.contextPending.length = 0;
           this.grants.closed(sessionID);
+          this.sizes.forget(sessionID);
         }
         for (const disposable of chat.disposables.splice(0)) disposable.dispose();
         // SPEC-CHAT-09 (#169): a search on its way is dropped, and nothing it offered can be picked.
@@ -899,6 +948,68 @@ export class ChatEditors implements vscode.Disposable {
       .map((folder) => folder.uri.fsPath);
     const session = this.deps.store.session(sessionID)?.directory;
     return session === undefined ? { folders } : { session, folders };
+  }
+
+  /**
+   * The size of a changed binary file (FR-CHG-18, #228): `workspace.fs.stat` of the file its path
+   * (relative to the session's folder, as OpenCode's diff names it) leads to, only if the file
+   * resolver finds it in a workspace folder (SPEC-CHAT-12 rules 1 to 4); undefined for none.
+   */
+  private async changeSize(sessionID: string, path: string): Promise<number | undefined> {
+    const roots = this.fileRoots(sessionID);
+    const resolver = new FileResolver(roots);
+    const bases = nodePath.isAbsolute(path)
+      ? [path]
+      : [roots.session, ...roots.folders]
+          .filter((base): base is string => base !== undefined && nodePath.isAbsolute(base))
+          .map((base) => nodePath.resolve(base, path));
+    for (const candidate of new Set(bases)) {
+      const file = await resolver.check(candidate, 'file');
+      if (file !== undefined) return (await vscode.workspace.fs.stat(vscode.Uri.file(file))).size;
+    }
+    return undefined;
+  }
+
+  /** A turn's changes changed (a read, a review state, a size): its answer shows them anew. */
+  private changesChanged(sessionID: string, turn: string): void {
+    const chat = this.panels.get(sessionID);
+    if (!chat) return;
+    chat.changesRevision.set(turn, (chat.changesRevision.get(turn) ?? 0) + 1);
+    if (chat.ready) chat.throttle.trigger();
+  }
+
+  /**
+   * The store version of a message for the patch (SPEC-API-10), with what its turn's changes are at
+   * for the message that ends a turn (#228): a new read, state or size sends it again.
+   */
+  private versionOf(
+    chat: ChatPanel,
+    ends: ReadonlyMap<string, TurnEnd>,
+    id: string,
+  ): number | string {
+    const version = this.deps.store.messageVersion(chat.sessionID, id);
+    const end = this.deps.review ? ends.get(id) : undefined;
+    if (!end) return version;
+    const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}`;
+    return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}`;
+  }
+
+  /** The message as the webview shows it, with its turn's changes if it ends one (SPEC-CHG-02). */
+  private viewWithChanges(
+    chat: ChatPanel,
+    ends: ReadonlyMap<string, TurnEnd>,
+    message: Message,
+  ): ViewMessage | undefined {
+    const view = viewMessage(message, t, this.deps.store);
+    const end = ends.get(message.id);
+    const review = this.deps.review;
+    if (!view || !end || !review) return view;
+    const { sessionID } = chat;
+    const changes = shownChanges(review.viewChanges(sessionID, end.turn), end, (path) =>
+      this.sizes.get(sessionID, end.turn, path),
+    );
+    if (changes) view.changes = changes;
+    return view;
   }
 
   /**
@@ -1702,22 +1813,25 @@ export class ChatEditors implements vscode.Disposable {
     return this.commandList.list;
   }
 
-  private viewState(chat: ChatPanel): ViewState {
-    return {
-      ...this.viewHead(chat),
-      messages: viewMessages(this.deps.store.messages(chat.sessionID), t, this.deps.store),
-    };
+  /** Everything the webview shows, with the turns' changes under their answers (#228). */
+  private viewState(chat: ChatPanel, ends: ReadonlyMap<string, TurnEnd>): ViewState {
+    const messages: ViewMessage[] = [];
+    for (const message of this.deps.store.messages(chat.sessionID)) {
+      const view = this.viewWithChanges(chat, ends, message);
+      if (view) messages.push(view);
+    }
+    return { ...this.viewHead(chat), messages };
   }
 
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
-    const { store } = this.deps;
-    const { sessionID } = chat;
+    const messages = this.deps.store.messages(chat.sessionID);
+    const ends = this.deps.review ? turnEnds(messages) : new Map<string, TurnEnd>();
     const patch = chat.tracker.patch(this.viewHead(chat), {
-      messages: store.messages(sessionID),
-      version: (id) => store.messageVersion(sessionID, id),
-      view: (message) => viewMessage(message, t, store),
+      messages,
+      version: (id) => this.versionOf(chat, ends, id),
+      view: (message) => this.viewWithChanges(chat, ends, message),
     });
     if (patch) chat.post(patch);
     // The lists or the current model changed (a catalog read late, a login, a switch elsewhere):
@@ -1761,6 +1875,8 @@ export class ChatEditors implements vscode.Disposable {
       hasForm: (id, formID) => this.deps.forms?.pendingIn(id, formID) !== undefined,
       hasQueued: (id, inboxID) =>
         queuedItems(this.deps.store.inbox(id)).some((item) => item.id === inboxID),
+      // SPEC-CHG-03 (#228): only a change the review manager lists.
+      hasChange: (id, turn, path) => this.deps.review?.hasChange(id, turn, path) ?? false,
     });
     if (!checked.ok) {
       const type =
@@ -1966,6 +2082,28 @@ export class ChatEditors implements vscode.Disposable {
         }
         return;
       }
+      case 'diffQuery': {
+        // SPEC-CHG-03 (#228): the patch of a change the review manager lists (checked above, and
+        // again by `diff`, which answers only for what the turn's read lists), cut to
+        // `MAX_DIFF_LINES` lines and `MAX_DIFF_CHARS` characters. A change it no longer has is
+        // `gone`; a read that throws is `failed`. The webview takes only its newest query's answer.
+        const { review } = this.deps;
+        if (!review) return;
+        const { turn, path, view, seq } = message;
+        let answer: Omit<DiffMessage, 'type' | 'protocol' | 'seq'>;
+        try {
+          answer = (await review.diff(chat.sessionID, turn, path, view)) ?? {
+            turn,
+            path,
+            view,
+            reason: 'gone',
+          };
+        } catch {
+          answer = { turn, path, view, reason: 'failed' };
+        }
+        if (chat.ready) chat.post({ type: 'diff', protocol: PROTOCOL, seq, ...answer });
+        return;
+      }
       case 'modelsQuery': {
         // SPEC-CFG-07 (#204): the lists as they are now (a login or a new model since the last event
         // counts, #210), for the newest query of the chat editor only. A subagent's session has no
@@ -1983,8 +2121,11 @@ export class ChatEditors implements vscode.Disposable {
 
   /** The webview (re)loaded: everything from the store, then the focus if it was asked for. */
   private init(chat: ChatPanel): void {
-    const state = this.viewState(chat);
-    chat.tracker.reset(state, (id) => this.deps.store.messageVersion(chat.sessionID, id));
+    const ends = this.deps.review
+      ? turnEnds(this.deps.store.messages(chat.sessionID))
+      : new Map<string, TurnEnd>();
+    const state = this.viewState(chat, ends);
+    chat.tracker.reset(state, (id) => this.versionOf(chat, ends, id));
     chat.ready = true;
     // A (re)loaded webview counts its mention queries from the start (SPEC-CHAT-09, #169), and
     // those of its model list (#204).

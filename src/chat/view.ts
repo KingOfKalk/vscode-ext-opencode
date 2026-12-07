@@ -813,8 +813,11 @@ export interface ViewState {
 /** The messages of the store for a patch, with what tells which changed. */
 export interface PatchSource {
   messages: readonly Message[];
-  /** The version of a message in the store (`SessionStore.messageVersion`). */
-  version(messageID: string): number;
+  /**
+   * The version of a message in the store (`SessionStore.messageVersion`); with what the turn's
+   * changes are at for the message that ends a turn (#228).
+   */
+  version(messageID: string): number | string;
   /** The message as the webview shows it. */
   view(message: Message): ViewMessage | undefined;
 }
@@ -832,12 +835,12 @@ export class PatchTracker {
   private order: string[] = [];
   private readonly sent = new Map<string, string>();
   /** The store version of each message when it was last compared. */
-  private readonly versions = new Map<string, number>();
+  private readonly versions = new Map<string, number | string>();
   /** Assistant messages whose first token was sent. */
   private readonly started = new Set<string>();
 
   /** The webview got everything (`init`); `version` gives the store versions it was built from. */
-  reset(state: ViewState, version?: (messageID: string) => number): void {
+  reset(state: ViewState, version?: (messageID: string) => number | string): void {
     this.session = JSON.stringify(state.session);
     this.connection = JSON.stringify(state.connection);
     this.history = JSON.stringify(state.history);

@@ -114,6 +114,28 @@ export const IMAGES: Shot[] = [
     scope: 'chat.history',
   },
   {
+    name: 'changes',
+    state: 'five changed files of every kind, the first open with its compact diff',
+    steps: states.CHANGES,
+    scope: 'chat.changes',
+  },
+  {
+    name: 'changes-diff',
+    state:
+      '55 files and 3 more not listed, one diff whole and cut, one whose change went; rows 4 to 50 left out of the picture',
+    steps: states.CHANGES_DIFF,
+    scope: 'chat.assistant-message',
+    height: 1400,
+    css: states.FEW_CHANGES,
+  },
+  {
+    name: 'changes-notes',
+    state: 'a block reading, one whose read failed, the note without snapshots',
+    steps: states.CHANGES_NOTES,
+    scope: 'chat.history',
+    height: 760,
+  },
+  {
     name: 'tools-open',
     state: 'three tool calls open, the output cut to 7 lines in the picture',
     steps: states.TOOLS_OPEN,

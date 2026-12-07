@@ -7,6 +7,7 @@ import type {
   InitMessage,
   PatchMessage,
   ViewAgent,
+  ViewChange,
   ViewCommand,
   ViewFormField,
   ViewMessage,
@@ -17,6 +18,7 @@ import type {
   ViewSession,
   ViewSlashCommand,
   ViewTool,
+  ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
 import type { Bundle } from './harness';
@@ -3251,6 +3253,174 @@ const modelList: Fixture = {
   ],
 };
 
+/** A changed file of a turn (SPEC-CHG-02, #228). */
+export const changedFile = (path: string, extra: Partial<ViewChange> = {}): ViewChange => ({
+  path,
+  kind: 'modified',
+  added: 3,
+  removed: 1,
+  state: 'unreviewed',
+  ...extra,
+});
+
+/** Every kind of row: a text change, an accepted one, a binary file, a deleted one, a large one. */
+export const CHANGED_FILES: ViewChange[] = [
+  changedFile('src/build/config.ts'),
+  changedFile('src/build/new-step.ts', { kind: 'added', added: 24, removed: 0, state: 'accepted' }),
+  changedFile('media/logo.png', {
+    kind: 'added',
+    added: 0,
+    removed: 0,
+    binary: true,
+    size: 2_097_152,
+    state: 'discarded',
+  }),
+  changedFile('src/old.ts', { kind: 'deleted', added: 0, removed: 40, size: 1229 }),
+  changedFile('data/fixtures.json', { added: 9000, removed: 120, size: 900_000, tooLarge: true }),
+];
+
+/** A turn that changed `files`, answered by msg_c2. */
+export const changesTurn = (files: ViewChange[], extra: Partial<ViewTurnChanges> = {}) => [
+  user('msg_c1', 'Fix the build config.'),
+  {
+    id: 'msg_c2',
+    role: 'assistant' as const,
+    parts: [{ kind: 'text' as const, text: 'Fixed the build config.', state: 'done' as const }],
+    changes: { turn: 'msg_c1', state: 'ready' as const, files, ...extra },
+  },
+];
+
+/** The compact diff of src/build/config.ts: one hunk with three lines of context. */
+export const CONFIG_DIFF = [
+  'Index: src/build/config.ts',
+  '===================================================================',
+  '--- src/build/config.ts\t',
+  '+++ src/build/config.ts\t',
+  '@@ -10,7 +10,7 @@',
+  ' export const config = {',
+  "   entry: 'src/index.ts',",
+  "   outdir: 'dist',",
+  '-  bundle: false,',
+  '+  bundle: true,',
+  "   format: 'cjs',",
+  "   platform: 'node',",
+  '   sourcemap: true,',
+  '',
+].join('\n');
+
+/** The answer of the host to the diff query `seq` of the config file (SPEC-CHG-03). */
+export const configDiff = (
+  seq: number,
+  view: 'compact' | 'whole',
+  patch = CONFIG_DIFF,
+): HostMessage => ({
+  type: 'diff',
+  protocol: PROTOCOL,
+  seq,
+  turn: 'msg_c1',
+  path: 'src/build/config.ts',
+  view,
+  patch,
+});
+
+/**
+ * Opens or closes the row of a changed file by its path: what a click does through the host
+ * (`opencode.chat.toggleBlock`).
+ */
+export async function toggleChange(page: Page, path: string): Promise<void> {
+  const toggle = page.locator(`[data-oc-id="chat.change-toggle"][data-block$="/change/${path}"]`);
+  const block = await toggle.first().getAttribute('data-block');
+  if (block === null) throw new Error(`no changed file ${path}`);
+  await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+}
+
+/**
+ * Switches the open diff between the compact diff and the whole file: what its button does through
+ * the host (`opencode.review.toggleWhole`).
+ */
+export async function toggleWholeDiff(page: Page): Promise<void> {
+  const block = await page
+    .locator('[data-oc-id="chat.diff-whole-toggle"]')
+    .first()
+    .getAttribute('data-block');
+  if (block === null) throw new Error('no open diff');
+  await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleWhole', block });
+}
+
+/**
+ * The changed files under an answer and their diffs (SPEC-CHG-02, -03, FR-CHG-18, #228): every kind
+ * of row, a diff open in both views, 1,000 files with Show all, and the note without snapshots.
+ */
+const changes: Fixture = {
+  name: 'changes',
+  steps: [
+    {
+      label: 'five changed files: text, accepted, binary, deleted, too large',
+      message: init({ messages: changesTurn(CHANGED_FILES) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change"]')).toHaveCount(5);
+      },
+    },
+    {
+      label: 'a row opened: its diff is on its way',
+      act: (page) => toggleChange(page, 'src/build/config.ts'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveAttribute(
+          'data-oc-state',
+          'reading',
+        );
+      },
+    },
+    {
+      label: 'the compact diff came',
+      message: configDiff(0, 'compact'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveAttribute(
+          'data-oc-state',
+          'compact',
+        );
+      },
+    },
+    {
+      label: 'switched to the whole file',
+      act: (page) => toggleWholeDiff(page),
+    },
+    {
+      label: 'the whole file came, removed lines struck through',
+      message: configDiff(1, 'whole'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveAttribute(
+          'data-oc-state',
+          'whole',
+        );
+      },
+    },
+    {
+      label: '1,000 changed files: 50 rows and Show all, the paths cut in their folder',
+      message: init({
+        messages: changesTurn(
+          Array.from({ length: 1000 }, (_, index) =>
+            changedFile(
+              `${'packages/very-long-package-name/src/'.repeat(4)}file-${String(index)}.ts`,
+            ),
+          ),
+          { moreChanges: 40 },
+        ),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change"]')).toHaveCount(50);
+        await expect(page.locator('[data-oc-id="chat.changes-show-all"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'no snapshots: the note in place of the block',
+      message: init({ messages: changesTurn([], { state: 'snapshotsOff' }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.changes-note"]')).toBeVisible();
+      },
+    },
+  ],
+};
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -3276,4 +3446,5 @@ export const FIXTURES: Fixture[] = [
   slashCommands,
   toolbarDe,
   modelList,
+  changes,
 ];

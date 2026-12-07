@@ -6,11 +6,14 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
+  DiffMessage,
+  DiffQueryMessage,
   HostMessage,
   InitMessage,
   ViewMessage,
   ViewPending,
   ViewSession,
+  ViewChange,
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -324,6 +327,95 @@ const typeInModelFilter = (text: string) => () => {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
+/** The changed files under the answers (SPEC-CHG-02, -03, #228): every kind, state and note. */
+const change = (path: string, extra: Partial<ViewChange> = {}): ViewChange => ({
+  path,
+  kind: 'modified',
+  added: 2,
+  removed: 1,
+  state: 'unreviewed',
+  ...extra,
+});
+const CHANGES_TURN: ViewMessage[] = [
+  { id: 'msg_ch1', role: 'user', text: 'Change it.' },
+  assistant('msg_ch2', {
+    parts: [{ kind: 'text', text: 'Changed.', state: 'done' }],
+    changes: {
+      turn: 'msg_ch1',
+      state: 'ready',
+      files: [
+        change('src/a.ts'),
+        change('src/b.ts', { kind: 'added', state: 'accepted' }),
+        change('img/logo.png', {
+          kind: 'added',
+          added: 0,
+          removed: 0,
+          binary: true,
+          size: 2_097_152,
+          state: 'discarded',
+        }),
+        change('old.ts', { kind: 'deleted', added: 0, removed: 40, size: 1229 }),
+        change('big.json', { size: 900_000, tooLarge: true }),
+        ...Array.from({ length: 50 }, (_, index) => change(`f${String(index)}.ts`)),
+      ],
+      moreChanges: 3,
+    },
+  }),
+];
+/** A turn of one answer: the history renders its end, so each block state gets an init of its own. */
+const CHANGES_NOTES: ViewMessage[][] = [
+  [
+    { id: 'msg_ch3', role: 'user', text: 'Again.' },
+    assistant('msg_ch4', { changes: { turn: 'msg_ch3', state: 'loading', files: [] } }),
+  ],
+  [
+    { id: 'msg_ch5', role: 'user', text: 'Again.' },
+    assistant('msg_ch6', {
+      changes: { turn: 'msg_ch5', state: 'failed', files: [change('c.ts')] },
+    }),
+  ],
+  [
+    { id: 'msg_ch7', role: 'user', text: 'Again.' },
+    assistant('msg_ch8', { changes: { turn: 'msg_ch7', state: 'snapshotsOff', files: [] } }),
+  ],
+];
+/** What the webview posted to the host: the diff queries are answered from it. */
+const uiPosted: unknown[] = [];
+/** The host answers the newest diff query (SPEC-CHG-03). */
+const answerDiff = (extra: Partial<DiffMessage>) => () => {
+  const query = uiPosted.findLast(
+    (message): message is DiffQueryMessage => (message as { type?: string }).type === 'diffQuery',
+  );
+  if (!query) throw new Error('no diffQuery');
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data: {
+        type: 'diff',
+        protocol: PROTOCOL,
+        seq: query.seq,
+        turn: query.turn,
+        path: query.path,
+        view: query.view,
+        ...extra,
+      },
+    }),
+  );
+};
+const DIFF_PATCH = [
+  'Index: src/a.ts',
+  '===================================================================',
+  '--- src/a.ts\t',
+  '+++ src/a.ts\t',
+  '@@ -1,3 +1,3 @@',
+  ' one',
+  '-two',
+  '+2',
+  ' three',
+  '\\ No newline at end of file',
+  '',
+].join('\n');
+const CHANGE = (path: string) => `msg_ch2/change/${path}`;
+
 const FIXTURES: (HostMessage | (() => void))[] = [
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
@@ -595,6 +687,26 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   init({ messages: FAILED_TURN }),
   init({ messages: STOPPED_TURN }),
   init({ messages: CUT_TURN }),
+  // The changed files under the answers and their diffs (SPEC-CHG-02, -03, #228).
+  init({ messages: CHANGES_TURN }),
+  { type: 'run', protocol: PROTOCOL, action: 'showAll', block: 'msg_ch2/changes/0' },
+  expand(CHANGE('src/a.ts')),
+  answerDiff({ patch: DIFF_PATCH, moreLines: 12, cutLine: true }),
+  { type: 'run', protocol: PROTOCOL, action: 'toggleWhole', block: CHANGE('src/a.ts') },
+  answerDiff({ patch: DIFF_PATCH }),
+  expand(CHANGE('src/b.ts')),
+  answerDiff({ reason: 'binary' }),
+  expand(CHANGE('f0.ts')),
+  answerDiff({ reason: 'tooLarge' }),
+  expand(CHANGE('f1.ts')),
+  answerDiff({ reason: 'truncated', patch: DIFF_PATCH }),
+  expand(CHANGE('f2.ts')),
+  answerDiff({ reason: 'gone' }),
+  expand(CHANGE('f3.ts')),
+  answerDiff({ reason: 'failed' }),
+  // One still on its way.
+  expand(CHANGE('f4.ts')),
+  ...CHANGES_NOTES.map((messages) => init({ messages })),
   // The same without the limit of the model: "context n/a".
   {
     type: 'patch',
@@ -643,12 +755,17 @@ describe('UI element IDs (docs/ui-elements.md)', () => {
     root = document.createElement('div');
     document.body.append(root);
     stop = start(
-      { postMessage: () => undefined, getState: () => undefined, setState: () => undefined },
+      {
+        postMessage: (message: unknown) => uiPosted.push(message),
+        getState: () => undefined,
+        setState: () => undefined,
+      },
       root,
       // The release has no completion source: the fake ones show the popup (#164).
       { sources: () => fakeSources() },
     );
     rendered.clear();
+    uiPosted.length = 0;
     unnamed.length = 0;
     classes.clear();
     tokenClasses.clear();

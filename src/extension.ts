@@ -224,6 +224,8 @@ export function activate(context: vscode.ExtensionContext): void {
       add: (sessionID, candidate) =>
         addMentioned({ chats, newSession, logger: instance.logger }, sessionID, candidate),
     },
+    // The changed files under each answer and their diffs (SPEC-CHG-02, -03; #228).
+    review,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.

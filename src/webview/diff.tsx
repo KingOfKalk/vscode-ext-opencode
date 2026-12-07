@@ -1,0 +1,231 @@
+// The diff of one changed file under an answer (SPEC-CHG-03, FR-CHG-08, -09; issue 228): the git patch
+// the host sent (`diff`, cut at 5,000 lines or 1 MiB), as lines with the numbers of both sides, a
+// +/− glyph and the change's colours of VS Code's diff editor. A screen reader hears "added line
+// 12" and the text. The button above it switches between the compact diff and the whole file
+// (`opencode.review.toggleWhole`, FR-UI-01). The patch is the file's content: untrusted text, its
+// hidden characters shown as escapes (issue 138), never markup.
+import { useEffect, useMemo } from 'preact/hooks';
+import { type ChangesStrings, type DiffView, WEBVIEW_ACTIONS } from '../chat/protocol';
+import { domId } from './blocks';
+import { type ElementState, elementProps } from './elements';
+import * as fmt from './format';
+import { Visible, visibleText } from './permission';
+import type { PartsContext } from './parts';
+import { diffKey, format } from './state';
+
+/** A line of a patch as the diff shows it. */
+export interface DiffLine {
+  kind: 'added' | 'removed' | 'context' | 'hunk' | 'noNewline';
+  text: string;
+  /** Its number in the file before the change (removed and context lines). */
+  old?: number;
+  /** Its number in the file after the change (added and context lines). */
+  new?: number;
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+
+/**
+ * The lines of a unified diff, leniently: the file headers before the first hunk are left out; a
+ * hunk's lines are counted by its header, so a removed line that reads `--- x` stays a line. A
+ * patch cut by the host ends in the middle of a hunk: what is there is shown.
+ */
+export function diffLines(patch: string): DiffLine[] {
+  const lines: DiffLine[] = [];
+  const raw = patch.split('\n');
+  // A patch ends with a line break: it starts no line.
+  if (raw.at(-1) === '') raw.pop();
+  let old = 0;
+  let next = 0;
+  let oldLeft = 0;
+  let newLeft = 0;
+  for (const line of raw) {
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line;
+    const hunk = HUNK.exec(text);
+    if (hunk) {
+      old = Number(hunk[1]);
+      next = Number(hunk[3]);
+      oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      newLeft = hunk[4] === undefined ? 1 : Number(hunk[4]);
+      lines.push({ kind: 'hunk', text });
+      continue;
+    }
+    // `\ No newline at end of file` follows the line it is about, inside or right after a hunk.
+    if (text.startsWith('\\')) {
+      if (lines.length > 0) lines.push({ kind: 'noNewline', text });
+      continue;
+    }
+    if (oldLeft <= 0 && newLeft <= 0) continue;
+    const sign = text.charAt(0);
+    if (sign === '+' && newLeft > 0) {
+      lines.push({ kind: 'added', text: text.slice(1), new: next++ });
+      newLeft--;
+    } else if (sign === '-' && oldLeft > 0) {
+      lines.push({ kind: 'removed', text: text.slice(1), old: old++ });
+      oldLeft--;
+    } else {
+      // A context line; an empty one may have lost its space.
+      lines.push({
+        kind: 'context',
+        text: text.slice(sign === ' ' ? 1 : 0),
+        old: old++,
+        new: next++,
+      });
+      oldLeft--;
+      newLeft--;
+    }
+  }
+  return lines;
+}
+
+const GLYPHS: Record<'added' | 'removed' | 'context', string> = {
+  added: '+',
+  removed: '−',
+  context: '',
+};
+
+/** What a screen reader hears before a line's text: "added line 12", "removed line 9", "line 4". */
+function spoken(line: DiffLine, strings: ChangesStrings): string {
+  switch (line.kind) {
+    case 'added':
+      return format(strings.addedLine, String(line.new ?? ''));
+    case 'removed':
+      return format(strings.removedLine, String(line.old ?? ''));
+    default:
+      return format(strings.contextLine, String(line.new ?? line.old ?? ''));
+  }
+}
+
+function LineView({ line, strings }: { line: DiffLine; strings: ChangesStrings }) {
+  if (line.kind === 'hunk') {
+    return (
+      <div {...elementProps('chat.diff-line', 'hunk')} class="oc-diff-line oc-diff-marker">
+        <span {...elementProps('chat.diff-hunk-text')} class="oc-diff-marker-text" dir="ltr">
+          <Visible text={line.text} />
+        </span>
+      </div>
+    );
+  }
+  if (line.kind === 'noNewline') {
+    return (
+      <div {...elementProps('chat.diff-line', 'no-newline')} class="oc-diff-line oc-diff-marker">
+        <span {...elementProps('chat.diff-hunk-text')} class="oc-diff-marker-text">
+          {strings.noNewline}
+        </span>
+      </div>
+    );
+  }
+  const Text = line.kind === 'added' ? 'ins' : line.kind === 'removed' ? 'del' : 'span';
+  return (
+    <div {...elementProps('chat.diff-line', line.kind)} class="oc-diff-line">
+      <span {...elementProps('chat.diff-number')} class="oc-diff-number" aria-hidden="true">
+        {line.old ?? ''}
+      </span>
+      <span {...elementProps('chat.diff-number')} class="oc-diff-number" aria-hidden="true">
+        {line.new ?? ''}
+      </span>
+      <span {...elementProps('chat.diff-glyph')} class="oc-diff-glyph" aria-hidden="true">
+        {GLYPHS[line.kind]}
+      </span>
+      <Text {...elementProps('chat.diff-text')} class="oc-diff-text" dir="ltr">
+        <span {...elementProps('chat.diff-spoken')} class="oc-visually-hidden">
+          {`${spoken(line, strings)}: `}
+        </span>
+        <Visible text={line.text} />
+      </Text>
+    </div>
+  );
+}
+
+/**
+ * The diff of an open change row: asked for when it shows and when the change changed (`print`),
+ * dropped when it goes. The answer of the query before stays until the new one comes.
+ */
+export function DiffPanel({
+  turn,
+  path,
+  print,
+  block,
+  context,
+}: {
+  turn: string;
+  path: string;
+  /** The change as the row shows it (kind and counts): another asks again. */
+  print: string;
+  /** The row's key: `toggleWhole` names it. */
+  block: string;
+  context: PartsContext;
+}) {
+  const strings = context.strings.changes;
+  const whole = context.whole?.has(block) === true;
+  const view: DiffView = whole ? 'whole' : 'compact';
+  const { askDiff, dropDiff } = context;
+  // Asked once per change and view; not again when only the context changed (that would loop).
+  useEffect(() => askDiff?.(turn, path, view, print), [turn, path, view, print]);
+  useEffect(() => () => dropDiff?.(turn, path, view), [turn, path, view]);
+  const answer = context.diffs?.get(diffKey(turn, path, view))?.answer;
+  const lines = useMemo(
+    () => (answer?.patch === undefined ? [] : diffLines(answer.patch)),
+    [answer?.patch],
+  );
+  if (!strings) return null;
+  const state: ElementState<'chat.diff'> =
+    answer === undefined
+      ? 'reading'
+      : answer.reason === 'tooLarge'
+        ? 'too-large'
+        : (answer.reason ?? answer.view);
+  const name = format(strings.diff, visibleText(path));
+  return (
+    <div {...elementProps('chat.diff', state)} class="oc-diff" id={domId(block)}>
+      <div {...elementProps('chat.diff-bar')} class="oc-diff-bar">
+        <button
+          {...elementProps('chat.diff-whole-toggle')}
+          class="oc-link-button"
+          type="button"
+          data-block={block}
+          onClick={() => context.command(WEBVIEW_ACTIONS.toggleWhole, { block })}
+        >
+          {whole ? strings.compact : strings.wholeFile}
+        </button>
+      </div>
+      {answer === undefined ? (
+        <p {...elementProps('chat.diff-note')} class="oc-diff-note" role="status">
+          {strings.diffLoading}
+        </p>
+      ) : (
+        <>
+          {answer.reason !== undefined && (
+            <p {...elementProps('chat.diff-note')} class="oc-diff-note">
+              {strings.reasons[answer.reason]}
+            </p>
+          )}
+          {lines.length > 0 && (
+            // Scrolls on its own, so it takes the focus for the arrow keys (axe: scrollable region).
+            <div
+              {...elementProps('chat.diff-lines')}
+              class="oc-diff-lines"
+              tabIndex={0}
+              role="group"
+              aria-label={name}
+            >
+              {lines.map((line, index) => (
+                <LineView key={index} line={line} strings={strings} />
+              ))}
+            </div>
+          )}
+          {answer.moreLines !== undefined && (
+            <p {...elementProps('chat.diff-note')} class="oc-diff-note">
+              {format(strings.moreLines, fmt.exact(answer.moreLines, context.language))}
+            </p>
+          )}
+          {answer.cutLine === true && (
+            <p {...elementProps('chat.diff-note')} class="oc-diff-note">
+              {strings.cutLine}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

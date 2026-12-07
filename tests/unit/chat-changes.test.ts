@@ -1,0 +1,242 @@
+// SPEC-CHG-02 per message, FR-CHG-18 (#228): which message ends a turn, what of the review
+// manager's list goes under it, and the sizes of binary files, read once each.
+import { describe, expect, it, vi } from 'vitest';
+import type { Json } from '../../src/api/json';
+import {
+  ChangeSizes,
+  MAX_KEPT_SIZES,
+  MAX_SIZE_READS,
+  shownChanges,
+  type TurnEnd,
+  turnEnds,
+} from '../../src/chat/changes';
+import type { ViewChange, ViewTurnChanges } from '../../src/chat/protocol';
+import { type Message, parseMessage } from '../../src/store/model';
+
+const messages = (...raw: Json[]): Message[] =>
+  raw.map((each) => parseMessage(each)).filter((each): each is Message => each !== undefined);
+const user = (id: string): Json => ({ id, type: 'user', text: 'go', time: { created: 1 } });
+const assistant = (id: string, extra: Json = {}): Json => ({
+  id,
+  type: 'assistant',
+  time: { created: 2, completed: 3 },
+  ...extra,
+});
+const idle = (id: string): Json => ({ id, type: 'idle', time: { created: 4 } });
+const withFiles = (...files: string[]): Json => ({ snapshot: { files } });
+const withTool: Json = {
+  content: [{ type: 'tool', id: 'call_1', name: 'bash', state: { status: 'completed' } }],
+};
+
+const row = (path: string, extra: Partial<ViewChange> = {}): ViewChange => ({
+  path,
+  kind: 'modified',
+  added: 1,
+  removed: 0,
+  state: 'unreviewed',
+  ...extra,
+});
+const turn = (files: ViewChange[], extra: Partial<ViewTurnChanges> = {}): ViewTurnChanges => ({
+  turn: 'msg_1',
+  state: 'ready',
+  files,
+  ...extra,
+});
+const end = (extra: Partial<TurnEnd> = {}): TurnEnd => ({
+  turn: 'msg_1',
+  files: true,
+  tools: true,
+  ...extra,
+});
+const none = () => undefined;
+
+describe('turnEnds: the message under which a turn shows its changes', () => {
+  it('is the last assistant message of each turn, with whether it named files and ran a tool', () => {
+    const ends = turnEnds(
+      messages(
+        user('msg_1'),
+        assistant('msg_2', withTool),
+        assistant('msg_3', withFiles('a.ts')),
+        idle('msg_4'),
+        user('msg_5'),
+        assistant('msg_6'),
+        idle('msg_7'),
+      ),
+    );
+    expect([...ends]).toEqual([
+      ['msg_3', { turn: 'msg_1', files: true, tools: true }],
+      ['msg_6', { turn: 'msg_5', files: false, tools: false }],
+    ]);
+  });
+
+  it('none for an empty history, a turn without an answer yet or a synthetic turn (P4)', () => {
+    expect(turnEnds([]).size).toBe(0);
+    expect(turnEnds(messages(user('msg_1'))).size).toBe(0);
+    expect(
+      turnEnds(
+        messages({ id: 'msg_s', type: 'synthetic', time: { created: 1 } }, assistant('msg_2')),
+      ).size,
+    ).toBe(0);
+  });
+
+  it('a running turn ends at its newest answer, which moves on with each new one', () => {
+    const one = turnEnds(messages(user('msg_1'), assistant('msg_2')));
+    const two = turnEnds(messages(user('msg_1'), assistant('msg_2'), assistant('msg_3')));
+    expect([...one.keys()]).toEqual(['msg_2']);
+    expect([...two.keys()]).toEqual(['msg_3']);
+  });
+
+  it('names 1,000 turns of a long history in one pass', () => {
+    const raw: Json[] = [];
+    for (let index = 0; index < 1000; index++) {
+      raw.push(
+        user(`u${String(index)}`),
+        assistant(`a${String(index)}`),
+        idle(`i${String(index)}`),
+      );
+    }
+    const ends = turnEnds(messages(...raw));
+    expect(ends.size).toBe(1000);
+    expect(ends.get('a999')?.turn).toBe('u999');
+  });
+});
+
+describe('shownChanges: what goes under the answer (SPEC-CHG-02)', () => {
+  it('no block for no list, an unavailable turn or a ready turn of 0 files', () => {
+    expect(shownChanges(undefined, end(), none)).toBeUndefined();
+    expect(shownChanges(turn([], { state: 'unavailable' }), end(), none)).toBeUndefined();
+    expect(shownChanges(turn([]), end(), none)).toBeUndefined();
+  });
+
+  it('while the first read comes: the block for a turn whose steps named files, else none', () => {
+    expect(shownChanges(turn([], { state: 'loading' }), end(), none)).toEqual(
+      turn([], { state: 'loading' }),
+    );
+    expect(
+      shownChanges(turn([], { state: 'loading' }), end({ files: false }), none),
+    ).toBeUndefined();
+  });
+
+  it('no snapshots (F4): the note for a turn that ran a tool, nothing for one that only talked', () => {
+    const off = turn([], { state: 'snapshotsOff' });
+    expect(shownChanges(off, end(), none)).toEqual(off);
+    expect(shownChanges(off, end({ tools: false }), none)).toBeUndefined();
+  });
+
+  it('the list as it is, 1, 30 and 1,000 rows with what is past them', () => {
+    for (const count of [1, 30, 1000]) {
+      const list = turn(
+        Array.from({ length: count }, (_, index) => row(`f${String(index)}.ts`)),
+        count === 1000 ? { moreChanges: 5 } : {},
+      );
+      expect(shownChanges(list, end(), none)).toEqual(list);
+    }
+  });
+
+  it('a binary file that is not deleted gets the size the host read; others keep theirs', () => {
+    const asked: string[] = [];
+    const size = (path: string) => {
+      asked.push(path);
+      return path === 'logo.png' ? 2 * 1024 * 1024 : undefined;
+    };
+    const shown = shownChanges(
+      turn([
+        row('logo.png', { kind: 'added', binary: true }),
+        row('unknown.png', { kind: 'added', binary: true }),
+        row('old.png', { kind: 'deleted', binary: true }),
+        row('big.ts', { size: 900_000, tooLarge: true }),
+        row('a.ts'),
+      ]),
+      end(),
+      size,
+    );
+    expect(shown?.files.map((file) => file.size)).toEqual([
+      2 * 1024 * 1024,
+      undefined,
+      undefined,
+      900_000,
+      undefined,
+    ]);
+    expect(asked).toEqual(['logo.png', 'unknown.png']);
+  });
+});
+
+describe('ChangeSizes: the sizes of binary files (FR-CHG-18)', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('reads each path of a turn once, then knows it and tells the turn', async () => {
+    const stat = vi.fn(() => Promise.resolve(2048));
+    const changed = vi.fn();
+    const sizes = new ChangeSizes(stat, changed);
+    expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBeUndefined();
+    expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBeUndefined();
+    await settle();
+    expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBe(2048);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(changed.mock.calls).toEqual([['ses_a', 'msg_1']]);
+  });
+
+  it('a file it cannot read (outside a folder, a failed stat, no number) stays without a size', async () => {
+    const stat = vi.fn((_sessionID: string, path: string) =>
+      path === 'fail.png'
+        ? Promise.reject(new Error('EACCES'))
+        : Promise.resolve(path === 'nan.png' ? Number.NaN : undefined),
+    );
+    const changed = vi.fn();
+    const sizes = new ChangeSizes(stat, changed);
+    for (const path of ['out.png', 'fail.png', 'nan.png']) sizes.get('ses_a', 'msg_1', path);
+    await settle();
+    for (const path of ['out.png', 'fail.png', 'nan.png']) {
+      expect(sizes.get('ses_a', 'msg_1', path)).toBeUndefined();
+    }
+    expect(stat).toHaveBeenCalledTimes(3);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it(`runs at most ${String(MAX_SIZE_READS)} reads at once; 100 files all get read`, async () => {
+    let running = 0;
+    let most = 0;
+    const stat = vi.fn(async () => {
+      running++;
+      most = Math.max(most, running);
+      await settle();
+      running--;
+      return 1;
+    });
+    const sizes = new ChangeSizes(stat, () => undefined);
+    for (let index = 0; index < 100; index++) sizes.get('ses_a', 'msg_1', `f${String(index)}`);
+    for (let index = 0; index < 60 && stat.mock.calls.length < 100; index++) await settle();
+    await settle();
+    expect(stat).toHaveBeenCalledTimes(100);
+    expect(most).toBe(MAX_SIZE_READS);
+  });
+
+  it(`keeps at most ${String(MAX_KEPT_SIZES)} sizes, the oldest go first`, async () => {
+    const stat = vi.fn(() => Promise.resolve(1));
+    const again = new ChangeSizes(stat, () => undefined);
+    for (let index = 0; index <= MAX_KEPT_SIZES; index++) {
+      again.get('ses_a', 'msg_1', `f${String(index)}`);
+    }
+    // The first was pushed out while asked: asked again, it is read again.
+    again.get('ses_a', 'msg_1', 'f0');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(stat.mock.calls.length).toBe(MAX_KEPT_SIZES + 2);
+    again.dispose();
+  });
+
+  it('forgets a session (its chat editor closed), and reads nothing after dispose', async () => {
+    const stat = vi.fn(() => Promise.resolve(5));
+    const changed = vi.fn();
+    const sizes = new ChangeSizes(stat, changed);
+    sizes.get('ses_a', 'msg_1', 'a.png');
+    sizes.get('ses_b', 'msg_1', 'a.png');
+    sizes.forget('ses_a');
+    await settle();
+    // The read of the forgotten session ended after it was forgotten: kept nowhere, told nobody.
+    expect(changed.mock.calls).toEqual([['ses_b', 'msg_1']]);
+    expect(sizes.get('ses_b', 'msg_1', 'a.png')).toBe(5);
+    sizes.dispose();
+    expect(sizes.get('ses_a', 'msg_1', 'b.png')).toBeUndefined();
+    expect(stat).toHaveBeenCalledTimes(2);
+  });
+});

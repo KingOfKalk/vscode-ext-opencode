@@ -22,6 +22,8 @@ import type { MentionTarget } from '../../src/chat/mentions';
 import { type CommandRun, commandConfirmer, type Confirmation } from '../../src/chat/slashCommands';
 import {
   type AddContextMessage,
+  type DiffMessage,
+  type DiffView,
   type HostMessage,
   type InitMessage,
   MAX_PROMPT_LENGTH,
@@ -31,6 +33,8 @@ import {
   type PathsMessage,
   PROTOCOL,
   type ResultMessage,
+  type ViewChange,
+  type ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
 import { PermissionBroker } from '../../src/permissions/broker';
@@ -4368,6 +4372,292 @@ describe('ChatEditors', () => {
       other.receive({ type: 'mentionQuery', sessionID: 'ses_b', seq: 1, query: 'a' });
       await settle();
       expect(posted(other).some((message) => message.type === 'mentionResults')).toBe(false);
+    });
+  });
+
+  describe('changed files under the answers (SPEC-CHG-02, -03, FR-CHG-18, #228)', () => {
+    /** What the fake review manager lists per turn, and what it answers for a diff. */
+    let lists: Map<string, ViewTurnChanges>;
+    let changed: ((sessionID: string, turn: string) => void) | undefined;
+    let diff: Mock<
+      (sessionID: string, turn: string, path: string, view: DiffView) => Promise<unknown>
+    >;
+    const row = (path: string, extra: Partial<ViewChange> = {}): ViewChange => ({
+      path,
+      kind: 'modified',
+      added: 1,
+      removed: 1,
+      state: 'unreviewed',
+      ...extra,
+    });
+    const turnOf = (
+      files: ViewChange[],
+      extra: Partial<ViewTurnChanges> = {},
+    ): ViewTurnChanges => ({
+      turn: 'msg_1',
+      state: 'ready',
+      files,
+      ...extra,
+    });
+    const make = () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        review: {
+          viewChanges: (sessionID, turn) => lists.get(`${sessionID} ${turn}`),
+          hasChange: (sessionID, turn, path) =>
+            lists.get(`${sessionID} ${turn}`)?.files.some((file) => file.path === path) ?? false,
+          diff: diff as never,
+          onDidChange: (listener) => {
+            changed = listener;
+            return { dispose: () => (changed = undefined) };
+          },
+        },
+      });
+    };
+    /** Two turns: msg_1 (answered by msg_2 and msg_3) and msg_5 (answered by msg_6). */
+    const history = () =>
+      store.applyHistory(
+        'ses_a',
+        [
+          { id: 'msg_7', type: 'idle', time: { created: 9 } },
+          { id: 'msg_6', type: 'assistant', time: { created: 8, completed: 8 } },
+          { id: 'msg_5', type: 'user', text: 'again', time: { created: 7 } },
+          { id: 'msg_4', type: 'idle', time: { created: 6 } },
+          { id: 'msg_3', type: 'assistant', time: { created: 4, completed: 5 } },
+          { id: 'msg_2', type: 'assistant', time: { created: 2, completed: 3 } },
+          { id: 'msg_1', type: 'user', text: 'go', time: { created: 1 } },
+        ],
+        [],
+      );
+    const viewed = (id: string) =>
+      inits(panel())
+        .at(-1)
+        ?.messages.find((message) => message.id === id);
+    const diffs = () =>
+      posted(panel()).filter((message): message is DiffMessage => message.type === 'diff');
+
+    beforeEach(async () => {
+      lists = new Map([['ses_a msg_1', turnOf([row('src/a.ts')])]]);
+      diff = vi.fn(() =>
+        Promise.resolve({
+          turn: 'msg_1',
+          path: 'src/a.ts',
+          view: 'compact',
+          patch: '@@ -1 +1 @@\n-a\n+b\n',
+        }),
+      );
+      make();
+      store.registerOpenSessions(() => ['ses_a']);
+      history();
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+    });
+
+    it('puts the changes of a turn on the last message of its answer, and on no other', () => {
+      expect(viewed('msg_3')?.changes).toEqual(turnOf([row('src/a.ts')]));
+      expect(viewed('msg_2')?.changes).toBeUndefined();
+      expect(viewed('msg_1')?.changes).toBeUndefined();
+      // 0 files: a turn the manager lists nothing for has no block.
+      expect(viewed('msg_6')?.changes).toBeUndefined();
+    });
+
+    it('sends the turn again when the manager says its changes changed, only that message', () => {
+      const before = patches(panel()).length;
+      lists.set('ses_a msg_1', turnOf([row('src/a.ts', { state: 'accepted' })]));
+      changed?.('ses_a', 'msg_1');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      const sent = patches(panel()).slice(before);
+      expect(sent.flatMap((patch) => patch.messages ?? []).map((message) => message.id)).toEqual([
+        'msg_3',
+      ]);
+      expect(sent.at(-1)?.messages?.[0]?.changes?.files[0]?.state).toBe('accepted');
+      // Nothing changed since: no patch.
+      changed?.('ses_a', 'msg_1');
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(patches(panel()).length).toBe(before + 1);
+    });
+
+    it("answers a diffQuery of a listed change with the manager's patch, under the query's seq", async () => {
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 3,
+      });
+      await settle();
+      expect(diff).toHaveBeenCalledWith('ses_a', 'msg_1', 'src/a.ts', 'compact');
+      expect(diffs()).toEqual([
+        {
+          type: 'diff',
+          protocol: PROTOCOL,
+          seq: 3,
+          turn: 'msg_1',
+          path: 'src/a.ts',
+          view: 'compact',
+          patch: '@@ -1 +1 @@\n-a\n+b\n',
+        },
+      ]);
+    });
+
+    it('drops a diffQuery of a path the manager does not list: nothing is read or answered', async () => {
+      for (const path of ['src/b.ts', '../../etc/passwd', '/etc/passwd']) {
+        panel().receive({
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_1',
+          path,
+          view: 'whole',
+          seq: 1,
+        });
+      }
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_5',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 2,
+      });
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_b',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 3,
+      });
+      await settle();
+      expect(diff).not.toHaveBeenCalled();
+      expect(diffs()).toEqual([]);
+    });
+
+    it('answers gone when the manager no longer has the change, and failed when its read throws', async () => {
+      diff.mockResolvedValueOnce(undefined);
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'whole',
+        seq: 1,
+      });
+      await settle();
+      diff.mockRejectedValueOnce(new Error('500'));
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'whole',
+        seq: 2,
+      });
+      await settle();
+      expect(diffs().map(({ seq, view, reason }) => ({ seq, view, reason }))).toEqual([
+        { seq: 1, view: 'whole', reason: 'gone' },
+        { seq: 2, view: 'whole', reason: 'failed' },
+      ]);
+    });
+
+    it('runs toggleWhole in the chat editor: the row named, else the focused one (FR-UI-01)', () => {
+      mock.commands.get(COMMANDS.reviewToggleWhole)?.('ses_a', { block: 'msg_3/change/src/a.ts' });
+      mock.commands.get(COMMANDS.reviewToggleWhole)?.('ses_a');
+      const runs = posted(panel()).filter((message) => message.type === 'run');
+      expect(runs).toEqual([
+        { type: 'run', protocol: PROTOCOL, action: 'toggleWhole', block: 'msg_3/change/src/a.ts' },
+        { type: 'run', protocol: PROTOCOL, action: 'toggleWhole' },
+      ]);
+    });
+
+    it('without the review manager no message has changes and a diffQuery is dropped', async () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+      });
+      await openers.open('ses_a');
+      const other = mock.panels.at(-1) as FakeWebviewPanel;
+      other.receive({ type: 'ready' });
+      expect(
+        inits(other)
+          .at(-1)
+          ?.messages.some((message) => message.changes !== undefined),
+      ).toBe(false);
+      other.receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_1',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 1,
+      });
+      await settle();
+      expect(posted(other).some((message) => message.type === 'diff')).toBe(false);
+    });
+
+    describe('sizes of binary files (FR-CHG-18: workspace.fs.stat, inside a workspace folder only)', () => {
+      let root: string;
+      let work: string;
+
+      beforeEach(() => {
+        // The file resolver reads the real file system: its promises need real time.
+        vi.useRealTimers();
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'oc-changes-')));
+        work = join(root, 'work');
+        mkdirSync(join(work, 'img'), { recursive: true });
+        writeFileSync(join(work, 'img', 'logo.png'), 'x');
+        writeFileSync(join(root, 'outside.png'), 'x');
+        symlinkSync(join(root, 'outside.png'), join(work, 'leak.png'));
+        mock.folders = [{ uri: { scheme: 'file', fsPath: work } }];
+        mock.sizes.set(join(work, 'img', 'logo.png'), 2 * 1024 * 1024);
+      });
+
+      afterEach(() => {
+        rmSync(root, { recursive: true, force: true });
+      });
+
+      const until = async (check: () => boolean) => {
+        for (let i = 0; i < 100 && !check(); i++)
+          await new Promise((resolve) => setTimeout(resolve, 10));
+      };
+
+      it('reads the size of a binary file once, and the answer shows it ("added, binary, 2.0 MB")', async () => {
+        lists.set(
+          'ses_a msg_1',
+          turnOf([
+            row('img/logo.png', { kind: 'added', added: 0, removed: 0, binary: true }),
+            row('leak.png', { kind: 'added', added: 0, removed: 0, binary: true }),
+            row('gone.png', { kind: 'added', added: 0, removed: 0, binary: true }),
+            row('old.bin', { kind: 'deleted', added: 0, removed: 0, binary: true }),
+          ]),
+        );
+        changed?.('ses_a', 'msg_1');
+        const sizes = () =>
+          patches(panel())
+            .flatMap((patch) => patch.messages ?? [])
+            .filter((message) => message.id === 'msg_3')
+            .at(-1)
+            ?.changes?.files.map((file) => file.size);
+        await until(() => sizes()?.[0] !== undefined);
+        expect(sizes()).toEqual([2 * 1024 * 1024, undefined, undefined, undefined]);
+        // Only the file in the workspace folder was read: not the link out of it, not the
+        // missing file, not the deleted one (its file is gone).
+        expect(mock.statted).toEqual([join(work, 'img', 'logo.png')]);
+        changed?.('ses_a', 'msg_1');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(mock.statted).toHaveLength(1);
+      });
     });
   });
 });

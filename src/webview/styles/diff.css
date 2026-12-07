@@ -1,0 +1,192 @@
+/*
+ * The changed files under an answer and their diffs (SPEC-CHG-02, -03, FR-CHG-01, -18; #228). The
+ * block sits below the answer's status row, on its column: a heading, then one row per file like a
+ * tool call's row (chevron, the path, then kind, size, +a −r and state at the right end). A long
+ * path gives way in its folder first, so the file's name stays. An open row shows its diff in a box
+ * below it: the line numbers of both sides, a +/− glyph and VS Code's diff colours; it scrolls on
+ * its own past about 25 lines and to the side for long lines.
+ */
+
+.oc-changes {
+  min-width: 0;
+  margin-top: var(--oc-inner-gap);
+}
+
+.oc-changes-heading {
+  margin: 0;
+  color: var(--vscode-foreground);
+  font-size: inherit;
+  font-weight: var(--oc-font-weight-strong);
+}
+
+.oc-changes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.oc-changes > .oc-note,
+.oc-changes > .oc-link-button {
+  margin-top: var(--oc-inner-gap);
+}
+
+/* A row without a diff (binary, too large): where the chevron would be, the room it takes. */
+.oc-change-static {
+  display: flex;
+  align-items: center;
+  min-height: var(--oc-row-height);
+}
+
+.oc-change-shown {
+  display: flex;
+  flex: 1;
+  gap: var(--oc-control-gap);
+  align-items: center;
+  min-width: 0;
+  margin-left: calc(var(--oc-icon-size) + var(--oc-control-gap));
+}
+
+/* The path: the folder is cut first (an ellipsis at its end, the middle of the path), then the name. */
+.oc-change-path {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  color: var(--vscode-foreground);
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+  white-space: nowrap;
+}
+
+.oc-change-folder {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  text-overflow: ellipsis;
+}
+
+.oc-change-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oc-change-meta {
+  display: inline-flex;
+  flex: none;
+  gap: var(--oc-control-gap);
+  align-items: center;
+  margin-left: auto;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The "·" between two pieces, as at the end of a tool row (metrics.css). */
+.oc-change-meta > * + *::before {
+  margin-right: var(--oc-control-gap);
+  content: '·' / '';
+}
+
+/* The diff of an open row: a box on the text column, under the row. */
+.oc-diff {
+  min-width: 0;
+  margin: var(--oc-inner-gap) 0 0;
+  overflow: hidden;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+  border-radius: var(--oc-radius);
+}
+
+.oc-diff-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--oc-box-padding-in-border);
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+.oc-diff-note {
+  margin: 0;
+  padding: var(--oc-box-padding-in-border);
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+}
+
+.oc-diff-lines {
+  max-height: var(--oc-diff-max-height);
+  overflow: auto;
+  font-family: var(--oc-font-mono);
+  font-size: var(--oc-font-size-mono-small);
+
+  &:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+  }
+}
+
+/* A line as wide as the longest, so its colour reaches across when the box scrolls to the side. */
+.oc-diff-line {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+
+  &[data-oc-state='added'] {
+    background: var(--vscode-diffEditor-insertedTextBackground);
+  }
+
+  &[data-oc-state='removed'] {
+    background: var(--vscode-diffEditor-removedTextBackground);
+  }
+
+  /* On the colour of a change the dimmed gray of the numbers is too faint: the text's colour. */
+  &[data-oc-state='added'] > :is(.oc-diff-number, .oc-diff-glyph),
+  &[data-oc-state='removed'] > :is(.oc-diff-number, .oc-diff-glyph) {
+    color: var(--vscode-foreground);
+  }
+}
+
+/* The numbers and glyphs are never part of a copied text (as the gutter of a code block). */
+.oc-diff-number,
+.oc-diff-glyph {
+  box-sizing: content-box;
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+  text-align: right;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.oc-diff-number {
+  min-width: var(--oc-diff-number-width);
+  padding: 0 var(--oc-control-gap);
+}
+
+.oc-diff-glyph {
+  width: var(--oc-diff-glyph-width);
+  text-align: center;
+}
+
+.oc-diff-text {
+  flex: 1 0 auto;
+  padding-right: var(--oc-box-padding-in-border);
+  white-space: pre;
+  text-decoration: none;
+}
+
+/* In the whole file a removed line is struck through as well: not by its colour alone. */
+.oc-diff[data-oc-state='whole'] del.oc-diff-text {
+  text-decoration: line-through;
+}
+
+/* "line 12": for a screen reader only, and never part of a copied text. */
+.oc-diff-text > .oc-visually-hidden {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.oc-diff-marker-text {
+  padding: 0 var(--oc-box-padding-in-border);
+  color: var(--vscode-descriptionForeground);
+  white-space: pre;
+}

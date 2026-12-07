@@ -51,6 +51,8 @@
   "unset": [
     "--vscode-button-secondaryBackground",
     "--vscode-button-secondaryHoverBackground",
+    "--vscode-diffEditor-insertedTextBackground",
+    "--vscode-diffEditor-removedTextBackground",
     "--vscode-inputValidation-errorForeground",
     "--vscode-list-activeSelectionBackground",
     "--vscode-list-activeSelectionForeground",
