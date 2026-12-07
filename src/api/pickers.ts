@@ -17,6 +17,7 @@
 import type { StoreChange } from '../store/store';
 import type { ModelRef } from '../store/model';
 import { hasHidden } from '../ui/safeText';
+import { CatalogReader } from './catalogReader';
 import type { ApiClient, Catalog } from './client';
 import type { ConnectionStatus } from './connection';
 import { OpenCodeError } from './errors';
@@ -252,6 +253,11 @@ export interface PickerCatalogOptions {
   /** The session root folder: the location whose catalog is read (SPEC-INST-12). */
   directory(): string;
   log: { debug(message: string): void; warn(message: string): void };
+  /**
+   * The reader of the catalog that the provider check shares (#189): both read at the same
+   * moments, so they make one set of requests. Without one the pickers read on their own.
+   */
+  reader?: CatalogReader;
   /** Overrides for the tests. */
   retryDelaysMs?: readonly number[];
   debounceMs?: number;
@@ -306,8 +312,13 @@ export class PickerCatalog {
   private readonly listeners = new Set<() => void>();
   private readonly subscriptions: { dispose(): void }[];
   private disposed = false;
+  private readonly reader: CatalogReader;
+  /** The reader the pickers made themselves, to dispose with them. */
+  private readonly ownReader: CatalogReader | undefined;
 
   constructor(private readonly options: PickerCatalogOptions) {
+    this.ownReader = options.reader ? undefined : new CatalogReader(options);
+    this.reader = options.reader ?? (this.ownReader as CatalogReader);
     this.subscriptions = [
       options.connection.onDidChangeState((status) => this.follow(status)),
       options.store.onDidChange((change) => {
@@ -353,6 +364,7 @@ export class PickerCatalog {
     this.disposed = true;
     this.cancel();
     for (const subscription of this.subscriptions) subscription.dispose();
+    this.ownReader?.dispose();
     this.listeners.clear();
   }
 
@@ -412,7 +424,7 @@ export class PickerCatalog {
    */
   private readAfterNow(run: number, signal: AbortSignal): Promise<Outcome> {
     const reading = this.reading;
-    if (reading?.run !== run) return this.start(run, signal);
+    if (reading?.run !== run) return this.start(run, signal, true);
     const waiting = this.following;
     if (waiting?.run === run && !waiting.started) return waiting.done;
     const following: Following = {
@@ -422,7 +434,7 @@ export class PickerCatalog {
         .then((): Outcome | Promise<Outcome> => {
           following.started = true;
           // A cancelled or disposed run starts nothing: its callers go round again.
-          return run === this.run ? this.start(run, signal) : 'stale';
+          return run === this.run ? this.start(run, signal, true) : 'stale';
         })
         .finally(() => {
           if (this.following === following) this.following = undefined;
@@ -432,10 +444,11 @@ export class PickerCatalog {
     return following.done;
   }
 
-  private start(run: number, signal: AbortSignal): Promise<Outcome> {
+  /** `fresh`: a caller asked for newer data, so a catalog read in flight (the check's) is not joined. */
+  private start(run: number, signal: AbortSignal, fresh = false): Promise<Outcome> {
     const reading: Reading = {
       run,
-      done: this.fetch(run, signal).finally(() => {
+      done: this.fetch(run, signal, fresh).finally(() => {
         if (this.reading === reading) this.reading = undefined;
       }),
     };
@@ -444,13 +457,13 @@ export class PickerCatalog {
   }
 
   /** One read of both lists. Never rejects. */
-  private async fetch(run: number, signal: AbortSignal): Promise<Outcome> {
+  private async fetch(run: number, signal: AbortSignal, fresh: boolean): Promise<Outcome> {
     const client = this.options.connection.client;
     if (!client) return 'failed';
     try {
       const directory = this.options.directory();
       const [catalog, listed] = await Promise.all([
-        client.catalog(directory, signal),
+        this.reader.read(client, directory, signal, { fresh }),
         client.agents(directory, signal),
       ]);
       if (run !== this.run) return 'stale';

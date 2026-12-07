@@ -5,6 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
+import { CatalogReader } from '../api/catalogReader';
 import { CommandCatalog } from '../api/commands';
 import { Connection } from '../api/connection';
 import { PickerCatalog } from '../api/pickers';
@@ -125,9 +126,12 @@ export class InstanceHost implements vscode.Disposable {
       detect: context.storageUri !== undefined,
       log: this.logger,
     });
+    // One read of the catalog for the provider check and the pickers (#189).
+    const catalogReader = new CatalogReader({ connection: this.connection, store: this.store });
     this.providers = new ProviderCheck({
       connection: this.connection,
       store: this.store,
+      reader: catalogReader,
       directory: () => this.rootFolder(),
       log: this.logger,
       // The usage indicator of the chat editor needs the context window of a model (SPEC-CHAT-14).
@@ -136,6 +140,7 @@ export class InstanceHost implements vscode.Disposable {
     this.pickers = new PickerCatalog({
       connection: this.connection,
       store: this.store,
+      reader: catalogReader,
       directory: () => this.rootFolder(),
       log: this.logger,
     });
@@ -153,6 +158,7 @@ export class InstanceHost implements vscode.Disposable {
     this.disposables.push(
       this.channel,
       this.connection,
+      catalogReader,
       this.providers,
       this.pickers,
       this.commands,
