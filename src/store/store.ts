@@ -357,7 +357,7 @@ export class SessionStore {
   }
 
   /** The turns that run now, with their sessions (SPEC-CHG-07: the user's saves meanwhile). */
-  runningTurns(): { sessionID: string; turn: IndexedTurn }[] {
+  runningTurns(): { sessionID: string; turn?: IndexedTurn }[] {
     return this.state.runningTurns();
   }
 
@@ -365,8 +365,8 @@ export class SessionStore {
    * The user saved a file (its path relative to the Git root) while `turn` ran (SPEC-CHG-07): a
    * revert's pre-check names it. Nothing the views show changes.
    */
-  recordSave(turn: IndexedTurn, path: string): void {
-    this.state.recordSave(turn, path);
+  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void {
+    this.state.recordSave(sessionID, turn, path);
   }
 
   /** The turn of the session that runs now, if any (SPEC-CHG-01). */

@@ -128,11 +128,25 @@ export interface IndexedTurn {
   saved?: Set<string>;
   /** How many more files the user saved past `MAX_SAVED_PATHS`. */
   savedMore?: number;
+  /**
+   * Naming merged it into this turn (`nameTurn`): a save whose Git root was looked up meanwhile
+   * goes there (V3 of verify 2).
+   */
+  mergedInto?: IndexedTurn;
 }
+
+/** Files the user saved, as a turn keeps them (`IndexedTurn.saved`, `.savedMore`). */
+export type SavedFiles = Pick<IndexedTurn, 'saved' | 'savedMore'>;
 
 /** The review index of one session: its turns, oldest first. */
 export interface ReviewIndex {
   turns: Map<string, IndexedTurn>;
+  /**
+   * Files the user saved while the session worked but no turn of it was open (after a resync, an
+   * activation or an execution that started again without a delivered message, verify 2): the
+   * next turn that opens takes them; the end of the execution drops them.
+   */
+  pendingSaves?: SavedFiles;
   /** The turn that runs or ran last, until the session's execution ends. */
   current?: IndexedTurn;
   /** Whether the last step that ended had a snapshot (F4); never set means no step ended yet. */
@@ -171,11 +185,24 @@ export const MAX_INDEXED_STEPS = 1_000;
 export const MAX_SAVED_PATHS = 1_000;
 
 /** Adds a file the user saved to a turn (`IndexedTurn.saved`), within `MAX_SAVED_PATHS`. */
-function addSaved(turn: IndexedTurn, path: string): void {
+function addSaved(turn: SavedFiles, path: string): void {
   turn.saved ??= new Set();
   if (turn.saved.has(path)) return;
   if (turn.saved.size < MAX_SAVED_PATHS) turn.saved.add(path);
   else turn.savedMore = (turn.savedMore ?? 0) + 1;
+}
+
+/** Adds the files of `from` to `to`, within `MAX_SAVED_PATHS`. */
+function mergeSaved(to: SavedFiles, from: SavedFiles): void {
+  for (const path of from.saved ?? []) addSaved(to, path);
+  if (from.savedMore) to.savedMore = (to.savedMore ?? 0) + from.savedMore;
+}
+
+/** A turn that opens takes the saves made while no turn was open (`pendingSaves`). */
+function takePending(index: ReviewIndex, turn: IndexedTurn): void {
+  if (!index.pendingSaves) return;
+  mergeSaved(turn, index.pendingSaves);
+  delete index.pendingSaves;
 }
 
 /** What changed, for the views: a batch of changes is reported once. */
@@ -564,14 +591,19 @@ export class StoreState {
     if (synthetic) turn.synthetic = true;
     index.turns.set(messageID, turn);
     index.current = turn;
+    takePending(index, turn);
     capTurns(index);
     this.touch('changes', sessionID);
   }
 
-  /** The session's execution ended (SPEC-CHG-01): its turn ends with it. */
+  /**
+   * The session's execution ended (SPEC-CHG-01): its turn ends with it, and saves no turn took
+   * (`pendingSaves`) are dropped.
+   */
   endTurn(sessionID: string): void {
     const index = this.review.get(sessionID);
     if (!index) return;
+    delete index.pendingSaves;
     // Also without a current turn (a resync closed it): the review manager reads the turns that
     // are not final again.
     this.touch('changes', sessionID);
@@ -594,8 +626,12 @@ export class StoreState {
    * the turn its steps belong to.
    */
   resyncWorking(sessionID: string): void {
-    const current = this.review.get(sessionID)?.current;
+    const index = this.review.get(sessionID);
+    const current = index?.current;
+    // The session still works: saves no turn took yet stay for the next one.
+    const pending = index?.pendingSaves;
     this.endTurn(sessionID);
+    if (index && pending) index.pendingSaves = pending;
     if (current?.id === UNKNOWN_TURN) current.resynced = true;
   }
 
@@ -637,6 +673,7 @@ export class StoreState {
         capTurns(index);
       }
       index.current = turn;
+      takePending(index, turn);
     }
     if (turn.steps.size < MAX_INDEXED_STEPS) turn.steps.add(stepID);
     for (const file of files) {
@@ -664,22 +701,43 @@ export class StoreState {
     this.rename(sessionID, turn, id);
   }
 
-  /** The turns that run now, one per session at most (the sessions' `current` turns still open). */
-  runningTurns(): { sessionID: string; turn: IndexedTurn }[] {
-    const running: { sessionID: string; turn: IndexedTurn }[] = [];
-    for (const [sessionID, index] of this.review) {
-      if (index.current?.open) running.push({ sessionID, turn: index.current });
+  /**
+   * The turns that run now, one per session at most (the sessions' `current` turns still open),
+   * and the sessions that work with no turn open (no `turn`).
+   */
+  runningTurns(): { sessionID: string; turn?: IndexedTurn }[] {
+    const running: { sessionID: string; turn?: IndexedTurn }[] = [];
+    const ids = new Set([...this.review.keys(), ...this.status.keys()]);
+    for (const sessionID of ids) {
+      const current = this.review.get(sessionID)?.current;
+      if (current?.open) running.push({ sessionID, turn: current });
+      // It works, but no turn is open (a resync, an activation in the middle of one).
+      else if ((this.status.get(sessionID) ?? 'idle') !== 'idle') running.push({ sessionID });
     }
     return running;
   }
 
   /**
    * The user saved a file while `turn` ran (SPEC-CHG-07): it is kept with the turn, also when the
-   * turn ended since the save (the save's Git root is looked up first). A turn the index no
-   * longer has (capped, merged into another) takes it all the same; nothing reads it then.
+   * turn ended since the save (the save's Git root is looked up first), or with the turn naming
+   * merged it into meanwhile (`mergedInto`). Without a turn (the session worked, none was open),
+   * it goes to the turn open now, else, while the session still works, to `pendingSaves`; an idle
+   * session keeps nothing.
    */
-  recordSave(turn: IndexedTurn, path: string): void {
-    addSaved(turn, path);
+  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void {
+    if (turn) {
+      let into = turn;
+      while (into.mergedInto) into = into.mergedInto;
+      addSaved(into, path);
+      return;
+    }
+    const current = this.review.get(sessionID)?.current;
+    if (current?.open) addSaved(current, path);
+    else if ((this.status.get(sessionID) ?? 'idle') !== 'idle') {
+      const index = this.reviewIndex(sessionID);
+      index.pendingSaves ??= {};
+      addSaved(index.pendingSaves, path);
+    }
   }
 
   /** Gives a turn another ID at its place in the index. */
@@ -705,8 +763,8 @@ export class StoreState {
       for (const step of turn.steps) {
         if (existing.steps.size < MAX_INDEXED_STEPS) existing.steps.add(step);
       }
-      for (const path of turn.saved ?? []) addSaved(existing, path);
-      if (turn.savedMore) existing.savedMore = (existing.savedMore ?? 0) + turn.savedMore;
+      mergeSaved(existing, turn);
+      turn.mergedInto = existing;
       existing.open ||= turn.open;
       if (index.current === turn) index.current = existing;
     } else {

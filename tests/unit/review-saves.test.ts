@@ -195,4 +195,99 @@ describe('the files the user saves while a turn runs (SPEC-CHG-07, C1b)', () => 
     store.nameTurn('ses_a', 'msg_u1');
     expect(savedOf('ses_a', 'msg_u1').saved).toEqual(['a.ts']);
   });
+
+  describe('while the session works but no turn is open (verify 2: a resync, an activation mid-turn)', () => {
+    /** A stream reconnect while the session works: the resync of SPEC-API-05. */
+    const resyncWorking = () =>
+      store.applySnapshot({
+        sessions: [{ id: 'ses_a', location: { directory: '/work' }, time: { created: 1 } }],
+        active: { ses_a: { type: 'running' } },
+        permissions: [],
+        forms: [],
+        messages: new Map(),
+        inbox: new Map(),
+      });
+
+    it('keeps a save after a reconnect for the turn the next step opens (V1)', async () => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      step('ses_a', ['x.ts']);
+      resyncWorking();
+      expect(store.runningTurn('ses_a')).toBeUndefined();
+      await recorder.saved('/work/notes.txt');
+      step('ses_a', ['notes.txt']);
+      store.nameTurn('ses_a', 'msg_u1');
+      expect(savedOf('ses_a', 'msg_u1').saved).toEqual(['notes.txt']);
+    });
+
+    it('keeps a save after an activation in the middle of a turn (V2), and 30 of them (n)', async () => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      for (let i = 0; i < 30; i++) await recorder.saved(`/work/f${String(i).padStart(2, '0')}.ts`);
+      step('ses_a', ['f00.ts']);
+      expect(store.runningTurn('ses_a')?.id).toBe(UNKNOWN_TURN);
+      store.nameTurn('ses_a', 'msg_u1');
+      expect(savedOf('ses_a', 'msg_u1').saved).toHaveLength(30);
+    });
+
+    it('hands the saves to a turn a delivered message opens, and keeps them within the cap', async () => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      for (let i = 0; i < 1_001; i++) await recorder.saved(`/work/f${String(i)}.ts`);
+      deliver('ses_a', 'msg_u1');
+      expect(savedOf('ses_a', 'msg_u1')).toMatchObject({ more: 1 });
+      expect(savedOf('ses_a', 'msg_u1').saved).toHaveLength(1_000);
+    });
+
+    it('keeps a save while the execution starts again without a delivered message (a compaction)', async () => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      end('ses_a');
+      start('ses_a');
+      await recorder.saved('/work/notes.txt');
+      step('ses_a', ['notes.txt']);
+      expect(store.runningTurn('ses_a')?.id).toBe(UNKNOWN_TURN);
+      expect([...(store.runningTurn('ses_a')?.saved ?? [])]).toEqual(['notes.txt']);
+    });
+
+    it('drops the saves, also those kept across a second resync, when the session goes idle without a turn (0)', async () => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      await recorder.saved('/work/a.txt');
+      resyncWorking();
+      await recorder.saved('/work/b.txt');
+      end('ses_a');
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      expect(savedOf('ses_a', 'msg_u1').saved).toEqual([]);
+      // While idle nothing is kept.
+      end('ses_a');
+      await recorder.saved('/work/idle.txt');
+      start('ses_a');
+      deliver('ses_a', 'msg_u2');
+      expect(savedOf('ses_a', 'msg_u2').saved).toEqual([]);
+    });
+
+    it('keeps a save whose Git root lookup outlasts the merge of its unnamed turn (V3)', async () => {
+      const world = fake();
+      let release = () => {};
+      const { recorder } = recorderOf(world);
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      step('ses_a', ['x.ts']);
+      resyncWorking();
+      step('ses_a', ['y.ts']);
+      expect(store.runningTurn('ses_a')?.id).toBe(UNKNOWN_TURN);
+      world.gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const saving = recorder.saved('/work/notes.txt');
+      store.nameTurn('ses_a', 'msg_u1');
+      release();
+      await saving;
+      expect(savedOf('ses_a', 'msg_u1').saved).toEqual(['notes.txt']);
+    });
+  });
 });

@@ -4,7 +4,9 @@
 // as the agent's "after", so the disk matches it and the pre-check alone sees nothing; the revert
 // then restores the file's old text without a word (C1b of the verification of #247). So the host
 // keeps, per session and turn, the files saved while the turn runs (from its message's delivery
-// until the session is idle), and the pre-check names each one the revert restores as changed.
+// until the session is idle; while the session works with no turn open, after a resync or an
+// activation in the middle of a turn, the next turn that opens takes them), and the pre-check names
+// each one the revert restores as changed. The record lives in memory: a reload loses it.
 // Only saves in VS Code are seen; a file outside the workspace folders or the session's Git root
 // is not kept. No VS Code API here: the host passes the saved file's path. Logs name counts only.
 import * as nodePath from 'node:path';
@@ -14,9 +16,10 @@ import { fromRoot, type RevertFiles } from './revert';
 
 /** What the recorder needs of the session store (`SessionStore` has all of it). */
 export interface SaveStore {
-  runningTurns(): readonly { sessionID: string; turn: IndexedTurn }[];
+  /** Running turns, and working sessions with no turn open (no `turn`). */
+  runningTurns(): readonly { sessionID: string; turn?: IndexedTurn }[];
   session(id: string): SessionRecord | undefined;
-  recordSave(turn: IndexedTurn, path: string): void;
+  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void;
 }
 
 export interface SaveDeps {
@@ -34,7 +37,8 @@ export class SaveRecorder {
   /**
    * The user saved the file at `path` (absolute): every session whose turn runs now keeps it with
    * that turn, as a path relative to the session's Git root. The turns are taken at once, before
-   * the root is looked up: a turn that ends meanwhile still keeps it.
+   * the root is looked up: a turn that ends meanwhile still keeps it. A session that works with
+   * no turn open keeps it for the next turn that opens.
    */
   async saved(path: string): Promise<void> {
     const { store, log } = this.deps;
@@ -54,7 +58,7 @@ export class SaveRecorder {
       const relative = fromRoot(root, directory, path);
       // Outside the Git root: no diff of the session names it.
       if (nodePath.isAbsolute(relative)) continue;
-      store.recordSave(turn, relative);
+      store.recordSave(sessionID, turn, relative);
       kept++;
     }
     if (kept > 0) log.debug(`A save while a turn runs, kept for ${String(kept)} sessions`);
