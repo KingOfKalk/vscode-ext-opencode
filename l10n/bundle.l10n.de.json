@@ -527,6 +527,7 @@
   "Compact this session to free up its context": "Diese Sitzung komprimieren, um Kontext freizugeben",
   "Select the model of this session": "Das Modell dieser Sitzung auswählen",
   "Select the agent of this session": "Den Agenten dieser Sitzung auswählen",
+  "Rename this session": "Diese Sitzung umbenennen",
   "Run": "Ausführen",
   "Run the command /{0}?": "Den Befehl /{0} ausführen?",
   "Commands": "Befehle",

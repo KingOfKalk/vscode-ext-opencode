@@ -199,6 +199,12 @@ export function activate(context: vscode.ExtensionContext): void {
     // The slash commands (SPEC-CHAT-08): OpenCode's commands, each asked for before it runs (#170)
     // and the answer kept per command and template as a digest; with the reset command.
     commands: slash.commands,
+    // `/rename <title>` (SPEC-CHAT-08, #222): the manager of the Rename command, without its input box.
+    rename: async (sessionID, title) => {
+      const outcome = await sessionManager.rename(sessionID, title);
+      if (outcome.ok) instance.logger.info('Renamed a session');
+      return outcome;
+    },
     mentions: {
       search: (query, signal) => mentions.search(query, signal),
       // A picked file or folder goes through the checks of the `+` into this chat editor.
