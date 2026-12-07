@@ -6,7 +6,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-03
+updated: 2026-12-07
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -142,7 +142,7 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | --- | --- | --- | --- |
 | `GET /api/info` | Version check, health | INST | |
 | `GET /api/event` (SSE) | All live updates | API | No replay; resync after reconnect. Events are `{id, created, type, data}` (`data.sessionID`); `server.connected` comes first, the heartbeat is the SSE comment `: heartbeat` every 15 s (2.4.1–2.4.3, `store` "reduces a full turn to the expected store state, and logs no prompt text") |
-| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List pages with `limit` and `cursor` (`cursor.next`). List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID") |
+| `GET/POST /api/session`, `GET/PATCH/DELETE /api/session/{sessionID}` | List, create, rename, metadata, delete | SES, API | List pages with `limit` and `cursor` (`cursor.next`). List filters by `parentID` (`?parentID=null`: root sessions only) in 2.4.1–2.4.3 (`baseline` "runs subagents as child sessions and lists them by parentID"). `PATCH` takes metadata up to 10 MB and the event and `GET` carry it whole (2.4.1–2.4.3, `probes-review` "P12 …") |
 | `GET /api/session/active` | Running sessions | API, SES | `{data: {<sessionID>: {type: "running"}}}`; only executions of this process (`probes-instance` "do not see, stop or resume each other's turns, and both can run the same session") |
 | `GET /api/session/{sessionID}/message` | History, paged | API, CHAT | |
 | `POST /api/session/{sessionID}/prompt` | Send, queue (`delivery`) | CHAT | |
@@ -152,18 +152,18 @@ Route presence was checked in the released 2.4.2 binary; semantics come from the
 | `GET /api/command` | Slash command list | CHAT | `{name, description?}` only (SPEC-CHAT-08) |
 | `POST /api/session/{sessionID}/compact` | Compaction | CHAT, SES | |
 | `POST /api/session/{sessionID}/agent`, `/model` | Switch agent and model | CFG | Effective from next model step |
-| `GET /api/session/{sessionID}/diff` | Turn diffs, `context=3` | CHG | |
-| `POST /api/session/{sessionID}/revert/stage`, `/revert/commit`, `DELETE .../revert` | Revert, undo revert | CHG | |
-| `POST /api/session/{sessionID}/synthetic` | Tell the agent about a discard | CHG | |
+| `GET /api/session/{sessionID}/diff` | Turn diffs: `context=3` per step, whole files after the turn | CHG | `?from=<user message ID>&to=…&context=<integer ≥ 0>`; without `from` the newest turn, without `context` whole files. `{data: [{file, status, additions, deletions, patch}]}` sorted by path, `file` relative to the Git root, git patches; binary files `patch: ""` 0/0; the patches of one call share a 10 MB cap (later files get a header-only placeholder); no `more`. Needs Git and snapshots, otherwise `[]` (2.4.1–2.4.3, `probes-review` "P1 …", "P2 …", "P3 …", "P5 …"; SPEC-CHG-01) |
+| `POST /api/session/{sessionID}/revert/stage`, `/revert/commit`, `DELETE .../revert` | Revert, undo revert | CHG | Stage `{messageID, files?}` restores at once and answers `{messageID, snapshot, files}` (`session.revert.staged`); `DELETE` puts the files back, also over the user's edits (`session.revert.cleared`); commit drops the messages, keeps the files (`session.revert.committed`); a new prompt commits first, a steered held item does not. 409 `SessionBusyError` while the session works (2.4.1–2.4.3, `probes-review` "P6 …", "P7 …", "P8 …"; SPEC-CHG-07) |
+| `POST /api/session/{sessionID}/synthetic` | Tell the agent about a discard | CHG | `{text, resume: false}` on an idle session waits in the inbox (`synthetic`, `steer`) and starts no turn; the next prompt carries it. While busy it joins the next step (2.4.1–2.4.3, `probes-review` "P9 …"; SPEC-CHG-05) |
 | `GET /api/permission/request` | All pending permissions (resync) | API | `{location, data: [<request as in permission.asked>]}`; per session `GET /api/session/{sessionID}/permission` gives `{data: [...]}` (2.4.1–2.4.3, `baseline` "asks for permissions and takes replies (SPEC-PERM)") |
 | `GET /api/session/{sessionID}/permission`, `POST .../permission/{requestID}/reply` | Permission prompts | PERM | Reply body `{decision: "once" \| "always" \| "reject", message?}`. The assistant message ID is `source.messageID` in `permission.asked`. There is no `permission.rejected` event: a reject is `permission.replied` with `reply: "reject"` (2.4.1–2.4.3, `probes-session` "SPEC-PERM: a rejected permission is a permission.replied event with reply reject; no permission.rejected") |
 | `GET /api/permission/saved?projectID=`, `DELETE /api/permission/saved/{id}`, `GET /api/location` | Detect, list and remove saved approvals; the project of a folder | PERM | One project per list (without `projectID` that of the request's location), all in one response; no bulk delete; DELETE answers 204 also for an ID that is gone; no events (SPEC-PERM-09; 2.4.1–2.4.3, `probes-permissions` and `saved-approvals` "SPEC-PERM-09 (P6): …") |
 | `GET /api/form`, `/api/session/{sessionID}/form[/{formID}[/reply]]` | Questions and forms | PERM | |
-| `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | |
+| `POST /api/session/{sessionID}/fork` | Fork (Should) | SES | The fork has new message IDs and its own turn diffs (2.4.1–2.4.3, `probes-review` "P3 (SPEC-CHG-01): a fork has new message IDs …") |
 | `GET /api/agent`, `/api/model`, `/api/model/default`, `/api/provider` | Pickers, defaults | CFG | |
 | `GET /api/mcp`, `/api/integration`, `/api/credential` | MCP and provider status | CFG | |
 | `GET /api/fs/find` | @-mention search fallback | CHAT | Primary: `workspace.findFiles`, an index of at most 50,000 files; the finder beyond it. It ignores `.gitignore`, `files.exclude` and hidden files, so the extension filters its entries (SPEC-CHAT-09) |
-| SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database |
+| SSE `session.*`, `permission.*`, `form.*`, `mcp.status.changed`, `filesystem.changed` | Live state | API | Unknown types ignored and logged. Each instance sends only its own events, also when two share a database. `filesystem.changed {file, event}` comes only for files watched with `[EXPERIMENTAL]` `POST /api/experimental/fs/watch` (2.4.1–2.4.3, `probes-review` "P10 (F6, SPEC-CHG-08) …") |
 | `[EXPERIMENTAL]` `experimental.todo` config key | Todo tool | CHAT, CFG | Set via `OPENCODE_CONFIG_CONTENT` |
 | `[EXPERIMENTAL]` `/api/experimental/session/stats`, `/export`, `/import` | Could requirements only | | Not used in v1 |
 
