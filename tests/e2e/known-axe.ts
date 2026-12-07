@@ -102,6 +102,15 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'it): axe reads no text where the list covers it (an empty input box without the list over ' +
       'it is no finding)',
   },
+  {
+    theme,
+    fixture: 'model-list',
+    reason: 'emptyValue',
+    id: 'chat.input',
+    decision:
+      'the empty input box under the open model list (#204; the list covers it): axe reads no ' +
+      'text where the list covers it (an empty input box without the list over it is no finding)',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -338,9 +347,15 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.agent-picker-icon',
     'chat.approval-icon',
     'chat.model-picker-icon',
+    'chat.queue-button-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],
+  // The narrow toolbar in German (#216): Queue as an icon beside the pickers (Stop is inert while
+  // it stops, so its icon is not measured).
+  'toolbar-de': ['chat.approval-icon', 'chat.queue-button-icon', 'chat.status-icon'],
+  // The model list (#204): the check mark of the current model.
+  'model-list': ['chat.model-check-icon', 'chat.model-picker-icon', 'chat.status-icon'],
   metrics: [
     'chat.answer-status-icon',
     'chat.disclosure-icon',

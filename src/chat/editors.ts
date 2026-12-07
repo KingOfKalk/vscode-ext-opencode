@@ -34,6 +34,7 @@ import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
+import { viewModels } from './pickerCommands';
 import {
   type AddContextMessage,
   type AddDraftMessage,
@@ -58,6 +59,7 @@ import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
   PatchTracker,
+  sessionChoice,
   tabTitle,
   type ViewState,
   viewConnection,
@@ -227,8 +229,11 @@ export interface ChatEditorDeps {
   forms?: FormReplies;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
-  /** The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. */
-  pickers?: Pick<PickerCatalog, 'state' | 'onDidChange'>;
+  /**
+   * The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. The model list
+   * of the page reads it again when it opens (`refresh`, #204).
+   */
+  pickers?: Pick<PickerCatalog, 'state' | 'onDidChange' | 'refresh'>;
   /** The session grants (SPEC-PERM-09, #177): the toolbar's button shows how many a chat has. */
   grants?: SessionGrantCounts;
   /** Sees every message in both directions; only the dev build has one (SPEC-DIST-06). */
@@ -292,6 +297,7 @@ const TYPES = new Set([
   'resolvePaths',
   'mentionQuery',
   'mentionPick',
+  'modelsQuery',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -348,6 +354,13 @@ class ChatPanel {
   checkingPaths = false;
   /** The newest @-mention query and what the newest answers offered (SPEC-CHAT-09, #169). */
   readonly mentions = new MentionSession();
+  /** The newest query of the model list (SPEC-CFG-07, #204): only it is answered. */
+  modelsSeq = -1;
+  /**
+   * What the newest answer was made of: its query, the lists (`PickerCatalog.state`) and the
+   * current model. The answer is sent again when the lists or the current model change.
+   */
+  modelsSent: { seq: number; lists: unknown; current: string } | undefined;
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -845,11 +858,6 @@ export class ChatEditors implements vscode.Disposable {
     if (chat) this.postResult(chat, action, outcome);
   }
 
-  /** The chat editor of a session opens its agent picker (`opencode.session.selectAgent`). */
-  openAgentPicker(sessionID: string): void {
-    this.run('selectAgent', sessionID, undefined);
-  }
-
   private close(sessionID: unknown): void {
     this.target(sessionID)?.panel.dispose();
   }
@@ -1052,13 +1060,20 @@ export class ChatEditors implements vscode.Disposable {
         // Its progress Notification and the chat editor's "Compacting..." say how it goes.
         void vscode.commands.executeCommand(COMMANDS.sessionCompact, sessionID);
         return;
+      // Typed in the chat, they open the lists in the chat (issue 204); the Command Palette's
+      // commands show a Quick Pick. A subagent's chat has no pickers: its parent chose its model
+      // and agent (SPEC-CFG-07), so the command is refused there, not dropped without a word.
       case 'models':
-        done({ ok: true });
-        void vscode.commands.executeCommand(COMMANDS.sessionSelectModel, sessionID);
-        return;
       case 'agents':
+        if (this.deps.store.session(sessionID)?.parentID !== undefined) {
+          done({
+            ok: false,
+            error: t('The model and the agent cannot be changed in the chat of a subagent.'),
+          });
+          return;
+        }
         done({ ok: true });
-        this.run('selectAgent', sessionID, undefined);
+        this.run(name === 'models' ? 'modelList' : 'agentList', sessionID, undefined);
         return;
     }
   }
@@ -1681,6 +1696,33 @@ export class ChatEditors implements vscode.Disposable {
       view: (message) => viewMessage(message, t, store),
     });
     if (patch) chat.post(patch);
+    // The lists or the current model changed (a catalog read late, a login, a switch elsewhere):
+    // the open model list shows them too (SPEC-CFG-07, #204).
+    this.postModels(chat);
+  }
+
+  /**
+   * The answer to the chat editor's newest model list query (SPEC-CFG-07, #204): the lists as they
+   * are now and the current model. Sent again only when one of them changed since the last answer
+   * to that query; the webview takes it only while that query's list is open. None for a subagent's
+   * chat (no pickers) or before the first query.
+   */
+  private postModels(chat: ChatPanel): void {
+    const pickers = this.deps.pickers;
+    if (!pickers || !chat.ready || chat.modelsSeq < 0) return;
+    if (this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
+    const model = sessionChoice(this.deps.store, chat.sessionID).model;
+    const lists = pickers.state;
+    const current = model ? JSON.stringify([model.providerID, model.id]) : '';
+    const sent = chat.modelsSent;
+    if (sent?.seq === chat.modelsSeq && sent.lists === lists && sent.current === current) return;
+    chat.modelsSent = { seq: chat.modelsSeq, lists, current };
+    chat.post({
+      type: 'models',
+      protocol: PROTOCOL,
+      seq: chat.modelsSeq,
+      ...viewModels(lists.models, model, vscode.env.language),
+    });
   }
 
   /** A message of the webview: checked first (checks.ts), dropped with a debug line if it fails. */
@@ -1839,6 +1881,8 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else if (message.agent !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { agent: message.agent });
+        else if (message.model !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { model: message.model });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }
@@ -1898,6 +1942,18 @@ export class ChatEditors implements vscode.Disposable {
         }
         return;
       }
+      case 'modelsQuery': {
+        // SPEC-CFG-07 (#204): the lists as they are now (a login or a new model since the last event
+        // counts, #210), for the newest query of the chat editor only. A subagent's session has no
+        // pickers (its chat editor gets no lists), so it gets no answer either.
+        const pickers = this.deps.pickers;
+        if (!pickers || this.deps.store.session(chat.sessionID)?.parentID !== undefined) return;
+        chat.modelsSeq = message.seq;
+        await pickers.refresh();
+        if (chat.modelsSeq !== message.seq) return;
+        this.postModels(chat);
+        return;
+      }
     }
   }
 
@@ -1906,8 +1962,11 @@ export class ChatEditors implements vscode.Disposable {
     const state = this.viewState(chat);
     chat.tracker.reset(state, (id) => this.deps.store.messageVersion(chat.sessionID, id));
     chat.ready = true;
-    // A (re)loaded webview counts its mention queries from the start (SPEC-CHAT-09, #169).
+    // A (re)loaded webview counts its mention queries from the start (SPEC-CHAT-09, #169), and
+    // those of its model list (#204).
     chat.mentions.reset();
+    chat.modelsSeq = -1;
+    chat.modelsSent = undefined;
     const { mentions, ...strings } = chatStrings(t);
     chat.post({
       type: 'init',

@@ -5,7 +5,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-11-29
-updated: 2026-12-06
+updated: 2026-12-07
 language: en
 derived_from:
   prd: ../prd/prd-opencode-vscode-extension.md
@@ -150,7 +150,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-SES-08 | Must | SPEC-API-06, SPEC-SES-01 | specified |
 | FR-SES-09 | Must | SPEC-SES-02 | specified |
 | FR-SES-10 | Must | SPEC-CHAT-01 | specified |
-| FR-CFG-01 | Must | SPEC-CFG-07 | specified |
+| FR-CFG-01 | Must | SPEC-CFG-07 | specified; the model picker is a list in the chat, the Command Palette a Quick Pick (#204) |
 | FR-CFG-02 | Must | SPEC-CFG-07 | specified |
 | FR-CFG-03 | Must | SPEC-CFG-01 | specified |
 | FR-CFG-04 | Must | SPEC-CFG-08 | specified |

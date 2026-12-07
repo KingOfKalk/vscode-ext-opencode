@@ -13,7 +13,9 @@
 //    the confirmation that the card does not list all its commands with "Allow all" only (#135); an
 //    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; an
 //    agent (SPEC-CFG-07) a name of at most `MAX_AGENT_NAME_LENGTH` characters, only with the agent
-//    picker's action (the host checks it against the list the picker offers); a
+//    picker's action, and a model a provider ID and a model ID of at most `MAX_MODEL_ID_LENGTH`
+//    characters each, only with the model list's action (the host checks both against the lists the
+//    pickers offer; a `modelsQuery` is for the chat editor's session, with a number); a
 //    form to answer or dismiss (SPEC-PERM-05) must be pending in the session tree, an answer is a
 //    record of at most `MAX_FORM_FIELDS` keys with strings, finite numbers, booleans or lists of
 //    strings, at most `MAX_ANSWER_LENGTH` characters in all (the form broker checks the keys and
@@ -48,7 +50,9 @@ import {
   MAX_FORM_OPTIONS,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
+  MAX_MODEL_ID_LENGTH,
   MAX_PROMPT_LENGTH,
+  type ModelKey,
   MAX_STEP,
   MAX_TEXT_LENGTH,
   type SavedState,
@@ -125,6 +129,17 @@ const isSessionID = (value: unknown): value is string =>
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' && value.length <= MAX_TEXT_LENGTH;
+
+/** A provider or model ID (SPEC-CFG-07): 1 to `MAX_MODEL_ID_LENGTH` characters. */
+const isModelID = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_MODEL_ID_LENGTH;
+
+/** A model a switch names (SPEC-CFG-07, #204), a copy of its two IDs; undefined if none. */
+function modelKeyOf(value: unknown): ModelKey | undefined {
+  if (!isRecord(value)) return undefined;
+  const { providerID, id } = value;
+  return isModelID(providerID) && isModelID(id) ? { providerID, id } : undefined;
+}
 
 /** The number of a mention query or answer (SPEC-CHAT-09): a safe integer from 0. */
 const isMentionSeq = (value: unknown): value is number =>
@@ -309,6 +324,12 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         }
         command.agent = raw.agent;
       }
+      if (raw.model !== undefined) {
+        // SPEC-CFG-07 (#204): a provider ID and a model ID, nothing else of it is passed on.
+        const model = modelKeyOf(raw.model);
+        if (!model) return undefined;
+        command.model = model;
+      }
       if (raw.form !== undefined) {
         if (!isId(raw.form)) return undefined;
         command.form = raw.form;
@@ -377,6 +398,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         MENTION_KEY.test(raw.key)
         ? { type: 'mentionPick', sessionID: raw.sessionID, seq: raw.seq, key: raw.key }
         : undefined;
+    // SPEC-CFG-07 (#204): the model list opened.
+    case 'modelsQuery':
+      return isSessionID(raw.sessionID) && isMentionSeq(raw.seq)
+        ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq }
+        : undefined;
     default:
       return undefined;
   }
@@ -422,6 +448,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const mode = message.mode !== undefined;
         // The agent goes with the agent picker's option only (SPEC-CFG-07).
         const agent = message.agent !== undefined;
+        // The model goes with the model list's option only (SPEC-CFG-07, #204).
+        const model = message.model !== undefined;
         // A form goes with Submit (and its answer, always) and Dismiss (and its reason, if any).
         const form = message.form !== undefined;
         const answer = message.answer !== undefined;
@@ -444,6 +472,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
           (agent && action.arg !== 'agent') ||
+          (model && action.arg !== 'model') ||
           (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||
           (action.arg === 'answer' && (form !== answer || reason)) ||
           (answer && action.arg !== 'answer') ||
@@ -505,6 +534,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         : { ok: false, reason: 'unknown-message' };
     case 'mentionQuery':
     case 'mentionPick':
+    case 'modelsQuery':
       if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
       return sender.exists(message.sessionID)
         ? { ok: true, message }

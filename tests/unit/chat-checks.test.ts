@@ -17,6 +17,7 @@ import {
   MAX_FORM_OPTIONS,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
+  MAX_MODEL_ID_LENGTH,
   MAX_PROMPT_LENGTH,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -768,18 +769,111 @@ describe('untrusted sender (overview §3.4)', () => {
     ).toEqual({ ok: false, reason: 'wrong-session' });
   });
 
-  it('model picker (SPEC-CFG-07): the command takes no argument', () => {
+  it('model (SPEC-CFG-07, #204): a provider ID and a model ID of 1 to 256 characters, with the model picker only', () => {
+    const model = (value: unknown, command: string = COMMANDS.sessionSelectModel) =>
+      check({ type: 'command', sessionID: 'ses_a', command, model: value, extra: 1 });
+    const max = 'x'.repeat(MAX_MODEL_ID_LENGTH);
+    for (const value of [
+      { providerID: 'anthropic', id: 'claude-sonnet-5-5' },
+      { providerID: 'p', id: 'm' },
+      { providerID: max, id: max },
+      // Only the two IDs go on: a name or a price of the webview is not passed.
+      { providerID: 'openrouter', id: 'claude-sonnet-5-5', name: 'X', cost: 0 },
+    ]) {
+      expect(model(value), JSON.stringify(value).slice(0, 60)).toEqual({
+        ok: true,
+        message: {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: COMMANDS.sessionSelectModel,
+          model: { providerID: value.providerID, id: value.id },
+        },
+      });
+    }
+    // Without a model the host shows its Quick Pick.
     expect(
       check({ type: 'command', sessionID: 'ses_a', command: COMMANDS.sessionSelectModel }),
     ).toMatchObject({ ok: true });
+    // Any other value, of any type or size, is no model.
+    const over = 'x'.repeat(MAX_MODEL_ID_LENGTH + 1);
+    for (const value of [
+      { providerID: '', id: 'm' },
+      { providerID: 'p', id: '' },
+      { providerID: over, id: 'm' },
+      { providerID: 'p', id: over },
+      { providerID: 'p', id: 'x'.repeat(100_000) },
+      { id: 'm' },
+      { providerID: 'p' },
+      { providerID: 1, id: 'm' },
+      { providerID: 'p', id: null },
+      'anthropic/claude-sonnet-5-5',
+      ['anthropic', 'claude-sonnet-5-5'],
+      true,
+      1,
+      null,
+      {},
+    ]) {
+      expect(model(value), JSON.stringify(value).slice(0, 60)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    // Not with another command, another argument, nor for another session or one not in the store.
+    const ok = { providerID: 'p', id: 'm' };
+    for (const command of [
+      COMMANDS.sessionSelectAgent,
+      COMMANDS.pendingAllowOnce,
+      WEBVIEW_ACTIONS.retry.command,
+    ]) {
+      expect(model(ok, command), command).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    }
     expect(
       check({
         type: 'command',
         sessionID: 'ses_a',
         command: COMMANDS.sessionSelectModel,
+        model: ok,
         mode: 'unattended',
       }),
     ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_b',
+        command: COMMANDS.sessionSelectModel,
+        model: ok,
+      }),
+    ).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        { type: 'command', sessionID: 'ses_z', command: COMMANDS.sessionSelectModel, model: ok },
+        { sessionID: 'ses_z', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
+  it('modelsQuery (SPEC-CFG-07, #204): its own session, in the store, a number from 0', () => {
+    const query = (extra: Record<string, unknown> = {}) =>
+      check({ type: 'modelsQuery', sessionID: 'ses_a', seq: 0, ...extra });
+    for (const seq of [0, 1, Number.MAX_SAFE_INTEGER]) {
+      expect(query({ seq, extra: 1, models: [] }), String(seq)).toEqual({
+        ok: true,
+        message: { type: 'modelsQuery', sessionID: 'ses_a', seq },
+      });
+    }
+    for (const seq of [-1, 1.5, '1', Number.MAX_SAFE_INTEGER + 2, Number.NaN, null, undefined]) {
+      expect(query({ seq }), String(seq)).toEqual({ ok: false, reason: 'shape' });
+    }
+    for (const sessionID of [undefined, '', 'x'.repeat(257), 'ses_a/../x', 1]) {
+      expect(query({ sessionID }), String(sessionID)).toEqual({ ok: false, reason: 'shape' });
+    }
+    expect(query({ sessionID: 'ses_b' })).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        { type: 'modelsQuery', sessionID: 'ses_z', seq: 0 },
+        { sessionID: 'ses_z', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
   });
 
   it('inputFocus: a boolean only', () => {

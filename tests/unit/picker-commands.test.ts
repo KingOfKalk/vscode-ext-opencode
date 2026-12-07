@@ -13,7 +13,7 @@ import {
   modelItems,
   ModelAgentCommands,
 } from '../../src/chat/pickerCommands';
-import { MAX_AGENT_NAME_LENGTH } from '../../src/chat/protocol';
+import { MAX_AGENT_NAME_LENGTH, MAX_MODEL_ID_LENGTH } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
 import type { ModelRef } from '../../src/store/model';
 import { mock, QuickPickItemKind } from './vscode-mock';
@@ -59,21 +59,23 @@ describe('modelDescription and the number formats (SPEC-CFG-07)', () => {
     expect(formatPrice(1e-9, 'en')).toBe('< $0.0001');
   });
 
-  it('puts current, context and price together, and says free for 0 / 0', () => {
-    expect(modelDescription(pickModel('a'), false, 'en')).toBe('');
-    expect(modelDescription(pickModel('a'), true, 'en')).toBe('current');
+  it('puts provider, current, context and price together, and says free for 0 / 0 (#204)', () => {
+    // Every model entry names its provider (#204): the Command Palette shows the same entries as the
+    // list in the chat.
+    expect(modelDescription(pickModel('a'), false, 'en')).toBe('Acme');
+    expect(modelDescription(pickModel('a'), true, 'en')).toBe('Acme · current');
     expect(
       modelDescription(
         pickModel('a', { context: 128_000, price: { input: 3, output: 15 } }),
         true,
         'en',
       ),
-    ).toBe('current · 128K context · $3 in, $15 out per 1M tokens');
+    ).toBe('Acme · current · 128K context · $3 in, $15 out per 1M tokens');
     expect(modelDescription(pickModel('a', { price: { input: 0, output: 0 } }), false, 'en')).toBe(
-      'free',
+      'Acme · free',
     );
     expect(modelDescription(pickModel('a', { price: { input: 0, output: 1 } }), false, 'en')).toBe(
-      '$0 in, $1 out per 1M tokens',
+      'Acme · $0 in, $1 out per 1M tokens',
     );
   });
 });
@@ -112,8 +114,9 @@ describe('modelItems (SPEC-CFG-07)', () => {
         item.kind === QuickPickItemKind.Separator ? `-${item.label}` : item.label,
       ),
     ).toEqual(['-Acme', 'Model a', 'Model b', '-Zeta', 'Model c']);
-    expect(items[2]?.description).toBe('current');
-    expect(items[1]?.description).toBe('');
+    expect(items[2]?.description).toBe('Acme · current');
+    expect(items[1]?.description).toBe('Acme');
+    expect(items[4]?.description).toBe('Zeta');
   });
 
   it('does not take a model of another provider with the same ID for the current one', () => {
@@ -122,7 +125,7 @@ describe('modelItems (SPEC-CFG-07)', () => {
       { providerID: 'other', id: 'a' },
       'en',
     ) as Item[];
-    expect(items[1]?.description).toBe('');
+    expect(items[1]?.description).toBe('Acme');
   });
 
   it('lists the providers that are not set up last; picking one is a login', () => {
@@ -158,7 +161,9 @@ describe('modelItems (SPEC-CFG-07)', () => {
       undefined,
       'en',
     ) as Item[];
-    const all = items.flatMap((item) => [item.label, item.detail ?? '']).join('\n');
+    const all = items
+      .flatMap((item) => [item.label, item.detail ?? '', item.description ?? ''])
+      .join('\n');
     expect(all).not.toMatch(PLAIN_ICON);
     expect(all).toContain('\\$(y)');
     expect(all).not.toMatch(/\[[ab p]\]/);
@@ -195,7 +200,6 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
   let switchAgent: Mock<(sessionID: string, agent: string) => Promise<void>>;
   let refresh: Mock<() => Promise<void>>;
   let reported: { sessionID: string; action: string; outcome: ActionOutcome }[];
-  let opened: string[];
   let lines: string[];
   let clock: number;
   let commands: ModelAgentCommands;
@@ -234,7 +238,6 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     switchAgent = vi.fn().mockResolvedValue(undefined);
     refresh = vi.fn().mockResolvedValue(undefined);
     reported = [];
-    opened = [];
     lines = [];
     clock = 1000;
     commands = new ModelAgentCommands({
@@ -252,7 +255,6 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       chats: {
         chatSession: (arg) => (typeof arg === 'string' ? arg : chatOf),
         reportResult: (sessionID, action, outcome) => reported.push({ sessionID, action, outcome }),
-        openAgentPicker: (sessionID) => opened.push(sessionID),
       },
       log: {
         debug: (message) => lines.push(`debug ${message}`),
@@ -295,7 +297,6 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
     }
     expect(refresh).not.toHaveBeenCalled();
     expect(mock.quickPicks).toEqual([]);
-    expect(opened).toEqual([]);
     expect(switchModel).not.toHaveBeenCalled();
     expect(switchAgent).not.toHaveBeenCalled();
     expect(reported).toEqual([]);
@@ -429,13 +430,190 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       await first;
       expect(mock.quickPicks).toHaveLength(1);
     });
+
+    describe('with a model from the list in the chat (#204)', () => {
+      it('switches to the model of the list, by provider and ID, without a Quick Pick', async () => {
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'b' },
+        });
+        expect(mock.quickPicks).toEqual([]);
+        expect(refresh).not.toHaveBeenCalled();
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
+          providerID: 'acme',
+          id: 'b',
+        });
+        expect(reported).toEqual([{ sessionID: 'ses_1', action: 'model', outcome: { ok: true } }]);
+      });
+
+      it('keeps the same model ID of two providers apart (#191)', async () => {
+        state = {
+          ...state,
+          models: {
+            ...state.models,
+            models: [
+              pickModel('same'),
+              pickModel('same', { providerID: 'zeta', providerName: 'Zeta' }),
+            ],
+          },
+        };
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'zeta', id: 'same' },
+        });
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
+          providerID: 'zeta',
+          id: 'same',
+        });
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'other', id: 'same' },
+        });
+        expect(switchModel).toHaveBeenCalledOnce();
+        expect(reported.at(-1)?.outcome).toEqual({
+          ok: false,
+          error: '"same" is not a model that can be selected.',
+        });
+      });
+
+      it('reads the list once for a model it does not have yet, then takes it', async () => {
+        refresh.mockImplementation(() => {
+          state = { ...state, models: { ...state.models, models: [pickModel('new')] } };
+          return Promise.resolve();
+        });
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'new' },
+        });
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
+          providerID: 'acme',
+          id: 'new',
+        });
+      });
+
+      it('makes the ID of a model the list does not have plain in the error', async () => {
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: '$(x) [a](command:evil)' },
+        });
+        const outcome = reported[0]?.outcome;
+        const text = outcome && !outcome.ok ? outcome.error : '';
+        expect(text).toContain('is not a model that can be selected');
+        expect(text).not.toMatch(PLAIN_ICON);
+        expect(text).not.toContain('[a]');
+        expect(switchModel).not.toHaveBeenCalled();
+      });
+
+      it('ignores an argument that is no model: wrong types, empty, too long', async () => {
+        for (const model of [
+          7,
+          null,
+          'acme/a',
+          {},
+          { providerID: 'acme' },
+          { providerID: '', id: 'a' },
+          { providerID: 'acme', id: 7 },
+          { providerID: 'acme', id: 'x'.repeat(MAX_MODEL_ID_LENGTH + 1) },
+          { providerID: 'p'.repeat(MAX_MODEL_ID_LENGTH + 1), id: 'a' },
+        ]) {
+          await run(COMMANDS.sessionSelectModel, 'ses_1', { model });
+        }
+        expect(switchModel).not.toHaveBeenCalled();
+        expect(mock.quickPicks).toEqual([]);
+        expect(reported).toEqual([]);
+      });
+
+      it('switches nothing while the Quick Pick is open: one choice at a time', async () => {
+        let read: () => void = () => undefined;
+        refresh.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              read = resolve;
+            }),
+        );
+        const handler = mock.commands.get(COMMANDS.sessionSelectModel);
+        const picking = handler?.('ses_1');
+        await flush();
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'b' },
+        });
+        expect(switchModel).not.toHaveBeenCalled();
+        read();
+        await picking;
+        await flush();
+        // Closed: the next choice of the list switches.
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'b' },
+        });
+        expect(switchModel).toHaveBeenCalledExactlyOnceWith('ses_1', {
+          providerID: 'acme',
+          id: 'b',
+        });
+      });
+
+      it('reports "Not connected" while disconnected', async () => {
+        connected = false;
+        await run(COMMANDS.sessionSelectModel, 'ses_1', {
+          model: { providerID: 'acme', id: 'a' },
+        });
+        expect(reported[0]?.outcome).toEqual({ ok: false, error: 'Not connected to OpenCode.' });
+      });
+    });
   });
 
   describe('selectAgent', () => {
-    it('asks the chat editor to open its agent list when no agent is given', async () => {
+    it('offers the agents in a Quick Pick when no agent is given, the current one marked (#204)', async () => {
+      state = {
+        ...state,
+        agents: [{ name: 'build', description: 'Builds' }, { name: 'plan' }],
+      };
+      mock.pick = (items) => (items as { agent: string }[]).find((item) => item.agent === 'plan');
       await run(COMMANDS.sessionSelectAgent);
-      expect(opened).toEqual(['ses_1']);
-      expect(switchAgent).not.toHaveBeenCalled();
+      expect(refresh).toHaveBeenCalledOnce();
+      const items = mock.quickPicks[0]?.items as (Item & { agent: string })[];
+      expect(items).toEqual([
+        { label: 'Build', agent: 'build', description: 'current', detail: 'Builds' },
+        { label: 'Plan', agent: 'plan' },
+      ]);
+      expect((mock.quickPicks[0]?.options as { title?: string }).title).toBeUndefined();
+      expect(switchAgent).toHaveBeenCalledExactlyOnceWith('ses_1', 'plan');
+    });
+
+    it('says so for no agent (0), takes one (1), and counts what a long list leaves out', async () => {
+      state = { ...state, agents: [] };
+      await run(COMMANDS.sessionSelectAgent);
+      expect(mock.quickPicks).toEqual([]);
+      expect(mock.notifications[0]?.message).toBe('No agents available.');
+      state = { ...state, agents: agents('only') };
+      mock.pick = (items) => items[0];
+      await run(COMMANDS.sessionSelectAgent);
+      expect(switchAgent).toHaveBeenCalledExactlyOnceWith('ses_1', 'only');
+      state = {
+        ...state,
+        agents: agents(...Array.from({ length: 200 }, (_, index) => `a${String(index)}`)),
+        moreAgents: 12,
+      };
+      mock.pick = undefined;
+      await run(COMMANDS.sessionSelectAgent);
+      expect(mock.quickPicks[1]?.items).toHaveLength(200);
+      expect((mock.quickPicks[1]?.options as { title?: string }).title).toBe(
+        '12 more agents are not listed.',
+      );
+    });
+
+    it('makes the names and descriptions of OpenCode plain in the Quick Pick', async () => {
+      state = {
+        ...state,
+        agents: [{ name: '$(x)evil', description: '[a](command:evil) $(y)' }],
+      };
+      await run(COMMANDS.sessionSelectAgent);
+      const items = mock.quickPicks[0]?.items as Item[];
+      const all = items.flatMap((item) => [item.label, item.detail ?? '']).join('\n');
+      expect(all).not.toMatch(PLAIN_ICON);
+      expect(all).not.toContain('[a]');
+    });
+
+    it('reports "Not connected" and offers nothing while disconnected', async () => {
+      connected = false;
+      await run(COMMANDS.sessionSelectAgent);
+      expect(mock.quickPicks).toEqual([]);
+      expect(reported[0]?.outcome).toEqual({ ok: false, error: 'Not connected to OpenCode.' });
     });
 
     it('switches to an agent of the list', async () => {

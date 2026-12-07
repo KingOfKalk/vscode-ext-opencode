@@ -1,13 +1,15 @@
 // `opencode.session.selectModel`, `selectAgent` and `cycleAgent` (SPEC-CFG-07, FR-CFG-01,
 // FR-CFG-02; #165): switching the model and the agent of the session of a chat editor.
 //
-// - The model picker is a Quick Pick (owner decision 1a.1): native filter and keyboard, fine at 500
-//   models. The usable models are grouped by provider (a separator each), with the context limit
-//   and the price per million tokens where OpenCode gives them; the providers that are not set up
-//   come last, and picking one opens the login. The variant is not an entry (decision 1a.3): a
-//   switch sends none, and the label hides `default`.
-// - The agent picker is the webview's list (decision 1a.1 is about the model); `selectAgent` without
-//   an agent asks the chat editor to open it, with `{agent}` it switches.
+// The toolbar's pickers are lists in the page (the rule for dialogs, #204); the Command Palette has a
+// Quick Pick of the same entries for each (native filter and keyboard):
+// - The models: the usable ones grouped by provider (a separator each), every entry naming its
+//   provider, with the context limit and the price per million tokens where OpenCode gives them; the
+//   providers that are not set up come last, and picking one opens the login. The variant is not an
+//   entry (decision 1a.3): a switch sends none, and the label hides `default`. `selectModel` without
+//   a model shows the Quick Pick, with `{model}` (the list's option) it switches; `viewModels` makes
+//   the entries of the list in the page (`models`, editors.ts).
+// - The agents: `selectAgent` without an agent shows the Quick Pick, with `{agent}` it switches.
 // - `cycleAgent` switches to the next agent of the same list (decision 1a.2).
 // OpenCode checks nothing a switch names (probe P8), so only what the lists offer is sent. Every
 // text of OpenCode in a Quick Pick or a notification goes through `notifyText` (no link, no icon).
@@ -26,7 +28,14 @@ import { COMMANDS } from '../ids';
 import type { ModelRef } from '../store/model';
 import { notifyText } from '../ui/safeText';
 import type { ActionOutcome } from './actions';
-import { MAX_AGENT_NAME_LENGTH } from './protocol';
+import { agentLabel } from './agentLabel';
+import {
+  MAX_AGENT_NAME_LENGTH,
+  MAX_MODEL_ID_LENGTH,
+  type ModelKey,
+  type ModelsMessage,
+  type ViewModel,
+} from './protocol';
 import { sessionChoice, type ViewSource } from './view';
 
 const t = vscode.l10n.t;
@@ -37,8 +46,6 @@ export interface PickerChats {
   chatSession(sessionID: unknown): string | undefined;
   /** The chat editor of the session shows how a switch ended. */
   reportResult(sessionID: string, action: 'model' | 'agent', outcome: ActionOutcome): void;
-  /** Asks the chat editor of the session to open its agent picker. */
-  openAgentPicker(sessionID: string): void;
 }
 
 export interface PickerCommandsDeps {
@@ -97,10 +104,22 @@ export function formatPrice(usd: number, language: string): string {
   return usd > 0 && usd < SMALLEST_PRICE ? t('< {0}', format(SMALLEST_PRICE)) : format(usd);
 }
 
-/** The description of a model: "current", "200K context", "$3 in, $15 out per 1M tokens". */
+/**
+ * The description of a model in the Quick Pick (#204: every entry names its provider): "Anthropic ·
+ * current · 200K context · $3 in, $15 out per 1M tokens". Every text from OpenCode goes through
+ * `notifyText`.
+ */
 export function modelDescription(model: PickModel, current: boolean, language: string): string {
-  const parts: string[] = [];
+  const parts = [notifyText(model.providerName)];
   if (current) parts.push(t('current'));
+  const facts = modelFacts(model, language);
+  if (facts !== '') parts.push(facts);
+  return parts.join(' · ');
+}
+
+/** What OpenCode says of a model: "200K context · $3 in, $15 out per 1M tokens"; empty for nothing. */
+export function modelFacts(model: PickModel, language: string): string {
+  const parts: string[] = [];
   if (model.context !== undefined) {
     parts.push(t('{0} context', formatContext(model.context, language)));
   }
@@ -174,6 +193,54 @@ export function leftOut(picks: PickModels): string | undefined {
   return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
+/**
+ * The entries of the model list in the page (SPEC-CFG-07, #204), the same as the Quick Pick's: the
+ * usable models in the catalog's order (by provider name, then model name), each with its provider
+ * and what OpenCode says of it, and the providers that are not set up. The page groups them.
+ */
+export function viewModels(
+  picks: PickModels,
+  current: ModelRef | undefined,
+  language: string,
+): Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> {
+  const models = picks.models.map((model): ViewModel => {
+    const entry: ViewModel = {
+      providerID: model.providerID,
+      id: model.id,
+      name: model.name,
+      provider: model.providerName,
+    };
+    const facts = modelFacts(model, language);
+    if (facts !== '') entry.detail = facts;
+    return entry;
+  });
+  const answer: Omit<ModelsMessage, 'type' | 'protocol' | 'seq'> = {
+    models,
+    notSetUp: picks.notSetUp.map(({ providerID, name }) => ({ providerID, name })),
+    moreModels: picks.moreModels,
+  };
+  if (picks.moreProviders > 0) answer.moreProviders = picks.moreProviders;
+  if (current && current.id !== '')
+    answer.current = { providerID: current.providerID, id: current.id };
+  return answer;
+}
+
+/** The `{model}` argument of `selectModel` (#204): its provider ID and model ID, else undefined. */
+function modelArg(args: unknown): ModelKey | 'invalid' | undefined {
+  if (typeof args !== 'object' || args === null || !('model' in args)) return undefined;
+  const { model } = args;
+  if (typeof model !== 'object' || model === null) return 'invalid';
+  const { providerID, id } = model as { providerID?: unknown; id?: unknown };
+  const valid = (value: unknown): value is string =>
+    typeof value === 'string' && value !== '' && value.length <= MAX_MODEL_ID_LENGTH;
+  return valid(providerID) && valid(id) ? { providerID, id } : 'invalid';
+}
+
+/** A Quick Pick item of the agents (#204). */
+interface AgentItem extends vscode.QuickPickItem {
+  agent: string;
+}
+
 export class ModelAgentCommands implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[];
   /** The agent the last switch of each session wants, and when. */
@@ -183,12 +250,13 @@ export class ModelAgentCommands implements vscode.Disposable {
   private picking = false;
 
   constructor(private readonly deps: PickerCommandsDeps) {
-    // Like the other session commands: a session ID and `{agent}` are taken from any caller (other
-    // extensions run in the same extension host, inside its trust boundary), and only the agents
-    // of the list and a session with an open chat editor are switched.
+    // Like the other session commands: a session ID, `{model}` and `{agent}` are taken from any
+    // caller (other extensions run in the same extension host, inside its trust boundary), and only
+    // the models and agents of the lists and a session with an open chat editor are switched.
     this.disposables = [
-      vscode.commands.registerCommand(COMMANDS.sessionSelectModel, (sessionID?: unknown) =>
-        this.selectModel(sessionID),
+      vscode.commands.registerCommand(
+        COMMANDS.sessionSelectModel,
+        (sessionID?: unknown, args?: unknown) => this.selectModel(sessionID, args),
       ),
       vscode.commands.registerCommand(
         COMMANDS.sessionSelectAgent,
@@ -260,12 +328,29 @@ export class ModelAgentCommands implements vscode.Disposable {
 
   // The model
 
-  private async selectModel(arg: unknown): Promise<void> {
+  private async selectModel(arg: unknown, args: unknown): Promise<void> {
     const sessionID = this.session(
       arg,
       t('Open the chat editor of a session to select its model.'),
     );
-    if (sessionID === undefined || this.picking) return;
+    if (sessionID === undefined) return;
+    const given = modelArg(args);
+    if (given === 'invalid') {
+      this.deps.log.debug('Ignored a model that is no model');
+      return;
+    }
+    // One choice at a time: while the Quick Pick is open, a choice of the list in the page is not
+    // a second switch (#204).
+    if (this.picking) return;
+    if (given !== undefined) {
+      this.picking = true;
+      try {
+        await this.chooseModel(sessionID, given);
+      } finally {
+        this.picking = false;
+      }
+      return;
+    }
     if (!this.deps.client()) {
       this.notConnected(sessionID, 'model');
       return;
@@ -303,6 +388,36 @@ export class ModelAgentCommands implements vscode.Disposable {
     }
   }
 
+  /**
+   * The model the list in the page chose (#204): OpenCode takes any model (probe P8), so only a
+   * model of the list is sent, by its provider and its ID (#191: the same ID under two providers is
+   * two models).
+   */
+  private async chooseModel(sessionID: string, key: ModelKey): Promise<void> {
+    if (!this.deps.client()) {
+      this.notConnected(sessionID, 'model');
+      return;
+    }
+    const find = () =>
+      this.deps.catalog.state.models.models.find(
+        (model) => model.providerID === key.providerID && model.id === key.id,
+      );
+    let model = find();
+    if (model === undefined) {
+      await this.deps.catalog.refresh();
+      model = find();
+    }
+    if (model === undefined) {
+      this.deps.log.debug(`Did not switch session ${sessionID} to a model the list does not have`);
+      this.deps.chats.reportResult(sessionID, 'model', {
+        ok: false,
+        error: t('"{0}" is not a model that can be selected.', notifyText(key.id)),
+      });
+      return;
+    }
+    await this.switchModel(sessionID, model);
+  }
+
   private async switchModel(sessionID: string, model: PickModel): Promise<void> {
     const client = this.deps.client();
     if (!client) {
@@ -334,7 +449,7 @@ export class ModelAgentCommands implements vscode.Disposable {
     const given =
       typeof args === 'object' && args !== null ? (args as { agent?: unknown }).agent : undefined;
     if (given === undefined) {
-      this.deps.chats.openAgentPicker(sessionID);
+      await this.pickAgent(sessionID);
       return;
     }
     if (typeof given !== 'string' || given === '' || given.length > MAX_AGENT_NAME_LENGTH) {
@@ -342,6 +457,42 @@ export class ModelAgentCommands implements vscode.Disposable {
       return;
     }
     await this.switchAgent(sessionID, given);
+  }
+
+  /**
+   * The Quick Pick of the agents (#204: everything started from the Command Palette is a Quick
+   * Pick): the entries of the agent list in the page, the current one marked.
+   */
+  private async pickAgent(sessionID: string): Promise<void> {
+    if (this.picking) return;
+    if (!this.deps.client()) {
+      this.notConnected(sessionID, 'agent');
+      return;
+    }
+    this.picking = true;
+    try {
+      await this.deps.catalog.refresh();
+      const { agents, moreAgents } = this.deps.catalog.state;
+      if (agents.length === 0) {
+        void vscode.window.showInformationMessage(t('No agents available.'));
+        return;
+      }
+      const current = this.currentAgent(sessionID);
+      const items = agents.map((agent): AgentItem => {
+        const item: AgentItem = { label: notifyText(agentLabel(agent.name)), agent: agent.name };
+        if (agent.name === current) item.description = t('current');
+        if (agent.description !== undefined) item.detail = notifyText(agent.description);
+        return item;
+      });
+      const picked = await vscode.window.showQuickPick(items, {
+        placeHolder: t('Select an agent. It applies from the next model step.'),
+        title: moreAgents > 0 ? t('{0} more agents are not listed.', moreAgents) : undefined,
+        matchOnDetail: true,
+      });
+      if (picked) await this.switchAgent(sessionID, picked.agent);
+    } finally {
+      this.picking = false;
+    }
   }
 
   private async cycleAgent(arg: unknown): Promise<void> {

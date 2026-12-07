@@ -61,6 +61,9 @@
   color: var(--vscode-descriptionForeground);
   font-size: var(--oc-font-size-small);
   font-weight: var(--oc-font-weight-strong);
+
+  /* A name of 200 characters without a space (#204) wraps: the list does not scroll sideways. */
+  overflow-wrap: anywhere;
 }
 
 .oc-listbox-group-options {

@@ -3,9 +3,10 @@
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
-// `result`, `paths`, `mentionResults`.
+// `result`, `paths`, `mentionResults`, `models`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`.
+// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`,
+// `modelsQuery`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -124,6 +125,17 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * strings. A webview asks only when its host sends `mentions`, so an older host never gets a query;
  * an older webview drops `mentionResults` (an unknown type) and never asks. The saved state is
  * unchanged: a picked mention is a chip like any other.
+ * Still 3 with the model list in the page (`modelsQuery`, `models`, `ViewModel`, `ModelKey`,
+ * `ViewProviderLogin`, `PickerStrings.models`, `CommandMessage.model`; SPEC-CFG-07, #204): new
+ * messages, an optional field and optional strings. A webview opens the list only when its host
+ * sends `models` strings, so an older host never gets a query or a `model`; its model button runs
+ * the host's Quick Pick as before. An older webview drops `models` (an unknown type) and never
+ * asks. The run action `selectAgent` is gone: the Command Palette's Select Agent is a Quick Pick
+ * now; a webview ignores a run action it does not know, so an older host's does nothing. The run
+ * actions `agentList` and `modelList` (`/agents`, `/models` typed in the chat) are new: an older
+ * webview ignores them, and the lists do not open. `models.moreProviders` and its text
+ * `PickerStrings.models.moreProviders` are optional: without them the list does not say it.
+ * The saved state is unchanged.
  */
 export const PROTOCOL = 3;
 
@@ -311,8 +323,44 @@ export interface PickerStrings {
   appliesLater: string;
   /** "No agents available.": the open list has none. */
   noAgents: string;
-  /** "{0} more agents are not shown.": the list is cut. */
+  /** "{0} more agents are not listed.": the list is cut. */
   moreAgents: string;
+  /**
+   * The model list in the page (SPEC-CFG-07, #204). Optional: a host that sends none runs its Quick
+   * Pick from the model button, as before.
+   */
+  models?: ModelListStrings;
+}
+
+/** The texts of the model list in the page (SPEC-CFG-07, #204). */
+export interface ModelListStrings {
+  /** "Models": the accessible name of the list. */
+  list: string;
+  /** "Filter models": the placeholder and the accessible name of the filter. */
+  filter: string;
+  /** "{0}, {1}": an option's accessible name, {0} the model, {1} its provider. */
+  option: string;
+  /** "{0}, {1}, current": the same for the current model. */
+  optionCurrent: string;
+  /** "Not set up": the heading of the providers that are not set up. */
+  notSetUp: string;
+  /** "Log in to use its models": what such a provider's option does. */
+  login: string;
+  /** "Loading models...": until the host answers. */
+  loading: string;
+  /** "No models. Log in to a provider, or try again in a moment.": the host lists none. */
+  none: string;
+  /** "No model matches the filter.". */
+  noMatch: string;
+  /** "{0} more models match. Type to narrow the list.": the list shows `MAX_SHOWN_MODELS`. */
+  moreMatch: string;
+  /** "{0} more models are not listed.": the host cut its list (`moreModels`). */
+  moreModels: string;
+  /**
+   * "{0} more providers that are not set up are not listed.": the host cut that list
+   * (`moreProviders`). Absent from an older host.
+   */
+  moreProviders?: string;
 }
 
 /** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
@@ -846,6 +894,40 @@ export interface ViewAgent {
 
 /** An agent name is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts); the switch refuses more. */
 export const MAX_AGENT_NAME_LENGTH = 256;
+
+/**
+ * A model as a switch names it (SPEC-CFG-07): its provider's ID and its own, each 1 to
+ * `MAX_MODEL_ID_LENGTH` characters. The same model ID under two providers is two models (#191).
+ */
+export interface ModelKey {
+  providerID: string;
+  id: string;
+}
+
+/** A provider or model ID is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts). */
+export const MAX_MODEL_ID_LENGTH = 256;
+
+/** A model of the model list in the page (SPEC-CFG-07, #204). */
+export interface ViewModel extends ModelKey {
+  /** The catalog's name, else its ID, at most 200 characters. */
+  name: string;
+  /** The provider's name, at most 200 characters: the group heading, and on every entry. */
+  provider: string;
+  /** "200K context · $3 in, $15 out per 1M tokens" where OpenCode gives them. */
+  detail?: string;
+}
+
+/** A provider whose models cannot be used until the user logs in (SPEC-CFG-09). */
+export interface ViewProviderLogin {
+  providerID: string;
+  name: string;
+}
+
+/**
+ * The model list shows at most this many models that match the filter, then says how many more
+ * match: typing narrows it. The host sends all it offers (at most 20,000).
+ */
+export const MAX_SHOWN_MODELS = 500;
 
 /** The session as the header shows it (SPEC-CHAT-02). */
 export interface ViewSession {
@@ -1471,7 +1553,9 @@ export interface AddDraftMessage {
  * `remove` (SPEC-CHAT-07, decision 2.1 of #15). `removeContext`: the chip `block` names (its
  * `chipID`, a digest of its `contextKey`) goes from the chips row; without it the chip that has the
  * focus, else the last one (SPEC-CHAT-09). `slashCommands`: `/` goes to the start of the text and
- * the list of slash commands opens (SPEC-CHAT-08).
+ * the list of slash commands opens (SPEC-CHAT-08). `agentList`, `modelList`: the agent list or the
+ * model list of the toolbar opens, for `/agents` and `/models` typed in the chat (SPEC-CFG-07,
+ * #204: what starts in the chat opens the list in the chat; the Command Palette a Quick Pick).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1487,11 +1571,12 @@ export type WebviewRunAction =
   | 'submitForm'
   | 'dismissForm'
   | 'removeContext'
-  | 'selectAgent'
   | 'openFile'
   | 'sendAll'
   | 'removeHeldAndSend'
-  | 'slashCommands';
+  | 'slashCommands'
+  | 'agentList'
+  | 'modelList';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -1641,6 +1726,26 @@ export const MAX_MENTION_KEY_LENGTH = 16;
 /** A subagent's description in the popup is cut to this many characters. */
 export const MAX_MENTION_DESCRIPTION_LENGTH = 300;
 
+/**
+ * The answer to the `modelsQuery` with the same `seq` (SPEC-CFG-07, #204): the models the picker
+ * offers, by provider name, then model name, and the providers that are not set up. The host reads
+ * the catalog again first (`PickerCatalog.refresh`); the webview applies only the answer to its
+ * newest query.
+ */
+export interface ModelsMessage {
+  type: 'models';
+  protocol: number;
+  seq: number;
+  models: ViewModel[];
+  notSetUp: ViewProviderLogin[];
+  /** The model of the session, if it has one: it has the check mark. */
+  current?: ModelKey;
+  /** Models the host left out (more than 20,000). */
+  moreModels: number;
+  /** Providers that are not set up the host left out (more than 50); absent: none. */
+  moreProviders?: number;
+}
+
 export type HostMessage =
   | InitMessage
   | PatchMessage
@@ -1651,7 +1756,8 @@ export type HostMessage =
   | RunMessage
   | ResultMessage
   | PathsMessage
-  | MentionResultsMessage;
+  | MentionResultsMessage
+  | ModelsMessage;
 
 // Webview to host
 
@@ -1730,6 +1836,11 @@ export interface CommandMessage {
    * characters; the host switches only to an agent of its list.
    */
   agent?: string;
+  /**
+   * The model the user chose in the model list (SPEC-CFG-07, #204); the host switches only to a
+   * model of its list.
+   */
+  model?: ModelKey;
   /** The form to answer or dismiss (SPEC-PERM-05); it must be pending in the session tree. */
   form?: string;
   /**
@@ -1874,6 +1985,16 @@ export interface MentionPickMessage {
   key: string;
 }
 
+/**
+ * The model list opened (SPEC-CFG-07, #204): the host answers with `models` of the same `seq`
+ * (rising), after it read the catalog again.
+ */
+export interface ModelsQueryMessage {
+  type: 'modelsQuery';
+  sessionID: string;
+  seq: number;
+}
+
 export type WebviewMessage =
   | ReadyMessage
   | SendMessage
@@ -1887,7 +2008,8 @@ export type WebviewMessage =
   | PageFocusMessage
   | ResolvePathsMessage
   | MentionQueryMessage
-  | MentionPickMessage;
+  | MentionPickMessage
+  | ModelsQueryMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {
@@ -1905,7 +2027,8 @@ export interface WebviewAction {
    * message to retry, or the permission request to answer (`request`, or the `requests` of a card
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
    * mode chosen (`mode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
-   * and an optional `reason`), or the file link to open (`path`), or a queued message (`item`).
+   * and an optional `reason`), or the file link to open (`path`), or a queued message (`item`), or
+   * the model chosen (`model`).
    */
   arg?:
     | 'text'
@@ -1915,6 +2038,7 @@ export interface WebviewAction {
     | 'denial'
     | 'mode'
     | 'agent'
+    | 'model'
     | 'answer'
     | 'dismissal'
     | 'path'
@@ -2009,10 +2133,13 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     args: [GUIDE_SECTIONS.providerLogin],
   },
-  /** "Log in" of the provider hint: the login terminal (SPEC-CFG-09, OS-5). */
+  /**
+   * "Log in" of the provider hint, and a provider that is not set up in the model list (as its entry
+   * in the Quick Pick; SPEC-CFG-07, #204): the login terminal (SPEC-CFG-09, OS-5).
+   */
   providerLogin: {
     command: COMMANDS.login,
-    elements: ['chat.provider-login'],
+    elements: ['chat.provider-login', 'chat.model-login-option'],
     needsSession: false,
     args: [],
   },
@@ -2188,25 +2315,26 @@ export const WEBVIEW_ACTIONS = {
     run: 'removeContext',
   },
   /**
-   * The model picker (SPEC-CFG-07, decision 1a.1): the toolbar button and the model in the header
-   * open a Quick Pick of the usable models, grouped by provider; the host switches the model.
+   * The model picker (SPEC-CFG-07, #204): an option of its list switches the model (`model`); the
+   * toolbar button and the model in the header open the list in the page. From the Command Palette
+   * the command shows a Quick Pick of the same entries.
    */
   selectModel: {
     command: COMMANDS.sessionSelectModel,
-    elements: ['chat.model-picker', 'chat.model'],
+    elements: ['chat.model-picker', 'chat.model', 'chat.model-option'],
     needsSession: true,
+    arg: 'model',
   },
   /**
    * The agent picker (SPEC-CFG-07): an option of its list switches the agent (`agent`); the toolbar
-   * button and the agent in the header open the list in the webview (`run`: from the Command Palette
-   * the host asks the chat editor to open it).
+   * button and the agent in the header open the list in the page. From the Command Palette the
+   * command shows a Quick Pick of the same entries (#204).
    */
   selectAgent: {
     command: COMMANDS.sessionSelectAgent,
     elements: ['chat.agent-picker', 'chat.agent', 'chat.agent-option'],
     needsSession: true,
     arg: 'agent',
-    run: 'selectAgent',
   },
   /**
    * The `/` of the input toolbar (SPEC-CHAT-08): `/` goes to the start of the text and the list of

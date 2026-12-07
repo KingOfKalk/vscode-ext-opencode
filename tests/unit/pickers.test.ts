@@ -146,6 +146,31 @@ describe('modelsOf (SPEC-CFG-07, SPEC-CFG-09): the models the picker offers', ()
     });
   });
 
+  it('names a provider by its ID when its name is empty, blank or missing (issue 204)', () => {
+    const picks = modelsOf(
+      catalog({
+        models: [
+          model('e', { providerID: 'empty' }),
+          model('b', { providerID: 'blank' }),
+          model('n', { providerID: 'nameless' }),
+          model('l', { providerID: 'later-empty' }),
+        ],
+        providers: [
+          { id: 'empty', name: '', activation: 'enabled' },
+          { id: 'blank', name: '   ', activation: 'enabled' },
+          { id: 'nameless', activation: 'enabled' },
+          { id: 'later-empty', name: '', activation: 'auto' },
+        ],
+      }),
+    );
+    expect(picks.models.map((one) => `${one.providerID}=${one.providerName}`)).toEqual([
+      'blank=blank',
+      'empty=empty',
+      'nameless=nameless',
+    ]);
+    expect(picks.notSetUp).toEqual([{ providerID: 'later-empty', name: 'later-empty' }]);
+  });
+
   it('sorts by provider name, then model name, and groups a provider together', () => {
     const { models } = modelsOf(
       catalog({

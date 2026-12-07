@@ -10,8 +10,10 @@ import type {
   ViewCommand,
   ViewFormField,
   ViewMessage,
+  ViewModel,
   ViewPart,
   ViewPending,
+  ViewProviderLogin,
   ViewSession,
   ViewSlashCommand,
   ViewTool,
@@ -23,6 +25,7 @@ import { viewCommand } from '../../src/chat/view';
 import { shellInputOfCall } from '../../src/permissions/command';
 import type { ToolPart } from '../../src/store/model';
 import renderTurn from '../webview/fixtures/render-turn.json';
+import de from '../../l10n/bundle.l10n.de.json';
 
 /** The texts as the host sends them: English, `{0}` filled in by the webview. */
 const strings = chatStrings((key, ...args) =>
@@ -1670,10 +1673,31 @@ const stepSpacing: Fixture = {
   ],
 };
 
+/**
+ * An open list lies in the window and the page does not scroll sideways (#204): at 320 px with a
+ * larger font its smallest width (20em) was more than the window, and it ended past the right edge.
+ */
+export async function expectInWindow(page: Page, id: string): Promise<void> {
+  const sizes = await page.evaluate((target) => {
+    const box = document.querySelector(`[data-oc-id="${target}"]`)?.getBoundingClientRect();
+    const root = document.documentElement;
+    return {
+      left: box?.left ?? 0,
+      right: box?.right ?? 0,
+      window: root.clientWidth,
+      sideways: root.scrollWidth - root.clientWidth,
+    };
+  }, id);
+  expect(sizes.left, `${id} starts in the window`).toBeGreaterThanOrEqual(0);
+  expect(sizes.right, `${id} ends in the window`).toBeLessThanOrEqual(sizes.window + 0.5);
+  expect(sizes.sideways, 'the page scrolls sideways').toBe(0);
+}
+
 /** Opens the list of the approval mode picker with a click, and waits for it. */
 export async function openApprovalList(page: Page): Promise<void> {
   await page.locator('[data-oc-id="chat.approval-picker"]').click();
   await expect(page.getByRole('listbox')).toBeVisible();
+  await expectInWindow(page, 'chat.approval-list');
 }
 
 /** Closes the list of the approval mode picker with Escape, and waits for it to go. */
@@ -2362,6 +2386,7 @@ const agentsOf = (count: number): ViewAgent[] =>
 export async function openAgentList(page: Page): Promise<void> {
   await page.locator('[data-oc-id="chat.agent-picker"]').click();
   await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
+  await expectInWindow(page, 'chat.agent-list');
 }
 
 /** Closes the list of the agent picker with Escape, and waits for it to go. */
@@ -2797,6 +2822,19 @@ const toolbar: Fixture = {
       },
     },
     {
+      label: 'held messages and a Stop under way: Queue and Stop beside every control (#216)',
+      message: patch({
+        session: toolbarSession({
+          ...WORKING,
+          held: true,
+          stopping: true,
+          queue: queued(2),
+          grants: 12,
+        }),
+      }),
+      act: expectToolbarFits,
+    },
+    {
       label: 'a model and a provider of 200 characters, one agent: cut with "…"',
       message: patch({
         session: toolbarSession({
@@ -2816,6 +2854,275 @@ const toolbar: Fixture = {
       label: '30 agents, the list open',
       message: patch({ session: toolbarSession({ agents: agentsOf(30) }) }),
       act: openAgentList,
+    },
+  ],
+};
+
+/**
+ * The narrow layout of the input toolbar (SPEC-CHAT-02, #216): every control lies inside the
+ * toolbar and beside the next one, none over another, every icon inside its control, and the row
+ * does not overflow. At 320 px in German, while messages are held and a Stop is under way (Queue
+ * and Stop both shown), the approval mode picker used to collapse and its icon showed under Queue.
+ */
+export async function expectToolbarFits(page: Page): Promise<void> {
+  const problems = await page.evaluate(() => {
+    const found: string[] = [];
+    const toolbar = document.querySelector<HTMLElement>('[data-oc-id="chat.input-toolbar"]');
+    if (!toolbar) return ['no toolbar'];
+    if (toolbar.scrollWidth > toolbar.clientWidth + 0.5) found.push('the toolbar overflows');
+    const frame = toolbar.getBoundingClientRect();
+    const controls = [...toolbar.querySelectorAll<HTMLElement>('button')]
+      .map((button) => ({ id: button.dataset.ocId ?? '?', box: button.getBoundingClientRect() }))
+      .filter((control) => control.box.width > 0)
+      .sort((a, b) => a.box.left - b.box.left);
+    controls.forEach((control, index) => {
+      const { box, id } = control;
+      if (box.left < frame.left - 0.5 || box.right > frame.right + 0.5) {
+        found.push(`${id} leaves the toolbar`);
+      }
+      const next = controls[index + 1];
+      if (next && box.right > next.box.left + 0.5) found.push(`${id} lies over ${next.id}`);
+      for (const icon of document.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"] .codicon`)) {
+        const drawn = icon.getBoundingClientRect();
+        if (drawn.width === 0) continue;
+        if (drawn.left < box.left - 0.5 || drawn.right > box.right + 0.5) {
+          found.push(`an icon of ${id} lies outside it`);
+        }
+      }
+    });
+    return found;
+  });
+  expect(problems, 'the input toolbar fits (#216)').toEqual([]);
+}
+
+/** The German texts, as the host sends them with VS Code in German. */
+const deStrings = chatStrings((key, ...args) =>
+  ((de as Record<string, string>)[key] ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
+    String(args[Number(index)]),
+  ),
+);
+
+/**
+ * The narrow toolbar in German (#216): the longest texts ("Einreihen", "Wird gestoppt...", "Wie
+ * konfiguriert", "12 Sitzungsfreigaben"), every control shown: `+`, `/`, the three pickers, the
+ * session grants, the usage with its cost, Queue and Stop. The grid runs it at 320, 800 and 1600 px.
+ */
+const toolbarDe: Fixture = {
+  name: 'toolbar-de',
+  steps: [
+    {
+      label: 'held messages and a Stop under way, in German: Queue and Stop beside the pickers',
+      message: init({
+        language: 'de',
+        strings: deStrings,
+        session: toolbarSession({
+          ...WORKING,
+          held: true,
+          stopping: true,
+          queue: queued(2),
+          grants: 12,
+        }),
+        messages: [user('msg_1', 'Hallo')],
+        commands: CLIENT_SLASH_COMMANDS,
+      }),
+      act: expectToolbarFits,
+      shows: async (page) => {
+        await expect(page.getByRole('button', { name: 'Einreihen' })).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveAttribute(
+          'data-oc-state',
+          'stopping',
+        );
+        await expect(page.locator('[data-oc-id="chat.approval-icon"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'unattended, a model and a provider of 200 characters, in German',
+      message: patch({
+        session: toolbarSession({
+          ...WORKING,
+          held: true,
+          stopping: true,
+          queue: queued(2),
+          grants: 10_000,
+          approval: 'unattended',
+          model: 'm'.repeat(200),
+          modelLabel: 'M'.repeat(200),
+          provider: 'P'.repeat(200),
+          agent: 'a'.repeat(200),
+        }),
+      }),
+      act: expectToolbarFits,
+    },
+  ],
+};
+
+/** The models of the model list (SPEC-CFG-07, #204), as the host sends them. */
+const SONNET: ViewModel = {
+  providerID: 'anthropic',
+  id: 'claude-sonnet-5-5',
+  name: 'Claude Sonnet 5.5',
+  provider: 'Anthropic',
+  detail: '200K context · $3 in, $15 out per 1M tokens',
+};
+const LIST_MODELS: ViewModel[] = [
+  SONNET,
+  {
+    providerID: 'anthropic',
+    id: 'claude-opus-5-5',
+    name: 'Claude Opus 5.5',
+    provider: 'Anthropic',
+    detail: '200K context · $15 in, $75 out per 1M tokens',
+  },
+  // The same model of another provider (#191): its own entry.
+  { ...SONNET, providerID: 'openrouter', provider: 'OpenRouter' },
+];
+/** `count` models of `providers` providers, in groups as the host sends them. */
+const manyModels = (count: number, providers: number): ViewModel[] =>
+  Array.from({ length: count }, (_, index) => {
+    const at = index % providers;
+    return {
+      providerID: `provider-${String(at)}`,
+      id: `model-${String(index)}`,
+      name: `Model ${String(index)}`,
+      provider: at === 0 ? 'P'.repeat(200) : `Provider ${String(at)}`,
+    };
+  }).sort((a, b) => a.providerID.localeCompare(b.providerID, 'en', { numeric: true }));
+/** The host's answer to the `seq`-th opening of the list (counted from 0 in a new page). */
+const modelsAnswer = (
+  seq: number,
+  models: ViewModel[],
+  notSetUp: ViewProviderLogin[] = [],
+): HostMessage => ({
+  type: 'models',
+  protocol: PROTOCOL,
+  seq,
+  models,
+  notSetUp,
+  current: { providerID: SONNET.providerID, id: SONNET.id },
+  moreModels: 0,
+});
+
+/** Opens the model list with a click, and waits for its filter to have the focus. */
+export async function openModelList(page: Page): Promise<void> {
+  await page.locator('[data-oc-id="chat.model-picker"]').click();
+  await expect(page.getByRole('combobox', { name: 'Filter models' })).toBeFocused();
+  await expectInWindow(page, 'chat.model-popup');
+}
+
+/** Closes the model list with Escape, and waits for it to go. */
+async function closeModelList(page: Page): Promise<void> {
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-oc-id="chat.model-popup"]')).toHaveCount(0);
+}
+
+/** Types into the filter of the open model list. */
+const filterModels =
+  (text: string) =>
+  async (page: Page): Promise<void> => {
+    await page.getByRole('combobox', { name: 'Filter models' }).fill(text);
+  };
+
+const showsModelStatus = (state: string) => async (page: Page) => {
+  await expect(page.locator('[data-oc-id="chat.model-status"]')).toHaveAttribute(
+    'data-oc-state',
+    state,
+  );
+};
+
+/**
+ * The model list fits: the filter inside the popup, and no entry wider than the list (a provider
+ * of 200 characters wraps), so neither the list nor the page scrolls sideways.
+ */
+async function expectModelListFits(page: Page): Promise<void> {
+  const sizes = await page.evaluate(() => {
+    const box = (id: string) =>
+      document.querySelector(`[data-oc-id="${id}"]`)?.getBoundingClientRect();
+    const list = document.querySelector('[data-oc-id="chat.model-list"]');
+    return {
+      popup: box('chat.model-popup')?.right ?? 0,
+      filter: box('chat.model-filter')?.right ?? Number.POSITIVE_INFINITY,
+      listSideways: list ? list.scrollWidth - list.clientWidth : 0,
+    };
+  });
+  expect(sizes.filter, 'the filter inside the popup').toBeLessThanOrEqual(sizes.popup);
+  expect(sizes.listSideways, 'the model list scrolls sideways').toBe(0);
+  await expectInWindow(page, 'chat.model-popup');
+}
+
+/**
+ * The model list of the toolbar (SPEC-CFG-07, #204): loading; the models in groups by provider,
+ * the current one checked, the same model of two providers apart (#191), "Not set up" last; the
+ * filter by model, by provider, and with no match; 0 models; 1,000 models of 30 providers, 500
+ * shown, a provider of 200 characters.
+ */
+const modelList: Fixture = {
+  name: 'model-list',
+  steps: [
+    {
+      label: 'the list open, loading',
+      message: init({
+        session: toolbarSession(),
+        messages: [user('msg_1', 'Which model are you?')],
+      }),
+      act: openModelList,
+      shows: showsModelStatus('searching'),
+    },
+    {
+      label: 'the models by provider, the current one checked, the providers not set up last',
+      message: modelsAnswer(0, LIST_MODELS, [{ providerID: 'openai', name: 'OpenAI' }]),
+      // An act, so the grid checks it at every width and font size too (it runs no `shows`).
+      act: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(4);
+        await expectModelListFits(page);
+      },
+      shows: async (page) => {
+        await expect(
+          page.getByRole('option', { name: 'Claude Sonnet 5.5, Anthropic, current' }),
+        ).toHaveAttribute('aria-selected', 'true');
+        await expect(page.getByRole('option')).toHaveCount(4);
+        await expect(page.locator('[data-oc-id="chat.model-check-icon"]')).toHaveCount(1);
+      },
+    },
+    {
+      label: 'filtered by "sonnet": the same model of two providers',
+      act: filterModels('sonnet'),
+      shows: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(2);
+      },
+    },
+    {
+      label: 'filtered by provider: "openrouter"',
+      act: filterModels('openrouter'),
+      shows: async (page) => {
+        await expect(page.getByRole('option')).toHaveCount(1);
+      },
+    },
+    {
+      label: 'a filter that matches nothing',
+      act: filterModels('nothing like it'),
+      shows: showsModelStatus('no-matches'),
+    },
+    {
+      label: '0 models: the list says so',
+      message: modelsAnswer(1, []),
+      act: async (page) => {
+        await closeModelList(page);
+        await openModelList(page);
+      },
+      shows: showsModelStatus('no-models'),
+    },
+    {
+      label:
+        '1,000 models of 30 providers, a provider of 200 characters: 500 shown, the list scrolls',
+      message: modelsAnswer(2, manyModels(1000, 30), [{ providerID: 'openai', name: 'OpenAI' }]),
+      act: async (page) => {
+        await closeModelList(page);
+        await openModelList(page);
+        await page.keyboard.press('End');
+        await showsModelStatus('more')(page);
+        await expectModelListFits(page);
+      },
+      shows: showsModelStatus('more'),
     },
   ],
 };
@@ -2843,4 +3150,6 @@ export const FIXTURES: Fixture[] = [
   toolbar,
   metrics,
   slashCommands,
+  toolbarDe,
+  modelList,
 ];

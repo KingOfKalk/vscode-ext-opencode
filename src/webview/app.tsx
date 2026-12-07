@@ -946,13 +946,16 @@ function run(
     case 'jumpToLatest':
       controls.jump();
       return;
-    // SPEC-CFG-07: the Command Palette opens the agent picker of the toolbar.
-    case 'selectAgent':
-      state.agentPickerRequest.value++;
-      return;
     // SPEC-CHAT-08: the `/` button or the Command Palette opens the slash command list.
     case 'slashCommands':
       state.slashRequest.value++;
+      return;
+    // SPEC-CFG-07 (issue 204): /agents and /models typed in the chat open the lists of the toolbar.
+    case 'agentList':
+      state.agentPickerRequest.value++;
+      return;
+    case 'modelList':
+      state.modelPickerRequest.value++;
       return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':

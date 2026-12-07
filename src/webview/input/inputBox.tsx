@@ -16,6 +16,7 @@ import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useSignalEffect } from '@preact/signals';
 import { type ToolbarStrings, WEBVIEW_ACTIONS } from '../../chat/protocol';
+import { Codicon } from '../codicon';
 import { postCommand, stopButton } from '../commands';
 import { elementProps } from '../elements';
 import { type ChatState, format, type WebviewApi } from '../state';
@@ -334,7 +335,7 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
           {/* Enter queues while the session works (Queue stands there), else it sends. */}
           {session?.busy === true && toolbar !== undefined ? toolbar.keyHintQueue : strings.keyHint}
         </span>
-        <div {...elementProps('chat.input-status')} class="oc-input-slot">
+        <div {...elementProps('chat.input-status')} class="oc-input-slot oc-input-status">
           {slots.status}
         </div>
         {/* Queue and Stop while the session itself works (issue 193; two plain buttons); its subagents
@@ -401,15 +402,20 @@ function QueueButton({
     <button
       {...elementProps('chat.queue-button')}
       ref={ref}
-      class="oc-button"
+      class="oc-button oc-queue-button"
       type="button"
+      // Its text is its name: the narrow toolbar shows the icon only (issue 216, tokens.css).
+      aria-label={strings.queue}
       title={strings.queueTitle}
       aria-disabled={connected ? undefined : 'true'}
       onClick={() => {
         if (connected) onQueue();
       }}
     >
-      {strings.queue}
+      <Codicon id="chat.queue-button-icon" name="list-ordered" />
+      <span {...elementProps('chat.queue-button-text')} class="oc-toolbar-label">
+        {strings.queue}
+      </span>
     </button>
   );
 }

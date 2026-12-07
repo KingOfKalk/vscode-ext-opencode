@@ -316,6 +316,14 @@ const typeInInput = (text: string) => () => {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
+/** Types `text` into the filter of the open model list (issue 204). */
+const typeInModelFilter = (text: string) => () => {
+  const field = document.querySelector<HTMLInputElement>('[data-oc-id="chat.model-filter"]');
+  if (!field) throw new Error('no model filter');
+  field.value = text;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
 const FIXTURES: (HostMessage | (() => void))[] = [
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
@@ -535,6 +543,35 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     }),
   }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.agent-picker"]')?.click(),
+  // The model list (SPEC-CFG-07, issue 204): open (expanded) while it loads, the answer of no model,
+  // then open again on 501 models of two providers and one that is not set up: the groups, the
+  // current model checked and active, the "more" status; a filter that matches nothing, one that
+  // leaves only the login (active), and Escape.
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.model-picker"]')?.click(),
+  { type: 'models', protocol: PROTOCOL, seq: 0, models: [], notSetUp: [], moreModels: 0 },
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.model-picker"]')?.click(),
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.model-picker"]')?.click(),
+  {
+    type: 'models',
+    protocol: PROTOCOL,
+    seq: 1,
+    models: Array.from({ length: 501 }, (_, index) => ({
+      providerID: index < 2 ? 'provider-x' : 'provider-y',
+      id: index === 0 ? 'model-x' : `model-${String(index)}`,
+      name: index === 0 ? 'Model X' : `Model ${String(index)}`,
+      provider: index < 2 ? 'Provider X' : 'Provider Y',
+      ...(index === 0 ? { detail: '200K context' } : {}),
+    })),
+    notSetUp: [{ providerID: 'later', name: 'Later' }],
+    current: { providerID: 'provider-x', id: 'model-x' },
+    moreModels: 0,
+  },
+  typeInModelFilter('zzz'),
+  typeInModelFilter('later'),
+  () =>
+    document
+      .querySelector<HTMLElement>('[data-oc-id="chat.model-filter"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
   // A session run unattended (SPEC-PERM-04): the badge, the picker, its list open on a mode; with
   // three session grants (issue 177): their button; the `/` of the slash commands (SPEC-CHAT-08).
   init({

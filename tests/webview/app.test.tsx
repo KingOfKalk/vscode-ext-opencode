@@ -264,6 +264,7 @@ describe('chat editor webview', () => {
         answer,
         reason,
         item,
+        model,
         ...rest
       } = posted[0] as {
         text?: unknown;
@@ -277,11 +278,14 @@ describe('chat editor webview', () => {
         answer?: unknown;
         reason?: unknown;
         item?: unknown;
+        model?: unknown;
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
       const arg = action && 'arg' in action ? action.arg : undefined;
       // Edit and Remove of a queued message name it (SPEC-CHAT-05).
       expect(typeof item, element).toBe(arg === 'item' ? 'string' : 'undefined');
+      // An option of the model list names its model: provider and ID (issue 204).
+      expect(typeof model, element).toBe(arg === 'model' ? 'object' : 'undefined');
       expect(typeof form, element).toBe(
         arg === 'answer' || arg === 'dismissal' ? 'string' : 'undefined',
       );
@@ -349,8 +353,13 @@ describe('chat editor webview', () => {
         if (button.getAttribute('data-oc-id') === 'chat.approval-picker') continue;
         // Cancel of the held question only closes it; below.
         if (button.getAttribute('data-oc-id') === 'chat.queue-held-cancel') continue;
-        // So do the agent picker and the header's agent: the option of the list runs the command.
-        if (['chat.agent-picker', 'chat.agent'].includes(button.getAttribute('data-oc-id') ?? '')) {
+        // So do the agent and model pickers and the header's agent and model: the option of the list
+        // runs the command (issue 204).
+        if (
+          ['chat.agent-picker', 'chat.agent', 'chat.model-picker', 'chat.model'].includes(
+            button.getAttribute('data-oc-id') ?? '',
+          )
+        ) {
           continue;
         }
         verify(button);
@@ -482,8 +491,10 @@ describe('chat editor webview', () => {
       },
     ]);
     seen.add(WEBVIEW_ACTIONS.setApprovalMode.command);
-    // The model and agent pickers (SPEC-CFG-07): the model button runs the host's Quick Pick, an
-    // option of the agent list runs the command with the agent, its only argument.
+    // The model and agent pickers (SPEC-CFG-07, issue 204): the model button opens the list and asks
+    // the host for the models; an option of the list runs the command with the model, its only
+    // argument, a provider that is not set up the login. An option of the agent list runs the
+    // command with the agent, its only argument.
     await host(
       init({
         session: {
@@ -495,10 +506,26 @@ describe('chat editor webview', () => {
       }),
     );
     check();
-    posted = [];
-    fireEvent.click(screen.getByRole('button', { name: /^Model: / }));
+    const models = (seq: number): HostMessage => ({
+      type: 'models',
+      protocol: PROTOCOL,
+      seq,
+      models: [{ providerID: 'acme', id: 'a', name: 'Model A', provider: 'Acme' }],
+      notSetUp: [{ providerID: 'later', name: 'Later' }],
+      moreModels: 0,
+    });
+    for (const element of ['chat.model-option', 'chat.model-login-option']) {
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: /^Model: / }));
+      const query = posted[0] as { type: string; seq: number };
+      expect(posted).toEqual([{ type: 'modelsQuery', sessionID: 'ses_a', seq: query.seq }]);
+      await host(models(query.seq));
+      const option = root.querySelector<HTMLElement>(`[data-oc-id="${element}"]`);
+      expect(option, element).not.toBeNull();
+      if (option) verify(option);
+    }
     expect(posted).toEqual([
-      { type: 'command', command: WEBVIEW_ACTIONS.selectModel.command, sessionID: 'ses_a' },
+      { type: 'command', command: WEBVIEW_ACTIONS.providerLogin.command, sessionID: 'ses_a' },
     ]);
     seen.add(WEBVIEW_ACTIONS.selectModel.command);
     posted = [];
@@ -3814,17 +3841,21 @@ describe('chat editor webview', () => {
       expect(modelPicker().textContent).toBe('Default model');
     });
 
-    it('the model button, and the header model, run the host Quick Pick with the session', async () => {
+    it('the model button, and the header model, open the model list and ask the host for the models (issue 204)', async () => {
+      // The list itself: model-list.test.tsx.
       await run(known());
       posted = [];
       fireEvent.click(modelPicker());
+      await act(() => undefined);
+      expect(screen.getByRole('combobox', { name: 'Filter models' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Filter models' }), { key: 'Escape' });
+      await act(() => undefined);
       fireEvent.click(root.querySelector('button[data-oc-id="chat.model"]') as HTMLElement);
-      const expected = {
-        type: 'command',
-        command: WEBVIEW_ACTIONS.selectModel.command,
-        sessionID: 'ses_a',
-      };
-      expect(posted).toEqual([expected, expected]);
+      await act(() => undefined);
+      expect(posted).toEqual([
+        { type: 'modelsQuery', sessionID: 'ses_a', seq: 0 },
+        { type: 'modelsQuery', sessionID: 'ses_a', seq: 1 },
+      ]);
     });
 
     it('the keyboard: Down opens the list on the current agent, Down and Enter choose the other; the focus returns', async () => {
@@ -3892,10 +3923,10 @@ describe('chat editor webview', () => {
       const options = within(list).getAllByRole('option');
       expect(options).toHaveLength(200);
       expect(options[0]?.getAttribute('aria-selected')).toBe('true');
-      expect(list.textContent).toContain('1000 more agents are not shown.');
+      expect(list.textContent).toContain('1000 more agents are not listed.');
       // The note is no option: the list is described by it, so a screen reader announces it.
       const note = document.getElementById(list.getAttribute('aria-describedby') ?? 'none');
-      expect(note?.textContent).toBe('1000 more agents are not shown.');
+      expect(note?.textContent).toBe('1000 more agents are not listed.');
       expect(options.every((option) => !note?.contains(option))).toBe(true);
       keys('End');
       await act(() => undefined);

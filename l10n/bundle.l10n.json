@@ -484,7 +484,6 @@
   "Default agent": "Default agent",
   "Applies from the next model step.": "Applies from the next model step.",
   "No agents available.": "No agents available.",
-  "{0} more agents are not shown.": "{0} more agents are not shown.",
   "at {0}": "at {0}",
   "on {0}": "on {0}",
   "{0} min {1} s": "{0} min {1} s",
@@ -559,5 +558,15 @@
   "With the text: {0}": "With the text: {0}",
   "Mentions": "Mentions",
   "Files and folders": "Files and folders",
-  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text."
+  "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.": "Stored with the message. OpenCode does not call the subagent; the model reads the @name in your text.",
+  "Filter models": "Filter models",
+  "{0}, {1}": "{0}, {1}",
+  "{0}, {1}, current": "{0}, {1}, current",
+  "Loading models...": "Loading models...",
+  "No models. Log in to a provider, or try again in a moment.": "No models. Log in to a provider, or try again in a moment.",
+  "No model matches the filter.": "No model matches the filter.",
+  "{0} more models match. Type to narrow the list.": "{0} more models match. Type to narrow the list.",
+  "\"{0}\" is not a model that can be selected.": "\"{0}\" is not a model that can be selected.",
+  "Select an agent. It applies from the next model step.": "Select an agent. It applies from the next model step.",
+  "{0} more agents are not listed.": "{0} more agents are not listed."
 }

@@ -1278,7 +1278,7 @@ export const APPROVAL: Step[] = [
 /**
  * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
  * model pickers, and the agent list open on the other agent, with a description each and the note
- * that more agents are not shown.
+ * that more agents are not listed.
  */
 export const PICKERS: Step[] = [
   send(
@@ -1305,6 +1305,65 @@ export const PICKERS: Step[] = [
       await expect(page.getByRole('listbox', { name: 'Agent' })).toBeVisible();
     },
   },
+];
+
+/**
+ * The model list of the toolbar (SPEC-CFG-07, #204): open above the toolbar, the filter on top,
+ * the models in groups by provider with the current one checked, the same model of a second
+ * provider, the providers that are not set up last, and the status line of a list the host cut.
+ */
+export const MODEL_LIST: Step[] = [
+  send(
+    'an idle session of the host with the pickers',
+    init({
+      session: session({
+        model: 'claude-sonnet-5-5',
+        modelLabel: 'Claude Sonnet 5.5',
+        provider: 'Anthropic',
+        agents: [{ name: 'build' }, { name: 'plan' }],
+        approval: 'asConfigured',
+      }),
+      messages: [user('msg_1', 'Which model are you?'), assistant('msg_2', [text('Sonnet.')])],
+    }),
+  ),
+  {
+    label: 'the model list open',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.model-picker"]').click();
+      await expect(page.getByRole('combobox', { name: 'Filter models' })).toBeFocused();
+    },
+  },
+  send('the models of the host', {
+    type: 'models',
+    protocol: PROTOCOL,
+    seq: 0,
+    models: [
+      {
+        providerID: 'anthropic',
+        id: 'claude-sonnet-5-5',
+        name: 'Claude Sonnet 5.5',
+        provider: 'Anthropic',
+        detail: '200K context · $3 in, $15 out per 1M tokens',
+      },
+      {
+        providerID: 'anthropic',
+        id: 'claude-opus-5-5',
+        name: 'Claude Opus 5.5',
+        provider: 'Anthropic',
+        detail: '200K context · $15 in, $75 out per 1M tokens',
+      },
+      {
+        providerID: 'openrouter',
+        id: 'claude-sonnet-5-5',
+        name: 'Claude Sonnet 5.5',
+        provider: 'OpenRouter',
+        detail: '200K context · $3 in, $15 out per 1M tokens',
+      },
+    ],
+    notSetUp: [{ providerID: 'openai', name: 'OpenAI' }],
+    current: { providerID: 'anthropic', id: 'claude-sonnet-5-5' },
+    moreModels: 120,
+  }),
 ];
 
 /** Types into the input box as the user would, and waits for the completion popup. */

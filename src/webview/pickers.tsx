@@ -9,20 +9,31 @@
 //   `opencode.session.selectAgent` with the agent through the host (FR-UI-01). The list is the one
 //   the host sends (`ViewSession.agents`: primary or all, not hidden; OpenCode checks nothing, so
 //   the list is the filter). The picker shows the agent the host sends, so one that was not
-//   switched never shows as switched. It opens from the header's agent, and from the Command
-//   Palette (`run` `selectAgent`), through `ChatState.agentPickerRequest`.
-// - The model picker is a button that runs `opencode.session.selectModel`: the host shows a Quick
-//   Pick (decision 1a.1: native filter, fine with 500 models). Its text is the model as it reads
-//   (`modelLabel`: the catalog's name, the variant unless `default`).
+//   switched never shows as switched. It opens from the header's agent too, through
+//   `ChatState.agentPickerRequest`.
+// - The model picker is a button that opens a list of the models above the toolbar the same way (the
+//   rule for dialogs, issue 204: the three toolbar pickers are lists in the page), with a filter on top:
+//   the focus goes to the filter, which is the combobox of the list (`aria-activedescendant`, as the
+//   input box and its popup); typing filters by model and provider, Up, Down, Home, End, Page Up and
+//   Page Down move, Enter chooses, Escape and Shift+Tab close it, Tab moves on. The list is the
+//   host's answer to `modelsQuery` (it reads the catalog again first), grouped by provider, every
+//   entry naming its provider, the current model with a check mark, the providers that are not set
+//   up last (choosing one opens the login); it shows at most `MAX_SHOWN_MODELS` matches and says how
+//   many more match. Choosing runs `opencode.session.selectModel` with the model. It opens from the
+//   header's model too (`ChatState.modelPickerRequest`). A host without the list's strings gets
+//   `selectModel` without a model from the button: its Quick Pick, as before. The button's text is
+//   the model as it reads (`modelLabel`: the catalog's name, the variant unless `default`).
 // The toolbar buttons show an icon and the value only (issue 202): "Build", "Claude Sonnet 5.5". The
 // whole text ("Agent: Build", "Model: Claude Sonnet 5.5 (Anthropic)") is the accessible name and
 // the first line of the tooltip. Agent names are written with a capital first letter (`agentLabel`).
 // A name or label from OpenCode is a text node cut by the style sheet ("…") with the whole text in
 // its tooltip: a 200 character name breaks no layout. Both buttons say that a switch applies from the
 // next model step, also while a turn runs.
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { agentLabel } from '../chat/agentLabel';
 import {
   type ChatStrings,
+  type ModelListStrings,
   type ViewAgent,
   type ViewSession,
   WEBVIEW_ACTIONS,
@@ -31,9 +42,13 @@ import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import { type ListMove, moved } from './input/keys';
 import { Listbox } from './listbox';
+import { filterModels, isCurrent, type ModelEntry, modelKey } from './models';
 import { type ChatState, format, type WebviewApi } from './state';
 
+export { agentLabel };
+
 const LIST_ID = 'oc-agent-list';
+const MODEL_LIST_ID = 'oc-model-list';
 
 /** The keys that move in the list (the shared key table of the input box, without the pages). */
 const LIST_MOVES: Record<string, ListMove> = {
@@ -43,13 +58,12 @@ const LIST_MOVES: Record<string, ListMove> = {
   End: 'last',
 };
 
-/**
- * An agent name as it reads (issue 202): its first letter a capital, the rest as OpenCode names it
- * ("build" is "Build"). The name itself, which the host switches to, is never changed.
- */
-export function agentLabel(name: string): string {
-  return name.replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase());
-}
+/** The model list is long: the pages move too. */
+const MODEL_MOVES: Record<string, ListMove> = {
+  ...LIST_MOVES,
+  PageDown: 'next-page',
+  PageUp: 'previous-page',
+};
 
 /** The DOM `id` of an option: the agent names are no `id`s, so the position stands for one. */
 const optionId = (agent: ViewAgent, agents: readonly ViewAgent[]) =>
@@ -174,7 +188,11 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
         <span {...elementProps('chat.agent-picker-text')} class="oc-picker-text">
           {label}
         </span>
-        <Codicon id="chat.agent-picker-chevron-icon" name="chevron-down" />
+        <Codicon
+          id="chat.agent-picker-chevron-icon"
+          name="chevron-down"
+          extra="oc-picker-chevron"
+        />
       </button>
       {open && (
         <Listbox
@@ -261,40 +279,338 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   );
 }
 
-/** The model picker of the input toolbar: a button that opens the host's Quick Pick. */
-export function ModelPicker({ session, strings, api }: PickerProps) {
+/** The DOM `id` of an entry of the model list: its place in the host's answer (issue 191: no ID). */
+const modelOptionId = (entry: ModelEntry) =>
+  `oc-model-${entry.kind === 'model' ? 'option' : 'login'}-${String(entry.index)}`;
+
+/** The status line of the model list, with its state (docs/ui-elements.md). */
+interface ModelStatus {
+  state: 'searching' | 'no-models' | 'no-matches' | 'more';
+  text: string;
+}
+
+/**
+ * The model picker of the input toolbar and its list (SPEC-CFG-07, issue 204); nothing while the host
+ * sends no agents or no strings (a subagent's chat, a host without the pickers).
+ */
+export function ModelPicker({ state, session, strings, api }: PickerProps) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [active, setActive] = useState(0);
+  /** The query whose answer the open list shows. */
+  const [seq, setSeq] = useState(-1);
+  const button = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  // What had the focus when the list opened (the header's model or the toolbar button): the focus
+  // goes back there.
+  const opener = useRef<HTMLElement | null>(null);
+  /** The answer whose current model the active entry was put on. */
+  const placed = useRef(-1);
+  const lastSaid = useRef<string | undefined>(undefined);
   const strs = strings.pickers;
-  // The host sends the agent list with the pickers; without it there is nothing to switch.
-  if (strs === undefined || session.agents === undefined) return null;
+  const texts: ModelListStrings | undefined = strs?.models;
+  const request = state.modelPickerRequest.value;
+  const seen = useRef(request);
+  const latest = state.modelsAnswer.value;
+  const answer = open && latest?.seq === seq ? latest : undefined;
+  const shown = useMemo(
+    () =>
+      answer !== undefined && texts !== undefined
+        ? filterModels(answer, filter, texts.notSetUp)
+        : undefined,
+    [answer, filter, texts],
+  );
+  const count = shown?.flat.length ?? 0;
+  // The list shrank while open (a newer answer, the filter): the active entry stays in it.
+  const at = Math.min(active, Math.max(0, count - 1));
+  const language = state.language.value;
+  const status = ((): ModelStatus | undefined => {
+    if (!open || texts === undefined) return undefined;
+    if (answer === undefined || shown === undefined)
+      return { state: 'searching', text: texts.loading };
+    if (answer.models.length === 0) return { state: 'no-models', text: texts.none };
+    if (count === 0) return { state: 'no-matches', text: texts.noMatch };
+    const parts: string[] = [];
+    if (shown.more > 0) parts.push(format(texts.moreMatch, shown.more.toLocaleString(language)));
+    if (answer.moreModels > 0) {
+      parts.push(format(texts.moreModels, answer.moreModels.toLocaleString(language)));
+    }
+    if (answer.moreProviders > 0 && texts.moreProviders !== undefined) {
+      parts.push(format(texts.moreProviders, answer.moreProviders.toLocaleString(language)));
+    }
+    return parts.length > 0 ? { state: 'more', text: parts.join(' ') } : undefined;
+  })();
+
+  // The host sends the agent list with the pickers; without it (a subagent's chat, a host without
+  // the pickers) there is nothing to switch: no list, no query, no Quick Pick.
+  const usable = strs !== undefined && session.agents !== undefined;
+  const show = (from: HTMLElement | null) => {
+    if (!usable) return;
+    // A host without the list's strings shows its Quick Pick.
+    if (texts === undefined) {
+      api.postMessage({
+        type: 'command',
+        command: WEBVIEW_ACTIONS.selectModel.command,
+        sessionID: session.id,
+      });
+      return;
+    }
+    opener.current = from;
+    const next = state.modelsSeq++;
+    setSeq(next);
+    setFilter('');
+    setActive(0);
+    setOpen(true);
+    api.postMessage({ type: 'modelsQuery', sessionID: session.id, seq: next });
+  };
+  const close = () => {
+    setOpen(false);
+    const back = opener.current?.isConnected ? opener.current : button.current;
+    opener.current = null;
+    back?.focus();
+  };
+  const choose = (entry: ModelEntry | undefined) => {
+    close();
+    if (entry === undefined) return;
+    // Also the model it shows: the host compares nothing, a switch to the same model is a switch.
+    api.postMessage(
+      entry.kind === 'model'
+        ? {
+            type: 'command',
+            command: WEBVIEW_ACTIONS.selectModel.command,
+            sessionID: session.id,
+            model: { providerID: entry.model.providerID, id: entry.model.id },
+          }
+        : {
+            type: 'command',
+            command: WEBVIEW_ACTIONS.providerLogin.command,
+            sessionID: session.id,
+          },
+    );
+  };
+
+  // The filter takes the focus when the list opens.
+  useLayoutEffect(() => {
+    if (open) field.current?.focus();
+  }, [open]);
+  // The answer came: the current model is the active entry (the first one if it is not listed).
+  useLayoutEffect(() => {
+    if (answer === undefined || shown === undefined || placed.current === answer.seq) return;
+    placed.current = answer.seq;
+    if (filter !== '') return;
+    const current = shown.flat.findIndex(
+      (entry) => entry.kind === 'model' && isCurrent(entry.model, answer.current),
+    );
+    setActive(Math.max(0, current));
+  }, [answer, shown, filter]);
+  // A click outside the picker closes the list.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && root.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, [open]);
+  // The header's model asks for the list (not on the first render).
+  useEffect(() => {
+    if (request === seen.current) return;
+    seen.current = request;
+    if (!usable) return;
+    const from = document.activeElement;
+    show(from instanceof HTMLElement && from !== document.body ? from : button.current);
+    // `show` is new on every render; the request is what counts.
+  }, [request]);
+  // What the status line says, through the polite announcer of the input box (it is no live
+  // region): no matches, how many more; not "Loading", which passes at once.
+  useEffect(() => {
+    if (!open) {
+      lastSaid.current = undefined;
+      return;
+    }
+    const said = status?.state === 'searching' ? undefined : status?.text;
+    if (said === undefined || said === lastSaid.current) return;
+    lastSaid.current = said;
+    state.inputSaid.value = { text: said, count: state.inputSaid.peek().count + 1 };
+  }, [state, open, status?.state, status?.text]);
+
+  if (!usable) return null;
   const label = session.modelLabel ?? session.model ?? strs.noModel;
   // "Model: Claude Sonnet 5.5 (Anthropic)": the provider only where the catalog names it.
   const full = format(
     strs.modelCurrent,
     session.provider === undefined ? label : `${label} (${session.provider})`,
   );
+  const activeEntry = shown?.flat[at];
+  const current = answer?.current;
   return (
-    <div {...elementProps('chat.model-select')} class="oc-picker oc-picker-model">
+    <div {...elementProps('chat.model-select')} ref={root} class="oc-picker oc-picker-model">
       <button
-        {...elementProps('chat.model-picker')}
+        {...elementProps('chat.model-picker', open ? 'expanded' : undefined)}
+        ref={button}
         class="oc-picker-button"
         type="button"
-        aria-haspopup="dialog"
+        aria-haspopup={texts === undefined ? 'dialog' : 'listbox'}
+        aria-expanded={texts === undefined ? undefined : open ? 'true' : 'false'}
+        aria-controls={open && count > 0 ? MODEL_LIST_ID : undefined}
         aria-label={full}
         title={`${full}\n${strs.appliesLater}`}
-        onClick={() =>
-          api.postMessage({
-            type: 'command',
-            command: WEBVIEW_ACTIONS.selectModel.command,
-            sessionID: session.id,
-          })
-        }
+        onClick={() => (open ? close() : show(button.current))}
+        onKeyDown={(event) => {
+          if (open || texts === undefined) return;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            show(button.current);
+          }
+        }}
       >
         <Codicon id="chat.model-picker-icon" name="sparkle" />
         <span {...elementProps('chat.model-picker-text')} class="oc-picker-text">
           {label}
         </span>
-        <Codicon id="chat.model-picker-chevron-icon" name="chevron-down" />
+        <Codicon
+          id="chat.model-picker-chevron-icon"
+          name="chevron-down"
+          extra="oc-picker-chevron"
+        />
       </button>
+      {open && texts !== undefined && (
+        // A press in the list (an entry, its scroll bar, a heading) leaves the focus in the filter.
+        <div
+          {...elementProps('chat.model-popup')}
+          class="oc-dropdown oc-model-popup"
+          onMouseDown={(event) => {
+            if (event.target !== field.current) event.preventDefault();
+          }}
+        >
+          <input
+            {...elementProps('chat.model-filter')}
+            ref={field}
+            class="oc-form-input oc-model-filter"
+            type="text"
+            role="combobox"
+            autocomplete="off"
+            spellcheck={false}
+            aria-autocomplete="list"
+            aria-expanded={count > 0 ? 'true' : 'false'}
+            aria-controls={count > 0 ? MODEL_LIST_ID : undefined}
+            aria-activedescendant={activeEntry ? modelOptionId(activeEntry) : undefined}
+            aria-label={texts.filter}
+            placeholder={texts.filter}
+            value={filter}
+            onInput={(event) => {
+              setFilter(event.currentTarget.value);
+              setActive(0);
+            }}
+            onKeyDown={(event) => {
+              // An IME composes: its keys belong to it.
+              if (event.isComposing || event.keyCode === 229) return;
+              const move = MODEL_MOVES[event.key];
+              if (move !== undefined) setActive(moved(move, at, count));
+              else if (event.key === 'Enter') {
+                if (activeEntry !== undefined) choose(activeEntry);
+              } else if (event.key === 'Escape' || (event.key === 'Tab' && event.shiftKey)) {
+                close();
+              } else return;
+              // Neither the page nor VS Code sees them: Enter sends nothing, Escape stops nothing.
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onBlur={(event) => {
+              // The focus left the picker (Tab, another part of the page or of VS Code): it closes.
+              const next = event.relatedTarget;
+              if (next instanceof Node && root.current?.contains(next)) return;
+              setOpen(false);
+            }}
+          />
+          {shown !== undefined && count > 0 && (
+            <Listbox
+              ids={{
+                list: 'chat.model-list',
+                option: 'chat.model-option',
+                group: 'chat.model-group',
+                groupLabel: 'chat.model-group-label',
+                groupOptions: 'chat.model-group-options',
+              }}
+              id={MODEL_LIST_ID}
+              label={texts.list}
+              listClass="oc-listbox oc-model-list"
+              optionClass="oc-listbox-option oc-model-option"
+              groups={shown.groups.map((group) => ({
+                key: group.key,
+                label: group.label,
+                options: group.entries,
+              }))}
+              active={at}
+              optionId={modelOptionId}
+              keyOf={(entry) =>
+                entry.kind === 'model'
+                  ? `m:${modelKey(entry.model)}`
+                  : `l:${entry.provider.providerID}`
+              }
+              optionElement={(entry) =>
+                entry.kind === 'model' ? 'chat.model-option' : 'chat.model-login-option'
+              }
+              optionDescribedBy={(entry) => `${modelOptionId(entry)}-description`}
+              // The combobox pattern, as the completion popup: the active entry is the selected one;
+              // the current model says so in its name and has the check mark.
+              selected={(_, index) => index === at}
+              onHover={setActive}
+              onChoose={(index) => choose(shown.flat[index])}
+              keepFocus
+              render={(entry) => (
+                <>
+                  <span {...elementProps('chat.model-option-mark')} class="oc-listbox-mark">
+                    {entry.kind === 'model' && isCurrent(entry.model, current) && (
+                      <Codicon id="chat.model-check-icon" name="check" />
+                    )}
+                  </span>
+                  <span {...elementProps('chat.model-option-text')} class="oc-model-option-text">
+                    {/* Its name, for screen readers only: "Claude Sonnet 5.5, Anthropic, current". The
+                    visible name and the description are hidden from them, so the name is no more
+                    than this (the description is the option's description, aria-describedby). */}
+                    <span {...elementProps('chat.model-option-name')} class="oc-visually-hidden">
+                      {entry.kind === 'model'
+                        ? format(
+                            isCurrent(entry.model, current) ? texts.optionCurrent : texts.option,
+                            entry.model.name,
+                            entry.model.provider,
+                          )
+                        : entry.provider.name}
+                    </span>
+                    <span
+                      {...elementProps('chat.model-option-label')}
+                      class="oc-picker-wrap"
+                      aria-hidden="true"
+                    >
+                      {entry.kind === 'model' ? entry.model.name : entry.provider.name}
+                    </span>
+                    <span
+                      {...elementProps('chat.model-option-description')}
+                      id={`${modelOptionId(entry)}-description`}
+                      aria-hidden="true"
+                      class="oc-picker-description"
+                    >
+                      {entry.kind === 'login'
+                        ? texts.login
+                        : entry.model.detail === undefined
+                          ? entry.model.provider
+                          : `${entry.model.provider} · ${entry.model.detail}`}
+                    </span>
+                  </span>
+                </>
+              )}
+            />
+          )}
+          {status !== undefined && (
+            <p {...elementProps('chat.model-status', status.state)} class="oc-model-status">
+              {status.text}
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -333,15 +649,20 @@ export function HeaderMeta({ state, session, strings, api }: PickerProps) {
             {...elementProps('chat.model')}
             class="oc-meta-item oc-meta-button"
             type="button"
-            aria-haspopup="dialog"
+            aria-haspopup={strings.pickers?.models === undefined ? 'dialog' : 'listbox'}
             title={model}
-            onClick={() =>
+            onClick={() => {
+              // The toolbar's model list (issue 204); a host without its strings shows its Quick Pick.
+              if (strings.pickers?.models !== undefined) {
+                state.modelPickerRequest.value++;
+                return;
+              }
               api.postMessage({
                 type: 'command',
                 command: WEBVIEW_ACTIONS.selectModel.command,
                 sessionID: session.id,
-              })
-            }
+              });
+            }}
           >
             {text('chat.model-label', strings.model)}
             {model}

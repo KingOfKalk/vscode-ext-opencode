@@ -146,9 +146,12 @@
 
 /*
  * The usage indicator: "12.6k tokens · $0.0116 · context 34 %", cut with "…" when the toolbar is
- * short. The narrow layout (tokens.css) keeps only what is not `oc-usage-extra`: "34 %".
+ * short. The narrow layout (tokens.css) keeps only what is not `oc-usage-extra`: "34 %". Its text
+ * for screen readers (absolute, base.css) stays in it, cut with it: at its place after the whole
+ * line it lay beyond the toolbar's right edge, and the toolbar overflowed (#216).
  */
 .oc-usage {
+  position: relative;
   display: block;
   min-width: 0;
   overflow: hidden;
