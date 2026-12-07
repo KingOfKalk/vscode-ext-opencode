@@ -330,7 +330,7 @@ export const IMAGES: Shot[] = [
     state: 'the model list open: groups by provider, the current model checked, not set up last',
     steps: states.MODEL_LIST,
     scope: 'chat.app',
-    height: 640,
+    height: 520,
   },
   {
     name: 'slash-commands',

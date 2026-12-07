@@ -72,8 +72,6 @@ interface ListboxProps<T> {
   keyOf: (option: T) => string;
   /** The element ID of an option where it is not `ids.option` (the model list's logins, issue 204). */
   optionElement?: (option: T) => ListboxOptionId;
-  /** The accessible name of an option, where its text says more or less ("…, Anthropic, current"). */
-  optionLabel?: (option: T) => string;
   /** The DOM `id` of what describes an option (an element it renders), if anything does. */
   optionDescribedBy?: (option: T) => string | undefined;
   /** `aria-selected`: the current mode of a picker, the active entry of a popup. */
@@ -142,7 +140,6 @@ export function Listbox<T>(props: ListboxProps<T>) {
         class={props.optionClass}
         role="option"
         aria-selected={props.selected(each, at) ? 'true' : 'false'}
-        aria-label={props.optionLabel?.(each)}
         aria-describedby={props.optionDescribedBy?.(each)}
         onMouseMove={(event) => {
           // A move the browser makes up after a scroll or a layout change has no distance.

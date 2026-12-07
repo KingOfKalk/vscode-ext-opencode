@@ -312,6 +312,7 @@ export const ELEMENT_STATES = {
   'chat.model-option-mark': [],
   'chat.model-check-icon': [],
   'chat.model-option-text': [],
+  'chat.model-option-name': [],
   'chat.model-option-label': [],
   'chat.model-option-description': [],
   'chat.model-status': ['searching', 'no-models', 'no-matches', 'more'],

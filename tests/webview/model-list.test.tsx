@@ -139,6 +139,12 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
   };
   const list = () => screen.getByRole('listbox', { name: 'Models' });
   const options = () => within(list()).getAllByRole('option');
+  /** The accessible names of the options: the visually hidden name, the rest is hidden from them. */
+  const names = () =>
+    options().map(
+      (option) =>
+        option.querySelector('[data-oc-id="chat.model-option-name"]')?.textContent ?? undefined,
+    );
   const active = () =>
     document.getElementById(filter().getAttribute('aria-activedescendant') ?? 'none');
   const keys = async (...names: string[]) => {
@@ -190,7 +196,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       await show([OPUS, SONNET, GPT], { notSetUp: [LATER], current: SONNET });
       const groups = byId('chat.model-group-label').map((label) => label.textContent);
       expect(groups).toEqual(['Anthropic', 'OpenAI', 'Not set up']);
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Claude Opus 5.5, Anthropic',
         'Claude Sonnet 5.5, Anthropic, current',
         'GPT-6, OpenAI',
@@ -381,7 +387,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(screen.queryByRole('listbox')).toBeNull();
       expect(status()?.getAttribute('data-oc-state')).toBe('searching');
       await answer([SONNET], {}, 1);
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Claude Sonnet 5.5, Anthropic',
       ]);
     });
@@ -406,7 +412,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         notSetUp: [LATER, LATER, { providerID: 'q' }] as unknown as ViewProviderLogin[],
         moreModels: -3,
       });
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Claude Sonnet 5.5, Anthropic',
         'Mistral',
       ]);
@@ -465,18 +471,18 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       await open();
       await show([OPUS, SONNET, GPT], { notSetUp: [LATER], current: SONNET });
       await type('opus');
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Claude Opus 5.5, Anthropic',
       ]);
       expect(active()).toBe(options()[0]);
       // By provider: all models of OpenAI.
       await type('openai');
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'GPT-6, OpenAI',
       ]);
       // By provider and model, in any order, any case.
       await type('SONNET anthropic');
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Claude Sonnet 5.5, Anthropic, current',
       ]);
       // By ID.
@@ -484,7 +490,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(options()).toHaveLength(1);
       // A provider that is not set up, by its name.
       await type('mistral');
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual(['Mistral']);
+      expect(names()).toEqual(['Mistral']);
       expect(byId('chat.model-group-label').map((label) => label.textContent)).toEqual([
         'Not set up',
       ]);
@@ -530,7 +536,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     it('0 models, 1 provider not set up: the login only, with the hint', async () => {
       await open();
       await show([], { notSetUp: [LATER] });
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual(['Mistral']);
+      expect(names()).toEqual(['Mistral']);
       expect(status()?.getAttribute('data-oc-state')).toBe('no-models');
     });
 
@@ -567,7 +573,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(status()?.getAttribute('data-oc-state')).toBe('more');
       expect(status()?.textContent).toBe('500 more models match. Type to narrow the list.');
       await type('m999');
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Model m999, P0',
       ]);
       expect(status()).toBeUndefined();
@@ -590,9 +596,9 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         notSetUp: [{ providerID: 'other', name: long }],
       });
       expect(byId('chat.model-group-label')[0]?.textContent).toBe(long);
-      expect(options()[0]?.getAttribute('aria-label')).toBe(`Model a, ${long}`);
+      expect(names()[0]).toBe(`Model a, ${long}`);
       expect(byId('chat.model-option-description')[0]?.textContent).toBe(long);
-      expect(options()[1]?.getAttribute('aria-label')).toBe(long);
+      expect(names()[1]).toBe(long);
     });
 
     it('one model ID of two providers is two entries; the check mark and the choice keep them apart (issue 191)', async () => {
@@ -600,7 +606,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       const theirs = model('zeta', 'shared', { name: 'Shared', provider: 'Zeta' });
       await open();
       await show([mine, theirs], { current: theirs });
-      expect(options().map((option) => option.getAttribute('aria-label'))).toEqual([
+      expect(names()).toEqual([
         'Shared, Acme',
         'Shared, Zeta, current',
       ]);

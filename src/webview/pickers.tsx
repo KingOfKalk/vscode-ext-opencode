@@ -545,15 +545,6 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
               optionElement={(entry) =>
                 entry.kind === 'model' ? 'chat.model-option' : 'chat.model-login-option'
               }
-              optionLabel={(entry) =>
-                entry.kind === 'model'
-                  ? format(
-                      isCurrent(entry.model, current) ? texts.optionCurrent : texts.option,
-                      entry.model.name,
-                      entry.model.provider,
-                    )
-                  : entry.provider.name
-              }
               optionDescribedBy={(entry) => `${modelOptionId(entry)}-description`}
               // The combobox pattern, as the completion popup: the active entry is the selected one;
               // the current model says so in its name and has the check mark.
@@ -569,14 +560,28 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
                     )}
                   </span>
                   <span {...elementProps('chat.model-option-text')} class="oc-model-option-text">
-                    <span {...elementProps('chat.model-option-label')} class="oc-picker-wrap">
+                    {/* Its name, for screen readers only: "Claude Sonnet 5.5, Anthropic, current". The
+                    visible name and the description are hidden from them, so the name is no more
+                    than this (the description is the option's description, aria-describedby). */}
+                    <span {...elementProps('chat.model-option-name')} class="oc-visually-hidden">
+                      {entry.kind === 'model'
+                        ? format(
+                            isCurrent(entry.model, current) ? texts.optionCurrent : texts.option,
+                            entry.model.name,
+                            entry.model.provider,
+                          )
+                        : entry.provider.name}
+                    </span>
+                    <span
+                      {...elementProps('chat.model-option-label')}
+                      class="oc-picker-wrap"
+                      aria-hidden="true"
+                    >
                       {entry.kind === 'model' ? entry.model.name : entry.provider.name}
                     </span>
                     <span
                       {...elementProps('chat.model-option-description')}
                       id={`${modelOptionId(entry)}-description`}
-                      // The accessible description of the option (aria-describedby), not part of its
-                      // name: the name says the visible name, the provider and "current".
                       aria-hidden="true"
                       class="oc-picker-description"
                     >
