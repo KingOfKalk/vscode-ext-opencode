@@ -1705,27 +1705,34 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       { name: 'shell', args: { command: 'echo s2 > s.txt' } },
     ]);
     await send(instance, stream, id, 'WATCH');
-    const event = (file: string, kind: string) => ({
-      file: join(sandbox.work, file),
-      event: kind,
-    });
-    await eventually('both changes', () => (changed(watched).length >= 2 ? true : undefined));
-    expect(changed(watched).map((e) => e.data)).toEqual([
-      event('w.txt', 'change'),
-      event('s.txt', 'change'),
-    ]);
-    expect(changed(watched)[0]?.location).toEqual({ directory: sandbox.work });
+    // The watcher reports in its own time: the order is not the order of the writes, and one
+    // write may come twice. Compare the distinct {file, event} pairs, after a bounded wait.
+    const seen = (from: number) =>
+      [
+        ...new Set(
+          changed(from).map(
+            (e) => `${(e.data as { event: string }).event} ${(e.data as { file: string }).file}`,
+          ),
+        ),
+      ].sort();
+    const pair = (file: string, kind: string) => `${kind} ${join(sandbox.work, file)}`;
+    const settle = async (what: string, from: number, expected: string[]) => {
+      await eventually(what, () =>
+        expected.every((entry) => seen(from).includes(entry)) ? true : undefined,
+      );
+      await sleep(500);
+      expect(seen(from)).toEqual([...expected].sort());
+    };
+    await settle('both changes', watched, [pair('w.txt', 'change'), pair('s.txt', 'change')]);
+    for (const e of changed(watched)) expect(e.location).toEqual({ directory: sandbox.work });
 
     const other = stream.mark();
     writeFileSync(join(sandbox.work, 'w.txt'), 'by another process\n');
     writeFileSync(join(sandbox.work, 'new.txt'), 'unwatched\n');
-    await eventually('the other write', () => (changed(other).length >= 1 ? true : undefined));
     rmSync(join(sandbox.work, 's.txt'));
-    await eventually('the removal', () => (changed(other).length >= 2 ? true : undefined));
-    await sleep(500);
-    expect(changed(other).map((e) => e.data)).toEqual([
-      event('w.txt', 'change'),
-      event('s.txt', 'unlink'),
+    await settle('the other write and the removal', other, [
+      pair('w.txt', 'change'),
+      pair('s.txt', 'unlink'),
     ]);
   });
 
