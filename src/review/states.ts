@@ -10,7 +10,10 @@
 //   `at` is when the turn started (epoch ms), so the oldest turns are known without the history.
 //   Keys this version does not know (in the review object, in a turn, turns of another shape) are
 //   written back as they came, so an older version keeps a later one's data (#235). An
-//   `acceptedBefore` later than now is ignored.
+//   `acceptedBefore` later than now is ignored, and written back as it came unless a trim sets
+//   its own. A file entry this version cannot read (a state it does not know, another shape) is
+//   written back as it came too, until this version sets that path; it counts for no cap and goes
+//   with its turn.
 // - Every write goes through `MetadataWriter` (SPEC-CHG-11): read, change this key, keep every
 //   other one, also those of other clients, write the whole object, one write per session at a
 //   time. The states of one burst (Accept all of 1,000 files) are one write. Two windows or clients
@@ -41,6 +44,8 @@ export interface StoredTurn {
   files: Record<string, StoredState>;
   /** The turn's other keys (a later version's, #235), written back as they came. */
   rest?: Json;
+  /** File entries this version cannot read (a later version's state or shape), written back as they came. */
+  otherFiles?: Json;
 }
 
 export interface StoredReview {
@@ -51,6 +56,8 @@ export interface StoredReview {
   rest?: Json;
   /** Entries of `turns` this version cannot read (a later version's shape), written back as they came. */
   otherTurns?: Json;
+  /** An `acceptedBefore` this version ignores (later than now, not a number), written back as it came. */
+  otherAcceptedBefore?: unknown;
 }
 
 const isStored = (value: unknown): value is StoredState =>
@@ -88,6 +95,8 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
   const before = num(raw.acceptedBefore);
   if (before !== undefined && Number.isFinite(before) && before <= now) {
     review.acceptedBefore = before;
+  } else if (raw.acceptedBefore !== undefined) {
+    review.otherAcceptedBefore = raw.acceptedBefore;
   }
   if (!isRecord(raw.turns)) return review;
   for (const [turnID, turn] of Object.entries(raw.turns)) {
@@ -99,10 +108,17 @@ export function reviewOf(metadata: unknown, now: number = Date.now()): StoredRev
       continue;
     }
     const files = Object.create(null) as Record<string, StoredState>;
+    let otherFiles: Json | undefined;
     for (const [path, state] of Object.entries(turn.files)) {
-      if (isKey(path) && isStored(state)) files[path] = state;
+      if (!isKey(path)) continue;
+      if (isStored(state)) files[path] = state;
+      else {
+        otherFiles ??= Object.create(null) as Json;
+        otherFiles[path] = state;
+      }
     }
     const stored: StoredTurn = { at, files };
+    if (otherFiles) stored.otherFiles = otherFiles;
     const turnRest = restOf(turn, ['at', 'files']);
     if (turnRest) stored.rest = turnRest;
     review.turns[turnID] = stored;
@@ -140,7 +156,10 @@ export interface TurnStates {
 const turnJson = (turn: StoredTurn): Json => ({
   ...turn.rest,
   at: turn.at,
-  files: Object.fromEntries(Object.entries(turn.files)),
+  files: Object.fromEntries([
+    ...Object.entries(turn.otherFiles ?? {}),
+    ...Object.entries(turn.files),
+  ]),
 });
 
 /**
@@ -164,13 +183,23 @@ export function withStates(
       files: Object.create(null) as Record<string, StoredState>,
     };
     for (const [path, state] of update.files) {
-      if (!isKey(path) || (own(turn.files, path) ?? 'unreviewed') === state) continue;
+      if (!isKey(path)) continue;
+      // A state set here replaces an entry this version could not read.
+      const other = turn.otherFiles !== undefined && Object.hasOwn(turn.otherFiles, path);
+      if (!other && (own(turn.files, path) ?? 'unreviewed') === state) continue;
       changed = true;
+      if (other && turn.otherFiles) {
+        delete turn.otherFiles[path];
+        if (Object.keys(turn.otherFiles).length === 0) delete turn.otherFiles;
+      }
       if (state === 'unreviewed') delete turn.files[path];
       else turn.files[path] = state;
     }
-    if (Object.keys(turn.files).length > 0 || turn.rest) turns.set(turnID, turn);
-    else turns.delete(turnID);
+    if (Object.keys(turn.files).length > 0 || turn.rest || turn.otherFiles) {
+      turns.set(turnID, turn);
+    } else {
+      turns.delete(turnID);
+    }
   }
   if (!changed) return undefined;
   const trimmed = trim(turns, review.acceptedBefore, new Set(changes.keys()));
@@ -182,6 +211,10 @@ export function withStates(
     },
   };
   if (trimmed.acceptedBefore !== undefined) next.acceptedBefore = trimmed.acceptedBefore;
+  // An `acceptedBefore` this version ignores is another client's: it stays as it came.
+  else if (review.otherAcceptedBefore !== undefined) {
+    next.acceptedBefore = review.otherAcceptedBefore;
+  }
   return { ...(isRecord(metadata) ? metadata : {}), [REVIEW_KEY]: next };
 }
 

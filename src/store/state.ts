@@ -103,6 +103,11 @@ export interface IndexedTurn {
   more: number;
   /** Its steps (assistant message IDs), at most `MAX_INDEXED_STEPS`, for a revert's boundary. */
   steps: Set<string>;
+  /**
+   * A resync closed it while the session worked (`resyncWorking`), not the end of the execution:
+   * an unnamed turn closed so goes on with the next step instead of being replaced.
+   */
+  resynced?: true;
 }
 
 /** The review index of one session: its turns, oldest first. */
@@ -511,11 +516,16 @@ export class StoreState {
   endTurn(sessionID: string): void {
     const index = this.review.get(sessionID);
     if (!index) return;
-    // Also without a current turn (a resync closed it): the review manager reads the newest one.
+    // Also without a current turn (a resync closed it): the review manager reads the turns that
+    // are not final again.
     this.touch('changes', sessionID);
+    // The execution ended: a later step is another turn's, also after a resync.
+    const unnamed = index.turns.get(UNKNOWN_TURN);
+    if (unnamed) delete unnamed.resynced;
     const current = index.current;
     if (!current) return;
     current.open = false;
+    delete current.resynced;
     delete index.current;
   }
 
@@ -523,10 +533,13 @@ export class StoreState {
    * A resync found the session working (SPEC-CHG-01): its turn may have ended and another begun
    * while the stream was down, so the turn the index had is closed and the next step goes to an
    * unnamed turn (`UNKNOWN_TURN`), which the review manager names from the history. If it is the
-   * same turn, naming merges them again.
+   * same turn, naming merges them again. An unnamed turn closed so goes on with the next step
+   * (`resynced`): its paths stay in the index until it is named.
    */
   resyncWorking(sessionID: string): void {
+    const current = this.review.get(sessionID)?.current;
     this.endTurn(sessionID);
+    if (current?.id === UNKNOWN_TURN) current.resynced = true;
   }
 
   /**
@@ -534,7 +547,8 @@ export class StoreState {
    * session's current turn, and whether it had a snapshot (F4; `undefined`: the event does not
    * say). Without a current turn (the extension connected in the middle of one, or a resync), the
    * files go to a new turn of `UNKNOWN_TURN`, which the review manager names later (`nameTurn`);
-   * an unnamed turn that already ended is replaced, as it is another turn's.
+   * an unnamed turn that already ended is replaced, as it is another turn's, unless a resync
+   * closed it (`resynced`): that one goes on, so that no path of it is lost (N4 of verification 2).
    */
   indexStep(
     sessionID: string,
@@ -553,7 +567,10 @@ export class StoreState {
         return;
       }
       turn = index.turns.get(UNKNOWN_TURN);
-      if (!turn?.open) {
+      if (turn?.resynced) {
+        turn.open = true;
+        delete turn.resynced;
+      } else if (!turn?.open) {
         index.turns.delete(UNKNOWN_TURN);
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
@@ -585,6 +602,7 @@ export class StoreState {
     const index = this.reviewIndex(sessionID);
     const existing = index.turns.get(id);
     index.turns.delete(turn.id);
+    delete turn.resynced;
     if (existing && existing !== turn) {
       for (const path of turn.paths) {
         if (existing.paths.size < MAX_INDEXED_PATHS) existing.paths.add(path);

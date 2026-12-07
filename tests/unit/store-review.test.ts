@@ -494,3 +494,51 @@ describe('review 1: the index across stops, commits and resyncs (F5, SPEC-CHG-01
     });
   });
 });
+
+describe('verification 2: the index across resyncs (F5, SPEC-CHG-01)', () => {
+  const resyncWorking = () =>
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+
+  it.each([1, 2, 5])(
+    'N4: %i resyncs while the session works before the turn is named lose no path of it',
+    (count) => {
+      start('ses_a');
+      deliver('ses_a', 'msg_u1');
+      step('ses_a', ['a.ts']);
+      const files = Array.from({ length: count }, (_, i) => `f${String(i)}.ts`);
+      for (const file of files) {
+        resyncWorking();
+        step('ses_a', [file]);
+      }
+      expect(store.runningTurn('ses_a')).toMatchObject({
+        id: UNKNOWN_TURN,
+        open: true,
+        paths: new Set(files),
+      });
+      store.nameTurn('ses_a', 'msg_u1');
+      expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts', ...files]));
+      expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toBeUndefined();
+    },
+  );
+
+  it('N4: an unnamed turn a resync closed is replaced once the execution ended', () => {
+    start('ses_a');
+    step('ses_a', ['old.ts']);
+    resyncWorking();
+    end('ses_a');
+    start('ses_a');
+    step('ses_a', ['new.ts']);
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toMatchObject({
+      open: true,
+      paths: new Set(['new.ts']),
+    });
+    expect(store.reviewTurn('ses_a', UNKNOWN_TURN)?.resynced).toBeUndefined();
+  });
+});

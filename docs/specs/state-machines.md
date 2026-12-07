@@ -787,7 +787,8 @@ stateDiagram-v2
   loading --> off: an empty diff, and no snapshot
   loading --> unavailable: 400 or 404 (no user message names the turn)
   loading --> failed: any other error
-  ready --> ready: read again (a step, the turn's end, a resync); the rows stay
+  ready --> ready: read again (a step, the turn's end, a resync, the session idle); the rows stay
+  ready --> ready: the whole read failed (any error); tried again after 5 s, a whole view says failed
   ready --> final: the turn ended, and the whole files are read
   failed --> ready: asked again after 5 s, or a resync
   unavailable --> ready: a resync reads it again, and the diff arrived

@@ -314,3 +314,96 @@ describe('review 1 of the review states', () => {
     },
   );
 });
+
+describe('verification 2 of the review states', () => {
+  it.each([0, 1, 3])(
+    'N6: %i file entries of a later version (another state or shape) are written back as they came',
+    (count) => {
+      const later: Json = Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [
+          `later${String(i)}.ts`,
+          i % 2 === 0 ? 'partial' : { state: 'accepted', hunks: [i] },
+        ]),
+      );
+      const metadata = {
+        [REVIEW_KEY]: { turns: { t1: { at: 5, files: { 'a.ts': 'accepted', ...later } } } },
+      };
+      const written = withStates(
+        metadata,
+        new Map([['t1', turn(5, [['b.ts', 'discarded']])]]),
+        100,
+      );
+      expect(written).toEqual({
+        [REVIEW_KEY]: {
+          turns: { t1: { at: 5, files: { ...later, 'a.ts': 'accepted', 'b.ts': 'discarded' } } },
+        },
+      });
+      // This version reads them as no entry.
+      for (const path of Object.keys(later)) {
+        expect(stateOf(reviewOf(written, 100), 't1', path, 5)).toBe('unreviewed');
+      }
+    },
+  );
+
+  it.each(['accepted', 'unreviewed'] as const)(
+    'N6: a state set here (%s) replaces an entry of a later version',
+    (state) => {
+      const metadata = { [REVIEW_KEY]: { turns: { t1: { at: 5, files: { 'a.ts': 'partial' } } } } };
+      const written = withStates(metadata, new Map([['t1', turn(5, [['a.ts', state]])]]), 100);
+      expect(written).toEqual({
+        [REVIEW_KEY]: {
+          turns: state === 'accepted' ? { t1: { at: 5, files: { 'a.ts': 'accepted' } } } : {},
+        },
+      });
+    },
+  );
+
+  it('N6: a turn with only entries of a later version stays after a write elsewhere', () => {
+    const metadata = { [REVIEW_KEY]: { turns: { t1: { at: 5, files: { 'a.ts': 'partial' } } } } };
+    const written = withStates(metadata, new Map([['t2', turn(6, [['b.ts', 'accepted']])]]), 100);
+    expect(written).toEqual({
+      [REVIEW_KEY]: {
+        turns: {
+          t1: { at: 5, files: { 'a.ts': 'partial' } },
+          t2: { at: 6, files: { 'b.ts': 'accepted' } },
+        },
+      },
+    });
+  });
+
+  it.each([5_000, 'soon'])(
+    'N6: an acceptedBefore this version ignores (%s) is written back as it came',
+    (acceptedBefore) => {
+      const metadata = { [REVIEW_KEY]: { turns: {}, acceptedBefore } };
+      expect(reviewOf(metadata, 1_000).acceptedBefore).toBeUndefined();
+      const written = withStates(
+        metadata,
+        new Map([['t1', turn(900, [['a.ts', 'accepted']])]]),
+        1_000,
+      );
+      expect(written).toEqual({
+        [REVIEW_KEY]: { turns: { t1: { at: 900, files: { 'a.ts': 'accepted' } } }, acceptedBefore },
+      });
+    },
+  );
+
+  it('N6: a trim past the cap sets its own acceptedBefore over an ignored one', () => {
+    const metadata = {
+      [REVIEW_KEY]: {
+        acceptedBefore: 5_000,
+        turns: {
+          t1: {
+            at: 10,
+            files: Object.fromEntries(paths(MAX_REVIEW_ENTRIES).map((p) => [p, 'accepted'])),
+          },
+        },
+      },
+    };
+    const written = withStates(
+      metadata,
+      new Map([['t2', turn(20, [['b.ts', 'accepted']])]]),
+      1_000,
+    );
+    expect(reviewOf(written, 1_000).acceptedBefore).toBe(10);
+  });
+});

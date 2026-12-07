@@ -12,6 +12,7 @@ import {
   COALESCE_MS,
   cutPatch,
   DEFAULT_MAX_TEXT_SIZE_KB,
+  MAX_CONCURRENT_READS,
   maxTextBytes,
   type ReviewClient,
   ReviewManager,
@@ -944,7 +945,7 @@ describe('review 1 of the review manager', () => {
     },
   );
 
-  it('minor 6: a whole read that is 404 keeps the compact list; the next ask reads again', async () => {
+  it('minor 6: a whole read that is 404 keeps the compact list; an ask after a while reads again', async () => {
     let whole404 = true;
     const { client } = fakeClient((_id, query) => {
       if (query.context === undefined && whole404) {
@@ -958,6 +959,7 @@ describe('review 1 of the review manager', () => {
     expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: false });
     expect(review.changes('ses_a', 'msg_u1')?.changes).toHaveLength(1);
     whole404 = false;
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
     review.changes('ses_a', 'msg_u1');
     await flush();
     expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: true });
@@ -1009,6 +1011,313 @@ describe('cutPatch, review 1 (minor 1)', () => {
     const exact = `+${'c'.repeat(MAX_DIFF_CHARS - 2)}\n`;
     expect(cutPatch(exact)).toEqual({ patch: exact });
     const over = cutPatch(`+${'c'.repeat(MAX_DIFF_CHARS - 1)}\n`);
+    expect(over.cutLine).toBe(true);
+    expect(over.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
+  });
+});
+
+describe('verification 2 of the review manager', () => {
+  const resyncWorking = (id = 'ses_a') =>
+    store.applySnapshot({
+      sessions: [{ id, time: { created: 1 } }],
+      active: { [id]: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  const user = (id: string, created: number) => ({
+    id,
+    type: 'user',
+    text: 'go',
+    time: { created },
+  });
+  const idle = (id: string, created: number) => ({ id, type: 'idle', time: { created } });
+  const paths = (sessionID: string, turn: string) =>
+    manager?.changes(sessionID, turn)?.changes.map((change) => change.path);
+
+  /** A client that counts the reads at once: each answers after a microtask. */
+  function countingClient(answer: () => Json[] = () => [diff('a.ts')]) {
+    const seen = { reads: 0, inFlight: 0, peak: 0 };
+    const client: ReviewClient = {
+      sessionDiff: async () => {
+        seen.reads++;
+        seen.inFlight++;
+        seen.peak = Math.max(seen.peak, seen.inFlight);
+        await Promise.resolve();
+        seen.inFlight--;
+        return answer();
+      },
+      messages: () => Promise.resolve([]),
+    };
+    return { client, seen };
+  }
+
+  it('N1: a turn a resync closed, whose next step went to an unnamed turn that ended at once, is read whole at idle', async () => {
+    let files = ['a.ts'];
+    const { client, calls, messages } = fakeClient(() => files.map((file) => diff(file)));
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    resyncWorking();
+    await flush();
+    messages.mockResolvedValue([idle('msg_i', 20), user('msg_u1', 10)]);
+    files = ['a.ts', 'b.ts'];
+    step('ses_a', ['b.ts']);
+    // The execution ends within `COALESCE_MS`: the unnamed turn is never named.
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(5 * COALESCE_MS);
+    expect(calls.at(-1)?.query).toEqual({ from: 'msg_u1' });
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+    expect(paths('ses_a', 'msg_u1')).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('N1: a turn whose user message is not on the latest history page is read whole at idle; naming is tried once per RETRY_AFTER_MS', async () => {
+    let files = ['a.ts'];
+    const { client, messages } = fakeClient(() => files.map((file) => diff(file)));
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    resyncWorking();
+    await flush();
+    // The latest page: 50 assistant messages; the user message is on an older page.
+    messages.mockResolvedValue(
+      Array.from({ length: 50 }, (_, i) => ({
+        id: `msg_x${String(100 + i)}`,
+        type: 'assistant',
+        time: { created: 100 + i },
+      })).reverse(),
+    );
+    files = ['a.ts', 'b.ts'];
+    // 40 steps, one per COALESCE_MS: 10 s.
+    for (let i = 0; i < 40; i++) {
+      step('ses_a', [`f${String(i)}.ts`]);
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    expect(messages.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(messages.mock.calls.length).toBeLessThanOrEqual(3);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(5 * COALESCE_MS);
+    expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+    expect(paths('ses_a', 'msg_u1')).toEqual(['a.ts', 'b.ts']);
+  });
+
+  it('N1: at idle only the turns that are not final are read again: 0 reads for final ones', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    for (const id of ['msg_u1', 'msg_u2', 'msg_u3']) {
+      startTurn('ses_a', id);
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      expect(review.changes('ses_a', id)?.final).toBe(true);
+    }
+    const before = calls.length;
+    startTurn('ses_a', 'msg_u4');
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(calls.length).toBe(before);
+  });
+
+  it('N4: two resyncs while the session works before naming keep every path of the turn', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    messages.mockResolvedValue([user('msg_u1', 10)]);
+    resyncWorking();
+    step('ses_a', ['b.ts']);
+    resyncWorking();
+    step('ses_a', ['c.ts']);
+    await vi.advanceTimersByTimeAsync(4 * COALESCE_MS);
+    expect([...(store.reviewTurn('ses_a', 'msg_u1')?.paths ?? [])].sort()).toEqual([
+      'a.ts',
+      'b.ts',
+      'c.ts',
+    ]);
+  });
+
+  it.each([0, 1, 20])(
+    'N2: a whole read that keeps failing (404) with a view that asks on every change: 2 reads, %i asks later none until RETRY_AFTER_MS',
+    async (asks) => {
+      const { client, calls } = fakeClient((_id, query) => {
+        if (query.context === undefined) throw new OpenCodeError(404, 'NotFound', 'gone', {});
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      review.onDidChange((sessionID, turn) => {
+        review.changes(sessionID, turn);
+      });
+      review.changes('ses_a', 'msg_u1');
+      for (let i = 0; i < 20; i++) await flush();
+      expect(calls).toHaveLength(2);
+      for (let i = 0; i < asks; i++) {
+        review.changes('ses_a', 'msg_u1');
+        await flush();
+      }
+      expect(calls).toHaveLength(2);
+      expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: false });
+      await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+      review.changes('ses_a', 'msg_u1');
+      for (let i = 0; i < 20; i++) await flush();
+      expect(calls).toHaveLength(4);
+      expect(log.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('P1: a whole read that fails (500) after a good compact one: the list stays, the whole view says failed', async () => {
+    let fail = true;
+    const { client } = fakeClient((_id, query) => {
+      if (query.context === undefined && fail) throw new OpenCodeError(500, 'boom', 'x', {});
+      return [diff('a.ts')];
+    });
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')).toMatchObject({ state: 'ready', final: false });
+    expect(paths('ses_a', 'msg_u1')).toEqual(['a.ts']);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(await review.diff('ses_a', 'msg_u1', 'a.ts', 'whole')).toEqual({
+      turn: 'msg_u1',
+      path: 'a.ts',
+      view: 'whole',
+      reason: 'failed',
+    });
+    expect((await review.diff('ses_a', 'msg_u1', 'a.ts', 'compact'))?.patch).toContain('+new');
+    fail = false;
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    const whole = await review.diff('ses_a', 'msg_u1', 'a.ts', 'whole');
+    expect(whole).toMatchObject({ view: 'whole' });
+    expect(whole?.reason).toBeUndefined();
+  });
+
+  it('P2: a turn of a session read only when asked, asked while it runs, is read again after later steps and whole after its end', async () => {
+    let files = ['a.ts'];
+    const { client, calls } = fakeClient(() => files.map((file) => diff(file)));
+    const review = managerOf(client);
+    apply(created('ses_c', { parentID: 'ses_a' }));
+    startTurn('ses_c', 'msg_c1');
+    step('ses_c', ['a.ts']);
+    review.changes('ses_c', 'msg_c1');
+    await flush();
+    expect(paths('ses_c', 'msg_c1')).toEqual(['a.ts']);
+    files = ['a.ts', 'b.ts'];
+    step('ses_c', ['b.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    // Not read by itself: only on the next ask.
+    expect(calls).toHaveLength(1);
+    review.changes('ses_c', 'msg_c1');
+    await flush();
+    expect(paths('ses_c', 'msg_c1')).toEqual(['a.ts', 'b.ts']);
+    files = ['a.ts', 'b.ts', 'c.ts'];
+    step('ses_c', ['c.ts']);
+    endTurn('ses_c');
+    await vi.advanceTimersByTimeAsync(4 * COALESCE_MS);
+    expect(calls).toHaveLength(2);
+    review.changes('ses_c', 'msg_c1');
+    await flush();
+    expect(review.changes('ses_c', 'msg_c1')?.final).toBe(true);
+    expect(paths('ses_c', 'msg_c1')).toEqual(['a.ts', 'b.ts', 'c.ts']);
+  });
+
+  it.each([1, MAX_CONCURRENT_READS, 300])(
+    'N5: %i asks at once run at most MAX_CONCURRENT_READS reads at once, and the cache keeps its bound once they ended',
+    async (count) => {
+      const { client, seen } = countingClient();
+      const review = managerOf(client);
+      for (let i = 0; i < count; i++) review.changes('ses_a', `msg_h${String(1000 + i)}`);
+      for (let i = 0; i < 20; i++) await flush();
+      expect(seen.reads).toBe(2 * count);
+      expect(seen.peak).toBeLessThanOrEqual(MAX_CONCURRENT_READS);
+      expect(review.cacheSize.turns).toBeLessThanOrEqual(Math.min(count, 100));
+    },
+  );
+
+  it('N5: review states of 300 evicted turns at once all get written, with at most MAX_CONCURRENT_READS reads at once', async () => {
+    const { client, seen } = countingClient();
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set } });
+    const users = Array.from({ length: 300 }, (_, i) => `msg_u${String(1000 + i)}`);
+    for (const id of users) {
+      startTurn('ses_a', id);
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    seen.peak = 0;
+    const results = await Promise.allSettled(
+      users.map((id) => review.setStates('ses_a', id, new Map([['a.ts', 'accepted']]))),
+    );
+    expect(results.filter((result) => result.status === 'rejected')).toEqual([]);
+    expect(set).toHaveBeenCalledTimes(300);
+    expect(seen.peak).toBeLessThanOrEqual(MAX_CONCURRENT_READS);
+    expect(review.cacheSize.turns).toBeLessThanOrEqual(100);
+  });
+
+  it('N5: review states of 6 turns at once with a cache of 2 all get written', async () => {
+    const { client } = fakeClient(() => [diff('a.ts')]);
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set }, limits: { turns: 2 } });
+    const users = Array.from({ length: 6 }, (_, i) => `msg_u${String(10 + i)}`);
+    for (const id of users) {
+      startTurn('ses_a', id);
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+    const results = await Promise.allSettled(
+      users.map((id) => review.setStates('ses_a', id, new Map([['a.ts', 'accepted']]))),
+    );
+    expect(results.every((result) => result.status === 'fulfilled')).toBe(true);
+    expect(set).toHaveBeenCalledTimes(6);
+    expect(review.cacheSize.turns).toBeLessThanOrEqual(2);
+  });
+
+  it('minor 7: dispose while reads run and wait for a slot: review states reject cleanly, nothing is logged', async () => {
+    const client: ReviewClient = {
+      sessionDiff: (_id, _query, signal) =>
+        new Promise<Json[]>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new OpenCodeError(0, 'AbortError', 'aborted', {}));
+          });
+        }),
+      messages: () => Promise.resolve([]),
+    };
+    const set = vi.fn<ReviewStates['set']>(() => Promise.resolve());
+    const review = managerOf(client, { states: { set } });
+    const turns = Array.from({ length: MAX_CONCURRENT_READS + 2 }, (_, i) => `msg_u${String(i)}`);
+    for (const turn of turns) review.changes('ses_a', turn);
+    const waiting = turns.map((turn) =>
+      review.setStates('ses_a', turn, new Map([['a.ts', 'accepted']])),
+    );
+    const diffs = turns.map((turn) => review.diff('ses_a', turn, 'a.ts', 'compact'));
+    review.dispose();
+    const results = await Promise.allSettled([...waiting, ...diffs]);
+    expect(results.slice(0, turns.length).every((result) => result.status === 'rejected')).toBe(
+      true,
+    );
+    expect(results.slice(turns.length)).toEqual(
+      turns.map(() => ({ status: 'fulfilled', value: undefined })),
+    );
+    expect(set).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('cutPatch, verification 2', () => {
+  it.each([
+    ['one line', 'x'.repeat(MAX_DIFF_CHARS)],
+    ['two lines', `${'x'.repeat(10)}\n${'y'.repeat(MAX_DIFF_CHARS - 11)}`],
+  ])('a patch of exactly the budget without a newline at the end is whole (%s)', (_name, patch) => {
+    expect(patch).toHaveLength(MAX_DIFF_CHARS);
+    expect(cutPatch(patch)).toEqual({ patch });
+  });
+
+  it('one character more without a newline at the end is cut', () => {
+    const over = cutPatch('x'.repeat(MAX_DIFF_CHARS + 1));
     expect(over.cutLine).toBe(true);
     expect(over.patch.length).toBeLessThanOrEqual(MAX_DIFF_CHARS);
   });

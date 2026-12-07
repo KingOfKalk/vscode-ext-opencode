@@ -13,9 +13,15 @@
 //   ended and has both reads is final: snapshots do not change, so nothing reads it again, unless a
 //   revert is committed inside it. A compact read of a turn that is not final drops its whole
 //   files, so nothing in the list is older than the list.
+// - Once a session is idle, every cached turn of it that is not final is read again (a turn a
+//   resync closed, a turn asked for while it ran). A failed read, a whole read that failed after a
+//   good compact one, and the naming of an unnamed turn are tried again after `RETRY_AFTER_MS`,
+//   never in a loop with a view that asks on every change.
 // - The cache is bounded: at most `MAX_CACHED_TURNS` turns and `MAX_CACHED_CHARS` characters of
 //   patches, the least recently used go first (their reads are aborted) and are read again when
 //   asked for, also by a diff query or review states. The list of a turn is built once per read.
+//   At most `MAX_CONCURRENT_READS` reads run at once; a turn being read stays until its read ends,
+//   which evicts again.
 // - A resync reads again what is not final; a deleted session, a committed revert (the turns from
 //   its boundary on, by ID order for those the index does not have; `probes-review` P7) or the cap
 //   takes its cache along.
@@ -78,8 +84,13 @@ export const COMPACT_CONTEXT = 3;
 export const MAX_CACHED_TURNS = 100;
 /** ... and at most this many characters of patches. */
 export const MAX_CACHED_CHARS = 32 * 1024 * 1024;
-/** A read that failed is tried again on the next ask after this long (ms). */
+/**
+ * A read that failed is tried again on the next ask after this long (ms); so is a whole-file read
+ * that failed after a good compact one, and the naming of an unnamed turn.
+ */
 export const RETRY_AFTER_MS = 5_000;
+/** At most this many diff reads run at once; the others wait their turn. */
+export const MAX_CONCURRENT_READS = 8;
 
 /** `opencode.diff.maxTextSizeKB`: its default and its range (SPEC-CHG-02, FR-CHG-18). */
 export const DEFAULT_MAX_TEXT_SIZE_KB = 512;
@@ -192,6 +203,13 @@ interface Entry {
   list?: { changes: Change[]; byPath: Map<string, Change> };
   /** Aborts its reads when it goes (eviction, a drop, `dispose`). */
   abort: AbortController;
+  /** Dropped (a deleted session, a committed revert, `dispose`), not just evicted: its data is void. */
+  gone?: true;
+  /**
+   * The whole-file read failed after a good compact one: the list stays, the turn is not final,
+   * and it is tried again after `RETRY_AFTER_MS` (`failedAt`).
+   */
+  wholeFailed?: true;
 }
 
 const keyOf = (sessionID: string, turn: string) => JSON.stringify([sessionID, turn]);
@@ -272,12 +290,15 @@ export function cutPatch(
 ): { patch: string; moreLines?: number; cutLine?: true } {
   const lines = patch.split('\n');
   // The newline after the last line is no line of its own.
-  if (lines.at(-1) === '') lines.pop();
+  const newlineAtEnd = lines.at(-1) === '';
+  if (newlineAtEnd) lines.pop();
   let chars = 0;
   let taken = 0;
-  for (const line of lines) {
-    if (taken >= maxLines || chars + line.length + 1 > maxChars) break;
-    chars += line.length + 1;
+  for (const [index, line] of lines.entries()) {
+    // The last line has a newline only if the patch ends with one.
+    const size = line.length + (index < lines.length - 1 || newlineAtEnd ? 1 : 0);
+    if (taken >= maxLines || chars + size > maxChars) break;
+    chars += size;
     taken++;
   }
   const cut: { patch: string; moreLines?: number; cutLine?: true } = { patch: '' };
@@ -322,6 +343,11 @@ export class ReviewManager {
   private readonly maxChars: number;
   private chars = 0;
   private disposed = false;
+  /** Reads running now (`MAX_CONCURRENT_READS`), and those waiting for one to end. */
+  private readers = 0;
+  private readonly waiting: (() => void)[] = [];
+  /** When naming a session's unnamed turn last failed: tried again after `RETRY_AFTER_MS`. */
+  private readonly namingFailedAt = new Map<string, number>();
 
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
@@ -341,8 +367,13 @@ export class ReviewManager {
       if (live.timer !== undefined) this.timers.clear(live.timer);
     }
     this.live.clear();
-    for (const [key, entry] of [...this.entries]) this.remove(key, entry);
+    for (const [key, entry] of [...this.entries]) this.drop(key, entry);
+    // Reads waiting for a slot end now: their entries are gone.
+    const waiting = this.waiting.splice(0);
+    this.readers += waiting.length;
+    for (const next of waiting) next();
     this.listeners.clear();
+    this.namingFailedAt.clear();
     this.metadataSeen.clear();
     this.chars = 0;
   }
@@ -369,9 +400,7 @@ export class ReviewManager {
     const entry = this.entries.get(keyOf(sessionID, turn));
     if (entry) {
       this.use(entry);
-      const retry =
-        entry.state === 'failed' && this.now() - (entry.failedAt ?? 0) >= RETRY_AFTER_MS;
-      if (entry.stale || retry) void this.ensure(entry);
+      if (entry.stale || this.retry(entry)) void this.ensure(entry);
       return this.turnChanges(entry);
     }
     const info = this.info(sessionID, turn);
@@ -483,10 +512,11 @@ export class ReviewManager {
     const entry = await this.loaded(sessionID, turn);
     if (!entry || this.find(entry, path) === undefined) return undefined;
     this.use(entry);
-    if (view === 'whole' && !entry.whole) await this.readWhole(entry);
-    if (this.entries.get(keyOf(sessionID, turn)) !== entry) {
-      return { turn, path, view, reason: 'gone' };
+    // A whole read that failed is tried again only after `RETRY_AFTER_MS`.
+    if (view === 'whole' && !entry.whole && (!entry.wholeFailed || this.retry(entry))) {
+      await this.readWhole(entry);
     }
+    if (entry.gone) return { turn, path, view, reason: 'gone' };
     const compact = entry.compact?.find((diff) => diff.file === path);
     const whole = entry.whole?.get(path);
     const any = compact ?? whole;
@@ -500,6 +530,8 @@ export class ReviewManager {
       if (whole && !isTruncated(whole, compact)) {
         return { turn, path, view, ...cutPatch(whole.patch) };
       }
+      // The whole files could not be read (P1 of verification 2): no stand-in.
+      if (!whole && entry.wholeFailed) return { turn, path, view, reason: 'failed' };
       if (!compact) return { turn, path, view, reason: whole ? 'truncated' : 'failed' };
       return { turn, path, view: 'compact', reason: 'truncated', ...cutPatch(compact.patch) };
     }
@@ -511,7 +543,9 @@ export class ReviewManager {
 
   /**
    * The turn's entry with a list, read if needed (not read yet, evicted, stale); undefined for a
-   * turn the manager does not know or cannot have (synthetic, an unknown session).
+   * turn the manager does not know or cannot have (synthetic, an unknown session) or one dropped
+   * meanwhile. An entry evicted while it was read is still good for the caller: its list is the
+   * turn's.
    */
   private async loaded(sessionID: string, turn: string): Promise<Entry | undefined> {
     if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
@@ -525,7 +559,33 @@ export class ReviewManager {
     }
     if (!entry.compact || entry.stale) await this.ensure(entry);
     else if (entry.reading) await entry.reading;
-    return this.entries.get(keyOf(sessionID, turn)) === entry ? entry : undefined;
+    return entry.gone || this.disposed ? undefined : entry;
+  }
+
+  /** A failed read, or a failed whole read after a good compact one, is due again. */
+  private retry(entry: Entry): boolean {
+    return (
+      (entry.state === 'failed' || entry.wholeFailed === true) &&
+      this.now() - (entry.failedAt ?? 0) >= RETRY_AFTER_MS
+    );
+  }
+
+  /**
+   * Takes one of the `MAX_CONCURRENT_READS` reads: at once if one is free (undefined, so that the
+   * read starts in the same tick), else a promise of the next one `release` hands on.
+   */
+  private acquire(): Promise<void> | undefined {
+    if (this.readers < MAX_CONCURRENT_READS) {
+      this.readers++;
+      return undefined;
+    }
+    return new Promise<void>((resolve) => this.waiting.push(resolve));
+  }
+
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.readers--;
   }
 
   private emit(sessionID: string, turn: string): void {
@@ -674,8 +734,12 @@ export class ReviewManager {
     entry.chars = chars;
   }
 
-  /** Drops the least recently used turns past the bounds; never one being read, never `keep`. */
-  private evict(keep: Entry): void {
+  /**
+   * Drops the least recently used turns past the bounds; never one being read, never `keep`. Turns
+   * whose reads wait for a slot (`MAX_CONCURRENT_READS`) hold no patches yet but count: the cache
+   * may hold more turns until those reads end, each of which evicts again.
+   */
+  private evict(keep?: Entry): void {
     for (const [key, entry] of this.entries) {
       if (this.entries.size <= this.maxTurns && this.chars <= this.maxChars) return;
       if (entry === keep || entry.reading || entry.readingWhole) continue;
@@ -683,6 +747,13 @@ export class ReviewManager {
     }
   }
 
+  /** The entry's data is void (a deleted session, a committed revert, `dispose`): it goes for good. */
+  private drop(key: string, entry: Entry): void {
+    entry.gone = true;
+    this.remove(key, entry);
+  }
+
+  /** The entry leaves the cache (evicted or dropped); its read, if any, stops. */
   private remove(key: string, entry: Entry): void {
     if (this.entries.get(key) === entry) this.entries.delete(key);
     entry.abort.abort();
@@ -698,11 +769,15 @@ export class ReviewManager {
     }
     const reading = this.read(entry).finally(() => {
       entry.reading = undefined;
+      if (this.disposed) return;
       if (entry.again && this.entries.get(keyOf(entry.sessionID, entry.turn)) === entry) {
         entry.again = false;
         entry.stale = true;
         void this.ensure(entry);
+        return;
       }
+      // Turns kept while they were read may go now (N5 of verification 2).
+      this.evict();
     });
     entry.reading = reading;
     return reading;
@@ -713,8 +788,12 @@ export class ReviewManager {
     const running = this.info(sessionID, turn).running;
     entry.stale = false;
     entry.again = false;
-    // A turn that runs (again: a resync, a merged unnamed turn) is not final.
-    if (running) entry.final = false;
+    // A turn that runs (again: a resync, a merged unnamed turn) is not final; its whole files are
+    // read anew once it ends.
+    if (running) {
+      entry.final = false;
+      entry.wholeFailed = undefined;
+    }
     const compact = await this.fetch(entry, COMPACT_CONTEXT);
     if (!compact) return this.done(entry);
     entry.compact = compact;
@@ -731,6 +810,7 @@ export class ReviewManager {
       const whole = await this.fetch(entry, undefined);
       if (whole) {
         entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+        entry.wholeFailed = undefined;
         entry.list = undefined;
         entry.final = !entry.again && !this.info(sessionID, turn).running;
       }
@@ -744,6 +824,7 @@ export class ReviewManager {
       const whole = await this.fetch(entry, undefined);
       if (!whole) return;
       entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+      entry.wholeFailed = undefined;
       entry.list = undefined;
       this.done(entry);
     })().finally(() => {
@@ -770,22 +851,40 @@ export class ReviewManager {
     const query: DiffQuery = { from: entry.turn };
     if (context !== undefined) query.context = context;
     const { signal } = entry.abort;
+    const slot = this.acquire();
+    if (slot) await slot;
     try {
+      // The entry went while it waited for a slot (evicted, dropped, disposed).
+      if (signal.aborted) return undefined;
       const raw = await client.sessionDiff(entry.sessionID, query, signal);
       if (signal.aborted) return undefined;
       return raw.map(parseFileDiff).filter((diff): diff is FileDiff => diff !== undefined);
     } catch (error) {
       // The entry went (evicted, dropped, disposed): nothing to say.
       if (signal.aborted) return undefined;
-      if (error instanceof OpenCodeError && (error.status === 404 || error.status === 400)) {
+      const missing =
+        error instanceof OpenCodeError && (error.status === 404 || error.status === 400);
+      if (
+        context === undefined &&
+        entry.compact !== undefined &&
+        (entry.state === 'ready' || entry.state === 'snapshotsOff')
+      ) {
+        // Only the whole read (a revert meanwhile, a server error): the compact read's list stays,
+        // the turn is not final, and the whole files are tried again after `RETRY_AFTER_MS`, not on
+        // every ask (N2, P1 of verification 2).
+        entry.wholeFailed = true;
+        entry.failedAt = this.now();
+        const text = `Could not read the whole files of a turn of session ${entry.sessionID}: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+        if (missing) this.deps.log.debug(text);
+        else this.deps.log.warn(text);
+        return undefined;
+      }
+      if (error instanceof OpenCodeError && missing) {
         this.deps.log.debug(
           `No diff of a turn of session ${entry.sessionID}: ${String(error.status)} ${error.type}`,
         );
-        if (context === undefined && entry.compact !== undefined && entry.state === 'ready') {
-          // Only the whole read: the turn went meanwhile (a revert); the next ask reads it again.
-          entry.stale = true;
-          return undefined;
-        }
         // An unknown or reverted message, or no user message: no diff names this turn. Not final:
         // a resync reads it again.
         entry.state = 'unavailable';
@@ -803,6 +902,8 @@ export class ReviewManager {
         }`,
       );
       return undefined;
+    } finally {
+      this.release();
     }
   }
 
@@ -848,7 +949,7 @@ export class ReviewManager {
         ? store.reviewTurn(sessionID, entry.turn) === undefined
         : !isBefore(entry.turn, to);
       if (gone) {
-        this.remove(key, entry);
+        this.drop(key, entry);
         this.emit(sessionID, entry.turn);
       } else if (!known && (!before || isBefore(before.turn, entry.turn))) {
         before = entry;
@@ -888,38 +989,53 @@ export class ReviewManager {
         continue;
       }
       // The turn left the index: a committed revert dropped it, or the index's cap.
-      this.remove(key, entry);
+      this.drop(key, entry);
       this.emit(sessionID, entry.turn);
     }
     if (!steps) return;
     const running = store.runningTurn(sessionID);
     const live = this.live.get(sessionID);
-    if (live && live.turn !== running?.id) this.finish(sessionID);
-    if (!running && !live && store.serverStatus(sessionID) === 'idle') {
-      // The session ended a turn the manager stopped following (a resync closed it while the
-      // session worked): the newest turn's entry is read once more, now that it ended.
-      const newest = store.reviewTurns(sessionID).at(-1);
-      const entry = newest && this.entries.get(keyOf(sessionID, newest.id));
-      const readable = entry?.state === 'ready' || entry?.state === 'snapshotsOff';
-      if (entry && readable && !entry.final && !entry.reading && this.eager(sessionID)) {
-        entry.stale = true;
-        void this.ensure(entry);
-      }
+    const finished = live && live.turn !== running?.id ? this.finish(sessionID) : undefined;
+    if (!running && !this.live.has(sessionID) && store.serverStatus(sessionID) === 'idle') {
+      this.settle(sessionID, finished);
     }
-    if (!running || running.synthetic || (running.paths.size === 0 && running.more === 0)) return;
+    if (!running || running.synthetic) return;
+    // A turn of a session the manager does not read by itself, asked for while it runs: the next
+    // ask reads it again (P2 of verification 2).
+    const asked = this.entries.get(keyOf(sessionID, running.id));
+    if (asked && !this.eager(sessionID)) asked.stale = true;
+    if (running.paths.size === 0 && running.more === 0) return;
     // An unnamed turn is named for every session (the index keeps it right); its diff is read
     // eagerly only for roots and open sessions.
     if (running.id === UNKNOWN_TURN || this.eager(sessionID)) this.schedule(sessionID, running.id);
   }
 
+  /**
+   * The session is idle: none of its turns runs any more. Every turn of it in the cache that is not
+   * final is read again (N1 of verification 2): one a resync closed while the session worked, whose
+   * later steps went to an unnamed turn, or one asked for while it ran. Roots and open sessions
+   * read it now, the others on the next ask. `finished` is the turn `finish` reads already.
+   */
+  private settle(sessionID: string, finished: Entry | undefined): void {
+    const eager = this.eager(sessionID);
+    for (const entry of [...this.entries.values()]) {
+      if (entry.sessionID !== sessionID || entry.final || entry === finished) continue;
+      // A failed or unavailable read has its own retry.
+      if (entry.state === 'failed' || entry.state === 'unavailable') continue;
+      entry.stale = true;
+      if (eager) void this.ensure(entry);
+    }
+  }
+
   private dropSession(sessionID: string): void {
     this.metadataSeen.delete(sessionID);
+    this.namingFailedAt.delete(sessionID);
     const live = this.live.get(sessionID);
     if (live?.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
     for (const [key, entry] of [...this.entries]) {
       if (entry.sessionID !== sessionID) continue;
-      this.remove(key, entry);
+      this.drop(key, entry);
       this.emit(sessionID, entry.turn);
     }
   }
@@ -941,8 +1057,18 @@ export class ReviewManager {
     if (!live || this.disposed) return;
     let turn = live.turn;
     if (turn === UNKNOWN_TURN) {
+      // One history read per `RETRY_AFTER_MS` while the turn has no name (its user message is not
+      // on the latest page), not one per step (N1 of verification 2).
+      const failedAt = this.namingFailedAt.get(sessionID);
+      if (failedAt !== undefined && this.now() - failedAt < RETRY_AFTER_MS) return;
       const named = await this.nameRunningTurn(sessionID);
-      if (named === undefined || this.live.get(sessionID) !== live) return;
+      if (this.disposed || !this.deps.store.session(sessionID)) return;
+      if (named === undefined) {
+        this.namingFailedAt.set(sessionID, this.now());
+        return;
+      }
+      this.namingFailedAt.delete(sessionID);
+      if (this.live.get(sessionID) !== live) return;
       live.turn = named;
       turn = named;
       this.deps.store.nameTurn(sessionID, named);
@@ -958,17 +1084,18 @@ export class ReviewManager {
     await this.ensure(entry);
   }
 
-  /** The turn ended: one more compact read, and the whole files. */
-  private finish(sessionID: string): void {
+  /** The turn ended: one more compact read, and the whole files; returns the entry it reads. */
+  private finish(sessionID: string): Entry | undefined {
     const live = this.live.get(sessionID);
-    if (!live) return;
+    if (!live) return undefined;
     if (live.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
-    if (live.turn === UNKNOWN_TURN || !this.eager(sessionID)) return;
+    if (live.turn === UNKNOWN_TURN || !this.eager(sessionID)) return undefined;
     const entry = this.entryOf(sessionID, live.turn);
     entry.final = false;
     entry.stale = true;
     void this.ensure(entry);
+    return entry;
   }
 
   /**
