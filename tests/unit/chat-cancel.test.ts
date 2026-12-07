@@ -52,6 +52,7 @@ class FakeStore {
       withdrawn: { permissions: [], forms: [] },
       settled: [],
       settledForms: [],
+      filesystem: [],
     };
     for (const listener of [...this.listeners]) listener(change);
   }

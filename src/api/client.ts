@@ -2,7 +2,7 @@
 // request, a 30 s timeout, one retry for `GET`, and `OpenCodeError` for every failure. The types
 // of the requests come from the generated `schema.d.ts`; responses are read leniently (SPEC-API-08)
 // and returned as plain JSON. No VS Code API here: the unit tests drive it with a fake `fetch`.
-import { errorMessage, errorType, OpenCodeError } from './errors';
+import { BUSY_ERROR, BusyError, errorMessage, errorType, OpenCodeError } from './errors';
 import { isRecord, type Json, records, str } from './json';
 import type { operations } from './schema';
 
@@ -27,6 +27,19 @@ export type PermissionReplyBody =
   operations['session.permission.reply']['requestBody']['content']['application/json'];
 export type FormReplyBody =
   operations['session.form.reply']['requestBody']['content']['application/json'];
+export type SyntheticBody =
+  operations['session.synthetic']['requestBody']['content']['application/json'];
+
+/**
+ * The range and context of a turn diff (SPEC-CHG-01): `from` the user message that started the
+ * turn (the newest one's turn without it), `to` a later user message whose turn ends the range,
+ * `context` the lines around each change (an integer of 0 or more; without it, the whole file).
+ */
+export interface DiffQuery {
+  from?: string;
+  to?: string;
+  context?: number;
+}
 
 /** The lists of `ApiClient.catalog`, as plain JSON records (NFR-COMP-02). */
 export interface Catalog {
@@ -179,12 +192,13 @@ export class ApiClient {
     const body = decode(text);
     if (response.ok) return body;
     if (response.status === 401) this.options.onUnauthorized?.();
-    throw new OpenCodeError(
-      response.status,
-      errorType(body) ?? `http.${String(response.status)}`,
-      errorMessage(body, response.statusText || `HTTP ${String(response.status)}`),
-      body,
-    );
+    const type = errorType(body) ?? `http.${String(response.status)}`;
+    const message = errorMessage(body, response.statusText || `HTTP ${String(response.status)}`);
+    // SPEC-CHG-07, FR-CHG-20: a session that works refuses stage, clear and commit with 409.
+    if (type === BUSY_ERROR && response.status === 409) {
+      throw new BusyError(message, body, isRecord(body) ? str(body.sessionID) : undefined);
+    }
+    throw new OpenCodeError(response.status, type, message, body);
   }
 
   /**
@@ -591,6 +605,77 @@ export class ApiClient {
    */
   async deleteSession(sessionID: string): Promise<void> {
     await this.request('DELETE', `/api/session/${encodeURIComponent(sessionID)}`);
+  }
+
+  /**
+   * `GET /api/session/{sessionID}/diff?from&to&context` (SPEC-CHG-01): one `FileDiff.Info` per file
+   * the turn (or range) changed, `{file, status, additions, deletions, patch}`, sorted by path in
+   * byte order; `file` is relative to the Git root (2.4.1–2.4.3, `probes-review` P1 to P3). The
+   * patches of one call share a 10 MB cap. `from` must be a user message: an assistant message is
+   * 400, an unknown one 404 `MessageNotFoundError`. The patches are user content: the API log names
+   * the route only, never the query or the body.
+   */
+  async sessionDiff(sessionID: string, query: DiffQuery, signal?: AbortSignal): Promise<Json[]> {
+    return records(
+      dataOf(
+        await this.request('GET', `/api/session/${encodeURIComponent(sessionID)}/diff`, {
+          query: {
+            from: query.from,
+            to: query.to,
+            context: query.context === undefined ? undefined : String(query.context),
+          },
+          signal,
+        }),
+      ),
+    );
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/revert/stage` `{messageID, files}` (SPEC-CHG-07): restores the
+   * files of the session's steps from `messageID` on and answers the `Session.Revert`
+   * `{messageID, snapshot?, files}`; staging again moves the boundary (P6). Never retried. 409
+   * `BusyError` while the session works, 404 for an unknown message.
+   */
+  async revertStage(sessionID: string, messageID: string, files = true): Promise<Json | undefined> {
+    const staged = dataOf(
+      await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/stage`, {
+        body: { messageID, files },
+      }),
+    );
+    return isRecord(staged) ? staged : undefined;
+  }
+
+  /**
+   * `DELETE /api/session/{sessionID}/revert` (SPEC-CHG-07, FR-CHG-05): puts the files of the
+   * staged revert back, over the user's edits to them (P7); 204, also with nothing staged. Never
+   * retried. 409 `BusyError` while the session works.
+   */
+  async revertClear(sessionID: string): Promise<void> {
+    await this.request('DELETE', `/api/session/${encodeURIComponent(sessionID)}/revert`);
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/revert/commit` (SPEC-CHG-07): drops the messages from the
+   * boundary on and keeps the files (P7); 204, also with nothing staged. Never retried. 409
+   * `BusyError` while the session works.
+   */
+  async revertCommit(sessionID: string): Promise<void> {
+    await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/revert/commit`);
+  }
+
+  /**
+   * `POST /api/session/{sessionID}/synthetic` `{text, resume?, delivery?}` (SPEC-CHG-05): a note
+   * for the model. With `resume: false` on an idle session it waits in the inbox and starts no
+   * turn; the next prompt's model request carries it once (P9). Answers the inbox item. Never
+   * retried. The text is user content: the API log names the route only.
+   */
+  async synthetic(sessionID: string, body: SyntheticBody): Promise<Json | undefined> {
+    const item = dataOf(
+      await this.request('POST', `/api/session/${encodeURIComponent(sessionID)}/synthetic`, {
+        body,
+      }),
+    );
+    return isRecord(item) ? item : undefined;
   }
 }
 

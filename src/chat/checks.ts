@@ -35,6 +35,9 @@
 //    rising number, a pick (`mentionPick`) names an entry of an answer by its key, for the chat
 //    editor's session (SPEC-CHAT-09, #169). What a query finds and what a pick adds, the host decides
 //    from what it offered itself (chat/mentions.ts); a pick never names a path.
+// 6. Diff: a query (`diffQuery`, SPEC-CHG-03) names a turn and a path that the review manager lists
+//    for the chat editor's session (`hasChange`), with a rising number; the host reads the patch
+//    from what OpenCode sent it, never from the path (review/manager.ts).
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
@@ -85,6 +88,7 @@ export type DropReason =
   | 'unknown-message'
   | 'unknown-request'
   | 'unknown-item'
+  | 'unknown-change'
   | 'command-not-allowed'
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
@@ -108,6 +112,11 @@ export interface SenderContext {
   hasForm?(sessionID: string, formID: string): boolean;
   /** Whether the message is queued in the chat editor's session (SPEC-CHAT-05). */
   hasQueued?(sessionID: string, inboxID: string): boolean;
+  /**
+   * Whether the review manager lists this change: the path in the changes of the session's turn
+   * (SPEC-CHG-02, the rule of #16 for every webview message).
+   */
+  hasChange?(sessionID: string, turn: string, path: string): boolean;
 }
 
 /** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
@@ -403,6 +412,22 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       return isSessionID(raw.sessionID) && isMentionSeq(raw.seq)
         ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq }
         : undefined;
+    // SPEC-CHG-03: a change's diff, by the turn and the path the host listed.
+    case 'diffQuery':
+      return isSessionID(raw.sessionID) &&
+        isId(raw.turn) &&
+        isPath(raw.path) &&
+        (raw.view === 'compact' || raw.view === 'whole') &&
+        isMentionSeq(raw.seq)
+        ? {
+            type: 'diffQuery',
+            sessionID: raw.sessionID,
+            turn: raw.turn,
+            path: raw.path,
+            view: raw.view,
+            seq: raw.seq,
+          }
+        : undefined;
     default:
       return undefined;
   }
@@ -539,6 +564,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
       return sender.exists(message.sessionID)
         ? { ok: true, message }
         : { ok: false, reason: 'unknown-session' };
+    case 'diffQuery':
+      if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
+      if (!sender.exists(message.sessionID)) return { ok: false, reason: 'unknown-session' };
+      return sender.hasChange?.(message.sessionID, message.turn, message.path) === true
+        ? { ok: true, message }
+        : { ok: false, reason: 'unknown-change' };
     case 'openLink':
       return externalUrl(message.url) === undefined
         ? { ok: false, reason: 'scheme-not-allowed' }

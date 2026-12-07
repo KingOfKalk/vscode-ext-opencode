@@ -1,0 +1,227 @@
+// SPEC-CHG-01, SPEC-CHG-11, decision 5 of #16: the review states in `vscodeExt.review` of the
+// session's metadata. Only accepted and discarded are kept, at most 2,000 entries (older turns then
+// count as accepted), every other key is kept, and a burst of states is one write.
+import { describe, expect, it } from 'vitest';
+import type { UpdateSessionBody } from '../../src/api/client';
+import type { Json } from '../../src/api/json';
+import { MetadataWriter } from '../../src/permissions/modes';
+import {
+  MAX_REVIEW_ENTRIES,
+  REVIEW_KEY,
+  type ReviewState,
+  ReviewStates,
+  reviewOf,
+  stateOf,
+  type TurnStates,
+  withStates,
+} from '../../src/review/states';
+
+const turn = (at: number, files: [string, ReviewState][]): TurnStates => ({
+  at,
+  files: new Map(files),
+});
+
+const paths = (count: number, prefix = 'f') =>
+  Array.from({ length: count }, (_, i) => `${prefix}${String(i)}.ts`);
+
+describe('reviewOf and stateOf', () => {
+  it('reads nothing from no metadata, another shape or malformed entries; unreviewed is the default', () => {
+    for (const metadata of [
+      undefined,
+      null,
+      {},
+      [],
+      { [REVIEW_KEY]: 'x' },
+      { [REVIEW_KEY]: { turns: [] } },
+      { [REVIEW_KEY]: { turns: { t1: { files: { 'a.ts': 'accepted' } } } } },
+      { [REVIEW_KEY]: { turns: { t1: { at: 1, files: { 'a.ts': 'rejected', '': 'accepted' } } } } },
+      JSON.parse(
+        `{"${REVIEW_KEY}": {"turns": {"__proto__": {"at": 1, "files": {"a.ts": "accepted"}}}}}`,
+      ),
+    ]) {
+      const review = reviewOf(metadata);
+      expect(Object.values(review.turns).flatMap((t) => Object.keys(t.files))).toEqual([]);
+      expect(stateOf(review, 't1', 'a.ts', 1)).toBe('unreviewed');
+    }
+  });
+
+  it('gives the entry, else accepted for a turn at or before acceptedBefore, else unreviewed', () => {
+    const review = reviewOf({
+      [REVIEW_KEY]: {
+        turns: { t2: { at: 20, files: { 'a.ts': 'discarded', 'b.ts': 'accepted' } } },
+        acceptedBefore: 10,
+      },
+    });
+    expect(stateOf(review, 't2', 'a.ts', undefined)).toBe('discarded');
+    expect(stateOf(review, 't2', 'b.ts', undefined)).toBe('accepted');
+    expect(stateOf(review, 't2', 'c.ts', undefined)).toBe('unreviewed');
+    expect(stateOf(review, 't1', 'c.ts', 10)).toBe('accepted');
+    expect(stateOf(review, 't1', 'c.ts', 5)).toBe('accepted');
+    expect(stateOf(review, 't3', 'c.ts', 11)).toBe('unreviewed');
+    expect(stateOf(review, 't3', 'c.ts', undefined)).toBe('unreviewed');
+  });
+});
+
+describe('withStates', () => {
+  it('writes accepted and discarded, removes an entry set back to unreviewed, and keeps every other key (other clients, the modes)', () => {
+    const metadata: Json = {
+      'vscodeExt.modes': { approval: 'unattended', review: 'perTask' },
+      'other.client': { nested: [1, 2, 3] },
+    };
+    const first = withStates(
+      metadata,
+      new Map([
+        [
+          't1',
+          turn(5, [
+            ['a.ts', 'accepted'],
+            ['b.ts', 'discarded'],
+          ]),
+        ],
+      ]),
+    );
+    expect(first).toEqual({
+      ...metadata,
+      [REVIEW_KEY]: {
+        turns: { t1: { at: 5, files: { 'a.ts': 'accepted', 'b.ts': 'discarded' } } },
+      },
+    });
+    const second = withStates(
+      first ?? {},
+      new Map([
+        [
+          't1',
+          turn(5, [
+            ['a.ts', 'unreviewed'],
+            ['b.ts', 'unreviewed'],
+          ]),
+        ],
+      ]),
+    );
+    expect(second).toEqual({ ...metadata, [REVIEW_KEY]: { turns: {} } });
+  });
+
+  it('writes nothing when nothing changes: no states, the same state, unreviewed for no entry', () => {
+    const metadata = { [REVIEW_KEY]: { turns: { t1: { at: 1, files: { 'a.ts': 'accepted' } } } } };
+    expect(withStates(metadata, new Map())).toBeUndefined();
+    expect(
+      withStates(metadata, new Map([['t1', turn(1, [['a.ts', 'accepted']])]])),
+    ).toBeUndefined();
+    expect(withStates({}, new Map([['t1', turn(1, [['a.ts', 'unreviewed']])]]))).toBeUndefined();
+  });
+
+  it('keeps at most 2,000 entries: three turns of 1,000 accepted files drop the oldest, which then counts as accepted', () => {
+    let metadata: Json = { other: true };
+    for (const [id, at] of [
+      ['t1', 10],
+      ['t2', 20],
+      ['t3', 30],
+    ] as const) {
+      metadata =
+        withStates(
+          metadata,
+          new Map([
+            [
+              id,
+              turn(
+                at,
+                paths(1000).map((path): [string, ReviewState] => [path, 'accepted']),
+              ),
+            ],
+          ]),
+        ) ?? metadata;
+    }
+    const review = reviewOf(metadata);
+    expect(Object.keys(review.turns)).toEqual(['t2', 't3']);
+    expect(review.acceptedBefore).toBe(10);
+    expect(stateOf(review, 't1', 'f0.ts', 10)).toBe('accepted');
+    expect(stateOf(review, 't4', 'f0.ts', 40)).toBe('unreviewed');
+    expect((metadata as { other?: unknown }).other).toBe(true);
+  });
+
+  it('a single turn of 2,500 files keeps its discarded entries only; the rest count as accepted', () => {
+    const files = paths(2500).map((path, i): [string, ReviewState] => [
+      path,
+      i % 1000 === 0 ? 'discarded' : 'accepted',
+    ]);
+    const written = withStates({}, new Map([['t1', turn(7, files)]]));
+    const review = reviewOf(written);
+    expect(review.turns.t1?.files).toEqual({
+      'f0.ts': 'discarded',
+      'f1000.ts': 'discarded',
+      'f2000.ts': 'discarded',
+    });
+    expect(review.acceptedBefore).toBe(7);
+    expect(stateOf(review, 't1', 'f1.ts', 7)).toBe('accepted');
+    expect(stateOf(review, 't1', 'f1000.ts', 7)).toBe('discarded');
+    const total = Object.values(review.turns).reduce((n, t) => n + Object.keys(t.files).length, 0);
+    expect(total).toBeLessThanOrEqual(MAX_REVIEW_ENTRIES);
+  });
+});
+
+/** A fake OpenCode for the writer: the session's metadata, and every write. */
+function fakeOpenCode(initial: Json) {
+  let metadata = initial;
+  const writes: Json[] = [];
+  const client = {
+    session: () => Promise.resolve({ id: 'ses_a', metadata } as Json),
+    updateSession: (_id: string, body: UpdateSessionBody) => {
+      metadata = body.metadata as Json;
+      writes.push(metadata);
+      return Promise.resolve();
+    },
+  };
+  return { client, writes, metadata: () => metadata };
+}
+
+describe('ReviewStates: one write per burst, through the MetadataWriter (SPEC-CHG-11)', () => {
+  it.each([1, 30, 1000])(
+    'the states of %i files set in one burst are one write, with the keys of other clients kept',
+    async (count) => {
+      const opencode = fakeOpenCode({
+        'other.client': { x: 1 },
+        'vscodeExt.modes': { approval: 'unattended' },
+      });
+      const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+      const sets = paths(count).map((path, i) =>
+        states.set('ses_a', 't1', 5, new Map([[path, i % 2 === 0 ? 'accepted' : 'discarded']])),
+      );
+      await Promise.all(sets);
+      expect(opencode.writes).toHaveLength(1);
+      const review = reviewOf(opencode.metadata());
+      expect(Object.keys(review.turns.t1?.files ?? {})).toHaveLength(count);
+      expect(opencode.metadata()).toMatchObject({
+        'other.client': { x: 1 },
+        'vscodeExt.modes': { approval: 'unattended' },
+      });
+    },
+  );
+
+  it('states set while a write runs go with the next write', async () => {
+    const opencode = fakeOpenCode({});
+    const states = new ReviewStates(new MetadataWriter(() => opencode.client));
+    const first = states.set('ses_a', 't1', 5, new Map([['a.ts', 'accepted']]));
+    await first;
+    const second = states.set('ses_a', 't1', 5, new Map([['b.ts', 'discarded']]));
+    await second;
+    expect(opencode.writes).toHaveLength(2);
+    expect(reviewOf(opencode.metadata()).turns.t1?.files).toEqual({
+      'a.ts': 'accepted',
+      'b.ts': 'discarded',
+    });
+  });
+
+  it('a write without a connection fails, and its states are not kept for later', async () => {
+    let connected = false;
+    const opencode = fakeOpenCode({});
+    const states = new ReviewStates(
+      new MetadataWriter(() => (connected ? opencode.client : undefined)),
+    );
+    await expect(states.set('ses_a', 't1', 5, new Map([['a.ts', 'accepted']]))).rejects.toThrow(
+      'Not connected',
+    );
+    connected = true;
+    await states.set('ses_a', 't1', 5, new Map([['b.ts', 'accepted']]));
+    expect(reviewOf(opencode.metadata()).turns.t1?.files).toEqual({ 'b.ts': 'accepted' });
+  });
+});

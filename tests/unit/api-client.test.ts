@@ -1,7 +1,7 @@
 // SPEC-API-01: the HTTP client, against a fake `fetch`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '../../src/api/client';
-import { OpenCodeError } from '../../src/api/errors';
+import { BusyError, OpenCodeError } from '../../src/api/errors';
 import { Logger } from '../../src/log/logger';
 
 interface Call {
@@ -469,6 +469,114 @@ describe('logging (SPEC-PLAT-04)', () => {
     await api.cancelForm('ses_1', 'frm_2', 'the secret reason');
     expect(lines[0]).toMatch(/^debug POST \/api\/session\/ses_1\/form\/frm_1\/reply 204 \d+ ms$/);
     expect(lines[1]).toMatch(/^debug DELETE \/api\/session\/ses_1\/form\/frm_2 204 \d+ ms$/);
+    expect(lines.join('\n')).not.toMatch(/secret/);
+  });
+});
+
+describe('the review routes (SPEC-CHG-01, -05, -07; #227)', () => {
+  it('GET …/diff: from, to and context in the query, the data as plain JSON; none without a body', async () => {
+    const entry = { file: 'a.ts', status: 'modified', additions: 1, deletions: 1, patch: '@@' };
+    const { api, calls } = client([
+      json(200, { data: [entry] }),
+      json(200, { data: [] }),
+      json(200, {}),
+    ]);
+    expect(await api.sessionDiff('ses 1', { from: 'msg_u1', context: 3 })).toEqual([entry]);
+    expect(await api.sessionDiff('ses_1', { from: 'msg_u1', to: 'msg_u3', context: 0 })).toEqual(
+      [],
+    );
+    expect(await api.sessionDiff('ses_1', {})).toEqual([]);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      'GET http://127.0.0.1:4000/api/session/ses%201/diff?from=msg_u1&context=3',
+      'GET http://127.0.0.1:4000/api/session/ses_1/diff?from=msg_u1&to=msg_u3&context=0',
+      'GET http://127.0.0.1:4000/api/session/ses_1/diff',
+    ]);
+  });
+
+  it('revert stage, clear and commit, and synthetic: their routes and bodies', async () => {
+    const revert = { messageID: 'msg_u2', snapshot: 's', files: [] };
+    const item = { id: 'msg_s', type: 'synthetic', delivery: 'steer' };
+    const { api, calls } = client([
+      json(200, { data: revert }),
+      json(204, undefined),
+      json(204, undefined),
+      json(200, { data: item }),
+      json(200, { data: revert }),
+    ]);
+    expect(await api.revertStage('ses_1', 'msg_u2')).toEqual(revert);
+    await api.revertClear('ses_1');
+    await api.revertCommit('ses_1');
+    expect(await api.synthetic('ses_1', { text: 'note', resume: false })).toEqual(item);
+    await api.revertStage('ses_1', 'msg_u2', false);
+    expect(
+      calls.map((call) => [call.method, call.url.slice('http://127.0.0.1:4000'.length), call.body]),
+    ).toEqual([
+      [
+        'POST',
+        '/api/session/ses_1/revert/stage',
+        JSON.stringify({ messageID: 'msg_u2', files: true }),
+      ],
+      ['DELETE', '/api/session/ses_1/revert', undefined],
+      ['POST', '/api/session/ses_1/revert/commit', undefined],
+      ['POST', '/api/session/ses_1/synthetic', JSON.stringify({ text: 'note', resume: false })],
+      [
+        'POST',
+        '/api/session/ses_1/revert/stage',
+        JSON.stringify({ messageID: 'msg_u2', files: false }),
+      ],
+    ]);
+  });
+
+  it('SessionBusyError (409) is a typed BusyError with the session, still an OpenCodeError; never retried', async () => {
+    const body = { _tag: 'SessionBusyError', sessionID: 'ses_1', message: 'Session is busy' };
+    const { api, calls } = client([json(409, body), json(409, { _tag: 'SessionBusyError' })]);
+    const error = await api.revertStage('ses_1', 'msg_u2').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BusyError);
+    expect(error).toBeInstanceOf(OpenCodeError);
+    expect(error).toMatchObject({
+      status: 409,
+      type: 'SessionBusyError',
+      sessionID: 'ses_1',
+      raw: body,
+    });
+    const bare = await api.revertClear('ses_1').catch((e: unknown) => e);
+    expect(bare).toBeInstanceOf(BusyError);
+    expect((bare as BusyError).sessionID).toBeUndefined();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a 409 of another type, and a SessionBusyError with another status, are no BusyError', async () => {
+    const { api } = client([
+      json(409, { _tag: 'FormAlreadySettledError', message: 'settled' }),
+      json(500, { _tag: 'SessionBusyError', message: 'odd' }),
+    ]);
+    const settled = await api.revertCommit('ses_1').catch((e: unknown) => e);
+    expect(settled).toBeInstanceOf(OpenCodeError);
+    expect(settled).not.toBeInstanceOf(BusyError);
+    const odd = await api.revertCommit('ses_1').catch((e: unknown) => e);
+    expect(odd).not.toBeInstanceOf(BusyError);
+  });
+
+  it('logs the route only: no query, no patch, no synthetic text', async () => {
+    const lines: string[] = [];
+    const logger = new Logger({
+      trace: (m) => lines.push(`trace ${m}`),
+      debug: (m) => lines.push(`debug ${m}`),
+      info: (m) => lines.push(`info ${m}`),
+      warn: (m) => lines.push(`warn ${m}`),
+      error: (m) => lines.push(`error ${m}`),
+    });
+    const { api } = client(
+      [
+        json(200, { data: [{ file: 'secret.ts', patch: '+the secret line' }] }),
+        json(200, { data: {} }),
+      ],
+      { log: logger },
+    );
+    await api.sessionDiff('ses_1', { from: 'msg_secret', context: 3 });
+    await api.synthetic('ses_1', { text: 'the secret note', resume: false });
+    expect(lines[0]).toMatch(/^debug GET \/api\/session\/ses_1\/diff 200 \d+ ms$/);
+    expect(lines[1]).toMatch(/^debug POST \/api\/session\/ses_1\/synthetic 200 \d+ ms$/);
     expect(lines.join('\n')).not.toMatch(/secret/);
   });
 });

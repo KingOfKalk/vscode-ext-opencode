@@ -52,6 +52,74 @@ export interface SessionRecord {
   archived: boolean;
   metadata: Json;
   time: { created: number; updated: number; busy?: number; idle?: number };
+  /**
+   * The staged revert (`Session.Info.revert`, `session.revert.staged`; SPEC-CHG-07): until it is
+   * cleared or committed. Survives an instance restart (2.4.1–2.4.3, `probes-review` P7). Never
+   * set means none.
+   */
+  revert?: SessionRevert;
+}
+
+/** One file of a turn diff or of a revert (`FileDiff.Info`, SPEC-CHG-01). */
+export interface FileDiff {
+  /** Relative to the Git root, not to the session folder (`probes-review` P1, P5). */
+  file: string;
+  status: 'added' | 'deleted' | 'modified';
+  additions: number;
+  deletions: number;
+  /** A git patch; `""` for a binary file, a header without a hunk for one past the 10 MB cap. */
+  patch: string;
+}
+
+/**
+ * A staged revert (`Session.Revert`): the boundary message, the snapshot before the first stage
+ * (none without snapshots) and the patches of the revert itself (`probes-review` P6).
+ */
+export interface SessionRevert {
+  messageID: string;
+  partID?: string;
+  snapshot?: string;
+  files: FileDiff[];
+}
+
+/** A revert keeps at most this many files; a turn of a shell call can change 1,000 and more. */
+export const MAX_REVERT_FILES = 10_000;
+
+/** A `FileDiff.Info` read leniently; undefined without a `file`. */
+export function parseFileDiff(raw: Json): FileDiff | undefined {
+  const file = str(raw.file);
+  if (file === undefined || file === '') return undefined;
+  const status = raw.status === 'added' || raw.status === 'deleted' ? raw.status : 'modified';
+  const count = (value: unknown) => {
+    const n = num(value);
+    return n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  };
+  return {
+    file,
+    status,
+    additions: count(raw.additions),
+    deletions: count(raw.deletions),
+    patch: str(raw.patch) ?? '',
+  };
+}
+
+/** A `Session.Revert` read leniently; undefined without a `messageID`. */
+export function parseRevert(raw: unknown): SessionRevert | undefined {
+  if (!isRecord(raw)) return undefined;
+  const messageID = str(raw.messageID);
+  if (messageID === undefined) return undefined;
+  const revert: SessionRevert = {
+    messageID,
+    files: records(raw.files)
+      .slice(0, MAX_REVERT_FILES)
+      .map(parseFileDiff)
+      .filter((file): file is FileDiff => file !== undefined),
+  };
+  const partID = str(raw.partID);
+  if (partID !== undefined) revert.partID = partID;
+  const snapshot = str(raw.snapshot);
+  if (snapshot !== undefined) revert.snapshot = snapshot;
+  return revert;
 }
 
 /** `streaming` while deltas arrive, `done` once the part ended, `incomplete` if the instance ended first (SPEC-API-09). */
@@ -126,8 +194,17 @@ export interface AssistantMessage {
   finish?: string;
   tokens?: Tokens;
   cost?: number;
-  /** Files changed by the step (`step.ended.files`), relative paths. */
+  /**
+   * Files changed by the step (`step.ended.files`, or `snapshot.files` of the durable record),
+   * relative to the Git root.
+   */
   files?: string[];
+  /**
+   * Whether the step has a snapshot (`step.ended.snapshot`, `snapshot` of the record): false in a
+   * folder without Git or with `snapshots: false`, where no diff and no revert work (F4,
+   * `probes-review` P5). Never set means not known (the step has not ended).
+   */
+  snapshot?: boolean;
   error?: { type: string; message: string };
   /**
    * The step failed with a context overflow (OS-3, SPEC-CHAT-16): `provider.invalid-request` after
@@ -400,6 +477,8 @@ export function parseSession(raw: Json): SessionRecord | undefined {
   if (busy !== undefined) record.time.busy = busy;
   const idle = num(time.idle);
   if (idle !== undefined) record.time.idle = idle;
+  const revert = parseRevert(raw.revert);
+  if (revert) record.revert = revert;
   return record;
 }
 
@@ -450,6 +529,13 @@ function parseAssistant(id: string, raw: Json, time: Json): AssistantMessage {
   if (cost !== undefined) message.cost = cost;
   const error = errorOf(raw.error);
   if (error) message.error = error;
+  // The files of the step and whether it has a snapshot, as `step.ended` says (SPEC-CHG-01, F4).
+  if (isRecord(raw.snapshot)) {
+    message.snapshot = true;
+    if (Array.isArray(raw.snapshot.files)) message.files = stringList(raw.snapshot.files);
+  } else if (message.complete) {
+    message.snapshot = false;
+  }
   const ordinals = { text: 0, reasoning: 0 };
   const content = records(raw.content);
   content.forEach((part, index) => {
@@ -635,4 +721,68 @@ export function modelLimits(models: readonly Json[]): Map<string, number> {
     limits.set(modelKey({ id, providerID: str(model.providerID) ?? '' }), limit);
   }
   return limits;
+}
+
+/**
+ * One turn of a history (SPEC-CHG-01): the work on the first user message after the session was
+ * idle, with the prompts steered into it and the steps until the next `idle` record. A synthetic
+ * message on an idle session (a subagent's result) starts a turn too, which no diff names
+ * (`synthetic`, `probes-review` P4); a user message after it starts a turn of its own.
+ */
+export interface HistoryTurn {
+  /** The ID of the user message that started it (the synthetic one's for a synthetic turn). */
+  id: string;
+  synthetic?: true;
+  /** When it started: the time of that message. */
+  at: number;
+  /** The IDs of its user and assistant messages, in order. */
+  messages: string[];
+  /** The changed paths its steps name (`snapshot.files`, `step.ended.files`), each once. */
+  files: string[];
+  /** It reached its `idle` record. */
+  ended: boolean;
+}
+
+/**
+ * The turns of a history, oldest first (messages oldest first). Messages before the first turn
+ * belong to none.
+ */
+export function turnsOf(messages: readonly Message[]): HistoryTurn[] {
+  const turns: HistoryTurn[] = [];
+  const seen = new Map<HistoryTurn, Set<string>>();
+  let current: HistoryTurn | undefined;
+  const start = (message: Message, synthetic: boolean): HistoryTurn => {
+    const turn: HistoryTurn = {
+      id: message.id,
+      at: message.time.created,
+      messages: [],
+      files: [],
+      ended: false,
+    };
+    if (synthetic) turn.synthetic = true;
+    turns.push(turn);
+    seen.set(turn, new Set());
+    return turn;
+  };
+  for (const message of messages) {
+    if (message.kind === 'user') {
+      if (!current || current.synthetic) current = start(message, false);
+      current.messages.push(message.id);
+    } else if (message.kind === 'assistant') {
+      if (!current) continue;
+      current.messages.push(message.id);
+      const files = seen.get(current) ?? new Set<string>();
+      for (const file of message.files ?? []) {
+        if (files.has(file)) continue;
+        files.add(file);
+        current.files.push(file);
+      }
+    } else if (message.type === 'synthetic') {
+      current ??= start(message, true);
+    } else if (message.type === 'idle' && current) {
+      current.ended = true;
+      current = undefined;
+    }
+  }
+  return turns;
 }

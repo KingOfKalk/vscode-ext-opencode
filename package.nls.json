@@ -6,6 +6,7 @@
   "command.instance.retry.title": "Retry Starting the Server",
   "command.auth.login.title": "Log In to a Model Provider",
   "config.binaryPath.markdownDescription": "Path to the `opencode` binary. Leave empty to use `opencode` from `PATH`. Set it in your user or remote settings; workspace settings cannot change it.\n\nThe extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.",
+  "config.diff.maxTextSizeKB.markdownDescription": "Largest changed file, in KB, that the change lists show as a text diff (1 to 10,240). A larger file is listed with its kind and size only, like a binary file.",
   "command.session.new.title": "New Session",
   "command.session.open.title": "Open Session",
   "command.guide.open.title": "Open User Guide",

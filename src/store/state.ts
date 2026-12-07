@@ -37,7 +37,71 @@ export type ChangeKind =
   /** The commands of OpenCode changed (`command.updated`): the slash commands read them again (SPEC-CHAT-08). */
   | 'commands'
   /** The context limits of the models changed (`SessionStore.setModelLimits`, SPEC-CHAT-14). */
-  | 'models';
+  | 'models'
+  /**
+   * The review index of a session changed (F5, SPEC-CHG-01): a turn started or ended, or a step
+   * named changed files. The review manager fetches the turn's diff.
+   */
+  | 'changes'
+  /** OpenCode reported changed files (`filesystem.changed`, `StoreChange.filesystem`). */
+  | 'filesystem';
+
+/**
+ * A file OpenCode saw change (`filesystem.changed`, SPEC-CHG-08): only for files watched with
+ * `fs/watch` (2.4.1–2.4.3, `probes-review` P10). `file` is absolute.
+ */
+export interface FilesystemChange {
+  file: string;
+  event: 'add' | 'change' | 'unlink';
+}
+
+/**
+ * One turn of a session in the review index (F5, SPEC-CHG-01): the work on one user message, from
+ * its delivery to the end of the session's execution, with the paths its steps changed. The index
+ * covers every session, also those without a chat editor, from the events since the extension
+ * connected.
+ */
+export interface IndexedTurn {
+  /**
+   * The ID of the user message that started it, which `GET …/diff?from=` takes; `UNKNOWN_TURN`
+   * while the extension has not seen that message (it connected in the middle of the turn).
+   */
+  id: string;
+  /**
+   * Started by a synthetic message (a subagent's result) on an idle session: no diff names such a
+   * turn, `from` takes user messages only (`probes-review` P4).
+   */
+  synthetic?: true;
+  /** When it started (epoch ms). */
+  at: number;
+  /** The turn still runs: the session's execution has not ended. */
+  open: boolean;
+  /** The paths its steps changed (`step.ended.files`), relative to the Git root, at most `MAX_INDEXED_PATHS`. */
+  paths: Set<string>;
+  /** How many more paths it changed past the cap. */
+  more: number;
+  /** Its steps (assistant message IDs), at most `MAX_INDEXED_STEPS`, for a revert's boundary. */
+  steps: Set<string>;
+}
+
+/** The review index of one session: its turns, oldest first. */
+export interface ReviewIndex {
+  turns: Map<string, IndexedTurn>;
+  /** The turn that runs or ran last, until the session's execution ends. */
+  current?: IndexedTurn;
+  /** Whether the last step that ended had a snapshot (F4); never set means no step ended yet. */
+  snapshots?: boolean;
+}
+
+/** The ID of a turn whose user message the extension did not see (`IndexedTurn.id`). */
+export const UNKNOWN_TURN = '';
+
+/** The index keeps this many turns per session; the oldest go first. */
+export const MAX_INDEXED_TURNS = 500;
+/** A turn of the index keeps this many paths; `IndexedTurn.more` counts the rest. */
+export const MAX_INDEXED_PATHS = 2_000;
+/** A turn of the index keeps this many step IDs. */
+export const MAX_INDEXED_STEPS = 1_000;
 
 /** What changed, for the views: a batch of changes is reported once. */
 export interface StoreChange {
@@ -59,6 +123,8 @@ export interface StoreChange {
    * broker tells its own answers from the others' (SPEC-PERM-05, -08).
    */
   settledForms: readonly SettledForm[];
+  /** The files OpenCode reported changed (`filesystem.changed`), in order; empty for none. */
+  filesystem: readonly FilesystemChange[];
 }
 
 /** Who asked: a permission request or a form, with the tool call that asked, if known. */
@@ -206,6 +272,12 @@ export class StoreState {
    * `withdraw`), and a message no pending request names goes at the next change (`pruneCalls`).
    */
   readonly calls = new Map<string, Map<string, ToolPart>>();
+  /**
+   * The review index of every session (F5, SPEC-CHG-01): its turns and the paths their steps
+   * changed. From the events, so a resync keeps it; a deleted session takes it along.
+   */
+  readonly review = new Map<string, ReviewIndex>();
+  private filesystem: FilesystemChange[] = [];
 
   touch(kind: ChangeKind, sessionID?: string): void {
     this.kinds.add(kind);
@@ -345,6 +417,7 @@ export class StoreState {
       withdrawn: this.withdrawn,
       settled: this.settled,
       settledForms: this.settledForms,
+      filesystem: this.filesystem,
     };
     this.kinds = new Set();
     this.touched = new Set();
@@ -352,7 +425,184 @@ export class StoreState {
     this.withdrawn = { permissions: [], forms: [] };
     this.settled = [];
     this.settledForms = [];
+    this.filesystem = [];
     return change;
+  }
+
+  /** A file OpenCode saw change (`filesystem.changed`): reported with the next change. */
+  fileChanged(change: FilesystemChange): void {
+    this.filesystem.push(change);
+    this.touch('filesystem');
+  }
+
+  /** The review index of a session, created if missing. */
+  reviewIndex(sessionID: string): ReviewIndex {
+    let index = this.review.get(sessionID);
+    if (!index) {
+      index = { turns: new Map() };
+      this.review.set(sessionID, index);
+    }
+    return index;
+  }
+
+  /**
+   * A message was delivered (`session.inbox.delivered`, SPEC-CHG-01): a user message starts a turn
+   * unless one runs (a prompt steered into a running turn belongs to it, `probes-review` P3), and
+   * so does a synthetic message on an idle session (a subagent's result, P4), as a turn no diff
+   * names. A user message also starts a turn after a synthetic one: `from` takes the first user
+   * message after the session was idle. A type the store does not know counts as a user message.
+   */
+  deliver(sessionID: string, messageID: string, synthetic: boolean, at: number): void {
+    const index = this.reviewIndex(sessionID);
+    const current = index.current;
+    if (current && (synthetic || !current.synthetic)) {
+      // Steered into the running turn. A turn of a message the extension missed gets its ID now.
+      if (current.id === UNKNOWN_TURN && !synthetic) this.rename(sessionID, current, messageID);
+      return;
+    }
+    // The steps of a synthetic turn's execution after this message are the user turn's.
+    if (current) current.open = false;
+    // A turn of the same ID (a replayed event) goes on with what it has.
+    const turn: IndexedTurn = index.turns.get(messageID) ?? {
+      id: messageID,
+      at,
+      open: true,
+      paths: new Set(),
+      more: 0,
+      steps: new Set(),
+    };
+    turn.open = true;
+    if (synthetic) turn.synthetic = true;
+    index.turns.set(messageID, turn);
+    index.current = turn;
+    while (index.turns.size > MAX_INDEXED_TURNS) {
+      const oldest = index.turns.keys().next().value;
+      if (oldest === undefined) break;
+      index.turns.delete(oldest);
+    }
+    this.touch('changes', sessionID);
+  }
+
+  /** The session's execution ended (SPEC-CHG-01): its turn ends with it. */
+  endTurn(sessionID: string): void {
+    const index = this.review.get(sessionID);
+    const current = index?.current;
+    if (!index || !current) return;
+    current.open = false;
+    delete index.current;
+    this.touch('changes', sessionID);
+  }
+
+  /**
+   * A step ended (`session.step.ended`): its changed files go to the session's current turn, and
+   * whether it had a snapshot (F4). Without a current turn (the extension connected in the middle
+   * of one), the files go to a turn of `UNKNOWN_TURN`, which the review manager names later
+   * (`nameTurn`).
+   */
+  indexStep(
+    sessionID: string,
+    stepID: string,
+    files: readonly string[],
+    snapshot: boolean,
+    at: number,
+  ): void {
+    const index = this.reviewIndex(sessionID);
+    const changed = index.snapshots !== snapshot;
+    index.snapshots = snapshot;
+    let turn = index.current;
+    if (!turn) {
+      if (files.length === 0) {
+        if (changed) this.touch('changes', sessionID);
+        return;
+      }
+      turn = index.turns.get(UNKNOWN_TURN);
+      if (!turn) {
+        turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
+        index.turns.set(UNKNOWN_TURN, turn);
+      }
+      index.current = turn;
+    }
+    if (turn.steps.size < MAX_INDEXED_STEPS) turn.steps.add(stepID);
+    for (const file of files) {
+      if (turn.paths.has(file)) continue;
+      if (turn.paths.size >= MAX_INDEXED_PATHS) turn.more++;
+      else turn.paths.add(file);
+    }
+    // A step without files changes nothing the review manager reads; one with files does, also
+    // when it changed a file again that an earlier step changed.
+    if (files.length > 0 || changed) this.touch('changes', sessionID);
+  }
+
+  /**
+   * Names the turn the extension saw only in the middle (`UNKNOWN_TURN`): the review manager read
+   * the user message that started it. A turn of that ID already there takes its paths.
+   */
+  nameTurn(sessionID: string, id: string): void {
+    const turn = this.review.get(sessionID)?.turns.get(UNKNOWN_TURN);
+    if (!turn || id === UNKNOWN_TURN) return;
+    this.rename(sessionID, turn, id);
+  }
+
+  private rename(sessionID: string, turn: IndexedTurn, id: string): void {
+    const index = this.reviewIndex(sessionID);
+    const existing = index.turns.get(id);
+    index.turns.delete(turn.id);
+    if (existing && existing !== turn) {
+      for (const path of turn.paths) {
+        if (existing.paths.size < MAX_INDEXED_PATHS) existing.paths.add(path);
+        else if (!existing.paths.has(path)) existing.more++;
+      }
+      existing.more += turn.more;
+      for (const step of turn.steps) {
+        if (existing.steps.size < MAX_INDEXED_STEPS) existing.steps.add(step);
+      }
+      existing.open ||= turn.open;
+      if (index.current === turn) index.current = existing;
+    } else {
+      turn.id = id;
+      index.turns.set(id, turn);
+    }
+    this.touch('changes', sessionID);
+  }
+
+  /**
+   * A revert was committed (SPEC-CHG-07): OpenCode dropped the messages from `to` on
+   * (`probes-review` P7), and so does a session's history here. A history that does not have `to`
+   * (an older page that is not loaded, a missed event) is read again (`stale`).
+   */
+  dropMessagesFrom(sessionID: string, to: string): void {
+    const log = this.messages.get(sessionID);
+    if (!log) return;
+    const messages = log.list();
+    const start = messages.findIndex((message) => message.id === to);
+    if (start < 0) {
+      if (this.isOpen(sessionID)) this.stale.add(sessionID);
+      return;
+    }
+    for (const message of messages.slice(start)) log.remove(message.id);
+    this.touch('messages', sessionID);
+  }
+
+  /**
+   * A revert was committed (`session.revert.committed {to}`, SPEC-CHG-07): OpenCode dropped the
+   * messages from `to` on (`probes-review` P7), so their turns go from the index too: the turn `to`
+   * started and every later one, or, for a step as the boundary, every turn after the step's.
+   */
+  dropTurnsFrom(sessionID: string, to: string): void {
+    const index = this.review.get(sessionID);
+    if (!index) return;
+    const turns = [...index.turns.values()];
+    let start = turns.findIndex((turn) => turn.id === to);
+    if (start < 0) {
+      const holder = turns.findIndex((turn) => turn.steps.has(to));
+      if (holder < 0) return;
+      start = holder + 1;
+    }
+    for (const turn of turns.slice(start)) {
+      index.turns.delete(turn.id);
+      if (index.current === turn) delete index.current;
+    }
+    this.touch('changes', sessionID);
   }
 
   messageLog(sessionID: string): MessageLog {
@@ -437,6 +687,7 @@ export class StoreState {
     this.compactions.delete(sessionID);
     this.compacted.delete(sessionID);
     this.compacting.delete(sessionID);
+    if (this.review.delete(sessionID)) this.touch('changes', sessionID);
     for (const [id, request] of this.permissions) {
       if (request.sessionID === sessionID) this.permissions.delete(id);
     }

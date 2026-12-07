@@ -1,0 +1,216 @@
+// The review manager, the revert state of the store and the review routes of the client
+// (SPEC-CHG-01, SPEC-CHG-02 data, SPEC-API-03; FR-CHG-01, FR-CHG-18) against the released OpenCode
+// binaries and the mock LLM: the extension's own stack (stack.ts) with a real turn that changes
+// files. OpenCode's snapshots run `git` and need a Git repository, so these tests need `git` on
+// PATH and start OpenCode in a fresh repository; one test starts it without one (no snapshots).
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { BusyError } from '../../src/api/errors';
+import { MetadataWriter } from '../../src/permissions/modes';
+import { ReviewManager } from '../../src/review/manager';
+import { REVIEW_KEY, ReviewStates } from '../../src/review/states';
+import { cleanUp, type Sandbox } from './harness';
+import { afterTool, both, fromUser, notAfterTool, type ToolCall } from './mock-llm';
+import { closeStacks, connect, idle, lastAssistant, newSession, type Setup, until } from './stack';
+import { TARGETS } from './versions';
+
+beforeAll(() => {
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore' });
+  } catch {
+    throw new Error('the review contract tests need git on PATH: OpenCode snapshots run git');
+  }
+});
+
+afterEach(async () => {
+  await closeStacks();
+  await cleanUp();
+});
+
+/** Runs git in `cwd` as a fixed author, without the user's or system's config. */
+function git(cwd: string, ...args: string[]): void {
+  execFileSync(
+    'git',
+    ['-c', 'user.name=Contract', '-c', 'user.email=contract@example.invalid', ...args],
+    {
+      cwd,
+      stdio: 'ignore',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    },
+  );
+}
+
+/** A Git repository in the workspace folder with `a.txt` committed. */
+function repo(sandbox: Sandbox): void {
+  git(sandbox.work, 'init', '-q', '-b', 'main');
+  writeFileSync(join(sandbox.work, 'a.txt'), 'alpha\n');
+  git(sandbox.work, 'add', '-A');
+  git(sandbox.work, 'commit', '-qm', 'init');
+}
+
+/** The model calls `calls` on `marker`, then answers "Done." after the tool results. */
+function toolTurn(setup: Setup, marker: string, calls: ToolCall[]): void {
+  setup.mock.script(
+    { kind: 'tools', when: both(fromUser(marker), notAfterTool), calls },
+    { kind: 'text', when: both(fromUser(marker), afterTool), text: 'Done.' },
+  );
+}
+
+/**
+ * Whether the turn of the user message `turn` ended: the index has it, closed, and the session is
+ * idle (idle alone may still be the previous turn's).
+ */
+const ended = (setup: Setup, id: string, turn: string) => () =>
+  setup.store.reviewTurn(id, turn)?.open === false && idle(setup, id)();
+
+/** Sends a prompt; the user message ID (the turn). */
+async function start(setup: Setup, id: string, text: string): Promise<string> {
+  const item = await setup.connection.client?.prompt(id, { text });
+  const turn = (item as { id?: unknown } | undefined)?.id;
+  if (typeof turn !== 'string') throw new Error('no user message');
+  return turn;
+}
+
+/** Sends a prompt and waits until its turn ended; the user message ID (the turn). */
+async function send(setup: Setup, id: string, text: string): Promise<string> {
+  const turn = await start(setup, id, text);
+  await until('the turn ended', ended(setup, id, turn));
+  return turn;
+}
+
+function managerOf(setup: Setup): ReviewManager {
+  const client = () =>
+    setup.connection.state === 'connected' ? setup.connection.client : undefined;
+  const manager = new ReviewManager({
+    store: setup.store,
+    client,
+    log: { debug: () => {}, warn: (message) => setup.lines.push(`warn ${message}`) },
+    maxTextBytes: () => 512 * 1024,
+    states: new ReviewStates(new MetadataWriter(client)),
+  });
+  return manager;
+}
+
+describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, version }) => {
+  it('lists the files of a turn, gives their diffs and states, and drops the turn with a committed revert (SPEC-CHG-01, SPEC-CHG-02, FR-CHG-01, FR-CHG-18)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, connection } = setup;
+    const manager = managerOf(setup);
+    try {
+      const id = await newSession(setup);
+      setup.store.registerOpenSessions(() => [id]);
+      toolTurn(setup, 'EDIT', [
+        { name: 'write', args: { path: 'new.txt', content: 'new\n' } },
+        { name: 'edit', args: { path: 'a.txt', oldString: 'alpha', newString: 'beta' } },
+      ]);
+      const turn = await send(setup, id, 'EDIT two files');
+
+      // The store's index: the turn of the user message, ended, with the paths of its steps.
+      const indexed = store.reviewTurn(id, turn);
+      expect(indexed).toMatchObject({ id: turn, open: false });
+      expect(indexed?.paths.size).toBe(2);
+      expect(store.snapshots(id)).toBe(true);
+      expect(lastAssistant(setup, id).snapshot).toBe(true);
+
+      // A root session is read eagerly: compact, then the whole files once the turn ended.
+      await until('the turn is final', () => manager.changes(id, turn)?.final === true);
+      expect(manager.changes(id, turn)).toMatchObject({
+        state: 'ready',
+        changes: [
+          { path: 'a.txt', kind: 'modified', added: 1, removed: 1, binary: false, size: 5 },
+          { path: 'new.txt', kind: 'added', added: 1, removed: 0, binary: false, size: 4 },
+        ],
+      });
+      expect(manager.viewChanges(id, turn)).toEqual({
+        turn,
+        state: 'ready',
+        files: [
+          { path: 'a.txt', kind: 'modified', added: 1, removed: 1, size: 5, state: 'unreviewed' },
+          { path: 'new.txt', kind: 'added', added: 1, removed: 0, size: 4, state: 'unreviewed' },
+        ],
+      });
+      const compact = await manager.diff(id, turn, 'a.txt', 'compact');
+      expect(compact?.patch).toContain('-alpha');
+      expect(compact?.patch).toContain('+beta');
+      expect((await manager.diff(id, turn, 'new.txt', 'whole'))?.patch).toContain('+new');
+      // Only the changes it lists: no path of the webview is read.
+      expect(manager.hasChange(id, turn, 'b.txt')).toBe(false);
+      expect(await manager.diff(id, turn, '../outside.txt', 'whole')).toBeUndefined();
+
+      // The review state goes to the session's metadata and comes back with its event.
+      await manager.setStates(id, turn, new Map([['a.txt', 'accepted']]));
+      await until('the state is back', () => manager.stateOf(id, turn, 'a.txt') === 'accepted');
+      expect(store.session(id)?.metadata).toMatchObject({
+        [REVIEW_KEY]: { turns: { [turn]: { files: { 'a.txt': 'accepted' } } } },
+      });
+      expect(manager.stateOf(id, turn, 'new.txt')).toBe('unreviewed');
+
+      // Stage: the files go back, the store has the revert; commit drops it, the messages and
+      // the turn of the index.
+      const client = connection.client;
+      if (!client) throw new Error('not connected');
+      await client.revertStage(id, turn);
+      await until('the store has the revert', () => store.session(id)?.revert !== undefined);
+      expect(store.session(id)?.revert?.messageID).toBe(turn);
+      expect(readFileSync(join(setup.sandbox.work, 'a.txt'), 'utf8')).toBe('alpha\n');
+      expect(existsSync(join(setup.sandbox.work, 'new.txt'))).toBe(false);
+      await client.revertCommit(id);
+      await until('the revert is committed', () => store.session(id)?.revert === undefined);
+      await until('the messages are gone', () => store.messages(id).length === 0);
+      expect(store.reviewTurn(id, turn)).toBeUndefined();
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('a revert while the session works is a BusyError (409 SessionBusyError); afterwards it is taken (SPEC-CHG-07, probes-review P6)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, connection } = setup;
+    const id = await newSession(setup);
+    const first = await send(setup, id, 'FIRST');
+    const flag = join(setup.sandbox.root, 'go.flag');
+    toolTurn(setup, 'BLOCK', [
+      {
+        name: 'shell',
+        args: { command: `echo run > run.txt && while [ ! -f ${flag} ]; do sleep 0.1; done` },
+      },
+    ]);
+    const client = connection.client;
+    if (!client) throw new Error('not connected');
+    const blocked = await start(setup, id, 'BLOCK');
+    await until('the shell call runs', () => existsSync(join(setup.sandbox.work, 'run.txt')));
+    expect(store.reviewTurn(id, blocked)?.open).toBe(true);
+    const busy = await client.revertStage(id, first).catch((error: unknown) => error);
+    expect(busy).toBeInstanceOf(BusyError);
+    expect(busy).toMatchObject({ status: 409, type: 'SessionBusyError' });
+    writeFileSync(flag, '');
+    await until('the turn ended', ended(setup, id, blocked));
+    await client.revertStage(id, first);
+    await until('the store has the revert', () => store.session(id)?.revert !== undefined);
+    await client.revertClear(id);
+    await until('the revert is cleared', () => store.session(id)?.revert === undefined);
+  });
+
+  it('without a Git repository there are no snapshots: the turn is snapshotsOff (SPEC-CHG-01, probes-review P5)', async () => {
+    const setup = await connect(binary, version);
+    const manager = managerOf(setup);
+    try {
+      const id = await newSession(setup);
+      setup.store.registerOpenSessions(() => [id]);
+      toolTurn(setup, 'WRITE', [{ name: 'write', args: { path: 'new.txt', content: 'new\n' } }]);
+      const turn = await send(setup, id, 'WRITE a file');
+      expect(lastAssistant(setup, id).snapshot).toBe(false);
+      expect(setup.store.snapshots(id)).toBe(false);
+      await until('the turn is read', () => manager.changes(id, turn)?.reading === false);
+      await until(
+        'the turn is snapshotsOff',
+        () => manager.changes(id, turn)?.state === 'snapshotsOff',
+      );
+      expect(manager.viewChanges(id, turn)).toEqual({ turn, state: 'snapshotsOff', files: [] });
+    } finally {
+      manager.dispose();
+    }
+  });
+});

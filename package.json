@@ -377,6 +377,13 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "%config.binaryPath.markdownDescription%"
+        },
+        "opencode.diff.maxTextSizeKB": {
+          "type": "integer",
+          "default": 512,
+          "minimum": 1,
+          "maximum": 10240,
+          "markdownDescription": "%config.diff.maxTextSizeKB.markdownDescription%"
         }
       }
     },

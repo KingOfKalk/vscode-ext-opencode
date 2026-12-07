@@ -37,13 +37,15 @@ import {
   type Asker,
   callKey,
   type Flag,
+  type IndexedTurn,
   type MessageLog,
   noteKey,
   StoreState,
   type StoreChange,
 } from './state';
 
-export type { Asker, ChangeKind, Flag, StoreChange } from './state';
+export type { Asker, ChangeKind, FilesystemChange, Flag, IndexedTurn, StoreChange } from './state';
+export { UNKNOWN_TURN } from './state';
 export type { RetryInfo } from './model';
 
 /**
@@ -337,6 +339,50 @@ export class SessionStore {
     return this.state.compacting.has(sessionID);
   }
 
+  /**
+   * The turns of a session in the review index (F5, SPEC-CHG-01), oldest first: those the events
+   * since the extension connected named, with the paths their steps changed. Live objects: read
+   * them, do not change them.
+   */
+  reviewTurns(sessionID: string): readonly IndexedTurn[] {
+    return [...(this.state.review.get(sessionID)?.turns.values() ?? [])];
+  }
+
+  /** A turn of the review index, by the ID of the user message that started it. */
+  reviewTurn(sessionID: string, turnID: string): IndexedTurn | undefined {
+    return this.state.review.get(sessionID)?.turns.get(turnID);
+  }
+
+  /** The turn of the session that runs now, if any (SPEC-CHG-01). */
+  runningTurn(sessionID: string): IndexedTurn | undefined {
+    return this.state.review.get(sessionID)?.current;
+  }
+
+  /**
+   * Whether the session's steps have snapshots (F4, `probes-review` P5): the last step that ended
+   * says so, else the last ended step of its history; undefined if none is known. Without them no
+   * diff and no revert work (`snapshotsOff`).
+   */
+  snapshots(sessionID: string): boolean | undefined {
+    const live = this.state.review.get(sessionID)?.snapshots;
+    if (live !== undefined) return live;
+    const steps = this.messages(sessionID);
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const step = steps[i];
+      if (step?.kind === 'assistant' && step.snapshot !== undefined) return step.snapshot;
+    }
+    return undefined;
+  }
+
+  /**
+   * The review manager read the user message of a turn the extension saw only in the middle
+   * (`UNKNOWN_TURN`): the turn gets its ID.
+   */
+  nameTurn(sessionID: string, turnID: string): void {
+    this.state.nameTurn(sessionID, turnID);
+    this.flush();
+  }
+
   /** Every session below `id`, at any depth, deepest first (SPEC-SUB-05). */
   descendants(id: string): Descendant[] {
     const found: Descendant[] = [];
@@ -566,6 +612,12 @@ export class SessionStore {
         if (state.status.get(id) !== 'busy') state.compactionFailed.delete(id);
       }
       for (const id of [...state.flags.keys()]) if (!sessions.has(id)) state.flags.delete(id);
+      // The review index stays (it comes from the events, SPEC-CHG-01), but a session that is gone
+      // takes its own along, and a turn whose execution ended while the stream was down ends.
+      for (const id of [...state.review.keys()]) {
+        if (!sessions.has(id)) state.review.delete(id);
+        else if (state.status.get(id) === 'idle') state.endTurn(id);
+      }
       // A turn that ended while we were away still ends as "done" (SPEC-API-06 AC-2).
       for (const [id, session] of sessions) {
         if (
