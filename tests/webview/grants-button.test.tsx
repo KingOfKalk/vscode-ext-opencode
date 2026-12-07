@@ -90,7 +90,8 @@ describe('the session grants button (SPEC-PERM-09, #177)', () => {
     expect(controls()).toEqual(['chat.context-add', 'chat.approval', 'chat.grants']);
     const found = screen.getByRole('button', { name: '1 session grant' });
     expect(found).toBe(button());
-    expect(found.getAttribute('title')).toBe(strings.grants?.hint);
+    // Its text first: at 480 px and less the button shows its icon only (issue 216).
+    expect(found.getAttribute('title')).toBe(`1 session grant\n${String(strings.grants?.hint)}`);
   });
 
   it.each([
