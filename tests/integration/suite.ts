@@ -326,16 +326,24 @@ async function filesUnderEditors(): Promise<void> {
   assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the user’s text was not kept');
   assert.ok(dirtyDoc.isDirty, `${dirty.name} lost its unsaved changes`);
   assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agent’s text');
-  // Tidy up: the editors close, the chat editors stay as they were.
-  await vscode.window.showTextDocument(dirtyDoc, { preview: false });
-  await execute('workbench.action.revertAndCloseActiveEditor');
-  await vscode.window.showTextDocument(savedDoc, { preview: false });
-  await execute('workbench.action.closeActiveEditor');
-  await until(`no text editor is open: ${describeTabs()}`, () =>
-    vscode.window.tabGroups.all.every((group) =>
-      group.tabs.every((tab) => !(tab.input instanceof vscode.TabInputText)),
+  // Tidy up: the user's text goes (in the group that shows it), the editors close, the chat
+  // editors stay as they were.
+  const textTabs = () =>
+    vscode.window.tabGroups.all.flatMap((group) =>
+      group.tabs.filter((tab) => tab.input instanceof vscode.TabInputText),
+    );
+  const holder = vscode.window.tabGroups.all.find((group) =>
+    group.tabs.some(
+      (tab) =>
+        tab.input instanceof vscode.TabInputText &&
+        tab.input.uri.toString() === dirtyDoc.uri.toString(),
     ),
   );
+  await vscode.window.showTextDocument(dirtyDoc, { viewColumn: holder?.viewColumn });
+  await execute('workbench.action.files.revert');
+  await until(`${dirty.name} is reverted`, () => !dirtyDoc.isDirty);
+  await within(30, 'closing the text editors', vscode.window.tabGroups.close(textTabs()));
+  await until(`no text editor is open: ${describeTabs()}`, () => textTabs().length === 0);
   assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
 }
 

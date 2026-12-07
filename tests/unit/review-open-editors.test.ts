@@ -71,8 +71,10 @@ class FakeHost implements OpenEditorsHost {
     this.calls++;
     return this.folders;
   }
+  /** Paths that are not on disk. */
+  missing = new Set<string>();
   realpath(path: string) {
-    return Promise.resolve(this.links.get(path) ?? path);
+    return Promise.resolve(this.missing.has(path) ? undefined : (this.links.get(path) ?? path));
   }
   gitRoot(directory: string) {
     return Promise.resolve(this.gitRoots.get(directory));
@@ -355,6 +357,17 @@ describe('a document with unsaved changes (FR-CHG-07, AC-2)', () => {
     await settle();
     store.applyEvent(ev('filesystem.changed', { file: '/link/a.ts', event: 'change' }));
     step(['a.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('a document whose file was not there when it opened is found once the file is', async () => {
+    host.missing.add('/ws/new.ts');
+    const [path = ''] = open(['new.ts']);
+    await settle();
+    host.missing.clear();
+    host.touch(path);
+    step(['new.ts']);
     await settle();
     expect(host.warnings).toHaveLength(1);
   });

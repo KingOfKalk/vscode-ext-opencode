@@ -26,6 +26,7 @@
 // - The watch set of OpenCode: the open documents whose files a session's steps changed, at most
 //   `MAX_WATCHED` (those with unsaved changes first). A file leaves it when its document closes or
 //   the last session that changed it goes away; all leave it on dispose.
+// - It starts with the first change of the store: activation does no I/O (SPEC-INST-02).
 // Logs name counts, never a path. No VS Code API here (openEditorsHost.ts is the VS Code side):
 // the unit tests drive it with a fake host, a real store and a fake client.
 import { basename, isAbsolute, join, normalize, relative, sep } from 'node:path';
@@ -400,6 +401,11 @@ export class OpenEditorGuard {
   private candidate(doc: Doc, at: number): void {
     if (this.disposed || !doc.dirty || this.docs.get(doc.key) !== doc) return;
     if (this.pending.has(doc.key) || this.kept.has(doc.key)) return;
+    // A document whose file was not there when it opened: the file may be there now.
+    if (doc.real === undefined && doc.inside === false) {
+      doc.inside = undefined;
+      this.resolve(doc, true);
+    }
     const known = this.candidates.get(doc.key);
     if (known) known.last = Math.max(known.last, at);
     else this.candidates.set(doc.key, { doc, first: at, last: at });
