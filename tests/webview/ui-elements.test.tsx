@@ -508,7 +508,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
       ],
     }),
   },
-  // Only subagents work: Stop in the activity row. Then a Stop under way, in all three places.
+  // Only subagents work: Stop and Send in the toolbar. Then a Stop under way, in all places.
   { type: 'patch', protocol: PROTOCOL, session: session({ subagents: 2 }) },
   {
     type: 'patch',

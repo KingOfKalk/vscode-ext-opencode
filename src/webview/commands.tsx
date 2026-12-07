@@ -17,19 +17,14 @@ export function postCommand(
   api.postMessage({ type: 'command', command: action.command, sessionID, ...args });
 }
 
-/** The Stop buttons: in the input toolbar and in the activity row. */
-type StopId = 'chat.stop' | 'chat.activity-stop';
-
 /**
- * A Stop button (SPEC-CHAT-07): runs `opencode.chat.cancel`, which stops the session and its
+ * The Stop button, only in the input toolbar (SPEC-CHAT-07, issue 219): runs `opencode.chat.cancel`, which stops the session and its
  * subagents (SPEC-SUB-05). While a Stop is under way it says "Stopping..." and does nothing, and
- * so it does while not connected; `aria-disabled` keeps it focusable, so the focus stays on it. A
- * function, not a component: in the input toolbar, Stop and Send are then one `button` element,
- * which keeps the focus when the one turns into the other. Its text is its accessible name and its
- * tooltip too: the narrow input toolbar shows the icon only (issue 216, tokens.css).
+ * so it does while not connected; `aria-disabled` keeps it focusable, so the focus stays on it. Its
+ * text is its accessible name and its tooltip too: the narrow input toolbar shows the icon only
+ * (issue 216, tokens.css).
  */
 export function stopButton(
-  id: StopId,
   session: ViewSession,
   strings: ChatStrings,
   connected: boolean,
@@ -41,7 +36,7 @@ export function stopButton(
   const text = stopping ? strings.stopping : strings.stop;
   return (
     <button
-      {...elementProps(id, stopping ? 'stopping' : undefined)}
+      {...elementProps('chat.stop', stopping ? 'stopping' : undefined)}
       ref={ref}
       class="oc-button oc-stop-button"
       type="button"

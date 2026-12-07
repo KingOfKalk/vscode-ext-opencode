@@ -16,14 +16,13 @@ import {
   type ViewMessage,
   type ViewPending,
   type ViewRetry,
-  type ViewSession,
   type ViewTool,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
-import { postCommand, stopButton } from './commands';
+import { postCommand } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
 import { CODE_OF, FILE_OF, type MarkdownContext, plainText } from './markdown';
@@ -628,41 +627,12 @@ function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
 }
 
 /**
- * Stop in the activity row while only subagents work (SPEC-CHAT-07): Send stays in the input box.
- * When it goes with the last working subagent while it has the focus, the input box takes it.
- */
-function ActivityStop({
-  state,
-  api,
-  session,
-  strings,
-}: {
-  state: ChatState;
-  api: WebviewApi;
-  session: ViewSession;
-  strings: ChatStrings;
-}) {
-  const ref = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    const button = ref.current;
-    return () => {
-      if (button === null || document.activeElement !== button) return;
-      // The input box takes it; if it goes too (a deleted session), the deleted notice does.
-      state.focusLost = true;
-      state.focusRequest.value++;
-    };
-  }, [state]);
-  const connected = state.connection.value?.state === 'connected';
-  return stopButton('chat.activity-stop', session, strings, connected, api, ref);
-}
-
-/**
  * The activity row above the input box while the session or a subagent works: the running dot and
- * what happens, "Working: read src/a.ts", or "2 subagents are working" with Stop while only they
- * work. No live region: the announcer says when an answer starts and ends (SPEC-PLAT-03), the
+ * what happens, "Working: read src/a.ts", or "2 subagents are working" while only they work (Stop
+ * is in the input toolbar, issue 219). No live region: the announcer says when an answer starts and ends (SPEC-PLAT-03), the
  * pending area what the session waits for.
  */
-function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
+function Activity({ state }: { state: ChatState }) {
   const session = state.session.value;
   const strings = state.strings.value;
   const messages = state.messages.value;
@@ -697,9 +667,6 @@ function Activity({ state, api }: { state: ChatState; api: WebviewApi }) {
       <span {...elementProps('chat.activity-text')} class="oc-activity-text">
         {text}
       </span>
-      {!session.busy && (
-        <ActivityStop state={state} api={api} session={session} strings={strings} />
-      )}
     </p>
   );
 }
@@ -717,7 +684,7 @@ function InputArea(props: Props) {
   const error = state.actionError.value;
   return (
     <footer {...elementProps('chat.input-area')} class="oc-input-area">
-      <Activity state={state} api={api} />
+      <Activity state={state} />
       <PendingArea {...props} />
       <Interrupted {...props} />
       <ProviderHint {...props} />

@@ -2,7 +2,7 @@
 // SPEC-CHAT-02, SPEC-CFG-07, SPEC-PERM-01, SPEC-CHAT-05, -07, -14 (issue 202, issue 193): the compact
 // input toolbar. Icon and value only on the pickers (the whole text is the name and the tooltip),
 // agent names with a capital, the provider in the header, the hint of the text box that follows the
-// state, and the Queue button next to Stop while the session works. Each list, count and text is
+// state, and Stop always at the right end with Queue or Send left of it (#219). Each list, count and text is
 // tried with 0, 1, n and a very large one.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -282,10 +282,21 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
         text: `m${String(index)}`,
       }));
 
-    it('idle: Send with the tooltip "Send (Enter)", no Queue', async () => {
+    /** The children of the toolbar's end, in order: what stands at the right of the usage. */
+    const tail = () =>
+      [...toolbar().children]
+        .map((child) => child.getAttribute('data-oc-id'))
+        .filter((id) => ['chat.send', 'chat.queue-button', 'chat.stop'].includes(id ?? ''));
+
+    it('idle: Send alone, at the right end, with the tooltip "Send (Enter)", no Queue, no Stop', async () => {
       await open();
       expect(buttons()).toEqual(['chat.send']);
+      expect(tail()).toEqual(['chat.send']);
       expect(byId('chat.send')[0]?.title).toBe('Send (Enter)');
+      // Icon and text: the narrow toolbar shows the icon only, and the name stays (#219).
+      expect(byId('chat.send-icon')).toHaveLength(1);
+      expect(byId('chat.send-text')[0]?.textContent).toBe('Send');
+      expect(byId('chat.send')[0]?.getAttribute('aria-label')).toBe('Send');
     });
 
     it('working: Queue and Stop, two plain buttons in that order, Send gone', async () => {
@@ -295,18 +306,106 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(queue.title).toBe('Queue (Enter)');
       expect(queue.getAttribute('aria-haspopup')).toBeNull();
       expect(within(toolbar()).queryByRole('button', { name: 'Send' })).toBeNull();
-      // Both are last in the toolbar, on the right.
+      // Both are last in the toolbar, Stop at the right end.
       expect(
         [...toolbar().children].slice(-2).map((child) => child.getAttribute('data-oc-id')),
       ).toEqual(['chat.queue-button', 'chat.stop']);
     });
 
-    it('only subagents working: Send stays, Stop is in the activity row', async () => {
-      await open({ subagents: 2 });
+    it.each([
+      ['1', 1],
+      ['30', 30],
+      ['1000', 1000],
+    ])(
+      'only %s subagents working: Send and Stop, Stop at the right end, none in the activity row (#219)',
+      async (_, subagents) => {
+        await open({ subagents });
+        expect(buttons()).toEqual(['chat.send', 'chat.stop']);
+        expect([...toolbar().children].at(-1)?.getAttribute('data-oc-id')).toBe('chat.stop');
+        expect(byId('chat.activity')[0]?.querySelector('button')).toBeNull();
+        expect(byId('chat.activity-stop')).toHaveLength(0);
+        expect(byId('chat.activity-text')[0]?.textContent).toBe(
+          subagents === 1 ? '1 subagent is working' : `${String(subagents)} subagents are working`,
+        );
+      },
+    );
+
+    it('0 subagents and idle: no Stop at all', async () => {
+      await open({ subagents: 0 });
+      expect(buttons()).toEqual(['chat.send']);
+      expect(byId('chat.activity')).toHaveLength(0);
+    });
+
+    it('the session and its subagents working together: Queue and one Stop', async () => {
+      await open({ busy: true, subagents: 3 });
+      expect(buttons()).toEqual(['chat.queue-button', 'chat.stop']);
+      expect(byId('chat.stop')).toHaveLength(1);
+      expect(byId('chat.activity-text')[0]?.textContent).toBe('OpenCode is answering');
+    });
+
+    it('the session finishes while subagents keep working: Queue turns into Send, Stop stays in place (the same element)', async () => {
+      await open({ busy: true, subagents: 2 });
+      const stopButton = byId('chat.stop')[0] as HTMLElement;
+      const primary = byId('chat.queue-button')[0] as HTMLElement;
+      stopButton.focus();
+      await patch({ subagents: 2 });
+      expect(buttons()).toEqual(['chat.send', 'chat.stop']);
+      expect(byId('chat.stop')[0]).toBe(stopButton);
+      expect(byId('chat.send')[0]).toBe(primary);
+      expect(document.activeElement).toBe(stopButton);
+      expect(byId('chat.activity-text')[0]?.textContent).toBe('2 subagents are working');
+      // The last subagent ends: Stop goes, the focus it had goes to Send.
+      await patch({});
+      expect(buttons()).toEqual(['chat.send']);
+      expect(document.activeElement).toBe(primary);
+    });
+
+    it('Stop keeps its place and its name through "Stopping..."; with subagents alone too', async () => {
+      await open({ subagents: 1, stopping: true });
+      expect(buttons()).toEqual(['chat.send', 'chat.stop']);
+      const stopButton = within(toolbar()).getByRole('button', { name: 'Stopping...' });
+      expect(stopButton.getAttribute('data-oc-state')).toBe('stopping');
+      expect(stopButton.getAttribute('aria-disabled')).toBe('true');
+      expect(stopButton.title).toBe('Stopping...');
+      expect(byId('chat.stop-text')[0]?.textContent).toBe('Stopping...');
+    });
+
+    it('a Stop under way while nothing works any more: Send and "Stopping...", Stop does not jump away (#219)', async () => {
+      await open({ busy: true });
+      const stopButton = byId('chat.stop')[0] as HTMLElement;
+      await patch({ stopping: true });
+      expect(buttons()).toEqual(['chat.send', 'chat.stop']);
+      expect(byId('chat.stop')[0]).toBe(stopButton);
+      expect(stopButton.getAttribute('data-oc-state')).toBe('stopping');
+      // The flag ends: nothing works, no Stop.
+      await patch({});
       expect(buttons()).toEqual(['chat.send']);
     });
 
-    it('held and idle: Send, the hint of the held messages; held and stopping: Queue and Stop', async () => {
+    it('not connected, only subagents: Send and Stop, Stop inert', async () => {
+      stop = start(api, root);
+      await host({
+        ...init({ subagents: 1 }),
+        connection: { state: 'disconnected', text: 'OpenCode disconnected', retry: true },
+      });
+      expect(buttons()).toEqual(['chat.send', 'chat.stop']);
+      expect(byId('chat.stop')[0]?.getAttribute('aria-disabled')).toBe('true');
+      posted = [];
+      fireEvent.click(byId('chat.stop')[0] as HTMLElement);
+      expect(posted).toEqual([]);
+    });
+
+    it('Stop runs the cancel command from its one place', async () => {
+      await open({ subagents: 2 });
+      posted = [];
+      fireEvent.click(byId('chat.stop')[0] as HTMLElement);
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.cancel.command, sessionID: 'ses_a' },
+      ]);
+      expect(WEBVIEW_ACTIONS.cancel.elements).toEqual(['chat.stop']);
+    });
+
+    it('held and idle: Send, the hint of the held messages; held and stopping: Queue and Stop (the same two places)', async () => {
       await open({ held: true, queue: queued(2) });
       expect(buttons()).toEqual(['chat.send']);
       await patch({ held: true, queue: queued(2), busy: true, stopping: true });
@@ -382,31 +481,39 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(byId('chat.queue-held-step')).toHaveLength(1);
     });
 
-    it('Send turns into Queue and Stop and back: the Stop button is the Send button, so the focus stays', async () => {
+    it('Send turns into Queue and Stop comes and goes: Send and Queue are one element, so the focus stays', async () => {
       await open();
       const send = byId('chat.send')[0] as HTMLElement;
       send.focus();
       await patch({ busy: true });
-      expect(byId('chat.stop')[0]).toBe(send);
+      expect(byId('chat.queue-button')[0]).toBe(send);
+      expect(byId('chat.send')).toHaveLength(0);
+      expect(document.activeElement).toBe(send);
+      await patch({});
+      expect(byId('chat.send')[0]).toBe(send);
+      expect(byId('chat.stop')).toHaveLength(0);
       expect(document.activeElement).toBe(send);
     });
 
-    it('Queue hands the focus to Send when it goes with the session done', async () => {
+    it('Stop hands the focus to Send when it goes with nothing working any more', async () => {
       await open({ busy: true });
-      const queue = byId('chat.queue-button')[0] as HTMLElement;
-      queue.focus();
+      (byId('chat.stop')[0] as HTMLElement).focus();
       await patch({});
-      expect(byId('chat.queue-button')).toHaveLength(0);
+      expect(byId('chat.stop')).toHaveLength(0);
       expect(document.activeElement).toBe(byId('chat.send')[0]);
-      // Again, and a Queue that goes without the focus leaves it where it is.
+      // Again, and a Stop that goes without the focus leaves it where it is.
       await patch({ busy: true });
       field()?.focus();
       await patch({});
       expect(document.activeElement).toBe(field());
     });
 
-    it('Queue hands the focus to Close when the session is deleted', async () => {
+    it('Stop and Queue hand the focus to Close when the session is deleted', async () => {
       await open({ busy: true });
+      (byId('chat.stop')[0] as HTMLElement).focus();
+      await patch({ busy: true, presence: 'deleted' });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
+      await patch({ busy: true });
       (byId('chat.queue-button')[0] as HTMLElement).focus();
       await patch({ busy: true, presence: 'deleted' });
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));

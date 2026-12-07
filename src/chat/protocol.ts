@@ -2103,7 +2103,7 @@ export const WEBVIEW_ACTIONS = {
   /** Stops the session and its running subagents (SPEC-CHAT-07, SPEC-SUB-05). */
   cancel: {
     command: COMMANDS.chatCancel,
-    elements: ['chat.stop', 'chat.activity-stop'],
+    elements: ['chat.stop'],
     needsSession: true,
   },
   /** Sends the user message of a failed answer again (SPEC-CHAT-16). */
