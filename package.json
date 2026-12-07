@@ -188,6 +188,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.session.setReviewMode",
+        "title": "%command.session.setReviewMode.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.session.selectModel",
         "title": "%command.session.selectModel.title%",
         "category": "OpenCode"
@@ -377,6 +382,23 @@
           "default": "",
           "scope": "machine",
           "markdownDescription": "%config.binaryPath.markdownDescription%"
+        },
+        "opencode.reviewMode.default": {
+          "type": "string",
+          "enum": [
+            "perTask",
+            "none"
+          ],
+          "default": "perTask",
+          "enumItemLabels": [
+            "%config.reviewMode.default.perTask.label%",
+            "%config.reviewMode.default.none.label%"
+          ],
+          "enumDescriptions": [
+            "%config.reviewMode.default.perTask%",
+            "%config.reviewMode.default.none%"
+          ],
+          "markdownDescription": "%config.reviewMode.default.markdownDescription%"
         }
       }
     },
@@ -535,6 +557,10 @@
         },
         {
           "command": "opencode.session.setApprovalMode",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.setReviewMode",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

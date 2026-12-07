@@ -576,10 +576,12 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // three session grants (issue 177): their button; the `/` of the slash commands (SPEC-CHAT-08).
   init({
     messages: [],
-    session: session({ approval: 'unattended', grants: 3 }),
+    session: session({ approval: 'unattended', review: 'perTask', grants: 3 }),
     commands: [{ name: 'new', source: 'client' }],
   }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.approval-picker"]')?.click(),
+  // The review mode (SPEC-CHG-11): its list open on a mode.
+  () => document.querySelector<HTMLElement>('[data-oc-id="chat.review-picker"]')?.click(),
   // The times, the footer of an answer expanded, and the usage of the session (SPEC-CHAT-14, -15).
   init({
     messages: METRICS,

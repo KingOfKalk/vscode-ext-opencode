@@ -7,7 +7,7 @@ import { MentionService } from './chat/mentionHost';
 import { ModelAgentCommands } from './chat/pickerCommands';
 import { slashCommandSetup } from './chat/slashCommands';
 import { createProtocolLog, registerDevCommands } from './dev/commands';
-import { COMMANDS, WORKSPACE_STATE } from './ids';
+import { COMMANDS, SETTINGS, WORKSPACE_STATE } from './ids';
 import { InstanceHost } from './instance/host';
 import type { Logger } from './log/logger';
 import { registerApprovalsCommand } from './permissions/approvalsCommand';
@@ -15,7 +15,8 @@ import { PermissionBroker } from './permissions/broker';
 import { CallLoader } from './permissions/calls';
 import { FormBroker } from './permissions/forms';
 import { SessionGrants } from './permissions/grants';
-import { ApprovalModes, MetadataWriter } from './permissions/modes';
+import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/modes';
+import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import {
@@ -165,6 +166,17 @@ export function activate(context: vscode.ExtensionContext): void {
     // SPEC-INST-08: nothing is approved while the server stops.
     paused: () => instance.manager.isStopping,
   });
+  // The review mode of each session, kept in its metadata beside the approval mode (SPEC-CHG-11,
+  // FR-CHG-12); new sessions start with `opencode.reviewMode.default` (FR-CHG-17.1). Logs name
+  // session IDs and modes only.
+  const readReviewDefault = () =>
+    reviewDefault(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.reviewModeDefault));
+  const review = new ReviewModes({
+    store: instance.store,
+    writer: metadataWriter,
+    log: instance.logger,
+    defaultMode: readReviewDefault,
+  });
   // The slash commands of the chat editors and the reset of their answers (SPEC-CHAT-08, #170).
   const slash = slashCommandSetup({
     catalog: instance.commands,
@@ -192,6 +204,7 @@ export function activate(context: vscode.ExtensionContext): void {
     permissions,
     forms,
     approval,
+    review,
     pickers: instance.pickers,
     grants,
     tap: protocolLog,
@@ -256,6 +269,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
     },
     openGuide: (section) => host?.openGuide(section) ?? Promise.resolve(),
+    reviewDefault: readReviewDefault,
   };
   // One session at a time: a second New Session or Send to OpenCode joins the first (SPEC-SES-02).
   const newSession = sessionCreator(sessionDeps);
@@ -284,6 +298,11 @@ export function activate(context: vscode.ExtensionContext): void {
     { dispose: () => forms.dispose() },
     { dispose: () => unattended.dispose() },
     { dispose: () => approval.dispose() },
+    { dispose: () => review.dispose() },
+    // Sessions without a review mode of their own follow the setting (SPEC-CHG-11).
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(SETTINGS.reviewModeDefault)) review.defaultChanged();
+    }),
     { dispose: () => grants.dispose() },
     ...registerSessionCommands(sessionDeps, newSession),
     // Send to OpenCode, Fix with OpenCode and the `+` of the input box (SPEC-CHAT-09, -19; #168).

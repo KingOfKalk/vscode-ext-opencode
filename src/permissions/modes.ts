@@ -79,12 +79,58 @@ export function approvalOf(metadata: unknown): ApprovalMode {
 
 /**
  * The metadata with the approval mode set: every other key kept, also the other keys of
- * `vscodeExt.modes` (the review mode of a later version).
+ * `vscodeExt.modes` (the review mode, `withReview`).
  */
 export function withApproval(metadata: unknown, mode: ApprovalMode): Json {
   const base = isRecord(metadata) ? metadata : {};
   const modes = isRecord(base[MODES_KEY]) ? base[MODES_KEY] : {};
   return { ...base, [MODES_KEY]: { ...modes, approval: mode } };
+}
+
+/**
+ * The review mode of a session (SPEC-CHG-11; FR-CHG-12): "per task" (the changes of a task are
+ * reviewed after it) or "none". "Per change" joins in v0.7.0; until then a stored "perChange"
+ * (another client, a later version) is an unknown value.
+ */
+export type ReviewMode = 'perTask' | 'none';
+
+/** The review modes in the order the picker lists them. */
+export const REVIEW_MODES: readonly ReviewMode[] = ['perTask', 'none'];
+
+/** The review mode a new session starts with when the setting names none (FR-CHG-17.1). */
+export const DEFAULT_REVIEW_MODE: ReviewMode = 'perTask';
+
+function isReviewMode(value: unknown): value is ReviewMode {
+  return value === 'perTask' || value === 'none';
+}
+
+/**
+ * The value of `opencode.reviewMode.default`: "perTask" or "none"; anything else (a value typed
+ * into settings.json, a later version's value) is "perTask".
+ */
+export function reviewDefault(setting: unknown): ReviewMode {
+  return isReviewMode(setting) ? setting : DEFAULT_REVIEW_MODE;
+}
+
+/** The review mode the metadata names, or undefined for none or an unknown value. */
+export function explicitReview(metadata: unknown): ReviewMode | undefined {
+  const modes = isRecord(metadata) ? metadata[MODES_KEY] : undefined;
+  return isRecord(modes) && isReviewMode(modes.review) ? modes.review : undefined;
+}
+
+/** The review mode that counts: the one the metadata names, else the default (`fallback`). */
+export function reviewOf(metadata: unknown, fallback: ReviewMode): ReviewMode {
+  return explicitReview(metadata) ?? fallback;
+}
+
+/**
+ * The metadata with the review mode set, written whole (SPEC-CHG-11): every other key kept, also
+ * the other keys of `vscodeExt.modes` (the approval mode, `withApproval`).
+ */
+export function withReview(metadata: unknown, mode: ReviewMode): Json {
+  const base = isRecord(metadata) ? metadata : {};
+  const modes = isRecord(base[MODES_KEY]) ? base[MODES_KEY] : {};
+  return { ...base, [MODES_KEY]: { ...modes, review: mode } };
 }
 
 /** What the writer needs of the client of the running instance (`ApiClient` has both). */

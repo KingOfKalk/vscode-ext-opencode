@@ -1,9 +1,10 @@
 // What the session commands do, without the VS Code API (SPEC-SES-02): create a session in the
 // session root folder, and hand a session to whoever opens it. The unit tests drive both with fakes;
 // the contract tests run `createSession` against a real OpenCode.
-import type { ApiClient } from '../api/client';
+import type { ApiClient, CreateSessionBody } from '../api/client';
 import { OpenCodeError } from '../api/errors';
 import { str } from '../api/json';
+import { type ReviewMode, withReview } from '../permissions/modes';
 
 export type CreateOutcome =
   | { ok: true; id: string }
@@ -13,14 +14,23 @@ export type CreateOutcome =
 /**
  * `POST /api/session` with `location.directory` = the session root folder (SPEC-INST-12, FR-CON-12).
  * Model and agent are left to OpenCode's defaults (SPEC-CFG-07 adds the pickers later). Not retried:
- * a second POST would create a second session (SPEC-API-01).
+ * a second POST would create a second session (SPEC-API-01). With `review` the session starts with
+ * that review mode, written at creation (SPEC-CHG-11, FR-CHG-17.1); without it, it names none and
+ * the default counts.
  */
 export async function createSession(
   client: Pick<ApiClient, 'createSession'>,
   directory: string,
+  review?: ReviewMode,
 ): Promise<CreateOutcome> {
   try {
-    const created = await client.createSession({ location: { directory } });
+    const created = await client.createSession({
+      location: { directory },
+      // The generated type of `Session.Metadata` has no fields; any JSON object is one.
+      ...(review === undefined
+        ? {}
+        : { metadata: withReview({}, review) as NonNullable<CreateSessionBody['metadata']> }),
+    });
     const id = str(created?.id);
     if (id === undefined) {
       return { ok: false, type: 'InvalidResponse', message: 'OpenCode returned no session ID.' };

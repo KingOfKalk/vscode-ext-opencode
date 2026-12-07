@@ -1706,6 +1706,13 @@ async function closeApprovalList(page: Page): Promise<void> {
   await expect(page.getByRole('listbox')).toHaveCount(0);
 }
 
+/** Opens the list of the review mode picker with a click, and waits for it (SPEC-CHG-11). */
+export async function openReviewList(page: Page): Promise<void> {
+  await page.locator('[data-oc-id="chat.review-picker"]').click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expectInWindow(page, 'chat.review-list');
+}
+
 /** A turn with three calls approved automatically, as an unattended session shows it. */
 const unattendedTurn: ViewMessage[] = [
   user('msg_1', 'Clean the build directory and test'),
@@ -1733,7 +1740,7 @@ const approval: Fixture = {
     {
       label: 'as configured',
       message: init({
-        session: session({ approval: 'asConfigured' }),
+        session: session({ approval: 'asConfigured', review: 'perTask' }),
         messages: [
           user('msg_1', 'Clean the build directory and test'),
           {
@@ -1747,28 +1754,34 @@ const approval: Fixture = {
     // The session grants button (SPEC-PERM-09, #177): 1, n and a very large count ("999+"), gone at 0.
     {
       label: 'one session grant',
-      message: patch({ session: session({ approval: 'asConfigured', grants: 1 }) }),
+      message: patch({
+        session: session({ approval: 'asConfigured', review: 'perTask', grants: 1 }),
+      }),
       act: async (page) => {
         await expect(page.getByRole('button', { name: '1 session grant' })).toBeVisible();
       },
     },
     {
       label: 'twelve session grants',
-      message: patch({ session: session({ approval: 'asConfigured', grants: 12 }) }),
+      message: patch({
+        session: session({ approval: 'asConfigured', review: 'perTask', grants: 12 }),
+      }),
       act: async (page) => {
         await expect(page.getByRole('button', { name: '12 session grants' })).toBeVisible();
       },
     },
     {
       label: 'ten thousand session grants',
-      message: patch({ session: session({ approval: 'asConfigured', grants: 10_000 }) }),
+      message: patch({
+        session: session({ approval: 'asConfigured', review: 'perTask', grants: 10_000 }),
+      }),
       act: async (page) => {
         await expect(page.getByRole('button', { name: '999+ session grants' })).toBeVisible();
       },
     },
     {
       label: 'the last grant revoked',
-      message: patch({ session: session({ approval: 'asConfigured' }) }),
+      message: patch({ session: session({ approval: 'asConfigured', review: 'perTask' }) }),
       act: async (page) => {
         await expect(page.locator('[data-oc-id="chat.grants-button"]')).toHaveCount(0);
       },
@@ -1777,12 +1790,31 @@ const approval: Fixture = {
     {
       label: 'unattended, three calls approved automatically',
       message: patch({
-        session: session({ ...WORKING, approval: 'unattended' }),
+        session: session({ ...WORKING, approval: 'unattended', review: 'perTask' }),
         messages: unattendedTurn,
       }),
       act: closeApprovalList,
     },
     { label: 'unattended, the list of modes open', act: openApprovalList },
+    // The review mode (SPEC-CHG-11, #229): per task shown above; its list, then None.
+    {
+      label: 'the list of review modes open, per task checked',
+      message: patch({
+        session: session({ ...WORKING, approval: 'unattended', review: 'perTask' }),
+        messages: unattendedTurn,
+      }),
+      act: async (page) => {
+        await closeApprovalList(page);
+        await openReviewList(page);
+      },
+    },
+    {
+      label: 'the review mode None, the list of review modes open',
+      message: patch({
+        session: session({ ...WORKING, approval: 'unattended', review: 'none' }),
+        messages: unattendedTurn,
+      }),
+    },
   ],
 };
 
@@ -2753,6 +2785,7 @@ const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
     provider: 'Anthropic',
     agents: [{ name: 'build' }, { name: 'plan' }],
     approval: 'asConfigured',
+    review: 'perTask',
     usage: { ...TOOLBAR_USAGE, cost: 0.0102 },
     ...extra,
   });
@@ -3069,6 +3102,7 @@ const toolbarDe: Fixture = {
           queue: queued(2),
           grants: 10_000,
           approval: 'unattended',
+          review: 'none',
           model: 'm'.repeat(200),
           modelLabel: 'M'.repeat(200),
           provider: 'P'.repeat(200),

@@ -11,7 +11,8 @@
 //    session tree of the chat editor (the broker checks it again, permissions/broker.ts); of the
 //    requests of a card ("Allow all", #98) at least one, the broker answers those that are, and
 //    the confirmation that the card does not list all its commands with "Allow all" only (#135); an
-//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; an
+//    approval mode (SPEC-PERM-04) only `asConfigured` or `unattended`, and only with the picker; a
+//    review mode (SPEC-CHG-11) only `perTask` or `none`, and only with its picker; an
 //    agent (SPEC-CFG-07) a name of at most `MAX_AGENT_NAME_LENGTH` characters, only with the agent
 //    picker's action, and a model a provider ID and a model ID of at most `MAX_MODEL_ID_LENGTH`
 //    characters each, only with the model list's action (the host checks both against the lists the
@@ -313,6 +314,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (raw.mode !== 'asConfigured' && raw.mode !== 'unattended') return undefined;
         command.mode = raw.mode;
       }
+      if (raw.reviewMode !== undefined) {
+        // SPEC-CHG-11: the two review modes of v0.5.0, nothing else.
+        if (raw.reviewMode !== 'perTask' && raw.reviewMode !== 'none') return undefined;
+        command.reviewMode = raw.reviewMode;
+      }
       if (raw.agent !== undefined) {
         // SPEC-CFG-07: the name of an agent, at most `MAX_AGENT_NAME_LENGTH` characters.
         if (
@@ -446,6 +452,8 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const denial = message.feedback !== undefined || message.step !== undefined;
         // The approval mode goes with the picker's option only.
         const mode = message.mode !== undefined;
+        // The review mode goes with the review picker's option only (SPEC-CHG-11).
+        const reviewMode = message.reviewMode !== undefined;
         // The agent goes with the agent picker's option only (SPEC-CFG-07).
         const agent = message.agent !== undefined;
         // The model goes with the model list's option only (SPEC-CFG-07, #204).
@@ -471,6 +479,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
               !requests)) ||
           (denial && (action.arg !== 'denial' || !request)) ||
           (mode && action.arg !== 'mode') ||
+          (reviewMode && action.arg !== 'reviewMode') ||
           (agent && action.arg !== 'agent') ||
           (model && action.arg !== 'model') ||
           (form && action.arg !== 'answer' && action.arg !== 'dismissal') ||

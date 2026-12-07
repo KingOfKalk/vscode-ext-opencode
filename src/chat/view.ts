@@ -35,6 +35,7 @@ import type {
   ViewPart,
   ViewPending,
   ViewQueued,
+  ViewReviewMode,
   ViewSession,
   ViewSlashCommand,
   ViewStep,
@@ -494,6 +495,8 @@ export interface SessionInput {
   replying?: (requestID: string) => boolean;
   /** The approval mode that counts for a session (`ApprovalModes.mode`); none: no picker. */
   approval?: (sessionID: string) => ViewApprovalMode;
+  /** The review mode of a session (`ReviewModes.mode`); none: no picker (SPEC-CHG-11). */
+  review?: (sessionID: string) => ViewReviewMode;
   /** The lists of the model and agent pickers (`PickerCatalog.state`); none: no pickers (SPEC-CFG-07). */
   pickers?: {
     agents: readonly PickAgent[];
@@ -634,6 +637,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     Object.assign(view, viewQueue(source, sessionID, input.stopping === true));
     // SPEC-PERM-01, -04: the picker, and the badge while unattended.
     if (input.approval) view.approval = input.approval(sessionID);
+    // SPEC-CHG-11: the review mode picker.
+    if (input.review) view.review = input.review(sessionID);
     // SPEC-CHAT-14: the usage indicator of the input toolbar.
     const usage = viewUsage(source, sessionID, record);
     if (usage) view.usage = usage;

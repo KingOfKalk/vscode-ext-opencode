@@ -1041,6 +1041,28 @@
         "chat.unattended-icon"
       ]
     },
+    "review.png": {
+      "state": "a session in the review mode Per task, the list of review modes open",
+      "ids": [
+        "chat.app",
+        "chat.approval",
+        "chat.grants",
+        "chat.input-row",
+        "chat.input-toolbar",
+        "chat.review",
+        "chat.review-check-icon",
+        "chat.review-chevron-icon",
+        "chat.review-icon",
+        "chat.review-list",
+        "chat.review-option",
+        "chat.review-option-description",
+        "chat.review-option-label",
+        "chat.review-option-mark",
+        "chat.review-option-text",
+        "chat.review-picker",
+        "chat.review-text"
+      ]
+    },
     "pickers.png": {
       "state": "the model and agent pickers, the list of agents open",
       "ids": [

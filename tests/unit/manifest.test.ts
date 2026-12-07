@@ -30,6 +30,9 @@ interface Setting {
   default: unknown;
   scope?: string;
   markdownDescription?: string;
+  enum?: string[];
+  enumDescriptions?: string[];
+  enumItemLabels?: string[];
 }
 
 interface Manifest {
@@ -185,6 +188,7 @@ describe('commands', () => {
       ['opencode.pending.submitForm', 'Submit Answers', 'OpenCode'],
       ['opencode.pending.dismissForm', 'Dismiss Question', 'OpenCode'],
       ['opencode.session.setApprovalMode', 'Set Approval Mode', 'OpenCode'],
+      ['opencode.session.setReviewMode', 'Set Review Mode', 'OpenCode'],
       ['opencode.session.selectModel', 'Select Model', 'OpenCode'],
       ['opencode.session.selectAgent', 'Select Agent', 'OpenCode'],
       ['opencode.session.cycleAgent', 'Switch to Next Agent', 'OpenCode'],
@@ -234,6 +238,7 @@ describe('commands', () => {
       { command: COMMANDS.pendingSubmitForm, when: inChat },
       { command: COMMANDS.pendingDismissForm, when: inChat },
       { command: COMMANDS.sessionSetApprovalMode, when: inChat },
+      { command: COMMANDS.sessionSetReviewMode, when: inChat },
       { command: COMMANDS.sessionSelectModel, when: inChat },
       { command: COMMANDS.sessionSelectAgent, when: inChat },
       { command: COMMANDS.sessionCycleAgent, when: inChat },
@@ -501,6 +506,28 @@ describe('settings', () => {
     expect(english(setting?.markdownDescription)).toContain(
       'The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.',
     );
+  });
+
+  it('opencode.reviewMode.default: "perTask" (the default) or "none", with a text in English and German each (SPEC-CHG-11, FR-CHG-17.1)', () => {
+    const setting = configuration.properties['opencode.reviewMode.default'];
+    // "perChange" joins in v0.7.0.
+    expect(setting).toMatchObject({
+      type: 'string',
+      default: 'perTask',
+      enum: ['perTask', 'none'],
+    });
+    expect(setting?.scope).toBeUndefined();
+    expect(setting?.enumDescriptions).toHaveLength(2);
+    expect(setting?.enumItemLabels).toHaveLength(2);
+    expect(english(setting?.markdownDescription)).toContain('review mode of new sessions');
+    expect(english(setting?.enumItemLabels?.[0])).toBe('Per task');
+    expect(english(setting?.enumItemLabels?.[1])).toBe('None');
+    const german = JSON.parse(
+      readFileSync(new URL('../../package.nls.de.json', import.meta.url), 'utf8'),
+    ) as Record<string, string>;
+    expect(german['config.reviewMode.default.perTask.label']).toBe('Pro Aufgabe');
+    expect(german['config.reviewMode.default.none.label']).toBe('Keine');
+    expect(german['config.reviewMode.default.markdownDescription']).toContain('Sitzungen');
   });
 });
 

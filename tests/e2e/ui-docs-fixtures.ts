@@ -1276,6 +1276,28 @@ export const APPROVAL: Step[] = [
 ];
 
 /**
+ * The review mode (SPEC-CHG-11, #229): an idle session in "Per task", the picker between the approval
+ * mode and the session grants, and its list open, the keyboard on the other mode.
+ */
+export const REVIEW: Step[] = [
+  send(
+    'an idle session in the review mode Per task, with three session grants',
+    init({
+      session: session({ approval: 'asConfigured', review: 'perTask', grants: 3 }),
+      messages: [user('msg_1', 'Hello'), assistant('msg_2', [text('Hi!')])],
+    }),
+  ),
+  {
+    label: 'the list of modes open',
+    act: async (page) => {
+      await page.locator('[data-oc-id="chat.review-picker"]').click();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByRole('listbox')).toBeVisible();
+    },
+  },
+];
+
+/**
  * The model and agent pickers (SPEC-CFG-07, #165): the header's two buttons, the toolbar's agent and
  * model pickers, and the agent list open on the other agent, with a description each and the note
  * that more agents are not listed.

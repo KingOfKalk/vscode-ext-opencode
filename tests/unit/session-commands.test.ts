@@ -118,6 +118,36 @@ describe('session commands', () => {
       expect(mock.notifications).toEqual([]);
     });
 
+    it('starts the session with the default review mode of the setting (SPEC-CHG-11, FR-CHG-17.1), read at each creation', async () => {
+      let review: 'perTask' | 'none' = 'none';
+      registerSessionCommands({
+        connection: { client } as unknown as Connection,
+        openers: new SessionOpeners(),
+        logger: logger as unknown as Logger,
+        rootFolder: () => '/work/api',
+        ensureInstance,
+        rows: () => rows,
+        pickEntries: () => entries,
+        reveal: () => undefined,
+        selectedSessionID: () => undefined,
+        openGuide,
+        reviewDefault: () => review,
+      });
+      await run('opencode.session.new');
+      review = 'perTask';
+      await run('opencode.session.new');
+      expect(createSession.mock.calls.map(([body]) => body)).toEqual([
+        {
+          location: { directory: '/work/api' },
+          metadata: { 'vscodeExt.modes': { review: 'none' } },
+        },
+        {
+          location: { directory: '/work/api' },
+          metadata: { 'vscodeExt.modes': { review: 'perTask' } },
+        },
+      ]);
+    });
+
     it('a second New Session while one is on its way joins it: one session (SPEC-CHAT-09, #168)', async () => {
       const results = await Promise.all([run('opencode.session.new'), run('opencode.session.new')]);
       expect(results).toEqual(['ses_new', 'ses_new']);

@@ -48,6 +48,7 @@ import {
   type RunMessage,
   type ThemeKind,
   type ViewApprovalMode,
+  type ViewReviewMode,
   type ViewSlashCommand,
   type WebviewMessage,
   type WebviewRunAction,
@@ -184,6 +185,19 @@ export interface ApprovalControl {
   widenedAfterError?(sessionID: string): boolean;
 }
 
+/** The review modes of the sessions (permissions/reviewModes.ts, `ReviewModes`). */
+export interface ReviewControl {
+  mode(sessionID: string): ViewReviewMode;
+  /** The mode a switch in progress wants: a switch to it is none. */
+  intent(sessionID: string): ViewReviewMode;
+  set(
+    sessionID: string,
+    mode: ViewReviewMode,
+  ): Promise<{ ok: true } | { ok: false; error: string; failed: number }>;
+  /** The mode of sessions without one of their own changed (the setting `opencode.reviewMode.default`). */
+  onDidChange?(listener: () => void): { dispose(): void };
+}
+
 /** What the chat editors need of the session grants (permissions/grants.ts, `SessionGrants`). */
 export interface SessionGrantCounts {
   /** How many patterns the session has grants for. */
@@ -229,6 +243,8 @@ export interface ChatEditorDeps {
   forms?: FormReplies;
   /** The approval modes (SPEC-PERM-04): the picker and the badge show only with them. */
   approval?: ApprovalControl;
+  /** The review modes (SPEC-CHG-11): the picker shows only with them. */
+  review?: ReviewControl;
   /**
    * The models and agents the pickers offer (SPEC-CFG-07): without it, no pickers. The model list
    * of the page reads it again when it opens (`refresh`, #204).
@@ -550,6 +566,11 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.sessionSetApprovalMode,
         (sessionID?: unknown, args?: unknown) => this.setApprovalMode(sessionID, args),
       ),
+      // SPEC-CHG-11: the review mode, with the same trust as the approval mode above.
+      vscode.commands.registerCommand(
+        COMMANDS.sessionSetReviewMode,
+        (sessionID?: unknown, args?: unknown) => this.setReviewMode(sessionID, args),
+      ),
       // SPEC-CHAT-05, -07: the queue. A session ID and `{item}` from any caller, as above: only a
       // session with an open chat editor, and only a message queued in it.
       vscode.commands.registerCommand(COMMANDS.queueEdit, (sessionID?: unknown, args?: unknown) =>
@@ -588,6 +609,8 @@ export class ChatEditors implements vscode.Disposable {
       ...(deps.forms ? [deps.forms.onDidChangeReplying(() => this.refreshAll())] : []),
       // A grant added or revoked: the button of the chat and of its parents counts it (#177).
       ...(deps.grants ? [deps.grants.onDidChange(() => this.refreshAll())] : []),
+      // The default review mode changed: sessions without a mode of their own follow it.
+      ...(deps.review?.onDidChange ? [deps.review.onDidChange(() => this.refreshAll())] : []),
       deps.connection.onDidChangeState(() => this.refreshAll()),
       ...(deps.providers ? [deps.providers.onDidChange(() => this.refreshAll())] : []),
       // The agent list and the model names of the pickers and the header (SPEC-CFG-07).
@@ -1484,6 +1507,68 @@ export class ChatEditors implements vscode.Disposable {
     }
   }
 
+  /**
+   * SPEC-CHG-11, FR-CHG-12: sets the review mode of the session of a chat editor, from the picker
+   * (`{reviewMode}`) or the Command Palette (a Quick Pick of the modes, for the active chat editor).
+   * The mode goes to the session and its subagent sessions (`ReviewModes.set`). It widens nothing,
+   * so nothing is asked first; a failed write is reported and the picker keeps showing the mode
+   * OpenCode has.
+   */
+  private async setReviewMode(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    const { review, store } = this.deps;
+    if (!chat || !review || store.session(chat.sessionID) === undefined) {
+      if (sessionID === undefined) {
+        void vscode.window.showInformationMessage(
+          t('Open the chat editor of a session to set its review mode.'),
+        );
+      }
+      return;
+    }
+    const given = isRecord(args) ? args.reviewMode : undefined;
+    // A caller that names something that is no review mode of this version sets nothing.
+    if (given !== undefined && given !== 'perTask' && given !== 'none') {
+      this.deps.logger.debug('Ignored a review mode that is none');
+      return;
+    }
+    const mode = given ?? (await this.pickReviewMode(review.intent(chat.sessionID)));
+    if (mode === undefined || mode === review.intent(chat.sessionID)) return;
+    const outcome = await review.set(chat.sessionID, mode);
+    this.refresh(chat);
+    if (outcome.ok) {
+      this.postResult(chat, 'review', { ok: true });
+      return;
+    }
+    // Without a connection the error is the client's, in English: say it in the user's language.
+    const reason =
+      this.deps.connection.status.state === 'connected'
+        ? outcome.error
+        : t('Not connected to OpenCode.');
+    this.postResult(chat, 'review', {
+      ok: false,
+      error: t('The review mode was not saved: {0}', reason),
+    });
+  }
+
+  /** The Quick Pick of the review modes, the current one marked. */
+  private async pickReviewMode(current: ViewReviewMode): Promise<ViewReviewMode | undefined> {
+    const items: (vscode.QuickPickItem & { mode: ViewReviewMode })[] = [
+      {
+        mode: 'perTask',
+        label: t('Per task'),
+        detail: t('The changes of a task are offered for review when the task ends.'),
+      },
+      {
+        mode: 'none',
+        label: t('None'),
+        detail: t('No review step: the changes are not offered for review.'),
+      },
+    ];
+    for (const item of items) if (item.mode === current) item.description = t('current');
+    const picked = await vscode.window.showQuickPick(items, { placeHolder: t('Review mode') });
+    return picked?.mode;
+  }
+
   /** The Quick Pick of the approval modes, the current one marked. */
   private async pickApprovalMode(current: ViewApprovalMode): Promise<ViewApprovalMode | undefined> {
     const items: (vscode.QuickPickItem & { mode: ViewApprovalMode })[] = [
@@ -1673,6 +1758,9 @@ export class ChatEditors implements vscode.Disposable {
           (this.deps.forms?.replying(id) ?? false),
         ...(this.deps.approval
           ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
+          : {}),
+        ...(this.deps.review
+          ? { review: (id: string) => this.deps.review?.mode(id) ?? 'perTask' }
           : {}),
         ...(this.deps.pickers
           ? {
@@ -1901,6 +1989,10 @@ export class ChatEditors implements vscode.Disposable {
           });
         } else if (message.path !== undefined) {
           await vscode.commands.executeCommand(command, sessionID, { path: message.path });
+        } else if (message.reviewMode !== undefined) {
+          await vscode.commands.executeCommand(command, sessionID, {
+            reviewMode: message.reviewMode,
+          });
         } else if (message.mode !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { mode: message.mode });
         else if (message.agent !== undefined)

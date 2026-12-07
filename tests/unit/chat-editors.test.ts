@@ -2924,6 +2924,206 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe('review mode (SPEC-CHG-11, FR-CHG-12, #229)', () => {
+    let modes: Map<string, 'perTask' | 'none'>;
+    let intents: Map<string, 'perTask' | 'none'>;
+    let outcome: { ok: true } | { ok: false; error: string; failed: number };
+    let sets: [string, string][];
+    let defaultListener: (() => void) | undefined;
+
+    beforeEach(() => {
+      editors.dispose();
+      modes = new Map();
+      intents = new Map();
+      outcome = { ok: true };
+      sets = [];
+      defaultListener = undefined;
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        review: {
+          mode: (id) => modes.get(id) ?? 'perTask',
+          intent: (id) => intents.get(id) ?? modes.get(id) ?? 'perTask',
+          set: (id, mode) => {
+            sets.push([id, mode]);
+            if (outcome.ok) modes.set(id, mode);
+            return Promise.resolve(outcome);
+          },
+          onDidChange: (listener) => {
+            defaultListener = listener;
+            return { dispose: () => undefined };
+          },
+        },
+      });
+    });
+
+    /** The picker's option, as the webview sends it: the host runs the command with the mode. */
+    const fromPicker = (reviewMode: unknown) =>
+      panel().receive({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.sessionSetReviewMode,
+        reviewMode,
+      });
+    /** The command as the host runs it for the picker (the stand-in runs no command). */
+    const pick = (reviewMode: unknown) =>
+      mock.commands.get(COMMANDS.sessionSetReviewMode)?.('ses_a', { reviewMode });
+    const review = () => {
+      const last = [...posted(panel())]
+        .reverse()
+        .find(
+          (message) => (message.type === 'init' || message.type === 'patch') && message.session,
+        );
+      return last && 'session' in last ? last.session?.review : undefined;
+    };
+
+    it('sends the mode of a known session with the view (AC-1); the picker runs the command with it, and a pick sets it without asking', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.review).toBe('perTask');
+      fromPicker('none');
+      await settle();
+      expect(mock.executed).toEqual([
+        [COMMANDS.sessionSetReviewMode, 'ses_a', { reviewMode: 'none' }],
+      ]);
+      void pick('none');
+      await settle();
+      expect(sets).toEqual([['ses_a', 'none']]);
+      expect(mock.notifications).toEqual([]);
+      expect(results(panel()).at(-1)).toEqual({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'review',
+        ok: true,
+      });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(review()).toBe('none');
+    });
+
+    it('a session that says "none" opens as "none" (AC-3, after a reload)', async () => {
+      modes.set('ses_a', 'none');
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.review).toBe('none');
+    });
+
+    it('sends no mode without the review control: no picker', async () => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+      });
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(inits(panel())[0]?.session.review).toBeUndefined();
+      // The command does nothing without the control.
+      expect(
+        await mock.commands.get(COMMANDS.sessionSetReviewMode)?.('ses_a', { reviewMode: 'none' }),
+      ).toBeUndefined();
+      expect(sets).toEqual([]);
+    });
+
+    it('the same mode again does nothing; a value that is no review mode is dropped, also "perChange" and the approval modes', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      await pick('perTask');
+      for (const value of ['perChange', 'unattended', 'asConfigured', '', 1, null, {}, ['none']]) {
+        await pick(value);
+      }
+      fromPicker('perChange');
+      await settle();
+      expect(sets).toEqual([]);
+      expect(mock.executed).toEqual([]);
+      // A switch that is on its way: a pick of its mode is none, one of the other mode is a switch.
+      intents.set('ses_a', 'none');
+      await pick('none');
+      expect(sets).toEqual([]);
+      await pick('perTask');
+      expect(sets).toEqual([['ses_a', 'perTask']]);
+    });
+
+    it('only for a session with an open chat editor and a known session', async () => {
+      await pick('none');
+      await mock.commands.get(COMMANDS.sessionSetReviewMode)?.('ses_unknown', {
+        reviewMode: 'none',
+      });
+      expect(sets).toEqual([]);
+    });
+
+    it('from the Command Palette: a Quick Pick of the two modes for the active chat editor, the current one marked; Escape sets nothing', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      mock.pick = () => undefined;
+      await mock.commands.get(COMMANDS.sessionSetReviewMode)?.();
+      expect(mock.quickPicks).toHaveLength(1);
+      expect(mock.quickPicks[0]?.options).toEqual({ placeHolder: 'Review mode' });
+      expect(
+        (mock.quickPicks[0]?.items as { label: string; description?: string }[]).map((item) => [
+          item.label,
+          item.description,
+        ]),
+      ).toEqual([
+        ['Per task', 'current'],
+        ['None', undefined],
+      ]);
+      expect(sets).toEqual([]);
+      mock.pick = (items) => items[1];
+      await mock.commands.get(COMMANDS.sessionSetReviewMode)?.();
+      expect(sets).toEqual([['ses_a', 'none']]);
+    });
+
+    it('without a chat editor the Command Palette says where to set it', async () => {
+      await mock.commands.get(COMMANDS.sessionSetReviewMode)?.();
+      expect(mock.notifications.map((each) => each.message)).toEqual([
+        'Open the chat editor of a session to set its review mode.',
+      ]);
+      expect(sets).toEqual([]);
+    });
+
+    it('a write that failed: the picker keeps the mode OpenCode has, and the error says so, also without a connection', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      outcome = { ok: false, error: 'boom', failed: 2 };
+      await pick('none');
+      await settle();
+      expect(results(panel()).at(-1)).toMatchObject({
+        action: 'review',
+        ok: false,
+        error: 'The review mode was not saved: boom',
+      });
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(review()).toBe('perTask');
+      connection.set({ state: 'disconnected' } as never);
+      await pick('none');
+      await settle();
+      expect(results(panel()).at(-1)).toMatchObject({
+        action: 'review',
+        ok: false,
+        error: 'The review mode was not saved: Not connected to OpenCode.',
+      });
+    });
+
+    it('a change of the default shows in the open chat editors: they are drawn again', async () => {
+      await openers.open('ses_a');
+      panel().receive({ type: 'ready' });
+      expect(defaultListener).toBeDefined();
+      const before = posted(panel()).length;
+      modes.set('ses_a', 'none');
+      defaultListener?.();
+      vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+      expect(posted(panel()).length).toBeGreaterThan(before);
+      expect(review()).toBe('none');
+    });
+  });
+
   describe('session grants button (SPEC-PERM-09, #177)', () => {
     let counts: Map<string, number>;
     let changed: ((sessionID: string) => void) | undefined;
