@@ -26,6 +26,7 @@ import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
 import { MAX_FEEDBACK_LENGTH, MAX_STEP, PENDING_LIST_LENGTH } from '../chat/protocol';
 import type { Translate } from '../instance/messages';
+import { plural } from '../plural';
 import type {
   Message,
   PermissionNote,
@@ -230,6 +231,8 @@ export interface BrokerDeps {
   client(): Pick<ApiClient, 'replyPermission'> | undefined;
   log: { debug(message: string): void; info(message: string): void; warn(message: string): void };
   t: Translate;
+  /** The display language (`env.language`), for the plural forms; English if not given. */
+  language?: string;
   /** The session grants ("Allow for this session", #86); without them it is never offered. */
   grants?: Pick<SessionGrants, 'offers' | 'fits' | 'grant'>;
 }
@@ -691,7 +694,14 @@ export class PermissionBroker {
     if (error === undefined) return { ok: true };
     return {
       ok: false,
-      error: t('{0} of {1} requests were not answered. {2}', unanswered, attempted, error),
+      error: plural(
+        attempted,
+        {
+          one: t('{0} of {1} request was not answered. {2}', unanswered, attempted, error),
+          other: t('{0} of {1} requests were not answered. {2}', unanswered, attempted, error),
+        },
+        this.deps.language ?? 'en',
+      ),
     };
   }
 

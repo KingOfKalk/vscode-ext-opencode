@@ -12,6 +12,7 @@ import type { PickerCatalog } from '../api/pickers';
 import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
+import { plural } from '../plural';
 import type { OpenTarget, SessionOpeners } from '../sessions/actions';
 import type { Message } from '../store/model';
 import type { SessionStore, StoreChange } from '../store/store';
@@ -1550,9 +1551,14 @@ export class ChatEditors implements vscode.Disposable {
     if (pending === 0) return true;
     const approve = t('Approve and run unattended');
     const answer = await vscode.window.showWarningMessage(
-      pending === 1
-        ? t('Approve 1 pending request now?')
-        : t('Approve {0} pending requests now?', pending),
+      plural(
+        pending,
+        {
+          one: t('Approve {0} pending request now?', pending),
+          other: t('Approve {0} pending requests now?', pending),
+        },
+        vscode.env.language,
+      ),
       {
         modal: true,
         detail: t(

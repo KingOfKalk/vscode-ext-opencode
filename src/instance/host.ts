@@ -20,6 +20,7 @@ import {
   WORKSPACE_STATE,
 } from '../ids';
 import { Logger, serverLineLevel } from '../log/logger';
+import { plural } from '../plural';
 import { SessionOpeners } from '../sessions/actions';
 import { modelLimits } from '../store/model';
 import { SessionStore } from '../store/store';
@@ -186,10 +187,14 @@ export class InstanceHost implements vscode.Disposable {
     const working = this.manager.isStopping ? 0 : this.store.workingSessions().length;
     if (working > 0) {
       const confirm = restart ? t('Restart') : t('Stop');
-      const message =
-        working === 1
-          ? t('1 session is working. Stop and cancel its work?')
-          : t('{0} sessions are working. Stop and cancel their work?', working);
+      const message = plural(
+        working,
+        {
+          one: t('{0} session is working. Stop and cancel its work?', working),
+          other: t('{0} sessions are working. Stop and cancel their work?', working),
+        },
+        vscode.env.language,
+      );
       const picked = await vscode.window.showWarningMessage(message, { modal: true }, confirm);
       if (picked !== confirm) return;
     }

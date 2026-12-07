@@ -102,7 +102,7 @@ export const inputSlots: SlotsFactory = ({ state, session, strings, api, input }
     ),
     // SPEC-PERM-09 (issue 177): "N session grants", next to the review mode; nothing at 0.
     grants: session?.presence === 'known' && (
-      <GrantsButton session={session} strings={strings} api={api} />
+      <GrantsButton session={session} strings={strings} language={state.language.value} api={api} />
     ),
   },
   chips: strings.context && <ContextChips state={state} api={api} strings={strings.context} />,

@@ -141,12 +141,12 @@ describe('the session grants button (SPEC-PERM-09, #177)', () => {
 
   describe('grantsText', () => {
     it('is none at 0 and without strings, and caps the number', () => {
-      expect(grantsText(undefined, strings)).toBeUndefined();
-      expect(grantsText(0, strings)).toBeUndefined();
-      expect(grantsText(1, strings)).toBe('1 session grant');
-      expect(grantsText(MAX_GRANTS_SHOWN, strings)).toBe('999 session grants');
-      expect(grantsText(MAX_GRANTS_SHOWN + 1, strings)).toBe('999+ session grants');
-      expect(grantsText(5, { ...strings, grants: undefined })).toBeUndefined();
+      expect(grantsText(undefined, strings, 'en')).toBeUndefined();
+      expect(grantsText(0, strings, 'en')).toBeUndefined();
+      expect(grantsText(1, strings, 'en')).toBe('1 session grant');
+      expect(grantsText(MAX_GRANTS_SHOWN, strings, 'en')).toBe('999 session grants');
+      expect(grantsText(MAX_GRANTS_SHOWN + 1, strings, 'en')).toBe('999+ session grants');
+      expect(grantsText(5, { ...strings, grants: undefined }, 'en')).toBeUndefined();
     });
   });
 });
