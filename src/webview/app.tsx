@@ -629,8 +629,8 @@ function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
 /**
  * The activity row above the input box while the session or a subagent works: the running dot and
  * what happens, "Working: read src/a.ts", or "2 subagents are working" while only they work (Stop
- * is in the input toolbar, issue 219). No live region: the announcer says when an answer starts and ends (SPEC-PLAT-03), the
- * pending area what the session waits for.
+ * is in the input toolbar, issue 219). No live region: the announcer says when an answer starts
+ * and ends (SPEC-PLAT-03), the pending area what the session waits for.
  */
 function Activity({ state }: { state: ChatState }) {
   const session = state.session.value;

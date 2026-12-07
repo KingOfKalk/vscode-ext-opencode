@@ -382,6 +382,18 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       expect(buttons()).toEqual(['chat.send']);
     });
 
+    it('stopping without anything working and no Stop shown before: no Stop (a flash of "Stopping..." on Escape in an idle session)', async () => {
+      await open();
+      expect(buttons()).toEqual(['chat.send']);
+      await patch({ stopping: true });
+      expect(buttons()).toEqual(['chat.send']);
+      expect(byId('chat.stop')).toHaveLength(0);
+      // Also from a view that starts with it (a restored or reopened editor).
+      await patch({});
+      await patch({ stopping: true, held: true, queue: queued(1) });
+      expect(byId('chat.stop')).toHaveLength(0);
+    });
+
     it('not connected, only subagents: Send and Stop, Stop inert', async () => {
       stop = start(api, root);
       await host({

@@ -2776,6 +2776,14 @@ const toolbar: Fixture = {
       },
     },
     {
+      label: 'Escape in an idle session: no Stop shows, not even for a moment (#219)',
+      message: patch({ session: toolbarSession({ stopping: true }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+      },
+    },
+    {
       label: 'cost 0: no cost and no separator before it',
       message: patch({ session: toolbarSession({ usage: { ...TOOLBAR_USAGE, cost: 0 } }) }),
       shows: async (page) => {
@@ -2815,7 +2823,7 @@ const toolbar: Fixture = {
     {
       label: 'the session and 3 subagents work: Queue and one Stop, Stop at the right end (#219)',
       message: patch({ session: toolbarSession({ ...WORKING, subagents: 3 }) }),
-      act: expectStopAtRightEnd,
+      act: expectToolbarAndStop,
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(1);
         await expect(page.locator('[data-oc-id="chat.queue-button"]')).toHaveCount(1);
@@ -2826,7 +2834,7 @@ const toolbar: Fixture = {
       message: patch({
         session: toolbarSession({ ...WORKING, busy: undefined, subagents }),
       }),
-      act: expectStopAtRightEnd,
+      act: expectToolbarAndStop,
       shows: async (page) => {
         await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
         await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(1);
@@ -2842,7 +2850,7 @@ const toolbar: Fixture = {
       message: patch({
         session: toolbarSession({ ...WORKING, busy: undefined, subagents: 2, stopping: true }),
       }),
-      act: expectStopAtRightEnd,
+      act: expectToolbarAndStop,
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveAttribute(
           'data-oc-state',
@@ -2941,6 +2949,11 @@ export async function expectToolbarFits(page: Page): Promise<void> {
  * Stop is always the last button of the input toolbar, at its right end, with Queue or Send left of
  * it, and the activity row has no button (#219).
  */
+export async function expectToolbarAndStop(page: Page): Promise<void> {
+  await expectToolbarFits(page);
+  await expectStopAtRightEnd(page);
+}
+
 export async function expectStopAtRightEnd(page: Page): Promise<void> {
   const problems = await page.evaluate(() => {
     const found: string[] = [];
