@@ -3643,6 +3643,8 @@ describe('ChatEditors', () => {
         'client:models',
         'client:agents',
         'client:rename',
+        'client:undo',
+        'client:redo',
         'opencode:init',
         'opencode:review',
       ]);

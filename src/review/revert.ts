@@ -1,0 +1,563 @@
+// Revert to before a message, and undo the revert (SPEC-CHG-07, FR-CHG-04, -05, -19, -20): the
+// targets, the pre-checks and OpenCode's calls. No VS Code API: the file system comes through
+// `RevertFiles`, so the unit and contract tests drive it directly; revertCommands.ts shows the
+// modals and messages.
+//
+// What OpenCode does (#225, `probes-review` P5 to P8): `revert/stage {messageID, files: true}`
+// restores the files of the session's own steps from the message on, each to its state at that
+// step's start, at once; `DELETE …/revert` puts each file of the revert back, over the user's edits
+// since; staging again moves the boundary, earlier or later, from the same snapshot; the next
+// prompt (or `revert/commit`) makes it final. All three are 409 while the session works.
+//
+// The pre-checks (FR-CHG-19) run before anything changes. Each file of the turns at stake is
+// compared with what it should be now: the agent's last "after" (the newest turn that changed it),
+// or, for a file a staged revert restored, its "before" in the earliest reverted turn that changed
+// it. Both come from the whole-file patches of OpenCode's turn diffs (`sides` of patch.ts). A file
+// that differs, or has unsaved changes in an editor, is one the user (or another tool) changed; a
+// file whose sides cannot be rebuilt (binary, past OpenCode's 10 MB cap, not UTF-8, a turn whose
+// diff could not be read) cannot be compared and is named too. Logs name session IDs and counts,
+// never a path or a text.
+import * as nodePath from 'node:path';
+import type { DiffQuery } from '../api/client';
+import { OpenCodeError } from '../api/errors';
+import { isRecord, type Json, records, str } from '../api/json';
+import { patchFiles, toolFile } from '../chat/tools';
+import {
+  type FileDiff,
+  type Message,
+  parseFileDiff,
+  type SessionRecord,
+  subagentChild,
+  turnsOf,
+} from '../store/model';
+import { parsePatch, sides } from './patch';
+
+/** A modal names at most this many files per list, then "and N more" (SPEC-CHG-07). */
+export const MAX_LISTED_FILES = 20;
+
+/** At most this many turn diffs are read at once for a pre-check. */
+export const DIFF_READS = 4;
+
+/** At most this many files are read at once for a pre-check. */
+export const FILE_READS = 8;
+
+/** At most this many subagent sessions of the reverted turns are looked at (P8). */
+export const MAX_CHILDREN = 50;
+
+/** What a file is now, as the user sees it (`RevertFiles.read`). */
+export type FileNow =
+  | { state: 'missing' }
+  /** Its text; `dirty`: an editor has unsaved changes to it (the text is the editor's). */
+  | { state: 'text'; text: string; dirty: boolean }
+  /** A symbolic link and its target (git keeps a link's target as its content). */
+  | { state: 'link'; target: string }
+  /** Outside every workspace folder, behind a link out of it, a folder, or not readable. */
+  | { state: 'unreadable' };
+
+/** The file system as the pre-checks need it (the host's: workspace folders, dirty editors). */
+export interface RevertFiles {
+  /** The Git root above a folder (where OpenCode's paths start), if there is one. */
+  root(directory: string): Promise<string | undefined>;
+  /** A file by its path relative to `root` (`/` between segments). */
+  read(root: string, path: string): Promise<FileNow>;
+}
+
+/** What the planner needs of the session store (`SessionStore` has all of it). */
+export interface RevertStore {
+  session(id: string): SessionRecord | undefined;
+  messages(sessionID: string): readonly Message[];
+  treeBusy(id: string): boolean;
+  snapshots(sessionID: string): boolean | undefined;
+  /** The turns the events since the connection named (the review index): where each starts. */
+  reviewTurns(sessionID: string): readonly { id: string }[];
+}
+
+/** What the planner needs of the client of the running instance (`ApiClient` has it). */
+export interface RevertClient {
+  sessionDiff(sessionID: string, query: DiffQuery, signal?: AbortSignal): Promise<Json[]>;
+  revertStage(sessionID: string, messageID: string, files?: boolean): Promise<Json | undefined>;
+  revertClear(sessionID: string): Promise<void>;
+  revertCommit(sessionID: string): Promise<void>;
+}
+
+export interface RevertDeps {
+  store: RevertStore;
+  client: () => RevertClient | undefined;
+  files: RevertFiles;
+  log: { debug(message: string): void; warn(message: string): void };
+}
+
+/** A user message a revert can go to (the Quick Pick, `/undo`). */
+export interface RevertTarget {
+  id: string;
+  text: string;
+  at: number;
+  /** A staged revert dims it already: it is at or after the boundary. */
+  reverted: boolean;
+}
+
+/** What a pre-check found (FR-CHG-19); each list in path order. */
+export interface PreCheck {
+  /** Files that differ from what the agent left, or that have unsaved changes in an editor. */
+  changed: string[];
+  /** Files whose content could not be compared (binary, cut by OpenCode, a diff not read). */
+  unchecked: string[];
+  /** Files the reverted turns changed that OpenCode does not restore (P5, P8). */
+  notRestored: string[];
+  /** OpenCode keeps no snapshots here (no Git, `snapshots: false`): no file is restored (P5). */
+  snapshotsOff: boolean;
+}
+
+/** Whether a pre-check found nothing to ask about: the revert goes on without a modal. */
+export const isClean = (check: PreCheck): boolean =>
+  check.changed.length === 0 &&
+  check.unchecked.length === 0 &&
+  check.notRestored.length === 0 &&
+  !check.snapshotsOff;
+
+/** How a call to OpenCode ended. */
+export type RevertOutcome =
+  | { ok: true }
+  /** `busy`: the session or a subagent works, or OpenCode said 409 (FR-CHG-20). */
+  | { ok: false; reason: 'busy' }
+  | { ok: false; reason: 'disconnected' }
+  /** OpenCode refused it; its message (FR-CHG-19: "Revert not possible: <reason>"). */
+  | { ok: false; reason: 'rejected'; message: string };
+
+/** The first `max` names and how many more there are (a modal's list). */
+export function listed(
+  names: readonly string[],
+  max = MAX_LISTED_FILES,
+): { shown: string[]; more: number } {
+  return { shown: names.slice(0, max), more: Math.max(0, names.length - max) };
+}
+
+/** One side of a file in a turn: its text, `null` for no file, or not known. */
+type Side = { known: true; text: string | null } | { known: false };
+
+const UNKNOWN: Side = { known: false };
+
+/** Both sides of a file in a turn. */
+interface TurnFile {
+  before: Side;
+  after: Side;
+}
+
+/** Whether a patch has a hunk (`@@` at the start of a line). */
+const hasHunk = (patch: string) => patch.startsWith('@@') || patch.includes('\n@@');
+
+/** A side that holds U+FFFD: OpenCode's stand-in for bytes that are no UTF-8 (P2). */
+const lossy = (text: string) => text.includes('\uFFFD');
+
+/**
+ * The sides of a file from a whole-file patch (SPEC-CHG-01): not known for a binary file (an empty
+ * patch with 0/0 counts), one past OpenCode's 10 MB cap (no hunk, but counts), a patch that does
+ * not parse to one whole file, or a side that is not UTF-8.
+ */
+export function fileSides(diff: FileDiff): TurnFile {
+  const absent: Side = { known: true, text: null };
+  if (diff.patch === '' && diff.additions === 0 && diff.deletions === 0) {
+    return { before: UNKNOWN, after: UNKNOWN };
+  }
+  if (!hasHunk(diff.patch)) {
+    // A header only: an empty file added or deleted, or a file past the 10 MB cap (counts).
+    if (diff.additions + diff.deletions > 0) return { before: UNKNOWN, after: UNKNOWN };
+    const empty: Side = { known: true, text: '' };
+    if (diff.status === 'added') return { before: absent, after: empty };
+    if (diff.status === 'deleted') return { before: empty, after: absent };
+    return { before: UNKNOWN, after: UNKNOWN };
+  }
+  const parsed = parsePatch(diff.patch);
+  const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
+  const both = file ? sides(file, { fullContext: true }) : undefined;
+  if (!both?.ok) return { before: UNKNOWN, after: UNKNOWN };
+  const side = (text: string): Side => (lossy(text) ? UNKNOWN : { known: true, text });
+  return {
+    before: diff.status === 'added' ? absent : side(both.value.before),
+    after: diff.status === 'deleted' ? absent : side(both.value.after),
+  };
+}
+
+/** Whether a file is now as it should be; undefined if that cannot be said. */
+function same(now: FileNow, expected: Side): boolean | undefined {
+  if (now.state === 'unreadable' || !expected.known) return undefined;
+  // Unsaved changes in an editor are the user's, whatever they are (FR-CHG-19).
+  if (now.state === 'text' && now.dirty) return false;
+  if (expected.text === null) return now.state === 'missing';
+  if (now.state === 'missing') return false;
+  if (now.state === 'link') return now.target === expected.text;
+  return now.text === expected.text;
+}
+
+/** A turn of the history: its ID (the user message that started it), messages and step files. */
+interface HistoryTurn {
+  id: string;
+  messages: string[];
+  files: string[];
+  synthetic?: true;
+}
+
+/** Runs `work` over `items`, at most `limit` at a time, in order of the results. */
+async function pooled<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/** OpenCode's message of an error, for the user. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The outcome of a failed call: 409 is busy, whatever its type (FR-CHG-20). */
+function failed(error: unknown): RevertOutcome {
+  if (error instanceof OpenCodeError && error.status === 409) return { ok: false, reason: 'busy' };
+  return { ok: false, reason: 'rejected', message: messageOf(error) };
+}
+
+/**
+ * The targets, the pre-checks and the calls of a revert (SPEC-CHG-07). The host trusts no message
+ * ID the webview sends: only user messages the store lists are targets.
+ */
+export class RevertPlanner {
+  constructor(private readonly deps: RevertDeps) {}
+
+  /** While the session or any subagent of it works or retries, nothing reverts (FR-CHG-20). */
+  blocked(sessionID: string): boolean {
+    return this.deps.store.treeBusy(sessionID);
+  }
+
+  /** The staged revert's boundary, if any. */
+  boundary(sessionID: string): string | undefined {
+    return this.deps.store.session(sessionID)?.revert?.messageID;
+  }
+
+  /** The user messages a revert can go to, newest first (the Quick Pick of the command). */
+  targets(sessionID: string): RevertTarget[] {
+    const boundary = this.boundary(sessionID);
+    const targets: RevertTarget[] = [];
+    for (const message of this.deps.store.messages(sessionID)) {
+      if (message.kind !== 'user') continue;
+      targets.push({
+        id: message.id,
+        text: message.text,
+        at: message.time.created,
+        reverted: boundary !== undefined && !isBefore(message.id, boundary),
+      });
+    }
+    return targets.reverse();
+  }
+
+  /** Whether `messageID` is a user message of the session the store lists. */
+  isTarget(sessionID: string, messageID: string): boolean {
+    return this.deps.store
+      .messages(sessionID)
+      .some((message) => message.kind === 'user' && message.id === messageID);
+  }
+
+  /**
+   * `/undo` (decision 3 of #16): one more message back each time, as OpenCode's TUI does. Without a
+   * staged revert the last user message; with one, the last user message before its boundary;
+   * undefined when there is none.
+   */
+  undoTarget(sessionID: string): string | undefined {
+    const boundary = this.boundary(sessionID);
+    return this.targets(sessionID).find(
+      (target) => boundary === undefined || isBefore(target.id, boundary),
+    )?.id;
+  }
+
+  /**
+   * `/redo` (decision 3 of #16): one message forward: the first user message after the boundary,
+   * or, past the last one, the whole revert undone (`clear`). Undefined without a staged revert.
+   */
+  redoTarget(sessionID: string): { kind: 'stage'; id: string } | { kind: 'clear' } | undefined {
+    const boundary = this.boundary(sessionID);
+    if (boundary === undefined) return undefined;
+    const next = this.targets(sessionID)
+      .reverse()
+      .find((target) => isBefore(boundary, target.id));
+    return next ? { kind: 'stage', id: next.id } : { kind: 'clear' };
+  }
+
+  /** The pre-check of a revert to before `messageID`, also one that moves a staged boundary. */
+  checkRevert(sessionID: string, messageID: string, signal?: AbortSignal): Promise<PreCheck> {
+    return this.check(sessionID, messageID, signal);
+  }
+
+  /**
+   * The pre-check of "Undo revert" (decision 11 of #16): `DELETE …/revert` puts each reverted file
+   * back over the user's edits since the revert (P7), so the files restored are compared with what
+   * the revert left.
+   */
+  checkUndo(sessionID: string, signal?: AbortSignal): Promise<PreCheck> {
+    return this.check(sessionID, undefined, signal);
+  }
+
+  /** `revert/stage {messageID, files: true}`. */
+  async stage(sessionID: string, messageID: string): Promise<RevertOutcome> {
+    return this.call(sessionID, 'stage', (client) =>
+      client.revertStage(sessionID, messageID, true).then(() => undefined),
+    );
+  }
+
+  /** `DELETE …/revert`: Undo revert. */
+  async clear(sessionID: string): Promise<RevertOutcome> {
+    return this.call(sessionID, 'clear', (client) => client.revertClear(sessionID));
+  }
+
+  /** `revert/commit`: the revert becomes final. */
+  async commit(sessionID: string): Promise<RevertOutcome> {
+    return this.call(sessionID, 'commit', (client) => client.revertCommit(sessionID));
+  }
+
+  // Internals
+
+  private async call(
+    sessionID: string,
+    what: string,
+    run: (client: RevertClient) => Promise<void>,
+  ): Promise<RevertOutcome> {
+    if (this.blocked(sessionID)) return { ok: false, reason: 'busy' };
+    const client = this.deps.client();
+    if (!client) return { ok: false, reason: 'disconnected' };
+    try {
+      await run(client);
+      this.deps.log.debug(`Revert ${what} of session ${sessionID}`);
+      return { ok: true };
+    } catch (error) {
+      const type = error instanceof OpenCodeError ? error.type : 'Error';
+      this.deps.log.warn(`Revert ${what} of session ${sessionID} failed: ${type}`);
+      return failed(error);
+    }
+  }
+
+  /** The turns of the history, the extension's own type (synthetic ones marked). */
+  private history(sessionID: string): HistoryTurn[] {
+    const { store } = this.deps;
+    // The messages reduced from events have no `idle` record: the index says where turns start.
+    const starts = new Set(store.reviewTurns(sessionID).map((turn) => turn.id));
+    return turnsOf(store.messages(sessionID), starts).map((turn) => {
+      const one: HistoryTurn = { id: turn.id, messages: turn.messages, files: turn.files };
+      if (turn.synthetic) one.synthetic = true;
+      return one;
+    });
+  }
+
+  /**
+   * A pre-check. `target`: a revert to before it (or a move of the boundary to it); undefined:
+   * Undo revert. The turns at stake are those from the earlier of the target and the staged
+   * boundary on: a stage that moves the boundary starts from the snapshot before the first stage,
+   * so every file restored so far is at stake too.
+   */
+  private async check(
+    sessionID: string,
+    target: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<PreCheck> {
+    const { store, files, log } = this.deps;
+    const result: PreCheck = { changed: [], unchecked: [], notRestored: [], snapshotsOff: false };
+    const record = store.session(sessionID);
+    if (!record) return result;
+    const staged = record.revert?.messageID;
+    const start =
+      target === undefined
+        ? staged
+        : staged !== undefined && isBefore(staged, target)
+          ? staged
+          : target;
+    if (start === undefined) return result;
+    if (target !== undefined && store.snapshots(sessionID) === false) result.snapshotsOff = true;
+    const turns = this.history(sessionID).filter((turn) => reaches(turn, start));
+    const directory = record.directory;
+    const root = directory === undefined ? undefined : await files.root(directory);
+    const unchecked = new Set<string>();
+    if (root === undefined) {
+      // No Git: OpenCode keeps no snapshots here, so a revert restores no file (P5).
+      if (target !== undefined) result.snapshotsOff = true;
+      log.debug(`No Git root for the pre-check of session ${sessionID}`);
+      return result;
+    }
+    // The sides of every file of every turn at stake, oldest turn first.
+    const read = await pooled(turns, DIFF_READS, async (turn) => {
+      if (turn.synthetic) return undefined;
+      const client = this.deps.client();
+      if (!client) return undefined;
+      try {
+        const raw = await client.sessionDiff(sessionID, { from: turn.id }, signal);
+        return raw
+          .map(parseFileDiff)
+          .filter((diff): diff is FileDiff => diff !== undefined)
+          .map((diff) => ({ path: diff.file, sides: fileSides(diff) }));
+      } catch (error) {
+        log.debug(
+          `A turn diff of session ${sessionID} could not be read for a pre-check: ${
+            error instanceof OpenCodeError ? error.type : 'Error'
+          }`,
+        );
+        return undefined;
+      }
+    });
+    /** What each file should be now: the restored "before", else the agent's last "after". */
+    const expected = new Map<string, Side>();
+    const restored = new Set<string>();
+    const tracked = new Set<string>();
+    turns.forEach((turn, index) => {
+      const list = read[index];
+      // A turn whose diff is not known (a subagent's result starts one, a failed read): the files
+      // its steps named cannot be compared.
+      for (const path of turn.files) tracked.add(path);
+      if (!list) {
+        for (const path of turn.files) unchecked.add(path);
+        return;
+      }
+      const reverted = staged !== undefined && reaches(turn, staged);
+      for (const { path, sides: both } of list) {
+        tracked.add(path);
+        if (reverted) {
+          if (!restored.has(path)) {
+            restored.add(path);
+            expected.set(path, both.before);
+          }
+        } else if (!restored.has(path)) {
+          expected.set(path, both.after);
+        }
+      }
+    });
+    // Undo revert puts back what the revert names: a file no diff lists cannot be compared.
+    if (target === undefined) {
+      for (const file of record.revert?.files ?? []) {
+        if (!expected.has(file.file)) unchecked.add(file.file);
+      }
+    }
+    const paths = [...expected.keys()];
+    const now = await pooled(paths, FILE_READS, (path) => files.read(root, path));
+    paths.forEach((path, index) => {
+      const want = expected.get(path) ?? UNKNOWN;
+      const verdict = same(now[index] ?? { state: 'unreadable' }, want);
+      if (verdict === false) result.changed.push(path);
+      else if (verdict === undefined) unchecked.add(path);
+    });
+    result.unchecked = [...unchecked].filter((path) => !result.changed.includes(path));
+    if (target !== undefined && !result.snapshotsOff) {
+      result.notRestored = await this.notRestored(
+        sessionID,
+        turns.filter((turn) => reaches(turn, target)),
+        tracked,
+        root,
+        directory ?? root,
+        signal,
+      );
+    }
+    result.changed.sort(byPath);
+    result.unchecked.sort(byPath);
+    result.notRestored.sort(byPath);
+    log.debug(
+      `Pre-check of session ${sessionID}: ${String(turns.length)} turns, ${String(paths.length)} files, ${String(result.changed.length)} changed, ${String(result.unchecked.length)} not compared, ${String(result.notRestored.length)} not restored`,
+    );
+    return result;
+  }
+
+  /**
+   * Files the reverted turns changed that OpenCode does not restore (P5, P8): files the agent's
+   * `write`, `edit` and `patch` calls named that no step and no diff of the session tracked
+   * (outside the session's folder or the repository, ignored, untracked over 2 MiB), and the
+   * files of its subagents that no step of the session tracked.
+   */
+  private async notRestored(
+    sessionID: string,
+    turns: readonly HistoryTurn[],
+    tracked: ReadonlySet<string>,
+    root: string,
+    directory: string,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const ids = new Set(turns.flatMap((turn) => turn.messages));
+    const found = new Set<string>();
+    const children: string[] = [];
+    for (const message of this.deps.store.messages(sessionID)) {
+      if (message.kind !== 'assistant' || !ids.has(message.id)) continue;
+      for (const part of message.parts) {
+        if (part.kind !== 'tool' || part.status !== 'completed') continue;
+        const child = subagentChild(part);
+        if (child !== undefined) {
+          if (children.length < MAX_CHILDREN && !children.includes(child)) children.push(child);
+          continue;
+        }
+        for (const path of toolPaths(part.name, part.input, part.metadata)) {
+          const relative = fromRoot(root, directory, path);
+          if (!tracked.has(relative)) found.add(relative);
+        }
+      }
+    }
+    const client = this.deps.client();
+    if (client) {
+      const lists = await pooled(children, DIFF_READS, async (child) => {
+        try {
+          return (await client.sessionDiff(child, {}, signal))
+            .map(parseFileDiff)
+            .filter((diff): diff is FileDiff => diff !== undefined)
+            .map((diff) => diff.file);
+        } catch {
+          return [];
+        }
+      });
+      for (const path of lists.flat()) if (!tracked.has(path)) found.add(path);
+    }
+    return [...found];
+  }
+}
+
+/** OpenCode's IDs ascend (checked by the contract tests; `isBefore` of the store). */
+const isBefore = (a: string, b: string) => a < b;
+
+const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Whether a turn is at or after `id`: it starts there or later, or `id` was steered into it. */
+function reaches(turn: HistoryTurn, id: string): boolean {
+  return !isBefore(turn.id, id) || turn.messages.includes(id);
+}
+
+/** The paths a completed `write`, `edit` or `patch` call names (its input, its metadata, P11). */
+function toolPaths(name: string, input: unknown, metadata: Json | undefined): string[] {
+  if (name !== 'write' && name !== 'edit' && name !== 'patch') return [];
+  const paths: string[] = [];
+  const named =
+    name === 'patch' ? patchFiles(isRecord(input) ? input : {}) : [toolFile(name, input)];
+  for (const file of named) if (file !== undefined && file !== '') paths.push(file);
+  if (isRecord(metadata)) {
+    for (const entry of records(metadata.files)) {
+      const path = str(entry.file);
+      if (path !== undefined && path !== '' && !paths.includes(path)) paths.push(path);
+    }
+  }
+  return paths;
+}
+
+/**
+ * A tool's path relative to the Git root, `/` between segments (as OpenCode's diffs name it); a
+ * relative one is relative to the session's folder. A path outside the root stays absolute.
+ */
+export function fromRoot(
+  root: string,
+  directory: string,
+  path: string,
+  api: Pick<typeof nodePath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'> = nodePath,
+): string {
+  const absolute = api.isAbsolute(path) ? api.resolve(path) : api.resolve(directory, path);
+  const relative = api.relative(root, absolute);
+  if (relative === '' || relative === '..' || relative.startsWith(`..${api.sep}`)) return absolute;
+  if (api.isAbsolute(relative)) return absolute;
+  return relative.split(api.sep).join('/');
+}

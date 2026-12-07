@@ -441,19 +441,29 @@ describe('viewCommands (SPEC-CHAT-08): the list of the chat editors', () => {
       { name: 'models', description: 'Select the model of this session', source: 'client' },
       { name: 'agents', description: 'Select the agent of this session', source: 'client' },
       { name: 'rename', description: 'Rename this session', source: 'client' },
+      {
+        name: 'undo',
+        description: 'Revert to before the last message, one more each time',
+        source: 'client',
+      },
+      {
+        name: 'redo',
+        description: 'Restore the next reverted message, at the end the whole revert',
+        source: 'client',
+      },
     ]);
   });
 
   it("then OpenCode's, 1 and 100, in its order, a clashing name too", () => {
     const one = viewCommands([{ name: 'init', description: 'Create AGENTS.md' }], t);
-    expect(one.slice(5)).toEqual([
+    expect(one.slice(7)).toEqual([
       { name: 'init', description: 'Create AGENTS.md', source: 'opencode' },
     ]);
     const hundred = viewCommands(
       Array.from({ length: 100 }, (_, index) => ({ name: `c${String(index)}` })),
       t,
     );
-    expect(hundred).toHaveLength(105);
+    expect(hundred).toHaveLength(107);
     expect(viewCommands([{ name: 'new' }], t).filter((one) => one.name === 'new')).toEqual([
       expect.objectContaining({ source: 'client' }),
       { name: 'new', source: 'opencode' },
@@ -467,7 +477,7 @@ describe('viewCommands (SPEC-CHAT-08): the list of the chat editors', () => {
         names.map((name) => ({ name })),
         t,
       )
-        .slice(5)
+        .slice(7)
         .map((one) => one.name),
     ).toEqual(names.slice(0, 2));
   });

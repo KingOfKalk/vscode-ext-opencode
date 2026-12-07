@@ -371,5 +371,15 @@ export function chatStrings(t: Translate): ChatStrings {
       client: t('Chat'),
       opencode: t('OpenCode'),
     },
+    // The revert (SPEC-CHG-07, #230).
+    revert: {
+      button: t('Revert to before this message'),
+      busy: t('Stop the agent first to revert.'),
+      banner: t('Reverted to before a message. The later messages are dimmed.'),
+      final: t('Sending a message makes the revert final.'),
+      heldFinal: t('Sending the held messages makes the revert final.'),
+      undo: t('Undo revert'),
+      reverted: t('{0}, reverted', '{0}'),
+    },
   };
 }

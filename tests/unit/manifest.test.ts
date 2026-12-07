@@ -200,6 +200,8 @@ describe('commands', () => {
       ['opencode.session.delete', 'Delete Session', 'OpenCode'],
       ['opencode.session.compact', 'Compact Session', 'OpenCode'],
       ['opencode.session.actions', 'Show Session Actions', 'OpenCode'],
+      ['opencode.session.revert', 'Revert Session to Before a Message...', 'OpenCode'],
+      ['opencode.session.undoRevert', 'Undo Revert', 'OpenCode'],
       ['opencode.approvals.show', 'Show Saved Approvals and Session Grants', 'OpenCode'],
       ['opencode.queue.edit', 'Edit Queued Message', 'OpenCode'],
       ['opencode.queue.remove', 'Remove Queued Message', 'OpenCode'],
@@ -252,6 +254,8 @@ describe('commands', () => {
       { command: COMMANDS.queueSendAll, when: inChat },
       { command: COMMANDS.queueRemoveHeldAndSend, when: inChat },
       { command: COMMANDS.sessionActions, when: inChat },
+      { command: COMMANDS.sessionRevert, when: inChat },
+      { command: COMMANDS.sessionUndoRevert, when: inChat },
       // Send to OpenCode (#168): in a text editor of a file; the chips' commands in a chat editor.
       { command: COMMANDS.sendSelection, when: inFile },
       { command: COMMANDS.sendToOpenCode, when: inFile },

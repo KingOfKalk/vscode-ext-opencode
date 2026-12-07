@@ -77,7 +77,7 @@ function field(input: Record<string, unknown>, ...keys: string[]): string | unde
  * The files a `patch` call changes: a `files` list, or the `*** Add File:`, `*** Update File:` and
  * `*** Delete File:` lines of its patch text.
  */
-function patchFiles(input: Record<string, unknown>): string[] {
+export function patchFiles(input: Record<string, unknown>): string[] {
   if (Array.isArray(input.files)) {
     return input.files
       .map((file: unknown) => (isRecord(file) ? field(file, 'path', 'file') : str(file)))

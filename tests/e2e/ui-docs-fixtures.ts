@@ -1449,6 +1449,25 @@ export const INTERRUPTED: Step[] = [
   ),
 ];
 
+/**
+ * A staged revert (SPEC-CHG-07): the messages from the second user message on dimmed, the banner
+ * above the input box with Undo revert.
+ */
+export const REVERT: Step[] = [
+  send(
+    'a revert to before the second message is staged',
+    init({
+      session: session({ revert: { messageID: 'msg_3' } }),
+      messages: [
+        user('msg_1', 'Add a cache to the store'),
+        assistant('msg_2', [text('I added the cache.')]),
+        user('msg_3', 'Now use it in the API client'),
+        assistant('msg_4', [text('The client reads through the cache now.')]),
+      ],
+    }),
+  ),
+];
+
 /** A deleted session. */
 export const DELETED: Step[] = [
   send('the session was deleted', init({ session: session({ presence: 'deleted' }) })),

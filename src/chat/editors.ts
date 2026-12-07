@@ -55,6 +55,7 @@ import {
 import { queuedItems } from './queue';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
 import type { CommandRun, Confirmation } from './slashCommands';
+import type { RevertControl } from '../review/revertCommands';
 import { chatStrings } from './strings';
 import icons from './tab-icons.json';
 import {
@@ -251,6 +252,12 @@ export interface ChatEditorDeps {
    * not connected.
    */
   rename?: (sessionID: string, title: string) => Promise<ActionOutcome>;
+  /**
+   * The revert (SPEC-CHG-07, review/revertCommands.ts): "Revert to before this message", Undo
+   * revert, `/undo` and `/redo`. Without it the webview gets no revert strings (no buttons), and the
+   * commands say OpenCode is not connected.
+   */
+  revert?: RevertControl;
   /**
    * The @-mentions (SPEC-CHAT-09, #169; chat/mentionHost.ts): what the popup offers, and the file or
    * folder a pick adds through the checks of the `+`. Without it the webview gets no strings for
@@ -511,6 +518,13 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.chatCompactAndRetry,
         (sessionID?: unknown, args?: unknown) => this.retry(sessionID, args, true),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.sessionRevert,
+        (sessionID?: unknown, args?: unknown) => this.revert(sessionID, args),
+      ),
+      vscode.commands.registerCommand(COMMANDS.sessionUndoRevert, (sessionID?: unknown) =>
+        this.undoRevert(sessionID),
       ),
       // A session ID (the chat editor's button), a row of the Sessions view (`{id}`), or nothing:
       // the active chat editor.
@@ -1099,7 +1113,66 @@ export class ChatEditors implements vscode.Disposable {
         done({ ok: true });
         this.run(name === 'models' ? 'modelList' : 'agentList', sessionID, undefined);
         return;
+      // SPEC-CHG-07 (decision 3 of #16): one message back or forward, with the pre-check's modal.
+      case 'undo':
+      case 'redo': {
+        const { revert } = this.deps;
+        if (!revert) {
+          done({ ok: false, error: t('Not connected to OpenCode.') });
+          return;
+        }
+        done(await (name === 'undo' ? revert.undo(sessionID) : revert.redo(sessionID)));
+        return;
+      }
     }
+  }
+
+  /**
+   * SPEC-CHG-07, FR-CHG-04: "Revert to before this message" (`{message}`, a user message of the
+   * session; the revert checks the store lists it), else a Quick Pick of the user messages. Without
+   * a session ID, the active chat editor's; with none open, it says so. The outcome shows in the
+   * chat editor; the button waits for it.
+   */
+  private async revert(sessionID: unknown, args: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) {
+      if (sessionID === undefined) {
+        void vscode.window.showInformationMessage(
+          t('Open the chat editor of the session to revert it.'),
+        );
+      }
+      return;
+    }
+    const message = isRecord(args) && typeof args.message === 'string' ? args.message : undefined;
+    const { revert } = this.deps;
+    this.postResult(
+      chat,
+      'revert',
+      revert
+        ? await revert.revert(chat.sessionID, message)
+        : { ok: false, error: t('Not connected to OpenCode.') },
+    );
+  }
+
+  /** SPEC-CHG-07, FR-CHG-05: "Undo revert" of the banner, or from the Command Palette. */
+  private async undoRevert(sessionID: unknown): Promise<void> {
+    const chat = this.target(sessionID);
+    if (!chat) {
+      if (sessionID === undefined) {
+        void vscode.window.showInformationMessage(
+          t('Open the chat editor of the session to revert it.'),
+        );
+      }
+      return;
+    }
+    const { revert } = this.deps;
+    this.postResult(
+      chat,
+      'revert',
+      revert
+        ? await revert.undoRevert(chat.sessionID)
+        : { ok: false, error: t('Not connected to OpenCode.') },
+    );
   }
 
   /** SPEC-CHAT-07: Stop, from the button, Escape or the Command Palette. */
@@ -1991,7 +2064,9 @@ export class ChatEditors implements vscode.Disposable {
     chat.mentions.reset();
     chat.modelsSeq = -1;
     chat.modelsSent = undefined;
-    const { mentions, ...strings } = chatStrings(t);
+    const { mentions, revert, ...rest } = chatStrings(t);
+    // Without the revert the webview shows no revert button and no banner (SPEC-CHG-07).
+    const strings = this.deps.revert && revert ? { ...rest, revert } : rest;
     chat.post({
       type: 'init',
       protocol: PROTOCOL,

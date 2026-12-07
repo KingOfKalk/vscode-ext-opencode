@@ -140,6 +140,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * (`diffQuery`, `diff`; SPEC-CHG-01, -02, -03, FR-CHG-01, -18; v0.5.0, #227): the review of v0.5.0
  * builds on them, and a webview of 3 would show an answer's changed files only as the count of its
  * announcement, with no way to review them.
+ * Still 4 with the revert (`ViewSession.revert`, `ChatStrings.revert`, the actions `revert` and
+ * `undoRevert`, the result `revert`, the state `reverted` of the messages; SPEC-CHG-07,
+ * FR-CHG-04, -05, #230): all optional or new. A webview shows the revert buttons and the banner only
+ * when its host sends `revert` strings, so an older host never gets their commands; an older
+ * webview shows no banner and no dimmed messages, and `/undo` and `/redo` still work, as the host
+ * reads them from the text of a send. The saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -592,6 +598,29 @@ export interface ChatStrings {
    * webview never asks a host that does not answer.
    */
   mentions?: MentionStrings;
+  /**
+   * The revert (SPEC-CHG-07, #230). Never set (an older host): no revert button and no banner, so
+   * the webview never posts their commands to a host that has none.
+   */
+  revert?: RevertStrings;
+}
+
+/** The texts of the revert (SPEC-CHG-07, FR-CHG-04, -05, -20). */
+export interface RevertStrings {
+  /** "Revert to before this message": the icon button's accessible name and tooltip. */
+  button: string;
+  /** "Stop the agent first to revert.": the tooltip while the session or a subagent works. */
+  busy: string;
+  /** "Reverted to before a message. The later messages are dimmed.": the banner. */
+  banner: string;
+  /** "Sending a message makes the revert final.": the banner, while no message is held. */
+  final: string;
+  /** "Sending the held messages makes the revert final.": the banner while messages are held. */
+  heldFinal: string;
+  /** "Undo revert": the banner's button. */
+  undo: string;
+  /** "{0}, reverted": the heading of a reverted message for screen readers ({0}: "You", "OpenCode"). */
+  reverted: string;
 }
 
 /** The texts of the slash commands (SPEC-CHAT-08). */
@@ -1044,6 +1073,22 @@ export interface ViewSession {
    * Never set means nothing to show: no answer yet.
    */
   usage?: ViewUsage;
+  /**
+   * A staged revert (SPEC-CHG-07): the messages from `messageID` on are reverted, shown dimmed,
+   * and the banner offers "Undo revert" until the next message makes it final. From
+   * `Session.Info.revert` and the `session.revert.*` events, so also after a reload and for a
+   * revert made by another client. Never set means none.
+   */
+  revert?: ViewRevert;
+}
+
+/** A staged revert (SPEC-CHG-07). */
+export interface ViewRevert {
+  /**
+   * The boundary: this message and every later one are reverted (OpenCode's IDs ascend). A user
+   * message, or an assistant message for a revert another client made to part of an answer.
+   */
+  messageID: string;
 }
 
 /** Tokens by kind (SPEC-CHAT-14, -15). */
@@ -1664,7 +1709,8 @@ export type ResultAction =
   | 'model'
   | 'agent'
   | 'openFile'
-  | 'queue';
+  | 'queue'
+  | 'revert';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -2230,6 +2276,22 @@ export const WEBVIEW_ACTIONS = {
     elements: ['chat.compact-and-retry'],
     needsSession: true,
     arg: 'message',
+  },
+  /**
+   * "Revert to before this message" of a user message (SPEC-CHG-07, FR-CHG-04): its ID goes along;
+   * the host reverts only to a user message the store lists, after the pre-check (FR-CHG-19).
+   */
+  revert: {
+    command: COMMANDS.sessionRevert,
+    elements: ['chat.revert'],
+    needsSession: true,
+    arg: 'message',
+  },
+  /** "Undo revert" of the banner (SPEC-CHG-07, FR-CHG-05). */
+  undoRevert: {
+    command: COMMANDS.sessionUndoRevert,
+    elements: ['chat.undo-revert'],
+    needsSession: true,
   },
   /** "How to set one up" of the provider hint: the user guide section (SPEC-CFG-09). */
   providerGuide: {

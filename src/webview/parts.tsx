@@ -11,6 +11,7 @@
 import { Component, type ComponentChildren } from 'preact';
 import {
   type ChatStrings,
+  type RevertStrings,
   type ViewMessage,
   type ViewPart,
   type ViewSubagentStatus,
@@ -55,7 +56,20 @@ export interface PartsContext {
   resolvePaths?: (message: ViewMessage) => void;
   /** Counts the turns that ended: a message on screen asks again after each (SPEC-CHAT-12). */
   turnsEnded?: number;
+  /**
+   * The revert (SPEC-CHG-07): its strings, without which no user message has a revert button; the
+   * boundary of a staged revert, from which on the messages are dimmed; and whether a revert or
+   * its undo is on its way, so the buttons wait for its result.
+   */
+  revert?: { strings: RevertStrings; boundary?: string | undefined; reverting: boolean };
 }
+
+/**
+ * A staged revert dims this message and every later one (SPEC-CHG-07): OpenCode's IDs ascend, so
+ * the order of the IDs is the order of the messages, also of those on an older page.
+ */
+export const isReverted = (messageID: string, boundary: string | undefined): boolean =>
+  boundary !== undefined && !(messageID < boundary);
 
 type DotState = ElementState<'chat.step-dot'> | undefined;
 
@@ -631,13 +645,23 @@ export class MessageView extends Component<MessageViewProps> {
     const continued = message.role === 'assistant' ? continuedBy(this.props.next) : undefined;
     const { strings } = context;
     const heading = `oc-heading-${message.id}`;
+    // SPEC-CHG-07: dimmed from the boundary of a staged revert on; its heading says so.
+    const reverted =
+      context.revert !== undefined && isReverted(message.id, context.revert.boundary);
     const props =
       message.role === 'user'
-        ? elementProps('chat.user-message')
+        ? elementProps('chat.user-message', reverted ? 'reverted' : undefined)
         : elementProps(
             'chat.assistant-message',
-            message.incomplete ? 'incomplete' : message.streaming ? 'streaming' : 'complete',
+            reverted
+              ? 'reverted'
+              : message.incomplete
+                ? 'incomplete'
+                : message.streaming
+                  ? 'streaming'
+                  : 'complete',
           );
+    const who = message.role === 'user' ? strings.you : strings.assistant;
     return (
       <article
         {...props}
@@ -651,7 +675,7 @@ export class MessageView extends Component<MessageViewProps> {
           class="oc-visually-hidden oc-message-heading"
           id={heading}
         >
-          {message.role === 'user' ? strings.you : strings.assistant}
+          {reverted && context.revert ? format(context.revert.strings.reverted, who) : who}
         </h2>
         {message.role === 'user' ? (
           <p {...elementProps('chat.user-text')} class="oc-text">
@@ -669,6 +693,8 @@ export class MessageView extends Component<MessageViewProps> {
             />
           ))
         )}
+        {/* Left of the time on its line: first in the order of the eye and of Tab. */}
+        {message.role === 'user' && <RevertButton message={message} context={context} />}
         {message.role === 'user' && (
           <Stamp at={message.at} language={context.language} strings={strings} />
         )}
@@ -704,6 +730,36 @@ export class MessageView extends Component<MessageViewProps> {
       </article>
     );
   }
+}
+
+/**
+ * "Revert to before this message" (SPEC-CHG-07, FR-CHG-04): an icon button in the empty line below
+ * the message's box, at its left, shown while the pointer is over the message or the focus is in
+ * it, as Copy of a code block. Inert (`aria-disabled`, so it keeps the focus) while the session or a
+ * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), and while a revert
+ * is on its way. The host reverts only to a user message the store lists.
+ */
+function RevertButton({ message, context }: MessageProps) {
+  const revert = context.revert;
+  if (!revert) return null;
+  const inert = context.treeBusy || revert.reverting;
+  return (
+    <button
+      {...elementProps('chat.revert')}
+      class="oc-icon-button oc-revert"
+      type="button"
+      aria-label={revert.strings.button}
+      title={context.treeBusy ? revert.strings.busy : revert.strings.button}
+      aria-disabled={inert ? 'true' : undefined}
+      onClick={() => {
+        // While a revert is on its way, `command` sends nothing (it reads the current wait).
+        if (context.treeBusy) return;
+        context.command(WEBVIEW_ACTIONS.revert, { message: message.id });
+      }}
+    >
+      <Codicon id="chat.revert-icon" name="discard" />
+    </button>
+  );
 }
 
 /**

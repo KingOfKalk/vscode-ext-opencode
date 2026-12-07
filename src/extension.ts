@@ -19,6 +19,8 @@ import { ApprovalModes, MetadataWriter } from './permissions/modes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { maxTextBytes, ReviewManager } from './review/manager';
+import { RevertPlanner } from './review/revert';
+import { RevertActions, workspaceFiles } from './review/revertCommands';
 import { ReviewStates } from './review/states';
 import {
   registerSessionCommands,
@@ -82,6 +84,18 @@ export function activate(context: vscode.ExtensionContext): void {
       maxTextBytes(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB)),
     states: new ReviewStates(metadataWriter),
   });
+  // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07): the pre-checks
+  // compare the files of the turns at stake with the turn diffs (FR-CHG-19); logs name session IDs
+  // and counts, never a path.
+  const revert = new RevertActions(
+    new RevertPlanner({
+      store: instance.store,
+      client: connectedClient,
+      files: workspaceFiles(),
+      log: instance.logger,
+    }),
+    instance.logger,
+  );
   // Rename and Delete (SPEC-SES-02); a title is never logged.
   const sessionManager = new SessionManager({
     store: instance.store,
@@ -218,6 +232,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (outcome.ok) instance.logger.info('Renamed a session');
       return outcome;
     },
+    revert,
     mentions: {
       search: (query, signal) => mentions.search(query, signal),
       // A picked file or folder goes through the checks of the `+` into this chat editor.

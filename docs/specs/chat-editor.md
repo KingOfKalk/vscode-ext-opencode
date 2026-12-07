@@ -280,8 +280,10 @@ From top to bottom:
 | `/models` | Model picker (SPEC-CFG-07) |
 | `/agents` | Agent picker (SPEC-CFG-07) |
 | `/rename` | Rename the session (SPEC-SES-02): alone it opens the input box of the Rename command with the current title, as F2 does; `/rename <title>` renames the session of this chat editor at once, the rest of the line (trimmed) being the title, with the checks and messages of Rename (one line without hidden or bidirectional characters, at most 200 characters, not empty; an unchanged title sends nothing) |
+| `/undo` | Revert to before the last message, one more each time (SPEC-CHG-07) |
+| `/redo` | Restore the next reverted message, at the end the whole revert (SPEC-CHG-07) |
 
-  - `/undo` (revert the session to before the last user message) and `/redo` (undo the last revert, both SPEC-CHG-07) come with the revert of v0.5.0 (#170 decision 5.1): until then they are not listed, and typed they are plain text.
+  - `/undo` and `/redo` (SPEC-CHG-07, decision 3 of #16; built in v0.5.0, #230): `/undo` reverts the session to before the last user message, and each further `/undo` one more message back, as OpenCode's TUI does; `/redo` restores the next reverted message, and past the last one undoes the whole revert. Both run the pre-check of SPEC-CHG-07 first and are refused while the session or a subagent works ("Stop the agent first to revert."). With nothing to undo or redo they say so ("There is no message to undo.", "There is no earlier message to undo.", "There is nothing to redo.").
   - **OpenCode commands** from `GET /api/command` (built-in server commands, config and plugin commands), with their description where they have one; run with `POST /api/session/{sessionID}/command` `{name, text, files?, agents?, skills?, delivery?}` where `name` is the command without the slash and `text` is the rest of the input line (F4 of the v0.4.0 plan, #15; the first version of this spec had `{command, arguments}`).
 - If an OpenCode command has the same name as a client built-in, the built-in wins and the OpenCode command is listed as `/<name>` under "OpenCode", selectable only from the list.
 - **What OpenCode does (v0.4.0 probe P4, #163; 2.4.1–2.4.3, `probes-session` "SPEC-CHAT-08 (P4): commands", six tests):**
@@ -308,7 +310,7 @@ From top to bottom:
 **Acceptance criteria**
 
 - AC-1 Given a custom command `review` in `.opencode/commands`, when the user types `/rev`, then `/review` is offered with its description, and selecting it plus "src" runs the command with argument `src`.
-- AC-2 `/compact`, `/models`, `/agents`, `/new`, `/rename` (and `/undo`, `/redo` from v0.5.0) work without OpenCode handling them as commands.
+- AC-2 `/compact`, `/models`, `/agents`, `/new`, `/rename`, `/undo` and `/redo` work without OpenCode handling them as commands.
 - AC-3 Given a chat editor, when the user sends `/rename` alone, then the Rename input box opens with the current title; when the user sends `/rename Release plan`, then the session is renamed to "Release plan", the draft is cleared and no message goes to OpenCode; when the title is empty after cleaning or longer than 200 characters, then the same message as in the Rename input box shows in the chat and the draft stays.
 - AC-3 Before one of OpenCode's commands runs, a modal warns that custom commands can run shell commands without asking and says where the command is defined; Enter and Escape run nothing, Run runs it and is kept for that command (and its template) in that workspace once it was delivered; a changed template asks again.
 - AC-4 A text after a command with `` !` `` is refused before any question; one with `;`, `|`, `&`, `$`, a backtick, `<`, `>`, a bracket, a quote (also a typographic one), `\`, `*`, `?`, `~`, `#`, `!`, `%`, `^`, a tab or a line break asks every time and shows the text.

@@ -727,6 +727,101 @@ describe('ChatActionRunner', () => {
     stopped();
   };
 
+  describe('a staged revert is made final before a send (SPEC-CHG-07, decision 12 of #16)', () => {
+    let commitFails: Error | undefined;
+    const staged = () =>
+      store.applyEvent(
+        ev('session.revert.staged', {
+          sessionID: 'ses_a',
+          revert: { messageID: 'msg_1', files: [] },
+        }),
+      );
+
+    beforeEach(() => {
+      commitFails = undefined;
+      const base = client;
+      if (!base) throw new Error('no client');
+      client = {
+        ...base,
+        revertCommit: (sessionID) => {
+          calls.push(['revertCommit', sessionID]);
+          return commitFails ? Promise.reject(commitFails) : Promise.resolve();
+        },
+      };
+    });
+
+    it('commits nothing without a staged revert', async () => {
+      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'next' }]]);
+    });
+
+    it('commits the revert, then sends the message', async () => {
+      staged();
+      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['prompt', 'ses_a', { text: 'next' }],
+      ]);
+    });
+
+    it.each([1, 3, 30])('commits it before "Send queue now" steers %i held', async (n) => {
+      held(n);
+      staged();
+      expect(await actions.sendQueueNow('ses_a')).toEqual({ ok: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['steerInbox', 'ses_a', 'msg_q1'],
+      ]);
+    });
+
+    it('commits it before "Send all" and after "Remove held and send" removed them', async () => {
+      held(3);
+      staged();
+      expect(await actions.send('ses_a', 'next', [], 'send')).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['prompt', 'ses_a', { text: 'next', delivery: 'queue' }],
+      ]);
+    });
+
+    it('commits it after "Remove held and send" removed the held ones', async () => {
+      held(2);
+      staged();
+      expect(await actions.send('ses_a', 'next', [], 'remove')).toEqual({ ok: true });
+      expect(calls.map(([name]) => name)).toEqual([
+        'cancelInbox',
+        'cancelInbox',
+        'revertCommit',
+        'prompt',
+      ]);
+    });
+
+    it('sends nothing when the commit fails, and says why', async () => {
+      held(2);
+      staged();
+      commitFails = new OpenCodeError(400, 'BadRequest', 'No revert', undefined);
+      const refused = {
+        ok: false,
+        error:
+          'The revert could not be made final, so nothing was sent. OpenCode reported: No revert',
+      };
+      expect(await actions.send('ses_a', 'next', [], 'send')).toEqual(refused);
+      expect(await actions.sendQueueNow('ses_a')).toEqual(refused);
+      expect(calls).toEqual([
+        ['revertCommit', 'ses_a'],
+        ['revertCommit', 'ses_a'],
+      ]);
+      expect(warn).toHaveBeenCalledWith('Making a revert final failed: BadRequest');
+    });
+
+    it('commits nothing while the session works: a queued message waits for the answer', async () => {
+      staged();
+      working();
+      expect(await actions.send('ses_a', 'next')).toEqual({ ok: true, queued: true });
+      expect(calls).toEqual([['prompt', 'ses_a', { text: 'next', delivery: 'queue' }]]);
+    });
+  });
+
   describe('the queue (SPEC-CHAT-05, -07)', () => {
     it('queues a message while the session works: delivery "queue", the result says queued', async () => {
       working();

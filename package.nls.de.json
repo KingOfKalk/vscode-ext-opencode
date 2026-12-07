@@ -55,6 +55,8 @@
   "command.session.delete.title": "Sitzung löschen",
   "command.session.compact.title": "Sitzung komprimieren",
   "command.session.actions.title": "Sitzungsaktionen anzeigen",
+  "command.session.revert.title": "Sitzung auf den Stand vor einer Nachricht zurücksetzen...",
+  "command.session.undoRevert.title": "Zurücksetzen rückgängig machen",
   "command.queue.edit.title": "Nachricht in der Warteschlange bearbeiten",
   "command.queue.remove.title": "Nachricht aus der Warteschlange entfernen",
   "command.queue.removeAll.title": "Alle Nachrichten aus der Warteschlange entfernen",

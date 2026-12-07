@@ -1265,7 +1265,15 @@ test.describe('button states (issue #99)', () => {
           const chat = await openChat(page, theme);
           const before = checked.length;
           await playScene(chat, scene);
-          const buttons = page.locator('button[data-oc-id]');
+          // Revert of a user message (SPEC-CHG-07) repeats on every user message: checked in the
+          // scenes of the revert fixture only. Elsewhere it is left out of the list: a hover that
+          // scrolls the history renders other user messages, each with its button, and the
+          // buttons counted before would no longer be the same.
+          const buttons = page.locator(
+            scene.fixture === 'revert'
+              ? 'button[data-oc-id]'
+              : 'button[data-oc-id]:not([data-oc-id="chat.revert"])',
+          );
           const count = await buttons.count();
           for (let index = 0; index < count; index++) {
             const button = buttons.nth(index);

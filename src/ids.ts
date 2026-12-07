@@ -160,6 +160,18 @@ export const COMMANDS = {
    */
   sessionCompact: 'opencode.session.compact',
   /**
+   * SPEC-CHG-07, FR-CHG-04: reverts the session of a chat editor (argument: its ID, and
+   * `{message}`, a user message of it) to before that message, after the pre-check (FR-CHG-19);
+   * without `{message}`, a Quick Pick of its user messages, newest first; without a session ID, the
+   * active chat editor's. Refused while the session or a subagent works (FR-CHG-20).
+   */
+  sessionRevert: 'opencode.session.revert',
+  /**
+   * SPEC-CHG-07, FR-CHG-05: undoes the staged revert of a chat editor's session (argument: its ID),
+   * else of the active one, after the pre-check of decision 11 of #16.
+   */
+  sessionUndoRevert: 'opencode.session.undoRevert',
+  /**
    * SPEC-SES-02, SPEC-CHAT-02: the `...` button of the chat editor's header: a Quick Pick of the
    * session actions (Rename, Compact, Saved approvals, Delete) for the session of a chat editor (argument: its ID),
    * else the active one.

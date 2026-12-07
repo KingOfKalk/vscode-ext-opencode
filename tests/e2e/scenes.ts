@@ -94,6 +94,14 @@ export const SCENES: Scene[] = [
     },
   },
   { label: 'disconnected, no provider', fixture: 'connection', until: 'disconnected' },
+  // A staged revert (SPEC-CHG-07): Revert of the user messages, Undo revert of the banner; inert
+  // while a subagent works.
+  { label: 'a staged revert', fixture: 'revert', until: 'a staged revert, the banner' },
+  {
+    label: 'a staged revert while a subagent works',
+    fixture: 'revert',
+    until: 'a subagent works: Revert and Undo revert inert',
+  },
   {
     label: 'a session run unattended',
     fixture: 'approval',

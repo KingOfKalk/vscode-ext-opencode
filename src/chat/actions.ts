@@ -52,13 +52,21 @@ export type ActionClient = Pick<
   | 'steerInbox'
   | 'inbox'
   | 'command'
->;
+> &
+  /** A staged revert is made final before held messages go (SPEC-CHG-07, decision 12 of #16). */
+  Partial<Pick<ApiClient, 'revertCommit'>>;
 
 /** What the actions need of the session store (`SessionStore` has all of it). */
 export interface ActionStore {
-  session(
-    id: string,
-  ): { outcome?: TurnOutcome; parentID?: string; time: { idle?: number } } | undefined;
+  session(id: string):
+    | {
+        outcome?: TurnOutcome;
+        parentID?: string;
+        time: { idle?: number };
+        /** A staged revert (SPEC-CHG-07). */
+        revert?: unknown;
+      }
+    | undefined;
   serverStatus(id: string): ServerStatus;
   descendants(id: string): Descendant[];
   treeBusy(id: string): boolean;
@@ -321,12 +329,48 @@ export class ChatActionRunner {
             ),
           };
         }
+        const refused = await this.commitRevert(client, sessionID);
+        if (refused) return refused;
         return post(client, parts, busy);
       }
+      const refused = await this.commitRevert(client, sessionID);
+      if (refused) return refused;
       // Held messages go first: a queued prompt delivers them, oldest first, then itself (probe
       // "a queued prompt after an interrupt"); a steered one would go before them.
       return post(client, parts, waiting.length > 0 || busy);
     });
+  }
+
+  /**
+   * SPEC-CHG-07, decision 12 of #16: a staged revert becomes final before anything is sent from
+   * the chat editor. A prompt makes it final by itself (P7), but held messages steered after a Stop
+   * run with the revert still staged, and the model would see the reverted messages; so the
+   * extension makes it final first, for prompts, commands and held messages alike. Nothing to do
+   * while the session works (OpenCode refuses a revert then) or without a staged revert. Undefined:
+   * go on; else the outcome that stops the send.
+   */
+  private async commitRevert(
+    client: ActionClient,
+    sessionID: string,
+  ): Promise<ActionOutcome | undefined> {
+    const { t, store, log } = this.deps;
+    if (store.session(sessionID)?.revert === undefined || !client.revertCommit) return undefined;
+    if (store.serverStatus(sessionID) !== 'idle') return undefined;
+    try {
+      await client.revertCommit(sessionID);
+      log.debug(`Made the revert of session ${sessionID} final before a send`);
+      return undefined;
+    } catch (error) {
+      const { type, message } = describe(error);
+      log.warn(`Making a revert final failed: ${safeType(type)}`);
+      return {
+        ok: false,
+        error: t(
+          'The revert could not be made final, so nothing was sent. OpenCode reported: {0}',
+          notifyText(message),
+        ),
+      };
+    }
   }
 
   /** SPEC-CHAT-08: runs OpenCode's command; `queued`: with `delivery: "queue"`. */
@@ -656,6 +700,9 @@ export class ChatActionRunner {
       }
       const first = this.held(sessionID)[0];
       if (!first) return { ok: false, error: t('There are no held messages.') };
+      // A steered held message would run with a staged revert still staged (P7): final first.
+      const refused = await this.commitRevert(ready.client, sessionID);
+      if (refused) return refused;
       // The user wants them now: a cancel still watching the session lets the execution run.
       this.cascade.endWatch(sessionID);
       try {
