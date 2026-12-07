@@ -58,7 +58,7 @@
   color: var(--vscode-descriptionForeground);
 }
 
-.oc-deleted {
+.oc-session-notice {
   padding: var(--oc-block-gap) calc(var(--oc-page-margin) + var(--oc-indent));
 
   & > p {

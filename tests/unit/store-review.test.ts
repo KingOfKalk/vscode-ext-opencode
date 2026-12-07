@@ -558,14 +558,20 @@ describe('verification 2: the index across resyncs (F5, SPEC-CHG-01)', () => {
         resyncWorking();
         step('ses_a', [file]);
       }
+      // Each resync sets the unnamed turn apart (X3 of #228): one unnamed turn per stretch.
       expect(store.runningTurn('ses_a')).toMatchObject({
         id: UNKNOWN_TURN,
         open: true,
-        paths: new Set(files),
+        paths: new Set(files.slice(-1)),
       });
-      store.nameTurn('ses_a', 'msg_u1');
+      expect(store.unnamedTurns('ses_a').map((turn) => [...turn.paths])).toEqual(
+        files.map((file) => [file]),
+      );
+      // The review manager names each by its steps in the history: all are msg_u1's.
+      for (const turn of store.unnamedTurns('ses_a')) store.nameTurn('ses_a', 'msg_u1', turn.id);
       expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts', ...files]));
-      expect(store.reviewTurn('ses_a', UNKNOWN_TURN)).toBeUndefined();
+      expect(store.unnamedTurns('ses_a')).toEqual([]);
+      expect(store.runningTurn('ses_a')?.id).toBe('msg_u1');
     },
   );
 
@@ -582,4 +588,85 @@ describe('verification 2: the index across resyncs (F5, SPEC-CHG-01)', () => {
     });
     expect(store.reviewTurn('ses_a', UNKNOWN_TURN)?.resynced).toBeUndefined();
   });
+});
+
+describe('verification 3 (#228): an unnamed turn a resync closed (F5, SPEC-CHG-01)', () => {
+  const resyncWorking = () =>
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+
+  it('X3: the next turn after a resync does not take the closed turn in; a revert to its step drops the next turn', () => {
+    // Connected in the middle of a long turn A.
+    start('ses_a');
+    const stepA = step('ses_a', ['a.ts']);
+    // The stream was down: A ended, B began.
+    resyncWorking();
+    step('ses_a', ['b.ts']);
+    expect(store.runningTurn('ses_a')).toMatchObject({
+      id: UNKNOWN_TURN,
+      paths: new Set(['b.ts']),
+    });
+    const [apart] = store.unnamedTurns('ses_a');
+    expect(apart?.paths).toEqual(new Set(['a.ts']));
+    expect(apart?.open).toBe(false);
+    // Naming finds B's user message; A's is not on the page.
+    store.nameTurn('ses_a', 'msg_u9');
+    expect(store.reviewTurn('ses_a', 'msg_u9')?.paths).toEqual(new Set(['b.ts']));
+    end('ses_a');
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: stepA }));
+    expect(store.reviewTurn('ses_a', 'msg_u9')).toBeUndefined();
+    expect(store.unnamedTurns('ses_a').map((turn) => [...turn.paths])).toEqual([['a.ts']]);
+  });
+
+  it('X3: a turn set apart and named later keeps its place before the next turn', () => {
+    start('ses_a');
+    const stepA = step('ses_a', ['a.ts']);
+    resyncWorking();
+    step('ses_a', ['b.ts']);
+    store.nameTurn('ses_a', 'msg_u9');
+    const apart = store.unnamedTurns('ses_a')[0]?.id ?? '';
+    store.nameTurn('ses_a', 'msg_u0', apart);
+    expect(store.reviewTurns('ses_a').map((turn) => turn.id)).toEqual(['msg_u0', 'msg_u9']);
+    end('ses_a');
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: stepA }));
+    expect(store.reviewTurns('ses_a').map((turn) => turn.id)).toEqual(['msg_u0']);
+  });
+
+  it('X3: no unnamed ID is taken as a name, and only an unnamed turn is named', () => {
+    start('ses_a');
+    step('ses_a', ['a.ts']);
+    resyncWorking();
+    step('ses_a', ['b.ts']);
+    const apart = store.unnamedTurns('ses_a')[0]?.id ?? '';
+    store.nameTurn('ses_a', apart);
+    store.nameTurn('ses_a', UNKNOWN_TURN, apart);
+    expect(store.unnamedTurns('ses_a')).toHaveLength(2);
+    deliver('ses_a', 'msg_steer');
+    store.nameTurn('ses_a', 'msg_x', 'msg_steer');
+    expect(store.reviewTurn('ses_a', 'msg_x')).toBeUndefined();
+  });
+
+  it.each([0, 1, 30, 600])(
+    'X3: %i resyncs while the session works: one unnamed turn per stretch, at most MAX_INDEXED_TURNS',
+    (count) => {
+      start('ses_a');
+      step('ses_a', ['a.ts']);
+      for (let i = 0; i < count; i++) {
+        resyncWorking();
+        step('ses_a', [`f${String(i)}.ts`]);
+      }
+      const unnamed = store.unnamedTurns('ses_a');
+      expect(unnamed).toHaveLength(Math.min(count + 1, MAX_INDEXED_TURNS));
+      expect(new Set(unnamed.map((turn) => turn.id)).size).toBe(unnamed.length);
+      expect(store.runningTurn('ses_a')?.paths).toEqual(
+        new Set([count === 0 ? 'a.ts' : `f${String(count - 1)}.ts`]),
+      );
+    },
+  );
 });

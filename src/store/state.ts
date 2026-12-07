@@ -116,7 +116,8 @@ export interface IndexedTurn {
   steps: Set<string>;
   /**
    * A resync closed it while the session worked (`resyncWorking`), not the end of the execution:
-   * an unnamed turn closed so goes on with the next step instead of being replaced.
+   * an unnamed turn closed so is set apart by the next step instead of being replaced, as that
+   * step may be another turn's (X3 of #228).
    */
   resynced?: true;
 }
@@ -133,8 +134,27 @@ export interface ReviewIndex {
 /** The ID of a turn whose user message the extension did not see (`IndexedTurn.id`). */
 export const UNKNOWN_TURN = '';
 
+/**
+ * The start of the ID of an unnamed turn that a resync closed and the next step set apart (X3 of
+ * #228): it keeps its steps and paths, and is named only by one of its steps in the history. No
+ * OpenCode ID starts with it.
+ */
+export const SET_APART = '\u0000';
+
+/** Whether a turn's ID is no user message's: `UNKNOWN_TURN`, or a turn set apart. */
+export const isUnnamed = (id: string): boolean => id === UNKNOWN_TURN || id.startsWith(SET_APART);
+
 /** The index keeps this many turns per session; the oldest go first. */
 export const MAX_INDEXED_TURNS = 500;
+
+/** The index keeps `MAX_INDEXED_TURNS` turns per session; the oldest go first. */
+function capTurns(index: ReviewIndex): void {
+  while (index.turns.size > MAX_INDEXED_TURNS) {
+    const oldest = index.turns.keys().next().value;
+    if (oldest === undefined) break;
+    index.turns.delete(oldest);
+  }
+}
 /** A turn of the index keeps this many paths; `IndexedTurn.more` counts the rest. */
 export const MAX_INDEXED_PATHS = 2_000;
 /** A turn of the index keeps this many step IDs. */
@@ -322,6 +342,8 @@ export class StoreState {
    * changed. From the events, so a resync keeps it; a deleted session takes it along.
    */
   readonly review = new Map<string, ReviewIndex>();
+  /** How many unnamed turns were set apart: the number in the next one's ID (`SET_APART`). */
+  private setApartCount = 0;
   private filesystem: FilesystemChange[] = [];
   private committed: CommittedRevert[] = [];
   private stepped: SteppedFiles[] = [];
@@ -524,11 +546,7 @@ export class StoreState {
     if (synthetic) turn.synthetic = true;
     index.turns.set(messageID, turn);
     index.current = turn;
-    while (index.turns.size > MAX_INDEXED_TURNS) {
-      const oldest = index.turns.keys().next().value;
-      if (oldest === undefined) break;
-      index.turns.delete(oldest);
-    }
+    capTurns(index);
     this.touch('changes', sessionID);
   }
 
@@ -553,8 +571,9 @@ export class StoreState {
    * A resync found the session working (SPEC-CHG-01): its turn may have ended and another begun
    * while the stream was down, so the turn the index had is closed and the next step goes to an
    * unnamed turn (`UNKNOWN_TURN`), which the review manager names from the history. If it is the
-   * same turn, naming merges them again. An unnamed turn closed so goes on with the next step
-   * (`resynced`): its paths stay in the index until it is named.
+   * same turn, naming merges them again. An unnamed turn closed so (`resynced`) is set apart by the
+   * next step (X3 of #228): its paths and steps stay in the index, and naming merges it only into
+   * the turn its steps belong to.
    */
   resyncWorking(sessionID: string): void {
     const current = this.review.get(sessionID)?.current;
@@ -568,7 +587,8 @@ export class StoreState {
    * say). Without a current turn (the extension connected in the middle of one, or a resync), the
    * files go to a new turn of `UNKNOWN_TURN`, which the review manager names later (`nameTurn`);
    * an unnamed turn that already ended is replaced, as it is another turn's, unless a resync
-   * closed it (`resynced`): that one goes on, so that no path of it is lost (N4 of verification 2).
+   * closed it (`resynced`): that one is set apart under an ID of its own (`SET_APART`), so that no
+   * path of it is lost (N4 of verification 2) and no step of the next turn goes to it (X3 of #228).
    */
   indexStep(
     sessionID: string,
@@ -588,12 +608,15 @@ export class StoreState {
       }
       turn = index.turns.get(UNKNOWN_TURN);
       if (turn?.resynced) {
-        turn.open = true;
-        delete turn.resynced;
-      } else if (!turn?.open) {
+        this.setApartCount++;
+        this.renameInPlace(index, turn, `${SET_APART}${String(this.setApartCount)}`);
+        turn = undefined;
+      }
+      if (!turn?.open) {
         index.turns.delete(UNKNOWN_TURN);
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
+        capTurns(index);
       }
       index.current = turn;
     }
@@ -611,21 +634,33 @@ export class StoreState {
   }
 
   /**
-   * Names the turn the extension saw only in the middle (`UNKNOWN_TURN`): the review manager read
-   * the user message that started it. A turn of that ID already there takes its paths.
+   * Names a turn the extension saw only in the middle (`unnamed`: `UNKNOWN_TURN` or a turn set
+   * apart): the review manager read the user message that started it. A turn of that ID already
+   * there takes its paths and steps; else the turn keeps its place in the index (a revert's
+   * boundary goes by that order).
    */
-  nameTurn(sessionID: string, id: string): void {
-    const turn = this.review.get(sessionID)?.turns.get(UNKNOWN_TURN);
-    if (!turn || id === UNKNOWN_TURN) return;
+  nameTurn(sessionID: string, id: string, unnamed = UNKNOWN_TURN): void {
+    if (isUnnamed(id) || !isUnnamed(unnamed)) return;
+    const turn = this.review.get(sessionID)?.turns.get(unnamed);
+    if (!turn) return;
     this.rename(sessionID, turn, id);
+  }
+
+  /** Gives a turn another ID at its place in the index. */
+  private renameInPlace(index: ReviewIndex, turn: IndexedTurn, id: string): void {
+    const turns = [...index.turns];
+    index.turns.clear();
+    for (const [key, value] of turns) index.turns.set(value === turn ? id : key, value);
+    turn.id = id;
+    delete turn.resynced;
   }
 
   private rename(sessionID: string, turn: IndexedTurn, id: string): void {
     const index = this.reviewIndex(sessionID);
     const existing = index.turns.get(id);
-    index.turns.delete(turn.id);
     delete turn.resynced;
     if (existing && existing !== turn) {
+      index.turns.delete(turn.id);
       for (const path of turn.paths) {
         if (existing.paths.size < MAX_INDEXED_PATHS) existing.paths.add(path);
         else if (!existing.paths.has(path)) existing.more++;
@@ -637,8 +672,7 @@ export class StoreState {
       existing.open ||= turn.open;
       if (index.current === turn) index.current = existing;
     } else {
-      turn.id = id;
-      index.turns.set(id, turn);
+      this.renameInPlace(index, turn, id);
     }
     this.touch('changes', sessionID);
   }
@@ -670,8 +704,8 @@ export class StoreState {
    *   from `to` on. Its paths stay as they were (the index does not know which step changed
    *   which), so they may name a file the turn no longer changed; its diff says.
    * - `to` is a message the index does not know (a steered prompt, a turn older than the index,
-   *   a step past the step cap): every turn from `to` on in ID order goes (`isBefore`), and so does
-   *   an unnamed turn, whose place is not known; the last turn before `to` is the holder.
+   *   a step past the step cap): every turn from `to` on in ID order goes (`isBefore`), and so do
+   *   the unnamed turns, whose place is not known; the last turn before `to` is the holder.
    */
   commitRevert(sessionID: string, to: string): void {
     const commit: CommittedRevert = { sessionID, to };
@@ -697,7 +731,7 @@ export class StoreState {
         }
       }
     } else {
-      gone = turns.filter((turn) => turn.id === UNKNOWN_TURN || !isBefore(turn.id, to));
+      gone = turns.filter((turn) => isUnnamed(turn.id) || !isBefore(turn.id, to));
       holder = turns.filter((turn) => !gone.includes(turn)).at(-1);
     }
     for (const turn of gone) {
