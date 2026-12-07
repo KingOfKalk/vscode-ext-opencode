@@ -131,7 +131,9 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * sends `models` strings, so an older host never gets a query or a `model`; its model button runs
  * the host's Quick Pick as before. An older webview drops `models` (an unknown type) and never
  * asks. The run action `selectAgent` is gone: the Command Palette's Select Agent is a Quick Pick
- * now; a webview ignores a run action it does not know, so an older host's does nothing.
+ * now; a webview ignores a run action it does not know, so an older host's does nothing. The run
+ * actions `agentList` and `modelList` (`/agents`, `/models` typed in the chat) are new: an older
+ * webview ignores them, and the lists do not open.
  * The saved state is unchanged.
  */
 export const PROTOCOL = 3;
@@ -1545,7 +1547,9 @@ export interface AddDraftMessage {
  * `remove` (SPEC-CHAT-07, decision 2.1 of #15). `removeContext`: the chip `block` names (its
  * `chipID`, a digest of its `contextKey`) goes from the chips row; without it the chip that has the
  * focus, else the last one (SPEC-CHAT-09). `slashCommands`: `/` goes to the start of the text and
- * the list of slash commands opens (SPEC-CHAT-08).
+ * the list of slash commands opens (SPEC-CHAT-08). `agentList`, `modelList`: the agent list or the
+ * model list of the toolbar opens, for `/agents` and `/models` typed in the chat (SPEC-CFG-07,
+ * #204: what starts in the chat opens the list in the chat; the Command Palette a Quick Pick).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1564,7 +1568,9 @@ export type WebviewRunAction =
   | 'openFile'
   | 'sendAll'
   | 'removeHeldAndSend'
-  | 'slashCommands';
+  | 'slashCommands'
+  | 'agentList'
+  | 'modelList';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the

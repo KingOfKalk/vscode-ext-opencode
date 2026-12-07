@@ -1055,13 +1055,15 @@ export class ChatEditors implements vscode.Disposable {
         // Its progress Notification and the chat editor's "Compacting..." say how it goes.
         void vscode.commands.executeCommand(COMMANDS.sessionCompact, sessionID);
         return;
+      // Typed in the chat, they open the lists in the chat (issue 204); the Command Palette's
+      // commands show a Quick Pick.
       case 'models':
         done({ ok: true });
-        void vscode.commands.executeCommand(COMMANDS.sessionSelectModel, sessionID);
+        this.run('modelList', sessionID, undefined);
         return;
       case 'agents':
         done({ ok: true });
-        this.run('selectAgent', sessionID, undefined);
+        this.run('agentList', sessionID, undefined);
         return;
     }
   }

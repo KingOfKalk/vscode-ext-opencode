@@ -347,6 +347,21 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(byId('chat.model-popup')).toHaveLength(0);
     });
 
+    it('/models and /agents typed in the chat open the lists of the toolbar (run modelList, agentList)', async () => {
+      await open();
+      const input = byId('chat.input')[0] as HTMLElement;
+      input.focus();
+      await host({ type: 'run', protocol: PROTOCOL, action: 'modelList' });
+      expect(queries()).toHaveLength(1);
+      expect(document.activeElement).toBe(filter());
+      await answer([SONNET]);
+      await keys('Escape');
+      // The focus goes back where it was: the input box.
+      expect(document.activeElement).toBe(input);
+      await host({ type: 'run', protocol: PROTOCOL, action: 'agentList' });
+      expect(screen.getByRole('listbox', { name: 'Agent' })).toBeTruthy();
+    });
+
     it("no list in a subagent's chat: the host sends no agents, so there is no picker", async () => {
       await open({ agents: undefined });
       expect(byId('chat.model-picker')).toHaveLength(0);

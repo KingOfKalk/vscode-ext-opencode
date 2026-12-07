@@ -3545,11 +3545,12 @@ describe('ChatEditors', () => {
       expect(send.mock.calls.map((call) => call[1])).toEqual(['/review']);
     });
 
-    it('/models and /agents open the pickers; the command leaves the draft, the chips stay', async () => {
+    it('/models and /agents open the lists in the chat (issue 204); the command leaves the draft, the chips stay', async () => {
       await ready();
       editors.addContext('ses_a', [chip]);
       await sendText('/models', { contextItems: [chip] });
-      expect(executed).toContainEqual([COMMANDS.sessionSelectModel, 'ses_a']);
+      expect(posted(panel())).toContainEqual({ type: 'run', protocol: PROTOCOL, action: 'modelList' });
+      expect(executed).not.toContainEqual([COMMANDS.sessionSelectModel, 'ses_a']);
       expect(lastResult()).toEqual({
         type: 'result',
         protocol: PROTOCOL,
@@ -3562,7 +3563,7 @@ describe('ChatEditors', () => {
       expect(posted(panel())).toContainEqual({
         type: 'run',
         protocol: PROTOCOL,
-        action: 'selectAgent',
+        action: 'agentList',
       });
       expect(confirm).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();

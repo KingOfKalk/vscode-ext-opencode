@@ -950,6 +950,13 @@ function run(
     case 'slashCommands':
       state.slashRequest.value++;
       return;
+    // SPEC-CFG-07 (issue 204): /agents and /models typed in the chat open the lists of the toolbar.
+    case 'agentList':
+      state.agentPickerRequest.value++;
+      return;
+    case 'modelList':
+      state.modelPickerRequest.value++;
+      return;
     // SPEC-PLAT-02, SPEC-PERM-02: the pending cards.
     case 'focusNext':
       if (message.first === true) {

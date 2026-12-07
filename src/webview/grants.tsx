@@ -41,6 +41,8 @@ export function GrantsButton({ session, strings, api }: Props) {
         {...elementProps('chat.grants-button')}
         class="oc-picker-button"
         type="button"
+        // Its text is its name: the narrow toolbar shows the icon only (issue 216, tokens.css).
+        aria-label={text}
         title={strings.grants.hint}
         onClick={() =>
           api.postMessage({
