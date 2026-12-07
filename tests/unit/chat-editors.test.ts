@@ -36,6 +36,7 @@ import { COMMANDS } from '../../src/ids';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { FormBroker } from '../../src/permissions/forms';
 import { SessionOpeners } from '../../src/sessions/actions';
+import { MAX_TITLE_LENGTH, SessionManager } from '../../src/sessions/manage';
 import { SessionStore } from '../../src/store/store';
 import {
   commands as vscodeCommands,
@@ -45,6 +46,7 @@ import {
   Uri,
   ViewColumn,
 } from './vscode-mock';
+import { format } from './l10n-format';
 
 const EXT = '/ext';
 
@@ -3534,6 +3536,11 @@ describe('ChatEditors', () => {
     let catalogChanged: (() => void) | undefined;
     let executed: unknown[][];
     let spy: { mockRestore(): void } | undefined;
+    // `/rename <title>` (#222): the real SessionManager of the Rename command over the store, with a
+    // client that answers like OpenCode (the event that renames the session in the store).
+    let renamed: Mock<(sessionID: string, body: { title: string }) => Promise<void>>;
+    let manager: SessionManager;
+    let managerClient: { updateSession: typeof renamed } | undefined;
     const chip = { kind: 'file' as const, uri: 'file:///work/a.ts', label: 'a.ts' };
 
     const make = (
@@ -3573,6 +3580,7 @@ describe('ChatEditors', () => {
               },
             }
           : {}),
+        rename: (sessionID, title) => manager.rename(sessionID, title),
       });
     };
     const ready = async () => {
@@ -3599,6 +3607,18 @@ describe('ChatEditors', () => {
         loaded: true,
       };
       catalogChanged = undefined;
+      renamed = vi.fn((sessionID: string, body: { title: string }) => {
+        store.applyEvent(ev('session.renamed', { sessionID, title: body.title }));
+        return Promise.resolve();
+      });
+      managerClient = { updateSession: renamed };
+      manager = new SessionManager({
+        store,
+        client: () => managerClient as never,
+        stop: () => Promise.resolve({ ok: true }),
+        log: { debug: () => undefined, warn: () => undefined },
+        t: format,
+      });
       executed = [];
       spy = vi.spyOn(vscodeCommands, 'executeCommand').mockImplementation((...args: unknown[]) => {
         executed.push(args);
@@ -3622,6 +3642,7 @@ describe('ChatEditors', () => {
         'client:compact',
         'client:models',
         'client:agents',
+        'client:rename',
         'opencode:init',
         'opencode:review',
       ]);
@@ -3822,6 +3843,194 @@ describe('ChatEditors', () => {
         type: 'addDraft',
         protocol: PROTOCOL,
         text: 'Fix the build',
+      });
+    });
+
+    describe('/rename (#222)', () => {
+      const failed = (error: string) => ({
+        type: 'result',
+        protocol: PROTOCOL,
+        action: 'send',
+        ok: false,
+        error,
+        contextItems: [],
+      });
+
+      it("alone opens the Rename input box of this chat editor's session; the draft leaves, nothing is renamed", async () => {
+        await ready();
+        await sendText('/rename');
+        expect(executed).toEqual([[COMMANDS.sessionRename, 'ses_a']]);
+        expect(lastResult()).toEqual({
+          type: 'result',
+          protocol: PROTOCOL,
+          action: 'send',
+          ok: true,
+          text: '/rename',
+          contextItems: [],
+        });
+        expect(renamed).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        expect(command).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+      });
+
+      it('with a title renames the session of this chat editor at once; the tab follows; nothing goes to OpenCode as a message', async () => {
+        await ready();
+        await sendText('/rename   Release plan  ');
+        expect(renamed.mock.calls).toEqual([['ses_a', { title: 'Release plan' }]]);
+        expect(executed).toEqual([]);
+        expect(lastResult()).toMatchObject({ ok: true, text: '/rename   Release plan  ' });
+        expect(panel().title).toBe('Release plan');
+        expect(send).not.toHaveBeenCalled();
+        expect(command).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+      });
+
+      it('renames the chat editor that sent it, not another one', async () => {
+        await ready();
+        await openers.open('ses_b');
+        panel(1).receive({ type: 'ready' });
+        await settle();
+        panel(1).receive({ type: 'send', sessionID: 'ses_b', text: '/rename Other' });
+        await settle();
+        expect(renamed.mock.calls).toEqual([['ses_b', { title: 'Other' }]]);
+        expect(panel(0).title).toBe('Fix the build');
+      });
+
+      it('1 character is a title; the limit is 200 characters: 200 pass, 201 are refused with the count', async () => {
+        await ready();
+        await sendText('/rename x');
+        expect(renamed.mock.calls.at(-1)).toEqual(['ses_a', { title: 'x' }]);
+        expect(lastResult()?.ok).toBe(true);
+        const edge = 'y'.repeat(MAX_TITLE_LENGTH);
+        await sendText(`/rename ${edge}`);
+        expect(renamed.mock.calls.at(-1)).toEqual(['ses_a', { title: edge }]);
+        renamed.mockClear();
+        await sendText(`/rename ${edge}z`);
+        expect(renamed).not.toHaveBeenCalled();
+        expect(lastResult()).toEqual(
+          failed(`The title is too long: 201 characters, ${String(MAX_TITLE_LENGTH)} at most.`),
+        );
+      });
+
+      it('a 256-character title is too long, 1,000 and 262,144 characters too, with their count; the draft stays', async () => {
+        await ready();
+        for (const length of [256, 1000, 262_000]) {
+          await sendText(`/rename ${'q'.repeat(length)}`);
+          expect(lastResult()).toEqual(
+            failed(
+              `The title is too long: ${String(length)} characters, ${String(MAX_TITLE_LENGTH)} at most.`,
+            ),
+          );
+        }
+        expect(renamed).not.toHaveBeenCalled();
+      });
+
+      it('a title of only white space, controls or hidden characters is empty, so `/rename ` is the plain command', async () => {
+        await ready();
+        for (const title of ['\u200b', '\u202e\u200b', '\u3164', '\u0001']) {
+          await sendText(`/rename ${title}`);
+          expect(lastResult(), JSON.stringify(title)).toEqual(
+            failed('The title must not be empty.'),
+          );
+        }
+        // Only spaces: the line is trimmed to `/rename`, which opens the input box.
+        await sendText('/rename    ');
+        expect(executed).toEqual([[COMMANDS.sessionRename, 'ses_a']]);
+        expect(renamed).not.toHaveBeenCalled();
+      });
+
+      it('removes hidden and bidirectional characters from the title and makes it one line', async () => {
+        await ready();
+        await sendText('/rename a\u202eb\u200bc\nd');
+        expect(renamed.mock.calls).toEqual([['ses_a', { title: 'abc d' }]]);
+      });
+
+      it('an unchanged title sends nothing and counts as done', async () => {
+        await ready();
+        await sendText('/rename Fix the build');
+        expect(renamed).not.toHaveBeenCalled();
+        expect(lastResult()?.ok).toBe(true);
+      });
+
+      it('works while the session works, and in the chat of a subagent', async () => {
+        await ready();
+        store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+        await sendText('/rename While busy');
+        expect(renamed.mock.calls.at(-1)).toEqual(['ses_a', { title: 'While busy' }]);
+        expect(lastResult()?.ok).toBe(true);
+        store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+        await openers.open('ses_c');
+        const child = panel(1);
+        child.receive({ type: 'ready' });
+        await settle();
+        child.receive({ type: 'send', sessionID: 'ses_c', text: '/rename Helper' });
+        await settle();
+        expect(renamed.mock.calls.at(-1)).toEqual(['ses_c', { title: 'Helper' }]);
+        expect(results(child).at(-1)?.ok).toBe(true);
+      });
+
+      it('says so when OpenCode is not connected,, and keeps the draft', async () => {
+        await ready();
+        managerClient = undefined;
+        await sendText('/rename Later');
+        expect(lastResult()).toEqual(failed('Not connected to OpenCode.'));
+        expect(renamed).not.toHaveBeenCalled();
+      });
+
+      it('says what OpenCode reported when the rename fails; the title is not logged', async () => {
+        renamed.mockRejectedValueOnce(new OpenCodeError(403, 'Forbidden', 'No access', null));
+        await ready();
+        await sendText('/rename Secret title');
+        expect(lastResult()).toEqual(
+          failed('The session was not renamed. OpenCode reported: No access'),
+        );
+        expect(JSON.stringify(debug.mock.calls)).not.toContain('Secret title');
+      });
+
+      it('without a host rename it says OpenCode is not connected, and never sends the text as a message', async () => {
+        editors.dispose();
+        editors = new ChatEditors({
+          extensionUri: new Uri(EXT) as never,
+          store,
+          connection,
+          logger: { debug, info: () => undefined, warn: () => undefined },
+          openers,
+          start,
+          commands: {
+            catalog: {
+              get state() {
+                return catalogState;
+              },
+              has: (name: string) => catalogState.commands.some((one) => one.name === name),
+              onDidChange: () => ({ dispose: () => undefined }),
+            },
+            confirm,
+          },
+        });
+        await ready();
+        await sendText('/rename Title');
+        expect(lastResult()).toEqual(failed('Not connected to OpenCode.'));
+        expect(send).not.toHaveBeenCalled();
+      });
+
+      it("an OpenCode command named `rename`: the extension's wins; OpenCode's runs only when chosen from the list", async () => {
+        catalogState = {
+          commands: [{ name: 'rename', description: 'Project rename' }, { name: 'review' }],
+          more: 0,
+          loaded: true,
+        };
+        await ready();
+        const list = inits(panel())[0]?.commands?.filter((one) => one.name === 'rename');
+        expect(list?.map((one) => one.source)).toEqual(['client', 'opencode']);
+        await sendText('/rename New name');
+        expect(renamed.mock.calls).toEqual([['ses_a', { title: 'New name' }]]);
+        expect(command).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        await sendText('/rename x', { slash: 'opencode' });
+        expect(confirm.mock.calls.map((call) => call[0].name)).toEqual(['rename']);
+        expect(command.mock.calls).toEqual([['ses_a', 'rename', 'x', []]]);
+        expect(renamed).toHaveBeenCalledOnce();
       });
     });
 
