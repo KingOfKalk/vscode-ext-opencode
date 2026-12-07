@@ -302,6 +302,50 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(screen.getByRole('button', { name: 'Thought, 0.9 s, 09:41 AM' })).toBe(toggle);
     });
 
+    // Issue 221: the time of a user message goes below its box. The layout is the E2E test's
+    // (user-time.spec.ts); here the reading order: heading, text, then time, for 0, 1 and n messages.
+    describe('the time of a user message (issue 221)', () => {
+      const order = (article: Element) =>
+        [...article.children].map((child) => child.getAttribute('data-oc-id'));
+
+      it('comes after the text, last, for an empty text and for a very long one', async () => {
+        await show([
+          { id: 'msg_u1', role: 'user', text: '', at: AT },
+          { id: 'msg_u2', role: 'user', text: 'x'.repeat(262_144), at: AT + 60_000 },
+        ]);
+        const articles = byID('chat.user-message');
+        expect(articles).toHaveLength(2);
+        for (const article of articles) {
+          expect(order(article)).toEqual(['chat.message-heading', 'chat.user-text', 'chat.time']);
+        }
+        expect(byID('chat.time-text').map((node) => node.textContent)).toEqual([
+          '09:41 AM',
+          '09:42 AM',
+        ]);
+      });
+
+      it('has one time for each of n messages, after the heading and the text', async () => {
+        await show([user('msg_u1', AT), user('msg_u2', AT + 60_000), user('msg_u3', AT + 120_000)]);
+        const articles = byID('chat.user-message');
+        expect(articles).toHaveLength(3);
+        for (const article of articles) {
+          expect(article.querySelectorAll('[data-oc-id="chat.time"]')).toHaveLength(1);
+          expect(order(article).at(-1)).toBe('chat.time');
+        }
+        expect(byID('chat.time-spoken').map((node) => node.textContent)).toEqual([
+          'at 09:41 AM',
+          'at 09:42 AM',
+          'at 09:43 AM',
+        ]);
+      });
+
+      it('is left out when the time is not known', async () => {
+        await show([user('msg_u1')]);
+        expect(byID('chat.user-message')).toHaveLength(1);
+        expect(byID('chat.time')).toHaveLength(0);
+      });
+    });
+
     it('a thought that streams shows its time and no duration', async () => {
       await show([
         answer('msg_a', {
