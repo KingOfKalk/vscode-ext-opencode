@@ -16,7 +16,12 @@ import {
   ignoreStatus,
   MAX_IGNORE_CHECKS,
 } from '../../src/chat/contextCommands';
-import { finderEntries, MAX_FINDER_PATH_LENGTH, MentionService } from '../../src/chat/mentionHost';
+import {
+  finderEntries,
+  isIgnoreRulesFile,
+  MAX_FINDER_PATH_LENGTH,
+  MentionService,
+} from '../../src/chat/mentionHost';
 import { MAX_INDEX_FILES, type MentionTarget } from '../../src/chat/mentions';
 import { gitInitialized, gitStateListenerCount, mock, Uri } from './vscode-mock';
 
@@ -503,6 +508,34 @@ describe('the @-mentions on VS Code (SPEC-CHAT-09, #169)', () => {
         expect(found).toContain('src/a.ts');
         expect(found.filter((label) => label.startsWith('.'))).toEqual([]);
       }
+    });
+
+    it('a change of .git/info/exclude asks Git again about every path (kept answers dropped)', async () => {
+      mock.gitIgnored = new Set();
+      expect(labels(await search(''))).toEqual(
+        expect.arrayContaining(['src/a.ts', '.prettierrc.json']),
+      );
+      // The rules change in .git/info/exclude: until the watcher says so, the kept answers hold.
+      mock.gitIgnored = new Set([file('.prettierrc.json'), file('src', 'a.ts')]);
+      expect(labels(await search(''))).toEqual(
+        expect.arrayContaining(['src/a.ts', '.prettierrc.json']),
+      );
+      const [watcher] = mock.watchers;
+      watcher?.changed.fire(Uri.file(file('.git', 'info', 'exclude')));
+      const found = labels(await search(''));
+      expect(found).not.toContain('src/a.ts');
+      expect(found).not.toContain('.prettierrc.json');
+    });
+
+    it('isIgnoreRulesFile: a .gitignore or a .git/info/exclude, nothing else', () => {
+      expect(isIgnoreRulesFile(file('.gitignore'))).toBe(true);
+      expect(isIgnoreRulesFile(file('sub', '.gitignore'))).toBe(true);
+      expect(isIgnoreRulesFile(file('.git', 'info', 'exclude'))).toBe(true);
+      expect(isIgnoreRulesFile('C:\\w\\.GIT\\info\\exclude')).toBe(true);
+      expect(isIgnoreRulesFile(file('info', 'exclude'))).toBe(false);
+      expect(isIgnoreRulesFile(file('.git', 'exclude'))).toBe(false);
+      expect(isIgnoreRulesFile(file('.gitignore.bak'))).toBe(false);
+      expect(isIgnoreRulesFile('')).toBe(false);
     });
 
     it('Git does not answer in 3 s: hidden files are not offered; once it answers, they are', async () => {

@@ -25,6 +25,18 @@ export const HIDDEN_GLOBS = ['**/.*', '**/.*/**'];
 /** Never listed (#220): a `.git` folder and what is in it, or a `.git` file. */
 export const GIT_GLOBS = ['**/.git', '**/.git/**'];
 
+/**
+ * Whether a change of this file may change the ignore rules: a `.gitignore`, or a repository's
+ * `.git/info/exclude` (#220). Rules outside the workspace (`core.excludesFile`, a `.gitignore`
+ * above the workspace folder) are not watched; a hidden path's answer expires instead.
+ */
+export function isIgnoreRulesFile(path: string): boolean {
+  const parts = path.split(/[\\/]/);
+  const name = parts.at(-1);
+  if (name === '.gitignore') return true;
+  return name === 'exclude' && parts.at(-2) === 'info' && inGitFolder(parts.at(-3) ?? '');
+}
+
 export interface MentionServiceDeps {
   /** The client while connected. */
   client(): ApiClient | undefined;
@@ -82,8 +94,13 @@ export class MentionService implements vscode.Disposable {
           event.affectsConfiguration('search.exclude')
         ) {
           this.reset();
+        } else if (event.affectsConfiguration('git')) {
+          // Git turned on or off, repositories ignored or found otherwise (#220).
+          this.index.ignoreRulesChanged();
         }
       }),
+      // Restricted Mode left: the Git extension answers now (#220).
+      vscode.workspace.onDidGrantWorkspaceTrust(() => this.index.ignoreRulesChanged()),
     ];
   }
 
@@ -144,7 +161,7 @@ export class MentionService implements vscode.Disposable {
   private watch(): void {
     if (this.watcher.length > 0) return;
     const watcher = vscode.workspace.createFileSystemWatcher('**/*');
-    const isGitignore = (uri: vscode.Uri) => nodePath.basename(uri.fsPath) === '.gitignore';
+    const isGitignore = (uri: vscode.Uri) => isIgnoreRulesFile(uri.fsPath);
     this.watcher = [
       watcher,
       watcher.onDidCreate((uri) => {
