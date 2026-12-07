@@ -2836,7 +2836,6 @@ const toolbar: Fixture = {
   ],
 };
 
-
 /**
  * The narrow layout of the input toolbar (SPEC-CHAT-02, #216): every control lies inside the
  * toolbar and beside the next one, none over another, every icon inside its control, and the row
@@ -2861,9 +2860,7 @@ export async function expectToolbarFits(page: Page): Promise<void> {
       }
       const next = controls[index + 1];
       if (next && box.right > next.box.left + 0.5) found.push(`${id} lies over ${next.id}`);
-      for (const icon of document.querySelectorAll<HTMLElement>(
-        `[data-oc-id="${id}"] .codicon`,
-      )) {
+      for (const icon of document.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"] .codicon`)) {
         const drawn = icon.getBoundingClientRect();
         if (drawn.width === 0) continue;
         if (drawn.left < box.left - 0.5 || drawn.right > box.right + 0.5) {
@@ -3068,7 +3065,8 @@ const modelList: Fixture = {
       shows: showsModelStatus('no-models'),
     },
     {
-      label: '1,000 models of 30 providers, a provider of 200 characters: 500 shown, the list scrolls',
+      label:
+        '1,000 models of 30 providers, a provider of 200 characters: 500 shown, the list scrolls',
       message: modelsAnswer(2, manyModels(1000, 30), [{ providerID: 'openai', name: 'OpenAI' }]),
       act: async (page) => {
         await closeModelList(page);
