@@ -41,6 +41,7 @@ export interface ListboxGroup<T> {
 /** The element IDs of an option: each has the state `active`. */
 export type ListboxOptionId =
   | 'chat.approval-option'
+  | 'chat.review-option'
   | 'chat.completion-option'
   | 'chat.agent-option'
   | 'chat.model-option'

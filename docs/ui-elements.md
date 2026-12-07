@@ -696,6 +696,27 @@ The approval mode picker of the input toolbar with its list open, in a session t
 | `chat.grants-icon` | Grants icon | session grants button | the checklist (`checklist`), hidden from screen readers | – |
 | `chat.grants-text` | Grants text | session grants button | the count in words; cut with "…" before the toolbar overflows on a narrow editor | – |
 
+### Review mode
+
+The review mode picker of the input toolbar with its list open, between the approval mode picker and the session grants button (SPEC-CHG-11, FR-CHG-12). At 480 px and less it shows its icon only, as the other pickers do (#216).
+
+![A session in the review mode Per task, with the list of review modes open](ui/review.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.review` | Review mode | input controls, of a known session, after the approval mode | the picker and its list; nothing for a host that sends no review mode | – |
+| `chat.review-picker` | Review mode picker | review mode | an icon and the mode ("Per task" or "No review"); its accessible name and the first line of its tooltip are "Review: Per task", the second the description of the mode; a button that opens the list of the modes (`aria-haspopup="listbox"`, `aria-expanded`); Enter, Space, Down or Up open it too. State: the list is open | `expanded` |
+| `chat.review-icon` | Review icon | review mode picker | the diff (`diff`) per task, the slashed circle (`circle-slash`) none; hidden from screen readers | – |
+| `chat.review-text` | Review text | review mode picker | the mode in words; cut with "…" before the toolbar overflows, and hidden in the narrow layout (480 px and less) | – |
+| `chat.review-chevron-icon` | Review chevron | review mode picker | the chevron (`chevron-down`) of a drop-down, hidden from screen readers | – |
+| `chat.review-list` | Review mode list | above the review mode picker, while open | a listbox of the two modes, named "Review mode", with the focus while open: Up, Down, Home and End move, Enter and Space choose, Escape and Shift+Tab close it; Tab moves the focus on and the list closes as the focus leaves it, without choosing; a click outside closes it. Choosing a mode runs `opencode.session.setReviewMode` with it; the picker shows the mode only once the host sends it, so a mode that was not saved never shows as set | – |
+| `chat.review-option` | Review mode option | review mode list, one per mode | the mode, `aria-selected` for the current one. State: the keyboard or the mouse is on it | `active` |
+| `chat.review-option-mark` | Option mark | review mode option, first | the column of the check mark, so the texts line up | – |
+| `chat.review-check-icon` | Check mark | option mark, of the current mode | the check mark (`check`), hidden from screen readers | – |
+| `chat.review-option-text` | Option text | review mode option | the name and the description of the mode | – |
+| `chat.review-option-label` | Option name | option text | "Per task" or "No review" | – |
+| `chat.review-option-description` | Option description | option text | what the mode does: "The changes of a task are offered for review when the task ends." or "No review step: the changes are not offered for review." | – |
+
 ### Slash commands
 
 The commands of the input box (SPEC-CHAT-08, #170): `/` at the very start of the text, or the `/` of the toolbar, opens the completion popup with the extension's own commands under "Chat" (`/new`, `/compact`, `/models`, `/agents`) and OpenCode's under "OpenCode", filtered as it is typed. The rest of the line is the command's argument, and the chips go with it. An unknown `/xyz`, a `/` after the start and a text that starts with a space are sent as a message. Before one of OpenCode's commands runs for the first time in a workspace, a modal asks: its template can run shell commands without a permission request.
@@ -841,6 +862,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.compact` | OpenCode: Compact Session | Command Palette, Sessions view row menu, the `...` menu of a chat editor | compacts the session; refused while it works; "Compacting..." in the chat editor and a progress Notification until it ended (SPEC-SES-02, FR-SES-06) | – |
 | `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact, Saved approvals... and Delete for the session of a chat editor (SPEC-SES-02, SPEC-PERM-09) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
+| `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per task" or "No review" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
 | `command.opencode.queue.edit` | OpenCode: Edit Queued Message | Command Palette in a chat editor, Edit of a queued message | removes a queued or held message and puts its text back in the draft (a message with files, subagents or skills is refused); from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.remove` | OpenCode: Remove Queued Message | Command Palette in a chat editor, Remove of a queued message | removes a queued or held message; from the Command Palette the newest; an `item` argument that is no valid ID is refused (SPEC-CHAT-05) | – |
 | `command.opencode.queue.removeAll` | OpenCode: Remove All Queued Messages | Command Palette in a chat editor, Remove all of the queue | removes every queued or held message of the session (SPEC-CHAT-05) | – |
@@ -864,6 +886,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | ID | Name | Where | What for | States |
 | --- | --- | --- | --- | --- |
 | `setting.opencode.binaryPath` | OpenCode: Binary Path | user or remote settings | the `opencode` program to run | – |
+| `setting.opencode.reviewMode.default` | OpenCode › Review Mode: Default | user, workspace or folder settings | the review mode new sessions start with, `perTask` (the default) or `none`; sessions without a mode of their own follow it; any other value is `perTask` (SPEC-CHG-11, FR-CHG-17.1) | – |
 | `setting.opencode.diff.maxTextSizeKB` | OpenCode: Diff: Max Text Size KB | user, remote or workspace settings | the largest changed file, in KB, that the change lists show as a text diff; a larger one is listed with its kind and size only (FR-CHG-18, SPEC-CHG-01) | 1 to 10,240, default 512 |
 
 ## Context keys

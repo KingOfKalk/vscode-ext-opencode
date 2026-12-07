@@ -172,6 +172,7 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'chat.queue-button',
       'chat.stop',
       'chat.approval-picker',
+      'chat.review-picker',
       'chat.context-add',
       'chat.commands-button',
     ],
@@ -329,6 +330,9 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.approval-icon',
     'chat.disclosure-icon',
     'chat.grants-icon',
+    'chat.review-check-icon',
+    'chat.review-chevron-icon',
+    'chat.review-icon',
     'chat.session-actions-icon',
     'chat.status-icon',
     'chat.stop-icon',
@@ -360,13 +364,19 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.approval-icon',
     'chat.model-picker-icon',
     'chat.queue-button-icon',
+    'chat.review-icon',
     'chat.send-icon',
     'chat.status-icon',
     'chat.stop-icon',
   ],
   // The narrow toolbar in German (#216): Queue as an icon beside the pickers (Stop is inert while
   // it stops, so its icon is not measured).
-  'toolbar-de': ['chat.approval-icon', 'chat.queue-button-icon', 'chat.status-icon'],
+  'toolbar-de': [
+    'chat.approval-icon',
+    'chat.queue-button-icon',
+    'chat.review-icon',
+    'chat.status-icon',
+  ],
   // The model list (#204): the check mark of the current model.
   'model-list': ['chat.model-check-icon', 'chat.model-picker-icon', 'chat.status-icon'],
   metrics: [

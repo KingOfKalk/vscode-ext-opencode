@@ -224,6 +224,19 @@ export function chatStrings(t: Translate): ChatStrings {
         'This session runs unattended: every permission request is approved once, automatically.',
       ),
     },
+    // SPEC-CHG-11, FR-CHG-12: the review mode picker.
+    review: {
+      current: t('Review: {0}', '{0}'),
+      label: t('Review mode'),
+      modes: {
+        perTask: t('Per task'),
+        none: t('No review'),
+      },
+      descriptions: {
+        perTask: t('The changes of a task are offered for review when the task ends.'),
+        none: t('No review step: the changes are not offered for review.'),
+      },
+    },
     grants: {
       one: t('1 session grant'),
       many: t('{0} session grants', '{0}'),

@@ -35,6 +35,12 @@ export const COMMANDS = {
    */
   sessionSetApprovalMode: 'opencode.session.setApprovalMode',
   /**
+   * SPEC-CHG-11, FR-CHG-12: sets the review mode of a session (arguments: the session ID of a chat
+   * editor and `{reviewMode}`, `perTask` or `none`); without them, a Quick Pick of the modes for the
+   * active chat editor. Applies to the session and its subagent sessions.
+   */
+  sessionSetReviewMode: 'opencode.session.setReviewMode',
+  /**
    * SPEC-CFG-07, FR-CFG-01: switches the model of a session from a Quick Pick (grouped by provider,
    * with the context limit and the price); the argument is the session ID of a chat editor, else the
    * active chat editor. Applies from the next model step.
@@ -277,6 +283,8 @@ export const GUIDE_SECTIONS = {
 export const SETTINGS = {
   /** SPEC-INST-01, SPEC-INST-11 */
   binaryPath: 'opencode.binaryPath',
+  /** SPEC-CHG-11, FR-CHG-17.1: the review mode of new sessions, `perTask` or `none`. */
+  reviewModeDefault: 'opencode.reviewMode.default',
   /** SPEC-CHG-02, FR-CHG-18: the largest file shown as a text diff, in KB. */
   diffMaxTextSizeKB: 'opencode.diff.maxTextSizeKB',
 } as const;
