@@ -15,6 +15,8 @@ import {
   MAX_FEEDBACK_LENGTH,
   MAX_FORM_FIELDS,
   MAX_FORM_OPTIONS,
+  MAX_MENTION_KEY_LENGTH,
+  MAX_MENTION_QUERY_LENGTH,
   MAX_PROMPT_LENGTH,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -1057,5 +1059,58 @@ describe('send: the context items (SPEC-CHAT-09, #168)', () => {
     expect(send([{ kind: 'file', uri: 'file:///a.ts', label: 'x'.repeat(4097) }]).ok).toBe(false);
     expect(send({}).ok).toBe(false);
     expect(send('file:///a.ts').ok).toBe(false);
+  });
+});
+
+describe('the @-mentions (SPEC-CHAT-09, #169)', () => {
+  const query = (extra: Record<string, unknown> = {}) => ({
+    type: 'mentionQuery',
+    sessionID: 'ses_a',
+    seq: 1,
+    query: 'src/a',
+    ...extra,
+  });
+  const pick = (extra: Record<string, unknown> = {}) => ({
+    type: 'mentionPick',
+    sessionID: 'ses_a',
+    seq: 1,
+    key: '1a',
+    ...extra,
+  });
+
+  it('a query of 0, 1 and 256 characters goes on, with only its known fields', () => {
+    for (const text of ['', 'a', 'q'.repeat(MAX_MENTION_QUERY_LENGTH)]) {
+      expect(check(query({ query: text, extra: 1 }))).toEqual({
+        ok: true,
+        message: { type: 'mentionQuery', sessionID: 'ses_a', seq: 1, query: text },
+      });
+    }
+  });
+
+  it('a longer query, a broken number, another session or none in the store is dropped', () => {
+    expect(check(query({ query: 'q'.repeat(MAX_MENTION_QUERY_LENGTH + 1) }))).toEqual({
+      ok: false,
+      reason: 'shape',
+    });
+    expect(check(query({ query: 'q'.repeat(100_000) })).ok).toBe(false);
+    for (const seq of [-1, 1.5, '1', Number.MAX_SAFE_INTEGER + 2, undefined]) {
+      expect(check(query({ seq })).ok, String(seq)).toBe(false);
+    }
+    expect(check(query({ query: 1 })).ok).toBe(false);
+    expect(check(query({ sessionID: 'ses_b' }))).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(query({ sessionID: 'ses_x' }), { ...sender, sessionID: 'ses_x' }),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
+  it('a pick names an entry by its key, never a path', () => {
+    expect(check(pick({ path: '/etc/passwd' }))).toEqual({
+      ok: true,
+      message: { type: 'mentionPick', sessionID: 'ses_a', seq: 1, key: '1a' },
+    });
+    for (const key of ['', '/etc/passwd', 'A', '../a', 'x'.repeat(MAX_MENTION_KEY_LENGTH + 1), 1]) {
+      expect(check(pick({ key })).ok, String(key)).toBe(false);
+    }
+    expect(check(pick({ sessionID: 'ses_b' }))).toEqual({ ok: false, reason: 'wrong-session' });
   });
 });

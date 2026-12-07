@@ -235,12 +235,40 @@ export const mock = {
   diagnostics: new Map<string, FakeDiagnostic[]>(),
   /** The URIs of the text tabs, all in the first group. */
   tabs: [] as Uri[],
+  /** The watchers of `workspace.createFileSystemWatcher` (#169). */
+  watchers: [] as FakeWatcher[],
   /** What `workspace.findFiles` finds. */
   files: [] as Uri[],
   /** The folders `workspace.fs.stat` knows by their path; anything else is a file. */
   directories: new Set<string>(),
   /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
   gitIgnored: undefined as Set<string> | undefined,
+  /** The Git extension finds no repository for any path (#169: not opened yet). */
+  gitNoRepository: false,
+  /** `checkIgnore` fails (#169). */
+  gitFails: false,
+  /** The paths `checkIgnore` was asked, one list per call. */
+  gitAsked: [] as string[][],
+  /**
+   * `checkIgnore` fails for a batch with a path this says yes to, as `git check-ignore` does for a
+   * path beyond a symbolic link (#169).
+   */
+  gitRefuses: undefined as ((path: string) => boolean) | undefined,
+  /** The stderr `checkIgnore` fails with for a path `gitRefuses` names. */
+  gitRefusal: 'fatal: pathspec is beyond a symbolic link',
+  /** The folder of the stand-in's repository (`rootUri`); undefined: none given. */
+  gitRoot: undefined as string | undefined,
+  /** `checkIgnore` never ends (#169: a `git` process that hangs). */
+  gitCheckHangs: false,
+  /** How many `checkIgnore` calls run now, and the most that ran at once (#169). */
+  gitRunning: 0,
+  gitMostAtOnce: 0,
+  /** How long a `checkIgnore` takes (#169: a `.gitignore` too costly to read), in ms. */
+  gitCheckMs: 1,
+  /** Git is off (`git.enabled`, no `git` found): `enabled` is false and `getAPI` throws. */
+  gitOff: false,
+  /** The API's `state`: `uninitialized` until the Git extension has looked for repositories. */
+  gitState: 'initialized' as 'uninitialized' | 'initialized',
   /** The Git extension is not active and its activation never ends (#168: the 3 s cap). */
   gitHangs: false,
   /** The files `workspace.openTextDocument` opened by URI (#168: lines of a file not open). */
@@ -259,9 +287,24 @@ export const mock = {
     mock.diagnostics.clear();
     mock.tabs = [];
     mock.files = [];
+    mock.watchers = [];
     mock.directories.clear();
     mock.gitIgnored = undefined;
     mock.gitHangs = false;
+    mock.gitNoRepository = false;
+    mock.gitFails = false;
+    mock.gitAsked = [];
+    mock.gitRefuses = undefined;
+    mock.gitCheckHangs = false;
+    mock.gitRefusal = 'fatal: pathspec is beyond a symbolic link';
+    mock.gitRoot = undefined;
+    mock.gitCheckMs = 1;
+    mock.gitOff = false;
+    mock.gitState = 'initialized';
+    mock.gitRunning = 0;
+    mock.gitMostAtOnce = 0;
+    gitRepository = undefined;
+    gitStateListeners.clear();
     mock.openedFiles = [];
     mock.codeActionProviders.length = 0;
     mock.groups = [1];
@@ -466,9 +509,13 @@ export const workspace = {
       name: folder.name ?? folder.uri.fsPath.split('/').pop() ?? '',
     }));
   },
-  getConfiguration: () => ({
+  getConfiguration: (section?: string) => ({
     get: <T>(key: string, defaultValue: T): T =>
-      mock.settings.has(key) ? (mock.settings.get(key) as T) : defaultValue,
+      section !== undefined && mock.settings.has(`${section}.${key}`)
+        ? (mock.settings.get(`${section}.${key}`) as T)
+        : mock.settings.has(key)
+          ? (mock.settings.get(key) as T)
+          : defaultValue,
   }),
   openTextDocument: (options: { language?: string; content?: string } | Uri) => {
     if (options instanceof Uri) {
@@ -491,6 +538,25 @@ export const workspace = {
   },
   onDidGrantWorkspaceTrust: () => disposable,
   onDidChangeWorkspaceFolders: mock.foldersChanged.event,
+  onDidChangeConfiguration: () => disposable,
+  createFileSystemWatcher: (glob: string) => {
+    const watcher: FakeWatcher = {
+      glob,
+      created: new EventEmitter<Uri>(),
+      deleted: new EventEmitter<Uri>(),
+      changed: new EventEmitter<Uri>(),
+      disposed: false,
+    };
+    mock.watchers.push(watcher);
+    return {
+      onDidCreate: watcher.created.event,
+      onDidDelete: watcher.deleted.event,
+      onDidChange: watcher.changed.event,
+      dispose: () => {
+        watcher.disposed = true;
+      },
+    };
+  },
   get textDocuments() {
     return mock.textDocuments;
   },
@@ -515,6 +581,23 @@ export const languages = {
   },
 };
 
+/** The repository of the Git extension's stand-in, until `mock.reset`. */
+let gitRepository:
+  | { readonly rootUri: Uri | undefined; checkIgnore(paths: string[]): Promise<Set<string>> }
+  | undefined;
+
+/** Who listens to the stand-in's `onDidChangeState`. */
+const gitStateListeners = new Set<(state: 'uninitialized' | 'initialized') => void>();
+
+/** The Git extension's stand-in is done looking for repositories (`state` becomes `initialized`). */
+export function gitInitialized(): void {
+  mock.gitState = 'initialized';
+  for (const listener of [...gitStateListeners]) listener('initialized');
+}
+
+/** How many listen to the stand-in's `onDidChangeState` (none is left behind after a wait). */
+export const gitStateListenerCount = () => gitStateListeners.size;
+
 export const extensions = {
   getExtension: (id: string) => {
     const ignored = mock.gitIgnored;
@@ -522,13 +605,50 @@ export const extensions = {
       return { isActive: false, exports: undefined, activate: () => new Promise(() => undefined) };
     }
     if (id !== 'vscode.git' || !ignored) return undefined;
-    const repository = {
-      checkIgnore: (paths: string[]) =>
-        Promise.resolve(new Set(paths.filter((path) => ignored.has(path)))),
+    // One repository, as the Git extension keeps one per folder.
+    gitRepository ??= {
+      get rootUri() {
+        return mock.gitRoot === undefined ? undefined : Uri.file(mock.gitRoot);
+      },
+      checkIgnore: async (paths: string[]) => {
+        mock.gitAsked.push([...paths]);
+        mock.gitRunning++;
+        mock.gitMostAtOnce = Math.max(mock.gitMostAtOnce, mock.gitRunning);
+        try {
+          if (mock.gitCheckHangs) await new Promise(() => undefined);
+          // A `git` process takes a moment: two checks at once overlap.
+          await new Promise((resolve) => setTimeout(resolve, mock.gitCheckMs));
+          if (mock.gitFails) throw new Error('git failed');
+          const refuses = mock.gitRefuses;
+          if (refuses && paths.some((path) => refuses(path))) {
+            throw Object.assign(new Error('Failed to execute git'), { stderr: mock.gitRefusal });
+          }
+          const now = mock.gitIgnored ?? new Set<string>();
+          return new Set(paths.filter((path) => now.has(path)));
+        } finally {
+          mock.gitRunning--;
+        }
+      },
     };
+    const repository = gitRepository;
     return {
       isActive: true,
-      exports: { getAPI: () => ({ getRepository: () => repository }) },
+      exports: {
+        enabled: !mock.gitOff,
+        getAPI: () => {
+          if (mock.gitOff) throw new Error('Git model not found');
+          return {
+            get state() {
+              return mock.gitState;
+            },
+            onDidChangeState: (listener: (state: 'uninitialized' | 'initialized') => void) => {
+              gitStateListeners.add(listener);
+              return { dispose: () => gitStateListeners.delete(listener) };
+            },
+            getRepository: () => (mock.gitNoRepository ? null : repository),
+          };
+        },
+      },
       activate: () => Promise.resolve(undefined),
     };
   },
@@ -787,4 +907,13 @@ export interface FakeProgress {
   options: unknown;
   reports: { message?: string; increment?: number }[];
   token: { isCancellationRequested: boolean; onCancellationRequested: () => { dispose(): void } };
+}
+
+/** A watcher of `workspace.createFileSystemWatcher`: the tests fire its events. */
+export interface FakeWatcher {
+  glob: string;
+  created: EventEmitter<Uri>;
+  deleted: EventEmitter<Uri>;
+  changed: EventEmitter<Uri>;
+  disposed: boolean;
 }

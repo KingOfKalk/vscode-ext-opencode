@@ -3,9 +3,9 @@
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
-// `result`, `paths`.
+// `result`, `paths`, `mentionResults`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
-// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`.
+// `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -111,6 +111,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * and shows no button, no "Compacting..." and no announcement; an older host sends no string, so
  * the button does not show and the webview never posts the action. A view without `compacting`
  * works as before. Saved state is unchanged.
+ * Still 3 with the @-mentions (`mentionQuery`, `mentionResults`, `mentionPick`, `ViewMention`,
+ * `ChatStrings.mentions`, `ContextStrings.agentHint`; SPEC-CHAT-09, #169): new messages and optional
+ * strings. A webview asks only when its host sends `mentions`, so an older host never gets a query;
+ * an older webview drops `mentionResults` (an unknown type) and never asks. The saved state is
+ * unchanged: a picked mention is a chip like any other.
  */
 export const PROTOCOL = 3;
 
@@ -236,6 +241,12 @@ export interface ContextStrings {
   line: string;
   /** "subagent {0}": an agent chip in words. */
   agent: string;
+  /**
+   * What an agent chip does (#169, probe P5): OpenCode only stores the subagent with the message;
+   * the `@name` in the text is what the model reads. The chip's tooltip and the description of its
+   * remove button. Optional: an older host sends none.
+   */
+  agentHint?: string;
   /** "ignored": the badge of a file the repository's ignore rules match (FR-CTX-07). */
   ignored: string;
   /** Its tooltip: why it is sent all the same. */
@@ -318,6 +329,16 @@ export interface CompletionStrings {
   one: string;
   /** "{0} suggestions": the polite announcement of a popup with {0} entries shown (not those cut). */
   count: string;
+}
+
+/** The @-mentions of the input box (SPEC-CHAT-09, #169). */
+export interface MentionStrings {
+  /** "Mentions": the accessible name of the popup's list. */
+  list: string;
+  /** "Files and folders": the heading of the files and folders. */
+  files: string;
+  /** "Subagents": the heading of the subagents (FR-SUB-06). */
+  agents: string;
 }
 
 // What the webview shows
@@ -501,6 +522,11 @@ export interface ChatStrings {
    * set (an older host): the webview shows none of them.
    */
   metrics?: MetricsStrings;
+  /**
+   * The @-mentions (SPEC-CHAT-09, #169). Never set (an older host): `@` opens no popup, so the
+   * webview never asks a host that does not answer.
+   */
+  mentions?: MentionStrings;
 }
 
 /** The texts of the metrics (SPEC-CHAT-14, -15). `{0}` and on are filled in by the webview. */
@@ -1526,6 +1552,47 @@ export interface PathsMessage {
   paths: string[];
 }
 
+/** An entry of the @-mention popup (SPEC-CHAT-09, #169): a file, a folder or a subagent. */
+export interface ViewMention {
+  /**
+   * What `mentionPick` names it by: unique in its answer, 1 to `MAX_MENTION_KEY_LENGTH` of `0-9`
+   * and `a-z`. It names no path: the host keeps what it offered.
+   */
+  key: string;
+  kind: 'file' | 'folder' | 'agent';
+  /**
+   * The path relative to its workspace folder (the folder's name first in a multi-root workspace),
+   * a folder's ending with `/`; a subagent's name. What the entry shows and `@` inserts.
+   */
+  label: string;
+  /** A subagent's description, cut to `MAX_MENTION_DESCRIPTION_LENGTH` characters. */
+  description?: string;
+}
+
+/**
+ * The answer to the `mentionQuery` with the same `seq` (SPEC-CHAT-09, #169): at most
+ * `MAX_MENTION_RESULTS` entries, the files and folders first, best match first. The host answers
+ * only the newest query of a chat editor; the webview applies only the answer to its newest one.
+ */
+export interface MentionResultsMessage {
+  type: 'mentionResults';
+  protocol: number;
+  seq: number;
+  entries: ViewMention[];
+}
+
+/** An @-mention popup answers with at most this many entries (SPEC-CHAT-09). */
+export const MAX_MENTION_RESULTS = 50;
+
+/** The text after `@` that the host searches for is at most this long (the server refuses more). */
+export const MAX_MENTION_QUERY_LENGTH = 256;
+
+/** A `ViewMention.key` is at most this long. */
+export const MAX_MENTION_KEY_LENGTH = 16;
+
+/** A subagent's description in the popup is cut to this many characters. */
+export const MAX_MENTION_DESCRIPTION_LENGTH = 300;
+
 export type HostMessage =
   | InitMessage
   | PatchMessage
@@ -1535,7 +1602,8 @@ export type HostMessage =
   | AddContextMessage
   | RunMessage
   | ResultMessage
-  | PathsMessage;
+  | PathsMessage
+  | MentionResultsMessage;
 
 // Webview to host
 
@@ -1728,6 +1796,30 @@ export interface ResolvePathsMessage {
   paths: string[];
 }
 
+/**
+ * The text typed after `@` changed (SPEC-CHAT-09, #169), 50 ms after the last keystroke: the host
+ * answers with `mentionResults` of the same `seq` (rising). At most `MAX_MENTION_QUERY_LENGTH`
+ * characters; the host refuses a longer one.
+ */
+export interface MentionQueryMessage {
+  type: 'mentionQuery';
+  sessionID: string;
+  seq: number;
+  query: string;
+}
+
+/**
+ * An entry of the @-mention popup was accepted (SPEC-CHAT-09, #169): the entry `key` of the answer
+ * `seq`. The host adds what it offered there as a chip (`addContext`), after the checks of the `+`
+ * button; a key it did not offer adds nothing.
+ */
+export interface MentionPickMessage {
+  type: 'mentionPick';
+  sessionID: string;
+  seq: number;
+  key: string;
+}
+
 export type WebviewMessage =
   | ReadyMessage
   | SendMessage
@@ -1739,7 +1831,9 @@ export type WebviewMessage =
   | LoadOlderMessage
   | InputFocusMessage
   | PageFocusMessage
-  | ResolvePathsMessage;
+  | ResolvePathsMessage
+  | MentionQueryMessage
+  | MentionPickMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {

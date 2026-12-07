@@ -21,6 +21,7 @@ import {
   providerLabel,
   TEXT_LENGTH,
   type PickAgent,
+  subagentsOf,
 } from '../../src/api/pickers';
 import { RETRY_DELAYS_MS } from '../../src/api/providers';
 import { MAX_AGENT_NAME_LENGTH } from '../../src/chat/protocol';
@@ -730,5 +731,66 @@ describe('PickerCatalog (SPEC-CFG-07)', () => {
     await vi.advanceTimersByTimeAsync(PICKER_DEBOUNCE_MS * 10);
     expect(connection.agents).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('subagentsOf (SPEC-CHAT-09, FR-SUB-06, #169): the subagents the @-mentions offer', () => {
+  it('keeps the subagent and the all agents that are not hidden; a hidden subagent is not listed', () => {
+    const { agents } = subagentsOf([
+      agent('build'),
+      agent('general', { mode: 'subagent', description: 'General work' }),
+      agent('both', { mode: 'all' }),
+      agent('secret', { mode: 'subagent', hidden: true }),
+      agent('general', { mode: 'subagent' }),
+    ]);
+    expect(agents).toEqual([{ name: 'general', description: 'General work' }, { name: 'both' }]);
+  });
+
+  it('a subagent whose name has a hidden character (bidi, zero-width, a Unicode tag) is not listed', () => {
+    const { agents } = subagentsOf([
+      agent('review\u202Eer', { mode: 'subagent' }),
+      agent('zero\u200Bwidth', { mode: 'subagent' }),
+      agent(`tag${String.fromCodePoint(0xe0041)}`, { mode: 'all' }),
+      agent('tab\there', { mode: 'subagent' }),
+      agent('plain', { mode: 'subagent', description: 'Has \u202E in it' }),
+    ]);
+    expect(agents).toEqual([{ name: 'plain', description: 'Has \u202E in it' }]);
+  });
+
+  it('0, 1 and 30 subagents', () => {
+    expect(subagentsOf([]).agents).toEqual([]);
+    expect(subagentsOf([agent('one', { mode: 'subagent' })]).agents).toEqual([{ name: 'one' }]);
+    const thirty = Array.from({ length: 30 }, (_, index) =>
+      agent(`sub${String(index)}`, { mode: 'subagent' }),
+    );
+    expect(subagentsOf(thirty).agents).toHaveLength(30);
+  });
+
+  it('the catalog keeps them next to the agents of the picker', async () => {
+    vi.useFakeTimers();
+    const client = {
+      catalog: () => Promise.resolve({ models: [], providers: [], integrations: [] }),
+      agents: () =>
+        Promise.resolve([
+          agent('build'),
+          agent('reviewer', { mode: 'subagent' }),
+          agent('hidden', { mode: 'subagent', hidden: true }),
+        ]),
+    } as unknown as ApiClient;
+    const catalog = new PickerCatalog({
+      connection: {
+        status: { state: 'connected' },
+        client,
+        onDidChangeState: () => ({ dispose: () => undefined }),
+      },
+      store: { onDidChange: () => ({ dispose: () => undefined }) },
+      directory: () => '/w',
+      log: { debug: () => undefined, warn: () => undefined },
+      retryDelaysMs: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(catalog.state.subagents).toEqual([{ name: 'reviewer' }]);
+    catalog.dispose();
+    vi.useRealTimers();
   });
 });

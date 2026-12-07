@@ -281,6 +281,8 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
             metaKey: event.metaKey,
             composing: event.isComposing || event.keyCode === 229,
             popup,
+            loading:
+              results !== undefined && (results.status === 'loading' || results.pending === true),
           });
           switch (decision.kind) {
             // An IME composes: its keys (Enter picks a candidate, Escape drops the composition)
@@ -301,6 +303,10 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
             case 'close':
               keep(event);
               open(undefined);
+              return;
+            // Enter while the entries load: nothing (issue 169), not even VS Code's Send.
+            case 'wait':
+              keep(event);
               return;
             // ArrowUp and ArrowDown recall earlier messages (SPEC-CHAT-18), else move the caret.
             case 'recall':
