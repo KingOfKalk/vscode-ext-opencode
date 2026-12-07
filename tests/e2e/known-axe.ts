@@ -102,6 +102,15 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'it): axe reads no text where the list covers it (an empty input box without the list over ' +
       'it is no finding)',
   },
+  {
+    theme,
+    fixture: 'model-list',
+    reason: 'emptyValue',
+    id: 'chat.input',
+    decision:
+      'the empty input box under the open model list (#204; the list covers it): axe reads no ' +
+      'text where the list covers it (an empty input box without the list over it is no finding)',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */

@@ -387,9 +387,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(screen.queryByRole('listbox')).toBeNull();
       expect(status()?.getAttribute('data-oc-state')).toBe('searching');
       await answer([SONNET], {}, 1);
-      expect(names()).toEqual([
-        'Claude Sonnet 5.5, Anthropic',
-      ]);
+      expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic']);
     });
 
     it('drops what is no model, and a second model of the same provider and ID', async () => {
@@ -412,10 +410,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
         notSetUp: [LATER, LATER, { providerID: 'q' }] as unknown as ViewProviderLogin[],
         moreModels: -3,
       });
-      expect(names()).toEqual([
-        'Claude Sonnet 5.5, Anthropic',
-        'Mistral',
-      ]);
+      expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic', 'Mistral']);
     });
 
     it('modelsAnswerOf: no answer without a sequence number or lists; at most 20,000 models', () => {
@@ -471,20 +466,14 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       await open();
       await show([OPUS, SONNET, GPT], { notSetUp: [LATER], current: SONNET });
       await type('opus');
-      expect(names()).toEqual([
-        'Claude Opus 5.5, Anthropic',
-      ]);
+      expect(names()).toEqual(['Claude Opus 5.5, Anthropic']);
       expect(active()).toBe(options()[0]);
       // By provider: all models of OpenAI.
       await type('openai');
-      expect(names()).toEqual([
-        'GPT-6, OpenAI',
-      ]);
+      expect(names()).toEqual(['GPT-6, OpenAI']);
       // By provider and model, in any order, any case.
       await type('SONNET anthropic');
-      expect(names()).toEqual([
-        'Claude Sonnet 5.5, Anthropic, current',
-      ]);
+      expect(names()).toEqual(['Claude Sonnet 5.5, Anthropic, current']);
       // By ID.
       await type('gpt-6');
       expect(options()).toHaveLength(1);
@@ -573,9 +562,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       expect(status()?.getAttribute('data-oc-state')).toBe('more');
       expect(status()?.textContent).toBe('500 more models match. Type to narrow the list.');
       await type('m999');
-      expect(names()).toEqual([
-        'Model m999, P0',
-      ]);
+      expect(names()).toEqual(['Model m999, P0']);
       expect(status()).toBeUndefined();
       await type('m99');
       expect(options()).toHaveLength(11);
@@ -606,10 +593,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
       const theirs = model('zeta', 'shared', { name: 'Shared', provider: 'Zeta' });
       await open();
       await show([mine, theirs], { current: theirs });
-      expect(names()).toEqual([
-        'Shared, Acme',
-        'Shared, Zeta, current',
-      ]);
+      expect(names()).toEqual(['Shared, Acme', 'Shared, Zeta, current']);
       expect(new Set(options().map((option) => option.id)).size).toBe(2);
       expect(byId('chat.model-check-icon')).toHaveLength(1);
       expect(active()).toBe(options()[1]);

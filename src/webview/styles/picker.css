@@ -156,8 +156,11 @@
   padding: var(--oc-row-reach) 0;
 }
 
-/* The filter: a text field on the text column, as wide as the list. */
-.oc-model-filter {
+/*
+ * The filter: a text field on the text column, as wide as the list. Under the popup, so its width
+ * beats the 100 % of the form fields (form.css comes later): with its margins it stuck out.
+ */
+.oc-model-popup > .oc-model-filter {
   flex: none;
   width: auto;
   margin: 0 calc(var(--oc-box-padding-in-border) - var(--oc-line));

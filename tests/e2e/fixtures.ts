@@ -3007,6 +3007,27 @@ const showsModelStatus = (state: string) => async (page: Page) => {
 };
 
 /**
+ * The model list fits: the filter inside the popup, and no entry wider than the list (a provider
+ * of 200 characters wraps), so neither the list nor the page scrolls sideways.
+ */
+async function expectModelListFits(page: Page): Promise<void> {
+  const sizes = await page.evaluate(() => {
+    const box = (id: string) =>
+      document.querySelector(`[data-oc-id="${id}"]`)?.getBoundingClientRect();
+    const list = document.querySelector('[data-oc-id="chat.model-list"]');
+    return {
+      popup: box('chat.model-popup')?.right ?? 0,
+      filter: box('chat.model-filter')?.right ?? Number.POSITIVE_INFINITY,
+      listSideways: list ? list.scrollWidth - list.clientWidth : 0,
+      pageSideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  expect(sizes.filter, 'the filter inside the popup').toBeLessThanOrEqual(sizes.popup);
+  expect(sizes.listSideways, 'the model list scrolls sideways').toBe(0);
+  expect(sizes.pageSideways, 'the page scrolls sideways').toBe(0);
+}
+
+/**
  * The model list of the toolbar (SPEC-CFG-07, #204): loading; the models in groups by provider,
  * the current one checked, the same model of two providers apart (#191), "Not set up" last; the
  * filter by model, by provider, and with no match; 0 models; 1,000 models of 30 providers, 500
@@ -3033,6 +3054,7 @@ const modelList: Fixture = {
         ).toHaveAttribute('aria-selected', 'true');
         await expect(page.getByRole('option')).toHaveCount(4);
         await expect(page.locator('[data-oc-id="chat.model-check-icon"]')).toHaveCount(1);
+        await expectModelListFits(page);
       },
     },
     {
@@ -3072,7 +3094,10 @@ const modelList: Fixture = {
         await openModelList(page);
         await page.keyboard.press('End');
       },
-      shows: showsModelStatus('more'),
+      shows: async (page) => {
+        await showsModelStatus('more')(page);
+        await expectModelListFits(page);
+      },
     },
   ],
 };
