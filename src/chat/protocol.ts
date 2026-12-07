@@ -3,10 +3,10 @@
 // it holds types and constants only: no VS Code API, no DOM, no Node.
 //
 // Host to webview: `init`, `patch`, `theme`, `focusInput`, `addDraft`, `addContext`, `run`,
-// `result`, `paths`, `mentionResults`, `models`.
+// `result`, `paths`, `mentionResults`, `models`, `diff`.
 // Webview to host: `ready`, `send`, `cancel`, `command`, `copy`, `stateSaved`, `openLink`,
 // `loadOlder`, `inputFocus`, `pageFocus`, `resolvePaths`, `mentionQuery`, `mentionPick`,
-// `modelsQuery`.
+// `modelsQuery`, `diffQuery`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
 import type { DisplayStatus } from '../store/status';
@@ -136,8 +136,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * webview ignores them, and the lists do not open. `models.moreProviders` and its text
  * `PickerStrings.models.moreProviders` are optional: without them the list does not say it.
  * The saved state is unchanged.
+ * 4: the changes of a turn (`ViewMessage.changes`, `ViewTurnChanges`, `ViewChange`) and their diffs
+ * (`diffQuery`, `diff`; SPEC-CHG-01, -02, -03, FR-CHG-01, -18; v0.5.0, #227): the review of v0.5.0
+ * builds on them, and a webview of 3 would show an answer's changed files only as the count of its
+ * announcement, with no way to review them.
  */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 /**
  * What happens to the held messages when the user sends while some are held (SPEC-CHAT-07,
@@ -1458,7 +1462,58 @@ export interface ViewMessage {
   at?: number;
   /** An assistant message: what its step used and took, which the footer of the answer sums up. */
   step?: ViewStep;
+  /** The last message of an answer whose turn changed files: the turn's changes (SPEC-CHG-02). */
+  changes?: ViewTurnChanges;
 }
+
+/** What a change did to its file (`FileDiff.status`); a rename is a `deleted` plus an `added`. */
+export type ViewChangeKind = 'added' | 'deleted' | 'modified';
+
+/** The review state of a change after the write (SPEC-CHG-05, decision 5 of #16). */
+export type ViewReviewState = 'unreviewed' | 'accepted' | 'discarded';
+
+/** One changed file of a turn (SPEC-CHG-02, FR-CHG-01, -18). */
+export interface ViewChange {
+  /** Relative to the Git root, as OpenCode names it (not to the workspace folder). */
+  path: string;
+  kind: ViewChangeKind;
+  /** Lines added and removed. */
+  added: number;
+  removed: number;
+  /** A binary file: no text diff (FR-CHG-18). */
+  binary?: true;
+  /** Bytes of the file after the change, or before it for a deleted file, once known. */
+  size?: number;
+  /** Larger than `opencode.diff.maxTextSizeKB`: no text diff (FR-CHG-18). */
+  tooLarge?: true;
+  state: ViewReviewState;
+}
+
+/**
+ * How far the host knows a turn's changes: `loading` before the first diff came, `ready`,
+ * `failed` (the diff could not be read; the rows of an earlier read may stay), `snapshotsOff`
+ * (OpenCode keeps no snapshots here, F4: nothing is listed), `unavailable` (no diff names the turn:
+ * a subagent's result, a reverted turn).
+ */
+export type ViewChangesState = 'loading' | 'ready' | 'failed' | 'snapshotsOff' | 'unavailable';
+
+/** The changes of one turn (SPEC-CHG-02), in OpenCode's path order. */
+export interface ViewTurnChanges {
+  /** The ID of the user message that started the turn: `diffQuery` names it. */
+  turn: string;
+  state: ViewChangesState;
+  /** At most `MAX_VIEW_CHANGES`. */
+  files: ViewChange[];
+  /** How many more files the turn changed. */
+  moreChanges?: number;
+}
+
+/** A turn lists at most this many changed files in a message; `moreChanges` counts the rest. */
+export const MAX_VIEW_CHANGES = 200;
+
+/** A `diff` holds at most this many lines of a patch, and at most `MAX_DIFF_CHARS` characters. */
+export const MAX_DIFF_LINES = 5_000;
+export const MAX_DIFF_CHARS = 1_048_576;
 
 /**
  * What one step of an answer used and took (SPEC-CHAT-15): the data the footer of the answer sums
@@ -1748,6 +1803,37 @@ export interface ModelsMessage {
   moreProviders?: number;
 }
 
+/** The view of a change's diff (SPEC-CHG-03): only the changed hunks, or the whole file. */
+export type DiffView = 'compact' | 'whole';
+
+/**
+ * Why a `diff` has no patch, or not the one asked for (SPEC-CHG-02, FR-CHG-18): `binary`,
+ * `tooLarge`; `truncated` (past OpenCode's 10 MB cap of one diff: the compact patch instead of the
+ * whole file); `gone` (the host no longer has the change); `failed` (OpenCode could not be read).
+ */
+export type DiffReason = 'binary' | 'tooLarge' | 'truncated' | 'gone' | 'failed';
+
+/**
+ * The answer to the `diffQuery` with the same `seq` (SPEC-CHG-03): the change's git patch as
+ * OpenCode sent it, cut after `MAX_DIFF_LINES` lines or `MAX_DIFF_CHARS` characters. The webview
+ * applies only the answer to its newest query of that change.
+ */
+export interface DiffMessage {
+  type: 'diff';
+  protocol: number;
+  seq: number;
+  turn: string;
+  path: string;
+  /** The view of the patch: `compact` also when the whole file was asked for but is `truncated`. */
+  view: DiffView;
+  patch?: string;
+  /** The lines of the patch left out after the cut: "N more lines". */
+  moreLines?: number;
+  /** The last line was longer than `MAX_DIFF_CHARS` and is cut. */
+  cutLine?: true;
+  reason?: DiffReason;
+}
+
 export type HostMessage =
   | InitMessage
   | PatchMessage
@@ -1759,7 +1845,8 @@ export type HostMessage =
   | ResultMessage
   | PathsMessage
   | MentionResultsMessage
-  | ModelsMessage;
+  | ModelsMessage
+  | DiffMessage;
 
 // Webview to host
 
@@ -1997,6 +2084,21 @@ export interface ModelsQueryMessage {
   seq: number;
 }
 
+/**
+ * A row of a turn's changes opened, or switched between compact and whole (SPEC-CHG-03): the host
+ * answers with `diff` of the same `seq` (rising). The host answers only a `(sessionID, turn, path)`
+ * that its review manager lists (#16, the rule for every webview message): never a path the
+ * webview made up.
+ */
+export interface DiffQueryMessage {
+  type: 'diffQuery';
+  sessionID: string;
+  turn: string;
+  path: string;
+  view: DiffView;
+  seq: number;
+}
+
 export type WebviewMessage =
   | ReadyMessage
   | SendMessage
@@ -2011,7 +2113,8 @@ export type WebviewMessage =
   | ResolvePathsMessage
   | MentionQueryMessage
   | MentionPickMessage
-  | ModelsQueryMessage;
+  | ModelsQueryMessage
+  | DiffQueryMessage;
 
 /** A button of the webview: the command it runs and the element IDs of its buttons. */
 export interface WebviewAction {

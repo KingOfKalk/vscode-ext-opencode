@@ -105,7 +105,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CTX-05 | Must | SPEC-CHAT-05, SPEC-CHAT-09 | specified |
 | FR-CTX-06 | Could | - | extension point (chat-editor) |
 | FR-CTX-07 | Must | SPEC-CHAT-09 | specified |
-| FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified |
+| FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified; the review manager (changes per turn, review states, revert state) built in v0.5.0 (#227), the lists follow with #228 |
 | FR-CHG-02 | Must | SPEC-CHG-04 | specified |
 | FR-CHG-03 | Must | SPEC-CHG-05 | specified |
 | FR-CHG-04 | Must | SPEC-CHG-07 | specified |
@@ -123,7 +123,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified |
 | FR-CHG-16 | Must | SPEC-CHG-06 | specified |
 | FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified |
-| FR-CHG-18 | Must | SPEC-CHG-02 | specified |
+| FR-CHG-18 | Must | SPEC-CHG-02 | specified; kinds, sizes and `opencode.diff.maxTextSizeKB` in the review manager built in v0.5.0 (#227), the lists follow with #228 |
 | FR-CHG-19 | Must | SPEC-CHG-07 | specified |
 | FR-CHG-20 | Must | SPEC-CHG-07 | specified |
 | FR-PERM-01 | Must | SPEC-PERM-02 (FR-PERM-01.1), SPEC-PERM-02 (FR-PERM-01.2) | specified |

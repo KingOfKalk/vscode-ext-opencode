@@ -3,6 +3,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { minimumVersion } from '../../scripts/vscode.mjs';
 import { COMMANDS, CONTEXT, EXTENSION_ID, SETTINGS, VIEW_TYPES, VIEWS } from '../../src/ids';
+import {
+  DEFAULT_MAX_TEXT_SIZE_KB,
+  MAX_MAX_TEXT_SIZE_KB,
+  MIN_MAX_TEXT_SIZE_KB,
+} from '../../src/review/manager';
 import { WELCOME_STATES } from '../../src/ui/sessionsWelcome';
 import { ICON } from '../../src/ui/statusBarText';
 
@@ -29,6 +34,8 @@ interface Setting {
   type: string;
   default: unknown;
   scope?: string;
+  minimum?: number;
+  maximum?: number;
   markdownDescription?: string;
 }
 
@@ -501,6 +508,18 @@ describe('settings', () => {
     expect(english(setting?.markdownDescription)).toContain(
       'The extension starts its own OpenCode server per window with its own session database. Sessions created here are not visible in an OpenCode TUI started separately; a TUI sees them only when it connects to this server.',
     );
+  });
+
+  it('opencode.diff.maxTextSizeKB: a whole number from 1 to 10,240, 512 by default, as the review manager reads it (FR-CHG-18)', () => {
+    const setting = configuration.properties['opencode.diff.maxTextSizeKB'];
+    expect(setting).toMatchObject({
+      type: 'integer',
+      default: DEFAULT_MAX_TEXT_SIZE_KB,
+      minimum: MIN_MAX_TEXT_SIZE_KB,
+      maximum: MAX_MAX_TEXT_SIZE_KB,
+    });
+    expect(DEFAULT_MAX_TEXT_SIZE_KB).toBe(512);
+    expect(english(setting?.markdownDescription)).toContain('1 to 10,240');
   });
 });
 

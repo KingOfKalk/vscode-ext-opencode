@@ -271,6 +271,8 @@ export const GUIDE_SECTIONS = {
 export const SETTINGS = {
   /** SPEC-INST-01, SPEC-INST-11 */
   binaryPath: 'opencode.binaryPath',
+  /** SPEC-CHG-02, FR-CHG-18: the largest file shown as a text diff, in KB. */
+  diffMaxTextSizeKB: 'opencode.diff.maxTextSizeKB',
 } as const;
 
 /** Keys in `globalState`. */

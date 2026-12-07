@@ -5,7 +5,7 @@ version: "0.1"
 status: draft
 author: KingOfKalk
 created: 2026-12-03
-updated: 2026-12-06
+updated: 2026-12-07
 language: en
 baseline: "code of v0.2.0 (src/)"
 relates_to: [overview.md, instance-lifecycle.md, api-client-state.md, chat-editor.md, sessions-statusbar.md, subagents.md, client-instructions-config.md]
@@ -40,7 +40,8 @@ How to read it:
 15. [Chat editor tab](#15-chat-editor-tab)
 16. [Sessions view welcome content](#16-sessions-view-welcome-content)
 17. [Status Bar item](#17-status-bar-item)
-18. [Not built yet](#18-not-built-yet)
+18. [Review of a change](#18-review-of-a-change)
+19. [Not built yet](#19-not-built-yet)
 
 ## 1. How the machines feed each other
 
@@ -769,7 +770,58 @@ stateDiagram-v2
 
 Screen readers get the label of the item: the state and the counts in words ("OpenCode connected, 2 open, 1 working, 2 waiting for you, 1 subagent running"). A click runs the Quick Pick of sessions (SPEC-SES-04); the badge of the Sessions view counts the waiting sessions (SPEC-SES-05); Notifications for a finished task, a failed turn and a session that needs the user are in SPEC-PERM-07. The counts, the order of the Quick Pick and the signals are in `src/ui/sessionOverview.ts` and `src/notify/`.
 
-## 18. Not built yet
+## 18. Review of a change
+
+`src/review/manager.ts`, `src/review/states.ts` (SPEC-CHG-01, SPEC-CHG-02, FR-CHG-01, FR-CHG-18; v0.5.0, #227). The review manager holds the changes of a turn (the work on one user message) per session; the lists of the chat editor (#228) show them. A turn's changes go through these states (`ViewChangesState`); `final` is a flag of `ready`: the turn ended and both reads (compact and whole files) are done.
+
+```mermaid
+stateDiagram-v2
+  state "loading" as loading
+  state "ready" as ready
+  state "ready, final" as final
+  state "failed" as failed
+  state "snapshotsOff" as off
+  state "unavailable" as unavailable
+  [*] --> loading: a step changed files, or the turn is asked for
+  loading --> ready: the diff arrived
+  loading --> off: an empty diff, and no snapshot
+  loading --> unavailable: 400 or 404 (no user message names the turn)
+  loading --> failed: any other error
+  ready --> ready: read again (a step, the turn's end, a resync, the session idle); the rows stay
+  ready --> ready: the whole read failed (any error); tried again after 5 s, a whole view says failed
+  ready --> final: the turn ended, and the whole files are read
+  failed --> ready: asked again after 5 s, or a resync
+  unavailable --> ready: a resync reads it again, and the diff arrived
+  final --> ready: a revert committed inside the turn (read again)
+  final --> [*]: evicted, session deleted, a revert committed at or before its start
+```
+
+The host sends the state with the rows (`ViewTurnChanges`, protocol 4); the lists that show it come with #228.
+
+| State | Meaning |
+| --- | --- |
+| `loading` | no read has answered yet |
+| `ready` | up to 200 rows (path, kind, `+added -removed`, size, review state), then the count of the rest (`moreChanges`) |
+| `ready`, final | the same; nothing reads the turn again (snapshots do not change), unless a revert is committed inside it |
+| `failed` | the read failed; asking again after 5 s or a resync reads again |
+| `snapshotsOff` | OpenCode keeps no snapshots (no Git, or `snapshots: false`) |
+| `unavailable` | no diff names this turn (a subagent's result, a reverted message); a resync reads it again |
+
+### Review state of one change
+
+Decision 5 of #16: only `accepted` and `discarded` are stored (`vscodeExt.review` of the session's metadata); `unreviewed` is no entry. Past 2,000 entries the oldest turns go and count as accepted.
+
+```mermaid
+stateDiagram-v2
+  [*] --> unreviewed
+  unreviewed --> accepted: Accept
+  unreviewed --> discarded: Discard
+  accepted --> unreviewed: set back
+  discarded --> unreviewed: set back
+  unreviewed --> accepted: the turn left the 2,000 entries
+```
+
+## 19. Not built yet
 
 These states exist in the specs or in the code's types, but the code never reaches them yet:
 

@@ -1,0 +1,1120 @@
+// The review manager (SPEC-CHG-01, -02 data; FR-CHG-01, -18): what the agent changed, per session
+// and turn, read from OpenCode's turn diff (`GET /api/session/{sessionID}/diff`).
+//
+// - A turn is named by the ID of the user message that started it (`from` of the diff). The store's
+//   review index (F5) says which turns of which sessions changed files (ended and stopped steps);
+//   for a session with a chat editor its history says it too (`turnsOf`). A synthetic turn (a
+//   subagent's result) has no diff: `unavailable` (`probes-review` P4).
+// - While a turn runs, every step with files reads its diff with 3 lines of context, at most one
+//   read per session every 250 ms (a burst of steps is one read, or two if steps come while it
+//   runs). When the turn ends it reads it once more, and once the whole files (no `context`, one
+//   hunk per file). Eagerly only for root sessions and sessions with a chat editor; any other turn
+//   is read when asked for (`changes`), and an unnamed turn is named for every session. A turn that
+//   ended and has both reads is final: snapshots do not change, so nothing reads it again, unless a
+//   revert is committed inside it. A compact read of a turn that is not final drops its whole
+//   files, so nothing in the list is older than the list.
+// - Once a session is idle, every cached turn of it that is not final is read again (a turn a
+//   resync closed, a turn asked for while it ran). A failed read, a whole read that failed after a
+//   good compact one, and the naming of an unnamed turn are tried again after `RETRY_AFTER_MS`,
+//   never in a loop with a view that asks on every change.
+// - The cache is bounded: at most `MAX_CACHED_TURNS` turns and `MAX_CACHED_CHARS` characters of
+//   patches, the least recently used go first (their reads are aborted) and are read again when
+//   asked for, also by a diff query or review states. The list of a turn is built once per read.
+//   At most `MAX_CONCURRENT_READS` reads run at once; a turn being read stays until its read ends,
+//   which evicts again.
+// - A resync reads again what is not final; a deleted session, a committed revert (the turns from
+//   its boundary on, by ID order for those the index does not have; `probes-review` P7) or the cap
+//   takes its cache along.
+// - No snapshots (no Git, `snapshots: false`): the diff is `[]` and the steps have no snapshot:
+//   `snapshotsOff` (F4, P5).
+// - Kinds per change (FR-CHG-18): OpenCode's sign of a binary file is an empty patch with 0/0
+//   counts, in the compact read; a whole-file patch without a hunk, while the counts or the compact
+//   patch show lines, is past the 10 MB cap of one call (`truncated`: no "before" side, the compact
+//   patch stands in); a file larger than `opencode.diff.maxTextSizeKB` gets no text diff
+//   (`tooLarge`).
+// - The webview asks for a diff by `(sessionID, turn, path)`; the manager answers only for a change
+//   it lists, after reading the turn if its list is not in the cache, from the patches OpenCode
+//   sent: no path of the webview is ever read.
+// - Review states (decision 5 of #16) live in the session's metadata (states.ts).
+// Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
+// drive it with a real store and a fake client.
+import type { DiffQuery } from '../api/client';
+import { OpenCodeError } from '../api/errors';
+import type { Json } from '../api/json';
+import {
+  type DiffMessage,
+  MAX_DIFF_CHARS,
+  MAX_DIFF_LINES,
+  MAX_VIEW_CHANGES,
+  type DiffView,
+  type ViewChange,
+  type ViewChangesState,
+  type ViewTurnChanges,
+} from '../chat/protocol';
+import {
+  type FileDiff,
+  type HistoryTurn,
+  type Message,
+  parseFileDiff,
+  parseMessage,
+  type ServerStatus,
+  type SessionRecord,
+  turnsOf,
+} from '../store/model';
+import {
+  type CommittedRevert,
+  type IndexedTurn,
+  isBefore,
+  type StoreChange,
+  UNKNOWN_TURN,
+} from '../store/state';
+import {
+  type ReviewState,
+  reviewOf,
+  type ReviewStates,
+  type StoredReview,
+  stateOf,
+} from './states';
+
+/** Steps that end within this time are one read of the running turn (ms). */
+export const COALESCE_MS = 250;
+/** The lines of context of the compact diff (SPEC-CHG-03). */
+export const COMPACT_CONTEXT = 3;
+/** The cache keeps at most this many turns ... */
+export const MAX_CACHED_TURNS = 100;
+/** ... and at most this many characters of patches. */
+export const MAX_CACHED_CHARS = 32 * 1024 * 1024;
+/**
+ * A read that failed is tried again on the next ask after this long (ms); so is a whole-file read
+ * that failed after a good compact one, and the naming of an unnamed turn.
+ */
+export const RETRY_AFTER_MS = 5_000;
+/** At most this many diff reads run at once; the others wait their turn. */
+export const MAX_CONCURRENT_READS = 8;
+
+/** `opencode.diff.maxTextSizeKB`: its default and its range (SPEC-CHG-02, FR-CHG-18). */
+export const DEFAULT_MAX_TEXT_SIZE_KB = 512;
+export const MIN_MAX_TEXT_SIZE_KB = 1;
+export const MAX_MAX_TEXT_SIZE_KB = 10_240;
+
+/** The size limit in bytes of a setting's value: the default for anything but a whole number in range. */
+export function maxTextBytes(setting: unknown): number {
+  const kb =
+    typeof setting === 'number' &&
+    Number.isSafeInteger(setting) &&
+    setting >= MIN_MAX_TEXT_SIZE_KB &&
+    setting <= MAX_MAX_TEXT_SIZE_KB
+      ? setting
+      : DEFAULT_MAX_TEXT_SIZE_KB;
+  return kb * 1024;
+}
+
+/** One file's change in a turn. */
+export interface Change {
+  /** Relative to the Git root (`probes-review` P1, P5). */
+  path: string;
+  kind: FileDiff['status'];
+  added: number;
+  removed: number;
+  /** OpenCode's sign of a binary file: an empty patch with 0/0 counts (P2). */
+  binary: boolean;
+  /** The whole-file read gave only a header (past the 10 MB cap of one diff, P2): no "before" side. */
+  truncated: boolean;
+  /** Bytes of the file after the change (before it, for a deleted file), once the whole file was read. */
+  size?: number;
+}
+
+/** What the manager knows of a turn's changes. */
+export interface TurnChanges {
+  sessionID: string;
+  turn: string;
+  state: ViewChangesState;
+  /** In OpenCode's path order. */
+  changes: readonly Change[];
+  /** The turn ended and both reads came: nothing changes any more. */
+  final: boolean;
+  /** A read is on its way. */
+  reading: boolean;
+}
+
+/** The answer to a diff query (`DiffMessage` without the envelope). */
+export type DiffAnswer = Omit<DiffMessage, 'type' | 'protocol' | 'seq'>;
+
+/** What the manager needs of the session store (`SessionStore` has all of it). */
+export interface ReviewStore {
+  session(id: string): SessionRecord | undefined;
+  serverStatus(id: string): ServerStatus;
+  messages(sessionID: string): readonly Message[];
+  reviewTurns(sessionID: string): readonly IndexedTurn[];
+  reviewTurn(sessionID: string, turnID: string): IndexedTurn | undefined;
+  runningTurn(sessionID: string): IndexedTurn | undefined;
+  snapshots(sessionID: string): boolean | undefined;
+  isOpen(sessionID: string): boolean;
+  nameTurn(sessionID: string, turnID: string): void;
+  onDidChange(listener: (change: StoreChange) => void): { dispose(): void };
+}
+
+/** What the manager needs of the client of the running instance (`ApiClient` has both). */
+export interface ReviewClient {
+  sessionDiff(sessionID: string, query: DiffQuery, signal?: AbortSignal): Promise<Json[]>;
+  messages(sessionID: string, signal?: AbortSignal): Promise<Json[]>;
+}
+
+export interface Timers {
+  set(run: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+}
+
+export interface ReviewDeps {
+  store: ReviewStore;
+  client: () => ReviewClient | undefined;
+  log: { debug(message: string): void; warn(message: string): void };
+  /** `opencode.diff.maxTextSizeKB` in bytes, read on every use (`maxTextBytes`). */
+  maxTextBytes: () => number;
+  /** Writes the review states to the session's metadata. */
+  states?: Pick<ReviewStates, 'set'>;
+  timers?: Timers;
+  now?: () => number;
+  /** The bounds of the cache (the tests make them small). */
+  limits?: { turns?: number; chars?: number };
+}
+
+interface Entry {
+  sessionID: string;
+  turn: string;
+  /** The index had the turn: when it goes from there, the entry goes too. */
+  indexed: boolean;
+  /** The last compact read, in OpenCode's path order. */
+  compact?: FileDiff[];
+  /** The last whole-file read; cleared by a later compact read of a turn that is not final. */
+  whole?: Map<string, FileDiff>;
+  final: boolean;
+  /** Read again on the next ask (a resync, a step, the turn's end). */
+  stale: boolean;
+  state: ViewChangesState;
+  failedAt?: number;
+  chars: number;
+  reading?: Promise<void>;
+  /** The read of the whole files for a `whole` view while the turn runs: one at a time. */
+  readingWhole?: Promise<void>;
+  /** Asked again while a read ran: one more read after it. */
+  again: boolean;
+  /** Its list, built once per read (`turnChanges`), and by path. */
+  list?: { changes: Change[]; byPath: Map<string, Change> };
+  /** Aborts its reads when it goes (eviction, a drop, `dispose`). */
+  abort: AbortController;
+  /** Dropped (a deleted session, a committed revert, `dispose`), not just evicted: its data is void. */
+  gone?: true;
+  /**
+   * The whole-file read failed after a good compact one: the list stays, the turn is not final,
+   * and it is tried again after `RETRY_AFTER_MS` (`failedAt`).
+   */
+  wholeFailed?: true;
+}
+
+const keyOf = (sessionID: string, turn: string) => JSON.stringify([sessionID, turn]);
+
+/** UTF-8 bytes of a text, without encoding it. */
+export function utf8Length(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Whether a patch has a hunk (`@@` at the start of a line). */
+const hasHunk = (patch: string) => patch.startsWith('@@') || patch.includes('\n@@');
+
+/** OpenCode's sign of a binary change (P2). */
+export const isBinary = (diff: FileDiff) =>
+  diff.patch === '' && diff.additions === 0 && diff.deletions === 0;
+
+/**
+ * A whole-file patch past the 10 MB cap of one call (P2): a header without a hunk, while the
+ * change has lines, by its counts or by its compact patch (a binary file past the cap has 0/0
+ * counts in both, and no hunk in either).
+ */
+export const isTruncated = (whole: FileDiff, compact?: FileDiff) =>
+  !hasHunk(whole.patch) &&
+  (whole.additions + whole.deletions > 0 || (compact !== undefined && hasHunk(compact.patch)));
+
+/**
+ * The bytes of one side of a whole-file patch: the context and `-` lines before, the context and
+ * `+` lines after, each with its newline, less the newline a `\ No newline at end of file` takes.
+ */
+export function sideBytes(patch: string, side: 'before' | 'after'): number {
+  const lines = patch.split('\n');
+  const first = lines.findIndex((line) => line.startsWith('@@'));
+  if (first < 0) return 0;
+  const own = side === 'before' ? '-' : '+';
+  let bytes = 0;
+  let last = '';
+  for (const line of lines.slice(first + 1)) {
+    const mark = line[0];
+    if (mark === ' ' || mark === own) {
+      // The text after the mark, and its newline: as many bytes as the line with its mark.
+      bytes += utf8Length(line);
+      last = mark;
+    } else if (mark === '+' || mark === '-') {
+      last = mark;
+    } else if (mark === '\\') {
+      if (last === ' ' || last === own) bytes -= 1;
+    } else if (mark === '@') {
+      last = '';
+    }
+  }
+  return Math.max(0, bytes);
+}
+
+/**
+ * A patch cut for the webview (SPEC-CHG-03): at most `maxLines` lines and `maxChars` characters
+ * with their newlines, whole lines only, except a first line longer than that, which is cut
+ * (`cutLine`, never inside a surrogate pair). `moreLines` counts the lines left out.
+ */
+export function cutPatch(
+  patch: string,
+  maxLines = MAX_DIFF_LINES,
+  maxChars = MAX_DIFF_CHARS,
+): { patch: string; moreLines?: number; cutLine?: true } {
+  const lines = patch.split('\n');
+  // The newline after the last line is no line of its own.
+  const newlineAtEnd = lines.at(-1) === '';
+  if (newlineAtEnd) lines.pop();
+  let chars = 0;
+  let taken = 0;
+  for (const [index, line] of lines.entries()) {
+    // The last line has a newline only if the patch ends with one.
+    const size = line.length + (index < lines.length - 1 || newlineAtEnd ? 1 : 0);
+    if (taken >= maxLines || chars + size > maxChars) break;
+    chars += size;
+    taken++;
+  }
+  const cut: { patch: string; moreLines?: number; cutLine?: true } = { patch: '' };
+  if (taken === 0 && lines.length > 0 && maxLines > 0) {
+    // A first line longer than the whole budget: its start, and its newline.
+    const first = lines[0] ?? '';
+    let end = Math.max(0, maxChars - 1);
+    const last = first.charCodeAt(end - 1);
+    if (end > 0 && last >= 0xd800 && last <= 0xdbff) end--;
+    cut.patch = `${first.slice(0, end)}\n`;
+    cut.cutLine = true;
+    taken = 1;
+  } else {
+    if (taken === lines.length) return { patch };
+    cut.patch = taken === 0 ? '' : `${lines.slice(0, taken).join('\n')}\n`;
+  }
+  if (lines.length > taken) cut.moreLines = lines.length - taken;
+  return cut;
+}
+
+/** The parsed messages of a page of history, oldest first (as the store orders them). */
+function historyOf(raw: readonly Json[]): Message[] {
+  return raw
+    .map(parseMessage)
+    .filter((message): message is Message => message !== undefined)
+    .reverse()
+    .sort((a, b) => a.time.created - b.time.created);
+}
+
+export class ReviewManager {
+  private readonly entries = new Map<string, Entry>();
+  /** The running turn each session follows, with its timer. */
+  private readonly live = new Map<string, { turn: string; timer?: unknown }>();
+  private readonly listeners = new Set<(sessionID: string, turn: string) => void>();
+  private readonly reviews = new WeakMap<Json, StoredReview>();
+  /** The metadata each session had at the last change: new metadata may hold new review states. */
+  private readonly metadataSeen = new Map<string, Json>();
+  private readonly subscription: { dispose(): void };
+  private readonly timers: Timers;
+  private readonly now: () => number;
+  private readonly maxTurns: number;
+  private readonly maxChars: number;
+  private chars = 0;
+  private disposed = false;
+  /** Reads running now (`MAX_CONCURRENT_READS`), and those waiting for one to end. */
+  private readers = 0;
+  private readonly waiting: (() => void)[] = [];
+  /** When naming a session's unnamed turn last failed: tried again after `RETRY_AFTER_MS`. */
+  private readonly namingFailedAt = new Map<string, number>();
+
+  constructor(private readonly deps: ReviewDeps) {
+    this.timers = deps.timers ?? {
+      set: (run, ms) => setTimeout(run, ms),
+      clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    };
+    this.now = deps.now ?? Date.now;
+    this.maxTurns = deps.limits?.turns ?? MAX_CACHED_TURNS;
+    this.maxChars = deps.limits?.chars ?? MAX_CACHED_CHARS;
+    this.subscription = deps.store.onDidChange((change) => this.onStoreChange(change));
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.subscription.dispose();
+    for (const live of this.live.values()) {
+      if (live.timer !== undefined) this.timers.clear(live.timer);
+    }
+    this.live.clear();
+    for (const [key, entry] of [...this.entries]) this.drop(key, entry);
+    // Reads waiting for a slot end now: their entries are gone.
+    const waiting = this.waiting.splice(0);
+    this.readers += waiting.length;
+    for (const next of waiting) next();
+    this.listeners.clear();
+    this.namingFailedAt.clear();
+    this.metadataSeen.clear();
+    this.chars = 0;
+  }
+
+  /** Called with the session and turn whose changes changed (a read came, a state, a drop). */
+  onDidChange(listener: (sessionID: string, turn: string) => void): { dispose(): void } {
+    this.listeners.add(listener);
+    return { dispose: () => this.listeners.delete(listener) };
+  }
+
+  /** How many turns the cache holds, and how many characters of patches: for the tests and the dev dump. */
+  get cacheSize(): { turns: number; chars: number } {
+    return { turns: this.entries.size, chars: this.chars };
+  }
+
+  /**
+   * The changes of a turn as far as they are known; starts a read if there is none yet, or it is
+   * stale, or it failed a while ago. Undefined for a session the store does not know.
+   */
+  changes(sessionID: string, turn: string): TurnChanges | undefined {
+    if (this.disposed || !this.deps.store.session(sessionID) || turn === UNKNOWN_TURN) {
+      return undefined;
+    }
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    if (entry) {
+      this.use(entry);
+      if (entry.stale || this.retry(entry)) void this.ensure(entry);
+      return this.turnChanges(entry);
+    }
+    const info = this.info(sessionID, turn);
+    if (info.synthetic) return this.empty(sessionID, turn, 'unavailable');
+    // A turn that ended without a changed file needs no read.
+    if (info.empty === true && !info.running) {
+      return this.empty(
+        sessionID,
+        turn,
+        this.deps.store.snapshots(sessionID) === false ? 'snapshotsOff' : 'ready',
+      );
+    }
+    const created = this.entryOf(sessionID, turn);
+    void this.ensure(created);
+    return this.turnChanges(created);
+  }
+
+  /**
+   * The changes of a turn for the last message of its answer (SPEC-CHG-02): at most
+   * `MAX_VIEW_CHANGES` rows, with their review states.
+   */
+  viewChanges(sessionID: string, turn: string): ViewTurnChanges | undefined {
+    const changes = this.changes(sessionID, turn);
+    if (!changes) return undefined;
+    const max = this.deps.maxTextBytes();
+    const review = this.review(sessionID);
+    const at = this.info(sessionID, turn).at;
+    const files = changes.changes.slice(0, MAX_VIEW_CHANGES).map((change): ViewChange => {
+      const view: ViewChange = {
+        path: change.path,
+        kind: change.kind,
+        added: change.added,
+        removed: change.removed,
+        state: stateOf(review, turn, change.path, at),
+      };
+      if (change.binary) view.binary = true;
+      if (change.size !== undefined) {
+        view.size = change.size;
+        if (change.size > max) view.tooLarge = true;
+      }
+      return view;
+    });
+    const view: ViewTurnChanges = { turn, state: changes.state, files };
+    if (changes.changes.length > MAX_VIEW_CHANGES) {
+      view.moreChanges = changes.changes.length - MAX_VIEW_CHANGES;
+    }
+    return view;
+  }
+
+  /**
+   * Whether a webview message may name this change (the check of every message that names one).
+   * A turn whose list is in the cache: only a change it lists. A turn the manager knows (the index
+   * or the history) but has not read yet, or whose list left the cache: any path, because
+   * `diff()` and `setStates()` read the turn first and answer only for what it lists; no path of
+   * the webview is ever read.
+   */
+  hasChange(sessionID: string, turn: string, path: string): boolean {
+    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+      return false;
+    }
+    const entry = this.entries.get(keyOf(sessionID, turn));
+    if (entry?.compact) return this.find(entry, path) !== undefined;
+    const info = this.info(sessionID, turn);
+    return !info.synthetic && info.known;
+  }
+
+  /** The review state of a change (decision 5 of #16). */
+  stateOf(sessionID: string, turn: string, path: string): ReviewState {
+    return stateOf(this.review(sessionID), turn, path, this.info(sessionID, turn).at);
+  }
+
+  /** When the turn started, if the index or the history knows it (the review states keep it). */
+  turnStart(sessionID: string, turn: string): number | undefined {
+    return this.info(sessionID, turn).at;
+  }
+
+  /**
+   * Sets the review states of changes of a turn (decision 5 of #16), in one metadata write per
+   * burst. Reads the turn first if its list is not in the cache (not read yet, evicted); paths it
+   * does not list are left out. Resolves once written; rejects if the turn could not be read or
+   * the write failed.
+   */
+  async setStates(
+    sessionID: string,
+    turn: string,
+    files: ReadonlyMap<string, ReviewState>,
+  ): Promise<void> {
+    const { states } = this.deps;
+    if (!states || files.size === 0) return;
+    const entry = await this.loaded(sessionID, turn);
+    if (!entry?.compact) throw new Error('The changes of this turn could not be read.');
+    const listed = new Map([...files].filter(([path]) => this.find(entry, path) !== undefined));
+    if (listed.size === 0) return;
+    await states.set(sessionID, turn, this.turnStart(sessionID, turn) ?? this.now(), listed);
+  }
+
+  /**
+   * The patch of one change for the webview (SPEC-CHG-03), cut to `MAX_DIFF_LINES` lines and
+   * `MAX_DIFF_CHARS` characters. Reads the turn first if its list is not in the cache; `whole`
+   * reads the whole files once if the turn has no such read yet. Undefined for a change the
+   * manager does not list.
+   */
+  async diff(
+    sessionID: string,
+    turn: string,
+    path: string,
+    view: DiffView,
+  ): Promise<DiffAnswer | undefined> {
+    const entry = await this.loaded(sessionID, turn);
+    if (!entry || this.find(entry, path) === undefined) return undefined;
+    this.use(entry);
+    // A whole read that failed is tried again only after `RETRY_AFTER_MS`.
+    if (view === 'whole' && !entry.whole && (!entry.wholeFailed || this.retry(entry))) {
+      await this.readWhole(entry);
+    }
+    if (entry.gone) return { turn, path, view, reason: 'gone' };
+    const compact = entry.compact?.find((diff) => diff.file === path);
+    const whole = entry.whole?.get(path);
+    const any = compact ?? whole;
+    if (!any) return { turn, path, view, reason: 'gone' };
+    if (isBinary(any)) return { turn, path, view, reason: 'binary' };
+    const change = this.find(entry, path);
+    if (change?.size !== undefined && change.size > this.deps.maxTextBytes()) {
+      return { turn, path, view, reason: 'tooLarge' };
+    }
+    if (view === 'whole') {
+      if (whole && !isTruncated(whole, compact)) {
+        return { turn, path, view, ...cutPatch(whole.patch) };
+      }
+      // The whole files could not be read (P1 of verification 2): no stand-in.
+      if (!whole && entry.wholeFailed) return { turn, path, view, reason: 'failed' };
+      if (!compact) return { turn, path, view, reason: whole ? 'truncated' : 'failed' };
+      return { turn, path, view: 'compact', reason: 'truncated', ...cutPatch(compact.patch) };
+    }
+    if (!compact) return { turn, path, view, reason: 'failed' };
+    return { turn, path, view, ...cutPatch(compact.patch) };
+  }
+
+  // Internals
+
+  /**
+   * The turn's entry with a list, read if needed (not read yet, evicted, stale); undefined for a
+   * turn the manager does not know or cannot have (synthetic, an unknown session) or one dropped
+   * meanwhile. An entry evicted while it was read is still good for the caller: its list is the
+   * turn's.
+   */
+  private async loaded(sessionID: string, turn: string): Promise<Entry | undefined> {
+    if (this.disposed || turn === UNKNOWN_TURN || !this.deps.store.session(sessionID)) {
+      return undefined;
+    }
+    let entry = this.entries.get(keyOf(sessionID, turn));
+    if (!entry) {
+      const info = this.info(sessionID, turn);
+      if (info.synthetic || !info.known) return undefined;
+      entry = this.entryOf(sessionID, turn);
+    }
+    if (!entry.compact || entry.stale) await this.ensure(entry);
+    else if (entry.reading) await entry.reading;
+    return entry.gone || this.disposed ? undefined : entry;
+  }
+
+  /** A failed read, or a failed whole read after a good compact one, is due again. */
+  private retry(entry: Entry): boolean {
+    return (
+      (entry.state === 'failed' || entry.wholeFailed === true) &&
+      this.now() - (entry.failedAt ?? 0) >= RETRY_AFTER_MS
+    );
+  }
+
+  /**
+   * Takes one of the `MAX_CONCURRENT_READS` reads: at once if one is free (undefined, so that the
+   * read starts in the same tick), else a promise of the next one `release` hands on.
+   */
+  private acquire(): Promise<void> | undefined {
+    if (this.readers < MAX_CONCURRENT_READS) {
+      this.readers++;
+      return undefined;
+    }
+    return new Promise<void>((resolve) => this.waiting.push(resolve));
+  }
+
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.readers--;
+  }
+
+  private emit(sessionID: string, turn: string): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(sessionID, turn);
+      } catch (error) {
+        this.deps.log.warn(
+          `A review listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+
+  private review(sessionID: string): StoredReview {
+    const metadata = this.deps.store.session(sessionID)?.metadata ?? {};
+    let review = this.reviews.get(metadata);
+    if (!review) {
+      review = reviewOf(metadata, this.now());
+      this.reviews.set(metadata, review);
+    }
+    return review;
+  }
+
+  /** What the index and the history say of a turn. */
+  private info(
+    sessionID: string,
+    turn: string,
+  ): { at?: number; synthetic: boolean; empty?: boolean; running: boolean; known: boolean } {
+    const { store } = this.deps;
+    const indexed = store.reviewTurn(sessionID, turn);
+    const history: HistoryTurn | undefined = turnsOf(store.messages(sessionID)).find(
+      (candidate) => candidate.id === turn,
+    );
+    const working = store.serverStatus(sessionID) !== 'idle';
+    // After a resync the session may work without a current turn (`resyncWorking`): its newest
+    // turn may still run, so it is not read as ended until the next turn or the end says.
+    const newest = working && !store.runningTurn(sessionID) && store.reviewTurns(sessionID).at(-1);
+    const running =
+      store.runningTurn(sessionID)?.id === turn ||
+      (newest !== false && newest?.id === turn) ||
+      (history !== undefined && !history.ended && working);
+    const info: {
+      at?: number;
+      synthetic: boolean;
+      empty?: boolean;
+      running: boolean;
+      known: boolean;
+    } = {
+      synthetic: indexed?.synthetic === true || history?.synthetic === true,
+      running,
+      known: indexed !== undefined || history !== undefined,
+    };
+    const at = indexed?.at ?? history?.at;
+    if (at !== undefined) info.at = at;
+    if (indexed && !indexed.open) info.empty = indexed.paths.size === 0 && indexed.more === 0;
+    else if (history?.ended) info.empty = history.files.length === 0;
+    return info;
+  }
+
+  private empty(sessionID: string, turn: string, state: ViewChangesState): TurnChanges {
+    return { sessionID, turn, state, changes: [], final: true, reading: false };
+  }
+
+  private entryOf(sessionID: string, turn: string): Entry {
+    const key = keyOf(sessionID, turn);
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = {
+        sessionID,
+        turn,
+        indexed: this.deps.store.reviewTurn(sessionID, turn) !== undefined,
+        final: false,
+        stale: true,
+        state: 'loading',
+        chars: 0,
+        again: false,
+        abort: new AbortController(),
+      };
+      this.entries.set(key, entry);
+    }
+    this.use(entry);
+    return entry;
+  }
+
+  /** The most recently used entry goes last. */
+  private use(entry: Entry): void {
+    const key = keyOf(entry.sessionID, entry.turn);
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+  }
+
+  private find(entry: Entry, path: string): Change | undefined {
+    this.turnChanges(entry);
+    return entry.list?.byPath.get(path);
+  }
+
+  /** The turn's changes; the list is built once per read (`entry.list`), not per call. */
+  private turnChanges(entry: Entry): TurnChanges {
+    entry.list ??= this.listOf(entry);
+    return {
+      sessionID: entry.sessionID,
+      turn: entry.turn,
+      state: entry.state,
+      changes: entry.list.changes,
+      final: entry.final,
+      reading: entry.reading !== undefined,
+    };
+  }
+
+  private listOf(entry: Entry): { changes: Change[]; byPath: Map<string, Change> } {
+    const changes: Change[] = [];
+    const byPath = new Map<string, Change>();
+    const compactOf = new Map((entry.compact ?? []).map((diff) => [diff.file, diff]));
+    const add = (diff: FileDiff) => {
+      if (byPath.has(diff.file)) return;
+      const compact = compactOf.get(diff.file);
+      const whole = entry.whole?.get(diff.file);
+      const truncated = whole !== undefined && isTruncated(whole, compact);
+      // A truncated whole read keeps its counts, but only the compact read says what it is.
+      const counts = whole && !truncated ? whole : (compact ?? diff);
+      const change: Change = {
+        path: diff.file,
+        kind: counts.status,
+        added: counts.additions,
+        removed: counts.deletions,
+        binary: isBinary(compact ?? counts),
+        truncated,
+      };
+      if (whole && !change.binary && !truncated) {
+        change.size = sideBytes(whole.patch, whole.status === 'deleted' ? 'before' : 'after');
+      }
+      changes.push(change);
+      byPath.set(change.path, change);
+    };
+    for (const diff of entry.compact ?? []) add(diff);
+    for (const diff of entry.whole?.values() ?? []) add(diff);
+    return { changes, byPath };
+  }
+
+  private setChars(entry: Entry): void {
+    const chars =
+      (entry.compact ?? []).reduce((n, diff) => n + diff.patch.length, 0) +
+      [...(entry.whole?.values() ?? [])].reduce((n, diff) => n + diff.patch.length, 0);
+    this.chars += chars - entry.chars;
+    entry.chars = chars;
+  }
+
+  /**
+   * Drops the least recently used turns past the bounds; never one being read, never `keep`. Turns
+   * whose reads wait for a slot (`MAX_CONCURRENT_READS`) hold no patches yet but count: the cache
+   * may hold more turns until those reads end, each of which evicts again.
+   */
+  private evict(keep?: Entry): void {
+    for (const [key, entry] of this.entries) {
+      if (this.entries.size <= this.maxTurns && this.chars <= this.maxChars) return;
+      if (entry === keep || entry.reading || entry.readingWhole) continue;
+      this.remove(key, entry);
+    }
+  }
+
+  /** The entry's data is void (a deleted session, a committed revert, `dispose`): it goes for good. */
+  private drop(key: string, entry: Entry): void {
+    entry.gone = true;
+    this.remove(key, entry);
+  }
+
+  /** The entry leaves the cache (evicted or dropped); its read, if any, stops. */
+  private remove(key: string, entry: Entry): void {
+    if (this.entries.get(key) === entry) this.entries.delete(key);
+    entry.abort.abort();
+    this.chars -= entry.chars;
+    entry.chars = 0;
+  }
+
+  /** Reads what the entry lacks: the compact diff, then the whole files once the turn ended. */
+  private ensure(entry: Entry): Promise<void> {
+    if (entry.reading) {
+      entry.again = true;
+      return entry.reading;
+    }
+    const reading = this.read(entry).finally(() => {
+      entry.reading = undefined;
+      if (this.disposed) return;
+      if (entry.again && this.entries.get(keyOf(entry.sessionID, entry.turn)) === entry) {
+        entry.again = false;
+        entry.stale = true;
+        void this.ensure(entry);
+        return;
+      }
+      // Turns kept while they were read may go now (N5 of verification 2).
+      this.evict();
+    });
+    entry.reading = reading;
+    return reading;
+  }
+
+  private async read(entry: Entry): Promise<void> {
+    const { sessionID, turn } = entry;
+    const running = this.info(sessionID, turn).running;
+    entry.stale = false;
+    entry.again = false;
+    // A turn that runs (again: a resync, a merged unnamed turn) is not final; its whole files are
+    // read anew once it ends.
+    if (running) {
+      entry.final = false;
+      entry.wholeFailed = undefined;
+    }
+    const compact = await this.fetch(entry, COMPACT_CONTEXT);
+    if (!compact) return this.done(entry);
+    entry.compact = compact;
+    // The whole files of an earlier read are older than this one: they go, so that no count or
+    // size is older than the list.
+    if (!entry.final) entry.whole = undefined;
+    entry.list = undefined;
+    if (compact.length === 0 && this.deps.store.snapshots(sessionID) === false) {
+      entry.state = 'snapshotsOff';
+    } else {
+      entry.state = 'ready';
+    }
+    if (!running && !entry.again && !entry.final) {
+      const whole = await this.fetch(entry, undefined);
+      if (whole) {
+        entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+        entry.wholeFailed = undefined;
+        entry.list = undefined;
+        entry.final = !entry.again && !this.info(sessionID, turn).running;
+      }
+    }
+    this.done(entry);
+  }
+
+  /** The whole files of a turn for a `whole` view while it runs (not final): one read at a time. */
+  private readWhole(entry: Entry): Promise<void> {
+    entry.readingWhole ??= (async () => {
+      const whole = await this.fetch(entry, undefined);
+      if (!whole) return;
+      entry.whole = new Map(whole.map((diff) => [diff.file, diff]));
+      entry.wholeFailed = undefined;
+      entry.list = undefined;
+      this.done(entry);
+    })().finally(() => {
+      entry.readingWhole = undefined;
+    });
+    return entry.readingWhole;
+  }
+
+  private done(entry: Entry): void {
+    if (this.disposed || this.entries.get(keyOf(entry.sessionID, entry.turn)) !== entry) return;
+    this.setChars(entry);
+    this.evict(entry);
+    this.emit(entry.sessionID, entry.turn);
+  }
+
+  /** One read of the turn diff; undefined if it failed (the entry's state says how). */
+  private async fetch(entry: Entry, context: number | undefined): Promise<FileDiff[] | undefined> {
+    const client = this.deps.client();
+    if (!client) {
+      // Not connected: the next resync reads it.
+      entry.stale = true;
+      return undefined;
+    }
+    const query: DiffQuery = { from: entry.turn };
+    if (context !== undefined) query.context = context;
+    const { signal } = entry.abort;
+    const slot = this.acquire();
+    if (slot) await slot;
+    try {
+      // The entry went while it waited for a slot (evicted, dropped, disposed).
+      if (signal.aborted) return undefined;
+      const raw = await client.sessionDiff(entry.sessionID, query, signal);
+      if (signal.aborted) return undefined;
+      return raw.map(parseFileDiff).filter((diff): diff is FileDiff => diff !== undefined);
+    } catch (error) {
+      // The entry went (evicted, dropped, disposed): nothing to say.
+      if (signal.aborted) return undefined;
+      const missing =
+        error instanceof OpenCodeError && (error.status === 404 || error.status === 400);
+      if (
+        context === undefined &&
+        entry.compact !== undefined &&
+        (entry.state === 'ready' || entry.state === 'snapshotsOff')
+      ) {
+        // Only the whole read (a revert meanwhile, a server error): the compact read's list stays,
+        // the turn is not final, and the whole files are tried again after `RETRY_AFTER_MS`, not on
+        // every ask (N2, P1 of verification 2).
+        entry.wholeFailed = true;
+        entry.failedAt = this.now();
+        const text = `Could not read the whole files of a turn of session ${entry.sessionID}: ${
+          error instanceof Error ? error.message : String(error)
+        }`;
+        if (missing) this.deps.log.debug(text);
+        else this.deps.log.warn(text);
+        return undefined;
+      }
+      if (error instanceof OpenCodeError && missing) {
+        this.deps.log.debug(
+          `No diff of a turn of session ${entry.sessionID}: ${String(error.status)} ${error.type}`,
+        );
+        // An unknown or reverted message, or no user message: no diff names this turn. Not final:
+        // a resync reads it again.
+        entry.state = 'unavailable';
+        entry.compact = [];
+        entry.whole = undefined;
+        entry.list = undefined;
+        return undefined;
+      }
+      // Tried again on an ask after `RETRY_AFTER_MS`, or after the next resync.
+      entry.state = 'failed';
+      entry.failedAt = this.now();
+      this.deps.log.warn(
+        `Could not read the changes of a turn of session ${entry.sessionID}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return undefined;
+    } finally {
+      this.release();
+    }
+  }
+
+  /** Whether the manager reads a session's running turn by itself: roots and open sessions. */
+  private eager(sessionID: string): boolean {
+    const { store } = this.deps;
+    return store.session(sessionID)?.parentID === undefined || store.isOpen(sessionID);
+  }
+
+  private onStoreChange(change: StoreChange): void {
+    if (this.disposed) return;
+    for (const commit of change.committed) this.committed(commit);
+    if (change.reset) {
+      // Only a final turn is sure not to have changed while the stream was down.
+      for (const entry of this.entries.values()) if (!entry.final) entry.stale = true;
+      const sessions = new Set([
+        ...[...this.entries.values()].map((entry) => entry.sessionID),
+        ...this.live.keys(),
+        ...change.sessionIDs,
+      ]);
+      for (const sessionID of sessions) this.follow(sessionID, true);
+      // The views ask again, which reads what is stale.
+      for (const entry of [...this.entries.values()]) this.emit(entry.sessionID, entry.turn);
+      return;
+    }
+    const steps = change.kinds.has('changes');
+    if (!steps && !change.kinds.has('sessions')) return;
+    for (const sessionID of change.sessionIDs) this.follow(sessionID, steps);
+  }
+
+  /**
+   * A revert was committed (SPEC-CHG-07): the turns from its boundary on go, also those the index
+   * does not have (read from the history, older than the index), by ID order (`isBefore`); the
+   * turn that held the boundary (the store's `holder`, else the last cached turn before it) is read
+   * again on the next ask, as its diff changed.
+   */
+  private committed({ sessionID, to, holder, known }: CommittedRevert): void {
+    const { store } = this.deps;
+    let before: Entry | undefined;
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.sessionID !== sessionID) continue;
+      const gone = entry.indexed
+        ? store.reviewTurn(sessionID, entry.turn) === undefined
+        : !isBefore(entry.turn, to);
+      if (gone) {
+        this.drop(key, entry);
+        this.emit(sessionID, entry.turn);
+      } else if (!known && (!before || isBefore(before.turn, entry.turn))) {
+        before = entry;
+      }
+    }
+    const held =
+      holder !== undefined
+        ? this.entries.get(keyOf(sessionID, holder))
+        : known
+          ? undefined
+          : before;
+    if (held) {
+      held.final = false;
+      held.stale = true;
+      this.emit(sessionID, held.turn);
+    }
+  }
+
+  /**
+   * The session's index or record changed: drops what is gone, tells of new review states, and,
+   * if the index changed (`steps`), follows the running turn.
+   */
+  private follow(sessionID: string, steps: boolean): void {
+    const { store } = this.deps;
+    if (!store.session(sessionID)) {
+      this.dropSession(sessionID);
+      return;
+    }
+    // New metadata may hold new review states (another window, another client).
+    const metadata = store.session(sessionID)?.metadata;
+    const statesChanged = this.metadataSeen.get(sessionID) !== metadata;
+    if (metadata) this.metadataSeen.set(sessionID, metadata);
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.sessionID !== sessionID) continue;
+      if (!entry.indexed || store.reviewTurn(sessionID, entry.turn)) {
+        if (statesChanged) this.emit(sessionID, entry.turn);
+        continue;
+      }
+      // The turn left the index: a committed revert dropped it, or the index's cap.
+      this.drop(key, entry);
+      this.emit(sessionID, entry.turn);
+    }
+    if (!steps) return;
+    const running = store.runningTurn(sessionID);
+    const live = this.live.get(sessionID);
+    const finished = live && live.turn !== running?.id ? this.finish(sessionID) : undefined;
+    if (!running && !this.live.has(sessionID) && store.serverStatus(sessionID) === 'idle') {
+      this.settle(sessionID, finished);
+    }
+    if (!running || running.synthetic) return;
+    // A turn of a session the manager does not read by itself, asked for while it runs: the next
+    // ask reads it again (P2 of verification 2).
+    const asked = this.entries.get(keyOf(sessionID, running.id));
+    if (asked && !this.eager(sessionID)) asked.stale = true;
+    if (running.paths.size === 0 && running.more === 0) return;
+    // An unnamed turn is named for every session (the index keeps it right); its diff is read
+    // eagerly only for roots and open sessions.
+    if (running.id === UNKNOWN_TURN || this.eager(sessionID)) this.schedule(sessionID, running.id);
+  }
+
+  /**
+   * The session is idle: none of its turns runs any more. Every turn of it in the cache that is not
+   * final is read again (N1 of verification 2): one a resync closed while the session worked, whose
+   * later steps went to an unnamed turn, or one asked for while it ran. Roots and open sessions
+   * read it now, the others on the next ask. `finished` is the turn `finish` reads already.
+   */
+  private settle(sessionID: string, finished: Entry | undefined): void {
+    const eager = this.eager(sessionID);
+    for (const entry of [...this.entries.values()]) {
+      if (entry.sessionID !== sessionID || entry.final || entry === finished) continue;
+      // A failed or unavailable read has its own retry.
+      if (entry.state === 'failed' || entry.state === 'unavailable') continue;
+      entry.stale = true;
+      if (eager) void this.ensure(entry);
+    }
+  }
+
+  private dropSession(sessionID: string): void {
+    this.metadataSeen.delete(sessionID);
+    this.namingFailedAt.delete(sessionID);
+    const live = this.live.get(sessionID);
+    if (live?.timer !== undefined) this.timers.clear(live.timer);
+    this.live.delete(sessionID);
+    for (const [key, entry] of [...this.entries]) {
+      if (entry.sessionID !== sessionID) continue;
+      this.drop(key, entry);
+      this.emit(sessionID, entry.turn);
+    }
+  }
+
+  /** A step of the running turn named files: one read within `COALESCE_MS`. */
+  private schedule(sessionID: string, turn: string): void {
+    const live = this.live.get(sessionID) ?? { turn };
+    live.turn = turn;
+    this.live.set(sessionID, live);
+    if (live.timer !== undefined) return;
+    live.timer = this.timers.set(() => {
+      live.timer = undefined;
+      void this.readLive(sessionID);
+    }, COALESCE_MS);
+  }
+
+  private async readLive(sessionID: string): Promise<void> {
+    const live = this.live.get(sessionID);
+    if (!live || this.disposed) return;
+    let turn = live.turn;
+    if (turn === UNKNOWN_TURN) {
+      // One history read per `RETRY_AFTER_MS` while the turn has no name (its user message is not
+      // on the latest page), not one per step (N1 of verification 2).
+      const failedAt = this.namingFailedAt.get(sessionID);
+      if (failedAt !== undefined && this.now() - failedAt < RETRY_AFTER_MS) return;
+      const named = await this.nameRunningTurn(sessionID);
+      if (this.disposed || !this.deps.store.session(sessionID)) return;
+      if (named === undefined) {
+        this.namingFailedAt.set(sessionID, this.now());
+        return;
+      }
+      this.namingFailedAt.delete(sessionID);
+      if (this.live.get(sessionID) !== live) return;
+      live.turn = named;
+      turn = named;
+      this.deps.store.nameTurn(sessionID, named);
+    }
+    if (!this.eager(sessionID)) {
+      // Named only: the turn is read when asked for.
+      this.live.delete(sessionID);
+      return;
+    }
+    const entry = this.entryOf(sessionID, turn);
+    entry.indexed = this.deps.store.reviewTurn(sessionID, turn) !== undefined;
+    entry.stale = true;
+    await this.ensure(entry);
+  }
+
+  /** The turn ended: one more compact read, and the whole files; returns the entry it reads. */
+  private finish(sessionID: string): Entry | undefined {
+    const live = this.live.get(sessionID);
+    if (!live) return undefined;
+    if (live.timer !== undefined) this.timers.clear(live.timer);
+    this.live.delete(sessionID);
+    if (live.turn === UNKNOWN_TURN || !this.eager(sessionID)) return undefined;
+    const entry = this.entryOf(sessionID, live.turn);
+    entry.final = false;
+    entry.stale = true;
+    void this.ensure(entry);
+    return entry;
+  }
+
+  /**
+   * The user message of a running turn the extension saw only in the middle (it connected then,
+   * or a resync found the session working): the latest page of the history names it.
+   */
+  private async nameRunningTurn(sessionID: string): Promise<string | undefined> {
+    const client = this.deps.client();
+    if (!client) return undefined;
+    try {
+      const turns = turnsOf(historyOf(await client.messages(sessionID)));
+      return turns.findLast((turn) => !turn.synthetic && !turn.ended)?.id;
+    } catch (error) {
+      this.deps.log.debug(
+        `Could not name the running turn of session ${sessionID}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return undefined;
+    }
+  }
+}

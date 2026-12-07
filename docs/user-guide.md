@@ -213,6 +213,16 @@ Answers appear as OpenCode writes them. Your message is in a box; the answer bel
 - **Stop and Restart:** **OpenCode: Stop Server** and **OpenCode: Restart Server** stop the working sessions first (after asking you), so they show **Cancelled**, not Interrupted. While they run, unattended mode approves nothing.
 - **Without a folder:** in a window without a folder, interrupted sessions are not detected: all such windows share one session database, and a session working in another window would look interrupted here. Open a folder to have them detected.
 
+### Review and undo changes
+
+The extension keeps track of the files the agent changed, per answer: everything OpenCode did for one of your messages, including messages you sent while it worked.
+
+- **What it needs:** OpenCode records changes in snapshots, which need a Git repository in your workspace folder and snapshots switched on in your OpenCode configuration (on by default). Without them there are no changes to review.
+- **What it lists:** for each changed file its path (relative to the Git repository), whether it was added, modified or deleted, and how many lines were added and removed. A binary file, or one larger than the setting **OpenCode › Diff: Max Text Size KB** (`opencode.diff.maxTextSizeKB`, 512 KB by default, 1 to 10,240), is listed without a text diff. One answer lists up to 200 files and says how many more there are.
+- **Subagents:** the result a subagent returns to its main session starts work that has no changes of its own; the subagent's changes belong to its own session.
+- **Accepted and discarded:** what you accept or discard is kept in the session, so it is still there after a reload or in another window. Up to 2,000 decisions are kept per session; past that the oldest answers count as accepted.
+- **Undo:** OpenCode can undo an answer and everything after it: the files go back at once. The undo is kept, also across a restart, until you send your next message; then the messages from that answer on are gone and the files stay as they are.
+
 ## Status Bar and notifications
 
 The OpenCode item on the left of the Status Bar, the badge of the Sessions view and notifications tell you who works and who waits for you, without opening each session.

@@ -14,6 +14,7 @@ import {
   parseForm,
   parseInboxItem,
   parsePermission,
+  parseRevert,
   type SessionRecord,
   tokensOf,
   type TurnOutcome,
@@ -49,7 +50,6 @@ const DEFERRED = new Set([
   'session.permissions',
   'session.compaction.delta',
   'mcp.status.changed',
-  'filesystem.changed',
 ]);
 
 function need<T>({ event }: Context, name: string, value: T | undefined): T {
@@ -118,6 +118,8 @@ function endExecution(outcome: TurnOutcome): Reducer {
     state.compacting.delete(sessionID);
     session.outcome = outcome;
     session.time.idle = now;
+    // The end of the execution is the turn's idle marker (SPEC-CHG-01).
+    state.endTurn(sessionID);
     if (outcome === 'succeeded' && state.activeSession !== sessionID) {
       state.flags.set(sessionID, (state.flags.get(sessionID) ?? new Set()).add('unseen'));
       state.touch('flags', sessionID);
@@ -217,6 +219,67 @@ const stepStarted = ofMessage((context, message) => {
   message.time.created = num(context.data.started) ?? message.time.created;
 });
 
+/** The paths of `step.ended.files` / `step.failed.files`; undefined if the event has no list. */
+const stepFiles = (value: unknown): string[] | undefined =>
+  Array.isArray(value)
+    ? value.filter((file): file is string => typeof file === 'string')
+    : undefined;
+
+/**
+ * Whether a step had a snapshot (F4): an ended step without one has none (no Git, snapshots
+ * off); a failed step without one says nothing (it may have failed before its snapshot).
+ */
+const stepSnapshot = (context: Context, ended: boolean): boolean | undefined =>
+  str(context.data.snapshot) !== undefined ? true : ended ? false : undefined;
+
+/**
+ * A step ended or failed: its files go to the review index, which covers every session, also
+ * those without a chat editor (F5). A stopped or failed step keeps what it wrote, so its files
+ * are in the turn's diff too (`probes-review` P3).
+ */
+function indexStep(context: Context, ended: boolean): void {
+  const sessionID = sessionIDOf(context);
+  const stepID = need(context, 'assistantMessageID', str(context.data.assistantMessageID));
+  if (!context.state.sessions.has(sessionID)) return;
+  const files = stepFiles(context.data.files) ?? [];
+  context.state.indexStep(sessionID, stepID, files, stepSnapshot(context, ended), context.now);
+}
+
+/** The step's files and snapshot on its message (`AssistantMessage.files`, `.snapshot`). */
+function stepChanges(
+  context: Context,
+  message: ReturnType<StoreState['assistant']>,
+  ended: boolean,
+): void {
+  const files = stepFiles(context.data.files);
+  if (files) message.files = files;
+  const snapshot = stepSnapshot(context, ended);
+  if (snapshot !== undefined) message.snapshot = snapshot;
+}
+
+const stepEnded = ofMessage((context, message) => {
+  message.finish = str(context.data.finish) ?? message.finish;
+  message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
+  message.cost = num(context.data.cost) ?? message.cost;
+  stepChanges(context, message, true);
+  message.time.completed = context.now;
+  message.complete = true;
+  finishParts(message, context.now);
+});
+
+const stepFailed = ofMessage((context, message, sessionID) => {
+  message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
+  if (message.error.type === INVALID_REQUEST && context.state.compactionFailed.has(sessionID)) {
+    message.overflow = true;
+  }
+  message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
+  message.cost = num(context.data.cost) ?? message.cost;
+  stepChanges(context, message, false);
+  message.time.completed = context.now;
+  message.complete = true;
+  finishParts(message, context.now);
+});
+
 const REDUCERS: Record<string, Reducer> = {
   'session.created': createSession,
   'session.forked': createSession,
@@ -249,6 +312,23 @@ const REDUCERS: Record<string, Reducer> = {
       isRecord(context.data.metadata) ? context.data.metadata : undefined,
     );
     touchSession(context, session);
+  }),
+  // SPEC-CHG-07: the staged revert, as `Session.Info.revert` has it (`probes-review` P6, P7).
+  'session.revert.staged': ofSession((context, session) => {
+    session.revert = need(context, 'revert', parseRevert(context.data.revert));
+    touchSession(context, session);
+  }),
+  'session.revert.cleared': ofSession((context, session) => {
+    delete session.revert;
+    touchSession(context, session);
+  }),
+  // The commit drops the messages from the boundary `to` on and keeps the files (P7).
+  'session.revert.committed': ofSession((context, session, sessionID) => {
+    const to = need(context, 'to', str(context.data.to));
+    delete session.revert;
+    touchSession(context, session);
+    context.state.commitRevert(sessionID, to);
+    context.state.dropMessagesFrom(sessionID, to);
   }),
   'session.agent.selected': ofSession((context, session) => {
     session.agent = need(context, 'agent', str(context.data.agent));
@@ -340,28 +420,15 @@ const REDUCERS: Record<string, Reducer> = {
   'session.step.streamed': ofMessage((context, message) => {
     message.time.streamed = context.now;
   }),
-  'session.step.ended': ofMessage((context, message) => {
-    message.finish = str(context.data.finish) ?? message.finish;
-    message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
-    message.cost = num(context.data.cost) ?? message.cost;
-    if (Array.isArray(context.data.files)) {
-      message.files = context.data.files.filter((file): file is string => typeof file === 'string');
-    }
-    message.time.completed = context.now;
-    message.complete = true;
-    finishParts(message, context.now);
-  }),
-  'session.step.failed': ofMessage((context, message, sessionID) => {
-    message.error = errorOf(context.data.error) ?? { type: 'unknown', message: '' };
-    if (message.error.type === INVALID_REQUEST && context.state.compactionFailed.has(sessionID)) {
-      message.overflow = true;
-    }
-    message.tokens = tokensOf(context.data.tokens) ?? message.tokens;
-    message.cost = num(context.data.cost) ?? message.cost;
-    message.time.completed = context.now;
-    message.complete = true;
-    finishParts(message, context.now);
-  }),
+  'session.step.ended': (context) => {
+    indexStep(context, true);
+    stepEnded(context);
+  },
+  // A stopped or failed step keeps what it wrote: its files are in the turn's diff (P3).
+  'session.step.failed': (context) => {
+    indexStep(context, false);
+    stepFailed(context);
+  },
 
   'session.text.started': textEvent('text', 'started'),
   'session.text.delta': textEvent('text', 'delta'),
@@ -422,6 +489,14 @@ const REDUCERS: Record<string, Reducer> = {
     const items = context.state.inboxOf(sessionID);
     const item: InboxItem | undefined = items.get(inboxID);
     items.delete(inboxID);
+    // A user message starts a turn (SPEC-CHG-01); one the store did not see enqueued counts as one.
+    // Compaction and move items start none.
+    if (
+      context.state.sessions.has(sessionID) &&
+      (item === undefined || item.type === 'user' || item.type === 'synthetic')
+    ) {
+      context.state.deliver(sessionID, inboxID, item?.type === 'synthetic', context.now);
+    }
     context.state.clearIncomplete(sessionID);
     if (!context.state.isOpen(sessionID)) return;
     if (!item) {
@@ -474,6 +549,15 @@ const REDUCERS: Record<string, Reducer> = {
   'models-dev.refreshed': catalogChanged,
   // The agents change too (SPEC-CFG-07): the pickers read the list again.
   'agent.updated': catalogChanged,
+  // SPEC-CHG-08: only for files watched with `fs/watch` (`probes-review` P10); `file` is absolute.
+  'filesystem.changed': (context) => {
+    const file = need(context, 'file', str(context.data.file));
+    const event = context.data.event;
+    context.state.fileChanged({
+      file,
+      event: event === 'add' || event === 'unlink' ? event : 'change',
+    });
+  },
   // The command catalog loaded or changed (SPEC-CHAT-08, F5; `data: {}`): the slash commands read
   // it again. Not a `catalog` change: the pickers and the provider check need not read theirs.
   'command.updated': (context) => {
