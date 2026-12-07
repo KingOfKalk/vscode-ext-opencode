@@ -69,7 +69,8 @@ const ALWAYS_PLURAL: Record<string, string> = {
   'Deny these {0} requests': 'a card of several requests',
   'More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.':
     'limit MAX_STEP',
-  'OpenCode changed {0} files with unsaved changes.': 'the branch for two or more; one has its own text',
+  'OpenCode changed {0} files with unsaved changes.':
+    'the branch for two or more; one has its own text',
   'Show all {0} files': 'the block lists 50 first',
   'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':
     'the branch for two or more; one has its own text',
