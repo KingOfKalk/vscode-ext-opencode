@@ -11,13 +11,13 @@
 // (dot files and links included; the path below `command/` or `commands/` with `\` as `/`, without
 // `.md`, is the name: `a\b.md` is `a/b`, so the folders are listed, not looked up by name; of
 // several files of one name the last of the sorted paths wins; on macOS and Windows the search
-// ignores case, so `Commands/` and `x.MD` count, the latter as the name `x.MD`). A JSON(C) file
-// defines a command under `command.<name>` (the old key) or `commands.<name>`. Before it parses
-// a JSON(C) file, OpenCode replaces every `{env:NAME}` of the raw text with the variable, then
-// every `{file:path}` (`/\{file:[^}]+\}/g`, not on a line that starts with `//`) with the text of
-// that file, relative to the JSON file's folder (`~/` the home folder), read as written (no JSON
-// escapes): so a `{file:}` may be anywhere, in a key too, and a key `__proto__` hands its object to
-// `normalize` as inherited settings.
+// ignores case, so `Commands/` and `x.MD` count, the latter as the name `x.MD`; elsewhere it does
+// not). A JSON(C) file defines a command under `command.<name>` (the old key) or
+// `commands.<name>`. Before it parses a JSON(C) file, OpenCode replaces every `{env:NAME}` of the
+// raw text with the variable, then every `{file:path}` (`/\{file:[^}]+\}/g`, not on a line that
+// starts with `//`) with the text of that file, relative to the JSON file's folder (`~/` the home
+// folder), read as written (no JSON escapes): so a `{file:}` may be anywhere, in a key too, and a
+// key `__proto__` hands its object to `normalize` as inherited settings.
 //
 // So what counts is the whole raw text of every `opencode.json(c)` of the walk (whether or not the
 // command shows in it) with every file its `{file:}`s pull in, and every Markdown file of the name.
@@ -25,12 +25,15 @@
 // what OpenCode reads: a file it cannot read or parse, a path through `/proc`, `/dev` or `/sys` (the
 // extension host's `/proc/self` is not OpenCode's), a `{file:}` that is no regular file, a
 // `{file:}` that `{env:}` forms or changes, more than `MAX_FILE_REFERENCES` of them, a key
-// `__proto__`, `constructor` or `prototype`, a command folder it cannot list, with a link loop or
-// past the limits of `listCommands` (entries, file system calls, time, depth). It also fails closed
-// when the walk has a `.opencode` folder or an `opencode.json(c)` but no file of it defines the
-// name: OpenCode may read it from one in a way this lookup does not see. Only a command with no
-// such file or folder in the whole walk (OpenCode's own, its global configuration's or a
-// plugin's) is allowed per name.
+// `__proto__`, `constructor` or `prototype`, a `.opencode` or command folder it cannot list, with a
+// link loop or past the limits of `listCommands` (entries, file system calls, time, depth), more
+// than `MAX_NAME_FILES` Markdown files of the name, more than `MAX_LOOKUP_BYTES` to read or longer
+// than `LOOKUP_DEADLINE_MS`. It also fails closed when the walk has an `opencode.json(c)`, or a
+// `.opencode` folder with a `command` or `commands` entry or an `opencode.json(c)`, but no file of
+// it defines the name: OpenCode may read it from one in a way this lookup does not see. Only a
+// command with none of them in the whole walk (OpenCode's own, its global configuration's or a
+// plugin's) is allowed per name; a `.opencode` with neither entry (`~/.opencode/bin` of OpenCode's
+// install) does not count (#170 owner decision of 2026-12-07).
 //
 // Known limit: `~/` of a `{file:}` is the extension host's home folder; an OpenCode with another
 // HOME (a server started by hand, remote, WSL) reads another file.
@@ -43,6 +46,15 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 export const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 /** A JSON(C) file with more `{file:}`s fails closed. */
 export const MAX_FILE_REFERENCES = 100;
+/**
+ * Bytes one lookup reads at most: every file of the walk, and the text of a `{file:}` once per
+ * reference (OpenCode puts it in each place). More fails closed.
+ */
+export const MAX_LOOKUP_BYTES = 16 * 1024 * 1024;
+/** Milliseconds one lookup takes at most, the listings included; longer fails closed. */
+export const LOOKUP_DEADLINE_MS = 5_000;
+/** Markdown files of one name at most in the walk; more fail closed. */
+export const MAX_NAME_FILES = 8;
 
 /** A file of the project that counts for a command, and what of it counts for the allowance. */
 export interface SourceFile {
@@ -63,9 +75,9 @@ export interface SourceFile {
 export interface CommandSource {
   /**
    * The Markdown files of the name and every `opencode.json(c)` of the walk, the one OpenCode loads
-   * last (which wins) first; none and no `failed`: the walk has no `.opencode` folder and no
-   * `opencode.json(c)`, so no project file can define it (one of OpenCode's own, of its global
-   * configuration or of a plugin).
+   * last (which wins) first; none and no `failed`: the walk has no `opencode.json(c)` and no
+   * `.opencode` folder with commands or one (see the file comment), so no project file can define it
+   * (one of OpenCode's own, of its global configuration or of a plugin).
    */
   files: SourceFile[];
   /**
@@ -75,8 +87,8 @@ export interface CommandSource {
    */
   failed?: string;
   /**
-   * The walk has a `.opencode` folder or an `opencode.json(c)`, but no file of it defines the name:
-   * it may still, in a way the lookup does not see, so this fails closed too.
+   * The walk has an `opencode.json(c)` or a `.opencode` folder with commands, but no file of it
+   * defines the name: it may still, in a way the lookup does not see, so this fails closed too.
    */
   notFound?: true;
 }
@@ -85,12 +97,17 @@ export interface CommandSource {
 export interface SourceReader {
   /**
    * The text of a regular file; undefined if there is none. Throws `NotAFile` for a directory, any
-   * other kind of file and a path through `/proc`, `/dev` or `/sys`; throws when it fails.
+   * other kind of file and a path through `/proc`, `/dev` or `/sys`; throws when it fails or the
+   * file has more than `limit` bytes (default `MAX_SOURCE_BYTES`).
    */
-  read: (path: string) => Promise<string | undefined>;
+  read: (path: string, limit?: number) => Promise<string | undefined>;
   home: () => string;
   /** The environment `{env:}` reads (OpenCode inherits the extension host's); default its own. */
   env?: () => Readonly<Record<string, string | undefined>>;
+  /** The platform, for whether OpenCode's search ignores case; default the extension host's. */
+  platform?: NodeJS.Platform;
+  /** The clock of `LOOKUP_DEADLINE_MS`; default `Date.now`. */
+  now?: () => number;
 }
 
 /** A path that is no regular file the extension sees as OpenCode does. */
@@ -158,7 +175,7 @@ export async function throughSpecial(path: string, tick?: () => void): Promise<b
 }
 
 export const fileReader: SourceReader = {
-  async read(path) {
+  async read(path, limit = MAX_SOURCE_BYTES) {
     if (await throughSpecial(path)) throw new NotAFile(path, false);
     let info;
     try {
@@ -168,7 +185,7 @@ export const fileReader: SourceReader = {
       throw error;
     }
     if (!info.isFile()) throw new NotAFile(path, info.isDirectory());
-    if (info.size > MAX_SOURCE_BYTES) throw new Error('too large');
+    if (info.size > Math.min(limit, MAX_SOURCE_BYTES)) throw new Error('too large');
     return await readFile(path, 'utf8');
   },
   home: () => homedir(),
@@ -211,9 +228,20 @@ export const WALK_DEADLINE_MS = 2_000;
 /** Folders nested at most below `command/` or `commands/`. */
 const MAX_DEPTH = 40;
 
+/**
+ * Whether OpenCode's file search ignores case on `platform`: `glob`'s default (`nocase`) does on
+ * macOS and Windows only.
+ */
+export const ignoresCase = (platform: NodeJS.Platform): boolean =>
+  platform === 'darwin' || platform === 'win32';
+
 /** The command Markdown files of one `.opencode` folder. */
 interface Listing {
-  /** The `.opencode` folder exists (in any form: a file and a broken link count too). */
+  /**
+   * The `.opencode` folder has a `command` or `commands` entry (#170 owner decision of
+   * 2026-12-07): one without (`~/.opencode` of OpenCode's install has only `bin/`) defines no
+   * command, so it does not count.
+   */
   present: boolean;
   /** Per command name its files, the one OpenCode loads last (which wins) first. */
   names: Map<string, string[]>;
@@ -221,15 +249,17 @@ interface Listing {
 
 /**
  * The Markdown files below `project/command` and `project/commands` (OpenCode's
- * `{command,commands}/**\/*.md`, dot files and links included) by name. Case is ignored for the
- * two folders and the `.md`, as OpenCode's search does on macOS and Windows (`nocase`): elsewhere
- * that only adds files of names OpenCode does not have. Throws `Unreadable` where the listing may
- * not be OpenCode's: a folder through `/proc`, `/dev` or `/sys`, one it cannot list, a link back to
- * a folder above (a loop: OpenCode lists it round after round, `self/x`, `self/self/x`, …, as
- * commands of their own), more than `MAX_LISTED_ENTRIES` entries or `MAX_FILE_CALLS` calls, longer
- * than `WALK_DEADLINE_MS`, folders nested deeper than `MAX_DEPTH`.
+ * `{command,commands}/**\/*.md`, dot files and links included) by name. Where OpenCode's search
+ * ignores case (`nocase`: macOS, Windows), so does the match of the two folders and of `.md`;
+ * elsewhere both match exactly, as OpenCode's do, so a `commandS/` OpenCode does not read is no
+ * decoy. A missing `.opencode`, a broken link and a regular file of that name have no commands.
+ * Throws `Unreadable` where the listing may not be OpenCode's: a `.opencode` that is no folder or
+ * file (a FIFO, a device), a folder through `/proc`, `/dev` or `/sys`, one it cannot list, a link
+ * back to a folder above (a loop: OpenCode lists it round after round, `self/x`, `self/self/x`, …,
+ * as commands of their own), more than `MAX_LISTED_ENTRIES` entries or `MAX_FILE_CALLS` calls,
+ * longer than `WALK_DEADLINE_MS`, folders nested deeper than `MAX_DEPTH`.
  */
-async function listCommands(project: string): Promise<Listing> {
+async function listCommands(project: string, nocase: boolean): Promise<Listing> {
   let entries = MAX_LISTED_ENTRIES;
   let calls = MAX_FILE_CALLS;
   const deadline = Date.now() + WALK_DEADLINE_MS;
@@ -237,6 +267,8 @@ async function listCommands(project: string): Promise<Listing> {
     if (--calls < 0 || Date.now() > deadline) throw new Unreadable(project);
   };
   const names = new Map<string, string[]>();
+  const absent: Listing = { present: false, names };
+  const cased = (name: string) => (nocase ? name.toLowerCase() : name);
   // Errors of the walk that are not `Unreadable` (a tick) are the folder's.
   const guarded = async <T>(path: string, call: () => Promise<T>): Promise<T | undefined> => {
     tick();
@@ -247,20 +279,22 @@ async function listCommands(project: string): Promise<Listing> {
       throw new Unreadable(path);
     }
   };
-  if ((await guarded(project, () => lstat(project))) === undefined) {
-    return { present: false, names };
-  }
+  if ((await guarded(project, () => lstat(project))) === undefined) return absent;
   if (await throughSpecial(project, tick)) throw new Unreadable(project);
+  const info = await guarded(project, () => stat(project));
+  if (info === undefined || info.isFile()) return absent;
+  if (!info.isDirectory()) throw new Unreadable(project);
   const pending: { dir: string; depth: number; above: readonly string[] }[] = [];
   for (const entry of (await guarded(project, () => readdir(project, { withFileTypes: true }))) ??
     []) {
     if (--entries < 0) throw new Unreadable(project);
-    const lower = entry.name.toLowerCase();
-    if (lower !== 'command' && lower !== 'commands') continue;
+    const top = cased(entry.name);
+    if (top !== 'command' && top !== 'commands') continue;
     const dir = join(project, entry.name);
     if (await throughSpecial(dir, tick)) throw new Unreadable(dir);
     pending.push({ dir, depth: 0, above: [] });
   }
+  const present = pending.length > 0;
   while (pending.length > 0) {
     const { dir, depth, above } = pending.pop() ?? { dir: project, depth: 0, above: [] };
     if (depth > MAX_DEPTH) throw new Unreadable(dir);
@@ -281,7 +315,7 @@ async function listCommands(project: string): Promise<Listing> {
       }
       if (folder) {
         pending.push({ dir: path, depth: depth + 1, above: [...above, real] });
-      } else if (entry.name.toLowerCase().endsWith('.md')) {
+      } else if (cased(entry.name).endsWith('.md')) {
         const name = markdownCommandName(project, path);
         const paths = names.get(name);
         if (paths) paths.push(path);
@@ -290,19 +324,21 @@ async function listCommands(project: string): Promise<Listing> {
     }
   }
   for (const paths of names.values()) paths.sort().reverse();
-  return { present: true, names };
+  return { present, names };
 }
 
 /** The listings under way: lookups of one `.opencode` folder at the same time share one. */
 const listings = new Map<string, Promise<Listing>>();
 
-function sharedListing(project: string): Promise<Listing> {
-  const running = listings.get(project);
-  if (running) return running;
-  const listing = listCommands(project).finally(() => {
-    if (listings.get(project) === listing) listings.delete(project);
+/** A listing under way of `project`, else a new one; `fresh`: always a new one. */
+function sharedListing(project: string, nocase: boolean, fresh: boolean): Promise<Listing> {
+  const key = `${String(nocase)}:${project}`;
+  const running = listings.get(key);
+  if (running && !fresh) return running;
+  const listing = listCommands(project, nocase).finally(() => {
+    if (listings.get(key) === listing) listings.delete(key);
   });
-  listings.set(project, listing);
+  listings.set(key, listing);
   return listing;
 }
 
@@ -456,20 +492,50 @@ class Unreadable extends Error {
   }
 }
 
+/** What is left of one lookup: bytes (`MAX_LOOKUP_BYTES`) and time (`LOOKUP_DEADLINE_MS`). */
+interface Budget {
+  bytes: number;
+  deadline: number;
+  now: () => number;
+}
+
+/** Charges `bytes` to the budget; past the deadline or out of bytes, `path` fails closed. */
+function spend(budget: Budget, path: string, bytes = 0): void {
+  budget.bytes -= bytes;
+  if (budget.bytes < 0 || budget.now() > budget.deadline) throw new Unreadable(path);
+}
+
+/** Reads `path` within the budget and charges what it read. */
+async function readCharged(
+  reader: SourceReader,
+  budget: Budget,
+  path: string,
+): Promise<string | undefined> {
+  spend(budget, path);
+  const text = await reader.read(path, budget.bytes);
+  if (text !== undefined) spend(budget, path, Buffer.byteLength(text, 'utf8'));
+  return text;
+}
+
 /** A file of the walk: undefined if there is none (a folder of the name is none either). */
-async function readWalked(reader: SourceReader, path: string): Promise<string | undefined> {
+async function readWalked(
+  reader: SourceReader,
+  budget: Budget,
+  path: string,
+): Promise<string | undefined> {
   try {
-    return await reader.read(path);
+    return await readCharged(reader, budget, path);
   } catch (error) {
     if (error instanceof NotAFile && error.directory) return undefined;
+    if (error instanceof Unreadable) throw error;
     throw new Unreadable(error instanceof NotAFile ? error.path : path);
   }
 }
 
 /** A file a `{file:}` pulls in: empty if there is none (as OpenCode makes it), else a regular file. */
-async function readPulled(reader: SourceReader, path: string): Promise<string> {
+async function readPulled(reader: SourceReader, budget: Budget, path: string): Promise<string> {
   try {
-    return (await reader.read(path)) ?? '';
+    return (await readCharged(reader, budget, path)) ?? '';
   } catch {
     throw new Unreadable(path);
   }
@@ -478,6 +544,7 @@ async function readPulled(reader: SourceReader, path: string): Promise<string> {
 /** The `opencode.json(c)` at `path` with its raw text: what counts of it (see the file comment). */
 async function configFile(
   reader: SourceReader,
+  budget: Budget,
   path: string,
   raw: string,
   name: string,
@@ -500,7 +567,10 @@ async function configFile(
   const pulled = new Map<string, string>();
   for (const reference of references) {
     const file = referencedFile(path, reference, home);
-    if (!pulled.has(file)) pulled.set(file, await readPulled(reader, file));
+    const known = pulled.get(file);
+    // Read once, charged again for each further place it goes (the text below holds every one).
+    if (known === undefined) pulled.set(file, await readPulled(reader, budget, file));
+    else spend(budget, path, Buffer.byteLength(known, 'utf8'));
   }
   const text = (escape: boolean) =>
     withFiles(
@@ -558,11 +628,16 @@ export function sourcePaths(folder: string): { path: string; kind: 'markdown' | 
   return paths;
 }
 
-/** Where the command `name` is defined for the session folder `folder` (see the file comment). */
+/**
+ * Where the command `name` is defined for the session folder `folder` (see the file comment).
+ * `fresh`: lists the `.opencode` folders again instead of joining a listing under way (the check
+ * after Run).
+ */
 export async function commandSource(
   folder: string,
   name: string,
   reader: SourceReader = fileReader,
+  options: { fresh?: boolean } = {},
 ): Promise<CommandSource> {
   const files: SourceFile[] = [];
   let failed: string | undefined;
@@ -571,12 +646,16 @@ export async function commandSource(
   const fail = (error: unknown, path: string) => {
     failed ??= error instanceof Unreadable ? error.path : path;
   };
+  const now = reader.now ?? Date.now;
+  const budget: Budget = { bytes: MAX_LOOKUP_BYTES, deadline: now() + LOOKUP_DEADLINE_MS, now };
+  const nocase = ignoresCase(reader.platform ?? process.platform);
   const paths = sourcePaths(folder);
   // Every `.opencode` folder is listed at once, each within its own deadline.
   const listed = paths.map(({ path, kind }) =>
-    kind === 'markdown' ? sharedListing(path) : undefined,
+    kind === 'markdown' ? sharedListing(path, nocase, options.fresh === true) : undefined,
   );
   for (const listing of listed) listing?.catch(() => undefined);
+  let nameFiles = 0;
   for (const [index, { path }] of paths.entries()) {
     const listing = listed[index];
     if (listing) {
@@ -584,14 +663,17 @@ export async function commandSource(
       try {
         const { present, names } = await listing;
         if (present) nearest ??= path;
-        found = names.get(name) ?? [];
+        const ofName = names.get(name) ?? [];
+        nameFiles += ofName.length;
+        if (nameFiles > MAX_NAME_FILES) throw new Unreadable(path);
+        found = ofName;
       } catch (error) {
         nearest ??= path;
         fail(error, path);
       }
       for (const file of found) {
         try {
-          const text = await readWalked(reader, file);
+          const text = await readWalked(reader, budget, file);
           if (text !== undefined) files.push({ path: file, content: text, defines: true });
         } catch (error) {
           fail(error, file);
@@ -600,15 +682,17 @@ export async function commandSource(
       continue;
     }
     try {
-      const text = await readWalked(reader, path);
+      const text = await readWalked(reader, budget, path);
       if (text === undefined) continue;
       nearest ??= path;
-      files.push(await configFile(reader, path, text, name));
+      files.push(await configFile(reader, budget, path, text, name));
     } catch (error) {
       nearest ??= path;
       fail(error, path);
     }
   }
+  // The listings are awaited outside the budget's checks: the deadline holds for them too.
+  if (failed === undefined && now() > budget.deadline) failed = folder;
   if (failed !== undefined) return { files, failed };
   // OpenCode may read the name from a project file the lookup does not map to it (a link loop, a
   // case the file system ignores, a way not known yet): with any project file and none that

@@ -15,10 +15,13 @@ import {
   fileReferences,
   foldersUp,
   hasPrototypeKey,
+  LOOKUP_DEADLINE_MS,
   markdownCommandName,
   MAX_FILE_CALLS,
   MAX_FILE_REFERENCES,
   MAX_LISTED_ENTRIES,
+  MAX_LOOKUP_BYTES,
+  MAX_NAME_FILES,
   MAX_SOURCE_BYTES,
   parseJsonc,
   shownPath,
@@ -513,16 +516,33 @@ describe('commandSource: no name allowed alone next to OpenCode files it cannot 
   const commands = () => join(work, '.opencode', 'commands');
   const notFound = (failed: string) => ({ files: [], failed, notFound: true });
 
-  it('fails closed with a `.opencode` folder or an opencode.json(c) and no file of the name (0, 1, n)', async () => {
+  it('fails closed with an opencode.json(c) or a `.opencode` folder with commands and no file of the name (0, 1, n)', async () => {
     // 0: no OpenCode file or folder in the walk: OpenCode's own, allowed per name.
     expect(await lookup('init')).toEqual({ files: [] });
-    // 1: an empty `.opencode` folder, a `.opencode` that is a file, one in a folder above.
+    // A `.opencode` without `command(s)` or `opencode.json(c)` does not count (#170 owner decision
+    // of 2026-12-07): `~/.opencode/bin` of OpenCode's install, an empty folder, a file, a broken link.
+    write(join(root, 'repo', '.opencode', 'bin', 'opencode'), 'binary');
     mkdirSync(join(work, '.opencode'));
-    expect(await lookup('init')).toEqual(notFound(join(work, '.opencode')));
+    expect(await lookup('init')).toEqual({ files: [] });
     rmSync(join(work, '.opencode'), { recursive: true });
     write(join(work, '.opencode'), 'not a folder');
-    expect(await lookup('init')).toEqual(notFound(join(work, '.opencode')));
+    expect(await lookup('init')).toEqual({ files: [] });
     rmSync(join(work, '.opencode'));
+    if (posix) {
+      symlinkSync(join(root, 'missing'), join(work, '.opencode'));
+      expect(await lookup('init')).toEqual({ files: [] });
+      rmSync(join(work, '.opencode'));
+    }
+    // 1: an empty `commands/`, a `command` file, an `opencode.json` in `.opencode`, one above.
+    mkdirSync(commands(), { recursive: true });
+    expect(await lookup('init')).toEqual(notFound(join(work, '.opencode')));
+    rmSync(join(work, '.opencode'), { recursive: true });
+    write(join(work, '.opencode', 'command'), 'a file');
+    expect(await lookup('init')).toEqual(notFound(join(work, '.opencode')));
+    rmSync(join(work, '.opencode'), { recursive: true });
+    write(join(work, '.opencode', 'opencode.json'), '{}');
+    expect((await lookup('init')).failed).toBe(join(work, '.opencode', 'opencode.json'));
+    rmSync(join(work, '.opencode'), { recursive: true });
     mkdirSync(join(root, 'repo', '.opencode', 'commands'), { recursive: true });
     expect(await lookup('init')).toEqual(notFound(join(root, 'repo', '.opencode')));
     // n: the nearest is shown; a file that defines the name is kept per its content again.
@@ -537,6 +557,21 @@ describe('commandSource: no name allowed alone next to OpenCode files it cannot 
     expect(mine.failed).toBeUndefined();
     expect(mine.notFound).toBeUndefined();
   });
+
+  it.skipIf(!posix || process.getuid?.() === 0)(
+    'fails closed on a `.opencode` it cannot read (no access), never as absent',
+    async () => {
+      mkdirSync(join(work, '.opencode'));
+      chmodSync(join(work, '.opencode'), 0o000);
+      try {
+        const source = await lookup('init');
+        expect(source.failed).toBe(join(work, '.opencode'));
+        expect(source.notFound).toBeUndefined();
+      } finally {
+        chmodSync(join(work, '.opencode'), 0o700);
+      }
+    },
+  );
 
   it.skipIf(!posix)(
     'fails closed on every link loop: `self -> .`, `up -> ..`, an absolute link, a link of the `.opencode` folder',
@@ -563,18 +598,55 @@ describe('commandSource: no name allowed alone next to OpenCode files it cannot 
 
   // Two folders `commands` and `Commands` need a file system that keeps case apart.
   it.skipIf(process.platform !== 'linux')(
-    'lists `Commands/` and `x.MD` as OpenCode does on macOS and Windows, with the name it gives',
+    'matches `Commands/` and `x.MD` where OpenCode ignores case (macOS, Windows), with the name it gives; elsewhere exactly',
     async () => {
       write(join(commands(), 'x.MD'), 'upper');
       write(join(commands(), 'y.Md'), 'mixed');
       write(join(work, '.opencode', 'Commands', 'z.md'), 'folder');
       write(join(commands(), 'not.mdx'), 'other');
-      const paths = async (name: string) => (await lookup(name)).files.map((file) => file.path);
-      expect(await paths('x.MD')).toEqual([join(commands(), 'x.MD')]);
-      expect(await paths('y.Md')).toEqual([join(commands(), 'y.Md')]);
-      // `^(command|commands)/` keeps its case: OpenCode names the file `Commands/z`.
-      expect(await paths('Commands/z')).toEqual([join(work, '.opencode', 'Commands', 'z.md')]);
-      expect((await lookup('not.mdx')).notFound).toBe(true);
+      for (const platform of ['darwin', 'win32'] as const) {
+        const nocase = { ...reader, platform };
+        const paths = async (name: string) =>
+          (await commandSource(work, name, nocase)).files.map((file) => file.path);
+        expect(await paths('x.MD'), platform).toEqual([join(commands(), 'x.MD')]);
+        expect(await paths('y.Md'), platform).toEqual([join(commands(), 'y.Md')]);
+        // `^(command|commands)/` keeps its case: OpenCode names the file `Commands/z`.
+        expect(await paths('Commands/z'), platform).toEqual([
+          join(work, '.opencode', 'Commands', 'z.md'),
+        ]);
+        expect((await commandSource(work, 'not.mdx', nocase)).notFound, platform).toBe(true);
+      }
+      // Linux: OpenCode's search matches exactly, and so does the lookup.
+      for (const name of ['x.MD', 'y.Md', 'Commands/z', 'not.mdx']) {
+        expect(await lookup(name), name).toEqual({
+          files: [],
+          failed: join(work, '.opencode'),
+          notFound: true,
+        });
+      }
+      // A `.opencode` with only `Commands/` does not count on Linux.
+      rmSync(commands(), { recursive: true });
+      expect(await lookup('init')).toEqual({ files: [] });
+      expect((await commandSource(work, 'init', { ...reader, platform: 'darwin' })).notFound).toBe(
+        true,
+      );
+    },
+  );
+
+  // Review round 6: `.opencode/commandS/x.md` is `commandS/x` where case is ignored only.
+  it.skipIf(process.platform !== 'linux')(
+    'shows no case-variant decoy as the file that defines a name on Linux',
+    async () => {
+      const real = join(work, '.opencode', 'command', 'commandS', 'x.md');
+      const decoy = join(work, '.opencode', 'commandS', 'x.md');
+      write(real, 'REAL !`id`');
+      write(decoy, 'DECOY');
+      const linux = await lookup('commandS/x');
+      expect(linux.failed).toBeUndefined();
+      expect(linux.files.map((file) => file.path)).toEqual([real]);
+      // On macOS OpenCode reads both and the decoy, sorted last, wins: shown first there too.
+      const darwin = await commandSource(work, 'commandS/x', { ...reader, platform: 'darwin' });
+      expect(darwin.files.map((file) => file.path)).toEqual([decoy, real]);
     },
   );
 
@@ -599,6 +671,84 @@ describe('commandSource: no name allowed alone next to OpenCode files it cannot 
       expect(MAX_FILE_CALLS).toBeGreaterThan(MAX_LISTED_ENTRIES);
     },
   );
+});
+
+describe('commandSource: one budget of bytes, time and files for the whole lookup (round 6)', () => {
+  const MiB = 1024 * 1024;
+
+  it('reads 16 MiB in all (four 4 MiB files of the name and an empty one); one more byte fails closed', async () => {
+    // One name in `command/` and `commands/` of three `.opencode` folders: six files at most.
+    const places = [work, join(root, 'repo'), root].flatMap((at) => [
+      join(at, '.opencode', 'command', 'x.md'),
+      join(at, '.opencode', 'commands', 'x.md'),
+    ]);
+    const [last = '', ...big] = places.slice(0, 5).reverse();
+    for (const path of big) write(path, 'a'.repeat(4 * MiB));
+    write(last, '');
+    const full = await lookup('x');
+    expect(full.failed).toBeUndefined();
+    expect(full.files).toHaveLength(5);
+    expect(MAX_LOOKUP_BYTES).toBe(16 * MiB);
+    write(last, 'b');
+    const over = await lookup('x');
+    expect(over.failed).toBeDefined();
+    expect(over.notFound).toBeUndefined();
+  });
+
+  it('charges a `{file:}` once per place: 15 places of a 1 MiB file are read, 16 fail closed', async () => {
+    write(join(work, 'big.txt'), 'c'.repeat(MiB));
+    const config = (count: number) =>
+      JSON.stringify({
+        commands: { review: { template: 'x' } },
+        parts: Array.from({ length: count }, () => '{file:./big.txt}'),
+      });
+    write(join(work, 'opencode.json'), config(15));
+    expect((await lookup('review')).failed).toBeUndefined();
+    write(join(work, 'opencode.json'), config(16));
+    expect((await lookup('review')).failed).toBe(join(work, 'opencode.json'));
+    // MAX_FILE_REFERENCES of them fail closed long before they fill the memory.
+    write(join(work, 'opencode.json'), config(MAX_FILE_REFERENCES));
+    expect((await lookup('review')).failed).toBe(join(work, 'opencode.json'));
+  });
+
+  it('reads MAX_NAME_FILES Markdown files of one name; one more fails closed', async () => {
+    const deep = join(work, 'a', 'b', 'c');
+    const places = foldersUp(deep)
+      .slice(0, 6)
+      .flatMap((at) => [
+        join(at, '.opencode', 'command', 'x.md'),
+        join(at, '.opencode', 'commands', 'x.md'),
+      ]);
+    for (const path of places.slice(0, MAX_NAME_FILES)) write(path, 'x');
+    const eight = await lookup('x', deep);
+    expect(eight.failed).toBeUndefined();
+    expect(eight.files).toHaveLength(MAX_NAME_FILES);
+    write(places[MAX_NAME_FILES] ?? '', 'x');
+    const nine = await lookup('x', deep);
+    expect(nine.failed).toBeDefined();
+    expect(nine.notFound).toBeUndefined();
+  });
+
+  it('fails closed past LOOKUP_DEADLINE_MS, not at it', async () => {
+    write(join(work, 'opencode.json'), '{"commands": {"review": {"template": "x"}}}');
+    for (const [took, fails] of [
+      [LOOKUP_DEADLINE_MS, false],
+      [LOOKUP_DEADLINE_MS + 1, true],
+    ] as const) {
+      let clock = 0;
+      const slow = {
+        ...reader,
+        now: () => clock,
+        read: async (path: string, limit?: number) => {
+          const text = await fileReader.read(path, limit);
+          if (text !== undefined) clock = took;
+          return text;
+        },
+      };
+      const source = await commandSource(work, 'review', slow);
+      expect(source.failed, String(took)).toBe(fails ? join(work, 'opencode.json') : undefined);
+    }
+  });
 });
 
 describe('shownPath', () => {

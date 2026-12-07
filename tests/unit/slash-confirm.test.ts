@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { type CommandSource, commandSource } from '../../src/chat/commandSource';
+import type { CommandSource } from '../../src/chat/commandSource';
 import { MAX_ALLOWED_COMMANDS } from '../../src/chat/slash';
 import {
   asciiName,
@@ -51,7 +51,10 @@ const persist = {
 };
 let sources: Map<string, CommandSource>;
 let lookups: [string, string][];
-const source = (folder: string, name: string): Promise<CommandSource> => {
+/** Whether each lookup asked for a listing of its own (the check after Run, review round 6). */
+let fresh: boolean[];
+const source = (folder: string, name: string, own?: boolean): Promise<CommandSource> => {
+  fresh.push(own === true);
   lookups.push([folder, name]);
   return Promise.resolve(sources.get(`${folder}|${name}`) ?? { files: [] });
 };
@@ -74,6 +77,7 @@ beforeEach(() => {
   saved = undefined;
   sources = new Map();
   lookups = [];
+  fresh = [];
 });
 
 describe('the modal (S2, N1): what it asks and which button is the default', () => {
@@ -366,7 +370,6 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
       const { confirm } = commandConfirmer({
         persist,
         rootFolder: () => work,
-        source: commandSource,
       });
       for (const name of ['x', 'unknown']) {
         ok(await confirm(run(name, '', work)));
@@ -377,6 +380,30 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
       }
       expect(mock.notifications).toHaveLength(4);
       expect(saved).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a built-in per name under a `.opencode` with only `bin/` (OpenCode install, owner decision of 2026-12-07)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'oc-confirm-'));
+    try {
+      const work = join(root, 'home', 'work');
+      mkdirSync(join(root, 'home', '.opencode', 'bin'), { recursive: true });
+      writeFileSync(join(root, 'home', '.opencode', 'bin', 'opencode'), 'binary');
+      mkdirSync(work, { recursive: true });
+      click('Run');
+      const { confirm } = commandConfirmer({ persist, rootFolder: () => work });
+      ok(await confirm(run('init', '', work)));
+      expect(detail()).toContain('a command of OpenCode itself');
+      ok(await confirm(run('init', '', work)));
+      expect(mock.notifications).toHaveLength(1);
+      // A `commands/` there makes it count: asked every time from then on.
+      mkdirSync(join(root, 'home', '.opencode', 'commands'));
+      ok(await confirm(run('init', '', work)));
+      ok(await confirm(run('init', '', work)));
+      expect(mock.notifications).toHaveLength(3);
+      expect(detail()).toContain('No file found that defines it');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -418,6 +445,8 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
     const { confirm } = confirmer();
     ok(await confirm({ name: 'review', argument: '', folder: undefined }));
     expect(lookups[0]).toEqual(['/root', 'review']);
+    // The check after Run lists the folders again, never joins a listing under way.
+    expect(fresh).toEqual([false, true]);
   });
 });
 

@@ -23,7 +23,7 @@ import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { COMMANDS, WORKSPACE_STATE } from '../ids';
 import { notifyText } from '../ui/safeText';
-import { type CommandSource, commandSource, shownPath } from './commandSource';
+import { type CommandSource, commandSource, fileReader, shownPath } from './commandSource';
 import type { SlashCommands } from './editors';
 import { AllowedCommands, type AllowedPersistence } from './slash';
 
@@ -75,7 +75,7 @@ export interface ConfirmerOptions {
   /** The session root folder: the folder of a session that names none. */
   rootFolder: () => string;
   /** Overrides for the tests. */
-  source?: (folder: string, name: string) => Promise<CommandSource>;
+  source?: (folder: string, name: string, fresh?: boolean) => Promise<CommandSource>;
 }
 
 /** Shown pieces cut in the middle (`head…tail`) to at most `max` characters, never in a piece. */
@@ -239,7 +239,10 @@ export function commandConfirmer(options: ConfirmerOptions): {
   allowed: AllowedCommands;
 } {
   const allowed = new AllowedCommands(options.persist, sha256);
-  const lookup = options.source ?? ((folder, name) => commandSource(folder, name));
+  const lookup =
+    options.source ??
+    ((folder: string, name: string, fresh?: boolean) =>
+      commandSource(folder, name, fileReader, { fresh: fresh === true }));
   let asking = false;
   const notRun: Confirmation = { ok: false, error: t('The command was not run.') };
   const busy: Confirmation = {
@@ -296,7 +299,8 @@ export function commandConfirmer(options: ConfirmerOptions): {
     }
     if (answer !== runItem) return notRun;
     // The files may have changed while the question was open: what was shown is what runs.
-    const again = await lookup(run.folder, run.name);
+    // A listing of its own: one under way may have started before the change.
+    const again = await lookup(run.folder, run.name, true);
     if (allowanceKey(run.name, run.folder, again) !== key || again.failed !== source.failed) {
       return {
         ok: false,

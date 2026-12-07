@@ -536,7 +536,7 @@
   "Each command of OpenCode asks again before it runs.": "Jeder Befehl von OpenCode fragt wieder, bevor er ausgeführt wird.",
   "No slash commands are allowed in this workspace.": "In diesem Arbeitsbereich sind keine Slash-Befehle erlaubt.",
   "Not defined in the .opencode folder or the opencode.json of this folder or a folder above it: a command of OpenCode itself, of its global configuration or of a plugin.": "Nicht im Ordner .opencode oder in der opencode.json dieses oder eines übergeordneten Ordners definiert: ein Befehl von OpenCode selbst, seiner globalen Konfiguration oder eines Plug-ins.",
-  "No file found that defines it, but the OpenCode files of this folder or a folder above it may (the nearest: {0}). You are asked each time.": "Keine Datei gefunden, die ihn definiert, aber die OpenCode-Dateien dieses oder eines übergeordneten Ordners können es (die nächste: {0}). Sie werden jedes Mal gefragt.",
+  "No file found that defines it, but the OpenCode files of this folder or a folder above it may (the nearest: {0}). You are asked each time.": "Keine Datei gefunden, die ihn definiert, aber die OpenCode-Dateien dieses oder eines übergeordneten Ordners können ihn definieren (die nächste: {0}). Sie werden jedes Mal gefragt.",
   "Open File": "Datei öffnen",
   "Reset": "Zurücksetzen",
   "Reset the allowed slash command of this workspace?": "Den erlaubten Slash-Befehl dieses Arbeitsbereichs zurücksetzen?",
