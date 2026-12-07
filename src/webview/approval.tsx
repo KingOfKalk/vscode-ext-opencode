@@ -114,6 +114,8 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
     });
   };
   const activeMode = MODES[active] ?? mode;
+  // The button shows the mode only (issue 202); "Approval: As configured" is its name and tooltip.
+  const full = format(strings.approval.current, strings.approval.modes[mode]);
   return (
     <div {...elementProps('chat.approval')} ref={root} class="oc-picker">
       <button
@@ -124,7 +126,8 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
         aria-haspopup="listbox"
         aria-expanded={open ? 'true' : 'false'}
         aria-controls={open ? LIST_ID : undefined}
-        title={strings.approval.descriptions[mode]}
+        aria-label={full}
+        title={`${full}\n${strings.approval.descriptions[mode]}`}
         onClick={() => (open ? close() : show())}
         onKeyDown={(event) => {
           if (open) return;
@@ -136,7 +139,7 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
       >
         <Codicon id="chat.approval-icon" name={ICONS[mode]} />
         <span {...elementProps('chat.approval-text')} class="oc-picker-text">
-          {format(strings.approval.current, strings.approval.modes[mode])}
+          {strings.approval.modes[mode]}
         </span>
         <Codicon id="chat.approval-chevron-icon" name="chevron-down" />
       </button>

@@ -528,6 +528,7 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     session: session({
       model: 'model-x',
       modelLabel: 'Model X (high)',
+      provider: 'Provider X',
       agent: 'build',
       agents: [{ name: 'build', description: 'Builds the project' }, { name: 'plan' }],
       moreAgents: 3,

@@ -295,11 +295,20 @@ describe('commands', () => {
   it('binds Enter to Send and Escape to Stop in the input box of a chat editor, Ctrl/Cmd+Alt+P to the next pending card and Ctrl/Cmd+. to the next agent in a chat editor, rebindable (SPEC-SES-06, SPEC-CFG-07)', () => {
     const inChat = `activeWebviewPanelId == '${VIEW_TYPES.chat}'`;
     const when = `${inChat} && ${CONTEXT.chatInputFocused}`;
+    // The page has the focus, not a field or a list of it (its own key: `activeWebviewPanelId` stays
+    // the chat editor's while the focus is in the Side Bar or the Panel, issue 202).
+    const outsideInput = `${inChat} && ${CONTEXT.chatPageFocused} && !${CONTEXT.chatInputFocused} && !inputFocus && !listFocus`;
     expect(pkg.contributes.keybindings).toEqual([
       { command: COMMANDS.chatSend, key: 'enter', when },
       { command: COMMANDS.chatCancel, key: 'escape', when },
       { command: COMMANDS.pendingFocusNext, key: 'ctrl+alt+p', mac: 'cmd+alt+p', when: inChat },
       { command: COMMANDS.sessionCycleAgent, key: 'ctrl+.', mac: 'cmd+.', when: inChat },
+      // SPEC-SES-02 (issue 202): F2 and Delete in a chat editor act on its session when the focus is
+      // in the page but not in a field or a list of it (there Delete deletes a character). Not while
+      // a list or an input box of VS Code has the focus; the Sessions view's keys below come later
+      // and win.
+      { command: COMMANDS.sessionRename, key: 'f2', when: outsideInput },
+      { command: COMMANDS.sessionDelete, key: 'delete', mac: 'cmd+backspace', when: outsideInput },
       // SPEC-SES-02: F2 and Delete in the Sessions view act on the selected row.
       {
         command: COMMANDS.sessionRename,

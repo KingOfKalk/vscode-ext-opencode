@@ -41,6 +41,7 @@ const FROM_WEBVIEW = [
   'openLink',
   'loadOlder',
   'inputFocus',
+  'pageFocus',
   'resolvePaths',
   'mentionQuery',
   'mentionPick',
@@ -145,6 +146,7 @@ function details(type: string, message: Record<string, unknown>): string[] {
         ...total('paths', message.paths),
       ];
     case 'inputFocus':
+    case 'pageFocus':
       return typeof message.focused === 'boolean' ? [`focused=${String(message.focused)}`] : [];
     // SPEC-CHAT-09 (#169): the number and how many entries; never a query, a path or a name.
     case 'mentionQuery':

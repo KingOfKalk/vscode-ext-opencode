@@ -139,16 +139,18 @@ export interface KnownFocusRing {
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
  * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
- * approval mode picker of the input toolbar (#81) takes both decisions over: next to Send on the
- * input background, and hovered on its toolbar hover background over it (#3e3f3f); the `+` of the
- * context chips next to it (issue 168) and the `/` of the slash commands (#170) take them over too.
- * The other three themes reach 3:1 everywhere.
+ * approval mode picker of the input toolbar (#81) and the `+` of the context chips next to it
+ * (issue 168), and the `/` of the slash commands (issue 170), take the first decision over: their
+ * ring lies outside the button, also on its toolbar hover background while it is hovered or
+ * focused, next to Send on the input background (owner decision, issue 202); so does Queue (issue
+ * 193). The other three themes reach 3:1 everywhere.
  */
 export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
   {
     theme: 'dark-modern',
     ids: [
       'chat.send',
+      'chat.queue-button',
       'chat.stop',
       'chat.approval-picker',
       'chat.context-add',
@@ -175,15 +177,6 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
     reason:
       'focusBorder on toolbar.hoverBackground over a code block (Copy hovered and focused), ' +
       "2.49:1, as on VS Code's toolbar buttons (owner decision)",
-  },
-  {
-    theme: 'dark-modern',
-    ids: ['chat.approval-picker', 'chat.context-add', 'chat.commands-button'],
-    ring: '#0078d4',
-    against: '#3e3f3f',
-    reason:
-      'focusBorder on toolbar.hoverBackground over the input box (the approval mode picker or ' +
-      "the + hovered and focused), 2.34:1, as on VS Code's toolbar buttons (as Copy, issue #81)",
   },
   {
     theme: 'dark-modern',
@@ -339,6 +332,14 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.model-picker-chevron-icon',
     'chat.model-picker-icon',
     'chat.status-icon',
+  ],
+  // The compact toolbar (issues 202, 193): the icons of the three pickers, Stop beside Queue.
+  toolbar: [
+    'chat.agent-picker-icon',
+    'chat.approval-icon',
+    'chat.model-picker-icon',
+    'chat.status-icon',
+    'chat.stop-icon',
   ],
   metrics: [
     'chat.answer-status-icon',

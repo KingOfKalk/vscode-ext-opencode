@@ -241,6 +241,10 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       return typeof raw.focused === 'boolean'
         ? { type: 'inputFocus', focused: raw.focused }
         : undefined;
+    case 'pageFocus':
+      return typeof raw.focused === 'boolean'
+        ? { type: 'pageFocus', focused: raw.focused }
+        : undefined;
     case 'cancel':
       return isSessionID(raw.sessionID) ? { type: 'cancel', sessionID: raw.sessionID } : undefined;
     case 'command': {
@@ -512,6 +516,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
     case 'ready':
     case 'copy':
     case 'inputFocus':
+    case 'pageFocus':
       return { ok: true, message };
   }
 }

@@ -86,7 +86,10 @@ describe('chat editor webview', () => {
   let root: HTMLElement;
 
   const api = {
-    postMessage: (message: unknown) => posted.push(message),
+    // The focus of the page (`pageFocus`, issue 202) has its own tests (toolbar-compact.test.tsx).
+    postMessage: (message: unknown) => {
+      if ((message as { type?: unknown }).type !== 'pageFocus') posted.push(message);
+    },
     getState: () => restored,
     setState: (state: unknown) => saved.push(state),
   };
@@ -134,7 +137,7 @@ describe('chat editor webview', () => {
     ).toBeTruthy();
     expect(within(log).getByRole('button', { name: 'Thought' })).toBeTruthy();
     expect(within(log).getByRole('button', { name: /^read src\/a\.ts/ })).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Message to OpenCode' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Ask OpenCode' })).toBeTruthy();
     // The input box comes after the history: fixed at the bottom by the grid of the page.
     const textbox = screen.getByRole('textbox');
     expect(log.compareDocumentPosition(textbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -150,7 +153,7 @@ describe('chat editor webview', () => {
     const de = read('l10n/bundle.l10n.de.json');
     await run(init({ strings: strings(de), language: 'de', messages: [] }));
     expect(screen.getByRole('log', { name: 'Nachrichten' })).toBeTruthy();
-    expect(screen.getByRole('textbox', { name: 'Nachricht an OpenCode' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Fragen Sie OpenCode' })).toBeTruthy();
     expect(screen.getByText('Noch keine Nachrichten.')).toBeTruthy();
     expect(document.documentElement.lang).toBe('de');
     await host(
@@ -500,7 +503,7 @@ describe('chat editor webview', () => {
     seen.add(WEBVIEW_ACTIONS.selectModel.command);
     posted = [];
     fireEvent.click(screen.getByRole('button', { name: /^Agent: / }));
-    fireEvent.click(screen.getByRole('option', { name: /plan/ }));
+    fireEvent.click(screen.getByRole('option', { name: /Plan/ }));
     expect(posted).toEqual([
       {
         type: 'command',
@@ -3526,7 +3529,7 @@ describe('chat editor webview', () => {
         'Save for this project is not offered for this request.',
       );
       // Without a focused card nothing is answered: the first card gets the focus.
-      screen.getByRole('textbox', { name: 'Message to OpenCode' }).focus();
+      screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }).focus();
       await runAction('deny');
       expect(posted.filter((message) => (message as { type: string }).type === 'command')).toEqual(
         [],
@@ -3543,7 +3546,7 @@ describe('chat editor webview', () => {
       await pending();
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
 
@@ -3712,7 +3715,7 @@ describe('chat editor webview', () => {
       await first();
       await act(() => undefined);
       expect(document.activeElement).toBe(
-        screen.getByRole('textbox', { name: 'Message to OpenCode' }),
+        screen.getByRole('textbox', { name: /^(Ask OpenCode|Queue a message)/ }),
       );
     });
 
@@ -3797,16 +3800,18 @@ describe('chat editor webview', () => {
 
     it('two buttons that say the agent and the model as the host sends them, and that a switch applies later', async () => {
       await run(known({ modelLabel: 'Model One (high)' }));
-      expect(agentPicker().textContent).toBe('Agent: build');
+      expect(agentPicker().textContent).toBe('Build');
       expect(agentPicker().getAttribute('aria-haspopup')).toBe('listbox');
       expect(agentPicker().getAttribute('aria-expanded')).toBe('false');
-      expect(agentPicker().title).toBe('build\nApplies from the next model step.');
-      expect(modelPicker().textContent).toBe('Model: Model One (high)');
+      expect(agentPicker().getAttribute('aria-label')).toBe('Agent: Build');
+      expect(agentPicker().title).toBe('Agent: Build\nApplies from the next model step.');
+      expect(modelPicker().textContent).toBe('Model One (high)');
+      expect(modelPicker().getAttribute('aria-label')).toBe('Model: Model One (high)');
       expect(modelPicker().title).toContain('Applies from the next model step.');
       // A session without a model or an agent yet: the default.
       await host(known({ agent: undefined, model: undefined }));
-      expect(agentPicker().textContent).toBe('Agent: Default agent');
-      expect(modelPicker().textContent).toBe('Model: Default model');
+      expect(agentPicker().textContent).toBe('Default agent');
+      expect(modelPicker().textContent).toBe('Default model');
     });
 
     it('the model button, and the header model, run the host Quick Pick with the session', async () => {
@@ -3844,7 +3849,7 @@ describe('chat editor webview', () => {
       expect(screen.queryByRole('listbox')).toBeNull();
       expect(document.activeElement).toBe(agentPicker());
       // The picker shows the agent the host sends, not the one chosen.
-      expect(agentPicker().textContent).toBe('Agent: build');
+      expect(agentPicker().textContent).toBe('Build');
     });
 
     it('Escape closes without choosing; a click on an option chooses it; the header agent opens the list', async () => {
@@ -3858,7 +3863,7 @@ describe('chat editor webview', () => {
       fireEvent.click(root.querySelector('button[data-oc-id="chat.agent"]') as HTMLElement);
       await act(() => undefined);
       expect(screen.getByRole('listbox', { name: 'Agent' })).toBeTruthy();
-      fireEvent.click(screen.getByRole('option', { name: /plan/ }));
+      fireEvent.click(screen.getByRole('option', { name: /Plan/ }));
       await act(() => undefined);
       expect(posted).toEqual([command('plan')]);
     });
@@ -3866,7 +3871,7 @@ describe('chat editor webview', () => {
     it('with no agents (0) the picker says so and does not open; with one (1) it lists it', async () => {
       await run(known({ agents: [] }));
       expect(agentPicker().getAttribute('aria-disabled')).toBe('true');
-      expect(agentPicker().title).toBe('build\nNo agents available.');
+      expect(agentPicker().title).toBe('Agent: Build\nNo agents available.');
       fireEvent.click(agentPicker());
       await act(() => undefined);
       expect(screen.queryByRole('listbox')).toBeNull();
@@ -3959,8 +3964,8 @@ describe('chat editor webview', () => {
     it('in German', async () => {
       const de = read('l10n/bundle.l10n.de.json');
       await run(init({ ...known(), strings: strings(de), language: 'de' }));
-      expect(screen.getByRole('button', { name: /^Agent: / }).textContent).toBe('Agent: build');
-      expect(screen.getByRole('button', { name: /^Modell: / }).textContent).toBe('Modell: m1');
+      expect(screen.getByRole('button', { name: /^Agent: / }).textContent).toBe('Build');
+      expect(screen.getByRole('button', { name: /^Modell: / }).textContent).toBe('m1');
     });
   });
 
@@ -3982,10 +3987,13 @@ describe('chat editor webview', () => {
       await run(known());
       expect(screen.queryByRole('button', { name: /^Approval: / })).toBeNull();
       await host(known('asConfigured'));
-      expect(picker().textContent).toBe('Approval: As configured');
+      expect(picker().textContent).toBe('As configured');
       expect(picker().getAttribute('aria-haspopup')).toBe('listbox');
       expect(picker().getAttribute('aria-expanded')).toBe('false');
-      expect(picker().title).toBe('You answer every request OpenCode is configured to ask about.');
+      expect(picker().getAttribute('aria-label')).toBe('Approval: As configured');
+      expect(picker().title).toBe(
+        'Approval: As configured\nYou answer every request OpenCode is configured to ask about.',
+      );
       expect(screen.queryByRole('listbox')).toBeNull();
       // Not unattended: no badge in the header.
       expect(root.querySelector('[data-oc-id="chat.unattended-badge"]')).toBeNull();
@@ -4019,7 +4027,7 @@ describe('chat editor webview', () => {
       expect(screen.queryByRole('listbox')).toBeNull();
       expect(document.activeElement).toBe(picker());
       // The picker shows the mode the host sends, not the one chosen.
-      expect(picker().textContent).toBe('Approval: As configured');
+      expect(picker().textContent).toBe('As configured');
     });
 
     it('Home, End, Space; Escape and Shift+Tab close without choosing; Tab moves on and the list closes as the focus leaves; the mode it shows chosen again goes to the host', async () => {
@@ -4091,7 +4099,7 @@ describe('chat editor webview', () => {
       expect(badge?.title).toBe(
         'This session runs unattended: every permission request is approved once, automatically.',
       );
-      expect(picker().textContent).toBe('Approval: Unattended');
+      expect(picker().textContent).toBe('Unattended');
       // Back as configured: the badge goes.
       await host({
         type: 'patch',
@@ -4105,7 +4113,7 @@ describe('chat editor webview', () => {
       const de = read('l10n/bundle.l10n.de.json');
       await run(init({ ...known('unattended'), strings: strings(de), language: 'de' }));
       expect(screen.getByRole('button', { name: /^Freigabe: / }).textContent).toBe(
-        'Freigabe: Unbeaufsichtigt',
+        'Unbeaufsichtigt',
       );
     });
 
@@ -4151,7 +4159,7 @@ describe('chat editor webview', () => {
       const meta = byId('chat.model-agent')[0];
       // The "·" is the style sheet's (read as a comma): "Model model-x, Agent build".
       expect(byId('chat.model')[0]?.textContent).toBe('Model model-x');
-      expect(byId('chat.agent')[0]?.textContent).toBe('Agent build');
+      expect(byId('chat.agent')[0]?.textContent).toBe('Agent Build');
       expect(byId('chat.model-label')[0]?.textContent).toBe('Model ');
       expect(byId('chat.agent-label')[0]?.textContent).toBe('Agent ');
       expect(meta?.querySelector('button')).toBeNull();
@@ -4161,7 +4169,7 @@ describe('chat editor webview', () => {
         session: { ...init().session, agent: 'plan' },
       });
       expect(byId('chat.model')).toEqual([]);
-      expect(byId('chat.model-agent')[0]?.textContent).toBe('Agent plan');
+      expect(byId('chat.model-agent')[0]?.textContent).toBe('Agent Plan');
       await host({ type: 'patch', protocol: PROTOCOL, session: init().session });
       expect(byId('chat.model-agent')).toEqual([]);
     });
@@ -4264,7 +4272,7 @@ describe('chat editor webview', () => {
     it('holds the text area and a toolbar in one box: empty slots, the key hint, then Send or Stop', async () => {
       await run();
       const box = byId('chat.input-row')[0] as HTMLElement;
-      const textbox = within(box).getByRole('textbox', { name: 'Message to OpenCode' });
+      const textbox = within(box).getByRole('textbox', { name: 'Ask OpenCode' });
       const toolbar = byId('chat.input-toolbar')[0] as HTMLElement;
       expect(box.contains(toolbar)).toBe(true);
       expect([...toolbar.children].map((child) => child.getAttribute('data-oc-id'))).toEqual([
@@ -4315,7 +4323,7 @@ describe('chat editor webview', () => {
 
     it('starts the text area at one line; the style sheet grows it (no layout in jsdom)', async () => {
       await run();
-      const textbox = screen.getByRole('textbox', { name: 'Message to OpenCode' });
+      const textbox = screen.getByRole('textbox', { name: 'Ask OpenCode' });
       expect(textbox.getAttribute('rows')).toBe('1');
       expect(textbox.getAttribute('style')).toBeNull();
     });

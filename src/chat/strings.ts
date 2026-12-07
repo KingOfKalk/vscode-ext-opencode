@@ -54,7 +54,8 @@ export function chatStrings(t: Translate): ChatStrings {
     answerFinishedFiles: t('Answer finished, {0} files changed', '{0}'),
     answerFailed: t('The answer failed'),
     answerStopped: t('The answer was stopped'),
-    input: t('Message to OpenCode'),
+    // The name matches the hint in every state (issue 202): idle both are "Ask OpenCode".
+    input: t('Ask OpenCode'),
     placeholder: t('Ask OpenCode'),
     interrupted: t('Interrupted when OpenCode stopped.'),
     continueInterrupted: t('Continue'),
@@ -288,6 +289,16 @@ export function chatStrings(t: Translate): ChatStrings {
         '{0}',
         '{1}',
       ),
+    },
+    // The compact input toolbar (#202, #193).
+    toolbar: {
+      sendTitle: t('Send (Enter)'),
+      queue: t('Queue'),
+      queueTitle: t('Queue (Enter)'),
+      hintWorking: t('Queue a message: it is sent when OpenCode is done'),
+      hintHeld: t('Queue a message: it is sent after the held messages'),
+      keyHintQueue: t('Enter to queue · Shift+Enter for a new line'),
+      provider: t('Provider'),
     },
     // The @-mentions (SPEC-CHAT-09, #169).
     mentions: {

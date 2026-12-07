@@ -288,6 +288,7 @@ const TYPES = new Set([
   'stateSaved',
   'loadOlder',
   'inputFocus',
+  'pageFocus',
   'resolvePaths',
   'mentionQuery',
   'mentionPick',
@@ -327,6 +328,11 @@ class ChatPanel {
   readonly resultsPending: ResultMessage[] = [];
   /** The input box has the focus (the webview says so): the context key of Enter and Escape. */
   inputFocused = false;
+  /**
+   * The page has the focus outside its fields and lists (the webview says so, `pageFocus`): the
+   * context key of F2 and Delete (issue 202).
+   */
+  pageFocused = false;
   /** The store had the session once: when it is gone, it was deleted. */
   seen = false;
   deleted = false;
@@ -354,6 +360,12 @@ class ChatPanel {
     private readonly tap?: ChatTap,
   ) {
     this.throttle = new Throttle(() => flush(this), PATCH_INTERVAL_MS);
+  }
+
+  /** Nothing of the page has the focus: it (re)loaded, was hidden or closed (issue 202). */
+  unfocused(): void {
+    this.inputFocused = false;
+    this.pageFocused = false;
   }
 
   /** Tab title and icon (SPEC-CHAT-01); set only when they change. */
@@ -399,6 +411,8 @@ export class ChatEditors implements vscode.Disposable {
   private commandList: { from: CommandState; list: ViewSlashCommand[] } | undefined;
   /** The value of the context key `opencode.chat.inputFocused` last set. */
   private inputContext = false;
+  /** The value of the context key `opencode.chat.pageFocused` last set. */
+  private pageContext = false;
   private readonly activeEmitter = new vscode.EventEmitter<string | undefined>();
   private active: string | undefined;
   /**
@@ -721,14 +735,19 @@ export class ChatEditors implements vscode.Disposable {
       chat.throttle,
       webview.onDidReceiveMessage((raw: unknown) => this.received(chat, raw)),
       panel.onDidChangeViewState(() => {
-        // A hidden panel has no DOM; it says `ready` again when it shows.
-        if (!panel.visible) chat.ready = false;
+        // A hidden panel has no DOM; it says `ready` again when it shows. Nothing in it has the
+        // focus (issue 202): no blur of its page may come.
+        if (!panel.visible) {
+          chat.ready = false;
+          chat.unfocused();
+        }
         this.activeChanged();
       }),
       panel.onDidDispose(() => {
         // A result that comes after the close is posted nowhere.
         chat.ready = false;
         chat.disposed = true;
+        chat.unfocused();
         if (this.panels.get(sessionID) === chat) {
           this.panels.delete(sessionID);
           // SPEC-CHAT-09: its chips went with the tab, listed or not (#197).
@@ -1491,13 +1510,23 @@ export class ChatEditors implements vscode.Disposable {
     else chat.resultsPending.push(result);
   }
 
-  /** The context key of Enter and Escape: the input box of the active chat editor has the focus. */
-  private updateInputContext(): void {
+  /**
+   * The context keys of the focus in the active chat editor: its input box has it (Enter and
+   * Escape), its page has it outside its fields and lists (F2 and Delete, issue 202). Each is set
+   * only when it changes.
+   */
+  private updateFocusContext(): void {
     const active = [...this.panels.values()].find((chat) => chat.panel.active);
-    const focused = active?.inputFocused ?? false;
-    if (focused === this.inputContext) return;
-    this.inputContext = focused;
-    void vscode.commands.executeCommand('setContext', CONTEXT.chatInputFocused, focused);
+    const input = active?.inputFocused ?? false;
+    if (input !== this.inputContext) {
+      this.inputContext = input;
+      void vscode.commands.executeCommand('setContext', CONTEXT.chatInputFocused, input);
+    }
+    const page = active?.pageFocused ?? false;
+    if (page !== this.pageContext) {
+      this.pageContext = page;
+      void vscode.commands.executeCommand('setContext', CONTEXT.chatPageFocused, page);
+    }
   }
 
   /** SPEC-API-10: the webview reached the top of the history; one page at a time. */
@@ -1530,7 +1559,7 @@ export class ChatEditors implements vscode.Disposable {
       }
     }
     if (active) this.recent.unshift(active.sessionID);
-    this.updateInputContext();
+    this.updateFocusContext();
     if (active?.sessionID !== this.active) {
       this.active = active?.sessionID;
       this.activeEmitter.fire(this.active);
@@ -1687,6 +1716,9 @@ export class ChatEditors implements vscode.Disposable {
   private async handle(chat: ChatPanel, message: WebviewMessage): Promise<void> {
     switch (message.type) {
       case 'ready':
+        // A page that (re)loaded has the focus nowhere yet; it reports where it gets it.
+        chat.unfocused();
+        this.updateFocusContext();
         this.init(chat);
         return;
       case 'send': {
@@ -1752,7 +1784,11 @@ export class ChatEditors implements vscode.Disposable {
         return;
       case 'inputFocus':
         chat.inputFocused = message.focused;
-        this.updateInputContext();
+        this.updateFocusContext();
+        return;
+      case 'pageFocus':
+        chat.pageFocused = message.focused;
+        this.updateFocusContext();
         return;
       case 'command': {
         const { command, sessionID, text, block, request } = message;

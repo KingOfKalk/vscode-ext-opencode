@@ -197,6 +197,21 @@ export function modelLabel(
 }
 
 /**
+ * The provider of a session's model as the header and the tooltip name it: the catalog's name of
+ * the provider of the model, cut to `TEXT_LENGTH`. Undefined for no model, or one the catalog does
+ * not list (its provider is then not known by name).
+ */
+export function providerLabel(
+  ref: ModelRef | undefined,
+  models: readonly PickModel[],
+): string | undefined {
+  if (!ref || ref.id === '') return undefined;
+  const known = models.find((model) => model.providerID === ref.providerID && model.id === ref.id);
+  const name = known?.providerName.trim();
+  return name ? cut(name, TEXT_LENGTH) : undefined;
+}
+
+/**
  * The agent after `current` in the list, wrapping round (SPEC-CFG-07 decision 1a.2: Build and
  * Plan); the first one when `current` is not in it. Undefined when there is no other one.
  */

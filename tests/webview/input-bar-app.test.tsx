@@ -140,7 +140,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(popup()).toBeNull();
       await type('@src');
       expect(popup()).toBeNull();
-      expect(screen.getByRole('textbox', { name: 'Message to OpenCode' })).toBe(field());
+      expect(screen.getByRole('textbox', { name: 'Ask OpenCode' })).toBe(field());
       expect(field().getAttribute('aria-expanded')).toBeNull();
       // Plain Enter: no newline, and on to VS Code (its keybinding sends).
       expect(await press('Enter')).toBe(false);
@@ -156,7 +156,7 @@ describe('the input bar (SPEC-CHAT-02, #164)', () => {
       expect(field().getAttribute('role')).toBeNull();
       await type('/');
       const list = screen.getByRole('listbox', { name: 'Commands' });
-      const combobox = screen.getByRole('combobox', { name: 'Message to OpenCode' });
+      const combobox = screen.getByRole('combobox', { name: 'Ask OpenCode' });
       expect(combobox).toBe(field());
       expect(combobox.getAttribute('aria-expanded')).toBe('true');
       expect(combobox.getAttribute('aria-autocomplete')).toBe('list');

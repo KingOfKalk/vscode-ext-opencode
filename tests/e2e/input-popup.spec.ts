@@ -50,7 +50,7 @@ test.describe('the completion popup, in the browser (SPEC-CHAT-02)', () => {
     await chat.send(init);
     await page.locator(FIELD).focus();
     await page.keyboard.type('/');
-    await expect(page.getByRole('combobox', { name: 'Message to OpenCode' })).toHaveAttribute(
+    await expect(page.getByRole('combobox', { name: 'Ask OpenCode' })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
