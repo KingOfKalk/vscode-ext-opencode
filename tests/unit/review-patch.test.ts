@@ -7,17 +7,23 @@ import {
   classify,
   compact,
   DEFAULT_MAX_LENGTH,
+  DEFAULT_MAX_LINES,
   type FilePatch,
   type Hunk,
   isBinary,
+  limitsForTextSize,
   parsePatch,
   type PatchErrorCode,
   reverseApply,
-  sides,
-  wholeFile,
+  sides as sidesOf,
+  wholeFile as wholeFileOf,
 } from '../../src/review/patch';
 
 const NO_NEWLINE = '\\ No newline at end of file';
+
+/** Most patches here hold the whole file; `coverage` has tests of its own. */
+const sides = (file: FilePatch) => sidesOf(file, { fullContext: true });
+const wholeFile = (file: FilePatch) => wholeFileOf(file, { fullContext: true });
 
 /** OpenCode's (jsdiff's) file header. */
 const header = (file = 'a.txt') => `Index: ${file}\n${'='.repeat(67)}\n--- ${file}\n+++ ${file}\n`;
@@ -276,7 +282,7 @@ describe('parsePatch: OpenCode and git patches (SPEC-CHG-01)', () => {
     ['line 0 with lines in it', '@@ -0,1 +0,1 @@\n a\n', 'badHunkHeader'],
     ['a hunk cut short by the end', '@@ -1,3 +1,3 @@\n a\n b\n', 'hunkCount'],
     ['a hunk cut short by the next', '@@ -1,3 +1,3 @@\n a\n@@ -5 +5 @@\n-x\n+y\n', 'hunkCount'],
-    ['an empty line in a hunk', '@@ -1,2 +1,2 @@\n a\n\n', 'hunkCount'],
+    ['an empty line when one side is complete', '@@ -1,2 +1 @@\n+x\n\n-b\n', 'hunkCount'],
     ['a line without a prefix', '@@ -1,2 +1,2 @@\n a\nb\n', 'hunkCount'],
     ['an old line past its count', '@@ -1,1 +1,2 @@\n a\n-b\n+c\n', 'hunkCount'],
     ['a line past the counts', '@@ -1 +1 @@\n-a\n+b\n c\n', 'unexpectedLine'],
@@ -320,6 +326,41 @@ describe('parsePatch: OpenCode and git patches (SPEC-CHG-01)', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'hunkCount', line: 3 } });
   });
 
+  it('reads an empty line in a hunk as an empty context line, as git and jsdiff do', () => {
+    const file = one('@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n');
+    expect(file.hunks[0]?.lines).toEqual([
+      { kind: 'context', text: 'a' },
+      { kind: 'context', text: '' },
+      { kind: 'removed', text: 'b' },
+      { kind: 'added', text: 'c' },
+    ]);
+    expect(value(sides(file))).toEqual({ before: 'a\n\nb\n', after: 'a\n\nc\n' });
+  });
+
+  it("reads old jsdiff's `-1,0` and `+1,0` starts of a first hunk as the start of the file", () => {
+    const added = one('--- a\n+++ a\n@@ -1,0 +1,2 @@\n+a\n+b\n');
+    expect(added.hunks[0]).toMatchObject({ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2 });
+    expect(value(sides(added))).toEqual({ before: '', after: 'a\nb\n' });
+    const emptied = one('--- a\n+++ a\n@@ -1,2 +1,0 @@\n-a\n-b\n');
+    expect(emptied.hunks[0]).toMatchObject({ oldStart: 1, oldLines: 2, newStart: 0, newLines: 0 });
+    expect(value(sides(emptied))).toEqual({ before: 'a\nb\n', after: '' });
+    // Today's `-1,0 +2,2` (lines added after line 1) stays as it is.
+    expect(one('@@ -1,0 +2,2 @@\n+a\n+b\n').hunks[0]).toMatchObject({ oldStart: 1, newStart: 2 });
+    // Not after another hunk.
+    expect(errorOf('@@ -1 +1 @@\n-a\n+b\n@@ -1,0 +1,2 @@\n+c\n+d\n')).toBe('hunkOrder');
+  });
+
+  it("ends git's binary data at the next file of any kind", () => {
+    const both = files(
+      'diff --git a/i.png b/i.png\nnew file mode 100644\nGIT binary patch\nliteral 5\nMcmZ?wbYNfr0RRCA\n\nliteral 0\nKcmV+b0RR6000031\n\n' +
+        full(['-a', '+b'], 'next.txt'),
+    );
+    expect(both.map((file) => [file.newPath, file.binary, file.hunks.length])).toEqual([
+      ['i.png', true, 0],
+      ['next.txt', false, 1],
+    ]);
+  });
+
   it('is bounded: too long, too many lines, a hostile count', () => {
     expect(parsePatch('@@ -1 +1 @@\n-a\n+b\n', { maxLength: 10 })).toMatchObject({
       ok: false,
@@ -331,6 +372,16 @@ describe('parsePatch: OpenCode and git patches (SPEC-CHG-01)', () => {
     });
     const started = performance.now();
     expect(errorOf('x'.repeat(DEFAULT_MAX_LENGTH + 1))).toBe('tooLarge');
+    // The defaults are ceilings: no option raises them.
+    const huge = { maxLength: 2 ** 40, maxLines: 2 ** 40 };
+    expect(parsePatch('x'.repeat(DEFAULT_MAX_LENGTH + 1), huge)).toMatchObject({
+      ok: false,
+      error: { code: 'tooLarge' },
+    });
+    expect(parsePatch('\n'.repeat(DEFAULT_MAX_LINES + 1), huge)).toMatchObject({
+      ok: false,
+      error: { code: 'tooLarge' },
+    });
     expect(errorOf(`@@ -1,999999999 +1,999999999 @@\n${' a\n'.repeat(100_000)}`)).toBe('hunkCount');
     expect(performance.now() - started).toBeLessThan(5000);
   });
@@ -428,6 +479,32 @@ describe('sides and wholeFile: both sides of a full-context patch (SPEC-CHG-01, 
         error: { code: 'invalidInput' },
       });
     }
+  });
+
+  it('needs proof that the hunks reach the end: a compact patch from line 1 is no whole file', () => {
+    // Lines 1–5 of a longer file, with context: alone it looks like a whole file of 5 lines.
+    const head = one('--- a\n+++ a\n@@ -1,5 +1,5 @@\n-l1\n+L1\n l2\n l3\n l4\n l5\n');
+    for (const of of [sidesOf, wholeFileOf]) {
+      expect(of(head, {})).toMatchObject({ ok: false, error: { code: 'notFullContext' } });
+      expect(of(head, { newLines: 8 })).toMatchObject({
+        ok: false,
+        error: { code: 'notFullContext' },
+      });
+      expect(of(head, { oldLines: 4 })).toMatchObject({
+        ok: false,
+        error: { code: 'notFullContext' },
+      });
+      expect(of(head, { oldLines: 5 }).ok).toBe(true);
+      expect(of(head, { newLines: 5 }).ok).toBe(true);
+      expect(of(head, { fullContext: true }).ok).toBe(true);
+    }
+    // The patch proves it itself: a /dev/null side, or a no-newline marker that ends a side.
+    expect(sidesOf(one('--- /dev/null\n+++ b\n@@ -0,0 +1 @@\n+a\n'), {}).ok).toBe(true);
+    expect(sidesOf(one('--- a\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n'), {}).ok).toBe(true);
+    expect(value(sidesOf(one(full(['-a', '+b', NO_NEWLINE])), {}))).toEqual({
+      before: 'a\n',
+      after: 'b',
+    });
   });
 
   it('lays out the whole file: numbers, removed lines at their place, the marker', () => {
@@ -682,10 +759,132 @@ describe('reverseApply: Discard takes the change back out (SPEC-CHG-05)', () => 
     });
   });
 
-  it('is bounded: a hostile file stops at maxWork, never hangs', () => {
-    const same = one(
-      full([...Array.from({ length: 3 }, () => ' a'), '-b', '+c', ' a', ' a', ' a']),
+  it('pins a hunk whose old last line has no line break to the end of the file', () => {
+    // Found at an offset, it would join "y" and "more" (review of #240, blocker 1).
+    const eof = one(full([' x', '-y', NO_NEWLINE, '+y', '+z']));
+    expect(reverseApply('top\nx\ny\nz\nmore\n', eof)).toMatchObject({
+      status: 'conflict',
+      reason: 'noMatch',
+    });
+    expect(applied(reverseApply('x\ny\nz\n', eof))).toBe('x\ny');
+    // Pinned by the missing line break alone, without context.
+    const body = [...numbered(10).map((line) => ` ${line}`), '-y', NO_NEWLINE, '+y', '+z'];
+    const deep = one(full(body));
+    expect(reverseApply(`${text(numbered(10))}y\nz\nmore\n`, deep, { context: 0 })).toMatchObject({
+      status: 'conflict',
+      reason: 'noMatch',
+    });
+    expect(applied(reverseApply(`${text(numbered(10))}y\nz\n`, deep, { context: 0 }))).toBe(
+      `${text(numbered(10))}y`,
     );
+  });
+
+  it('pins a hunk at the start or without trailing context to the start or end of the file', () => {
+    // The agent put X before the file; the user then changed the first "a": the same lines
+    // further down must not be taken for it (review of #240, blocker 2).
+    const before = ['a', 'b', 'c', 'd', 'e', 'f', 'X', 'a', 'b', 'c', 'g'];
+    const prepended = one(full(['+X', ...before.map((line) => ` ${line}`)]));
+    const edited = ['X', 'A', 'b', 'c', 'd', 'e', 'f', 'X', 'a', 'b', 'c', 'g'];
+    expect(reverseApply(text(edited), prepended)).toMatchObject({
+      status: 'conflict',
+      reason: 'noMatch',
+    });
+    expect(applied(reverseApply(text(['X', ...before]), prepended))).toBe(text(before));
+
+    // An added file the user wrote a line before or after.
+    const added = one(full(['+p', '+q']));
+    for (const current of ['user\np\nq\n', 'p\nq\nuser\n']) {
+      expect(reverseApply(current, added)).toMatchObject({ status: 'conflict', reason: 'noMatch' });
+    }
+
+    // A change at the first or the last line, then a line added before or after it.
+    const lines = numbered(20);
+    const first = one(full(replacing(lines, new Map([[0, 'FIRST']]))));
+    const last = one(full(replacing(lines, new Map([[19, 'LAST']]))));
+    const firstAfter = value(sides(first)).after;
+    const lastAfter = value(sides(last)).after;
+    expect(reverseApply(`new\n${firstAfter}`, first)).toMatchObject({ status: 'conflict' });
+    expect(reverseApply(`${lastAfter}new\n`, last)).toMatchObject({ status: 'conflict' });
+    // Lines added at the other end do not matter.
+    expect(applied(reverseApply(`${firstAfter}new\n`, first))).toBe(`${text(lines)}new\n`);
+    expect(applied(reverseApply(`new\n${lastAfter}`, last))).toBe(`new\n${text(lines)}`);
+  });
+
+  it('is ambiguous when a copy of the lines stands nearer than the moved original', () => {
+    // The file had the block "p q r NEW s t u" already; the agent made a second one out of
+    // "… OLD …"; then 6 lines came above. The first copy is now nearer to the hunk's place.
+    const block = (middle: string) => ['p', 'q', 'r', middle, 's', 't', 'u'];
+    const old = [
+      ...numbered(10, 'z'),
+      ...block('NEW'),
+      'w0',
+      'w1',
+      'w2',
+      ...block('OLD'),
+      ...numbered(4, 'end'),
+    ];
+    const twice = one(full(replacing(old, new Map([[23, 'NEW']]))));
+    const after = value(sides(twice)).after;
+    const current = `${text(numbered(6, 'ins'))}${after}`;
+    expect(reverseApply(current, twice)).toEqual({
+      status: 'conflict',
+      hunk: 0,
+      reason: 'ambiguous',
+    });
+    // At its place, the copy does not matter.
+    expect(applied(reverseApply(after, twice))).toBe(text(old));
+  });
+
+  it('takes back random edits with far lines added, or is a conflict (300 cases)', () => {
+    const next = random(240);
+    const alphabet = ['a', 'b', 'c', 'd', '', ' x'];
+    let appliedCount = 0;
+    for (let round = 0; round < 300; round++) {
+      const old = Array.from(
+        { length: 5 + Math.floor(next() * 60) },
+        () => alphabet[Math.floor(next() * alphabet.length)] ?? '',
+      );
+      const body: string[] = [];
+      for (const line of old) {
+        const roll = next();
+        if (roll < 0.05) body.push(`+ins${round}`);
+        if (roll < 0.85) body.push(` ${line}`);
+        else if (roll < 0.92) body.push(`-${line}`);
+        else body.push(`-${line}`, `+${line}!`);
+      }
+      const file = one(full(body));
+      // Tagged lines go into gaps with no change within 4 lines either side.
+      const changed = (index: number) => {
+        const line = body[index];
+        return line !== undefined && !line.startsWith(' ');
+      };
+      const gaps: number[] = [];
+      for (let gap = 0; gap <= body.length; gap++) {
+        let far = true;
+        for (let j = gap - 4; j <= gap + 3; j++) if (changed(j)) far = false;
+        if (far) gaps.push(gap);
+      }
+      const withTags = [...body];
+      const picked = gaps.filter(() => next() < 0.1).reverse();
+      for (const gap of picked) withTags.splice(gap, 0, ` TAG ${gap}`);
+      const tagged = one(full(withTags));
+      const expected = value(sides(tagged));
+      const result = reverseApply(expected.after, file);
+      if (result.status === 'applied') {
+        expect(result.text).toBe(expected.before);
+        appliedCount++;
+      } else {
+        expect(result.status).toBe('conflict');
+      }
+    }
+    // Most apply: a conflict is the rare case of a copy within reach.
+    expect(appliedCount).toBeGreaterThan(200);
+  });
+
+  it('is bounded: a hostile file stops at maxWork, never hangs', () => {
+    // Away from the start and the end of the file, so the hunk is searched for.
+    const pad = Array.from({ length: 10 }, () => ' q');
+    const same = one(full([...pad, ' a', ' a', ' a', '-b', '+c', ' a', ' a', ' a', ...pad]));
     const flood = 'a\n'.repeat(50_000);
     let started = performance.now();
     expect(reverseApply(flood, same)).toMatchObject({ status: 'conflict', reason: 'noMatch' });
@@ -696,7 +895,9 @@ describe('reverseApply: Discard takes the change back out (SPEC-CHG-05)', () => 
     expect(performance.now() - started).toBeLessThan(5000);
 
     const mega = 'x'.repeat(1024 * 1024);
-    const megaPatch = one(full([` ${mega}`, ` ${mega}`, ` ${mega}`, '-b', '+c', ` ${mega}`]));
+    const megaPatch = one(
+      full([...pad, ` ${mega}`, ` ${mega}`, ` ${mega}`, '-b', '+c', ` ${mega}`]),
+    );
     const megaFile = `${mega}\n`.repeat(30);
     started = performance.now();
     expect(reverseApply(megaFile, megaPatch).status).toBe('conflict');
@@ -903,6 +1104,54 @@ describe('classify: text, binary, too large, deleted, renamed (FR-CHG-18)', () =
       change('b.ts', 'modified', 'diff --git a/a.ts b/b.ts\nrename from a.ts\nrename to b.ts\n'),
     ]);
     expect(git).toMatchObject({ rename: { role: 'to', other: 'a.ts' }, textDiff: false });
+  });
+
+  it('bounds the parse by maxTextSizeKB, and keeps no patch of a too large change', () => {
+    expect(limitsForTextSize()).toEqual({ maxLength: 4 * 524_288 + 65_536, maxLines: 1_049_600 });
+    expect(limitsForTextSize(1)).toEqual({ maxLength: 4 * 1024 + 65_536, maxLines: 3072 });
+    expect(limitsForTextSize(10_240)).toEqual({
+      maxLength: DEFAULT_MAX_LENGTH,
+      maxLines: DEFAULT_MAX_LINES,
+    });
+    // Longer than the bound of 1 KB: too large without being parsed (not even malformed).
+    const long = `@@ -1 +1 @@\n${'garbage\n'.repeat(10_000)}`;
+    const [unparsed] = classes([change('a.txt', 'modified', long)], { maxTextSizeKB: 1 });
+    expect(unparsed).toEqual({
+      file: 'a.txt',
+      status: 'modified',
+      truncated: false,
+      textDiff: false,
+      content: 'tooLarge',
+    });
+    // Parsed, but a side is too large: the parsed patch is dropped.
+    const [side] = classes([change('b.txt', 'added', full([`+${'b'.repeat(2048)}`]))], {
+      maxTextSizeKB: 1,
+    });
+    expect(side).toMatchObject({ content: 'tooLarge' });
+    expect(side?.patch).toBeUndefined();
+  });
+
+  it('pairs renames among 400 equal-length contents of 100 K in linear time', () => {
+    const prefix = 'x'.repeat(100_000);
+    const changes: ReturnType<typeof change>[] = [];
+    for (let i = 0; i < 400; i++) {
+      const tag = String(i).padStart(6, '0');
+      // Every 40th added file is a rename of its deleted one; the rest differ in the last line.
+      const added = i % 40 === 0 ? `D${tag}` : `A${tag}`;
+      changes.push(
+        change(`d${i}`, 'deleted', `--- d\n+++ d\n@@ -1,2 +0,0 @@\n-${prefix}\n-D${tag}\n`),
+      );
+      changes.push(
+        change(`a${i}`, 'added', `--- a\n+++ a\n@@ -0,0 +1,2 @@\n+${prefix}\n+${added}\n`),
+      );
+    }
+    const started = performance.now();
+    const result = classes(changes);
+    expect(performance.now() - started).toBeLessThan(5000);
+    const renamed = result.filter((entry) => entry.rename?.role === 'to');
+    expect(renamed.map((entry) => [entry.file, entry.rename?.other])).toEqual(
+      Array.from({ length: 10 }, (_, k) => [`a${k * 40}`, `d${k * 40}`]),
+    );
   });
 
   it('never throws on entries of the wrong shape', () => {

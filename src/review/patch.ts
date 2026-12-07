@@ -12,10 +12,13 @@
 //
 // Strict: a hunk must hold exactly the lines its header counts; hunks come in order, do not overlap,
 // and their starts agree with the lines the hunks before them add and remove; a no-newline marker
-// is the last line of its side in the file. Anything else is a typed error, never a guess.
+// is the last line of its side in the file. Anything else is a typed error, never a guess. Lenient
+// only where every diff tool is: an empty line in a hunk is an empty context line, and old jsdiff's
+// `-1,0` start of a first hunk without old lines reads as `-0,0`. Quoted git paths stay quoted.
 //
 // Bounded: the text of a patch or of a file is at most `maxLength` UTF-16 units and `maxLines`
-// lines (checked before the text is split); the reverse apply searches at most `maxOffset` lines
+// lines (checked before the text is split; callers pass `limitsForTextSize`, the defaults are hard
+// ceilings); the reverse apply searches at most `maxOffset` lines
 // either side of a hunk's place and compares at most `maxWork` units in all. A hostile patch costs
 // time linear in its length, never more. No function of this module throws: an unexpected failure
 // is the error `internal`.
@@ -102,7 +105,10 @@ export interface PatchError {
 export type PatchResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PatchError };
 
-/** Bounds for the text of a patch or a file. */
+/**
+ * Bounds for the text of a patch or a file. Callers pass the bounds of `limitsForTextSize` (from
+ * `opencode.diff.maxTextSizeKB`); the defaults are hard ceilings that no option raises.
+ */
 export interface PatchLimits {
   /** At most this many UTF-16 units. */
   readonly maxLength?: number;
@@ -111,12 +117,13 @@ export interface PatchLimits {
 }
 
 /**
- * 32 Mi units: a full-context patch of a file at the largest `opencode.diff.maxTextSizeKB` (10 MB)
- * whose every line changed, with room to spare.
+ * The ceiling of `maxLength`, 32 Mi units: a full-context patch of a file at the largest
+ * `opencode.diff.maxTextSizeKB` (10 MB) whose every line changed. A patch this long costs some
+ * hundred MB of heap to parse and apply: callers pass the smaller bounds of `limitsForTextSize`.
  */
 export const DEFAULT_MAX_LENGTH = 32 * 1024 * 1024;
 
-/** Two million lines: the same file in lines of a few characters. */
+/** The ceiling of `maxLines`: two million lines. */
 export const DEFAULT_MAX_LINES = 2_000_000;
 
 /** The reverse apply looks this many lines up and down from a hunk's place. */
@@ -166,8 +173,31 @@ interface Limits {
 
 function limitsOf(limits: PatchLimits | undefined): Limits {
   return {
-    maxLength: positiveInteger(limits?.maxLength, DEFAULT_MAX_LENGTH),
-    maxLines: positiveInteger(limits?.maxLines, DEFAULT_MAX_LINES),
+    maxLength: Math.min(DEFAULT_MAX_LENGTH, positiveInteger(limits?.maxLength, DEFAULT_MAX_LENGTH)),
+    maxLines: Math.min(DEFAULT_MAX_LINES, positiveInteger(limits?.maxLines, DEFAULT_MAX_LINES)),
+  };
+}
+
+/** `opencode.diff.maxTextSizeKB` in bytes: clamped to 1–10,240 KB, 512 KB if it is no number. */
+function textSizeBytes(maxTextSizeKB: unknown): number {
+  const kb =
+    typeof maxTextSizeKB === 'number' && Number.isFinite(maxTextSizeKB)
+      ? Math.min(MAX_MAX_TEXT_SIZE_KB, Math.max(MIN_MAX_TEXT_SIZE_KB, Math.floor(maxTextSizeKB)))
+      : DEFAULT_MAX_TEXT_SIZE_KB;
+  return kb * 1024;
+}
+
+/**
+ * The bounds for the patches and files of text changes up to `maxTextSizeKB` (#227's setting): a
+ * patch of a file of N bytes is at most 4N units (both sides, a prefix per line, every line
+ * changed) and 2N lines, plus room for headers and markers. A longer patch is no text change
+ * `classify` shows; the host passes these bounds to `parsePatch` and `reverseApply` too.
+ */
+export function limitsForTextSize(maxTextSizeKB?: number): Required<PatchLimits> {
+  const bytes = textSizeBytes(maxTextSizeKB);
+  return {
+    maxLength: Math.min(DEFAULT_MAX_LENGTH, 4 * bytes + 64 * 1024),
+    maxLines: Math.min(DEFAULT_MAX_LINES, 2 * bytes + 1024),
   };
 }
 
@@ -237,6 +267,8 @@ const SEPARATOR = /^={3,}\r?$/;
 const GIT_IGNORED =
   /^(?:old mode|new mode|similarity index|dissimilarity index|index|copy from|copy to) /;
 const BINARY_FILES = /^Binary files .* differ\r?$/s;
+/** A line of git's binary data: a block header, a base85 line (no blank in it), or a blank line. */
+const BINARY_DATA = /^(?:(?:literal|delta) \d+|[A-Za-z][0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]*)?\r?$/;
 
 interface Draft {
   git: boolean;
@@ -247,7 +279,7 @@ interface Draft {
   renameFrom?: string;
   renameTo?: string;
   binary: boolean;
-  /** In git's binary data: every line up to the next `diff --git` belongs to it. */
+  /** In git's binary data: its `literal`/`delta` lines, base85 lines and blank lines. */
   binaryData: boolean;
   sawHeader: boolean;
   hunks: Hunk[];
@@ -374,8 +406,10 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
         afterContent = false;
         continue;
       }
+      // An empty line is an empty context line whose blank was stripped (as git, GNU patch and
+      // jsdiff read it), while both sides still have lines to come.
       const kind: LineKind | undefined =
-        prefix === ' '
+        prefix === ' ' || (line === '' && hunk.remOld > 0 && hunk.remNew > 0)
           ? 'context'
           : prefix === '-'
             ? 'removed'
@@ -404,8 +438,11 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
       continue;
     }
 
-    // Git's binary data, up to the next file.
-    if (draft?.binaryData === true && !line.startsWith('diff --git ')) continue;
+    // Git's binary data, up to the first line that is none (the next file's header).
+    if (draft?.binaryData === true) {
+      if (BINARY_DATA.test(line)) continue;
+      draft.binaryData = false;
+    }
 
     if (line.startsWith('\\')) {
       if (hunk === undefined || draft === undefined) {
@@ -531,10 +568,16 @@ function openHunk(draft: Draft, line: string, no: number): PatchResult<OpenHunk>
   if (draft.oldEof || draft.newEof) {
     return fail('noNewlineMisplaced', 'a hunk after the last line of a side', no);
   }
-  const oldStart = Number(match[1]);
+  let oldStart = Number(match[1]);
   const oldLines = match[2] === undefined ? 1 : Number(match[2]);
-  const newStart = Number(match[3]);
+  let newStart = Number(match[3]);
   const newLines = match[4] === undefined ? 1 : Number(match[4]);
+  // Old jsdiff wrote `-1,0` (`+1,0`) for a first hunk without old (new) lines, where git and
+  // jsdiff today write `-0,0`: read as the start of the file.
+  if (draft.hunks.length === 0) {
+    if (oldLines === 0 && oldStart === 1 && startIndex(newStart, newLines) === 0) oldStart = 0;
+    if (newLines === 0 && newStart === 1 && startIndex(oldStart, oldLines) === 0) newStart = 0;
+  }
   if (oldLines === 0 && newLines === 0) return fail('badHunkHeader', 'a hunk of no lines', no);
   if ((oldLines > 0 && oldStart === 0) || (newLines > 0 && newStart === 0)) {
     return fail('badHunkHeader', 'line 0 with lines in it', no);
@@ -593,11 +636,29 @@ function markNoNewline(
 // ---------------------------------------------------------------------------------------------
 // sides and wholeFile
 
-/** Whether the hunks cover both sides from the first line on, without gaps. */
-function coversFromStart(file: FilePatch): PatchResult<true> {
+/**
+ * What the caller knows about how much of the file a patch holds. A patch cannot show whether lines
+ * follow its last hunk, so `sides` and `wholeFile` need one of these, unless the patch proves it
+ * itself (a `/dev/null` side, or a no-newline marker that ends a side).
+ */
+export interface Coverage {
+  /**
+   * The caller fetched the patch with full context (OpenCode's diff without `context`, #225) and
+   * OpenCode did not cut it (`more`); or the file was added or deleted, so every line is in it.
+   */
+  readonly fullContext?: true;
+  /** The number of lines of the file before or after (a last line without line break counts). */
+  readonly oldLines?: number;
+  readonly newLines?: number;
+}
+
+/** Whether the hunks hold the whole file: from the first line on, without gaps, to the end. */
+function coversWhole(file: FilePatch, coverage: Coverage | undefined): PatchResult<true> {
   if (file.binary) return fail('binary', 'a binary patch has no lines');
   let oldAt = 0;
   let newAt = 0;
+  let oldEnds = false;
+  let newEnds = false;
   for (const hunk of file.hunks) {
     if (
       startIndex(hunk.oldStart, hunk.oldLines) !== oldAt ||
@@ -607,6 +668,29 @@ function coversFromStart(file: FilePatch): PatchResult<true> {
     }
     oldAt += hunk.oldLines;
     newAt += hunk.newLines;
+    for (const line of hunk.lines) {
+      if (line.noNewline && onOld(line)) oldEnds = true;
+      if (line.noNewline && onNew(line)) newEnds = true;
+    }
+  }
+  if (coverage?.oldLines !== undefined && coverage.oldLines !== oldAt) {
+    return fail('notFullContext', 'the hunks hold another number of old lines than the file');
+  }
+  if (coverage?.newLines !== undefined && coverage.newLines !== newAt) {
+    return fail('notFullContext', 'the hunks hold another number of new lines than the file');
+  }
+  // Lines after the last hunk would be unchanged, so on both sides: the end of one side is the end
+  // of the other.
+  const reachesEnd =
+    coverage?.fullContext === true ||
+    coverage?.oldLines !== undefined ||
+    coverage?.newLines !== undefined ||
+    file.isNew ||
+    file.isDeleted ||
+    oldEnds ||
+    newEnds;
+  if (!reachesEnd) {
+    return fail('notFullContext', 'nothing shows that the hunks reach the end of the file');
   }
   return ok(true);
 }
@@ -619,13 +703,14 @@ export interface Sides {
 
 /**
  * The file before and after the change, from a full-context patch (one that holds every line;
- * SPEC-CHG-01). A patch with a gap is `notFullContext`. Lines after the last hunk cannot be seen:
- * the caller asks OpenCode for the full patch (and checks `more`, #225).
+ * SPEC-CHG-01). A patch with a gap, or one that nothing (`coverage`, a `/dev/null` side, a
+ * no-newline marker) shows to reach the end of the file, is `notFullContext`: a compact patch that
+ * starts at line 1 would otherwise give a cut file.
  */
-export function sides(file: FilePatch): PatchResult<Sides> {
+export function sides(file: FilePatch, coverage: Coverage): PatchResult<Sides> {
   try {
     if (!isFilePatch(file)) return fail('invalidInput', 'not a parsed file patch');
-    const full = coversFromStart(file);
+    const full = coversWhole(file, coverage);
     if (!full.ok) return full;
     const before: string[] = [];
     const after: string[] = [];
@@ -652,12 +737,13 @@ export interface WholeLine {
 
 /**
  * The whole-file view (SPEC-CHG-03): every line of the new file, added ones tagged, and the removed
- * lines at their place (before the lines that replace them). Needs a full-context patch.
+ * lines at their place (before the lines that replace them). Needs a full-context patch, as
+ * `sides` does.
  */
-export function wholeFile(file: FilePatch): PatchResult<WholeLine[]> {
+export function wholeFile(file: FilePatch, coverage: Coverage): PatchResult<WholeLine[]> {
   try {
     if (!isFilePatch(file)) return fail('invalidInput', 'not a parsed file patch');
-    const full = coversFromStart(file);
+    const full = coversWhole(file, coverage);
     if (!full.ok) return full;
     const rows: WholeLine[] = [];
     let oldLine = 0;
@@ -687,7 +773,8 @@ export function wholeFile(file: FilePatch): PatchResult<WholeLine[]> {
  * The compact diff (SPEC-CHG-03): only the changed lines, with `context` lines of context around
  * each run of changes; runs closer than twice the context share a hunk, as in `diff -U`. Hunks that
  * touch (as the parts of a full-context patch do) are read as one. A hunk without changes is
- * dropped. The `section` of the new hunks is empty.
+ * dropped. The `section` of the new hunks is empty. Takes the hunks of `parsePatch` only: their
+ * order, starts and counts are not checked again here (nor in `reverseApply`).
  */
 export function compact(
   hunks: readonly Hunk[],
@@ -808,7 +895,7 @@ export interface ApplyOptions extends PatchLimits {
 export type ConflictReason =
   /** Its lines are not in the file, at its place or within the offset searched. */
   | 'noMatch'
-  /** They are there twice at the same distance from its place. */
+  /** Not at its place, and found twice within the offset searched. */
   | 'ambiguous'
   /** The search compared `maxWork` units before it found them. */
   | 'searchLimit';
@@ -824,9 +911,12 @@ export type ApplyResult =
  * Takes a change back out of the current file (Discard, SPEC-CHG-05). The patch is first cut to a
  * compact one (`context`), so changes elsewhere in the file do not stand in the way. Each hunk's
  * new lines (context and added) must stand in the file exactly as they are, line breaks included:
- * first at the hunk's place (moved by how far the hunks before it were found), then at most
- * `maxOffset` lines up or down, the nearest first; found twice at the same distance is a conflict.
- * No fuzz: a context line is never ignored. A hunk without new lines has nothing to be found by:
+ * first at the hunk's place (moved by how far the hunks before it were found), else anywhere at
+ * most `maxOffset` lines up or down, where a second match is an `ambiguous` conflict. A hunk at the
+ * start of the file, one without trailing context, and one whose restored last line has no line
+ * break are pinned to the start or the end of the file (as git's `apply`; with a `context` above
+ * 0, which assumes the patch had context too). No fuzz: a context line is never ignored. Takes the
+ * file patches of `parsePatch` only. A hunk without new lines has nothing to be found by:
  * it applies only where the change emptied the whole file and the file is still empty (a deleted
  * file reads as empty); anywhere else it is a conflict. A deleted file (`+++ /dev/null`) needs an
  * empty current file.
@@ -867,7 +957,8 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
       ? options.maxOffset
       : DEFAULT_MAX_OFFSET;
   const maxWork = positiveInteger(options?.maxWork, DEFAULT_MAX_WORK);
-  const compacted = compact(file.hunks, options?.context ?? COMPACT_CONTEXT);
+  const context = options?.context ?? COMPACT_CONTEXT;
+  const compacted = compact(file.hunks, context);
   if (!compacted.ok) return { status: 'error', error: compacted.error };
   const hunks = compacted.value;
 
@@ -906,28 +997,50 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
     }
     const place = startIndex(hunk.newStart, hunk.newLines);
     const expected = place + shift;
+    const conflict = (reason: ConflictReason): ApplyResult => ({
+      status: 'conflict',
+      hunk: index,
+      reason,
+    });
     let found: number | undefined;
     if (wanted.length === 0) {
       // Nothing to find it by: only the change that emptied the whole file goes back (into an
       // empty file). A hunk that only removed lines has context unless the patch had none.
       if (hunks.length === 1 && place === 0 && lines.length === 0) found = 0;
     } else {
-      const exact = matchAt(wanted, expected, copied);
-      if (exact === 'limit') return { status: 'conflict', hunk: index, reason: 'searchLimit' };
-      if (exact === 'yes') found = expected;
-      for (let distance = 1; found === undefined && distance <= maxOffset; distance++) {
-        const up = expected - distance;
-        const down = expected + distance;
-        if (up < copied && down + wanted.length > lines.length) break;
-        const above = matchAt(wanted, up, copied);
-        if (above === 'limit') return { status: 'conflict', hunk: index, reason: 'searchLimit' };
-        const below = matchAt(wanted, down, copied);
-        if (below === 'limit') return { status: 'conflict', hunk: index, reason: 'searchLimit' };
-        if (above === 'yes' && below === 'yes') {
-          return { status: 'conflict', hunk: index, reason: 'ambiguous' };
+      // Pinned to the start or the end of the file (git's match_beginning and match_end): a hunk
+      // that begins at the first line, one without trailing context (with context, a diff only
+      // leaves it out at the end of the file), and one whose restored last line has no line break.
+      let trailing = 0;
+      for (let j = hunk.lines.length - 1; j >= 0 && hunk.lines[j]?.kind === 'context'; j--) {
+        trailing++;
+      }
+      const pinStart = context > 0 && place === 0;
+      const pinEnd = (context > 0 && trailing === 0) || restored.at(-1)?.endsWith('\n') === false;
+      if (pinStart || pinEnd) {
+        const at = pinEnd ? lines.length - wanted.length : 0;
+        const match = pinStart && at !== 0 ? 'no' : matchAt(wanted, at, copied);
+        if (match === 'limit') return conflict('searchLimit');
+        if (match === 'yes') found = at;
+      } else {
+        const exact = matchAt(wanted, expected, copied);
+        if (exact === 'limit') return conflict('searchLimit');
+        if (exact === 'yes') found = expected;
+        // Away from its place, the whole window is searched: a second match is a conflict, so a
+        // nearer copy of the lines never wins over the moved original.
+        for (let distance = 1; exact !== 'yes' && distance <= maxOffset; distance++) {
+          const up = expected - distance;
+          const down = expected + distance;
+          if (up < copied && down + wanted.length > lines.length) break;
+          for (const at of [up, down]) {
+            const match = matchAt(wanted, at, copied);
+            if (match === 'limit') return conflict('searchLimit');
+            if (match === 'yes') {
+              if (found !== undefined) return conflict('ambiguous');
+              found = at;
+            }
+          }
         }
-        if (above === 'yes') found = up;
-        else if (below === 'yes') found = down;
       }
     }
     if (found === undefined) return { status: 'conflict', hunk: index, reason: 'noMatch' };
@@ -1017,7 +1130,10 @@ export interface Classification {
   readonly truncated: boolean;
   /** A text diff is shown: text content, not deleted, not part of a rename. */
   readonly textDiff: boolean;
-  /** The parsed patch, when it parsed to one file (no hunks for an empty patch). */
+  /**
+   * The parsed patch, when it parsed to one file (no hunks for an empty patch); not for `tooLarge`,
+   * so that nothing keeps a large patch in memory.
+   */
   readonly patch?: FilePatch;
   /** Why it is `malformed`. */
   readonly error?: PatchError;
@@ -1036,21 +1152,24 @@ function sidePrefix(file: FilePatch, side: (line: PatchLine) => boolean): string
   return text;
 }
 
-function maxTextBytes(options: ClassifyOptions | undefined): number {
-  const value = options?.maxTextSizeKB;
-  const kb =
-    typeof value === 'number' && Number.isFinite(value)
-      ? Math.min(MAX_MAX_TEXT_SIZE_KB, Math.max(MIN_MAX_TEXT_SIZE_KB, Math.floor(value)))
-      : DEFAULT_MAX_TEXT_SIZE_KB;
-  return kb * 1024;
+/** A 32-bit FNV-1a hash of a text's UTF-16 units. */
+function fnv1a(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
 }
 
 /**
  * Classifies the changes of one turn or task (FR-CHG-18): text, binary, too large or malformed;
  * truncated; and the rename pairs among them (OpenCode lists a rename as a deleted and an added
- * file: paired when the deleted file's content equals the added one's, both non-empty and read
- * from full-context patches, in the order given). The binary test reads the first 8 KB of each
- * side as the patch has it, which is the file's start for a full-context patch.
+ * file: paired when the deleted file's content equals the added one's, both non-empty and not cut
+ * by `more`, in the order given). The binary test reads the first 8 KB of each side as the patch
+ * has it, which is the file's start for a full-context patch. Patches are parsed within the bounds
+ * of `limitsForTextSize(maxTextSizeKB)` (and the `maxLength`/`maxLines` given, if smaller): a longer
+ * one is `tooLarge` without being parsed.
  */
 export function classify(
   changes: readonly ChangeInput[],
@@ -1059,48 +1178,74 @@ export function classify(
   try {
     const list: unknown = changes;
     if (!Array.isArray(list)) return fail('invalidInput', 'the changes are not a list');
-    const limits = limitsOf(options);
-    const limit = maxTextBytes(options);
+    const given = limitsOf(options);
+    const derived = limitsForTextSize(options?.maxTextSizeKB);
+    const limits: Limits = {
+      maxLength: Math.min(given.maxLength, derived.maxLength),
+      maxLines: Math.min(given.maxLines, derived.maxLines),
+    };
+    const limit = textSizeBytes(options?.maxTextSizeKB);
     type Mutable = { -readonly [K in keyof Classification]: Classification[K] };
     const results: Mutable[] = [];
     for (const change of changes) results.push(classifyOne(change, limits, limit));
-
-    // Rename pairs: deleted content → the deleted files with it, in order.
-    const deleted = new Map<string, number[]>();
-    const contents = results.map((result) => {
-      if (
-        result.status === 'modified' ||
-        result.content !== 'text' ||
-        result.patch === undefined ||
-        result.rename !== undefined
-      ) {
-        return undefined;
-      }
-      const both = sides(result.patch);
-      return both.ok ? both.value : undefined;
-    });
-    results.forEach((result, index) => {
-      const content = contents[index];
-      if (result.status !== 'deleted' || content === undefined || content.before === '') return;
-      const queue = deleted.get(content.before);
-      if (queue === undefined) deleted.set(content.before, [index]);
-      else queue.push(index);
-    });
-    results.forEach((result, index) => {
-      const content = contents[index];
-      if (result.status !== 'added' || content === undefined || content.after === '') return;
-      const from = deleted.get(content.after)?.shift();
-      const source = from === undefined ? undefined : results[from];
-      if (source === undefined) return;
-      source.rename = { role: 'from', other: result.file };
-      source.textDiff = false;
-      result.rename = { role: 'to', other: source.file };
-      result.textDiff = false;
-    });
+    pairRenames(results);
     return ok(results);
   } catch (error) {
     return internal(error);
   }
+}
+
+/**
+ * Marks the rename pairs among `results`. Contents are keyed by length and hash (a JavaScript map
+ * hashes a long string by its length only, so equal-length contents would make it quadratic) and
+ * compared in full on a hit.
+ */
+function pairRenames(
+  results: { -readonly [K in keyof Classification]: Classification[K] }[],
+): void {
+  /** The content of an added or deleted text file: an added or deleted file's patch holds it all. */
+  const contentOf = (result: Classification): string | undefined => {
+    if (
+      result.status === 'modified' ||
+      result.content !== 'text' ||
+      result.truncated ||
+      result.patch === undefined ||
+      result.rename !== undefined
+    ) {
+      return undefined;
+    }
+    const both = sides(result.patch, { fullContext: true });
+    if (!both.ok) return undefined;
+    const content = result.status === 'deleted' ? both.value.before : both.value.after;
+    return content === '' ? undefined : content;
+  };
+  const contents = results.map(contentOf);
+  const keyOf = (content: string) => `${String(content.length)}:${String(fnv1a(content))}`;
+  /** Deleted files by the key of their content, in order. */
+  const deleted = new Map<string, number[]>();
+  results.forEach((result, index) => {
+    const content = contents[index];
+    if (result.status !== 'deleted' || content === undefined) return;
+    const key = keyOf(content);
+    const queue = deleted.get(key);
+    if (queue === undefined) deleted.set(key, [index]);
+    else queue.push(index);
+  });
+  results.forEach((result, index) => {
+    const content = contents[index];
+    if (result.status !== 'added' || content === undefined) return;
+    const queue = deleted.get(keyOf(content));
+    if (queue === undefined) return;
+    const at = queue.findIndex((candidate) => contents[candidate] === content);
+    if (at === -1) return;
+    const [from] = queue.splice(at, 1);
+    const source = from === undefined ? undefined : results[from];
+    if (source === undefined) return;
+    source.rename = { role: 'from', other: result.file };
+    source.textDiff = false;
+    result.rename = { role: 'to', other: source.file };
+    result.textDiff = false;
+  });
 }
 
 function classifyOne(
@@ -1139,17 +1284,19 @@ function classifyOne(
         ? { role: 'from' as const, other: patch.renameTo }
         : { role: 'to' as const, other: patch.renameFrom }
       : undefined;
-  const withPatch = rename === undefined ? { ...base, patch } : { ...base, patch, rename };
+  const named = rename === undefined ? base : { ...base, rename };
   if (patch.binary || isBinary(sidePrefix(patch, onOld)) || isBinary(sidePrefix(patch, onNew))) {
-    return { ...withPatch, content: 'binary' };
+    return { ...named, patch, content: 'binary' };
   }
   const tooLarge =
     (typeof change.sizeBytes === 'number' && change.sizeBytes > limit) ||
     sideSize(patch, onOld, limit) > limit ||
     sideSize(patch, onNew, limit) > limit;
-  if (tooLarge) return { ...withPatch, content: 'tooLarge' };
+  // Without the parsed patch: nothing keeps it in memory for a change that shows no diff.
+  if (tooLarge) return { ...named, content: 'tooLarge' };
   return {
-    ...withPatch,
+    ...named,
+    patch,
     content: 'text',
     textDiff: status !== 'deleted' && rename === undefined,
   };
