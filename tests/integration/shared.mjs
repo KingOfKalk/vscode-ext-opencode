@@ -73,8 +73,29 @@ export const PROMPTS = {
 export const HANGING = 'Integration prompt C: work until VS Code closes.';
 
 /**
+ * The files of the workspace, a Git repository (OpenCode's snapshots need one), for SPEC-CHG-08:
+ * the agent writes both while `saved` is open without and `dirty` with unsaved changes.
+ */
+export const EDITED = {
+  saved: {
+    name: 'saved.ts',
+    before: 'export const saved = 0;\n',
+    after: 'export const saved = 1;\n',
+  },
+  dirty: {
+    name: 'dirty.ts',
+    before: 'export const dirty = 0;\n',
+    after: 'export const dirty = 1;\n',
+  },
+};
+
+/** The prompt whose answer writes the files of `EDITED` (SPEC-CHG-08 AC-1, AC-2). */
+export const EDIT = 'Integration prompt D: write the two files.';
+
+/**
  * The turn log of the mock LLM, written as JSON by mock.ts. `finished`: the answer went out to
- * its end; `aborted`: the client closed the connection before; `hanging`: a turn of `HANGING`.
- * @typedef {{ title: boolean, prompts: ('a' | 'b')[], hanging: boolean, aborted: boolean, finished: boolean }} MockTurn
+ * its end; `aborted`: the client closed the connection before; `hanging`: a turn of `HANGING`;
+ * `edit`: a turn of `EDIT`.
+ * @typedef {{ title: boolean, prompts: ('a' | 'b')[], hanging: boolean, edit: boolean, aborted: boolean, finished: boolean }} MockTurn
  * @typedef {{ turns: MockTurn[], released: boolean }} MockLog
  */

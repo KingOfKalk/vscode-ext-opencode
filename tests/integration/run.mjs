@@ -9,6 +9,7 @@
 // one. `--report` writes a JSON report for ci-summary.mjs.
 import { build } from 'esbuild';
 import dgram from 'node:dgram';
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -46,7 +47,7 @@ import {
   readOwnLog,
   withoutCredentials,
 } from './results.mjs';
-import { CANARIES, FILES, OPENCODE_VERSION, PHASES, TAGGED_CANARIES } from './shared.mjs';
+import { CANARIES, EDITED, FILES, OPENCODE_VERSION, PHASES, TAGGED_CANARIES } from './shared.mjs';
 
 /** @typedef {import('../smoke/results.mjs').CheckResult} CheckResult */
 /** @typedef {import('../smoke/results.mjs').Stage} Stage */
@@ -97,6 +98,30 @@ function runVscode(command, args, env) {
       resolve({ ending: signal ?? `exit ${String(code)}`, output });
     });
   });
+}
+
+/**
+ * Makes the workspace a Git repository with the files of `EDITED`, committed: OpenCode's snapshots
+ * need one, and without them no step names the files it changed (SPEC-CHG-08). No user or system
+ * Git config is read.
+ * @param {string} workspace
+ */
+function repository(workspace) {
+  for (const { name, before } of Object.values(EDITED))
+    writeFileSync(join(workspace, name), before);
+  const git = (/** @type {string[]} */ ...args) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Integration', '-c', 'user.email=integration@example.invalid', ...args],
+      {
+        cwd: workspace,
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+        stdio: 'ignore',
+      },
+    );
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-qm', 'init');
 }
 
 /**
@@ -290,8 +315,11 @@ async function main() {
   const home = join(dir, 'home');
   const workspace = join(dir, 'workspace');
   for (const folder of [extensions, home, workspace]) mkdirSync(folder);
+  repository(workspace);
   mkdirSync(join(profile, 'User'), { recursive: true });
-  const settings = { ...QUIET_SETTINGS, 'opencode.binaryPath': opencode };
+  // The workspace is a Git repository for OpenCode's snapshots (SPEC-CHG-08); the Git extension
+  // of VS Code stays off, as it was in a folder without one.
+  const settings = { ...QUIET_SETTINGS, 'git.enabled': false, 'opencode.binaryPath': opencode };
   writeFileSync(join(profile, 'User', 'settings.json'), JSON.stringify(settings));
   // Nothing of OpenCode's own variables or of real providers' credentials gets in.
   const isolated = withoutCredentials(cleanEnv(home));

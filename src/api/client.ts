@@ -677,6 +677,27 @@ export class ApiClient {
     );
     return isRecord(item) ? item : undefined;
   }
+
+  /**
+   * `[EXPERIMENTAL]` `POST /api/experimental/fs/watch?location[directory]=…` `{path}` (204,
+   * SPEC-CHG-08): OpenCode sends `filesystem.changed` for that file for 24 hours; watching it again
+   * resets the expiry (2.4.1–2.4.3, `probes-review` P10). `path` is relative to `directory`. Never
+   * retried. The path is user content: the API log names the route only.
+   */
+  async watchFile(directory: string, path: string): Promise<void> {
+    await this.request('POST', '/api/experimental/fs/watch', {
+      query: { 'location[directory]': directory },
+      body: { path },
+    });
+  }
+
+  /** `[EXPERIMENTAL]` `DELETE /api/experimental/fs/watch?location[directory]=…` `{path}`: ends a `watchFile`. */
+  async unwatchFile(directory: string, path: string): Promise<void> {
+    await this.request('DELETE', '/api/experimental/fs/watch', {
+      query: { 'location[directory]': directory },
+      body: { path },
+    });
+  }
 }
 
 /** The `data` of a response body. */
