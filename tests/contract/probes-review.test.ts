@@ -496,8 +496,8 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
 
     // AC-1 of SPEC-CHG-03: 3 lines of context, the removed and the added line, 3 lines: 8 lines.
     const three = await patches('?context=3');
-    expect(hunks(three['big.txt']!)).toEqual(['@@ -197,7 +197,7 @@ line 196']);
-    expect(body(three['big.txt']!)).toEqual([
+    expect(hunks(three['big.txt'])).toEqual(['@@ -197,7 +197,7 @@ line 196']);
+    expect(body(three['big.txt'])).toEqual([
       ' line 197',
       ' line 198',
       ' line 199',
@@ -508,25 +508,25 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       ' line 203',
     ]);
     // At the file's start fewer lines.
-    expect(hunks(three['edge.txt']!)).toEqual(['@@ -1,4 +1,4 @@']);
-    expect(body(three['edge.txt']!)).toHaveLength(5);
+    expect(hunks(three['edge.txt'])).toEqual(['@@ -1,4 +1,4 @@']);
+    expect(body(three['edge.txt'])).toHaveLength(5);
     const one = await patches('?context=1');
-    expect(body(one['big.txt']!)).toEqual([' line 199', '-line 200', '+LINE 200', ' line 201']);
+    expect(body(one['big.txt'])).toEqual([' line 199', '-line 200', '+LINE 200', ' line 201']);
     const zero = await patches('?context=0');
-    expect(body(zero['big.txt']!)).toEqual(['-line 200', '+LINE 200']);
-    expect(hunks(zero['big.txt']!)[0]).toMatch(/^@@ -200 \+200 @@/);
+    expect(body(zero['big.txt'])).toEqual(['-line 200', '+LINE 200']);
+    expect(hunks(zero['big.txt'])[0]).toMatch(/^@@ -200 \+200 @@/);
 
     // No `context`: the whole file in one hunk; 100000 is the same.
     const full = await patches('');
-    expect(hunks(full['big.txt']!)).toEqual(['@@ -1,400 +1,400 @@']);
-    expect(body(full['big.txt']!)).toHaveLength(401);
+    expect(hunks(full['big.txt'])).toEqual(['@@ -1,400 +1,400 @@']);
+    expect(body(full['big.txt'])).toHaveLength(401);
     expect(await patches('?context=100000')).toEqual(full);
     const head = git(sandbox.work, 'show', 'HEAD:big.txt');
-    expect(sides(full['big.txt']!)).toEqual({
+    expect(sides(full['big.txt'])).toEqual({
       before: head,
       after: readFileSync(join(sandbox.work, 'big.txt'), 'utf8'),
     });
-    expect(sides(full['edge.txt']!).before).toBe(edge);
+    expect(sides(full['edge.txt']).before).toBe(edge);
 
     for (const value of ['full', 'all', 'abc', '1.5']) {
       const result = await diffOf(instance, id, `?context=${value}`);
@@ -1224,7 +1224,12 @@ describe.each(TARGETS)('OpenCode $version', ({ binary }) => {
       messageID: user,
       files: true,
     });
-    expect(staged.body.data.files.map((entry: any) => [entry.file, entry.status])).toEqual([
+    expect(
+      (staged.body.data.files as { file: string; status: string }[]).map((entry) => [
+        entry.file,
+        entry.status,
+      ]),
+    ).toEqual([
       ['pkg/exact.txt', 'deleted'],
       ['pkg/link.txt', 'deleted'],
       ['pkg/p.txt', 'modified'],
