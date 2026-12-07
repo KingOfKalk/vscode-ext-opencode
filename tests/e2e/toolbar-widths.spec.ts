@@ -5,6 +5,13 @@
 // way first (what does not fit is left out whole), then the approval mode, the review mode and the
 // grants give way to their icon, and the agent and the model keep their names; at 480 px and less
 // the narrow layout shows icons only.
+//
+// Two text variants run: the fonts as they are (spacing 0), and a wide one (spacing 1: 1 px of letter
+// spacing). The wide variant stands in for the wider x64 fonts of CI when the machine has the narrow
+// arm64 fonts (the spark, local runs on arm64). It runs only there: a measured probe at the start of
+// each wide case (`WIDE_FONT_LIMIT`) skips it where the fonts are already wide, because 1 px on top of
+// x64 fonts is about 30 % wider than any real font (CI run 47896678590) and the normal cases there test
+// the real wide fonts. Both case lists stay; a skipped case shows as skipped in the report.
 import { expect, test } from '@playwright/test';
 import { chatStrings } from '../../src/chat/strings';
 import {
@@ -38,6 +45,13 @@ const GRANTS = [0, 12] as const;
  * against 79 px). The layout must not depend on the metrics of one platform.
  */
 const SPACINGS = [0, 1] as const;
+/**
+ * The width in px of `PROBE_TEXT` in the toolbar font above which the fonts count as wide and the wide
+ * variant is skipped. Measured: 88 px on arm64 (the spark); the x64 fonts of CI are about 16 % wider
+ * (about 102 px, from 79 px against 93 px in the picker font), so the limit lies between them.
+ */
+const WIDE_FONT_LIMIT = 96;
+const PROBE_TEXT = 'Wie konfiguriert';
 
 test.describe('the toolbar with every control fits in every width (#229)', () => {
   for (const language of LANGUAGES) {
@@ -50,11 +64,6 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
             }) => {
               await page.setViewportSize({ width, height: 600 });
               const chat = await openChat(page, DARK_MODERN);
-              if (spacing > 0) {
-                await page.addStyleTag({
-                  content: `* { letter-spacing: ${String(spacing)}px !important; }`,
-                });
-              }
               const working =
                 state === 'idle'
                   ? {}
@@ -70,6 +79,25 @@ test.describe('the toolbar with every control fits in every width (#229)', () =>
               );
               const toolbar = page.locator('[data-oc-id="chat.input-toolbar"]');
               await expect(toolbar).toBeVisible();
+              if (spacing > 0) {
+                // The probe sits in the toolbar, so it has the toolbar's font; measured before the spacing.
+                const probe = await toolbar.evaluate((tool, text) => {
+                  const span = document.createElement('span');
+                  span.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+                  span.textContent = text;
+                  tool.append(span);
+                  const probed = span.getBoundingClientRect().width;
+                  span.remove();
+                  return probed;
+                }, PROBE_TEXT);
+                test.skip(
+                  probe > WIDE_FONT_LIMIT,
+                  `the fonts here are already wide (probe ${String(Math.round(probe))} px)`,
+                );
+                await page.addStyleTag({
+                  content: `* { letter-spacing: ${String(spacing)}px !important; }`,
+                });
+              }
               await expect(page.locator('[data-oc-id="chat.review-picker"]')).toBeVisible();
               await expectToolbarFits(page);
               if (state === 'working') await expectStopAtRightEnd(page);
