@@ -971,13 +971,15 @@ export interface ViewSession {
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**
-   * The session itself works (server status `busy` or `retry`): Stop replaces Send, and Retry
-   * waits (SPEC-CHAT-05, -07). Never set means idle.
+   * The session itself works (server status `busy` or `retry`): Queue stands in place of Send,
+   * Stop is at the right end of the toolbar, and Retry waits (SPEC-CHAT-05, -07). Never set means
+   * idle.
    */
   busy?: true;
   /**
    * How many of its subagent sessions work (server status `busy` or `retry`), at any depth. While
-   * only they work, Send stays and the activity row offers Stop (SPEC-CHAT-07). Never set means 0.
+   * only they work, Send stays, the activity row says so, and Stop is at the right end of the
+   * toolbar as always (SPEC-CHAT-07, issue 219). Never set means 0.
    */
   subagents?: number;
   /**
@@ -2103,7 +2105,7 @@ export const WEBVIEW_ACTIONS = {
   /** Stops the session and its running subagents (SPEC-CHAT-07, SPEC-SUB-05). */
   cancel: {
     command: COMMANDS.chatCancel,
-    elements: ['chat.stop', 'chat.activity-stop'],
+    elements: ['chat.stop'],
     needsSession: true,
   },
   /** Sends the user message of a failed answer again (SPEC-CHAT-16). */
