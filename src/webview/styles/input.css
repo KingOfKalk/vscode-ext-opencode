@@ -27,9 +27,9 @@
 }
 
 /*
- * "Working: …" with a running dot while the session or a subagent works; Stop at its end while
- * only subagents work. The dot on the edge column, where the timeline's dots are, the text on the
- * text column, Stop ending on the right text column.
+ * "Working: …" with a running dot while the session or a subagent works (Stop is in the input
+ * toolbar, #219). The dot on the edge column, where the timeline's dots are, the text on the
+ * text column, ending on the right text column.
  */
 .oc-activity {
   display: flex;
@@ -220,10 +220,10 @@
 }
 
 /*
- * Queue and Stop of the toolbar: their icon and their text; the narrow layout shows the icon only,
- * with less padding (tokens.css).
+ * Send, Queue and Stop of the toolbar: their icon and their text; the narrow layout shows the icon
+ * only, with less padding (tokens.css).
  */
-.oc-input-toolbar > :is(.oc-queue-button, .oc-stop-button) {
+.oc-input-toolbar > :is(.oc-toolbar-button, .oc-stop-button) {
   --oc-button-padding-inline: var(--oc-toolbar-button-padding-inline);
 
   & > .oc-toolbar-label {
@@ -231,7 +231,7 @@
   }
 }
 
-.oc-queue-button {
+.oc-toolbar-button {
   display: inline-flex;
   gap: var(--oc-control-gap);
   align-items: center;

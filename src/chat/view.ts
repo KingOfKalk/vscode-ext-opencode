@@ -615,8 +615,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     // SPEC-INST-07: Continue for a main session only; its subagents go on from its new turn.
     if (status === 'interrupted' && record.parentID === undefined) view.continuable = true;
     // Passed on as it is, also while the tree is idle for a moment (a cancelled subagent's result
-    // starts a parent turn during the watch): "Stopping..." is said once. No Stop shows while
-    // nothing works.
+    // starts a parent turn during the watch): "Stopping..." is said once. The Stop of the
+    // toolbar stays while it holds (issue 219).
     if (input.stopping) view.stopping = true;
     if (source.compacting?.(sessionID)) view.compacting = true;
     else {

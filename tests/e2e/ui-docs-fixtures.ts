@@ -1139,7 +1139,7 @@ export const NOTES: Step[] = [
   },
 ];
 
-/** Only subagents work: the activity row and its Stop, and Send stays. */
+/** Only subagents work: the activity row says so, Send stays, and Stop is at the right end of the toolbar (#219). */
 export const ACTIVITY: Step[] = [
   send(
     'two subagents work',

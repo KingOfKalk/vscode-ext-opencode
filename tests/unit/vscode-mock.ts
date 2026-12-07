@@ -237,8 +237,10 @@ export const mock = {
   tabs: [] as Uri[],
   /** The watchers of `workspace.createFileSystemWatcher` (#169). */
   watchers: [] as FakeWatcher[],
-  /** What `workspace.findFiles` finds. */
+  /** What `workspace.findFiles` finds (whatever its globs). */
   files: [] as Uri[],
+  /** The globs and caps `workspace.findFiles` was called with (#220). */
+  findFilesCalls: [] as { include: string; exclude: unknown; max?: number }[],
   /** The folders `workspace.fs.stat` knows by their path; anything else is a file. */
   directories: new Set<string>(),
   /** What the Git extension's `checkIgnore` says; undefined: no Git extension. */
@@ -287,6 +289,7 @@ export const mock = {
     mock.diagnostics.clear();
     mock.tabs = [];
     mock.files = [];
+    mock.findFilesCalls = [];
     mock.watchers = [];
     mock.directories.clear();
     mock.gitIgnored = undefined;
@@ -560,8 +563,10 @@ export const workspace = {
   get textDocuments() {
     return mock.textDocuments;
   },
-  findFiles: (_include: string, _exclude: unknown, max?: number) =>
-    Promise.resolve(mock.files.slice(0, max)),
+  findFiles: (include: string, exclude: unknown, max?: number) => {
+    mock.findFilesCalls.push({ include, exclude, max });
+    return Promise.resolve(mock.files.slice(0, max));
+  },
   fs: {
     stat: (uri: Uri) =>
       Promise.resolve({

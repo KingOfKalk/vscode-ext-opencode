@@ -2769,9 +2769,18 @@ const toolbar: Fixture = {
         ],
       }),
       shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(0);
         await expect(page.locator('[data-oc-id="chat.usage-cost"]')).toHaveText('$0.0102');
         await expect(page.getByRole('button', { name: 'Agent: Build' })).toHaveText('Build');
         await expect(page.getByRole('textbox')).toHaveAttribute('placeholder', 'Ask OpenCode');
+      },
+    },
+    {
+      label: 'Escape in an idle session: no Stop shows, not even for a moment (#219)',
+      message: patch({ session: toolbarSession({ stopping: true }) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
       },
     },
     {
@@ -2812,6 +2821,44 @@ const toolbar: Fixture = {
       message: patch({ session: toolbarSession({ ...WORKING, queue: queued(30) }) }),
     },
     {
+      label: 'the session and 3 subagents work: Queue and one Stop, Stop at the right end (#219)',
+      message: patch({ session: toolbarSession({ ...WORKING, subagents: 3 }) }),
+      act: expectToolbarAndStop,
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(1);
+        await expect(page.locator('[data-oc-id="chat.queue-button"]')).toHaveCount(1);
+      },
+    },
+    ...[1, 30, 1000].map((subagents): Step => ({
+      label: `the session is done, ${String(subagents)} subagents work: Send and Stop, Stop stays at the right end (#219)`,
+      message: patch({
+        session: toolbarSession({ ...WORKING, busy: undefined, subagents }),
+      }),
+      act: expectToolbarAndStop,
+      shows: async (page) => {
+        await expect(page.getByRole('button', { name: 'Send' })).toBeVisible();
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveCount(1);
+        await expect(page.locator('[data-oc-id="chat.queue-button"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.activity-stop"]')).toHaveCount(0);
+        await expect(page.locator('[data-oc-id="chat.activity-text"]')).toContainText(
+          subagents === 1 ? '1 subagent is working' : `${String(subagents)} subagents are working`,
+        );
+      },
+    })),
+    {
+      label: 'only subagents work and a Stop is under way: Send and "Stopping..." in place',
+      message: patch({
+        session: toolbarSession({ ...WORKING, busy: undefined, subagents: 2, stopping: true }),
+      }),
+      act: expectToolbarAndStop,
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveAttribute(
+          'data-oc-state',
+          'stopping',
+        );
+      },
+    },
+    {
       label: 'held messages after a Stop: the hint of the held messages',
       message: patch({ session: toolbarSession({ held: true, queue: queued(2) }) }),
       shows: async (page) => {
@@ -2832,7 +2879,10 @@ const toolbar: Fixture = {
           grants: 12,
         }),
       }),
-      act: expectToolbarFits,
+      act: async (page) => {
+        await expectToolbarFits(page);
+        await expectStopAtRightEnd(page);
+      },
     },
     {
       label: 'a model and a provider of 200 characters, one agent: cut with "…"',
@@ -2895,6 +2945,46 @@ export async function expectToolbarFits(page: Page): Promise<void> {
   expect(problems, 'the input toolbar fits (#216)').toEqual([]);
 }
 
+/**
+ * Stop is always the last button of the input toolbar, at its right end, with Queue or Send left of
+ * it, and the activity row has no button (#219).
+ */
+export async function expectToolbarAndStop(page: Page): Promise<void> {
+  await expectToolbarFits(page);
+  await expectStopAtRightEnd(page);
+}
+
+export async function expectStopAtRightEnd(page: Page): Promise<void> {
+  const problems = await page.evaluate(() => {
+    const found: string[] = [];
+    const toolbar = document.querySelector<HTMLElement>('[data-oc-id="chat.input-toolbar"]');
+    const stop = toolbar?.querySelector<HTMLElement>('[data-oc-id="chat.stop"]');
+    if (!toolbar || !stop) return ['no Stop in the toolbar'];
+    const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')].filter(
+      (button) => button.getBoundingClientRect().width > 0,
+    );
+    const right = stop.getBoundingClientRect().right;
+    for (const button of buttons) {
+      if (button.getBoundingClientRect().right > right + 0.5) {
+        found.push(`${button.dataset.ocId ?? '?'} lies right of Stop`);
+      }
+    }
+    if (buttons.at(-1) !== stop) found.push('Stop is not the last button');
+    const before = stop.previousElementSibling?.getAttribute('data-oc-id');
+    if (before !== 'chat.send' && before !== 'chat.queue-button') {
+      found.push(`Queue or Send does not stand left of Stop (${before ?? 'nothing'})`);
+    }
+    if (document.querySelector('[data-oc-id="chat.activity"] button')) {
+      found.push('the activity row has a button');
+    }
+    if (document.querySelectorAll('[data-oc-id="chat.stop"]').length !== 1) {
+      found.push('not exactly one Stop');
+    }
+    return found;
+  });
+  expect(problems, 'Stop stays at the right end of the input toolbar (#219)').toEqual([]);
+}
+
 /** The German texts, as the host sends them with VS Code in German. */
 const deStrings = chatStrings((key, ...args) =>
   ((de as Record<string, string>)[key] ?? key).replace(/\{(\d+)\}/g, (_, index: string) =>
@@ -2925,7 +3015,10 @@ const toolbarDe: Fixture = {
         messages: [user('msg_1', 'Hallo')],
         commands: CLIENT_SLASH_COMMANDS,
       }),
-      act: expectToolbarFits,
+      act: async (page) => {
+        await expectToolbarFits(page);
+        await expectStopAtRightEnd(page);
+      },
       shows: async (page) => {
         await expect(page.getByRole('button', { name: 'Einreihen' })).toBeVisible();
         await expect(page.locator('[data-oc-id="chat.stop"]')).toHaveAttribute(
@@ -2933,6 +3026,37 @@ const toolbarDe: Fixture = {
           'stopping',
         );
         await expect(page.locator('[data-oc-id="chat.approval-icon"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'only subagents work, in German: Send and Stop, every control shown (#219)',
+      message: patch({
+        session: toolbarSession({
+          ...WORKING,
+          busy: undefined,
+          subagents: 2,
+          grants: 12,
+        }),
+      }),
+      act: async (page) => {
+        await expectToolbarFits(page);
+        await expectStopAtRightEnd(page);
+      },
+    },
+    {
+      label: 'only subagents work and a Stop is under way, in German',
+      message: patch({
+        session: toolbarSession({
+          ...WORKING,
+          busy: undefined,
+          subagents: 30,
+          stopping: true,
+          grants: 12,
+        }),
+      }),
+      act: async (page) => {
+        await expectToolbarFits(page);
+        await expectStopAtRightEnd(page);
       },
     },
     {

@@ -67,6 +67,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.status",
         "chat.status-icon",
         "chat.status-text",
@@ -101,6 +103,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
@@ -841,7 +845,6 @@
       "ids": [
         "chat.activity",
         "chat.activity-dot",
-        "chat.activity-stop",
         "chat.activity-text",
         "chat.context-add",
         "chat.context-add-icon",
@@ -853,6 +856,9 @@
         "chat.input-toolbar",
         "chat.key-hint",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
+        "chat.stop",
         "chat.stop-icon",
         "chat.stop-text"
       ]
@@ -901,7 +907,9 @@
         "chat.input-status",
         "chat.input-toolbar",
         "chat.key-hint",
-        "chat.send"
+        "chat.send",
+        "chat.send-icon",
+        "chat.send-text"
       ]
     },
     "context-chips.png": {
@@ -934,7 +942,9 @@
         "chat.input-status",
         "chat.input-toolbar",
         "chat.key-hint",
-        "chat.send"
+        "chat.send",
+        "chat.send-icon",
+        "chat.send-text"
       ]
     },
     "usage.png": {
@@ -950,6 +960,8 @@
         "chat.input-toolbar",
         "chat.key-hint",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.usage",
         "chat.usage-context",
         "chat.usage-context-label",
@@ -979,6 +991,8 @@
         "chat.provider-login",
         "chat.send",
         "chat.send-blocked",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.too-long"
       ]
     },
@@ -997,7 +1011,9 @@
         "chat.interrupted-notice",
         "chat.interrupted-text",
         "chat.key-hint",
-        "chat.send"
+        "chat.send",
+        "chat.send-icon",
+        "chat.send-text"
       ]
     },
     "approval.png": {
@@ -1080,6 +1096,8 @@
         "chat.provider",
         "chat.provider-label",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
@@ -1167,6 +1185,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
@@ -1221,6 +1241,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
@@ -1278,6 +1300,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
@@ -1325,6 +1349,8 @@
         "chat.model-label",
         "chat.pending-announcer",
         "chat.send",
+        "chat.send-icon",
+        "chat.send-text",
         "chat.session-actions",
         "chat.session-actions-icon",
         "chat.status",
