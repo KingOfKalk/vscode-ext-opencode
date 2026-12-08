@@ -521,15 +521,18 @@ async function nativeDiffEditor(): Promise<void> {
     await sleep(1000);
     assert.equal(diffTabs().length, 1, 'a diff of a link out of the workspace opened');
     await within(30, 'Open all', opener.openAll('ses_int', 'msg_int'));
+    // VS Code adds the count to the title of the tab: "Changes by the agent (4 files)".
     await until('the multi-file diff editor is open', () =>
-      tabs().some((tab) => tab.label === 'Changes by the agent'),
+      tabs().some((tab) => tab.label.startsWith('Changes by the agent')),
     );
   } finally {
     await within(
       30,
       'closing the diff editors',
       vscode.window.tabGroups.close(
-        tabs().filter((tab) => diffTabs().includes(tab) || tab.label === 'Changes by the agent'),
+        tabs().filter(
+          (tab) => diffTabs().includes(tab) || tab.label.startsWith('Changes by the agent'),
+        ),
       ),
     );
     for (const name of [...names, 'diff-link.ts'])

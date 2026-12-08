@@ -202,17 +202,26 @@ async function nativeDiffEditor(): Promise<void> {
       `vscode.changes of ${String(count)} files`,
       vscode.commands.executeCommand('vscode.changes', name, rows),
     );
+    // VS Code adds the count to the title of the tab: "<title> (4 files)".
     await until(
       `the multi-file diff editor of ${String(count)} files is open`,
-      () => tabs().some((tab) => tab.label === name),
+      () => tabs().some((tab) => tab.label.startsWith(name)),
       30,
-    );
+    ).catch((error: unknown) => {
+      const open = tabs().map(
+        (tab) =>
+          `${tab.label} (${typeof tab.input === 'object' && tab.input !== null ? tab.input.constructor.name : 'none'})`,
+      );
+      throw new Error(`${String(error)}; the tabs: ${JSON.stringify(open)}`);
+    });
     opened.push(name);
   }
   await within(
     10,
     'closing the diff editors',
-    vscode.window.tabGroups.close(tabs().filter((tab) => opened.includes(tab.label))),
+    vscode.window.tabGroups.close(
+      tabs().filter((tab) => opened.some((label) => tab.label.startsWith(label))),
+    ),
   );
 }
 
