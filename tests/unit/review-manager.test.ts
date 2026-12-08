@@ -8,7 +8,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MAX_DIFF_CHARS, MAX_DIFF_LINES, MAX_VIEW_CHANGES } from '../../src/chat/protocol';
-import { DiffOpener } from '../../src/review/documents';
+import { BeforeDocuments, beforeParts, DiffOpener } from '../../src/review/documents';
 import {
   COALESCE_MS,
   cutPatch,
@@ -23,7 +23,7 @@ import {
 } from '../../src/review/manager';
 import { REVIEW_KEY, type ReviewStates } from '../../src/review/states';
 import { SessionStore, UNKNOWN_TURN } from '../../src/store/store';
-import { mock } from './vscode-mock';
+import { mock, Uri } from './vscode-mock';
 
 let counter = 0;
 const ev = (type: string, data: Json): ApiEvent => {
@@ -2062,5 +2062,211 @@ describe('patches: a change uncut for the native diff editor (SPEC-CHG-04, #232)
     await opener.openDiff('ses_a', 'msg_u1', 'big.ts');
     expect(execute.mock.calls.map((call) => call[0])).toEqual(['vscode.changes', 'vscode.diff']);
     expect(messages()).toEqual([]);
+  });
+});
+
+describe('a turn larger than the cache (#273)', () => {
+  /** The budget of these tests: `MAX_CACHED_CHARS` made small (`limits.chars`). */
+  const BUDGET = 10_000;
+  /** A whole-file patch of `a.ts` ("old" to a line of x) of exactly `chars` characters. */
+  const sized = (chars: number) => {
+    const base = wholePatch('a.ts', ['old'], ['']).length;
+    return wholePatch('a.ts', ['old'], ['x'.repeat(chars - base)]);
+  };
+
+  /**
+   * A client whose turns hold `size(turn)` characters of patches in the cache: one file, half of
+   * them in the compact read, the rest in the whole read.
+   */
+  function sizedClient(size: (turn: string) => number) {
+    return fakeClient((_id, query) => {
+      const total = size(query.from ?? '');
+      const compact = Math.floor(total / 2);
+      const chars = query.context === undefined ? total - compact : compact;
+      return [diff('a.ts', { patch: sized(chars) })];
+    });
+  }
+
+  /** Turns that ran, changed `a.ts` and ended, one after the other. */
+  async function endedTurns(users: string[]): Promise<void> {
+    for (const user of users) {
+      startTurn('ses_a', user);
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    }
+  }
+
+  /**
+   * A chat editor as editors.ts has it: a change of a turn shows that turn's changes again with the
+   * next patch (`PATCH_INTERVAL_MS`, 50 ms), not at once.
+   */
+  function chatView(review: ReviewManager): void {
+    const due = new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    review.onDidChange((_sessionID, turn) => {
+      due.add(turn);
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        const turns = [...due];
+        due.clear();
+        for (const next of turns) review.viewChanges('ses_a', next);
+      }, 50);
+    });
+  }
+
+  /** The diff calls (compact and whole) of each turn since `from`. */
+  const callsOf = (calls: { query: DiffQuery }[], from: number) => {
+    const counts = new Map<string, number>();
+    for (const call of calls.slice(from)) {
+      const turn = call.query.from ?? '';
+      counts.set(turn, (counts.get(turn) ?? 0) + 1);
+    }
+    return counts;
+  };
+
+  it('a chat editor that shows a turn just under, at, over and 10 times the budget does not read it again and again', async () => {
+    for (const size of [BUDGET - 1, BUDGET, BUDGET + 1, 10 * BUDGET]) {
+      manager?.dispose();
+      store = new SessionStore(log);
+      apply(created('ses_a'));
+      const { client, calls } = sizedClient(() => size);
+      const review = managerOf(client, { limits: { chars: BUDGET } });
+      chatView(review);
+      await endedTurns(['msg_u1']);
+      // One read at the turn's end (compact and whole): the step's read joins it (COALESCE_MS).
+      expect(callsOf(calls, 0), `${String(size)} characters`).toEqual(new Map([['msg_u1', 2]]));
+      // The chat editor shows it from the cache: no read.
+      const from = calls.length;
+      review.viewChanges('ses_a', 'msg_u1');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(callsOf(calls, from), `${String(size)} characters`).toEqual(new Map());
+      expect(review.cacheSize).toEqual({ turns: 1, chars: size });
+      expect(review.viewChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'ready' });
+    }
+  });
+
+  it('a turn over the budget that is not in the cache: one read when a chat editor asks, then none', async () => {
+    await endedTurns(['msg_u1']);
+    // A manager that starts after the turn (a reload): nothing read yet.
+    const { client, calls } = sizedClient(() => 10 * BUDGET);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    chatView(review);
+    expect(review.viewChanges('ses_a', 'msg_u1')).toMatchObject({ state: 'loading' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(callsOf(calls, 0)).toEqual(new Map([['msg_u1', 2]]));
+    expect(review.cacheSize).toEqual({ turns: 1, chars: 10 * BUDGET });
+  });
+
+  it('no chat editor (0 views): a turn over the budget is read at its end and kept, not read again', async () => {
+    const { client, calls } = sizedClient(() => 10 * BUDGET);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    await endedTurns(['msg_u1']);
+    const from = calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls.length).toBe(from);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: 10 * BUDGET });
+  });
+
+  it('two turns that together exceed the budget: the one that left the cache is read once when asked for, one of them stays', async () => {
+    const { client, calls } = sizedClient(() => (BUDGET * 6) / 10);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    chatView(review);
+    await endedTurns(['msg_u1', 'msg_u2']);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: (BUDGET * 6) / 10 });
+    const from = calls.length;
+    // The chat editor shows both (a reload).
+    review.viewChanges('ses_a', 'msg_u1');
+    review.viewChanges('ses_a', 'msg_u2');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(callsOf(calls, from)).toEqual(new Map([['msg_u1', 2]]));
+    expect(review.cacheSize).toEqual({ turns: 1, chars: (BUDGET * 6) / 10 });
+  });
+
+  it('a turn over the budget after a smaller one: the smaller one goes, the larger one goes when the next read ends', async () => {
+    const sizes: Record<string, number> = {
+      msg_u1: BUDGET / 2,
+      msg_u2: 3 * BUDGET,
+      msg_u3: BUDGET / 4,
+    };
+    const { client } = sizedClient((turn) => sizes[turn] ?? 0);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    await endedTurns(['msg_u1']);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: BUDGET / 2 });
+    await endedTurns(['msg_u2']);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: 3 * BUDGET });
+    await endedTurns(['msg_u3']);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: BUDGET / 4 });
+  });
+
+  it('30 turns each over the budget in one chat editor: the reads end, and the cache holds one of them', async () => {
+    const n = 30;
+    const { client, calls } = sizedClient(() => 2 * BUDGET);
+    const review = managerOf(client, { limits: { chars: BUDGET } });
+    chatView(review);
+    const users = Array.from({ length: n }, (_, index) => `msg_u${String(index)}`);
+    await endedTurns(users);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: 2 * BUDGET });
+    const from = calls.length;
+    // The chat editor shows all of them (a reload): 29 are not in the cache.
+    for (const user of users) review.viewChanges('ses_a', user);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const settled = calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls.length).toBe(settled);
+    const counts = callsOf(calls, from);
+    expect(counts.size).toBe(n - 1);
+    // Only one of them fits: each read ends the keep of the one before, whose change shows it
+    // again, so each refresh reads all but one again. It ends after n - 1 refreshes, at most
+    // (n - 1) * n / 2 reads of two calls each, where the loop of #273 never ended.
+    expect(calls.length - from).toBeLessThanOrEqual((n - 1) * n);
+    expect(review.cacheSize).toEqual({ turns: 1, chars: 2 * BUDGET });
+  });
+
+  describe('an open "before" document of a turn over the budget (BeforeDocuments.changed)', () => {
+    const uri = () =>
+      Uri.from(beforeParts({ sessionID: 'ses_a', turn: 'msg_u1', path: 'a.ts', side: 'before' }));
+
+    /** The provider of `opencode-before:` with one open document; VS Code asks again a tick later. */
+    function documentsOf(review: ReviewManager) {
+      const open = uri();
+      const documents = new BeforeDocuments(review, () => [open] as never);
+      const texts: string[] = [];
+      documents.onDidChange((changed) => {
+        setTimeout(() => {
+          void documents.provideTextDocumentContent(changed as never).then((text) => {
+            texts.push(text);
+          });
+        }, 0);
+      });
+      return { documents, open, texts };
+    }
+
+    it('read at the end of its turn: the document shows it from the cache, no read', async () => {
+      const { client, calls } = sizedClient(() => 10 * BUDGET);
+      const review = managerOf(client, { limits: { chars: BUDGET } });
+      const { documents, open, texts } = documentsOf(review);
+      await endedTurns(['msg_u1']);
+      const from = calls.length;
+      expect(await documents.provideTextDocumentContent(open as never)).toBe('old\n');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(callsOf(calls, from)).toEqual(new Map());
+      expect(texts.every((text) => text === 'old\n')).toBe(true);
+      expect(review.cacheSize).toEqual({ turns: 1, chars: 10 * BUDGET });
+      documents.dispose();
+    });
+
+    it('not in the cache: one read when the document opens, then none', async () => {
+      await endedTurns(['msg_u1']);
+      const { client, calls } = sizedClient(() => 10 * BUDGET);
+      const review = managerOf(client, { limits: { chars: BUDGET } });
+      const { documents, open, texts } = documentsOf(review);
+      expect(await documents.provideTextDocumentContent(open as never)).toBe('old\n');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(callsOf(calls, 0)).toEqual(new Map([['msg_u1', 2]]));
+      expect(texts).toEqual(['old\n']);
+      expect(review.cacheSize).toEqual({ turns: 1, chars: 10 * BUDGET });
+      documents.dispose();
+    });
   });
 });
