@@ -641,6 +641,7 @@ async function discardAndUndo(): Promise<void> {
       setStates: () => Promise.resolve(),
       stateOf: () => 'unreviewed',
       running: () => false,
+      laterTurns: () => [],
     },
     store: {
       session: () => ({ directory: folder.fsPath }),

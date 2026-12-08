@@ -2270,3 +2270,26 @@ describe('a turn larger than the cache (#273)', () => {
     });
   });
 });
+
+describe('laterTurns (review 2 of #279): the turns after one that changed the same file', () => {
+  it('0, 1 and 2 later turns, by ID order; another path, session or an earlier turn is none', async () => {
+    const { client } = fakeClient(() => []);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts', 'b.ts']);
+    endTurn('ses_a');
+    startTurn('ses_a', 'msg_u2');
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    startTurn('ses_a', 'msg_u3');
+    step('ses_a', ['a.ts', 'c.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4);
+    expect(review.laterTurns('ses_a', 'msg_u1', 'a.ts')).toEqual(['msg_u2', 'msg_u3']);
+    expect(review.laterTurns('ses_a', 'msg_u1', 'b.ts')).toEqual([]);
+    expect(review.laterTurns('ses_a', 'msg_u2', 'a.ts')).toEqual(['msg_u3']);
+    expect(review.laterTurns('ses_a', 'msg_u3', 'a.ts')).toEqual([]);
+    expect(review.laterTurns('ses_a', 'msg_u2', 'c.ts')).toEqual(['msg_u3']);
+    expect(review.laterTurns('ses_b', 'msg_u1', 'a.ts')).toEqual([]);
+  });
+});

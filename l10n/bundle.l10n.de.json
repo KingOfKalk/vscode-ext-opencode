@@ -735,5 +735,9 @@
   "Discarded the changes to {0} files.": "Die Änderungen an {0} Dateien wurden verworfen.",
   "The session changed since the discard, so Undo no longer puts the files back.": "Die Sitzung hat sich seit dem Verwerfen geändert, daher stellt „Rückgängig“ die Dateien nicht mehr wieder her.",
   "{0}: this change is no longer available, so Undo did not put it back.": "{0}: Diese Änderung ist nicht mehr verfügbar und wurde daher nicht wiederhergestellt.",
-  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} liegt in keinem Arbeitsbereichsordner und wurde daher nicht wiederhergestellt."
+  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} liegt in keinem Arbeitsbereichsordner und wurde daher nicht wiederhergestellt.",
+  "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.": "Beim Wiederherstellen wird die ganze Datei so geschrieben, wie sie vor dieser Änderung war. Damit werden auch die Änderungen daran aus {0} späteren Nachricht verworfen.",
+  "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.": "Beim Wiederherstellen wird die ganze Datei so geschrieben, wie sie vor dieser Änderung war. Damit werden auch die Änderungen daran aus {0} späteren Nachrichten verworfen.",
+  "{0} was written, but its permission bits could not be set.": "{0} wurde geschrieben, aber die Zugriffsrechte konnten nicht gesetzt werden.",
+  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} wurde im Editor geändert, während es geschrieben wurde, und daher nicht gespeichert. Prüfen Sie die ungespeicherten Änderungen."
 }

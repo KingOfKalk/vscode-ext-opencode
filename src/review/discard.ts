@@ -47,6 +47,7 @@ import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './pat
 import type { FilePatch } from './patch';
 import { plural } from '../plural';
 import type { WorkspaceFile } from './files';
+import { isBefore } from '../store/state';
 import type { ChangePatches } from './manager';
 import { OPEN_DIFF_LIMITS } from './sides';
 import type { ReviewState } from './states';
@@ -71,15 +72,22 @@ export type DiskFile =
 
 /**
  * How a write ended: done; `altered`: written and saved, but the file on disk is not what was
- * planned (a save participant such as format on save changed it); refused because the file is no
- * longer what was read (`changed`) or its line ends are not the editor's (`lineEnds`); failed.
+ * planned (a save participant such as format on save changed it); `modeLost`: written, but its
+ * permission bits could not be set; refused because the file is no longer what was read
+ * (`changed`) or its line ends are not the editor's (`lineEnds`); `unsaved`: the editor's text
+ * changed while the edit went in, so the edit stays there unsaved; failed.
  */
-export type WriteOutcome = 'done' | 'altered' | 'changed' | 'lineEnds' | 'failed';
+export type WriteOutcome =
+  'done' | 'altered' | 'modeLost' | 'changed' | 'lineEnds' | 'unsaved' | 'failed';
 
 /** One write of a discard (or of its undo). */
 export type Step =
-  /** Replace the text `expected` (the file now) with `text`: one edit, then save. */
-  | { kind: 'edit'; expected: string; text: string }
+  /**
+   * Replace the text `expected` (the file now) with `text`: one edit, then save. `mode`: git's
+   * permission bits to set after it (a change of the file's mode taken out too); `undoMode`: those
+   * its Undo sets again.
+   */
+  | { kind: 'edit'; expected: string; text: string; mode?: number; undoMode?: number }
   /**
    * Create the file with `text`; never over a file that exists. `mode`: git's permission bits of
    * the file (e.g. 0o755) where they are not 0o644, set after the write (POSIX only).
@@ -137,6 +145,11 @@ export interface DiscardSource {
   stateOf(sessionID: string, turn: string, path: string): ReviewState;
   /** Whether the turn still runs: no Accept or Discard before it ended. */
   running(sessionID: string, turn: string): boolean;
+  /**
+   * The turns after `turn` whose changes include `path`: a restore of the whole "before" side
+   * takes their changes out too, so they are discarded with it (review 2 of #279).
+   */
+  laterTurns(sessionID: string, turn: string, path: string): readonly string[];
 }
 
 export interface ReviewActionsDeps {
@@ -252,17 +265,39 @@ function isLinkPatch(patch: string): boolean {
   );
 }
 
+/** git's permission bits (`100644`: 0o644) in a header line that `line` finds; undefined: none. */
+function modeIn(header: string, line: RegExp): number | undefined {
+  const found = line.exec(header);
+  return found?.[1] === undefined ? undefined : Number.parseInt(found[1], 8);
+}
+
 /**
- * git's permission bits of a new or deleted file in a patch's header (`new file mode 100755`,
- * `deleted file mode 100755`), where they are not the usual 0o644; undefined otherwise.
+ * git's permission bits of the file in a patch's header (before its first hunk): of a new and a
+ * deleted file, and of a modified one before and after it (`old mode`, `new mode`; without a mode
+ * change the `index a..b 100755` line's).
  */
-function headerMode(patch: string, which: 'new file' | 'deleted file'): number | undefined {
+function headerModes(patch: string): {
+  newFile?: number;
+  deletedFile?: number;
+  before?: number;
+  after?: number;
+} {
   const hunk = patch.search(/^@@/m);
   const header = hunk < 0 ? patch : patch.slice(0, hunk);
-  const found = new RegExp(`^${which} mode 100([0-7]{3})\\s*$`, 'm').exec(header);
-  const mode = found?.[1] === undefined ? undefined : Number.parseInt(found[1], 8);
-  return mode === undefined || mode === 0o644 ? undefined : mode;
+  const index = modeIn(header, /^index [0-9a-f]+\.\.[0-9a-f]+ 100([0-7]{3})\s*$/m);
+  const modes: { newFile?: number; deletedFile?: number; before?: number; after?: number } = {};
+  const set = (key: keyof typeof modes, mode: number | undefined) => {
+    if (mode !== undefined) modes[key] = mode;
+  };
+  set('newFile', modeIn(header, /^new file mode 100([0-7]{3})\s*$/m));
+  set('deletedFile', modeIn(header, /^deleted file mode 100([0-7]{3})\s*$/m));
+  set('before', modeIn(header, /^old mode 100([0-7]{3})\s*$/m) ?? index);
+  set('after', modeIn(header, /^new mode 100([0-7]{3})\s*$/m) ?? index);
+  return modes;
 }
+
+/** A mode worth setting on a file created again: not the usual 0o644 (which the umask gives). */
+const unusual = (mode: number | undefined) => (mode === 0o644 ? undefined : mode);
 
 /** A text that is no UTF-8 text now: a NUL near its start, or U+FFFD for bytes that are no UTF-8. */
 const notText = (text: string) => isBinary(text) || text.includes('\uFFFD');
@@ -304,7 +339,14 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
   const current = now.state === 'text' ? now.text : '';
   const applied = reverseApply(current, file, DISCARD_LIMITS);
   if (applied.status === 'error') return refused('useRevert');
-  const mode = headerMode(whole.patch, 'deleted file');
+  const modes = headerModes(whole.patch);
+  // A missing file created again gets its permission bits from before the change (review 2).
+  const mode = unusual(change.kind === 'deleted' ? modes.deletedFile : modes.before);
+  /** An edit that takes out a mode change too: the old bits, and the new ones for its Undo. */
+  const modeChange =
+    modes.before !== undefined && modes.after !== undefined && modes.before !== modes.after
+      ? { mode: modes.before, undoMode: modes.after }
+      : {};
   /**
    * The modal's restore: the whole "before" side over the file, or as a new file if it is gone.
    * A file that already holds it needs no write and no question.
@@ -316,14 +358,17 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
       return { kind: 'conflict', step: { kind: 'create', text, ...(mode ? { mode } : {}) } };
     }
     if (text === current) return { kind: 'clean' };
-    return checked({ kind: 'conflict', step: { kind: 'edit', expected: current, text } });
+    return checked({
+      kind: 'conflict',
+      step: { kind: 'edit', expected: current, text, ...modeChange },
+    });
   };
   switch (change.kind) {
     case 'added': {
       if (now.state === 'missing') return { kind: 'clean' };
       // Deleted only as a whole: the file holds just the agent's lines (review of #256).
       if (applied.status === 'applied' && applied.text === '' && file.isNew) {
-        const was = headerMode(whole.patch, 'new file');
+        const was = unusual(modes.newFile);
         return {
           kind: 'clean',
           step: { kind: 'delete', expected: current, ...(was ? { mode: was } : {}) },
@@ -344,7 +389,7 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
       if (applied.status === 'applied') {
         return checked({
           kind: 'clean',
-          step: { kind: 'edit', expected: current, text: applied.text },
+          step: { kind: 'edit', expected: current, text: applied.text, ...modeChange },
         });
       }
       return restore();
@@ -382,11 +427,13 @@ function pathList(paths: readonly string[]): string {
 /**
  * The note to the agent (SPEC-CHG-05): the discarded paths (`pathList`). `altered`: files that
  * saving changed again (a save participant such as format on save): the note says so rather than
- * "back to before". English: it is for the model. Undefined for no path.
+ * "back to before". `later`: files whose restore also took out the changes of later messages
+ * (review 2 of #279). English: it is for the model. Undefined for no path.
  */
 export function discardNote(
   paths: readonly string[],
   altered: readonly string[] = [],
+  later: readonly string[] = [],
 ): string | undefined {
   if (paths.length === 0) return undefined;
   const list = pathList(paths);
@@ -394,8 +441,12 @@ export function discardNote(
     paths.length === 1
       ? `The user discarded your changes to ${list}; the file is back to its content before your change.`
       : `The user discarded your changes to ${String(paths.length)} files: ${list}; the files are back to their content before your changes.`;
-  if (altered.length === 0) return note;
-  return `${note} Saving changed ${pathList(altered)} again (a formatter, for example), so ${altered.length === 1 ? 'it is' : 'they are'} not exactly as before.`;
+  const also =
+    later.length === 0
+      ? ''
+      : ` This also took out your changes to ${pathList(later)} from later messages.`;
+  if (altered.length === 0) return `${note}${also}`;
+  return `${note}${also} Saving changed ${pathList(altered)} again (a formatter, for example), so ${altered.length === 1 ? 'it is' : 'they are'} not exactly as before.`;
 }
 
 /**
@@ -424,6 +475,11 @@ interface Discarded {
   step?: Step;
   /** Saving changed the file again (`altered`). */
   altered?: true;
+  /**
+   * A later turn's change to the file that the restore of an earlier turn's "before" side took
+   * out too (review 2 of #279): discarded with it, nothing of its own written or put back.
+   */
+  also?: true;
   /** The step that puts the file back as it was before the discard; none: nothing to put back. */
   undo?: Step;
 }
@@ -432,7 +488,13 @@ interface Discarded {
 function undoOf(step: Step, was: DiskFile): Step | undefined {
   switch (step.kind) {
     case 'edit':
-      return { kind: 'edit', expected: step.text, text: step.expected };
+      return {
+        kind: 'edit',
+        expected: step.text,
+        text: step.expected,
+        ...(step.undoMode === undefined ? {} : { mode: step.undoMode }),
+        ...(step.mode === undefined ? {} : { undoMode: step.mode }),
+      };
     case 'create':
       // The file the discard created (a deleted one) goes again, if it is still as created.
       return { kind: 'delete', expected: step.text, ...(step.mode ? { mode: step.mode } : {}) };
@@ -458,7 +520,9 @@ function burstOrder(changes: readonly ChangeRef[]): ChangeRef[] {
     turns.add(turn);
   }
   return [...byPath].flatMap(([path, turns]) =>
-    [...turns].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)).map((turn) => ({ turn, path })),
+    [...turns]
+      .sort((a, b) => (isBefore(b, a) ? -1 : isBefore(a, b) ? 1 : 0))
+      .map((turn) => ({ turn, path })),
   );
 }
 
@@ -652,11 +716,39 @@ export class ReviewActions {
       problems.push(this.refusalText(plan.reason, name));
       return;
     }
+    // A restore of the whole "before" side also takes out the changes of later turns to the file:
+    // they are discarded with it, and the modal says so (review 2 of #279).
+    const later =
+      plan.kind === 'conflict'
+        ? source
+            .laterTurns(sessionID, turn, path)
+            .filter(
+              (each) =>
+                !source.running(sessionID, each) &&
+                source.stateOf(sessionID, each, path) !== 'discarded' &&
+                !done.some((entry) => entry.turn === each && entry.path === path),
+            )
+        : [];
     if (plan.kind === 'conflict') {
       const go = t('Restore the content before this change (overwrites later changes)');
       const asked = await ui.confirm(
         t('The change to {0} cannot be taken out on its own: the file changed since.', name),
-        t('Restoring writes the whole file as it was before this change.'),
+        later.length === 0
+          ? t('Restoring writes the whole file as it was before this change.')
+          : plural(
+              later.length,
+              {
+                one: t(
+                  'Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.',
+                  later.length,
+                ),
+                other: t(
+                  'Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.',
+                  later.length,
+                ),
+              },
+              this.deps.language ?? 'en',
+            ),
         go,
       );
       if (!asked) return;
@@ -682,12 +774,15 @@ export class ReviewActions {
     const { step } = plan;
     if (step) {
       const outcome = await this.write(found.file, step);
-      if (outcome !== 'done' && outcome !== 'altered') {
+      if (outcome !== 'done' && outcome !== 'altered' && outcome !== 'modeLost') {
         problems.push(this.writeText(outcome, name));
         return;
       }
       discarded.step = step;
       let undo = undoOf(step, was);
+      if (outcome === 'modeLost') {
+        problems.push(t('{0} was written, but its permission bits could not be set.', name));
+      }
       if (outcome === 'altered') {
         discarded.altered = true;
         problems.push(
@@ -700,14 +795,25 @@ export class ReviewActions {
           // Undo puts the agent's version back over what saving made of it.
           const after = await files.read(found.file);
           undo =
-            after.state === 'text' && !after.dirty
-              ? { kind: 'edit', expected: after.text, text: step.expected }
+            after.state === 'text' && !after.dirty && undo?.kind === 'edit'
+              ? { ...undo, expected: after.text }
               : undefined;
         }
       }
       if (undo) discarded.undo = undo;
     }
     done.push(discarded);
+    if (step) {
+      for (const each of later) {
+        done.push({
+          turn: each,
+          path,
+          file: found.file,
+          state: source.stateOf(sessionID, each, path),
+          also: true,
+        });
+      }
+    }
   }
 
   private async write(file: string, step: Step): Promise<WriteOutcome> {
@@ -765,7 +871,10 @@ export class ReviewActions {
     const note = discardNote(
       written.map((each) => each.path),
       written.filter((each) => each.altered).map((each) => each.path),
+      [...new Set(done.filter((each) => each.also).map((each) => each.path))],
     );
+    // The message counts the files the user discarded; later turns taken out with one are in it.
+    const own = done.filter((each) => !each.also);
     const [saved, told] = await Promise.all([
       this.setStates(
         sessionID,
@@ -773,7 +882,7 @@ export class ReviewActions {
       ),
       this.tell(sessionID, note),
     ]);
-    log.info(`Discarded ${String(done.length)} files of a session`);
+    log.info(`Discarded ${String(own.length)} files of a session`);
     if (!saved) {
       log.warn(`Could not save the review states of session ${sessionID}`);
       ui.warn(t('The review state could not be saved.'));
@@ -783,9 +892,9 @@ export class ReviewActions {
       ui.warn(t('The agent was not told.'));
     }
     const undoable = done.some((each) => each.undo !== undefined);
-    const first = done[0];
+    const first = own[0];
     const message =
-      done.length === 1 && first
+      own.length === 1 && first
         ? first.step?.kind === 'edit' && undoable
           ? t(
               'Discarded the changes to {0}. Undo, or Ctrl+Z in its editor, puts them back.',
@@ -795,15 +904,15 @@ export class ReviewActions {
             ? t('Discarded the changes to {0}. Undo puts them back.', nameOf(first.path))
             : t('Discarded the changes to {0}.', nameOf(first.path))
         : plural(
-            done.length,
+            own.length,
             undoable
               ? {
-                  one: t('Discarded the changes to {0} file. Undo puts them back.', done.length),
-                  other: t('Discarded the changes to {0} files. Undo puts them back.', done.length),
+                  one: t('Discarded the changes to {0} file. Undo puts them back.', own.length),
+                  other: t('Discarded the changes to {0} files. Undo puts them back.', own.length),
                 }
               : {
-                  one: t('Discarded the changes to {0} file.', done.length),
-                  other: t('Discarded the changes to {0} files.', done.length),
+                  one: t('Discarded the changes to {0} file.', own.length),
+                  other: t('Discarded the changes to {0} files.', own.length),
                 },
             language,
           );
@@ -876,7 +985,7 @@ export class ReviewActions {
             continue;
           }
           const outcome = await this.write(each.file, each.undo);
-          if (outcome !== 'done' && outcome !== 'altered') {
+          if (outcome !== 'done' && outcome !== 'altered' && outcome !== 'modeLost') {
             problems.push(
               outcome === 'changed'
                 ? t('{0} changed since the discard, so Undo did not put it back.', name)
@@ -891,6 +1000,9 @@ export class ReviewActions {
                 name,
               ),
             );
+          }
+          if (outcome === 'modeLost') {
+            problems.push(t('{0} was written, but its permission bits could not be set.', name));
           }
           restored.push(each.path);
         }
@@ -924,13 +1036,21 @@ export class ReviewActions {
     }
   }
 
-  private writeText(outcome: Exclude<WriteOutcome, 'done' | 'altered'>, name: string): string {
+  private writeText(
+    outcome: Exclude<WriteOutcome, 'done' | 'altered' | 'modeLost'>,
+    name: string,
+  ): string {
     const t = this.deps.t;
     switch (outcome) {
       case 'changed':
         return t('{0} changed while it was discarded. Nothing was written.', name);
       case 'lineEnds':
         return t('{0} cannot be discarded on its own. Use Revert to before this message.', name);
+      case 'unsaved':
+        return t(
+          '{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.',
+          name,
+        );
       case 'failed':
         return t('Could not write {0}.', name);
     }
@@ -945,7 +1065,10 @@ function sameStep(a: Plan, b: Plan): boolean {
   const y = b.step;
   if (x === undefined || y === undefined) return x === y;
   if (x.kind !== y.kind) return false;
-  if (x.kind === 'edit' && y.kind === 'edit') return x.expected === y.expected && x.text === y.text;
+  if (x.mode !== y.mode) return false;
+  if (x.kind === 'edit' && y.kind === 'edit') {
+    return x.expected === y.expected && x.text === y.text && x.undoMode === y.undoMode;
+  }
   if (x.kind === 'create' && y.kind === 'create') return x.text === y.text;
   if (x.kind === 'delete' && y.kind === 'delete') return x.expected === y.expected;
   return false;

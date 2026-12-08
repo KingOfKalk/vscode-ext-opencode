@@ -286,6 +286,43 @@ describe('planDiscard: what a discard writes (SPEC-CHG-05)', () => {
     });
   });
 
+  it("git's permission bits of a modified file (review 2): recreated with them (`index … 100755`); a content and mode change takes out both", () => {
+    const indexed = patchesOf('run.sh', 'echo a\n', 'echo b\n');
+    if (!indexed.whole) throw new Error('no patch');
+    indexed.whole.patch = indexed.whole.patch.replace(
+      'diff --git a/run.sh b/run.sh\n',
+      'diff --git a/run.sh b/run.sh\nindex 1234567..89abcde 100755\n',
+    );
+    expect(planDiscard(indexed, MISSING)).toEqual({
+      kind: 'conflict',
+      step: { kind: 'create', text: 'echo a\n', mode: 0o755 },
+    });
+    // The same mode before and after: an edit sets none.
+    expect(planDiscard(indexed, text('echo b\n'))).toEqual({
+      kind: 'clean',
+      step: { kind: 'edit', expected: 'echo b\n', text: 'echo a\n' },
+    });
+    const both = patchesOf('run.sh', 'echo a\n', 'echo b\n');
+    if (!both.whole) throw new Error('no patch');
+    both.whole.patch = both.whole.patch.replace(
+      'diff --git a/run.sh b/run.sh\n',
+      'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\nindex 1234567..89abcde\n',
+    );
+    expect(planDiscard(both, text('echo b\n'))).toEqual({
+      kind: 'clean',
+      step: { kind: 'edit', expected: 'echo b\n', text: 'echo a\n', mode: 0o644, undoMode: 0o755 },
+    });
+    // Its conflict restore takes out the mode change too; recreated, 0o644 needs none.
+    expect(planDiscard(both, text('mine\n'))).toEqual({
+      kind: 'conflict',
+      step: { kind: 'edit', expected: 'mine\n', text: 'echo a\n', mode: 0o644, undoMode: 0o755 },
+    });
+    expect(planDiscard(both, MISSING)).toEqual({
+      kind: 'conflict',
+      step: { kind: 'create', text: 'echo a\n' },
+    });
+  });
+
   it('a file that already holds the content before the change: no question, nothing to write', () => {
     // A modified file the user already put back by hand.
     expect(planDiscard(patchesOf('a.ts', 'a\n', 'b\n'), text('a\n'))).toEqual({ kind: 'clean' });
@@ -447,6 +484,15 @@ describe('discardNote: one note per burst', () => {
     expect(note).not.toContain(`"f${String(MAX_NOTE_PATHS)}.ts"`);
   });
 
+  it('later turns taken out with a restore (review 2): named after the discarded files', () => {
+    expect(discardNote(['f.ts'], [], ['f.ts'])).toBe(
+      'The user discarded your changes to "f.ts"; the file is back to its content before your change. This also took out your changes to "f.ts" from later messages.',
+    );
+    expect(discardNote(['f.ts'], ['f.ts'], ['f.ts'])).toContain(
+      'from later messages. Saving changed "f.ts" again',
+    );
+  });
+
   it('a path with a line break or a quote stays one quoted path', () => {
     const note = discardNote(['a"b.ts', 'c\nd.ts']) ?? '';
     expect(note).toContain('"a\\"b.ts"');
@@ -522,10 +568,13 @@ class FakeFiles implements DiscardFiles {
 class FakeUi {
   warnings: string[] = [];
   confirms: string[] = [];
+  /** The modal's detail text, per question. */
+  details: string[] = [];
   confirmAnswer = true;
   infos: { message: string; actions: string[]; answer(action: string | undefined): void }[] = [];
-  confirm(message: string) {
+  confirm(message: string, detail: string) {
     this.confirms.push(message);
+    this.details.push(detail);
     return Promise.resolve(this.confirmAnswer);
   }
   info(message: string, ...actions: string[]) {
@@ -577,6 +626,15 @@ function setup(): Setup {
     },
     stateOf: (_sessionID, turn, path) => stateOf.get(`${turn} ${path}`) ?? 'unreviewed',
     running: (_sessionID, turn) => running.has(turn),
+    // The turns after `turn` that changed `path`: those with patches of it (IDs ascend with time).
+    laterTurns: (_sessionID, turn, path) =>
+      [...patches.keys()]
+        .flatMap((key) => {
+          const space = key.indexOf(' ');
+          const each = key.slice(0, space);
+          return each > turn && key.slice(space + 1) === path ? [each] : [];
+        })
+        .sort(),
   };
   const actions = new ReviewActions({
     source,
@@ -963,6 +1021,129 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
   });
 
+  it('the older of two turns of one file alone (review 2): its restore takes out the later one too, which is discarded with it and comes back with Undo', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 f.ts', patchesOf('f.ts', 'a\n', 'b\n'));
+    s.patches.set('msg_u2 f.ts', patchesOf('f.ts', 'b\n', 'c\n'));
+    s.files.disk.set('/ws/f.ts', 'c\n');
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'f.ts' }]);
+    expect(s.ui.details).toEqual([
+      'Restoring writes the whole file as it was before this change. That also discards the changes to it from 1 later message.',
+    ]);
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('discarded');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
+    expect(s.notes.map((note) => note.body.text)).toEqual([
+      'The user discarded your changes to "f.ts"; the file is back to its content before your change. This also took out your changes to "f.ts" from later messages.',
+    ]);
+    expect(s.ui.infos[0]?.message).toBe(
+      'Discarded the changes to f.ts. Undo, or Ctrl+Z in its editor, puts them back.',
+    );
+    // The later turn afterwards: already discarded, nothing to write, no second restore.
+    const writes = s.files.writes.length;
+    await s.actions.discard('ses_a', [{ turn: 'msg_u2', path: 'f.ts' }]);
+    expect(s.files.writes).toHaveLength(writes);
+    expect(s.ui.infos).toHaveLength(1);
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.get('/ws/f.ts')).toBe('c\n');
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('unreviewed');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('unreviewed');
+    expect(s.ui.warnings).toEqual([]);
+  });
+
+  it('the later turn deleted the file (review 2): the older one recreates it, and the deletion is discarded with it', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 f.ts', patchesOf('f.ts', 'a\n', 'b\n'));
+    s.patches.set('msg_u2 f.ts', patchesOf('f.ts', 'b\n', null));
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'f.ts' }]);
+    expect(s.ui.details).toEqual([
+      'Restoring writes the whole file as it was before this change. That also discards the changes to it from 1 later message.',
+    ]);
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.has('/ws/f.ts')).toBe(false);
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('unreviewed');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('unreviewed');
+  });
+
+  it('later turns (review 2): 2 are counted; one taken out in the same burst, a discarded or a running one is not; none: the plain text', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 f.ts', patchesOf('f.ts', 'a\n', 'b\n'));
+    s.patches.set('msg_u2 f.ts', patchesOf('f.ts', 'b\n', 'c\n'));
+    s.patches.set('msg_u3 f.ts', patchesOf('f.ts', 'c\n', 'd\n'));
+    s.files.disk.set('/ws/f.ts', 'd\n');
+    s.ui.confirmAnswer = false;
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'f.ts' }]);
+    expect(s.ui.details.at(-1)).toBe(
+      'Restoring writes the whole file as it was before this change. That also discards the changes to it from 2 later messages.',
+    );
+    expect(s.files.writes).toEqual([]);
+    // msg_u3 goes first and cleanly: only msg_u2 is left for the restore.
+    s.ui.confirmAnswer = true;
+    await s.actions.discard('ses_a', [
+      { turn: 'msg_u1', path: 'f.ts' },
+      { turn: 'msg_u3', path: 'f.ts' },
+    ]);
+    expect(s.ui.details.at(-1)).toBe(
+      'Restoring writes the whole file as it was before this change. That also discards the changes to it from 1 later message.',
+    );
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    expect(s.states.filter((each) => each.turn === 'msg_u3')).toHaveLength(1);
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
+    // A later turn already discarded, or one that runs, is not counted.
+    const t2 = setup();
+    t2.patches.set('msg_u1 g.ts', patchesOf('g.ts', 'a\n', 'b\n'));
+    t2.patches.set('msg_u2 g.ts', patchesOf('g.ts', 'b\n', 'c\n'));
+    t2.patches.set('msg_u3 g.ts', patchesOf('g.ts', 'c\n', 'd\n'));
+    t2.stateOf.set('msg_u2 g.ts', 'discarded');
+    t2.running.add('msg_u3');
+    t2.files.disk.set('/ws/g.ts', 'mine\n');
+    t2.ui.confirmAnswer = false;
+    await t2.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'g.ts' }]);
+    expect(t2.ui.details).toEqual([
+      'Restoring writes the whole file as it was before this change.',
+    ]);
+  });
+
+  it('bits that could not be set (review 2): the text counts as discarded, a warning says so; editor changes during the write: nothing recorded', async () => {
+    const s = setup();
+    modified(s, 'a.ts');
+    s.files.outcome = 'modeLost';
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'a.ts' }]);
+    expect(s.stateOf.get('msg_u1 a.ts')).toBe('discarded');
+    expect(s.ui.warnings).toEqual(['a.ts was written, but its permission bits could not be set.']);
+    expect(s.ui.infos[0]?.actions).toEqual(['Undo']);
+    modified(s, 'b.ts');
+    s.files.outcome = 'unsaved';
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'b.ts' }]);
+    expect(s.stateOf.get('msg_u1 b.ts')).toBeUndefined();
+    expect(s.ui.warnings.at(-1)).toBe(
+      'b.ts changed in its editor while it was written, so it was not saved. Check its unsaved changes.',
+    );
+  });
+
+  it('a content and mode change (review 2): the discard sets the old bits, its Undo the new ones', async () => {
+    const s = setup();
+    const both = patchesOf('run.sh', 'echo a\n', 'echo b\n');
+    if (!both.whole) throw new Error('no patch');
+    both.whole.patch = both.whole.patch.replace(
+      'diff --git a/run.sh b/run.sh\n',
+      'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n',
+    );
+    s.patches.set('msg_u1 run.sh', both);
+    s.files.disk.set('/ws/run.sh', 'echo b\n');
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'run.sh' }]);
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.writes.map((each) => each.step)).toEqual([
+      { kind: 'edit', expected: 'echo b\n', text: 'echo a\n', mode: 0o644, undoMode: 0o755 },
+      { kind: 'edit', expected: 'echo a\n', text: 'echo b\n', mode: 0o755, undoMode: 0o644 },
+    ]);
+  });
+
   it('a change that throws on its way: the ones before it still get their state, note and Undo', async () => {
     const s = setup();
     modified(s, 'a.ts');
@@ -1101,6 +1282,7 @@ describe('ReviewActions.accept (SPEC-CHG-05, decision 5 of #16)', () => {
         setStates: (sessionID, turn, files) => states.set(sessionID, turn, 1, files),
         stateOf: () => 'unreviewed',
         running: () => false,
+        laterTurns: () => [],
       },
       store: { session: () => ({ directory: '/ws' }), messages: () => [], treeBusy: () => false },
       client: () => undefined,

@@ -735,5 +735,9 @@
   "Discarded the changes to {0} files.": "Discarded the changes to {0} files.",
   "The session changed since the discard, so Undo no longer puts the files back.": "The session changed since the discard, so Undo no longer puts the files back.",
   "{0}: this change is no longer available, so Undo did not put it back.": "{0}: this change is no longer available, so Undo did not put it back.",
-  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} is not in a workspace folder, so Undo did not put it back."
+  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} is not in a workspace folder, so Undo did not put it back.",
+  "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.": "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.",
+  "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.": "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.",
+  "{0} was written, but its permission bits could not be set.": "{0} was written, but its permission bits could not be set.",
+  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes."
 }

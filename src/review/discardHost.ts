@@ -10,14 +10,20 @@
 //   with the disk checked too, then one `WorkspaceEdit` over the lines that differ, and saved. So
 //   Ctrl+Z in its editor undoes it (AC-2), and the guard of open editors (SPEC-CHG-08) sees a saved
 //   document, not unsaved changes. A text whose line ends are not the document's is refused before
-//   anything changes: the editor would turn them into its own. If the edit or the save fails, the
-//   document goes back to the disk's text (no unsaved changes left); after the save the disk is
-//   read again: a save participant (format on save) that changed it makes the write `altered`.
+//   anything changes: the editor would turn them into its own. If the document's text is not what
+//   the edit made (the user typed in it meanwhile), it is left unsaved (`unsaved`). If the save
+//   fails, only the edit is taken out again, and nothing is saved (review 2 of #279). After the
+//   save the disk is read again: a save participant (format on save) that changed it makes the
+//   write `altered`.
 // - A file is created only where none is (`wx`, also not through a dangling link), its folders with
-//   it, then given git's permission bits (POSIX); a file is deleted only if it
-//   is still a file with the text planned on and no editor has unsaved changes to it.
+//   it; a file is deleted only if it is still a file with the text planned on and no editor has
+//   unsaved changes to it.
+// - git's permission bits (POSIX; Windows has none): only whether the file is executable, set the
+//   way git does it (execute bits where the read bits are, so the umask holds), on the file itself,
+//   never through a link (`O_NOFOLLOW`). A failure makes the write `modeLost`.
 // Logs nothing: paths are the user's.
-import { chmod, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -34,6 +40,35 @@ import { type ChangeFiles, MAX_COMPARED_BYTES, unsaved } from './files';
 
 /** The text of a file's bytes as Discard compares it: UTF-8, a BOM kept (U+FEFF). */
 const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+
+/**
+ * The permission bits for a file that has `current` and should have git's `mode` (0o755 or
+ * 0o644): git keeps only whether a file is executable, so the execute bits go where the read bits
+ * are (what the umask left), or all go (review 2 of #279).
+ */
+export function modeBits(current: number, mode: number): number {
+  const bits = current & 0o7777;
+  return mode & 0o111 ? bits | ((bits & 0o444) >> 2) : bits & ~0o111;
+}
+
+/** git's `mode` on the file itself (never through a link); true if set or nothing to set. */
+async function setMode(file: string, mode: number | undefined): Promise<boolean> {
+  if (mode === undefined || process.platform === 'win32') return true;
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const now = await handle.stat();
+      if (!now.isFile()) return false;
+      const bits = modeBits(now.mode, mode);
+      if (bits !== (now.mode & 0o7777)) await handle.chmod(bits);
+      return true;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 /** What is at `file`: a link, a file's text, nothing; never through a link. */
 async function readDisk(file: string): Promise<DiskFile> {
@@ -71,46 +106,57 @@ async function edit(file: string, step: Extract<Step, { kind: 'edit' }>): Promis
   const wanted = lineEndOf(to);
   if (wanted !== undefined && wanted !== eol) return 'lineEnds';
   const change = lineEdit(from, to);
-  if (!change) return 'done';
-  const workspaceEdit = new vscode.WorkspaceEdit();
-  workspaceEdit.replace(
-    uri,
-    new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
-    change.insert,
-  );
-  // Checked once more in the same tick as the edit goes out.
-  if (document.isDirty || document.getText() !== from) return 'changed';
-  if (!(await vscode.workspace.applyEdit(workspaceEdit))) return 'failed';
-  let saved: boolean;
-  try {
-    saved = document.getText() === to && (await document.save());
-  } catch {
-    saved = false;
+  if (change) {
+    const workspaceEdit = new vscode.WorkspaceEdit();
+    workspaceEdit.replace(
+      uri,
+      new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
+      change.insert,
+    );
+    // Checked once more in the same tick as the edit goes out.
+    if (document.isDirty || document.getText() !== from) return 'changed';
+    if (!(await vscode.workspace.applyEdit(workspaceEdit))) return 'failed';
+    // The user typed in it meanwhile: their text and the edit stay, unsaved, for them to check.
+    if (document.getText() !== to) return 'unsaved';
+    let saved: boolean;
+    try {
+      saved = await document.save();
+    } catch {
+      saved = false;
+    }
+    if (!saved) {
+      await takeOut(document, change, from, to);
+      return 'failed';
+    }
   }
-  if (!saved) {
-    await rollBack(document, from);
-    return 'failed';
-  }
-  // A save participant (format on save) may have changed what was saved.
-  return (await holds(file, step.text)) ? 'done' : 'altered';
+  // A save participant (format on save) may have changed what was saved; its warning comes first.
+  const altered = change !== undefined && !(await holds(file, step.text));
+  const moded = await setMode(file, step.mode);
+  return altered ? 'altered' : moded ? 'done' : 'modeLost';
 }
 
 /**
- * After a failed edit or save: the document's text back to `from` (what the disk still holds) and
- * saved, so no unsaved changes are left behind. Best effort: what does not work stays as it is.
+ * After a failed save: only the edit taken out again, while the document still holds just what
+ * it made (`to`), and nothing saved (review 2 of #279). Best effort: what does not work stays.
  */
-async function rollBack(document: vscode.TextDocument, from: string): Promise<void> {
+async function takeOut(
+  document: vscode.TextDocument,
+  change: { start: number; end: number; insert: string },
+  from: string,
+  to: string,
+): Promise<void> {
   try {
-    if (document.getText() !== from) {
-      const back = new vscode.WorkspaceEdit();
-      back.replace(
-        document.uri,
-        new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)),
-        from,
-      );
-      await vscode.workspace.applyEdit(back);
-    }
-    if (document.isDirty) await document.save();
+    if (document.getText() !== to) return;
+    const back = new vscode.WorkspaceEdit();
+    back.replace(
+      document.uri,
+      new vscode.Range(
+        document.positionAt(change.start),
+        document.positionAt(change.start + change.insert.length),
+      ),
+      from.slice(change.start, change.end),
+    );
+    await vscode.workspace.applyEdit(back);
   } catch {
     // Left as it is: the warning says the write failed.
   }
@@ -124,15 +170,7 @@ async function create(file: string, text: string, mode: number | undefined): Pro
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'changed' : 'failed';
   }
-  // git's permission bits (an executable script); Windows has none.
-  if (mode !== undefined && process.platform !== 'win32') {
-    try {
-      await chmod(file, mode);
-    } catch {
-      return 'altered';
-    }
-  }
-  return 'done';
+  return (await setMode(file, mode)) ? 'done' : 'modeLost';
 }
 
 async function remove(file: string, expected: string): Promise<WriteOutcome> {

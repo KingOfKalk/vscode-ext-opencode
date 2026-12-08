@@ -1,14 +1,23 @@
-// SPEC-CHG-05 (#233, review 1 of #279): the VS Code side of Discard (discardHost.ts) on a real
-// temporary folder, with a stand-in of the `vscode` API of this file: what a read finds (a link is
-// never followed), `wx` never writes over a file or through a link, a delete and an edit go only
-// while the file is what the step expects and no editor has unsaved changes to it, the document's
-// own check, its line ends, the rollback after a failed save, the check of the disk after a save
-// (format on save), and git's permission bits of a file created again.
-import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+// SPEC-CHG-05 (#233, reviews 1 and 2 of #279): the VS Code side of Discard (discardHost.ts) on a
+// real temporary folder, with a stand-in of the `vscode` API of this file: what a read finds (a
+// link is never followed), `wx` never writes over a file or through a link, a delete and an edit
+// go only while the file is what the step expects and no editor has unsaved changes to it, the
+// document's own check, its line ends, an edit the user typed into (left unsaved), a failed save
+// (only the edit taken out, nothing saved), the check of the disk after a save (format on save),
+// and git's permission bits (the umask holds; `modeLost`).
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discardFiles } from '../../src/review/discardHost';
+import { discardFiles, modeBits } from '../../src/review/discardHost';
 
 const fake = vi.hoisted(() => {
   class Uri {
@@ -53,6 +62,8 @@ const fake = vi.hoisted(() => {
     applied: [] as WorkspaceEdit[],
     /** `applyEdit` refuses. */
     applyFails: false,
+    /** `open` of node:fs/promises fails (the permission bits cannot be set). */
+    openFails: false,
     /** Changes the text when the next edit is applied, as another edit at the same time would. */
     applyAlso: undefined as ((text: string) => string) | undefined,
     /** The file system (node:fs, set by the tests: the stand-in is hoisted above the imports). */
@@ -123,6 +134,14 @@ const fake = vi.hoisted(() => {
 });
 
 vi.mock('vscode', () => fake.vscode);
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    open: (...args: Parameters<typeof real.open>) =>
+      fake.state.openFails ? Promise.reject(new Error('EPERM')) : real.open(...args),
+  };
+});
 
 const { state } = fake;
 let dir = '';
@@ -141,6 +160,7 @@ beforeEach(() => {
   state.saves = 0;
   state.applied = [];
   state.applyFails = false;
+  state.openFails = false;
   state.applyAlso = undefined;
   state.read = (path) => readFileSync(path, 'utf8');
   state.write = (path, text) => writeFileSync(path, text);
@@ -195,7 +215,87 @@ describe('discardHost: create and delete', () => {
     expect(await host().write(at('run.sh'), { kind: 'create', text: 'echo\n', mode: 0o755 })).toBe(
       'done',
     );
-    expect(statSync(at('run.sh')).mode & 0o777).toBe(0o755);
+    // The execute bits go where the umask left read bits.
+    const bits = statSync(at('run.sh')).mode & 0o777;
+    expect(bits & 0o100).toBe(0o100);
+    expect(bits).toBe(modeBits(bits, 0o755));
+  });
+
+  it('the umask holds: execute bits only where read bits are, none for 0o644 (review 2)', async () => {
+    expect(modeBits(0o644, 0o755)).toBe(0o755);
+    expect(modeBits(0o600, 0o755)).toBe(0o700);
+    expect(modeBits(0o640, 0o755)).toBe(0o750);
+    expect(modeBits(0o100600, 0o755)).toBe(0o700);
+    expect(modeBits(0o755, 0o644)).toBe(0o644);
+    expect(modeBits(0o700, 0o644)).toBe(0o600);
+    if (process.platform === 'win32') return;
+    let old: number | undefined;
+    try {
+      old = process.umask(0o077);
+    } catch {
+      // No umask in a worker thread: the file's bits stand in for it.
+    }
+    try {
+      expect(
+        await host().write(at('run.sh'), { kind: 'create', text: 'echo\n', mode: 0o755 }),
+      ).toBe('done');
+      if (old !== undefined) expect(statSync(at('run.sh')).mode & 0o777).toBe(0o700);
+    } finally {
+      if (old !== undefined) process.umask(old);
+    }
+    writeFileSync(at('private.sh'), 'echo\n');
+    chmodSync(at('private.sh'), 0o600);
+    expect(
+      await host().write(at('private.sh'), {
+        kind: 'edit',
+        expected: 'echo\n',
+        text: 'echo old\n',
+        mode: 0o755,
+      }),
+    ).toBe('done');
+    expect(statSync(at('private.sh')).mode & 0o777).toBe(0o700);
+  });
+
+  it('bits that cannot be set: `modeLost`, the text is written (review 2)', async () => {
+    if (process.platform === 'win32') return;
+    state.openFails = true;
+    expect(await host().write(at('run.sh'), { kind: 'create', text: 'echo\n', mode: 0o755 })).toBe(
+      'modeLost',
+    );
+    expect(disk('run.sh')).toBe('echo\n');
+    writeFileSync(at('a.sh'), 'a\n');
+    expect(
+      await host().write(at('a.sh'), { kind: 'edit', expected: 'a\n', text: 'b\n', mode: 0o644 }),
+    ).toBe('modeLost');
+    expect(disk('a.sh')).toBe('b\n');
+    // Without bits to set nothing is opened.
+    expect(await host().write(at('plain.ts'), { kind: 'create', text: 'x\n' })).toBe('done');
+  });
+
+  it('an edit sets the bits from before the change, also with the same text (review 2)', async () => {
+    if (process.platform === 'win32') return;
+    writeFileSync(at('tool.sh'), 'new\n');
+    chmodSync(at('tool.sh'), 0o755);
+    expect(
+      await host().write(at('tool.sh'), {
+        kind: 'edit',
+        expected: 'new\n',
+        text: 'old\n',
+        mode: 0o644,
+        undoMode: 0o755,
+      }),
+    ).toBe('done');
+    expect(disk('tool.sh')).toBe('old\n');
+    expect(statSync(at('tool.sh')).mode & 0o777).toBe(0o644);
+    expect(
+      await host().write(at('tool.sh'), {
+        kind: 'edit',
+        expected: 'old\n',
+        text: 'old\n',
+        mode: 0o755,
+      }),
+    ).toBe('done');
+    expect(statSync(at('tool.sh')).mode & 0o777).toBe(0o755);
   });
 
   it('a delete goes only while the file holds what is expected and no editor has unsaved changes; never a link', async () => {
@@ -250,24 +350,37 @@ describe('discardHost: edits', () => {
     expect(disk('a.ts')).toBe(step.expected);
   });
 
-  it('a save that fails or throws: the document goes back to the disk text, nothing unsaved is left', async () => {
+  it('a save that fails or throws: only the edit is taken out again, nothing is saved (review 2)', async () => {
     for (const save of ['fail', 'throw'] as const) {
       state.docs.clear();
+      state.applied = [];
+      state.saves = 0;
       writeFileSync(at('a.ts'), step.expected);
       state.save = save;
       expect(await host().write(at('a.ts'), step)).toBe('failed');
       const doc = state.docs.get(at('a.ts'));
       expect(doc?.getText()).toBe(step.expected);
       expect(disk('a.ts')).toBe(step.expected);
+      // The one failed save only; the inverse edit covers just the lines the edit wrote.
+      expect(state.saves).toBe(1);
+      expect(
+        state.applied.map((each) => each.edits.map(({ range, text }) => ({ range, text }))),
+      ).toEqual([
+        [{ range: { start: 2, end: 8 }, text: 'old\n' }],
+        [{ range: { start: 2, end: 6 }, text: 'agent\n' }],
+      ]);
     }
   });
 
-  it('an edit that does not give the planned text (another edit at once): rolled back, failed', async () => {
+  it('the user typed in the document while the edit went in: their text stays, unsaved (review 2)', async () => {
     writeFileSync(at('a.ts'), step.expected);
-    state.applyAlso = (text) => `${text}x\n`;
-    expect(await host().write(at('a.ts'), step)).toBe('failed');
-    expect(state.docs.get(at('a.ts'))?.getText()).toBe(step.expected);
-    expect(state.docs.get(at('a.ts'))?.isDirty).toBe(false);
+    state.applyAlso = (text) => `${text}typed\n`;
+    expect(await host().write(at('a.ts'), step)).toBe('unsaved');
+    const doc = state.docs.get(at('a.ts'));
+    expect(doc?.getText()).toBe(`${step.text}typed\n`);
+    expect(doc?.isDirty).toBe(true);
+    expect(state.saves).toBe(0);
+    expect(state.applied).toHaveLength(1);
     expect(disk('a.ts')).toBe(step.expected);
   });
 
