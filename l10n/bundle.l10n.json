@@ -595,6 +595,8 @@
   "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.": "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.",
   "{0} changed in the editor since; your unsaved changes were kept.": "{0} changed in the editor since; your unsaved changes were kept.",
   "Could not load OpenCode’s version of {0}; your unsaved changes were kept.": "Could not load OpenCode’s version of {0}; your unsaved changes were kept.",
+  "Could not load OpenCode’s version of {0}; the other {1} files keep your unsaved changes too.": "Could not load OpenCode’s version of {0}; the other {1} files keep your unsaved changes too.",
+  "Could not load OpenCode’s version of {0}; the other {1} file keeps your unsaved changes too.": "Could not load OpenCode’s version of {0}; the other {1} file keeps your unsaved changes too.",
   "{0} changed in the editor since the warning. Discard all its unsaved changes?": "{0} changed in the editor since the warning. Discard all its unsaved changes?",
   "{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?": "{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?",
   "{0} files changed in the editor since the warning; your unsaved changes to them were kept.": "{0} files changed in the editor since the warning; your unsaved changes to them were kept.",
