@@ -129,6 +129,24 @@ export const IMAGES: Shot[] = [
     css: states.FEW_CHANGES,
   },
   {
+    name: 'tool-diffs',
+    state:
+      'an edit open on its diff and a write with its link; the other calls, the list of changed files and the input panels left out of the picture',
+    steps: states.TOOL_DIFFS,
+    scope: 'chat.assistant-message',
+    height: 1200,
+    css: states.TOOL_DIFFS_ONLY,
+  },
+  {
+    name: 'tool-diffs-files',
+    state:
+      'a patch of three files open, its second row open on its diff; the other calls, the list of changed files and the input panels left out of the picture',
+    steps: states.TOOL_DIFFS_FILES,
+    scope: 'chat.assistant-message',
+    height: 1200,
+    css: states.TOOL_DIFFS_FILES_ONLY,
+  },
+  {
     name: 'changes-notes',
     state:
       'a block reading, one whose read failed, the note without snapshots, a block a staged revert took back',

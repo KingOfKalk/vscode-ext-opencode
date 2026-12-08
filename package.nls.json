@@ -24,6 +24,7 @@
   "command.chat.toggleBlock.title": "Expand or Collapse Block",
   "command.chat.showAll.title": "Show All Output",
   "command.review.toggleWhole.title": "Switch Between Whole File and Compact Diff",
+  "command.chat.revealChange.title": "Show Tool Call in Changed Files",
   "command.chat.jumpToLatest.title": "Jump to Latest",
   "command.chat.openFile.title": "Open File Link",
   "command.chat.send.title": "Send Message",

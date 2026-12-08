@@ -5,7 +5,12 @@
 // between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264). The patch is the file's content: untrusted text, its
 // hidden characters shown as escapes (issue 138), never markup.
 import { useEffect, useMemo } from 'preact/hooks';
-import { type ChangesStrings, type DiffView, WEBVIEW_ACTIONS } from '../chat/protocol';
+import {
+  type ChangesStrings,
+  type DiffView,
+  type ToolDiffCall,
+  WEBVIEW_ACTIONS,
+} from '../chat/protocol';
 import { domId } from './blocks';
 import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
@@ -148,6 +153,8 @@ export function DiffPanel({
   print,
   block,
   context,
+  call,
+  shown,
 }: {
   turn: string;
   path: string;
@@ -156,9 +163,16 @@ export function DiffPanel({
   /** The row's key: `toggleWhole` names it. */
   block: string;
   context: PartsContext;
+  /**
+   * The diff is of a file of an `edit` or `patch` call (issue 234), asked for by `call`; `turn` and
+   * `path` only key the answer. It has no whole-file view, so no toggle.
+   */
+  call?: ToolDiffCall;
+  /** The path as the box names it for a screen reader, if it is not `path`. */
+  shown?: string;
 }) {
   const strings = context.strings.changes;
-  const whole = context.whole?.has(block) === true;
+  const whole = call === undefined && context.whole?.has(block) === true;
   const view: DiffView = whole ? 'whole' : 'compact';
   const { askDiff, showDiff, dropDiff } = context;
   // Shown while the panel shows this view: its entry is not evicted meanwhile (issue 249).
@@ -167,7 +181,7 @@ export function DiffPanel({
     return () => dropDiff?.(turn, path, view);
   }, [turn, path, view]);
   // Asked once per change and view; not again when only the context changed (that would loop).
-  useEffect(() => askDiff?.(turn, path, view, print), [turn, path, view, print]);
+  useEffect(() => askDiff?.(turn, path, view, print, call), [turn, path, view, print]);
   const answer = context.diffs?.get(diffKey(turn, path, view))?.answer;
   const lines = useMemo(
     () => (answer?.patch === undefined ? [] : diffLines(answer.patch)),
@@ -180,21 +194,23 @@ export function DiffPanel({
       : answer.reason === 'tooLarge'
         ? 'too-large'
         : (answer.reason ?? answer.view);
-  const name = format(strings.diff, visibleText(path));
+  const name = format(strings.diff, visibleText(shown ?? path));
   return (
     <div {...elementProps('chat.diff', state)} class="oc-diff" id={domId(block)}>
-      <div {...elementProps('chat.diff-bar')} class="oc-diff-bar">
-        <button
-          {...elementProps('chat.diff-whole-toggle')}
-          class="oc-icon-button oc-diff-toggle"
-          type="button"
-          data-block={block}
-          onClick={() => context.command(WEBVIEW_ACTIONS.toggleWhole, { block })}
-        >
-          <Codicon id="chat.diff-toggle-icon" name={whole ? 'fold' : 'unfold'} />
-          {whole ? strings.compact : strings.wholeFile}
-        </button>
-      </div>
+      {call === undefined && (
+        <div {...elementProps('chat.diff-bar')} class="oc-diff-bar">
+          <button
+            {...elementProps('chat.diff-whole-toggle')}
+            class="oc-icon-button oc-diff-toggle"
+            type="button"
+            data-block={block}
+            onClick={() => context.command(WEBVIEW_ACTIONS.toggleWhole, { block })}
+          >
+            <Codicon id="chat.diff-toggle-icon" name={whole ? 'fold' : 'unfold'} />
+            {whole ? strings.compact : strings.wholeFile}
+          </button>
+        </div>
+      )}
       {answer === undefined ? (
         <p {...elementProps('chat.diff-note')} class="oc-diff-note" role="status">
           {strings.diffLoading}

@@ -121,6 +121,16 @@ export const INCOMPLETE_DECISIONS: IncompleteDecision[] = (
       'does not measure: hidden from screen readers, in the colour of the line number next to it ' +
       'on the same background, which axe measures and passes',
   },
+  {
+    theme,
+    fixture: 'tool-diffs',
+    reason: 'nonBmp',
+    id: 'chat.diff-glyph',
+    decision:
+      'the "−" (U+2212) of a removed line of a diff in a tool row (issue 234), the same as in ' +
+      'the changed files (fixture changes): hidden from screen readers, in the colour of the ' +
+      'line number next to it on the same background, which axe measures and passes',
+  },
 ]);
 
 /** The `data-oc-id` of the element, from its opening tag only. */
@@ -331,6 +341,15 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.disclosure-icon',
     'chat.session-actions-icon',
     'chat.status-icon',
+  ],
+  // The diffs in the rows of edit and patch calls and the link of a write (#234).
+  'tool-diffs': [
+    'chat.disclosure-icon',
+    'chat.session-actions-icon',
+    'chat.status-icon',
+    'chat.tool-icon',
+    'chat.tool-reveal-icon',
+    'chat.tool-status-icon',
   ],
   colours: [
     'chat.copy-icon',

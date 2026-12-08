@@ -387,6 +387,7 @@ export function chatStrings(t: Translate): ChatStrings {
       snapshotsOff: t(
         'Changes are not tracked here: OpenCode keeps no snapshots in this folder (no Git repository, or snapshots are off).',
       ),
+      showInChanges: t('Show in changed files'),
       wholeFile: t('Whole file'),
       compact: t('Compact diff'),
       diff: t('Diff of {0}', '{0}'),

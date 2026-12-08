@@ -83,6 +83,12 @@ export const COMMANDS = {
    * focus in the active chat editor.
    */
   reviewToggleWhole: 'opencode.review.toggleWhole',
+  /**
+   * SPEC-CHAT-04, decision 8 of #16: shows the file of a tool call in the answer's list of changed
+   * files (arguments: the session ID and `{block}`, the call's block); without them, the tool call
+   * that has the focus in the active chat editor.
+   */
+  chatRevealChange: 'opencode.chat.revealChange',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**

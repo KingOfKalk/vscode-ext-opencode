@@ -699,6 +699,7 @@ function viewPart(
   messageID: string,
   t: Translate,
   children?: SubagentSource,
+  directory?: string,
 ): ViewPart {
   switch (part.kind) {
     case 'text':
@@ -716,7 +717,7 @@ function viewPart(
       return view;
     }
     case 'tool':
-      return viewTool(part, t, children, messageID);
+      return viewTool(part, t, children, messageID, directory);
     case 'unknown':
       return { kind: 'unknown', type: part.type, json: displayJson(part.raw) };
   }
@@ -769,6 +770,7 @@ export function viewMessage(
   message: Message,
   t: Translate,
   children?: SubagentSource,
+  directory?: string,
 ): ViewMessage | undefined {
   if (message.kind === 'user') {
     const user: ViewMessage = { id: message.id, role: 'user', text: message.text };
@@ -780,7 +782,7 @@ export function viewMessage(
   const view: ViewMessage = {
     id: message.id,
     role: 'assistant',
-    parts: message.parts.map((part) => viewPart(part, message.id, t, children)),
+    parts: message.parts.map((part) => viewPart(part, message.id, t, children, directory)),
   };
   const step = viewStep(message);
   if (step) view.step = step;
@@ -801,9 +803,10 @@ export function viewMessages(
   messages: readonly Message[],
   t: Translate,
   children?: SubagentSource,
+  directory?: string,
 ): ViewMessage[] {
   return messages
-    .map((message) => viewMessage(message, t, children))
+    .map((message) => viewMessage(message, t, children, directory))
     .filter((view): view is ViewMessage => view !== undefined);
 }
 

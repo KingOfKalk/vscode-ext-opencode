@@ -386,6 +386,46 @@ const CHANGES_NOTES: ViewMessage[][] = [
     }),
   ],
 ];
+/** The diffs in the rows of edit, patch and write calls (SPEC-CHAT-04, decision 8 of #16, #234). */
+const TOOL_DIFFS: ViewMessage[] = [
+  { id: 'msg_td1', role: 'user', text: 'Edit it.' },
+  assistant('msg_td2', {
+    parts: [
+      {
+        kind: 'tool',
+        id: 'td1',
+        name: 'patch',
+        status: 'completed',
+        icon: 'diff',
+        input: '{}',
+        target: 'src/a.ts and 54 more',
+        files: [
+          { path: 'src/a.ts', kind: 'modified', added: 2, removed: 1 },
+          { path: 'src/new.ts', kind: 'added', added: 9, removed: 0 },
+          { path: 'src/old.ts', kind: 'deleted', added: 0, removed: 3 },
+          ...Array.from({ length: 52 }, (_, index) => ({
+            path: `f${String(index)}.ts`,
+            kind: 'modified' as const,
+            added: 1,
+            removed: 1,
+          })),
+        ],
+        moreFiles: 4,
+        changed: { added: 63, removed: 56 },
+      },
+      {
+        kind: 'tool',
+        id: 'td2',
+        name: 'write',
+        status: 'completed',
+        icon: 'new-file',
+        input: '{}',
+        target: 'src/new.ts',
+        reveal: true,
+      },
+    ],
+  }),
+];
 /** What the webview posted to the host: the diff queries are answered from it. */
 const uiPosted: unknown[] = [];
 /** The host answers the newest diff query (SPEC-CHG-03). */
@@ -722,6 +762,13 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // One still on its way.
   expand(CHANGE('f4.ts')),
   ...CHANGES_NOTES.map((messages) => init({ messages })),
+  // The diffs in the rows of tool calls (#234): an expanded patch call lists its files, one of them
+  // open on its diff; a write row links to the answer's list.
+  init({ messages: TOOL_DIFFS }),
+  expand('msg_td2/tool/td1'),
+  expand('msg_td2/toolfile/td1/0'),
+  answerDiff({ patch: DIFF_PATCH }),
+  { type: 'run', protocol: PROTOCOL, action: 'showAll', block: 'msg_td2/toolfiles/td1' },
   // The same without the limit of the model: "context n/a".
   {
     type: 'patch',

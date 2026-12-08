@@ -189,7 +189,7 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.tool-status` | Tool status | end of the tool button row | the status in words. In a `subagent` row whose child session is known, the child's (SPEC-SUB-02): "Working..." while it works, "Waiting for you" while it waits for a permission, an answer or a review, then "Done", "Failed", "Cancelled" (stopped) or "Interrupted" (the server ended); the state says which. Another row has the state `waiting` ("Waiting for you") while a permission request of its call is pending, else none | `working`, `waiting`, `done`, `failed`, `cancelled`, `interrupted` |
 | `chat.tool-status-icon` | Tool status icon | tool status | spinner, check, error or slashed circle; a bell while a subagent, or a call with a pending permission request, waits for you | – |
 | `chat.tool-duration` | Duration | end of the tool button row | how long the call took, once it ended; in a `subagent` row with its child's status, how long the child ran, once it ended | – |
-| `chat.tool-row` | Tool row with a file | tool call whose file is in a workspace folder | the tool button and the file link side by side (a link cannot be inside the button) | – |
+| `chat.tool-row` | Tool row with a link | tool call whose file is in a workspace folder, or with "Show in changed files" | the tool button and the file link and the "Show in changed files" button side by side (a link cannot be inside the button) | – |
 | `chat.tool-file-link` | Tool file link | end of the tool row | opens the file the call works on (`read`, `edit`, `write`, the first file of `patch`), named "Open <file>": runs `opencode.chat.openFile` (SPEC-CHAT-12). It sits on the right text column, so the end of that row (`chat.row-meta`: status, duration, time) stops before it instead of on the column: the one exception to the common right edge of issue 203 (owner decision), pinned by the grid test | – |
 | `chat.tool-file-icon` | Tool file icon | tool file link | the codicon `go-to-file` | – |
 | `chat.tool-details` | Tool details | expanded tool call | input, output and error in one panel, a row each, the labels on the left | – |
@@ -200,6 +200,24 @@ Closed calls in each state, calls open, file links in a tool row and in text (SP
 | `chat.tool-show-all` | Show all | below a cut output | shows all lines: runs `opencode.chat.showAll` | – |
 | `chat.tool-error-label` | Error label | tool details | "Error" | – |
 | `chat.tool-error` | Error | tool details | the error of a failed call | – |
+| `chat.tool-lines` | Lines changed by the call | end of the tool button row of an `edit` or `patch` call | the lines the call added and removed in all its files, "+3 −1", before the status (decision 8 of #16); its name is the tool button's | – |
+| `chat.tool-added` | Lines added | line counts of a tool call or of a file of its diffs | "+3" | – |
+| `chat.tool-removed` | Lines removed | line counts of a tool call or of a file of its diffs | "−1" | – |
+| `chat.tool-reveal` | Show in changed files | end of the tool row of a `write` call, or of an `edit` or `patch` call without a diff of its own (no `metadata.files`, or cut) | an icon button named "Show in changed files": the host maps the call's path to the answer's list, which opens that file's row and takes the focus; runs `opencode.chat.revealChange` | – |
+| `chat.tool-reveal-icon` | Show in changed files icon | show in changed files | the codicon `list-flat` | – |
+| `chat.tool-diffs` | Diffs of the call | expanded `edit` or `patch` call, above its details | the files the call changed, one row each like the changed files under an answer; a call with one file shows its diff open | – |
+| `chat.tool-diffs-list` | Files of the call | diffs of the call | one row per file, in the order of the call's result | – |
+| `chat.tool-diff-file` | File of the call | diffs of the call | one file; the state is its kind | `added`, `modified`, `deleted` |
+| `chat.tool-diff-toggle` | File button | file of the call | the row; opens or closes the file's diff (`chat.diff` with no bar: the compact diff only): runs `opencode.chat.toggleBlock`. Its name is `chat.tool-diff-spoken` | `expanded` |
+| `chat.tool-diff-spoken` | File for screen readers | file button | the row in words: "src/a.ts, modified, 3 lines added, 1 removed"; visually hidden | – |
+| `chat.tool-diff-path` | Path | file button | the path relative to the session's folder, the folder cut first; the whole path is its hover text | – |
+| `chat.tool-diff-folder` | Folder | path of a file of the call | the folder with its last slash; cut with an ellipsis first | – |
+| `chat.tool-diff-name` | File name | path of a file of the call | the file's name | – |
+| `chat.tool-diff-counts` | End of the row | file button | kind and line counts, right-aligned | – |
+| `chat.tool-diff-kind` | Kind | end of the row of a file of the call | "added", "modified" or "deleted" | `added`, `modified`, `deleted` |
+| `chat.tool-diff-lines` | Line counts | end of the row of a file of the call | the lines added and removed in the file: `chat.tool-added` and `chat.tool-removed` | – |
+| `chat.tool-diffs-show-all` | Show all files | below the first 50 files | "Show all N files": runs `opencode.chat.showAll` | – |
+| `chat.tool-diffs-note` | More files | diffs of the call | "N more files are not listed here. …": the call changed more than 1,000 files | – |
 | `chat.permission-note` | Permission note | below a tool call whose permission request, or form (the questions of a `question` call, SPEC-PERM-05), went without this window's answer; below a `subagent` row, the latest such note of its subagent | "Answered in another client" (another client answered it, or OpenCode no longer had it), "Withdrawn" (it went without an answer, e.g. the session was stopped), "Allowed by your saved approval" (an "always" saved the patterns that settled it) (SPEC-PERM-08, SPEC-SUB-03), "Approved automatically (unattended)" (this window approved it once, as the session runs unattended, SPEC-PERM-04), "Allowed for this session: <target>" (this window approved it once, as a session grant covers it, SPEC-PERM-02, #86; on a `subagent` row, or a call without a target, "Allowed for this session"); a new note is said in the polite announcer, but for an automatic approval | `answered-elsewhere`, `withdrawn`, `saved-approval`, `unattended`, `session-grant` |
 | `chat.question-list` | Questions | below a `question` call | its questions at their place in the history, read-only: the form card in the pending area answers them (SPEC-PERM-05); the first 100 (then "and N more") | – |
 | `chat.question` | Question | questions | one question, and once the call completed its answer | – |
@@ -243,6 +261,10 @@ The files a turn changed, under the last message of its answer, below its status
 ![The changed files of an answer: one row open with its compact diff, binary, deleted and too large rows, and the review states](ui/changes.png)
 
 ![A diff in the whole-file view, cut, and the note of a diff whose change went; a turn of 55 files with Show all](ui/changes-diff.png)
+
+![An edit call open on its diff, and a write call with its link to the changed files](ui/tool-diffs.png)
+
+![A patch of three files, its second row open on its diff](ui/tool-diffs-files.png)
 
 ![The notes of a block: its files still being read, a read that failed, and no snapshots; a block a staged revert took back, dimmed](ui/changes-notes.png)
 
@@ -857,6 +879,7 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.chat.toggleBlock` | OpenCode: Expand or Collapse Block | Command Palette in a chat editor, Thinking, tool and unknown part buttons | expands or collapses a block; from the Command Palette the one with the focus | – |
 | `command.opencode.chat.showAll` | OpenCode: Show All Output | Command Palette in a chat editor, Show all | shows the whole output of a tool call; from the Command Palette the one with the focus | – |
 | `command.opencode.review.toggleWhole` | OpenCode: Switch Between Whole File and Compact Diff | Command Palette in a chat editor, Whole file | switches an open diff under an answer between the whole file and the compact diff (SPEC-CHG-03); from the Command Palette the one with the focus | – |
+| `command.opencode.chat.revealChange` | OpenCode: Show Tool Call in Changed Files | Command Palette in a chat editor, Show in changed files | shows the file of a `write` call, or of an `edit` or `patch` call without a diff of its own, in the answer's list of changed files (SPEC-CHAT-04); from the Command Palette the tool call with the focus | – |
 | `command.opencode.chat.jumpToLatest` | OpenCode: Jump to Latest | Command Palette in a chat editor, Jump to latest | follows the newest content of the history again | – |
 | `command.opencode.chat.openFile` | OpenCode: Open File Link | Command Palette in a chat editor, file links of answers and tool rows | opens the file of a file link beside the chat editor, if the host finds it in a workspace folder again; from the Command Palette the file link with the focus (SPEC-CHAT-12) | – |
 | `command.opencode.chat.send` | OpenCode: Send Message | Command Palette in a chat editor, Enter in the input box, Send | sends the draft of the chat editor; while the session works it goes to the queue, and while messages are held the queue asks first (SPEC-CHAT-05, -07) | – |

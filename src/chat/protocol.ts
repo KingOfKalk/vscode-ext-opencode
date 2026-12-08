@@ -163,6 +163,14 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * Protocol 3 carried them in the session; no peer of 3 takes a message of 4 (the `protocol` check
  * drops it), so no duplicate field is kept. The notes above that name `ViewSession.agents` and
  * `moreAgents` describe 3.
+ * Still 4 with the diffs in the rows of `edit` and `patch` calls (#234, unreleased 4):
+ * `ViewTool.files`, `moreFiles`, `changed` and `reveal`, `DiffQueryMessage.call`,
+ * `ChangesStrings.showInChanges`, the webview action `revealChange` with its run action and the
+ * result action of the same name (SPEC-CHAT-04, decision 8 of #16). All of them are optional or
+ * new: a webview shows the diffs and the link only where its host sent the data and the strings,
+ * so an older host shows neither, and an older webview ignores the fields (its rows stay as they
+ * were). A `diffQuery` with a `call` goes out only for a row whose host sent `ViewTool.files`. The
+ * saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -669,6 +677,11 @@ export interface ChangesStrings {
   failed: string;
   /** The note in place of the block where OpenCode keeps no snapshots (F4). */
   snapshotsOff: string;
+  /**
+   * "Show in changed files": the link of a `write` row, and of an `edit` or `patch` row without a
+   * diff of its own, to the file's row in the answer's list (`opencode.chat.revealChange`).
+   */
+  showInChanges: string;
   /** "Whole file" and "Compact diff": the button that switches a diff (`opencode.review.toggleWhole`). */
   wholeFile: string;
   compact: string;
@@ -1556,6 +1569,31 @@ export interface ViewTool {
    * it is a file in a workspace folder (`paths`).
    */
   file?: string;
+  /**
+   * A completed `edit` or `patch` call with a diff of its own (probe P11: `metadata.files`): its
+   * files, at most `MAX_VIEW_CHANGES`, each with its counts. The row shows a diff box for each
+   * (`diffQuery` with a `call` asks for the patch; SPEC-CHAT-04, decision 8 of #16).
+   */
+  files?: ViewToolFile[];
+  /** How many more files the call changed than `files` lists; never set means none. */
+  moreFiles?: number;
+  /** The lines the call added and removed in all its files, for the row ("+3 −1"). */
+  changed?: { added: number; removed: number };
+  /**
+   * A completed `write` call, or an `edit` or `patch` call without a diff of its own (no
+   * `metadata.files`, or cut: `truncated`): the row links to the file's row in the answer's list
+   * (`opencode.chat.revealChange`). The host maps the call's path to the list's path.
+   */
+  reveal?: true;
+}
+
+/** One file of an `edit` or `patch` call, as its row lists it (`ViewTool.files`). */
+export interface ViewToolFile {
+  /** Relative to the session's folder when it is inside it, else as the call named it. */
+  path: string;
+  kind: ViewChangeKind;
+  added: number;
+  removed: number;
 }
 
 /**
@@ -1774,7 +1812,11 @@ export interface AddDraftMessage {
  * model list of the toolbar opens, for `/agents` and `/models` typed in the chat (SPEC-CFG-07,
  * #204: what starts in the chat opens the list in the chat; the Command Palette a Quick Pick).
  * `toggleWhole`: the diff of the changed file `block` names (else the one that has the focus)
- * switches between the compact diff and the whole file (SPEC-CHG-03, #228).
+ * switches between the compact diff and the whole file (SPEC-CHG-03, #228). `revealChange`: the
+ * tool call `block` names (else the one that has the focus) shows its file in the answer's list of
+ * changed files. From the webview the command posts the call's block to the host, which maps the
+ * path of the call to the list's path and runs this action again with the key of the change's row
+ * (`<message>/change/<path>`): the webview opens that row and takes the focus to it (#234).
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1796,7 +1838,8 @@ export type WebviewRunAction =
   | 'slashCommands'
   | 'agentList'
   | 'modelList'
-  | 'toggleWhole';
+  | 'toggleWhole'
+  | 'revealChange';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -1829,7 +1872,8 @@ export type ResultAction =
   | 'agent'
   | 'openFile'
   | 'queue'
-  | 'revert';
+  | 'revert'
+  | 'revealChange';
 
 /**
  * How a send, a cancel, a retry, a reply to a permission request or a switch of the approval mode
@@ -2264,6 +2308,20 @@ export interface DiffQueryMessage {
   path: string;
   view: DiffView;
   seq: number;
+  /**
+   * The diff of file `index` of the `edit` or `patch` call `callID` of message `messageID` (#234),
+   * not of a turn's change. The host answers it from that call's part in its store, never from
+   * `turn` and `path`, which then only name the answer for the webview (`messageID` and a key of
+   * the call and the file); a call or index it does not have is answered `gone`. Compact view only.
+   */
+  call?: ToolDiffCall;
+}
+
+/** A file of a tool call whose diff a `diffQuery` asks for (#234). */
+export interface ToolDiffCall {
+  messageID: string;
+  callID: string;
+  index: number;
 }
 
 export type WebviewMessage =
@@ -2348,6 +2406,7 @@ export const WEBVIEW_ACTIONS = {
     elements: [
       'chat.reasoning-toggle',
       'chat.tool-toggle',
+      'chat.tool-diff-toggle',
       'chat.unknown-toggle',
       'chat.change-toggle',
     ],
@@ -2358,7 +2417,7 @@ export const WEBVIEW_ACTIONS = {
   /** Shows the whole output of a tool call that was cut after 200 lines (SPEC-CHAT-04). */
   showAll: {
     command: COMMANDS.chatShowAll,
-    elements: ['chat.tool-show-all', 'chat.changes-show-all'],
+    elements: ['chat.tool-show-all', 'chat.changes-show-all', 'chat.tool-diffs-show-all'],
     needsSession: false,
     arg: 'block',
     run: 'showAll',
@@ -2370,6 +2429,18 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     arg: 'block',
     run: 'toggleWhole',
+  },
+  /**
+   * "Show in changed files" of a `write` row, and of an `edit` or `patch` row without a diff of its
+   * own (SPEC-CHAT-04, decision 8 of #16): the host maps the call's path to the answer's list and the
+   * chat editor opens the file's row there. From the Command Palette: the focused tool row.
+   */
+  revealChange: {
+    command: COMMANDS.chatRevealChange,
+    elements: ['chat.tool-reveal'],
+    needsSession: false,
+    arg: 'block',
+    run: 'revealChange',
   },
   /** Pins the history to the newest content again (FR-CHAT-22). */
   jumpToLatest: {

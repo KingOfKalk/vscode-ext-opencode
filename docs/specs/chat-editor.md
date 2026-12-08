@@ -169,7 +169,7 @@ From top to bottom:
 | `question` | its questions, and once answered the answers, read-only; the form card in the pending area answers them (SPEC-PERM-05) |
 | generic | tool name; target = first string field of the input named `path`, `file`, `url`, `command` or `query`, else none |
 
-- Edit, write and patch blocks show the compact diff of their change inline (SPEC-CHG-03).
+- `edit` and `patch` blocks show the compact diff of each file they changed (SPEC-CHG-03); `write` blocks, and calls without a diff of their own, link to the file in the list of changed files (decision 8 of issue 16).
 - **How v0.2.0 builds it** (`src/chat/tools.ts`, `src/webview/parts.tsx`):
   - The host builds the block (icon, target, input as JSON, output as text, duration from `ran` to `completed`); the webview cuts the output at 200 lines.
   - Blocks are disclosure buttons with `aria-expanded` and the stable IDs of docs/ui-elements.md; a click runs `opencode.chat.toggleBlock` through the host, which has the chat editor carry it out (`run`); from the Command Palette it acts on the focused block. "Show all" is `opencode.chat.showAll`.
@@ -179,6 +179,10 @@ From top to bottom:
   - Unknown parts show their type and their JSON, collapsed (SPEC-API-08). A part marked `gap` starts with "…" until it ends; an incomplete message ends with the note of SPEC-API-09.
   - The timeline look (issue #38): the user's message is a box; the parts of the assistant messages, their notes and error blocks are steps on a vertical line, each with a dot for its state (`chat.step-dot`: `thinking`, `done`, `running`, `error`, `interrupted`, none for a finished text), by colour and shape and hidden from screen readers; the step says its state in words. A tool call is a compact row; expanded, its input, output and error are one panel with the labels on the left.
   - The space between the steps (issue #109, on the layout grid of SPEC-CHAT-17 since #132; tokens `--oc-block-gap` and `--oc-inner-gap`, `message.css`): one line (2u) between a text, Thinking, a note, the error block or an unknown part and the step before or after it; one unit (u, half a line) between two tool calls in a row, a `subagent` row included, like a list; also across the messages of one turn, where the space sits inside the message so the line stays unbroken; whether the next message is an answer, and whether it starts with a tool call, comes from the message list, not from the element after it, which may be a spacer of the virtualizer (issue #115). A paragraph inside a step keeps one unit, and a step with nothing to show (an empty text) adds none. An answer ends with a tail of one unit; the user's message of the next turn starts one line below it; below its box come the line of its time and one empty line (issue 261), then the answer: one and a half lines from the last step to the next user message.
+- **How v0.5.0 builds it** (decision 8 of issue 16, probe P11; issue 234; `src/chat/toolDiffs.ts`, `src/chat/tools.ts`, `src/webview/toolDiffs.tsx`):
+  - A completed `edit` or `patch` call shows the diff of each file it changed, from its result's `metadata.files` (one entry per file: `file`, `status`, `additions`, `deletions`, `patch`; the patch is a unified diff with four lines of context and one hunk per change, so `replaceAll` gives many hunks). Expanded, the row lists the files as disclosure buttons (path relative to the session's folder, kind, counts "+a −r", spoken as "N lines added, M removed"); a call with one file opens it by itself. The first 50 files show, "Show all" (`chat.tool-diffs-show-all`) shows the rest.
+  - The host sends only path, kind and counts (`ViewTool.files`, `moreFiles`, `changed`). The patch comes lazily: the webview sends a `diffQuery` with `call {messageID, callID, index}` and the host answers from the tool part in its store, never from a path the webview names; an unknown call, a call without a diff or an index past its files is answered with `gone`. The patch is cut at 5,000 lines or 1 MiB like every diff. The diff box is the one of the changed files (SPEC-CHG-03, `DiffPanel`), without the "Whole file" switch. `PROTOCOL` stays 4.
+  - `write`, a call without `metadata.files` and one with `truncated: true` have no diff of their own: the row has "Show in changed files" (`opencode.chat.revealChange`), which opens and focuses the file's row in the changed-files list of the answer (the host maps the call's path to the list's path; if the file is not in that list, the answer is a message, not a diff).
 
 **Acceptance criteria**
 
@@ -186,6 +190,8 @@ From top to bottom:
 - AC-2 Given reasoning is streamed, then the "Thinking" block is expanded during the step and collapsed afterwards, labelled "Thought for N s" once the reasoning ended.
 - AC-3 Given a reasoning part without text (a provider that does not share it), then it shows a plain row without toggle: "Thinking..." while it streams, "Thought for N s" after.
 - AC-4 Given an answer with text, Thinking and tool calls, then one line separates a text or Thinking step from its neighbours and half a line (one unit of the grid) separates two tool calls in a row (issue #109, #132).
+- AC-5 Given a completed `edit` call that changed one file, then its expanded row shows the file with "+a −r" and its diff, open; given a `patch` call on three files, then it lists three files, closed, and a click opens the diff of one (issue 234).
+- AC-6 Given a `write` call, an `edit` call without `metadata.files` or one with `truncated: true`, then its row shows "Show in changed files" and a click opens and focuses the file's row in the changed-files list of the answer (issue 234).
 
 ## SPEC-CHAT-05 Sending and queueing
 

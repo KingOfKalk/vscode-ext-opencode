@@ -121,6 +121,11 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.chat.revealChange",
+        "title": "%command.chat.revealChange.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.chat.jumpToLatest",
         "title": "%command.chat.jumpToLatest.title%",
         "category": "OpenCode"
@@ -527,6 +532,10 @@
         },
         {
           "command": "opencode.review.toggleWhole",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.chat.revealChange",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

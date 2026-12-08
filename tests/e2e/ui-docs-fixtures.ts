@@ -21,6 +21,9 @@ import {
   CHANGED_FILES,
   changedFile,
   changesTurn,
+  toggleBlockOf,
+  toolDiff,
+  toolTurn,
   CONFIG_DIFF,
   configDiff,
   CONTEXT_CHIPS,
@@ -1718,3 +1721,42 @@ export const CHANGES_DIFF: Step[] = [
     reason: 'gone',
   }),
 ];
+
+/**
+ * The diffs in the rows of edit and patch calls and the link of a write (decision 8 of #16, #234):
+ * the edit open on its diff and the write's link (image tool-diffs), the patch of three files with
+ * its second row open (tool-diffs-files); the turn also has a patch of 55 files (4 more not listed).
+ */
+export const TOOL_DIFFS: Step[] = [
+  send('an edit, two patches and a write', init({ messages: toolTurn(55, 4) })),
+  { label: 'the edit opened', act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_edit') },
+  send('its diff came', toolDiff(0, 'call_edit', 0)),
+];
+
+/** The patch of three files with its second row open. */
+export const TOOL_DIFFS_FILES: Step[] = [
+  send('an edit, two patches and a write', init({ messages: toolTurn(55, 4) })),
+  {
+    label: 'the patch of three files opened',
+    act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_patch'),
+  },
+  {
+    label: 'its second row opened',
+    act: (page) => toggleBlockOf(page, 'msg_t2/toolfile/call_patch/1'),
+  },
+  send('its diff came', toolDiff(1, 'call_patch', 1)),
+];
+
+/** The tool rows (by call) and the list of changed files left out of a picture: fewer boxes. */
+const leaveOut = (...calls: string[]): string =>
+  [
+    '[data-oc-id="chat.tool-details"]',
+    '[data-oc-id="chat.changes"]',
+    ...calls.map((call) => `[data-oc-id="chat.tool-part"][data-block$="/${call}"]`),
+  ].join(', ') + ' { display: none; }';
+
+/** The edit on its diff and the write's link: the patches are left out of the picture. */
+export const TOOL_DIFFS_ONLY = leaveOut('call_patch', 'call_many');
+
+/** The patch of three files: the other calls are left out of the picture. */
+export const TOOL_DIFFS_FILES_ONLY = leaveOut('call_edit', 'call_many', 'call_write');

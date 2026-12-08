@@ -639,6 +639,8 @@
   "{0} more file is not listed here. Open it in the diff editor or in the session’s changes.": "{0} more file is not listed here. Open it in the diff editor or in the session’s changes.",
   "Reading the changed files...": "Reading the changed files...",
   "Changes are not tracked here: OpenCode keeps no snapshots in this folder (no Git repository, or snapshots are off).": "Changes are not tracked here: OpenCode keeps no snapshots in this folder (no Git repository, or snapshots are off).",
+  "Show in changed files": "Show in changed files",
+  "This call’s file is not in the changed files of its answer.": "This call’s file is not in the changed files of its answer.",
   "Whole file": "Whole file",
   "Compact diff": "Compact diff",
   "Diff of {0}": "Diff of {0}",

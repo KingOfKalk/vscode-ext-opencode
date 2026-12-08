@@ -35,7 +35,7 @@ const hasDiff = (change: ViewChange): boolean =>
   change.binary !== true && change.tooLarge !== true && change.kind !== 'deleted';
 
 /** The folder of a path with its last slash, and the file's name. */
-function splitPath(path: string): { folder: string; name: string } {
+export function splitPath(path: string): { folder: string; name: string } {
   const at = path.lastIndexOf('/');
   return at < 0
     ? { folder: '', name: path }

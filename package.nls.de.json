@@ -24,6 +24,7 @@
   "command.chat.toggleBlock.title": "Block auf- oder zuklappen",
   "command.chat.showAll.title": "Gesamte Ausgabe anzeigen",
   "command.review.toggleWhole.title": "Zwischen ganzer Datei und kompaktem Diff wechseln",
+  "command.chat.revealChange.title": "Werkzeugaufruf in den geänderten Dateien zeigen",
   "command.chat.jumpToLatest.title": "Zum Neuesten springen",
   "command.chat.openFile.title": "Dateilink öffnen",
   "command.chat.send.title": "Nachricht senden",

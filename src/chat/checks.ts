@@ -43,6 +43,9 @@
 //    longer lists, a turn ID past 256 or a path past 4,096 characters) comes back with the query,
 //    so that the host answers it `gone` and its row does not wait for good (#249); a turn or a
 //    path past `MAX_DIFF_QUERY_FIELD` characters is no query at all.
+//    A query with a `call` (#234: the diff of a file of an `edit` or `patch` call) names a message,
+//    a call and an index; the host looks them up in its store for the chat editor's session and
+//    answers `gone` for one it does not have; it never reads `turn` or `path` of such a query.
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
@@ -50,6 +53,7 @@ import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
   type CommandMessage,
   type DiffQueryMessage,
+  type ToolDiffCall,
   type FormValue,
   MAX_ANSWER_LENGTH,
   MAX_AGENT_NAME_LENGTH,
@@ -111,6 +115,19 @@ export const MAX_DIFF_QUERY_FIELD = 65_536;
 
 const isQueryField = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_DIFF_QUERY_FIELD;
+
+/** The call of a `diffQuery` (#234): a message and a call ID, and the index of a file, from 0. */
+function toolDiffCallOf(value: unknown): ToolDiffCall | undefined {
+  if (!isRecord(value)) return undefined;
+  const { messageID, callID, index } = value;
+  return isId(messageID) &&
+    isId(callID) &&
+    typeof index === 'number' &&
+    Number.isSafeInteger(index) &&
+    index >= 0
+    ? { messageID, callID, index }
+    : undefined;
+}
 
 /** What the checks need to know about the chat editor that sent the message. */
 export interface SenderContext {
@@ -435,23 +452,30 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq }
         : undefined;
     // SPEC-CHG-03: a change's diff, by the turn and the path the host listed.
-    case 'diffQuery':
+    case 'diffQuery': {
       // Any turn and path up to `MAX_DIFF_QUERY_FIELD`: one the host cannot have listed is
-      // answered `gone` (#249).
-      return isSessionID(raw.sessionID) &&
-        isQueryField(raw.turn) &&
-        isQueryField(raw.path) &&
-        (raw.view === 'compact' || raw.view === 'whole') &&
-        isMentionSeq(raw.seq)
-        ? {
-            type: 'diffQuery',
-            sessionID: raw.sessionID,
-            turn: raw.turn,
-            path: raw.path,
-            view: raw.view,
-            seq: raw.seq,
-          }
-        : undefined;
+      // answered `gone` (#249). A `call` (#234) must have its shape: one that has not is no query.
+      if (
+        !isSessionID(raw.sessionID) ||
+        !isQueryField(raw.turn) ||
+        !isQueryField(raw.path) ||
+        (raw.view !== 'compact' && raw.view !== 'whole') ||
+        !isMentionSeq(raw.seq)
+      ) {
+        return undefined;
+      }
+      const query: DiffQueryMessage = {
+        type: 'diffQuery',
+        sessionID: raw.sessionID,
+        turn: raw.turn,
+        path: raw.path,
+        view: raw.view,
+        seq: raw.seq,
+      };
+      if (raw.call === undefined) return query;
+      const call = toolDiffCallOf(raw.call);
+      return call ? { ...query, call } : undefined;
+    }
     default:
       return undefined;
   }
@@ -594,6 +618,9 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
     case 'diffQuery':
       if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
       if (!sender.exists(message.sessionID)) return { ok: false, reason: 'unknown-session' };
+      // The diff of a tool call (#234): the host looks the call up in its store and answers `gone`
+      // for one it has not (editors.ts); `turn` and `path` name only the answer, and are not read.
+      if (message.call !== undefined) return { ok: true, message };
       return isId(message.turn) &&
         isPath(message.path) &&
         sender.hasChange?.(message.sessionID, message.turn, message.path) === true

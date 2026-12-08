@@ -16,7 +16,13 @@ import {
 import type { DisplayStatus } from '../store/status';
 import { viewQuestions } from './forms';
 import { isPathLike } from './paths';
-import type { ViewSubagentStatus, ViewTool } from './protocol';
+import {
+  MAX_VIEW_CHANGES,
+  type ViewSubagentStatus,
+  type ViewTool,
+  type ViewToolFile,
+} from './protocol';
+import { shownPath, toolFiles } from './toolDiffs';
 
 /**
  * What a `subagent` row and the permission note of a call need of the session store
@@ -226,14 +232,51 @@ export function viewSubagent(
 }
 
 /**
+ * What the row of a call shows besides its own block (`ViewTool.files`, `moreFiles`, `changed`,
+ * `reveal`; SPEC-CHAT-04, decision 8 of issue 16): the files of an `edit` or `patch` call with
+ * their counts (at most `MAX_VIEW_CHANGES`, the sums over all of them), or the link to the file's
+ * row in the answer's list for a `write` and a call without a diff of its own.
+ */
+export function viewToolFiles(
+  part: ToolPart,
+  directory: string | undefined,
+): Pick<ViewTool, 'files' | 'moreFiles' | 'changed' | 'reveal'> {
+  if (part.status !== 'completed') return {};
+  const files = toolFiles(part);
+  if (files) {
+    let added = 0;
+    let removed = 0;
+    for (const file of files) {
+      added += file.added;
+      removed += file.removed;
+    }
+    const shown: ViewToolFile[] = files.slice(0, MAX_VIEW_CHANGES).map((file) => ({
+      path: shownPath(directory, file.path),
+      kind: file.kind,
+      added: file.added,
+      removed: file.removed,
+    }));
+    return {
+      files: shown,
+      ...(files.length > shown.length ? { moreFiles: files.length - shown.length } : {}),
+      changed: { added, removed },
+    };
+  }
+  const writes = part.name === 'write' || part.name === 'edit' || part.name === 'patch';
+  return writes && toolFile(part.name, part.input) !== undefined ? { reveal: true } : {};
+}
+
+/**
  * The view of a tool call. `children`: the store, for the child session of a `subagent` call;
- * without it the row shows the call's own status.
+ * without it the row shows the call's own status. `directory`: the session's folder, which the
+ * paths of an `edit` or `patch` call are shown relative to.
  */
 export function viewTool(
   part: ToolPart,
   t: Translate,
   children?: SubagentSource,
   messageID?: string,
+  directory?: string,
 ): ViewTool {
   // A call the instance never ended stays so: interrupted, not running (SPEC-API-09).
   const interrupted =
@@ -276,6 +319,8 @@ export function viewTool(
   );
   if (at !== undefined) view.at = at;
   if (part.gap) view.gap = true;
+  // SPEC-CHAT-04, decision 8 of issue 16: the diffs of an edit or patch call, or the link to the list.
+  Object.assign(view, viewToolFiles(part, directory));
   // SPEC-PERM-05: the form block of a `question` call.
   const questions = viewQuestions(part);
   if (questions) {
