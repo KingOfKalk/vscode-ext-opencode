@@ -700,5 +700,6 @@
   "These changes are no longer available.": "Diese Änderungen sind nicht mehr verfügbar.",
   "None of these files can be shown in a diff editor.": "Keine dieser Dateien kann in einem Diff-Editor angezeigt werden.",
   "Changes by the agent": "Änderungen des Agenten",
+  "Opened {0} of {1} file.": "{0} von {1} Datei geöffnet.",
   "Opened {0} of {1} files.": "{0} von {1} Dateien geöffnet."
 }

@@ -2,11 +2,13 @@
 // temporary folder. Only a file in a workspace folder by real path: a workspace folder below the
 // Git root (a session in `pkg/`), a file outside every folder, a link out of a folder (the file's
 // own, its folder's, a dangling one), a link inside, a missing file and folder, a folder, a
-// workspace folder opened through a link, and no workspace folder at all.
+// workspace folder opened through a link, and no workspace folder at all. A path with an empty
+// segment (a leading `/`) is refused, and a resolver looks the folders up once for many files
+// (review 1 of #232).
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceFiles } from '../../src/review/files';
 
 describe('resolve: a changed file in a workspace folder, by real path', () => {
@@ -56,6 +58,44 @@ describe('resolve: a changed file in a workspace folder, by real path', () => {
     expect(await files.resolve(repo, '')).toBeUndefined();
     expect(await files.resolve(repo, 'pkg')).toBeUndefined();
     expect(await workspaceFiles(() => []).resolve(repo, 'pkg/src/a.ts')).toBeUndefined();
+  });
+
+  it('refuses a path with an empty segment: a leading `/` (no URI can carry it), `//`, a trailing `/`', async () => {
+    const files = workspaceFiles(() => [pkg]);
+    for (const path of [
+      '/pkg/src/a.ts',
+      '//pkg/src/a.ts',
+      'pkg//src/a.ts',
+      'pkg/src/a.ts/',
+      '/',
+      '//',
+    ]) {
+      expect(await files.resolve(repo, path), path).toBeUndefined();
+    }
+    expect(await files.resolve(repo, 'pkg/src/a.ts')).toEqual({
+      file: join(pkg, 'src', 'a.ts'),
+      exists: true,
+    });
+  });
+
+  it('resolver: the workspace folders are looked up once for 0, 1, 30 and 1,000 files, with the answers of `resolve`', async () => {
+    const folders = vi.fn(() => [pkg]);
+    const files = workspaceFiles(folders);
+    for (const n of [0, 1, 30, 1_000]) {
+      folders.mockClear();
+      const resolve = await files.resolver(repo);
+      const paths = Array.from({ length: n }, (_, index) =>
+        index === 0 ? 'pkg/src/a.ts' : `pkg/src/f${String(index)}.ts`,
+      );
+      const found = await Promise.all(paths.map((path) => resolve(path)));
+      expect(folders, String(n)).toHaveBeenCalledTimes(1);
+      expect(found.filter((file) => file?.exists === true)).toHaveLength(Math.min(n, 1));
+      expect(found.filter((file) => file?.exists === false)).toHaveLength(Math.max(n - 1, 0));
+    }
+    const resolve = await files.resolver(repo);
+    expect(await resolve('other/b.ts')).toBeUndefined();
+    expect(await resolve('/pkg/src/a.ts')).toBeUndefined();
+    expect(await resolve('')).toBeUndefined();
   });
 
   it('refuses a link out of the folder (the file, its folder), a folder; a dangling link is gone; a link inside is the file', async () => {

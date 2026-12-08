@@ -488,7 +488,7 @@ async function nativeDiffEditor(): Promise<void> {
     directory: () => folder.fsPath,
     files: {
       root: () => Promise.resolve(folder.fsPath),
-      resolve: (root, path) => files.resolve(root, path),
+      resolver: (root) => files.resolver(root),
     },
     log: { debug: () => undefined },
   });

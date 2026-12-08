@@ -2,7 +2,9 @@
 // of the "before" side (their shape, a round trip of awkward paths), the content provider (only a
 // change the review manager lists, never a file; binary, truncated, not UTF-8, CRLF, no newline at
 // the end, a BOM, empty files), its refresh, and Open diff and Open all (modified, added, deleted, a
-// file outside the workspace; 0, 1, 4 and 1,000 files, the cap of 500).
+// file outside the workspace; 0, 1, 4 and 1,000 files, the cap of 500). Review 1 of #232: a path
+// no URI can carry fails no batch, the Git root is looked up once, the counts are plural texts with
+// locale numbers.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BEFORE_SCHEME,
@@ -350,17 +352,16 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
           : { file: `${root}/${path}`, exists: files.gone?.has(path) !== true },
       ),
     );
+    const root = vi.fn(() => Promise.resolve('root' in files ? files.root : '/work'));
+    const resolver = vi.fn((at: string) => Promise.resolve((path: string) => resolve(at, path)));
     const diffs = new DiffOpener({
       source: fake,
       directory: (sessionID) => (sessionID === SID ? '/work/pkg' : undefined),
-      files: {
-        root: () => Promise.resolve('root' in files ? files.root : '/work'),
-        resolve,
-      },
+      files: { root, resolver },
       log: { debug: vi.fn() },
       execute,
     });
-    return { diffs, execute, resolve, fake };
+    return { diffs, execute, resolve, root, resolver, fake };
   }
 
   const args = (execute: ReturnType<typeof opener>['execute'], index = 0) =>
@@ -465,7 +466,41 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
     await diffs.openAll(SID, TURN);
     expect((execute.mock.calls[0]?.[2] as unknown[]).length).toBe(MAX_OPEN_ALL);
     expect(resolve.mock.calls.length).toBeLessThan(520);
-    expect(mock.notifications.map((n) => n.message)).toEqual(['Opened 500 of 1000 files.']);
+    // A plural text with numbers as the locale writes them (review 1).
+    expect(mock.notifications.map((n) => n.message)).toEqual(['Opened 500 of 1,000 files.']);
+  });
+
+  it('Open all looks up the Git root and the workspace folders once: 0, 1, 4 and 1,000 files (review 1)', async () => {
+    for (const n of [0, 1, 4, 1_000]) {
+      mock.reset();
+      const { diffs, root, resolver, resolve } = opener(many(n));
+      await diffs.openAll(SID, TURN);
+      expect(root, String(n)).toHaveBeenCalledTimes(Math.min(n, 1));
+      expect(resolver, String(n)).toHaveBeenCalledTimes(Math.min(n, 1));
+      expect(resolve.mock.calls.length, String(n)).toBeGreaterThanOrEqual(
+        Math.min(n, MAX_OPEN_ALL),
+      );
+    }
+  });
+
+  it('a change path no URI can carry (a leading `/`) fails no batch: Open all leaves it out and counts it, Open diff refuses it (review 1)', async () => {
+    const { diffs, execute } = opener({ 'a.ts': {}, '/abs.ts': {}, '//two.ts': {}, 'b.ts': {} });
+    await diffs.openAll(SID, TURN);
+    const list = (execute.mock.calls[0]?.[2] as Uri[][]).map((row) => String(row[0]));
+    expect(list).toEqual(['/work/a.ts', '/work/b.ts']);
+    expect(mock.notifications.map((n) => n.message)).toEqual(['Opened 2 of 4 files.']);
+    mock.notifications.length = 0;
+    await diffs.openDiff(SID, TURN, '/abs.ts');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(mock.notifications.map((n) => n.message)).toEqual([
+      'This file is not in a workspace folder, so its diff does not open.',
+    ]);
+    // One such path among 1,000: the other 500 open.
+    mock.reset();
+    const large = opener({ '/abs.ts': {}, ...many(999) });
+    await large.diffs.openAll(SID, TURN);
+    expect((large.execute.mock.calls[0]?.[2] as unknown[]).length).toBe(MAX_OPEN_ALL);
+    expect(mock.notifications.map((n) => n.message)).toEqual(['Opened 500 of 1,000 files.']);
   });
 
   it('Open all leaves out binary files, those without a "before" side and those outside the folders, and counts them', async () => {
@@ -474,7 +509,8 @@ describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11)', () => {
         'a.ts': {},
         'bin.png': { change: { binary: true } },
         'cut.ts': { change: { noBefore: true } },
-        'new.ts': { change: { kind: 'added', noBefore: true } },
+        // Added and truncated (past the 10 MB cap): its "before" side is empty, it opens (review 1).
+        'new.ts': { change: { kind: 'added', truncated: true } },
         'out.ts': {},
       },
       { outside: new Set(['out.ts']) },

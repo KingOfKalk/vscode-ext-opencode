@@ -41,9 +41,16 @@ export interface ChangeFiles extends RevertFiles {
   /**
    * The file of a change by its path relative to `root` (`/` between segments), if it is in a
    * workspace folder by real path: not outside every folder, not behind a link out of one (its
-   * folder's or its own), not a folder. Undefined for any other; nothing is read.
+   * folder's or its own), not a folder, no empty segment (a leading or trailing `/`, `//`: git
+   * names no file so, and no URI carries a path that starts with `//`). Undefined for any other;
+   * nothing is read.
    */
   resolve(root: string, path: string): Promise<WorkspaceFile | undefined>;
+  /**
+   * `resolve` for many files of one root (Open all): the workspace folders and their real paths
+   * are looked up once, when it is made, not per file.
+   */
+  resolver(root: string): Promise<(path: string) => Promise<WorkspaceFile | undefined>>;
 }
 
 /** A Git root is looked for at most this many folders up. */
@@ -141,6 +148,44 @@ export function workspaceFiles(
       return false;
     }
   };
+  const resolver: ChangeFiles['resolver'] = async (root) => {
+    // The folders and their real paths once, for every file of this root.
+    const named = folders().map((one) => nodePath.resolve(one));
+    const reals = await realFolders(named);
+    return async (path) => {
+      // An empty path or segment (`/x`, `a//b`, `a/`): no file git names, and `/x` no URI carries.
+      const segments = path.split('/');
+      if (segments.some((segment) => segment === '')) return undefined;
+      const file = nodePath.resolve(root, ...segments);
+      if (!named.some((folder) => isInside(nodePath, folder, file))) return undefined;
+      try {
+        // The folder the file is in, or the nearest one that exists for a file whose folder is gone.
+        const parent = await nearestFolder(file);
+        if (parent === undefined || !inAny(reals, parent)) return undefined;
+        let kind;
+        try {
+          kind = await lstat(file);
+        } catch {
+          return { file, exists: false };
+        }
+        if (kind.isSymbolicLink()) {
+          let target: string;
+          try {
+            target = await realpath(file);
+          } catch {
+            // A link to nothing: no file to show.
+            return { file, exists: false };
+          }
+          // A link out of every workspace folder opens nothing (VS Code would read its target).
+          if (!inAny(reals, target)) return undefined;
+          kind = await stat(target);
+        }
+        return kind.isFile() ? { file, exists: true } : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+  };
   return {
     async root(directory) {
       let at = nodePath.resolve(directory);
@@ -186,37 +231,8 @@ export function workspaceFiles(
       }
     },
     async resolve(root, path) {
-      if (path === '') return undefined;
-      const file = nodePath.resolve(root, ...path.split('/'));
-      const named = folders().map((one) => nodePath.resolve(one));
-      if (!named.some((folder) => isInside(nodePath, folder, file))) return undefined;
-      try {
-        const reals = await realFolders(named);
-        // The folder the file is in, or the nearest one that exists for a file whose folder is gone.
-        const parent = await nearestFolder(file);
-        if (parent === undefined || !inAny(reals, parent)) return undefined;
-        let kind;
-        try {
-          kind = await lstat(file);
-        } catch {
-          return { file, exists: false };
-        }
-        if (kind.isSymbolicLink()) {
-          let target: string;
-          try {
-            target = await realpath(file);
-          } catch {
-            // A link to nothing: no file to show.
-            return { file, exists: false };
-          }
-          // A link out of every workspace folder opens nothing (VS Code would read its target).
-          if (!inAny(reals, target)) return undefined;
-          kind = await stat(target);
-        }
-        return kind.isFile() ? { file, exists: true } : undefined;
-      } catch {
-        return undefined;
-      }
+      return (await resolver(root))(path);
     },
+    resolver,
   };
 }

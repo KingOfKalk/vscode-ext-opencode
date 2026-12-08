@@ -8,6 +8,7 @@ import { OpenCodeError } from '../../src/api/errors';
 import type { ApiEvent } from '../../src/api/events';
 import type { Json } from '../../src/api/json';
 import { MAX_DIFF_CHARS, MAX_DIFF_LINES, MAX_VIEW_CHANGES } from '../../src/chat/protocol';
+import { DiffOpener } from '../../src/review/documents';
 import {
   COALESCE_MS,
   cutPatch,
@@ -22,6 +23,7 @@ import {
 } from '../../src/review/manager';
 import { REVIEW_KEY, type ReviewStates } from '../../src/review/states';
 import { SessionStore, UNKNOWN_TURN } from '../../src/store/store';
+import { mock } from './vscode-mock';
 
 let counter = 0;
 const ev = (type: string, data: Json): ApiEvent => {
@@ -1929,5 +1931,136 @@ describe('patches: a change uncut for the native diff editor (SPEC-CHG-04, #232)
       'new.ts',
       'bin.png',
     ]);
+  });
+
+  /** Open diff and Open all of documents.ts on this manager; every file is in the workspace. */
+  function openerOf(review: ReviewManager) {
+    const execute = vi.fn<(...args: unknown[]) => Promise<unknown>>(() =>
+      Promise.resolve(undefined),
+    );
+    const opener = new DiffOpener({
+      source: review,
+      directory: () => '/work',
+      files: {
+        root: () => Promise.resolve('/work'),
+        resolver: () =>
+          Promise.resolve((path: string) =>
+            Promise.resolve({ file: `/work/${path}`, exists: true }),
+          ),
+      },
+      log: { debug: vi.fn() },
+      execute,
+    });
+    /** The rows of the multi-file diff editor: [file, left, right]. */
+    const rows = () =>
+      (
+        (execute.mock.calls.find((call) => call[0] === 'vscode.changes')?.[2] ?? []) as unknown[][]
+      ).map((row) => row.map(String));
+    return { opener, execute, rows };
+  }
+
+  const messages = () => mock.notifications.map((notification) => notification.message);
+
+  it('Open all after a failed whole read (500): only the added file opens, the others are counted; 1, 3 and 1,000 files (review 1)', async () => {
+    for (const modified of [0, 2, 999]) {
+      mock.reset();
+      const names = Array.from({ length: modified }, (_, index) => `f${String(index)}.ts`);
+      const { client } = fakeClient((_id, query) => {
+        if (query.context === undefined) throw new OpenCodeError(500, 'boom', 'x', {});
+        return [
+          diff('new.ts', {
+            status: 'added',
+            additions: 1,
+            deletions: 0,
+            patch: wholePatch('new.ts', [], ['x']),
+          }),
+          ...names.map((name) => diff(name)),
+        ];
+      });
+      const review = managerOf(client);
+      review.changes('ses_a', 'msg_u1');
+      await flush();
+      // No whole read: no "before" side for any but the added file.
+      const all = await review.wholeChanges('ses_a', 'msg_u1');
+      expect(
+        all?.filter((change) => change.noBefore === true).map((change) => change.path),
+      ).toEqual(names);
+      expect(all?.find((change) => change.path === 'new.ts')?.noBefore).toBeUndefined();
+      const { opener, rows } = openerOf(review);
+      await opener.openAll('ses_a', 'msg_u1');
+      expect(rows().map((row) => row[0])).toEqual(['/work/new.ts']);
+      expect(messages()).toEqual(
+        modified === 0 ? [] : [`Opened 1 of ${(modified + 1).toLocaleString()} files.`],
+      );
+      review.dispose();
+    }
+  });
+
+  it('Open all leaves out a file first changed after the whole read of a running turn, and counts it (review 1)', async () => {
+    mock.reset();
+    let files = ['a.ts'];
+    let release: (() => void) | undefined;
+    const { client } = fakeClient((_id, query) => {
+      const now = files.map((path) => diff(path));
+      if (query.context !== undefined) return now;
+      // The whole read answers late, with the files of its time.
+      return new Promise<Json[]>((resolve) => {
+        release = () => resolve(now);
+      });
+    });
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    const asked = review.patches('ses_a', 'msg_u1', 'a.ts');
+    await flush();
+    expect(release).toBeDefined();
+    files = ['a.ts', 'b.ts'];
+    step('ses_a', ['b.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    release?.();
+    expect((await asked)?.whole).toBeDefined();
+    const all = await review.wholeChanges('ses_a', 'msg_u1');
+    expect(all?.map((change) => [change.path, change.noBefore])).toEqual([
+      ['a.ts', undefined],
+      ['b.ts', true],
+    ]);
+    // The chat editor's Open diff of it is disabled too: the host would refuse it.
+    const view = review.viewChanges('ses_a', 'msg_u1');
+    expect(view?.files.find((file) => file.path === 'b.ts')?.noBefore).toBe(true);
+    const { opener, rows } = openerOf(review);
+    await opener.openAll('ses_a', 'msg_u1');
+    expect(rows().map((row) => row[0])).toEqual(['/work/a.ts']);
+    expect(messages()).toEqual(['Opened 1 of 2 files.']);
+  });
+
+  it('an added file past the 10 MB cap: truncated, but Open diff and Open all show it against an empty side (review 1)', async () => {
+    mock.reset();
+    const header = (path: string) =>
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n`;
+    const added = { status: 'added', additions: 3, deletions: 0 };
+    const compact = [
+      diff('big.ts', { ...added, patch: wholePatch('big.ts', [], ['a', 'b', 'c']) }),
+    ];
+    const whole = [diff('big.ts', { ...added, patch: header('big.ts') })];
+    const { client } = fakeClient((_id, query) => (query.context === undefined ? whole : compact));
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    expect(review.changes('ses_a', 'msg_u1')?.changes[0]).toMatchObject({
+      path: 'big.ts',
+      kind: 'added',
+      truncated: true,
+    });
+    expect(review.viewChanges('ses_a', 'msg_u1')?.files[0]?.noBefore).toBeUndefined();
+    expect((await review.patches('ses_a', 'msg_u1', 'big.ts'))?.change.noBefore).toBeUndefined();
+    const { opener, execute, rows } = openerOf(review);
+    await opener.openAll('ses_a', 'msg_u1');
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.[0]).toBe('/work/big.ts');
+    expect(rows()[0]?.[1]).toMatch(/side=empty$/);
+    await opener.openDiff('ses_a', 'msg_u1', 'big.ts');
+    expect(execute.mock.calls.map((call) => call[0])).toEqual(['vscode.changes', 'vscode.diff']);
+    expect(messages()).toEqual([]);
   });
 });

@@ -22,11 +22,15 @@
 // session IDs and counts, never a path.
 import * as vscode from 'vscode';
 import { isId, SESSION_ID } from '../chat/checks';
-import type { ChangeFiles } from './files';
+import { plural } from '../plural';
+import type { ChangeFiles, WorkspaceFile } from './files';
 import type { Change, ChangePatches } from './manager';
 import { fileSides, OPEN_DIFF_LIMITS } from './sides';
 
 const t = vscode.l10n.t;
+
+/** Finds the files of one session's changes (`ChangeFiles.resolver` from its Git root). */
+type Resolve = (path: string) => Promise<WorkspaceFile | undefined>;
 
 /** The scheme of the "before" side of a change (SPEC-CHG-04). */
 export const BEFORE_SCHEME = 'opencode-before';
@@ -157,7 +161,7 @@ export interface DiffOpenerDeps {
   source: ChangeSource;
   /** The folder of a session (`SessionStore` has it). */
   directory(sessionID: string): string | undefined;
-  files: Pick<ChangeFiles, 'root' | 'resolve'>;
+  files: Pick<ChangeFiles, 'root' | 'resolver'>;
   log: { debug(message: string): void };
   /** `vscode.commands.executeCommand`, for the tests. */
   execute?: (command: string, ...args: unknown[]) => Thenable<unknown>;
@@ -205,15 +209,17 @@ export class DiffOpener {
       );
       return;
     }
-    const file = await this.resolve(sessionID, path);
-    if (!file) {
+    const resolve = await this.resolverOf(sessionID);
+    const file = resolve ? await resolve(path) : undefined;
+    const sides = file ? this.sidesOf(sessionID, turn, change, file) : undefined;
+    if (!sides) {
       this.deps.log.debug(`Open diff of session ${sessionID}: the file is in no workspace folder`);
       void vscode.window.showWarningMessage(
         t('This file is not in a workspace folder, so its diff does not open.'),
       );
       return;
     }
-    const [left, right] = this.sidesOf(sessionID, turn, change, file);
+    const [left, right] = sides;
     const options: vscode.TextDocumentShowOptions = { preview: true };
     if (viewColumn !== undefined) options.viewColumn = viewColumn;
     await this.execute(
@@ -227,8 +233,9 @@ export class DiffOpener {
 
   /**
    * Open all (FR-CHG-11): the turn's files in the multi-file diff editor, at most `MAX_OPEN_ALL`,
-   * in OpenCode's order. A file without a "before" side (binary, `noBefore`) or outside every
-   * workspace folder is left out; "Opened N of M files." says so when any is.
+   * in OpenCode's order. A file without a "before" side (binary, `noBefore`, no whole-file read)
+   * or outside every workspace folder is left out; "Opened N of M files." says so when any is. The
+   * Git root and the workspace folders are looked up once, not per file.
    */
   async openAll(sessionID: string, turn: string): Promise<void> {
     const changes = await this.deps.source.wholeChanges(sessionID, turn);
@@ -239,20 +246,22 @@ export class DiffOpener {
     const candidates = changes.filter(
       (change) => !change.binary && (change.kind === 'added' || change.noBefore !== true),
     );
+    const resolve = candidates.length > 0 ? await this.resolverOf(sessionID) : undefined;
     const opened: [vscode.Uri, vscode.Uri, vscode.Uri][] = [];
     // A few at a time, in order, and no more once `MAX_OPEN_ALL` are found.
     for (
       let at = 0;
-      at < candidates.length && opened.length < MAX_OPEN_ALL;
+      resolve && at < candidates.length && opened.length < MAX_OPEN_ALL;
       at += RESOLVE_AT_ONCE
     ) {
       const batch = candidates.slice(at, at + RESOLVE_AT_ONCE);
-      const files = await Promise.all(batch.map((change) => this.resolve(sessionID, change.path)));
+      const files = await Promise.all(batch.map((change) => resolve(change.path)));
       batch.forEach((change, index) => {
         const file = files[index];
         if (!file || opened.length >= MAX_OPEN_ALL) return;
-        const [left, right] = this.sidesOf(sessionID, turn, change, file);
-        opened.push([vscode.Uri.file(file.file), left, right]);
+        // A file whose URI cannot be made is left out; the others still open.
+        const sides = this.sidesOf(sessionID, turn, change, file);
+        if (sides) opened.push([vscode.Uri.file(file.file), ...sides]);
       });
     }
     const total = changes.length;
@@ -266,41 +275,63 @@ export class DiffOpener {
       return;
     }
     await this.execute('vscode.changes', t('Changes by the agent'), opened);
-    // At least one file opened and one left out: the total is 2 or more, never "1 files".
     if (opened.length < total) {
+      const [count, of] = [opened.length.toLocaleString(), total.toLocaleString()];
       void vscode.window.showInformationMessage(
-        t('Opened {0} of {1} files.', opened.length, total),
+        plural(
+          total,
+          {
+            one: t('Opened {0} of {1} file.', count, of),
+            other: t('Opened {0} of {1} files.', count, of),
+          },
+          vscode.env.language,
+        ),
       );
     }
   }
 
-  /** The file of a change in a workspace folder, from the Git root of the session's folder. */
-  private async resolve(
-    sessionID: string,
-    path: string,
-  ): Promise<{ file: string; exists: boolean } | undefined> {
+  /**
+   * Finds the files of a session's changes in the workspace folders, from the Git root of its
+   * folder; undefined without a folder or a Git root. A lookup that throws finds no file.
+   */
+  private async resolverOf(sessionID: string): Promise<Resolve | undefined> {
     const directory = this.deps.directory(sessionID);
     if (directory === undefined) return undefined;
     try {
       const root = await this.deps.files.root(directory);
-      return root === undefined ? undefined : await this.deps.files.resolve(root, path);
+      if (root === undefined) return undefined;
+      const resolve = await this.deps.files.resolver(root);
+      return async (path) => {
+        try {
+          return await resolve(path);
+        } catch {
+          return undefined;
+        }
+      };
     } catch {
       return undefined;
     }
   }
 
-  /** The left and right side of a change: before (or empty) and the file (or empty). */
+  /**
+   * The left and right side of a change: before (or empty) and the file (or empty). Undefined if
+   * a URI cannot be made of its path (one that starts with `/`).
+   */
   private sidesOf(
     sessionID: string,
     turn: string,
     change: Change,
-    file: { file: string; exists: boolean },
-  ): [vscode.Uri, vscode.Uri] {
+    file: WorkspaceFile,
+  ): [vscode.Uri, vscode.Uri] | undefined {
     const ref = { sessionID, turn, path: change.path };
-    const left = sideUri({ ...ref, side: change.kind === 'added' ? 'empty' : 'before' });
-    // A deleted file, or one that is gone since: an empty right side; a deleted file that exists
-    // again: the file.
-    const right = file.exists ? vscode.Uri.file(file.file) : sideUri({ ...ref, side: 'empty' });
-    return [left, right];
+    try {
+      const left = sideUri({ ...ref, side: change.kind === 'added' ? 'empty' : 'before' });
+      // A deleted file, or one that is gone since: an empty right side; a deleted file that exists
+      // again: the file.
+      const right = file.exists ? vscode.Uri.file(file.file) : sideUri({ ...ref, side: 'empty' });
+      return [left, right];
+    } catch {
+      return undefined;
+    }
   }
 }

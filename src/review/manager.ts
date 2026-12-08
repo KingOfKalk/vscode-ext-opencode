@@ -131,8 +131,10 @@ export interface Change {
   size?: number;
   /**
    * The whole-file read shows that the "before" side cannot be rebuilt for the native diff editor
-   * (truncated, not UTF-8, past the bounds; `hasBefore` of sides.ts, SPEC-CHG-04). Not set for a
-   * binary file (`binary` says it) or before the whole files were read.
+   * (truncated, not UTF-8, past the bounds; `hasBefore` of sides.ts, SPEC-CHG-04), or does not have
+   * the file (first changed after it). Never set for an added file (its "before" side is empty) or
+   * a binary one (`binary` says it); in the list not before the whole files were read, in
+   * `wholeChanges` also when that read failed.
    */
   noBefore?: true;
 }
@@ -600,12 +602,19 @@ export class ReviewManager {
 
   /**
    * Every change of a turn, after its whole files were read as for `patches`, so that `noBefore`
-   * is known (Open all, SPEC-CHG-04). Undefined for a turn the manager does not know or no longer
-   * has.
+   * is known (Open all, SPEC-CHG-04). If that read failed (and is not due again yet), every change
+   * but an added or binary one has `noBefore`: there is nothing to rebuild its "before" side from.
+   * Undefined for a turn the manager does not know or no longer has.
    */
   async wholeChanges(sessionID: string, turn: string): Promise<readonly Change[] | undefined> {
     const entry = await this.withWhole(sessionID, turn);
-    return entry ? this.turnChanges(entry).changes : undefined;
+    if (!entry) return undefined;
+    const { changes } = this.turnChanges(entry);
+    if (entry.whole) return changes;
+    // Copies: the list the chat editors show stays as it is (the read is tried again).
+    return changes.map((change) =>
+      change.binary || change.kind === 'added' ? change : { ...change, noBefore: true as const },
+    );
   }
 
   // Internals
@@ -800,8 +809,17 @@ export class ReviewManager {
       if (whole && !change.binary && !truncated) {
         change.size = sideBytes(whole.patch, whole.status === 'deleted' ? 'before' : 'after');
       }
-      // Its "before" side for the native diff editor (SPEC-CHG-04), once the whole file was read.
-      if (whole && !change.binary && (truncated || !hasBefore(whole))) change.noBefore = true;
+      // Its "before" side for the native diff editor (SPEC-CHG-04), once the whole files were read:
+      // none if the read cut the file or cannot rebuild it, or does not have the file (one first
+      // changed after it, in a running turn). An added file's is empty, whatever the read.
+      if (
+        entry.whole &&
+        !change.binary &&
+        change.kind !== 'added' &&
+        (!whole || truncated || !hasBefore(whole))
+      ) {
+        change.noBefore = true;
+      }
       changes.push(change);
       byPath.set(change.path, change);
     };

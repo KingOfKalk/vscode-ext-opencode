@@ -781,10 +781,18 @@ export class Uri {
     return new Uri(path);
   }
 
-  /** The stand-in keeps the parts as they are; `toString` joins them, unencoded. */
+  /**
+   * The stand-in keeps the parts as they are; `toString` joins them, unencoded. Like VS Code's, it
+   * throws for a path that begins with `//` (no authority; the smoke suite checks VS Code's).
+   */
   static from(parts: { scheme: string; path?: string; query?: string }): Uri {
     const path = parts.path ?? '';
     const query = parts.query ?? '';
+    if (path.startsWith('//')) {
+      throw new Error(
+        '[UriError]: If a URI does not contain an authority component, then the path cannot begin with two slash characters ("//")',
+      );
+    }
     const uri = new Uri(
       `${parts.scheme}:${path}${query === '' ? '' : `?${query}`}`,
       '',
