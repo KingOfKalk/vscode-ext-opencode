@@ -342,9 +342,9 @@ async function filesUnderEditors(): Promise<void> {
   // AC-2: the warning for one file; the user's text stays, the disk has the agent's.
   await until('the warning came', () => ownLog().includes(warned(1)), 60);
   assert.equal(warnings(), before + 1, 'more than one warning');
-  assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the userâs text was not kept');
+  assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the user’s text was not kept');
   assert.ok(dirtyDoc.isDirty, `${dirty.name} lost its unsaved changes`);
-  assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agentâs text');
+  assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agent’s text');
   // Tidy up: the user's text goes (in the group that shows it), the editors close, the chat
   // editors stay as they were.
   await vscode.window.showTextDocument(dirtyDoc, { viewColumn: groupOf(dirtyDoc) });
@@ -502,7 +502,7 @@ async function nativeDiffEditor(): Promise<void> {
       (tab) =>
         tab.input instanceof vscode.TabInputTextDiff && tab.input.original.scheme === BEFORE_SCHEME,
     );
-  const title = 'diff-a.ts (before agent change) â current';
+  const title = 'diff-a.ts (before agent change) ↔ current';
   try {
     await within(30, 'Open diff', opener.openDiff('ses_int', 'msg_int', 'diff-a.ts'));
     await until(`the diff editor of diff-a.ts is open: ${describeTabs()}`, () =>
@@ -690,7 +690,7 @@ async function discardAndUndo(): Promise<void> {
     );
     await vscode.window.showTextDocument(document, { preview: false });
     await execute('undo');
-    await until('Ctrl+Z brought the agentâs version back', () => document.getText() === mod.after);
+    await until('Ctrl+Z brought the agent’s version back', () => document.getText() === mod.after);
     // An added and a deleted file in one burst, then Undo of its message.
     await within(
       30,
@@ -835,7 +835,7 @@ const CHECKS: Record<string, Check[]> = {
       filesUnderEditors,
     ],
     [
-      'Use agentâs version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
+      'Use agent’s version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
       revertHitsOnlyItsDocument,
     ],
     [
