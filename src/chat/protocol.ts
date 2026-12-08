@@ -1593,6 +1593,11 @@ export interface ViewTurnChanges {
 
 /** A turn lists at most this many changed files in a message; `moreChanges` counts the rest. */
 export const MAX_VIEW_CHANGES = 1_000;
+/**
+ * The block of a turn shows this many rows until "Show all" (SPEC-CHG-02); until then the host
+ * reads the sizes of binary files for these rows only (#249).
+ */
+export const SHOWN_CHANGES = 50;
 
 /** A `diff` holds at most this many lines of a patch, and at most `MAX_DIFF_CHARS` characters. */
 export const MAX_DIFF_LINES = 5_000;

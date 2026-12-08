@@ -5,6 +5,7 @@ import type { Json } from '../../src/api/json';
 import {
   ChangeSizes,
   MAX_KEPT_SIZES,
+  MAX_SIZE_BATCH,
   MAX_SIZE_READS,
   shownChanges,
   type TurnEnd,
@@ -193,29 +194,56 @@ describe('shownChanges: what goes under the answer (SPEC-CHG-02)', () => {
     ]);
     expect(asked).toEqual(['logo.png', 'unknown.png']);
   });
+
+  it.each([0, 1, 50, 51, 1_000])(
+    '#249: %i binary rows: a size is asked for the first 50 only, for all after "Show all"',
+    (count) => {
+      const files = Array.from({ length: count }, (_, index) =>
+        row(`f${String(index)}.png`, { kind: 'added', binary: true }),
+      );
+      for (const all of [false, true]) {
+        const asked: string[] = [];
+        shownChanges(
+          turn(files),
+          end(),
+          (path) => {
+            asked.push(path);
+            return undefined;
+          },
+          all,
+        );
+        expect(asked).toHaveLength(all ? count : Math.min(count, 50));
+      }
+    },
+  );
 });
 
 describe('ChangeSizes: the sizes of binary files (FR-CHG-18)', () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  /** A stat of a batch from a stat of one path. */
+  const each =
+    (one: (path: string) => Promise<number | undefined>) =>
+    (_sessionID: string, paths: readonly string[]) =>
+      Promise.all(paths.map((path) => one(path).catch(() => undefined)));
 
   it('reads each path of a turn once, then knows it and tells the turn', async () => {
-    const stat = vi.fn(() => Promise.resolve(2048));
+    const stat = vi.fn(each(() => Promise.resolve(2048)));
     const changed = vi.fn();
     const sizes = new ChangeSizes(stat, changed);
     expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBeUndefined();
     expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBeUndefined();
     await settle();
     expect(sizes.get('ses_a', 'msg_1', 'a.png')).toBe(2048);
-    expect(stat).toHaveBeenCalledTimes(1);
+    expect(stat.mock.calls).toEqual([['ses_a', ['a.png']]]);
     expect(changed.mock.calls).toEqual([['ses_a', 'msg_1']]);
   });
 
-  it('a file it cannot read (outside a folder, a failed stat, no number) stays without a size', async () => {
-    const stat = vi.fn((_sessionID: string, path: string) =>
+  it('a file it cannot read (outside a folder, a failed stat, no number) stays without a size; a batch that fails too', async () => {
+    const one = (path: string) =>
       path === 'fail.png'
         ? Promise.reject(new Error('EACCES'))
-        : Promise.resolve(path === 'nan.png' ? Number.NaN : undefined),
-    );
+        : Promise.resolve(path === 'nan.png' ? Number.NaN : undefined);
+    const stat = vi.fn(each(one));
     const changed = vi.fn();
     const sizes = new ChangeSizes(stat, changed);
     for (const path of ['out.png', 'fail.png', 'nan.png']) sizes.get('ses_a', 'msg_1', path);
@@ -223,43 +251,68 @@ describe('ChangeSizes: the sizes of binary files (FR-CHG-18)', () => {
     for (const path of ['out.png', 'fail.png', 'nan.png']) {
       expect(sizes.get('ses_a', 'msg_1', path)).toBeUndefined();
     }
-    expect(stat).toHaveBeenCalledTimes(3);
+    expect(stat).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
+    const failing = new ChangeSizes(() => Promise.reject(new Error('down')), changed);
+    failing.get('ses_a', 'msg_1', 'a.png');
+    await settle();
+    expect(failing.get('ses_a', 'msg_1', 'a.png')).toBeUndefined();
     expect(changed).not.toHaveBeenCalled();
   });
 
-  it(`runs at most ${String(MAX_SIZE_READS)} reads at once; 100 files all get read`, async () => {
-    let running = 0;
-    let most = 0;
-    const stat = vi.fn(async () => {
-      running++;
-      most = Math.max(most, running);
-      await settle();
-      running--;
-      return 1;
-    });
+  it.each([0, 1, MAX_SIZE_BATCH, 1_000])(
+    `#249: %i files asked at once are read in batches of at most ${String(MAX_SIZE_BATCH)}, at most ${String(MAX_SIZE_READS)} at once, and each turn is told once per batch`,
+    async (count) => {
+      let running = 0;
+      let most = 0;
+      const stat = vi.fn(async (_sessionID: string, paths: readonly string[]) => {
+        running++;
+        most = Math.max(most, running);
+        await settle();
+        running--;
+        return paths.map(() => 1);
+      });
+      const changed = vi.fn();
+      const sizes = new ChangeSizes(stat, changed);
+      for (let index = 0; index < count; index++) sizes.get('ses_a', 'msg_1', `f${String(index)}`);
+      for (let index = 0; index < 100; index++) await settle();
+      const batches = Math.ceil(count / MAX_SIZE_BATCH);
+      expect(stat).toHaveBeenCalledTimes(batches);
+      expect(stat.mock.calls.every((call) => call[1].length <= MAX_SIZE_BATCH)).toBe(true);
+      expect(stat.mock.calls.flatMap((call) => call[1])).toHaveLength(count);
+      expect(most).toBeLessThanOrEqual(MAX_SIZE_READS);
+      expect(changed).toHaveBeenCalledTimes(batches);
+    },
+  );
+
+  it('#249: a batch holds the files of one session; another session gets its own', async () => {
+    const stat = vi.fn(each(() => Promise.resolve(3)));
     const sizes = new ChangeSizes(stat, () => undefined);
-    for (let index = 0; index < 100; index++) sizes.get('ses_a', 'msg_1', `f${String(index)}`);
-    for (let index = 0; index < 60 && stat.mock.calls.length < 100; index++) await settle();
+    sizes.get('ses_a', 'msg_1', 'a.png');
+    sizes.get('ses_b', 'msg_1', 'b.png');
+    sizes.get('ses_a', 'msg_2', 'c.png');
     await settle();
-    expect(stat).toHaveBeenCalledTimes(100);
-    expect(most).toBe(MAX_SIZE_READS);
+    expect(stat.mock.calls).toEqual([
+      ['ses_a', ['a.png', 'c.png']],
+      ['ses_b', ['b.png']],
+    ]);
   });
 
   it(`keeps at most ${String(MAX_KEPT_SIZES)} sizes, the oldest go first`, async () => {
-    const stat = vi.fn(() => Promise.resolve(1));
+    const stat = vi.fn(each(() => Promise.resolve(1)));
     const again = new ChangeSizes(stat, () => undefined);
     for (let index = 0; index <= MAX_KEPT_SIZES; index++) {
       again.get('ses_a', 'msg_1', `f${String(index)}`);
     }
     // The first was pushed out while asked: asked again, it is read again.
     again.get('ses_a', 'msg_1', 'f0');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(stat.mock.calls.length).toBe(MAX_KEPT_SIZES + 2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(stat.mock.calls.flatMap((call) => call[1]).length).toBe(MAX_KEPT_SIZES + 2);
     again.dispose();
   });
 
   it('forgets a session (its chat editor closed), and reads nothing after dispose', async () => {
-    const stat = vi.fn(() => Promise.resolve(5));
+    const stat = vi.fn(each(() => Promise.resolve(5)));
     const changed = vi.fn();
     const sizes = new ChangeSizes(stat, changed);
     sizes.get('ses_a', 'msg_1', 'a.png');

@@ -5,8 +5,9 @@
 //
 // The paths come from OpenCode's turn diff (the review manager), never from the webview. No VS Code
 // API here: the caller passes the stat; the unit tests drive it with plain objects.
-import type { ViewTurnChanges } from './protocol';
+import { SHOWN_CHANGES, type ViewTurnChanges } from './protocol';
 import { type Message, turnsOf } from '../store/model';
+import { isBefore } from '../store/state';
 
 /** The message that ends a turn of the history, and what the turn did. */
 export interface TurnEnd {
@@ -42,7 +43,8 @@ export function turnEnds(messages: readonly Message[], boundary?: string): Map<s
       tools ||= message.parts.some((part) => part.kind === 'tool');
     }
     if (last === undefined) continue;
-    const reverted = boundary !== undefined && last >= boundary;
+    // The ID-order rule of the store (`isBefore`), in one place.
+    const reverted = boundary !== undefined && !isBefore(last, boundary);
     ends.set(last, { turn: turn.id, files: turn.files.length > 0, tools, reverted });
   }
   return ends;
@@ -54,11 +56,14 @@ export function turnEnds(messages: readonly Message[], boundary?: string): Map<s
  * read has not come while its steps named no file; a note in place of the block where OpenCode
  * keeps no snapshots, for a turn that ran a tool call (it may have changed files, F4); else the
  * list, with the sizes of binary files that `size` knows. A turn a staged revert took back says so.
+ * Only the rows the block shows ask for a size: the first `SHOWN_CHANGES` until "Show all" (`all`,
+ * #249).
  */
 export function shownChanges(
   changes: ViewTurnChanges | undefined,
   end: TurnEnd,
   size: (path: string) => number | undefined,
+  all = false,
 ): ViewTurnChanges | undefined {
   if (!changes || changes.state === 'unavailable') return undefined;
   if (changes.state === 'snapshotsOff') {
@@ -66,8 +71,9 @@ export function shownChanges(
     return { turn: changes.turn, state: 'snapshotsOff', files: [], ...reverted(end) };
   }
   if (changes.files.length === 0 && (changes.state === 'ready' || !end.files)) return undefined;
-  const files = changes.files.map((file) => {
+  const files = changes.files.map((file, index) => {
     if (!file.binary || file.size !== undefined || file.kind === 'deleted') return file;
+    if (!all && index >= SHOWN_CHANGES) return file;
     const bytes = size(file.path);
     return bytes === undefined ? file : { ...file, size: bytes };
   });
@@ -76,24 +82,40 @@ export function shownChanges(
 
 const reverted = (end: TurnEnd): { reverted?: true } => (end.reverted ? { reverted: true } : {});
 
-/** At most this many sizes are kept, the oldest go first; and this many stats run at once. */
+/**
+ * At most this many sizes are kept, the oldest go first; this many batches are read at once, and a
+ * batch holds at most this many files of one session (one file resolver, one Git root, one
+ * re-send of each turn it holds; #249).
+ */
 export const MAX_KEPT_SIZES = 5_000;
 export const MAX_SIZE_READS = 4;
+export const MAX_SIZE_BATCH = 50;
 
 /**
  * The sizes of binary files (FR-CHG-18: "added, binary, 2.0 MB"): OpenCode's diff has no size for
- * them, so the host reads it (`stat`: `workspace.fs.stat` of the path the file resolver finds in a
- * workspace folder; undefined for none). Each path of a turn is read once; a read that ends tells
- * `changed`, so that the answer shows the size.
+ * them, so the host reads it (`stat`: `workspace.fs.stat` of each path the file resolver finds in
+ * a workspace folder; undefined for none), the size the file has now. Each path of a turn is read
+ * once, in batches of one session's files; a batch that ends tells `changed` once per turn whose
+ * sizes it read, so that the answer shows them.
  */
+interface SizeAsk {
+  key: string;
+  sessionID: string;
+  turn: string;
+  path: string;
+}
+
 export class ChangeSizes {
   private readonly sizes = new Map<string, number | null>();
-  private readonly waiting: { key: string; sessionID: string; turn: string; path: string }[] = [];
+  private readonly waiting: SizeAsk[] = [];
   private reading = 0;
   private disposed = false;
 
   constructor(
-    private readonly stat: (sessionID: string, path: string) => Promise<number | undefined>,
+    private readonly stat: (
+      sessionID: string,
+      paths: readonly string[],
+    ) => Promise<readonly (number | undefined)[]>,
     private readonly changed: (sessionID: string, turn: string) => void,
   ) {}
 
@@ -106,7 +128,8 @@ export class ChangeSizes {
     // Asked: null until the read ends, so that it is asked once.
     this.keep(key, null);
     this.waiting.push({ key, sessionID, turn, path });
-    this.next();
+    // The batch starts once the caller asked for every row it shows (in the same tick).
+    if (this.waiting.length === 1) queueMicrotask(() => this.next());
     return undefined;
   }
 
@@ -133,25 +156,42 @@ export class ChangeSizes {
   }
 
   private next(): void {
-    while (this.reading < MAX_SIZE_READS && !this.disposed) {
-      const item = this.waiting.shift();
-      if (!item) return;
+    while (this.reading < MAX_SIZE_READS && !this.disposed && this.waiting.length > 0) {
+      // The oldest waiting file's session, and up to `MAX_SIZE_BATCH` of its files.
+      const sessionID = this.waiting[0]?.sessionID;
+      const batch: SizeAsk[] = [];
+      for (let index = 0; index < this.waiting.length && batch.length < MAX_SIZE_BATCH;) {
+        const item = this.waiting[index];
+        if (item !== undefined && item.sessionID === sessionID) {
+          batch.push(item);
+          this.waiting.splice(index, 1);
+        } else {
+          index++;
+        }
+      }
+      if (sessionID === undefined || batch.length === 0) return;
       this.reading++;
-      void this.stat(item.sessionID, item.path)
+      void this.stat(
+        sessionID,
+        batch.map((item) => item.path),
+      )
         .then(
-          (size) => size,
-          () => undefined,
+          (sizes) => sizes,
+          () => [],
         )
-        .then((size) => {
+        .then((sizes) => {
           this.reading--;
           if (this.disposed) return;
-          if (size !== undefined && Number.isSafeInteger(size) && size >= 0) {
+          const turns = new Set<string>();
+          for (const [index, item] of batch.entries()) {
+            const size = sizes[index];
+            if (size === undefined || !Number.isSafeInteger(size) || size < 0) continue;
             // Kept only while the ask is: a session forgotten meanwhile stays forgotten.
-            if (this.sizes.has(item.key)) {
-              this.keep(item.key, size);
-              this.changed(item.sessionID, item.turn);
-            }
+            if (!this.sizes.has(item.key)) continue;
+            this.keep(item.key, size);
+            turns.add(item.turn);
           }
+          for (const turn of turns) this.changed(sessionID, turn);
           this.next();
         });
     }
