@@ -25,10 +25,17 @@
 
 /*
  * A new turn: one empty line above the user's message, after the small tail of the answer before
- * it, and one between it and the answer (the line of its time, issue 221).
+ * it, and two below its box: the line of its time (issue 221), then one empty line, so the time
+ * does not run into the time of the first row of the answer (issue 261). A user message right
+ * after another (queued, steered) has no space above: the empty line below the one before is the
+ * space between the time and the next box.
  */
 .oc-message-user {
-  padding: var(--oc-block-gap) 0;
+  padding: var(--oc-block-gap) 0 calc(2 * var(--oc-block-gap));
+
+  & + .oc-message-user {
+    padding-top: 0;
+  }
 
   & > .oc-text {
     margin: 0;
@@ -232,15 +239,16 @@
 }
 
 /*
- * Revert to before this message (SPEC-CHG-07): an icon button in the empty line below the box, at
- * its left on the edge column, its bottom on the bottom of that line (the line of the time, issue
- * 221): taller than the line, it reaches into the box above, never into the row below. Shown while
+ * Revert to before this message (SPEC-CHG-07): an icon button in the first line below the box, at
+ * its left on the edge column, its bottom on the bottom of that line (the line of the time, issues
+ * 221 and 261): taller than the line, it reaches into the box above, never into the empty line or
+ * the row below. Shown while
  * the pointer is over the message or the focus is in it, as Copy of a code block: hidden by opacity
  * only, so Tab still reaches it and the focus shows it. Inert (the agent works): half drawn.
  */
 .oc-message-user > .oc-revert {
   position: absolute;
-  bottom: 0;
+  bottom: var(--oc-block-gap);
   left: 0;
   opacity: 0;
 }
