@@ -356,6 +356,13 @@ export class ReviewManager {
   private readonly namingFailedAt = new Map<string, number>();
   /** The naming of a session's unnamed turn that ended, waiting for `RETRY_AFTER_MS` (X2 of #228). */
   private readonly namingTimers = new Map<string, unknown>();
+  /**
+   * The idle read of a session's turns whose whole read failed within `RETRY_AFTER_MS`: once the
+   * time is up (#249).
+   */
+  private readonly settleTimers = new Map<string, unknown>();
+  /** The sessions whose turns set apart were tried once more since they last went idle (#249). */
+  private readonly namedAtIdle = new Set<string>();
 
   constructor(private readonly deps: ReviewDeps) {
     this.timers = deps.timers ?? {
@@ -377,6 +384,9 @@ export class ReviewManager {
     this.live.clear();
     for (const timer of this.namingTimers.values()) this.timers.clear(timer);
     this.namingTimers.clear();
+    for (const timer of this.settleTimers.values()) this.timers.clear(timer);
+    this.settleTimers.clear();
+    this.namedAtIdle.clear();
     for (const [key, entry] of [...this.entries]) this.drop(key, entry);
     // Reads waiting for a slot end now: their entries are gone.
     const waiting = this.waiting.splice(0);
@@ -947,8 +957,8 @@ export class ReviewManager {
   /**
    * A revert was committed (SPEC-CHG-07): the turns from its boundary on go, also those the index
    * does not have (read from the history, older than the index), by ID order (`isBefore`); the
-   * turn that held the boundary (the store's `holder`, else the last cached turn before it) is read
-   * again on the next ask, as its diff changed.
+   * turn that held the boundary (the store's `holder`, else, or for an unnamed holder, the last
+   * cached turn before it) is read again on the next ask, as its diff changed.
    */
   private committed({ sessionID, to, holder, known }: CommittedRevert): void {
     const { store } = this.deps;
@@ -961,13 +971,18 @@ export class ReviewManager {
       if (gone) {
         this.drop(key, entry);
         this.emit(sessionID, entry.turn);
-      } else if (!known && (!before || isBefore(before.turn, entry.turn))) {
+      } else if (!before || isBefore(before.turn, entry.turn)) {
         before = entry;
       }
     }
+    // An unnamed or set-apart holder has no entry (it is never read): the boundary was in the
+    // middle of a turn the extension saw only in part, so the last cached turn before it, whose
+    // continuation it may be, is read again (#249).
     const held =
       holder !== undefined
-        ? this.entries.get(keyOf(sessionID, holder))
+        ? isUnnamed(holder)
+          ? before
+          : this.entries.get(keyOf(sessionID, holder))
         : known
           ? undefined
           : before;
@@ -1009,7 +1024,10 @@ export class ReviewManager {
     if (!running && !this.live.has(sessionID) && store.serverStatus(sessionID) === 'idle') {
       this.settle(sessionID, finished);
     }
-    if (!running || running.synthetic) return;
+    if (!running) return;
+    // The session works again: at its next idle, turns set apart are named once more (#249).
+    this.namedAtIdle.delete(sessionID);
+    if (running.synthetic) return;
     // A turn of a session the manager does not read by itself, asked for while it runs: the next
     // ask reads it again (P2 of verification 2).
     const asked = this.entries.get(keyOf(sessionID, running.id));
@@ -1025,17 +1043,48 @@ export class ReviewManager {
    * final is read again (N1 of verification 2): one a resync closed while the session worked, whose
    * later steps went to an unnamed turn, or one asked for while it ran. Roots and open sessions
    * read it now, the others on the next ask. `finished` is the turn `finish` reads already.
+   * A turn whose whole read failed less than `RETRY_AFTER_MS` ago is read once the time is up,
+   * by a timer, not at once (X1 of #228) and not never (#249). Turns set apart (X3 of #228) are
+   * named once more, once per idle (#249), so that they do not pile up unnamed.
    */
-  private settle(sessionID: string, finished: Entry | undefined): void {
+  private settle(sessionID: string, finished: Entry | undefined, timed = false): void {
     const eager = this.eager(sessionID);
+    let wait: number | undefined;
     for (const entry of [...this.entries.values()]) {
       if (entry.sessionID !== sessionID || entry.final || entry === finished) continue;
-      // A failed or unavailable read has its own retry, and so has a whole read that failed after
-      // a good compact one: not before `RETRY_AFTER_MS` (X1 of #228).
+      // A failed or unavailable read has its own retry.
       if (entry.state === 'failed' || entry.state === 'unavailable') continue;
-      if (entry.wholeFailed && !this.retry(entry)) continue;
+      if (entry.wholeFailed && !this.retry(entry)) {
+        const left = (entry.failedAt ?? 0) + RETRY_AFTER_MS - this.now();
+        wait = Math.min(wait ?? left, left);
+        continue;
+      }
       entry.stale = true;
       if (eager) void this.ensure(entry);
+    }
+    // Armed by an idle only, not by its own run: turns whose whole reads keep failing at
+    // different times do not keep a timer going between idles.
+    if (wait !== undefined && !timed && !this.settleTimers.has(sessionID)) {
+      this.settleTimers.set(
+        sessionID,
+        this.timers.set(
+          () => {
+            this.settleTimers.delete(sessionID);
+            const { store } = this.deps;
+            if (this.disposed || !store.session(sessionID) || this.live.has(sessionID)) return;
+            if (store.runningTurn(sessionID) || store.serverStatus(sessionID) !== 'idle') return;
+            this.settle(sessionID, undefined, true);
+          },
+          Math.max(0, wait),
+        ),
+      );
+    }
+    if (
+      !this.namedAtIdle.has(sessionID) &&
+      this.deps.store.unnamedTurns(sessionID).some((turn) => turn.id !== UNKNOWN_TURN)
+    ) {
+      this.namedAtIdle.add(sessionID);
+      if (!this.namingTimers.has(sessionID)) this.nameEnded(sessionID);
     }
   }
 
@@ -1045,6 +1094,10 @@ export class ReviewManager {
     const naming = this.namingTimers.get(sessionID);
     if (naming !== undefined) this.timers.clear(naming);
     this.namingTimers.delete(sessionID);
+    const settling = this.settleTimers.get(sessionID);
+    if (settling !== undefined) this.timers.clear(settling);
+    this.settleTimers.delete(sessionID);
+    this.namedAtIdle.delete(sessionID);
     const live = this.live.get(sessionID);
     if (live?.timer !== undefined) this.timers.clear(live.timer);
     this.live.delete(sessionID);
