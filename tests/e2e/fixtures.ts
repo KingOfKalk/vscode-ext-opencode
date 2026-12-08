@@ -79,6 +79,8 @@ export interface Fixture {
   steps: Step[];
   /** The bundle the page loads: the release one, or the one with fake completion sources (#164). */
   bundle?: Bundle;
+  /** The test timeout, where a state is very large (the 1,000 rows of the changes panel, #254). */
+  timeout?: number;
 }
 
 const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
@@ -3739,6 +3741,8 @@ export const PANEL_GROUPS: ViewChangesGroup[] = [
  */
 const changesPanel: Fixture = {
   name: 'changes-panel',
+  // A page of 1,000 rows, checked by axe and for contrast: slower than the default 30 s on CI.
+  timeout: 120_000,
   steps: [
     {
       label: 'Changes (7) in the header',
