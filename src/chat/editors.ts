@@ -441,13 +441,18 @@ class ChatPanel {
    * a diff query names one of them, or none (#249).
    */
   turns: ReadonlySet<string> = new Set();
+  /**
+   * The messages that end a turn of its history (the keys of `turnEnds`): "Show all" names one of
+   * them, or none; `changesAll` keeps only these (#249).
+   */
+  turnEndIDs: ReadonlySet<string> = new Set();
   /** Diff queries waiting, the newest per row (`MAX_DIFF_QUERIES_WAITING`), and the rows running. */
   readonly diffsWaiting = new Map<string, DiffQueryMessage>();
   readonly diffsRunning = new Set<string>();
   /**
    * The answers (by message ID) whose changed-files block "Show all" opened: their binary files'
-   * sizes are read for every row, not only the first `SHOWN_CHANGES` (#249). At most one per
-   * message of the history.
+   * sizes are read for every row, not only the first `SHOWN_CHANGES` (#249). Only messages that end
+   * a turn (`turnEndIDs`), pruned at every patch: at most one per turn of the history.
    */
   readonly changesAll = new Set<string>();
   readonly tracker = new PatchTracker();
@@ -868,6 +873,8 @@ export class ChatEditors implements vscode.Disposable {
         // focus (issue 202): no blur of its page may come.
         if (!panel.visible) {
           chat.ready = false;
+          // Its queries that wait are the page's that was hidden: not read (#249).
+          chat.diffsWaiting.clear();
           chat.unfocused();
         }
         this.activeChanged();
@@ -875,6 +882,8 @@ export class ChatEditors implements vscode.Disposable {
       panel.onDidDispose(() => {
         // A result that comes after the close is posted nowhere.
         chat.ready = false;
+        // The queries that wait are not read for a page that is gone (#249).
+        chat.diffsWaiting.clear();
         chat.disposed = true;
         chat.unfocused();
         if (this.panels.get(sessionID) === chat) {
@@ -1067,7 +1076,13 @@ export class ChatEditors implements vscode.Disposable {
    */
   private nextDiffs(chat: ChatPanel): void {
     const review = this.deps.review;
-    while (review && chat.diffsRunning.size < MAX_DIFF_QUERIES_RUNNING) {
+    // A closed or hidden chat editor reads nothing more: its page is gone (#249).
+    while (
+      review &&
+      chat.ready &&
+      !chat.disposed &&
+      chat.diffsRunning.size < MAX_DIFF_QUERIES_RUNNING
+    ) {
       let next: [string, DiffQueryMessage] | undefined;
       for (const entry of chat.diffsWaiting) {
         if (chat.diffsRunning.has(entry[0])) continue;
@@ -1251,7 +1266,7 @@ export class ChatEditors implements vscode.Disposable {
     // read from now on, not only those of the first `SHOWN_CHANGES` (#249).
     const all =
       block?.endsWith(CHANGES_BLOCK) === true ? block.slice(0, -CHANGES_BLOCK.length) : '';
-    if (action === 'showAll' && all !== '' && !chat.changesAll.has(all)) {
+    if (action === 'showAll' && chat.turnEndIDs.has(all) && !chat.changesAll.has(all)) {
       chat.changesAll.add(all);
       chat.throttle.trigger();
     }
@@ -2036,6 +2051,16 @@ export class ChatEditors implements vscode.Disposable {
     return { ...this.viewHead(chat), messages };
   }
 
+  /**
+   * The turns of the history the chat editor shows and the messages that end them (#249): what a
+   * diff query or "Show all" may name. A "Show all" of a message that ends no turn any more goes.
+   */
+  private setTurns(chat: ChatPanel, ends: ReadonlyMap<string, TurnEnd>): void {
+    chat.turns = new Set([...ends.values()].map((end) => end.turn));
+    chat.turnEndIDs = new Set(ends.keys());
+    for (const id of chat.changesAll) if (!ends.has(id)) chat.changesAll.delete(id);
+  }
+
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
@@ -2043,7 +2068,7 @@ export class ChatEditors implements vscode.Disposable {
     const ends = this.deps.review
       ? turnEnds(messages, this.revertBoundary(chat))
       : new Map<string, TurnEnd>();
-    chat.turns = new Set([...ends.values()].map((end) => end.turn));
+    this.setTurns(chat, ends);
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages,
       version: (id) => this.versionOf(chat, ends, id),
@@ -2361,7 +2386,7 @@ export class ChatEditors implements vscode.Disposable {
     const ends = this.deps.review
       ? turnEnds(this.deps.store.messages(chat.sessionID), this.revertBoundary(chat))
       : new Map<string, TurnEnd>();
-    chat.turns = new Set([...ends.values()].map((end) => end.turn));
+    this.setTurns(chat, ends);
     const state = this.viewState(chat, ends);
     chat.tracker.reset(state, (id) => this.versionOf(chat, ends, id));
     chat.ready = true;

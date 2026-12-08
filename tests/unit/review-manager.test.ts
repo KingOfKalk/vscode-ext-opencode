@@ -1637,6 +1637,65 @@ describe('follow-ups of the changed-files block (#249)', () => {
     },
   );
 
+  it.each([2, 30])(
+    'X1 (review 1): %i turns whose whole reads failed at different times, one idle before the first is due: all are read once the last is due',
+    async (count) => {
+      let failing = true;
+      const { client, calls } = fakeClient((_id, query) => {
+        if (failing && query.context === undefined && (query.from ?? '').startsWith('msg_h')) {
+          throw new OpenCodeError(500, 'ServerError', 'boom', {});
+        }
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      const ids = Array.from({ length: count }, (_, i) => `msg_h${String(1000 + i)}`);
+      const gap = Math.floor(3_000 / count);
+      for (const id of ids) {
+        review.changes('ses_a', id);
+        await vi.advanceTimersByTimeAsync(gap);
+      }
+      const asked = () => calls.filter((call) => (call.query.from ?? '').startsWith('msg_h'));
+      expect(asked()).toHaveLength(2 * count);
+      startTurn('ses_a', 'msg_z1');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(100);
+      failing = false;
+      await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+      expect(asked()).toHaveLength(4 * count);
+      for (const id of ids) expect(review.changes('ses_a', id)?.final).toBe(true);
+    },
+  );
+
+  it.each([1, 30])(
+    'X1 (review 1): an idle whose timer is pending, then %i more turns fail and another idle comes: the timer waits for the latest, none is lost',
+    async (count) => {
+      let failing = true;
+      const { client, calls } = fakeClient((_id, query) => {
+        if (failing && query.context === undefined && (query.from ?? '').startsWith('msg_h')) {
+          throw new OpenCodeError(500, 'ServerError', 'boom', {});
+        }
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      review.changes('ses_a', 'msg_h0999');
+      await vi.advanceTimersByTimeAsync(100);
+      startTurn('ses_a', 'msg_z1');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(2_900);
+      const later = Array.from({ length: count }, (_, i) => `msg_h${String(1000 + i)}`);
+      for (const id of later) review.changes('ses_a', id);
+      await vi.advanceTimersByTimeAsync(100);
+      startTurn('ses_a', 'msg_z2');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(100);
+      failing = false;
+      await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+      const asked = (id: string) => calls.filter((call) => call.query.from === id).length;
+      expect(asked('msg_h0999')).toBe(4);
+      for (const id of later) expect(asked(id)).toBe(4);
+    },
+  );
+
   it('X1: 0 turns whose whole read failed: idle arms nothing and reads nothing', async () => {
     const { client, calls } = fakeClient(() => [diff('a.ts')]);
     managerOf(client);

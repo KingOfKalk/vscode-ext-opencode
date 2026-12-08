@@ -319,11 +319,43 @@ describe('ChangeSizes: the sizes of binary files (FR-CHG-18)', () => {
     sizes.get('ses_b', 'msg_1', 'a.png');
     sizes.forget('ses_a');
     await settle();
-    // The read of the forgotten session ended after it was forgotten: kept nowhere, told nobody.
+    // The forgotten session's file waited: not read, kept nowhere, told nobody (review 1).
     expect(changed.mock.calls).toEqual([['ses_b', 'msg_1']]);
     expect(sizes.get('ses_b', 'msg_1', 'a.png')).toBe(5);
     sizes.dispose();
     expect(sizes.get('ses_a', 'msg_1', 'b.png')).toBeUndefined();
-    expect(stat).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 1, 1_000])(
+    'review 1: forget with %i files of the session waiting: none is read, the other session still is',
+    async (count) => {
+      const stat = vi.fn(each(() => Promise.resolve(5)));
+      const changed = vi.fn();
+      const sizes = new ChangeSizes(stat, changed);
+      for (let index = 0; index < count; index++) sizes.get('ses_a', 'msg_1', `f${String(index)}`);
+      sizes.get('ses_b', 'msg_1', 'b.png');
+      sizes.forget('ses_a');
+      for (let index = 0; index < 20; index++) await settle();
+      expect(stat.mock.calls).toEqual([['ses_b', ['b.png']]]);
+      expect(changed.mock.calls).toEqual([['ses_b', 'msg_1']]);
+      // A file of the forgotten session asked again afterwards is read: it is a new ask.
+      expect(sizes.get('ses_a', 'msg_1', 'f0')).toBeUndefined();
+      await settle();
+      expect(stat).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('review 1: 10,000 files of two sessions asked at once are read in batches in bounded time', async () => {
+    const stat = vi.fn(each(() => Promise.resolve(1)));
+    const sizes = new ChangeSizes(stat, () => undefined);
+    const started = performance.now();
+    for (let index = 0; index < 10_000; index++) {
+      sizes.get(index % 2 === 0 ? 'ses_a' : 'ses_b', 'msg_1', `f${String(index)}`);
+    }
+    for (let index = 0; index < 1_000 && stat.mock.calls.length < 200; index++) await settle();
+    expect(stat).toHaveBeenCalledTimes(200);
+    expect(stat.mock.calls.every((call) => call[1].length === MAX_SIZE_BATCH)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

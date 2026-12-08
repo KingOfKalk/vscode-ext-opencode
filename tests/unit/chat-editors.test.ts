@@ -4920,6 +4920,101 @@ describe('ChatEditors', () => {
         await releaseAll();
         expect(diff).toHaveBeenCalledTimes(MAX_DIFF_QUERIES_RUNNING);
       });
+
+      it.each([0, 1, 20, 1_000])(
+        'review 1: %i queries waiting, then the tab closes: only the reads that run go on',
+        async (count) => {
+          many(count);
+          for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+          await settle();
+          panel().dispose();
+          await releaseAll();
+          expect(diff).toHaveBeenCalledTimes(Math.min(count, MAX_DIFF_QUERIES_RUNNING));
+          // Nobody is told: the page is gone.
+          expect(diffs()).toEqual([]);
+        },
+      );
+
+      it.each([0, 1, 20, 1_000])(
+        'review 1: %i queries waiting, then the tab is hidden: only the reads that run go on; shown again, it asks anew',
+        async (count) => {
+          many(count);
+          for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+          await settle();
+          panel().setState({ visible: false });
+          await releaseAll();
+          expect(diff).toHaveBeenCalledTimes(Math.min(count, MAX_DIFF_QUERIES_RUNNING));
+          expect(diffs()).toEqual([]);
+          panel().setState({ visible: true });
+          panel().receive({ type: 'ready' });
+          query('f0.ts', 5_000);
+          await releaseAll();
+          expect(diffs().map((answer) => answer.seq)).toEqual([5_000]);
+        },
+      );
+    });
+
+    describe('review 1: "Show all" names a message that ends a turn of the history (#249)', () => {
+      const showAll = (block: unknown) =>
+        mock.commands.get(COMMANDS.chatShowAll)?.('ses_a', { block });
+      const chatOf = () =>
+        (
+          editors as unknown as {
+            panels: Map<
+              string,
+              { changesAll: ReadonlySet<string>; throttle: { trigger: () => void } }
+            >;
+          }
+        ).panels.get('ses_a');
+      const shown = () => chatOf()?.changesAll;
+
+      it('0 commands: nothing is remembered', () => {
+        expect(shown()?.size).toBe(0);
+      });
+
+      it('1 and n valid ids (the messages that end a turn): remembered once each, the answer is rebuilt once each', () => {
+        const trigger = vi.spyOn(chatOf()?.throttle ?? { trigger: () => undefined }, 'trigger');
+        showAll('msg_3/changes/0');
+        expect([...(shown() ?? [])]).toEqual(['msg_3']);
+        expect(trigger).toHaveBeenCalledTimes(1);
+        showAll('msg_6/changes/0');
+        showAll('msg_6/changes/0');
+        expect([...(shown() ?? [])].sort()).toEqual(['msg_3', 'msg_6']);
+        expect(trigger).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([1_000, 100_000])(
+        '%i unknown ids (and messages that end no turn): nothing is remembered, no rebuild is triggered',
+        (count) => {
+          const trigger = vi.spyOn(chatOf()?.throttle ?? { trigger: () => undefined }, 'trigger');
+          showAll('msg_2/changes/0');
+          showAll('msg_1/changes/0');
+          for (let index = 0; index < count; index++) showAll(`${String(index)}x/changes/0`);
+          vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+          expect(shown()?.size).toBe(0);
+          expect(trigger).not.toHaveBeenCalled();
+        },
+      );
+
+      it('an id that stops ending a turn is forgotten at the next patch', () => {
+        showAll('msg_3/changes/0');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect([...(shown() ?? [])]).toEqual(['msg_3']);
+        // Another answer follows in the turn: msg_3 is not its last message any more.
+        store.applyHistory(
+          'ses_a',
+          [
+            { id: 'msg_7', type: 'assistant', time: { created: 9, completed: 9 } },
+            { id: 'msg_3', type: 'assistant', time: { created: 4, completed: 5 } },
+            { id: 'msg_2', type: 'assistant', time: { created: 2, completed: 3 } },
+            { id: 'msg_1', type: 'user', text: 'go', time: { created: 1 } },
+          ],
+          [],
+        );
+        changed?.('ses_a', 'msg_1');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(shown()?.size).toBe(0);
+      });
     });
 
     it('answers gone when the manager no longer has the change, and failed when its read throws', async () => {

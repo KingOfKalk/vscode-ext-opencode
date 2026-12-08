@@ -1056,15 +1056,19 @@ export class ReviewManager {
       if (entry.state === 'failed' || entry.state === 'unavailable') continue;
       if (entry.wholeFailed && !this.retry(entry)) {
         const left = (entry.failedAt ?? 0) + RETRY_AFTER_MS - this.now();
-        wait = Math.min(wait ?? left, left);
+        // The timer waits for the latest of them: the run it makes is not re-armed.
+        wait = Math.max(wait ?? left, left);
         continue;
       }
       entry.stale = true;
       if (eager) void this.ensure(entry);
     }
     // Armed by an idle only, not by its own run: turns whose whole reads keep failing at
-    // different times do not keep a timer going between idles.
-    if (wait !== undefined && !timed && !this.settleTimers.has(sessionID)) {
+    // different times do not keep a timer going between idles. A timer that is pending moves to
+    // the latest due time of this idle, so that no turn waits for a run that never comes.
+    if (wait !== undefined && !timed) {
+      const pending = this.settleTimers.get(sessionID);
+      if (pending !== undefined) this.timers.clear(pending);
       this.settleTimers.set(
         sessionID,
         this.timers.set(

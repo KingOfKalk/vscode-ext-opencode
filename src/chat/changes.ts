@@ -107,7 +107,7 @@ interface SizeAsk {
 
 export class ChangeSizes {
   private readonly sizes = new Map<string, number | null>();
-  private readonly waiting: SizeAsk[] = [];
+  private waiting: SizeAsk[] = [];
   private reading = 0;
   private disposed = false;
 
@@ -137,11 +137,13 @@ export class ChangeSizes {
   forget(sessionID: string): void {
     const prefix = JSON.stringify([sessionID]).slice(0, -1);
     for (const key of [...this.sizes.keys()]) if (key.startsWith(prefix)) this.sizes.delete(key);
+    // Its files that wait are not read: nobody shows them any more.
+    this.waiting = this.waiting.filter((item) => item.sessionID !== sessionID);
   }
 
   dispose(): void {
     this.disposed = true;
-    this.waiting.length = 0;
+    this.waiting = [];
     this.sizes.clear();
   }
 
@@ -159,16 +161,17 @@ export class ChangeSizes {
     while (this.reading < MAX_SIZE_READS && !this.disposed && this.waiting.length > 0) {
       // The oldest waiting file's session, and up to `MAX_SIZE_BATCH` of its files.
       const sessionID = this.waiting[0]?.sessionID;
+      // One pass: the batch, the files of other sessions in their order, and the rest as it is.
       const batch: SizeAsk[] = [];
-      for (let index = 0; index < this.waiting.length && batch.length < MAX_SIZE_BATCH;) {
+      const others: SizeAsk[] = [];
+      let index = 0;
+      for (; index < this.waiting.length && batch.length < MAX_SIZE_BATCH; index++) {
         const item = this.waiting[index];
-        if (item !== undefined && item.sessionID === sessionID) {
-          batch.push(item);
-          this.waiting.splice(index, 1);
-        } else {
-          index++;
-        }
+        if (item === undefined) continue;
+        if (item.sessionID === sessionID) batch.push(item);
+        else others.push(item);
       }
+      this.waiting = others.concat(this.waiting.slice(index));
       if (sessionID === undefined || batch.length === 0) return;
       this.reading++;
       void this.stat(
