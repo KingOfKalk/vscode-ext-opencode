@@ -550,6 +550,8 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
         await answerDiff(queries().at(-1), { patch: patchOf(2) });
         expect(byID('chat.diff')[0]?.dataset.ocState).toBe('compact');
       },
+      // 120 rows of drawn diffs take 2 s on a fast machine and over 5 s on a CI runner.
+      30_000,
     );
 
     it('the patch is text: markup and bidi characters in a line are never markup', async () => {
