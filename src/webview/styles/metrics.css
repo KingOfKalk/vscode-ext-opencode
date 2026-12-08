@@ -1,6 +1,6 @@
 /*
  * The clock times, the status row of an answer and the usage indicator (SPEC-CHAT-14, SPEC-CHAT-15,
- * FR-CHAT-23). A time is muted small text: in the empty line below the box of a user message and at
+ * FR-CHAT-23). A time is muted small text: in the first line below the box of a user message and at
  * the right end of the row of a tool call, Thinking and an answer (.oc-row-meta). The usage
  * indicator sits in the input toolbar before Send.
  */
@@ -24,9 +24,10 @@
 }
 
 /*
- * A user message (issue 221): its time in the empty line below the box, right-aligned on the same
- * right edge as the end of every row (.oc-row-meta), the text column. The line is the message's own
- * bottom padding (message.css), so the space to the next row stays one empty line.
+ * A user message (issues 221, 261): its time in the first line below the box, right-aligned on the
+ * same right edge as the end of every row (.oc-row-meta), the text column. The line is the first
+ * of two lines of the message's own bottom padding (message.css); the second stays empty, so there
+ * is one empty line between the time and the next row.
  */
 .oc-message-user {
   position: relative;
@@ -34,7 +35,7 @@
   & > .oc-time {
     position: absolute;
     right: var(--oc-indent);
-    bottom: 0;
+    bottom: var(--oc-block-gap);
     line-height: var(--oc-block-gap);
   }
 }
