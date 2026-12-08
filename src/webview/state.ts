@@ -57,7 +57,9 @@ export type DiffAnswer = Pick<DiffMessage, 'view' | 'patch' | 'moreLines' | 'cut
 
 /**
  * The diffs kept at most: each holds up to 1 MiB of patch, the least recently asked go first. Only
- * the diffs of open rows on screen are kept (`dropDiff`); this is the backstop.
+ * the diffs of open rows on screen are kept (`dropDiff`); this is the backstop, and it never drops
+ * the diff of a row still on screen (`showDiff`), which would wait for its answer for good (issue 249):
+ * with more rows open, as many are kept.
  */
 export const MAX_KEPT_DIFFS = 50;
 
@@ -386,6 +388,8 @@ export class ChatState {
    * least recently asked first. A row that opens again asks again.
    */
   readonly diffs = signal<ReadonlyMap<string, DiffEntry>>(new Map());
+  /** How many diff panels show each diff (`showDiff`, `dropDiff`): those are never evicted (issue 249). */
+  private readonly diffsShown = new Map<string, number>();
   /** The number of the next diff query: rising, from 0 on every (re)load. */
   diffSeq = 0;
   /** The change rows that show the whole file in place of the compact diff (`toggleWhole`). */
@@ -522,18 +526,34 @@ export class ChatState {
     diffs.delete(key);
     // The answer to the query before stays until the new one comes, so the diff does not flicker.
     diffs.set(key, before?.answer ? { seq, print, answer: before.answer } : { seq, print });
-    while (diffs.size > MAX_KEPT_DIFFS) {
-      const oldest = diffs.keys().next().value;
-      if (oldest === undefined) break;
-      diffs.delete(oldest);
+    // Past the bound the least recently asked go, but never one a panel shows (issue 249).
+    for (const old of diffs.keys()) {
+      if (diffs.size <= MAX_KEPT_DIFFS) break;
+      if (old === key || (this.diffsShown.get(old) ?? 0) > 0) continue;
+      diffs.delete(old);
     }
     this.diffs.value = diffs;
     return { type: 'diffQuery', sessionID, turn, path, view, seq };
   }
 
-  /** A diff left the screen (its row closed, switched view, or scrolled away): it is asked for again. */
+  /** A diff panel shows the diff (it mounted, or switched view): its entry stays until it goes. */
+  showDiff(turn: string, path: string, view: DiffView): void {
+    const key = diffKey(turn, path, view);
+    this.diffsShown.set(key, (this.diffsShown.get(key) ?? 0) + 1);
+  }
+
+  /**
+   * A diff left the screen (its row closed, switched view, or scrolled away): it is asked for again.
+   * Its entry goes once no panel shows it.
+   */
   dropDiff(turn: string, path: string, view: DiffView): void {
     const key = diffKey(turn, path, view);
+    const shown = (this.diffsShown.get(key) ?? 0) - 1;
+    if (shown > 0) {
+      this.diffsShown.set(key, shown);
+      return;
+    }
+    this.diffsShown.delete(key);
     if (!this.diffs.peek().has(key)) return;
     const diffs = new Map(this.diffs.peek());
     diffs.delete(key);

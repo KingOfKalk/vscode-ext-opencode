@@ -384,8 +384,12 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
         'added line 1: ',
       ]);
       expect(byID('chat.diff-glyph').map((each) => each.textContent)).toEqual(['−', '+']);
-      expect(lines[1]?.querySelector('del')?.textContent).toBe('removed line 1: old 0');
-      expect(lines[2]?.querySelector('ins')?.textContent).toBe('added line 1: new 0');
+      expect(byID('chat.diff-text').map((each) => each.textContent)).toEqual([
+        'removed line 1: old 0',
+        'added line 1: new 0',
+      ]);
+      // #249: no `ins`/`del`, whose role a screen reader would say before "added line 1".
+      expect(root.querySelectorAll('ins, del')).toHaveLength(0);
       expect(byID('chat.diff-number').map((each) => each.textContent)).toEqual(['1', '', '', '1']);
       expect(screen.getByRole('group', { name: 'Diff of src/a.ts' }).tabIndex).toBe(0);
     });
@@ -524,6 +528,29 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       await host({ type: 'theme', protocol: PROTOCOL, theme: 'light' });
       expect(queries()).toHaveLength(MAX_KEPT_DIFFS + 1);
     });
+
+    it.each([1, MAX_KEPT_DIFFS, MAX_KEPT_DIFFS + 1, 120])(
+      '#249: %i rows open, every one answered: none stays on "Loading the diff..." (the first one either)',
+      async (count) => {
+        const files = Array.from({ length: count }, (_, index) => row(`f${String(index)}.ts`));
+        await show(MESSAGES(turn(files)));
+        if (count > SHOWN_CHANGES) await click(toggle(`Show all ${String(count)} files`));
+        for (const button of byID('chat.change-toggle')) await click(button);
+        for (const query of queries()) await answerDiff(query, { patch: patchOf(1) });
+        expect(queries()).toHaveLength(count);
+        expect(byID('chat.diff').map((each) => each.dataset.ocState)).toEqual(
+          Array.from({ length: count }, () => 'compact'),
+        );
+        expect(screen.queryByText('Loading the diff...')).toBeNull();
+        // Closed again, the rows' diffs go; opened again, each asks anew and is answered.
+        for (const button of byID('chat.change-toggle')) await click(button);
+        expect(byID('chat.diff')).toHaveLength(0);
+        await click(byID('chat.change-toggle')[0] as HTMLElement);
+        expect(queries()).toHaveLength(count + 1);
+        await answerDiff(queries().at(-1), { patch: patchOf(2) });
+        expect(byID('chat.diff')[0]?.dataset.ocState).toBe('compact');
+      },
+    );
 
     it('the patch is text: markup and bidi characters in a line are never markup', async () => {
       const query = await open();
