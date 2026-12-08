@@ -153,11 +153,20 @@ export function vscodeOpenEditorsHost(): OpenEditorsHost & Disposable {
       const before = vscode.workspace.textDocuments.filter(
         (other) => other !== document && other.isDirty,
       );
-      await vscode.commands.executeCommand('workbench.action.files.revert');
+      // A document the user saved while the command ran is clean, but lost nothing (#250, N1).
+      const saved = new Set<vscode.TextDocument>();
+      const saving = vscode.workspace.onDidSaveTextDocument((savedDocument) => {
+        saved.add(savedDocument);
+      });
+      try {
+        await vscode.commands.executeCommand('workbench.action.files.revert');
+      } finally {
+        saving.dispose();
+      }
       const others = before
-        .filter((other) => !other.isDirty)
+        .filter((other) => !other.isDirty && !saved.has(other))
         .map((other) => (other.uri.scheme === 'file' ? other.uri.fsPath : other.uri.path));
-      return { outcome: document.isDirty ? 'failed' : 'reverted', others };
+      return { outcome: document.isDirty ? 'stillDirty' : 'reverted', others };
     },
     relativePath: (path) => vscode.workspace.asRelativePath(path),
     dispose: () => {

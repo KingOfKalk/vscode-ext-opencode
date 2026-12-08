@@ -437,13 +437,20 @@ describe('bursts: one notification per file', () => {
       await settle(10);
     }
     await settle();
-    // While it is pending, more of the same adds none.
+    // While it is pending, more events of the same write add none.
+    for (let i = 0; i < 10; i++) {
+      host.touch(path);
+      store.applyEvent(ev('filesystem.changed', { file: path, event: 'change' }));
+    }
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+    // Newer writes (steps) while it is pending: one more notification for the burst (N2, #250).
     for (let i = 0; i < 10; i++) {
       host.touch(path);
       step(['a.ts']);
     }
     await settle();
-    expect(host.warnings).toHaveLength(1);
+    expect(host.warnings).toHaveLength(2);
   });
 
   it('a late repeat of the same write after the answer adds none; a new write does', async () => {
@@ -954,6 +961,203 @@ describe('review 1: which events and steps count', () => {
     host.warnings[0]?.answer(KEEP_ALL);
     await settle();
     expect(log.info).toHaveBeenCalledWith("Kept the user's version of 3 files");
+  });
+});
+
+describe('#250 N2: an unanswered notification does not swallow a later write', () => {
+  /** `n` files, all written by one step and warned about; nobody answers. */
+  async function warnedAbout(n: number): Promise<string[]> {
+    const paths = open(names(n));
+    await settle();
+    for (const path of paths) host.touch(path);
+    step(names(n));
+    await settle();
+    return paths;
+  }
+
+  it('0 pending: the first write warns, as before', async () => {
+    await warnedAbout(1);
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('1 pending: write 1 unanswered, write 2 in a later step warns again; answering that one acts', async () => {
+    const [path = ''] = await warnedAbout(1);
+    await settle(5 * 60_000);
+    host.touch(path);
+    step(['f0000.ts']);
+    await settle();
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed f0000.ts, which has unsaved changes.',
+      'OpenCode changed f0000.ts, which has unsaved changes.',
+    ]);
+    host.warnings[1]?.answer(USE);
+    await settle();
+    expect(host.reverted).toEqual([path]);
+  });
+
+  it('1 pending: the same write reported again adds none', async () => {
+    const [path = ''] = await warnedAbout(1);
+    host.touch(path);
+    store.applyEvent(ev('filesystem.changed', { file: path, event: 'change' }));
+    await settle(CANDIDATE_TTL_MS);
+    expect(host.warnings).toHaveLength(1);
+  });
+
+  it('1 pending: the older notification, once the newer one is out, does not come back after Compare', async () => {
+    const [path = ''] = await warnedAbout(1);
+    host.touch(path);
+    step(['f0000.ts']);
+    await settle();
+    expect(host.warnings).toHaveLength(2);
+    host.warnings[0]?.answer(COMPARE);
+    await settle();
+    expect(host.compared).toEqual([path]);
+    expect(host.warnings).toHaveLength(2);
+    // The newer one is the one in charge: Compare brings it back.
+    host.warnings[1]?.answer(COMPARE);
+    await settle();
+    expect(host.warnings).toHaveLength(3);
+  });
+
+  it('3 pending (one each): a later step naming all three warns for each', async () => {
+    const paths = await warnedAbout(3);
+    expect(host.warnings).toHaveLength(3);
+    for (const path of paths) host.touch(path);
+    step(names(3));
+    await settle();
+    expect(host.warnings).toHaveLength(6);
+  });
+
+  it('30 pending together: a later step gives a second notification for the 30', async () => {
+    const paths = await warnedAbout(30);
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed 30 files with unsaved changes.',
+    ]);
+    for (const path of paths) host.touch(path);
+    step(names(30));
+    await settle();
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed 30 files with unsaved changes.',
+      'OpenCode changed 30 files with unsaved changes.',
+    ]);
+    host.warnings[1]?.answer(USE_ALL);
+    await settle();
+    host.confirms[0]?.answer(true);
+    await settle();
+    expect(host.reverted).toEqual(paths);
+  });
+
+  it('1,000 pending together: a later step gives a second notification for the 1,000', async () => {
+    const paths = await warnedAbout(1_000);
+    for (const path of paths) host.touch(path);
+    step(names(1_000));
+    await settle();
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed 1000 files with unsaved changes.',
+      'OpenCode changed 1000 files with unsaved changes.',
+    ]);
+  });
+
+  it('only the files the later step names warn again', async () => {
+    const [a = '', b = ''] = await warnedAbout(2);
+    host.touch(a);
+    host.touch(b);
+    step(['f0001.ts']);
+    await settle();
+    expect(host.warnings.map(({ message }) => message)).toEqual([
+      'OpenCode changed f0000.ts, which has unsaved changes.',
+      'OpenCode changed f0001.ts, which has unsaved changes.',
+      'OpenCode changed f0001.ts, which has unsaved changes.',
+    ]);
+  });
+});
+
+describe('#250 hardening: the same step again refreshes its time, not its sequence number', () => {
+  it('a step that fails on Stop a minute after it ended is still the agent’s write, and warns once', async () => {
+    const [path = ''] = open(['a.ts']);
+    await settle();
+    step(['a.ts']);
+    await settle(2 * AGENT_GRACE_MS);
+    // 2.4.3 sends the failed step on Stop, with the same files; the watcher reports the write now.
+    stepFailed(['a.ts']);
+    host.touch(path);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+    host.warnings[0]?.answer(undefined);
+    await settle();
+    // The same step again adds no notification: it is the same write.
+    stepFailed(['a.ts']);
+    host.touch(path);
+    await settle();
+    expect(host.warnings).toHaveLength(1);
+  });
+});
+
+describe('#250 N3: Use agent’s version stops a group when the command ran and the target is still dirty', () => {
+  const stillDirty = (at: string) => (path: string) =>
+    path === at ? ({ outcome: 'stillDirty', others: [] } as const) : undefined;
+  async function used(n: number): Promise<string[]> {
+    const paths = open(names(n));
+    await settle();
+    for (const path of paths) host.touch(path);
+    step(names(n));
+    await settle();
+    host.warnings[0]?.answer(n <= MAX_SINGLE_NOTIFICATIONS ? USE : USE_ALL);
+    await settle();
+    host.confirms[0]?.answer(true);
+    await settle();
+    return paths;
+  }
+
+  it('1 file: the changes are kept, and it says so', async () => {
+    host.revertResult = stillDirty('/ws/f0000.ts');
+    await used(1);
+    expect(host.infos).toEqual([
+      'Could not load OpenCode’s version of f0000.ts; your unsaved changes were kept.',
+    ]);
+  });
+
+  it('4 files, the 2nd still dirty: the group stops there, the count of the rest is named', async () => {
+    host.revertResult = stillDirty('/ws/f0001.ts');
+    const paths = await used(4);
+    expect(host.reverted).toEqual(paths.slice(0, 2));
+    expect(paths.slice(1).map((path) => host.docs.get(path)?.dirty)).toEqual([true, true, true]);
+    expect(host.infos).toEqual([
+      'Could not load OpenCode’s version of f0001.ts; the other 2 files keep your unsaved changes too.',
+    ]);
+  });
+
+  it('the 4th of 4 still dirty: nothing is left, the plain message', async () => {
+    host.revertResult = stillDirty('/ws/f0003.ts');
+    const paths = await used(4);
+    expect(host.reverted).toEqual(paths);
+    expect(host.infos).toEqual([
+      'Could not load OpenCode’s version of f0003.ts; your unsaved changes were kept.',
+    ]);
+  });
+
+  it('the 3rd of 4 still dirty: one file is left, the singular form', async () => {
+    host.revertResult = stillDirty('/ws/f0002.ts');
+    await used(4);
+    expect(host.infos).toEqual([
+      'Could not load OpenCode’s version of f0002.ts; the other 1 file keeps your unsaved changes too.',
+    ]);
+  });
+
+  it('1,000 files, the 1st still dirty: nothing else is reverted', async () => {
+    host.revertResult = stillDirty('/ws/f0000.ts');
+    const paths = await used(1_000);
+    expect(host.reverted).toEqual([paths[0]]);
+    expect(host.infos).toEqual([
+      'Could not load OpenCode’s version of f0000.ts; the other 999 files keep your unsaved changes too.',
+    ]);
+  });
+
+  it('a file that is not open (failed) does not stop the group', async () => {
+    host.revertResult = (path) =>
+      path === '/ws/f0001.ts' ? { outcome: 'failed', others: [] } : undefined;
+    const paths = await used(4);
+    expect(host.reverted).toEqual(paths);
   });
 });
 

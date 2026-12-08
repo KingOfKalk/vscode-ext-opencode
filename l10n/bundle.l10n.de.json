@@ -595,6 +595,8 @@
   "Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.": "Die Version von OpenCode für {0} Dateien verwenden? Ihre ungespeicherten Änderungen daran werden verworfen.",
   "{0} changed in the editor since; your unsaved changes were kept.": "{0} wurde seitdem im Editor geändert. Ihre ungespeicherten Änderungen wurden behalten.",
   "Could not load OpenCode’s version of {0}; your unsaved changes were kept.": "Die Version von OpenCode für {0} konnte nicht geladen werden. Ihre ungespeicherten Änderungen wurden behalten.",
+  "Could not load OpenCode’s version of {0}; the other {1} files keep your unsaved changes too.": "Die Version von OpenCode für {0} konnte nicht geladen werden. Die übrigen {1} Dateien behalten ebenfalls Ihre ungespeicherten Änderungen.",
+  "Could not load OpenCode’s version of {0}; the other {1} file keeps your unsaved changes too.": "Die Version von OpenCode für {0} konnte nicht geladen werden. Die {1} übrige Datei behält ebenfalls Ihre ungespeicherten Änderungen.",
   "{0} changed in the editor since the warning. Discard all its unsaved changes?": "{0} wurde seit der Warnung im Editor geändert. Alle ungespeicherten Änderungen daran verwerfen?",
   "{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?": "{0} dieser Dateien wurden seit der Warnung im Editor geändert. Auch alle ungespeicherten Änderungen daran verwerfen?",
   "{0} files changed in the editor since the warning; your unsaved changes to them were kept.": "{0} Dateien wurden seit der Warnung im Editor geändert. Ihre ungespeicherten Änderungen daran wurden behalten.",
