@@ -23,9 +23,16 @@
 // before) is lost with the host's memory, but its item was kept, unlisted. Every add before the load
 // was applied or lost, so any saved state that comes after the load takes out the items it does not
 // list whose add came up to the counter at load time, with or without `contextSeq` (every webview
-// after the load runs this build: the host gives each its page). At most `MAX_GRANTS` per session
-// (the oldest the webview never listed go; an item the row lists stays) and `MAX_GRANT_SESSIONS`
-// sessions (the least recently changed go first).
+// after the load runs this build: the host gives each its page). The restore of a tab runs its saved
+// state through the same check before the page loads (editors.ts, #215). A session opened in a new
+// tab first (its restored tab not shown yet) has no chips: the chat editor takes out its items
+// (`closed`) before that page loads (review 1). So a lost add never sends. A page that loads again
+// without the host (a hidden tab shown) did the same with every add posted to it before: at its
+// `ready` the items of those adds no saved state listed go (`reloaded`), and the last one is the
+// floor of its saved states (#215). At most `MAX_GRANTS` per session (the oldest the webview never
+// listed go; an item the row lists stays) and `MAX_GRANT_SESSIONS` sessions (the least recently
+// changed go first); what the workspace state held beyond that is written out at load (#215). A kept
+// number above `MAX_STORED_SEQ` is ignored; an add never writes one (review 1).
 import { contextItemOf, contextKey, isContextSeq } from './contextItems';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
@@ -40,6 +47,28 @@ export const MAX_GRANT_SESSIONS = 50;
 
 /** A session ID in the workspace state is at most this long. */
 const MAX_SESSION_ID_LENGTH = 256;
+
+/**
+ * The highest number taken from the workspace state (#215), and the highest an add writes (review
+ * 1), so a number `add` writes always survives the next `load`: a counter or an item's number
+ * above it is ignored at load (an item then counts as 0, as a broken number does). Far below 2^53,
+ * so the adds get distinct numbers a saved state can echo (safe integers): near 2^53 they would
+ * share one, and an item the webview did not apply could no longer be taken out by its number.
+ * Adds at the cap share it: an echo of the earlier then takes out a later one on its way (refused
+ * at send, never sent).
+ */
+export const MAX_STORED_SEQ = 2 ** 52;
+
+/**
+ * The clock counts as at most this (review 1): the year 10,889, far above any real clock, and
+ * 2^52 − 2^48 (about 4.2 × 10^15) adds below `MAX_STORED_SEQ`, so a counter from a clock past it
+ * never reaches the cap.
+ */
+export const MAX_CLOCK_SEQ = 2 ** 48;
+
+/** A number of the workspace state that `load` takes: a safe integer from 0 up to the cap. */
+const isStoredSeq = (value: unknown): value is number =>
+  isContextSeq(value) && value <= MAX_STORED_SEQ;
 
 /** Where the set is kept: the workspace state. */
 export interface GrantPersistence {
@@ -107,8 +136,12 @@ export class ContextGrants {
     private readonly persist?: GrantPersistence,
     private readonly now: () => number = Date.now,
   ) {
-    this.load();
+    const stored = this.load();
     this.loadedSeq = this.seq;
+    // #215: what `load` skipped (sessions past 50, invalid ones, items past the cap, broken numbers)
+    // would keep its paths in the workspace state until the next change: written now, once, and
+    // the array of a build before #197 is migrated. Nothing kept, or unreadable: no write.
+    if (stored !== undefined && !sameJson(this.state(), stored)) this.save();
   }
 
   /**
@@ -119,9 +152,12 @@ export class ContextGrants {
   add(sessionID: string, items: readonly ContextItem[]): number {
     const added = items.filter((item) => item.kind !== 'agent');
     if (added.length === 0) return this.seq;
-    // Rising, also after a reload: the webview may echo a number of the host before.
+    // Rising, also after a reload: the webview may echo a number of the host before. A clock past
+    // `MAX_CLOCK_SEQ` counts as that (#215, review 1); one that is no safe integer as none. Never
+    // above `MAX_STORED_SEQ`, so the next load keeps it (review 1): adds at the cap share it.
     const now = this.now();
-    this.seq = Math.max(this.seq + 1, Number.isSafeInteger(now) ? now : 0);
+    const clock = Number.isSafeInteger(now) ? Math.min(now, MAX_CLOCK_SEQ) : 0;
+    this.seq = Math.min(Math.max(this.seq + 1, clock), MAX_STORED_SEQ);
     const seq = this.seq;
     const grants = this.sessions.get(sessionID) ?? new Map<string, Grant>();
     this.sessions.delete(sessionID);
@@ -146,13 +182,15 @@ export class ContextGrants {
    * (`applied`; undefined from an older webview). Each item in the set that it lists counts as
    * listed. One it does not list goes if it listed it before (removed), or if its add is at or
    * before `applied` (removed before this saved state, or not taken by the full row), or came before
-   * the load (applied or lost with the reload, #197). Adds nothing.
+   * the load (applied or lost with the reload, #197), or is at or before `floor`: the last add
+   * posted to the page before it loaded again (a hidden tab shown, #215), which that page applied
+   * or lost with its teardown. Adds nothing.
    */
-  listed(sessionID: string, items: readonly ContextItem[], applied?: number): void {
+  listed(sessionID: string, items: readonly ContextItem[], applied?: number, floor = 0): void {
     const grants = this.sessions.get(sessionID);
     if (!grants) return;
     const keys = new Set(items.map(contextKey));
-    const covered = Math.max(applied ?? 0, this.loadedSeq);
+    const covered = Math.max(applied ?? 0, this.loadedSeq, floor);
     let changed = false;
     for (const [key, grant] of grants) {
       if (keys.has(key)) {
@@ -161,6 +199,30 @@ export class ContextGrants {
           changed = true;
         }
       } else if (grant.listed || grant.seq <= covered) {
+        grants.delete(key);
+        changed = true;
+      }
+    }
+    if (grants.size === 0) this.sessions.delete(sessionID);
+    if (changed) this.save();
+  }
+
+  /**
+   * The page of the session's chat editor loaded again (its `ready`; review 1 of #215): every add
+   * at or before `floor` (the last one posted to the page before) or before the load was applied
+   * by the page before, or lost with its teardown. An item of such an add that no saved state has
+   * listed goes now, not only with the page's next saved state (the page decides when that comes):
+   * an add the page applied but had not reported is refused at send and added again. A listed item
+   * stays (the page restores it from its saved state), as does one of a later add (on its way).
+   * Adds nothing.
+   */
+  reloaded(sessionID: string, floor: number): void {
+    const grants = this.sessions.get(sessionID);
+    if (!grants) return;
+    const covered = Math.max(this.loadedSeq, floor);
+    let changed = false;
+    for (const [key, grant] of grants) {
+      if (!grant.listed && grant.seq <= covered) {
         grants.delete(key);
         changed = true;
       }
@@ -212,29 +274,37 @@ export class ContextGrants {
   }
 
   /** The counter and the sessions (#197; a build before kept the sessions alone, as an array). */
-  private save(): void {
-    this.persist?.save({
+  private state(): { seq: number; sessions: unknown[] } {
+    return {
       seq: this.seq,
       sessions: [...this.sessions].map(([sessionID, grants]) => ({
         sessionID,
         items: [...grants.values()].map(({ item, listed, seq }) => ({ item, listed, seq })),
       })),
-    });
+    };
   }
 
-  /** The kept set; anything in it that is not as `save` writes it is dropped on its own. */
-  private load(): void {
+  private save(): void {
+    this.persist?.save(this.state());
+  }
+
+  /**
+   * The kept set; anything in it that is not as `save` writes it is dropped on its own. Returns
+   * what the workspace state held: undefined for nothing, or if it cannot be read.
+   */
+  private load(): unknown {
     let raw: unknown;
     try {
       raw = this.persist?.load();
     } catch {
-      return;
+      return undefined;
     }
-    // The counter, if kept (#197); a broken one counts as none, the kept items still raise it.
-    if (isRecord(raw) && isContextSeq(raw.seq)) this.seq = raw.seq;
+    // The counter, if kept (#197); a broken one, or one past the cap (#215), counts as none, the
+    // kept items still raise it.
+    if (isRecord(raw) && isStoredSeq(raw.seq)) this.seq = raw.seq;
     // The sessions; an array alone is what a build before #197 kept.
     const sessions = isRecord(raw) ? raw.sessions : raw;
-    if (!Array.isArray(sessions)) return;
+    if (!Array.isArray(sessions)) return raw;
     for (const entry of (sessions as unknown[]).slice(-MAX_GRANT_SESSIONS)) {
       if (!isRecord(entry)) continue;
       const { sessionID, items } = entry;
@@ -245,8 +315,9 @@ export class ContextGrants {
         if (!isRecord(value)) continue;
         const item = contextItemOf(value.item);
         if (!item || item.kind === 'agent') continue;
-        // Without a number (or a broken one): 0, so the next saved state covers it.
-        const seq = isContextSeq(value.seq) ? value.seq : 0;
+        // Without a number (or a broken one, or one past the cap, #215): 0, so the next saved
+        // state covers it.
+        const seq = isStoredSeq(value.seq) ? value.seq : 0;
         this.seq = Math.max(this.seq, seq);
         grants.set(contextKey(item), { item, listed: value.listed === true, seq });
       }
@@ -255,7 +326,30 @@ export class ContextGrants {
         this.sessions.set(sessionID, grants);
       }
     }
+    return raw;
   }
+}
+
+/**
+ * Whether `kept` (JSON of the workspace state) holds what `value` does: the same lists in the same
+ * order, the same fields in any order. It walks `value` only (what `save` writes), so a deep or
+ * large `kept` costs no more than `value`.
+ */
+function sameJson(value: unknown, kept: unknown): boolean {
+  if (Array.isArray(value)) {
+    if (!Array.isArray(kept) || kept.length !== value.length) return false;
+    const list = kept as unknown[];
+    return value.every((entry, index) => sameJson(entry, list[index]));
+  }
+  if (isRecord(value)) {
+    if (!isRecord(kept)) return false;
+    const keys = Object.keys(value);
+    return (
+      Object.keys(kept).length === keys.length &&
+      keys.every((key) => Object.hasOwn(kept, key) && sameJson(value[key], kept[key]))
+    );
+  }
+  return value === kept;
 }
 
 /**
