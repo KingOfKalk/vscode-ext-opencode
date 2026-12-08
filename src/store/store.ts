@@ -42,6 +42,8 @@ import {
   isUnnamed,
   type MessageLog,
   noteKey,
+  type RunningTurn,
+  type SavedFiles,
   StoreState,
   type StoreChange,
   UNKNOWN_TURN,
@@ -356,17 +358,30 @@ export class SessionStore {
     return this.state.review.get(sessionID)?.turns.get(turnID);
   }
 
-  /** The turns that run now, with their sessions (SPEC-CHG-07: the user's saves meanwhile). */
-  runningTurns(): { sessionID: string; turn?: IndexedTurn }[] {
+  /**
+   * The turns that run now, with their sessions, and the sessions that work with no turn open
+   * (SPEC-CHG-07: the user's saves meanwhile).
+   */
+  runningTurns(): RunningTurn[] {
     return this.state.runningTurns();
   }
 
   /**
-   * The user saved a file (its path relative to the Git root) while `turn` ran (SPEC-CHG-07): a
-   * revert's pre-check names it. Nothing the views show changes.
+   * The user saved a file (its path relative to the Git root) while `at` ran (SPEC-CHG-07; `at`
+   * from `runningTurns` when the save was made): a revert's pre-check names it. Nothing the views
+   * show changes.
    */
-  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void {
-    this.state.recordSave(sessionID, turn, path);
+  recordSave(at: RunningTurn, path: string): void {
+    this.state.recordSave(at, path);
+  }
+
+  /**
+   * The files the user saved before a resync while the session worked (W7 of verify 3 of #247):
+   * the stream was down, so the turn they ran in is not known; every revert pre-check counts them.
+   * Live object: read it, do not change it.
+   */
+  resyncSaves(sessionID: string): SavedFiles | undefined {
+    return this.state.review.get(sessionID)?.resyncSaves;
   }
 
   /** The turn of the session that runs now, if any (SPEC-CHG-01). */
@@ -653,10 +668,12 @@ export class SessionStore {
       // The review index stays (it comes from the events, SPEC-CHG-01), but a session that is gone
       // takes its own along, and a turn whose execution ended while the stream was down ends. A
       // session that works may have begun another turn meanwhile: its next step names it again.
+      // The files the user saved while the stream was down may be a later turn's than the one
+      // they were kept with: they go to the session's `resyncSaves` (W7 of verify 3 of #247).
+      state.beginResync();
       for (const id of [...state.review.keys()]) {
         if (!sessions.has(id)) state.review.delete(id);
-        else if (state.status.get(id) === 'idle') state.endTurn(id);
-        else state.resyncWorking(id);
+        else state.resyncSession(id, state.status.get(id) !== 'idle');
       }
       // A turn that ended while we were away still ends as "done" (SPEC-API-06 AC-2).
       for (const [id, session] of sessions) {

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DiffQuery } from '../../src/api/client';
 import { OpenCodeError } from '../../src/api/errors';
 import type { Json } from '../../src/api/json';
+import { limitsForTextSize } from '../../src/review/patch';
 import {
   DIFF_READS,
   FILE_READS,
@@ -103,6 +104,10 @@ interface World {
   rootFails?: boolean;
   /** The files the user saved in VS Code while a turn ran (`saves.ts`), by the turn's ID. */
   saved?: Map<string, { saved: string[]; more?: number }>;
+  /** The files a resync handed to the session (`resyncSaves`, W7): every pre-check counts them. */
+  resyncSaves?: { saved: string[]; more?: number };
+  /** `opencode.diff.maxTextSizeKB`; unset: the default. */
+  maxTextSizeKB?: number;
 }
 
 function worldOf(turns: readonly TurnSpec[] = []): World {
@@ -160,6 +165,11 @@ function setup(world: World) {
           ...(more === undefined ? {} : { savedMore: more }),
         })),
       ],
+      resyncSaves: () =>
+        world.resyncSaves && {
+          saved: new Set(world.resyncSaves.saved),
+          ...(world.resyncSaves.more === undefined ? {} : { savedMore: world.resyncSaves.more }),
+        },
       // As the store does: the answer's revert at once.
       applyStagedRevert: (_sessionID, staged) => {
         const revert = parseRevert(staged);
@@ -179,6 +189,7 @@ function setup(world: World) {
       },
     },
     log,
+    maxTextSizeKB: () => world.maxTextSizeKB,
   });
   return { planner, client, log, reads };
 }
@@ -600,10 +611,83 @@ describe('the pre-check of a revert (FR-CHG-19)', () => {
     const world = worldOf([{ files: ['big.txt'] }]);
     world.diffs.set(turn(0), [change('big.txt', 'old', big)]);
     world.disk.set('big.txt', text(`${big}\n`));
+    // Within the bounds of the largest opencode.diff.maxTextSizeKB.
+    world.maxTextSizeKB = 10_240;
     const { planner } = setup(world);
     expect(isClean(await planner.checkRevert(SID, turn(0)))).toBe(true);
     world.disk.set('big.txt', text(`${big}y\n`));
     expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['big.txt']);
+    // Past the bounds of the default (512 KB): not parsed, so not compared (very large).
+    delete world.maxTextSizeKB;
+    world.disk.set('big.txt', text(`${big}\n`));
+    expect(await planner.checkRevert(SID, turn(0))).toMatchObject({
+      changed: [],
+      unchecked: ['big.txt'],
+    });
+  });
+
+  describe('the bounds of opencode.diff.maxTextSizeKB (review of #256)', () => {
+    const lines = (n: number, tag: string) =>
+      Array.from({ length: n }, (_, index) => `${tag} ${String(index)}`);
+    /** A file of `n` lines, every one changed. */
+    const rewritten = (path: string, n: number): Json => ({
+      file: path,
+      status: 'modified',
+      additions: n,
+      deletions: n,
+      patch: patch(path, lines(n, 'old'), lines(n, 'new')),
+    });
+    const afterOf = (n: number) => text(`${lines(n, 'new').join('\n')}\n`);
+    const sidesOf = (raw: Json, kb?: number) => {
+      const diff = parseFileDiff(raw);
+      if (!diff) throw new Error('no diff');
+      return fileSides(diff, limitsForTextSize(kb));
+    };
+
+    it('parses a patch within the bounds, and refuses one past them without parsing it', () => {
+      // 1 KB: at most 3,072 lines and 69,632 units; 2,000 lines changed are 4,005 patch lines.
+      expect(sidesOf(rewritten('one.txt', 1), 1).after).toEqual({ known: true, text: 'new 0\n' });
+      expect(sidesOf(rewritten('large.txt', 2_000), 1)).toEqual({
+        before: { known: false },
+        after: { known: false },
+      });
+      expect(sidesOf(rewritten('large.txt', 2_000)).after).toMatchObject({ known: true });
+      // A patch of more units than the bounds, in few lines: refused before it is split.
+      const long = {
+        ...rewritten('long.txt', 1),
+        patch: patch('long.txt', ['o'], ['x'.repeat(70_000)]),
+      };
+      expect(sidesOf(long, 1).after).toEqual({ known: false });
+      expect(sidesOf(long).after).toMatchObject({ known: true });
+    });
+
+    it('names only the files whose patch is past the bounds as not compared (0, 1, n)', async () => {
+      const paths = ['a.txt', 'b.txt', 'large.txt'];
+      const world = worldOf([{ files: paths }]);
+      world.diffs.set(turn(0), [
+        rewritten('a.txt', 1),
+        rewritten('b.txt', 3),
+        rewritten('large.txt', 2_000),
+      ]);
+      world.disk.set('a.txt', afterOf(1));
+      world.disk.set('b.txt', afterOf(3));
+      world.disk.set('large.txt', afterOf(2_000));
+      const { planner } = setup(world);
+      // The default (512 KB): every patch is within the bounds (0 past them).
+      expect(isClean(await planner.checkRevert(SID, turn(0)))).toBe(true);
+      // 1 KB: one patch is past them (1 of n).
+      world.maxTextSizeKB = 1;
+      expect(await planner.checkRevert(SID, turn(0))).toMatchObject({
+        changed: [],
+        unchecked: ['large.txt'],
+      });
+      // A change the user made to that file is named all the same (as not compared).
+      world.disk.set('large.txt', text('mine\n'));
+      expect(await planner.checkRevert(SID, turn(0))).toMatchObject({
+        changed: [],
+        unchecked: ['large.txt'],
+      });
+    });
   });
 
   it('returns an empty check for an unknown session', async () => {
@@ -696,6 +780,51 @@ describe('the files the user saved while a turn ran (FR-CHG-19, C1b of the verif
     world.disk.set('notes.txt', text('old\n'));
     const { planner } = setup(world);
     expect(isClean(await planner.checkUndo(SID))).toBe(true);
+  });
+
+  describe('the saves a resync handed to the session (W7 of verify 3 of #247)', () => {
+    it('names none without such saves (0)', async () => {
+      const world = saving(2, (index) => [`f${String(index)}.ts`]);
+      world.resyncSaves = { saved: [] };
+      const { planner } = setup(world);
+      expect(isClean(await planner.checkRevert(SID, turn(1)))).toBe(true);
+    });
+
+    it('names such a save for a revert to any turn that restores the file (1)', async () => {
+      // Kept with no turn: turn 0 had it while the stream was down, turn 1 ran then.
+      const world = saving(2, (index) => (index === 0 ? ['a.ts'] : ['notes.txt']));
+      world.resyncSaves = { saved: ['notes.txt'] };
+      const { planner } = setup(world);
+      expect((await planner.checkRevert(SID, turn(1))).changed).toEqual(['notes.txt']);
+      expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(['notes.txt']);
+    });
+
+    it('names 1,000 of them, only those the revert restores (n, very large)', async () => {
+      const files = Array.from({ length: 1_000 }, (_, i) => `f${String(i).padStart(4, '0')}.ts`);
+      const world = saving(2, (index) => (index === 0 ? files.slice(0, 500) : files.slice(500)));
+      world.resyncSaves = { saved: files };
+      const { planner } = setup(world);
+      expect((await planner.checkRevert(SID, turn(1))).changed).toEqual(files.slice(500));
+      expect((await planner.checkRevert(SID, turn(0))).changed).toEqual(files);
+    });
+
+    it('cannot compare the other files at stake past the cap (1,001)', async () => {
+      const world = saving(2, (index) => [`a${String(index)}.ts`, `b${String(index)}.ts`]);
+      world.resyncSaves = { saved: ['a1.ts'], more: 1 };
+      const { planner } = setup(world);
+      const check = await planner.checkRevert(SID, turn(1));
+      expect(check.changed).toEqual(['a1.ts']);
+      expect(check.unchecked).toEqual(['b1.ts']);
+    });
+
+    it('does not count them for Undo revert', async () => {
+      const world = saving(1, () => ['notes.txt']);
+      world.resyncSaves = { saved: ['notes.txt'] };
+      stage(world, turn(0), [change('notes.txt')]);
+      world.disk.set('notes.txt', text('old\n'));
+      const { planner } = setup(world);
+      expect(isClean(await planner.checkUndo(SID))).toBe(true);
+    });
   });
 });
 
