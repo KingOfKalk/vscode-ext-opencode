@@ -27,6 +27,8 @@
   "command.chat.revealChange.title": "Werkzeugaufruf in den geänderten Dateien zeigen",
   "command.review.openDiff.title": "Geänderte Datei im Diff-Editor öffnen",
   "command.review.openAll.title": "Alle geänderten Dateien im Diff-Editor öffnen",
+  "command.review.accept.title": "Geänderte Datei annehmen",
+  "command.review.discard.title": "Geänderte Datei verwerfen",
   "command.chat.jumpToLatest.title": "Zum Neuesten springen",
   "command.chat.openFile.title": "Dateilink öffnen",
   "command.chat.send.title": "Nachricht senden",

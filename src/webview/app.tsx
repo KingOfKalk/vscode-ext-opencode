@@ -24,7 +24,7 @@ import {
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
 import { blockKey } from './blocks';
-import { CHANGE_OF, openDiffBlock, TURN_OF } from './changes';
+import { CHANGE_OF, discardBlock, openDiffBlock, TURN_OF } from './changes';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
@@ -1140,6 +1140,27 @@ function run(
         ?.changes?.files.find((file) => file.path === change.path);
       if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
       postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, { change });
+      return;
+    }
+    // SPEC-CHG-05 (issue 233): from the Command Palette, the change row that has the focus posts
+    // Accept or Discard, as its button would; a disabled one (or none: a running turn) posts
+    // nothing. The host checks again, also whether the session works.
+    case 'accept':
+    case 'discard': {
+      const change = focusedOf(CHANGE_OF);
+      const sessionID = state.sessionID.peek();
+      if (change === undefined || sessionID === undefined) return;
+      const turn = state.messages
+        .peek()
+        .find((message) => message.changes?.turn === change.turn)?.changes;
+      const shown = turn?.files.find((file) => file.path === change.path);
+      if (!turn || !shown || turn.running === true) return;
+      const blocked =
+        message.action === 'accept'
+          ? shown.state !== 'unreviewed'
+          : discardBlock(shown, false) !== undefined;
+      if (blocked) return;
+      postCommand(api, sessionID, WEBVIEW_ACTIONS[message.action], { change });
       return;
     }
     case 'openAll': {

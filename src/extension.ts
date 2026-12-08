@@ -20,6 +20,8 @@ import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { BEFORE_SCHEME, BeforeDocuments, DiffOpener } from './review/documents';
+import { ReviewActions } from './review/discard';
+import { discardFiles, discardUi } from './review/discardHost';
 import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
 import { workspaceFiles } from './review/files';
@@ -123,6 +125,20 @@ export function activate(context: vscode.ExtensionContext): void {
     directory: (sessionID) => instance.store.session(sessionID)?.directory,
     files: revertFiles,
     log: instance.logger,
+  });
+  // Accept and Discard per file (SPEC-CHG-05, #233): the state in the session's metadata; Discard
+  // takes the agent's change back out of the file (from OpenCode's whole-file patch, only for a
+  // change the review manager lists, only while the session is idle) and tells the agent. Logs
+  // name session IDs and counts, never a path.
+  const reviewActions = new ReviewActions({
+    source: review,
+    store: instance.store,
+    client: connectedClient,
+    files: discardFiles(revertFiles),
+    ui: discardUi,
+    log: instance.logger,
+    t: vscode.l10n.t,
+    language: vscode.env.language,
   });
   const revert = new RevertActions(
     new RevertPlanner({
@@ -309,6 +325,8 @@ export function activate(context: vscode.ExtensionContext): void {
     review,
     // Open diff and Open all (SPEC-CHG-04, #232).
     diffs,
+    // Accept and Discard per file (SPEC-CHG-05, #233).
+    reviewActions,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.

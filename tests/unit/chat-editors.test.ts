@@ -5147,7 +5147,10 @@ describe('ChatEditors', () => {
       files,
       ...extra,
     });
-    const make = (diffOpener?: ConstructorParameters<typeof ChatEditors>[0]['diffs']) => {
+    const make = (
+      diffOpener?: ConstructorParameters<typeof ChatEditors>[0]['diffs'],
+      reviewActions?: ConstructorParameters<typeof ChatEditors>[0]['reviewActions'],
+    ) => {
       editors.dispose();
       editors = new ChatEditors({
         extensionUri: new Uri(EXT) as never,
@@ -5157,6 +5160,7 @@ describe('ChatEditors', () => {
         openers,
         start,
         ...(diffOpener ? { diffs: diffOpener } : {}),
+        ...(reviewActions ? { reviewActions } : {}),
         review: {
           viewChanges: (sessionID, turn) => lists.get(`${sessionID} ${turn}`),
           hasChange: (sessionID, turn, path) =>
@@ -5645,6 +5649,76 @@ describe('ChatEditors', () => {
         { type: 'run', protocol: PROTOCOL, action: 'openDiff' },
         { type: 'run', protocol: PROTOCOL, action: 'openAll' },
       ]);
+    });
+
+    it('Accept and Discard (SPEC-CHG-05, #233): a listed change from the webview runs the command, which hands the one change to the review actions; without a change the focused row runs it; malformed ones do nothing', async () => {
+      const actions = {
+        accept: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        discard: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+      };
+      make(undefined, actions);
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      expect(inits(chat).at(-1)?.strings.changes?.accept).toBe('Accept');
+      expect(inits(chat).at(-1)?.strings.changes?.discard).toBe('Discard');
+      const command = (extra: Record<string, unknown>) =>
+        chat.receive({ type: 'command', sessionID: 'ses_a', ...extra });
+      const ran = () =>
+        mock.executed.filter(
+          ([id]) => id === COMMANDS.reviewAccept || id === COMMANDS.reviewDiscard,
+        );
+      command({ command: COMMANDS.reviewAccept, change: { turn: 'msg_1', path: 'src/a.ts' } });
+      command({ command: COMMANDS.reviewDiscard, change: { turn: 'msg_1', path: 'src/a.ts' } });
+      // Not listed, a made-up path: dropped before the command runs.
+      command({
+        command: COMMANDS.reviewDiscard,
+        change: { turn: 'msg_1', path: '../../etc/passwd' },
+      });
+      command({ command: COMMANDS.reviewDiscard, change: { turn: 'msg_9', path: 'src/a.ts' } });
+      await settle();
+      expect(ran()).toEqual([
+        [COMMANDS.reviewAccept, 'ses_a', { turn: 'msg_1', path: 'src/a.ts' }],
+        [COMMANDS.reviewDiscard, 'ses_a', { turn: 'msg_1', path: 'src/a.ts' }],
+      ]);
+      for (const [id, ...args] of ran()) await mock.commands.get(id as string)?.(...args);
+      expect(actions.accept).toHaveBeenCalledWith('ses_a', [{ turn: 'msg_1', path: 'src/a.ts' }]);
+      expect(actions.discard).toHaveBeenCalledWith('ses_a', [{ turn: 'msg_1', path: 'src/a.ts' }]);
+      for (const args of [
+        { turn: '', path: 'a.ts' },
+        { turn: 'msg_1', path: '' },
+        { turn: 'msg_1', path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+        { turn: 'msg_1', path: 7 },
+        { turn: 'x'.repeat(257), path: 'a.ts' },
+      ]) {
+        await mock.commands.get(COMMANDS.reviewDiscard)?.('ses_a', args);
+      }
+      await mock.commands.get(COMMANDS.reviewDiscard)?.(7, { turn: 'msg_1', path: 'a.ts' });
+      expect(actions.discard).toHaveBeenCalledTimes(1);
+      // The Command Palette: the focused row of the active chat editor.
+      await mock.commands.get(COMMANDS.reviewAccept)?.();
+      await mock.commands.get(COMMANDS.reviewDiscard)?.();
+      expect(
+        posted(chat)
+          .filter((message) => message.type === 'run')
+          .slice(-2),
+      ).toEqual([
+        { type: 'run', protocol: PROTOCOL, action: 'accept' },
+        { type: 'run', protocol: PROTOCOL, action: 'discard' },
+      ]);
+    });
+
+    it('without the review actions the rows get no Accept or Discard strings', async () => {
+      make();
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      const changes = inits(chat).at(-1)?.strings.changes;
+      expect(changes?.openDiff).toBeDefined();
+      expect(changes?.accept).toBeUndefined();
+      expect(changes?.discard).toBeUndefined();
+      expect(changes?.useRevert).toBeUndefined();
+      expect(changes?.stopToDiscard).toBeUndefined();
     });
 
     it('runs toggleWhole in the chat editor: the row named, else the focused one (FR-UI-01)', () => {

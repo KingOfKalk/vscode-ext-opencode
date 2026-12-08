@@ -494,6 +494,8 @@ export class ReviewManager {
       return view;
     });
     const view: ViewTurnChanges = { turn, state: changes.state, files };
+    // No Accept or Discard before the turn ended (SPEC-CHG-05, the refinement of #233).
+    if (this.info(sessionID, turn).running) view.running = true;
     if (changes.changes.length > MAX_VIEW_CHANGES) {
       view.moreChanges = changes.changes.length - MAX_VIEW_CHANGES;
     }
@@ -520,6 +522,31 @@ export class ReviewManager {
   /** The review state of a change (decision 5 of #16). */
   stateOf(sessionID: string, turn: string, path: string): ReviewState {
     return stateOf(this.review(sessionID), turn, path, this.info(sessionID, turn).at);
+  }
+
+  /**
+   * The turns after `turn` whose changes include `path` (SPEC-CHG-05: a restore of the whole
+   * "before" side takes their changes to the file out too, review 2 of #279): a turn whose list
+   * was read and has the path, or one of the index whose steps named it. Turns the extension has
+   * no record of (before it connected, not read) are not known here.
+   */
+  laterTurns(sessionID: string, turn: string, path: string): string[] {
+    if (this.disposed || isUnnamed(turn)) return [];
+    const found = new Set<string>();
+    for (const indexed of this.deps.store.reviewTurns(sessionID)) {
+      if (indexed.synthetic || isUnnamed(indexed.id) || !isBefore(turn, indexed.id)) continue;
+      if (indexed.paths.has(path)) found.add(indexed.id);
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.sessionID !== sessionID || !isBefore(turn, entry.turn) || !entry.compact) continue;
+      if (this.find(entry, path) !== undefined) found.add(entry.turn);
+    }
+    return [...found].sort((a, b) => (isBefore(a, b) ? -1 : isBefore(b, a) ? 1 : 0));
+  }
+
+  /** Whether the turn still runs (Accept and Discard wait for its end, SPEC-CHG-05). */
+  running(sessionID: string, turn: string): boolean {
+    return this.info(sessionID, turn).running;
   }
 
   /** When the turn started, if the index or the history knows it (the review states keep it). */

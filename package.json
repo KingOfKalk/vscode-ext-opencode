@@ -138,6 +138,18 @@
         "icon": "$(diff-multiple)"
       },
       {
+        "command": "opencode.review.accept",
+        "title": "%command.review.accept.title%",
+        "category": "OpenCode",
+        "icon": "$(check)"
+      },
+      {
+        "command": "opencode.review.discard",
+        "title": "%command.review.discard.title%",
+        "category": "OpenCode",
+        "icon": "$(discard)"
+      },
+      {
         "command": "opencode.chat.jumpToLatest",
         "title": "%command.chat.jumpToLatest.title%",
         "category": "OpenCode"
@@ -556,6 +568,14 @@
         },
         {
           "command": "opencode.review.openAll",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.review.accept",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.review.discard",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

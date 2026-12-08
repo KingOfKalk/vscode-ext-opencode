@@ -412,6 +412,10 @@ export function chatStrings(t: Translate): ChatStrings {
       openAll: t('Open all'),
       binaryNoDiff: t('Binary file: no diff.'),
       noBefore: t('The content before this change is not available.'),
+      accept: t('Accept'),
+      discard: t('Discard'),
+      useRevert: t('Use Revert to before this message'),
+      stopToDiscard: t('Stop the agent first to discard.'),
     },
     // The @-mentions (SPEC-CHAT-09, #169).
     mentions: {

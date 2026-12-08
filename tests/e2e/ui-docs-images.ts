@@ -162,7 +162,7 @@ export const IMAGES: Shot[] = [
   {
     name: 'changes-open',
     state:
-      'Open diff beside each row and in the bar of an open diff, Open all at the heading; Open diff off for a binary file and for one without its content before the change',
+      'Open diff, Accept and Discard beside each row, Open diff in the bar of an open diff, Open all at the heading; Open diff off for a binary file and for one without its content before the change; Discard off for those two and for a discarded file, Accept off for an accepted one',
     steps: states.CHANGES_OPEN,
     scope: 'chat.changes',
     only: [
@@ -173,6 +173,10 @@ export const IMAGES: Shot[] = [
       'chat.change-line',
       'chat.change-open-diff',
       'chat.change-open-diff-icon',
+      'chat.change-accept',
+      'chat.change-accept-icon',
+      'chat.change-discard',
+      'chat.change-discard-icon',
       'chat.diff-bar',
       'chat.diff-open-diff',
       'chat.diff-open-diff-icon',
