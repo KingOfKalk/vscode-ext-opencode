@@ -6,6 +6,7 @@ import { parseSavedState } from '../../src/chat/checks';
 import {
   ContextGrants,
   type GrantPersistence,
+  MAX_CLOCK_SEQ,
   MAX_GRANT_SESSIONS,
   MAX_GRANTS,
   MAX_STORED_SEQ,
@@ -544,6 +545,37 @@ describe('ContextGrants: the gaps after a reload (SPEC-CHAT-09, #215)', () => {
       expect(grants.size('ses_a')).toBe(3);
     });
 
+    for (const lost of [0, 1, 3, MAX_CONTEXT_ITEMS]) {
+      it(`review 1: at the page's \`ready\`, ${String(lost)} adds up to the floor no saved state listed go; listed and later ones stay`, () => {
+        const state = memory();
+        const grants = new ContextGrants(state, clock());
+        const applied = grants.add('ses_a', [file(0)]);
+        grants.listed('ses_a', [file(0)], applied);
+        let floor = applied;
+        for (let index = 1; index <= lost; index++) floor = grants.add('ses_a', [file(index)]);
+        // Queued while hidden: posted after the `ready`.
+        grants.add('ses_a', [file(1000)]);
+        grants.reloaded('ses_a', floor);
+        expect(grants.size('ses_a')).toBe(2);
+        expect(grants.check('ses_a', [file(0), file(1000)]).ok).toBe(true);
+        if (lost > 0) expect(grants.check('ses_a', [file(lost)]).ok).toBe(false);
+        expect(JSON.stringify(state.value)).not.toContain('f1.ts');
+        // The same `ready` again changes nothing, and writes nothing.
+        const saves = state.saves;
+        grants.reloaded('ses_a', floor);
+        expect(state.saves).toBe(saves);
+      });
+    }
+
+    it('review 1: `reloaded` of a session without items, or with a floor of 0, takes out nothing it numbered', () => {
+      const grants = new ContextGrants(undefined, clock());
+      grants.reloaded('ses_x', 5000);
+      grants.add('ses_a', files(3));
+      grants.reloaded('ses_a', 0);
+      expect(grants.size('ses_a')).toBe(3);
+      expect(grants.size('ses_x')).toBe(0);
+    });
+
     it('a floor never adds: an item it lists that the host never added stays refused', () => {
       const grants = new ContextGrants(undefined, clock());
       const seq = grants.add('ses_a', [file(0)]);
@@ -599,9 +631,9 @@ describe('ContextGrants: the gaps after a reload (SPEC-CHAT-09, #215)', () => {
       });
     }
 
-    it('2^52 exactly is kept, as counter and as an item’s number', () => {
+    it('2^52 exactly is kept, as counter and as an item’s number; an add never writes above it', () => {
       const counter = new ContextGrants(memory({ seq: MAX_STORED_SEQ, sessions: [] }), clock());
-      expect(counter.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
+      expect(counter.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ);
       // The item's number raises the counter, as any kept number does.
       const item = new ContextGrants(
         memory({
@@ -612,17 +644,85 @@ describe('ContextGrants: the gaps after a reload (SPEC-CHAT-09, #215)', () => {
         }),
         clock(),
       );
-      expect(item.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
+      expect(item.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ);
       expect(item.check('ses_a', [file(1), file(2)]).ok).toBe(true);
     });
 
-    it('a clock past the cap counts as the cap; one that is no safe integer counts as none', () => {
-      const far = new ContextGrants(undefined, () => Number.MAX_SAFE_INTEGER);
-      const first = far.add('ses_a', [file(1)]);
-      expect(first).toBe(MAX_STORED_SEQ);
-      expect(far.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
-      expect(saved(first + 1)?.contextSeq).toBe(first + 1);
+    it(`a clock past ${String(MAX_CLOCK_SEQ)} (2^48) counts as that; one that is no safe integer counts as none`, () => {
+      for (const now of [MAX_CLOCK_SEQ + 1, MAX_STORED_SEQ, Number.MAX_SAFE_INTEGER]) {
+        const far = new ContextGrants(undefined, () => now);
+        const first = far.add('ses_a', [file(1)]);
+        expect(first).toBe(MAX_CLOCK_SEQ);
+        expect(far.add('ses_a', [file(2)])).toBe(MAX_CLOCK_SEQ + 1);
+        expect(saved(first + 1)?.contextSeq).toBe(first + 1);
+      }
       expect(new ContextGrants(undefined, () => 2 ** 60).add('ses_a', [file(1)])).toBe(1);
+    });
+
+    describe('review 1: a number an add writes survives the next load (P3)', () => {
+      for (const [name, stored, adds] of [
+        ['2^52 − 1, 1 add', MAX_STORED_SEQ - 1, 1],
+        ['2^52 − 1, 2 adds', MAX_STORED_SEQ - 1, 2],
+        ['2^52, 1 add', MAX_STORED_SEQ, 1],
+        ['2^52 − 30, 30 adds', MAX_STORED_SEQ - 30, 30],
+        ['2^52 − 30, 1000 adds', MAX_STORED_SEQ - 30, 1000],
+      ] as const) {
+        it(`stored ${name}: reloaded, the counter and the items are what was written; no add below it`, () => {
+          const state = memory({ seq: stored, sessions: [] });
+          const before = new ContextGrants(state, clock());
+          let last = 0;
+          for (let index = 0; index < adds; index++) last = before.add('ses_a', [file(index)]);
+          expect(last).toBeLessThanOrEqual(MAX_STORED_SEQ);
+          expect((state.value as { seq: number }).seq).toBe(last);
+          const written = JSON.stringify(state.value);
+          const saves = state.saves;
+          const after = new ContextGrants(state, clock());
+          // Nothing of it was dropped at load: no rewrite.
+          expect(state.saves).toBe(saves);
+          expect(JSON.stringify(state.value)).toBe(written);
+          // The next add is never below a number the restored page may echo.
+          expect(after.add('ses_b', [file(0)])).toBeGreaterThanOrEqual(last);
+        });
+      }
+
+      for (const adds of [1, 30]) {
+        it(`a clock past 2^52, ${String(adds)} adds, two reloads: a restored echo does not take out an add after them`, () => {
+          const far = () => MAX_STORED_SEQ + 5;
+          const state = memory();
+          const first = new ContextGrants(state, far);
+          let a = 0;
+          for (let index = 0; index < adds; index++) a = first.add('ses_a', [file(index)]);
+          first.listed('ses_a', files(adds), a);
+          // Reloaded: the page lists its chips and echoes a.
+          const second = new ContextGrants(state, far);
+          second.listed('ses_a', files(adds), a);
+          const b = second.add('ses_a', [file(100)]);
+          second.listed('ses_a', [...files(adds), file(100)], b);
+          // Reloaded again: restored, then c added; the user removes chip b before the page
+          // applied c, so the page echoes b still.
+          const third = new ContextGrants(state, far);
+          third.listed('ses_a', [...files(adds), file(100)], b);
+          const c = third.add('ses_a', [file(200)]);
+          expect(c).toBeGreaterThan(b);
+          third.listed('ses_a', files(adds), b);
+          expect(third.check('ses_a', [file(200)]).ok).toBe(true);
+          expect(third.check('ses_a', [file(100)]).ok).toBe(false);
+        });
+      }
+
+      it('at the cap adds share 2^52: an echo of the earlier takes out the later (refused, fails safe)', () => {
+        const state = memory({ seq: MAX_STORED_SEQ, sessions: [] });
+        const before = new ContextGrants(state, clock());
+        const a = before.add('ses_a', [file(1)]);
+        before.listed('ses_a', [file(1)], a);
+        const after = new ContextGrants(state, clock());
+        after.listed('ses_a', [file(1)], a);
+        const b = after.add('ses_a', [file(2)]);
+        expect(b).toBe(a);
+        after.listed('ses_a', [], a);
+        expect(after.check('ses_a', [file(2)]).ok).toBe(false);
+        expect(after.check('ses_a', [file(1)]).ok).toBe(false);
+      });
     });
   });
 

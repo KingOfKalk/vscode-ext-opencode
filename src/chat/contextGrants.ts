@@ -24,12 +24,15 @@
 // was applied or lost, so any saved state that comes after the load takes out the items it does not
 // list whose add came up to the counter at load time, with or without `contextSeq` (every webview
 // after the load runs this build: the host gives each its page). The restore of a tab runs its saved
-// state through the same check before the page loads (editors.ts, #215), so a lost add never sends.
-// A page that loads again without the host (a hidden tab shown) did the same with every add posted
-// to it before: the chat editor passes the last one as the floor of its saved states (#215). At most
-// `MAX_GRANTS` per session (the oldest the webview never listed go; an item the row lists stays) and
-// `MAX_GRANT_SESSIONS` sessions (the least recently changed go first); what the workspace state held
-// beyond that is written out at load (#215). A kept number above `MAX_STORED_SEQ` is ignored.
+// state through the same check before the page loads (editors.ts, #215). A session opened in a new
+// tab first (its restored tab not shown yet) has no chips: the chat editor takes out its items
+// (`closed`) before that page loads (review 1). So a lost add never sends. A page that loads again
+// without the host (a hidden tab shown) did the same with every add posted to it before: at its
+// `ready` the items of those adds no saved state listed go (`reloaded`), and the last one is the
+// floor of its saved states (#215). At most `MAX_GRANTS` per session (the oldest the webview never
+// listed go; an item the row lists stays) and `MAX_GRANT_SESSIONS` sessions (the least recently
+// changed go first); what the workspace state held beyond that is written out at load (#215). A kept
+// number above `MAX_STORED_SEQ` is ignored; an add never writes one (review 1).
 import { contextItemOf, contextKey, isContextSeq } from './contextItems';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
@@ -46,13 +49,22 @@ export const MAX_GRANT_SESSIONS = 50;
 const MAX_SESSION_ID_LENGTH = 256;
 
 /**
- * The highest number taken from the workspace state (#215): a counter or an item's number above it
- * is ignored at load (an item then counts as 0, as a broken number does), and the clock counts as
- * at most this. Far above any clock (the year 142,000) and far below 2^53, so the next adds still
- * get distinct numbers a saved state can echo (safe integers): near 2^53 they would share one, and
- * an item the webview did not apply could no longer be taken out by its number.
+ * The highest number taken from the workspace state (#215), and the highest an add writes (review
+ * 1), so a number `add` writes always survives the next `load`: a counter or an item's number
+ * above it is ignored at load (an item then counts as 0, as a broken number does). Far below 2^53,
+ * so the adds get distinct numbers a saved state can echo (safe integers): near 2^53 they would
+ * share one, and an item the webview did not apply could no longer be taken out by its number.
+ * Adds at the cap share it: an echo of the earlier then takes out a later one on its way (refused
+ * at send, never sent).
  */
 export const MAX_STORED_SEQ = 2 ** 52;
+
+/**
+ * The clock counts as at most this (review 1): the year 10,889, far above any real clock, and
+ * 2^52 − 2^48 (about 4.2 × 10^15) adds below `MAX_STORED_SEQ`, so a counter from a clock past it
+ * never reaches the cap.
+ */
+export const MAX_CLOCK_SEQ = 2 ** 48;
 
 /** A number of the workspace state that `load` takes: a safe integer from 0 up to the cap. */
 const isStoredSeq = (value: unknown): value is number =>
@@ -140,11 +152,12 @@ export class ContextGrants {
   add(sessionID: string, items: readonly ContextItem[]): number {
     const added = items.filter((item) => item.kind !== 'agent');
     if (added.length === 0) return this.seq;
-    // Rising, also after a reload: the webview may echo a number of the host before.
-    // A clock past the cap counts as the cap (#215); one that is no safe integer as none.
+    // Rising, also after a reload: the webview may echo a number of the host before. A clock past
+    // `MAX_CLOCK_SEQ` counts as that (#215, review 1); one that is no safe integer as none. Never
+    // above `MAX_STORED_SEQ`, so the next load keeps it (review 1): adds at the cap share it.
     const now = this.now();
-    const clock = Number.isSafeInteger(now) ? Math.min(now, MAX_STORED_SEQ) : 0;
-    this.seq = Math.max(this.seq + 1, clock);
+    const clock = Number.isSafeInteger(now) ? Math.min(now, MAX_CLOCK_SEQ) : 0;
+    this.seq = Math.min(Math.max(this.seq + 1, clock), MAX_STORED_SEQ);
     const seq = this.seq;
     const grants = this.sessions.get(sessionID) ?? new Map<string, Grant>();
     this.sessions.delete(sessionID);
@@ -186,6 +199,30 @@ export class ContextGrants {
           changed = true;
         }
       } else if (grant.listed || grant.seq <= covered) {
+        grants.delete(key);
+        changed = true;
+      }
+    }
+    if (grants.size === 0) this.sessions.delete(sessionID);
+    if (changed) this.save();
+  }
+
+  /**
+   * The page of the session's chat editor loaded again (its `ready`; review 1 of #215): every add
+   * at or before `floor` (the last one posted to the page before) or before the load was applied
+   * by the page before, or lost with its teardown. An item of such an add that no saved state has
+   * listed goes now, not only with the page's next saved state (the page decides when that comes):
+   * an add the page applied but had not reported is refused at send and added again. A listed item
+   * stays (the page restores it from its saved state), as does one of a later add (on its way).
+   * Adds nothing.
+   */
+  reloaded(sessionID: string, floor: number): void {
+    const grants = this.sessions.get(sessionID);
+    if (!grants) return;
+    const covered = Math.max(this.loadedSeq, floor);
+    let changed = false;
+    for (const [key, grant] of grants) {
+      if (!grant.listed && grant.seq <= covered) {
         grants.delete(key);
         changed = true;
       }
