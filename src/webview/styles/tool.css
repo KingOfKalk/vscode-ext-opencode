@@ -102,9 +102,12 @@
 }
 
 /*
- * A row whose file is in a workspace folder (SPEC-CHAT-12): the button, then the file link, an icon
- * that ends on the text column. The button keeps its reach on the left only; a link cannot be
- * inside it.
+ * A tool row (issue 275): the button with the name and target, then the icon of the call if it has
+ * one (the file link of SPEC-CHAT-12, "Show in changed files"), then the end of the row
+ * (.oc-row-meta), which ends on the text column, as the end of every row does (issue 203). A link
+ * cannot be inside the button, and the end of the row is outside it so that it stays on the column
+ * whether or not an icon comes before it. The button keeps its reach on the left only; the title
+ * area takes the room that is left, and a long target is cut before the icon and the end.
  */
 .oc-tool-row {
   display: flex;

@@ -319,8 +319,8 @@ function ToolBlock({
   ]
     .filter((piece) => piece !== undefined)
     .join(', ');
-  // SPEC-CHAT-12: a file the host said is in a workspace folder gets a link beside the row (a link
-  // cannot be inside the row's button).
+  // SPEC-CHAT-12: a file the host said is in a workspace folder gets a link beside the row's button
+  // (a link cannot be inside it), before the end of the row (issue 275).
   const file = part.file !== undefined && links?.has(part.file) === true ? part.file : undefined;
   const toggle = (
     <Disclosure id="chat.tool-toggle" open={open} block={block} context={context} label={label}>
@@ -334,37 +334,41 @@ function ToolBlock({
           {part.target}
         </span>
       )}
-      {/* One format at the right end (issue 203): status · duration · time, the time last. */}
-      <RowMeta>
-        {counts !== undefined && (
-          <span {...elementProps('chat.tool-lines')} class="oc-tool-lines" aria-hidden="true">
-            <span {...elementProps('chat.tool-added')}>{counts.shown[0]}</span>{' '}
-            <span {...elementProps('chat.tool-removed')}>{counts.shown[1]}</span>
-          </span>
-        )}
-        <span
-          {...elementProps(
-            'chat.tool-status',
-            subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
-          )}
-          class="oc-tool-status"
-        >
-          <Codicon
-            id="chat.tool-status-icon"
-            name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
-          />{' '}
-          {status}
-        </span>
-        {duration !== undefined && (
-          <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
-            {duration}
-          </span>
-        )}
-        {stamp !== undefined && (
-          <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
-        )}
-      </RowMeta>
     </Disclosure>
+  );
+  // One format at the right end (issue 203): status · duration · time, the time last. Outside the
+  // button, so that it ends on the right text column also when a link sits before it (issue 275);
+  // its words are in the button's name already, so a screen reader does not read them twice.
+  const meta = (
+    <RowMeta hidden>
+      {counts !== undefined && (
+        <span {...elementProps('chat.tool-lines')} class="oc-tool-lines" aria-hidden="true">
+          <span {...elementProps('chat.tool-added')}>{counts.shown[0]}</span>{' '}
+          <span {...elementProps('chat.tool-removed')}>{counts.shown[1]}</span>
+        </span>
+      )}
+      <span
+        {...elementProps(
+          'chat.tool-status',
+          subagent ?? (part.status === 'waiting' ? 'waiting' : undefined),
+        )}
+        class="oc-tool-status"
+      >
+        <Codicon
+          id="chat.tool-status-icon"
+          name={subagent === undefined ? STATUS_ICONS[part.status] : SUBAGENT_ICONS[subagent]}
+        />{' '}
+        {status}
+      </span>
+      {duration !== undefined && (
+        <span {...elementProps('chat.tool-duration')} class="oc-tool-duration">
+          {duration}
+        </span>
+      )}
+      {stamp !== undefined && (
+        <Stamp at={part.at} language={context.language} strings={strings} spoken={false} />
+      )}
+    </RowMeta>
   );
   return (
     <div
@@ -373,40 +377,38 @@ function ToolBlock({
       data-block={block}
     >
       <StepDot state={subagent === undefined ? TOOL_DOTS[part.status] : SUBAGENT_DOTS[subagent]} />
-      {file === undefined && !reveal ? (
-        toggle
-      ) : (
-        <div {...elementProps('chat.tool-row')} class="oc-tool-row">
-          {toggle}
-          {reveal && changes !== undefined && (
-            <button
-              {...elementProps('chat.tool-reveal')}
-              class="oc-icon-button oc-tool-file-link"
-              type="button"
-              aria-label={changes.showInChanges}
-              title={changes.showInChanges}
-              data-block={block}
-              onClick={() => context.command(WEBVIEW_ACTIONS.revealChange, { block })}
-            >
-              <Codicon id="chat.tool-reveal-icon" name="list-flat" />
-            </button>
-          )}
-          {file !== undefined && (
-            <a
-              {...elementProps('chat.tool-file-link')}
-              class="oc-icon-button oc-tool-file-link"
-              href="#"
-              aria-label={format(strings.openFile, file)}
-              title={format(strings.openFile, file)}
-              ref={(element) => {
-                if (element) FILE_OF.set(element, file);
-              }}
-            >
-              <Codicon id="chat.tool-file-icon" name="go-to-file" />
-            </a>
-          )}
-        </div>
-      )}
+      {/* Issue 275: the button with the title, the icon of the call (its file, or "Show in changed files") if it has one, then the end of the row. */}
+      <div {...elementProps('chat.tool-row')} class="oc-tool-row">
+        {toggle}
+        {reveal && changes !== undefined && (
+          <button
+            {...elementProps('chat.tool-reveal')}
+            class="oc-icon-button oc-tool-file-link"
+            type="button"
+            aria-label={changes.showInChanges}
+            title={changes.showInChanges}
+            data-block={block}
+            onClick={() => context.command(WEBVIEW_ACTIONS.revealChange, { block })}
+          >
+            <Codicon id="chat.tool-reveal-icon" name="list-flat" />
+          </button>
+        )}
+        {file !== undefined && (
+          <a
+            {...elementProps('chat.tool-file-link')}
+            class="oc-icon-button oc-tool-file-link"
+            href="#"
+            aria-label={format(strings.openFile, file)}
+            title={format(strings.openFile, file)}
+            ref={(element) => {
+              if (element) FILE_OF.set(element, file);
+            }}
+          >
+            <Codicon id="chat.tool-file-icon" name="go-to-file" />
+          </a>
+        )}
+        {meta}
+      </div>
       {part.permissionNote !== undefined && (
         // SPEC-PERM-08: the request went without an answer from here; the note stays.
         <p

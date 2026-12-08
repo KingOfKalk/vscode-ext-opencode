@@ -19,6 +19,8 @@ export interface Shot {
   height?: number;
   /** The picture ends this many pixels below the top of its element: a list too long to show. */
   crop?: number;
+  /** Label everything but these IDs, which other images show: it was larger than 150 KB with them. */
+  skip?: string[];
   /** Label only these IDs (the overview names the parts of the page, not their contents). */
   only?: string[];
   /** The bundle the page loads: the one with fake completion sources for the popup (#164). */
@@ -112,6 +114,9 @@ export const IMAGES: Shot[] = [
     state: 'two answers with their times and status rows, the last one stopped; its details open',
     steps: states.METRICS,
     scope: 'chat.history',
+    // The tool row is labelled in tools and file-links (issue 275): with its box this image was
+    // larger than 150 KB.
+    skip: ['chat.tool-row'],
   },
   {
     name: 'changes',

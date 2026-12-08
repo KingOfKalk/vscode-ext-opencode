@@ -847,7 +847,8 @@ describe('history rendering', () => {
       for (const [part, name, state, dotState] of rows) {
         await patch([assistant('msg_1', [part])]);
         const button = screen.getByRole('button', { name });
-        expect(within(button).getByText(name.split(', ')[1] ?? '')).toBeTruthy();
+        const row = button.closest<HTMLElement>('[data-oc-id="chat.tool-row"]');
+        expect(within(row as HTMLElement).getByText(name.split(', ')[1] ?? '')).toBeTruthy();
         expect(status()?.getAttribute('data-oc-state')).toBe(state);
         expect(dot()?.getAttribute('data-oc-state')).toBe(dotState);
         // The call's own state stays: it ended at once.
