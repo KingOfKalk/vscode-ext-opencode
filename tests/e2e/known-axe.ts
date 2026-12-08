@@ -325,8 +325,12 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
   revert: ['chat.session-actions-icon', 'chat.status-icon', 'chat.tool-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],
   quotes: ['chat.session-actions-icon', 'chat.status-icon'],
-  // The changed files under an answer (#228): the chevrons of the rows, the icon of Whole file (issue 264).
+  // The changed files under an answer (#228): the chevrons of the rows, the icon of Whole file (issue 264),
+  // of Open diff beside a row and in the bar, and of Open all (issue 232).
   changes: [
+    'chat.change-open-diff-icon',
+    'chat.changes-open-all-icon',
+    'chat.diff-open-diff-icon',
     'chat.diff-toggle-icon',
     'chat.disclosure-icon',
     'chat.session-actions-icon',

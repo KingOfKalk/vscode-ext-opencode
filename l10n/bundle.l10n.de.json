@@ -690,5 +690,16 @@
   "Revert to before which message? It and everything after it are undone, files included.": "Auf den Stand vor welcher Nachricht zurücksetzen? Sie und alles danach werden rückgängig gemacht, auch Dateien.",
   "Reverted": "Zurückgesetzt",
   "The revert changed while you were asked. Nothing was changed.": "Das Zurücksetzen wurde geändert, während Sie gefragt wurden. Es wurde nichts geändert.",
-  "Checking the files before the revert…": "Die Dateien werden vor dem Zurücksetzen geprüft…"
+  "Checking the files before the revert…": "Die Dateien werden vor dem Zurücksetzen geprüft…",
+  "Open diff": "Diff öffnen",
+  "Open all": "Alle öffnen",
+  "Binary file: no diff.": "Binärdatei: kein Diff.",
+  "The content before this change is not available.": "Der Inhalt vor dieser Änderung ist nicht verfügbar.",
+  "This file is not in a workspace folder, so its diff does not open.": "Diese Datei liegt in keinem Arbeitsbereichsordner, daher wird ihr Diff nicht geöffnet.",
+  "{0} (before agent change) ↔ current": "{0} (vor der Änderung des Agenten) ↔ aktuell",
+  "These changes are no longer available.": "Diese Änderungen sind nicht mehr verfügbar.",
+  "None of these files can be shown in a diff editor.": "Keine dieser Dateien kann in einem Diff-Editor angezeigt werden.",
+  "Changes by the agent": "Änderungen des Agenten",
+  "Opened {0} of {1} file.": "{0} von {1} Datei geöffnet.",
+  "Opened {0} of {1} files.": "{0} von {1} Dateien geöffnet."
 }

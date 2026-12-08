@@ -51,7 +51,15 @@ export interface PartsContext {
   /** A Retry or "Compact and retry" is on its way: their buttons wait for its result. */
   retrying: boolean;
   /** Runs the command of a button (FR-UI-01). */
-  command: (action: WebviewAction, args?: { block?: string; message?: string }) => void;
+  command: (
+    action: WebviewAction,
+    args?: {
+      block?: string;
+      message?: string;
+      change?: { turn: string; path: string };
+      turn?: string;
+    },
+  ) => void;
   /**
    * Asks the host which candidates of a message on screen are files (SPEC-CHAT-12), if it has not
    * asked that already; without it no message asks.

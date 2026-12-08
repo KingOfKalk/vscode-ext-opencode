@@ -3532,8 +3532,9 @@ export async function toggleWholeDiff(page: Page): Promise<void> {
 
 /**
  * The changed files under an answer and their diffs (SPEC-CHG-02, -03, FR-CHG-18, #228): every kind
- * of row, a diff open in both views, 1,000 files with Show all, the note without snapshots, and a
- * block a staged revert took back (SPEC-CHG-07).
+ * of row, a diff open in both views, 1,000 files with Show all, the note without snapshots, a
+ * block a staged revert took back (SPEC-CHG-07), and Open diff off for a file whose content before
+ * the change is not available (SPEC-CHG-04, issue 232).
  */
 const changes: Fixture = {
   name: 'changes',
@@ -3624,6 +3625,33 @@ const changes: Fixture = {
           'data-oc-state',
           'reverted',
         );
+      },
+    },
+    {
+      label: 'no content before the change (not UTF-8): Open diff off beside the row, Open all on',
+      message: init({
+        messages: changesTurn([
+          changedFile('docs/latin1.txt', { noBefore: true }),
+          changedFile('src/build/config.ts'),
+        ]),
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change-open-diff"]').first()).toHaveAttribute(
+          'data-oc-state',
+          'no-before',
+        );
+        await expect(page.locator('[data-oc-id="chat.changes-open-all"]')).toBeVisible();
+      },
+    },
+    {
+      label: 'its row opened: Open diff off in the bar of its diff too',
+      act: (page) => toggleChange(page, 'docs/latin1.txt'),
+      shows: async (page) => {
+        // The row of src/build/config.ts is still open from before: its Open diff is on.
+        const buttons = page.locator('[data-oc-id="chat.diff-open-diff"]');
+        await expect(buttons.nth(0)).toHaveAttribute('data-oc-state', 'no-before');
+        await expect(buttons.nth(0)).toHaveAttribute('aria-disabled', 'true');
+        await expect(buttons.nth(1)).not.toHaveAttribute('aria-disabled');
       },
     },
   ],

@@ -317,6 +317,22 @@ export interface ChatEditorDeps {
    * diffs. Without it, no lists and no diffs.
    */
   review?: ChangesSource;
+  /**
+   * Open diff and Open all (SPEC-CHG-04, #232; review/documents.ts): a change in VS Code's diff
+   * editor, a turn's changes in the multi-file diff editor. Without it the commands do nothing.
+   */
+  diffs?: DiffOpening;
+}
+
+/** What the chat editors need for Open diff and Open all (`DiffOpener` has both; #232). */
+export interface DiffOpening {
+  openDiff(
+    sessionID: string,
+    turn: string,
+    path: string,
+    viewColumn?: vscode.ViewColumn,
+  ): Promise<void>;
+  openAll(sessionID: string, turn: string): Promise<void>;
 }
 
 /** What the chat editors need of the review manager (`ReviewManager` has all of it; #228). */
@@ -609,6 +625,17 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.reviewToggleWhole,
         (sessionID?: unknown, args?: unknown) => this.run('toggleWhole', sessionID, args),
+      ),
+      // SPEC-CHG-04 (#232): the change `{turn, path}` or the turn `{turn}` of a session, else the
+      // focused row or block of the active chat editor. What opens, the review manager decides: only
+      // a change it lists, a file in a workspace folder (review/documents.ts).
+      vscode.commands.registerCommand(
+        COMMANDS.reviewOpenDiff,
+        (sessionID?: unknown, args?: unknown) => this.openDiff(sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.reviewOpenAll,
+        (sessionID?: unknown, args?: unknown) => this.openAll(sessionID, args),
       ),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
@@ -1311,6 +1338,45 @@ export class ChatEditors implements vscode.Disposable {
       return last;
     }
     return vscode.ViewColumn.Beside;
+  }
+
+  /**
+   * SPEC-CHG-04, FR-CHG-02: Open diff of the change `{turn, path}` of a session (any caller: the
+   * review manager opens only a change it lists); without them, the change row that has the focus
+   * in the active chat editor posts it. The diff opens beside the chat editor, as a file link does.
+   */
+  private async openDiff(sessionID: unknown, args: unknown): Promise<void> {
+    const turn = isRecord(args) ? args.turn : undefined;
+    const path = isRecord(args) ? args.path : undefined;
+    if (turn === undefined && path === undefined) {
+      this.run('openDiff', sessionID, undefined);
+      return;
+    }
+    const { diffs } = this.deps;
+    if (
+      !diffs ||
+      typeof sessionID !== 'string' ||
+      !isId(turn) ||
+      typeof path !== 'string' ||
+      path === '' ||
+      path.length > MAX_PATH_LENGTH
+    ) {
+      return;
+    }
+    const chat = this.panels.get(sessionID);
+    await diffs.openDiff(sessionID, turn, path, chat ? this.fileColumn(chat) : undefined);
+  }
+
+  /** SPEC-CHG-04, FR-CHG-11: Open all of the turn `{turn}`; without it, the focused block's. */
+  private async openAll(sessionID: unknown, args: unknown): Promise<void> {
+    const turn = isRecord(args) ? args.turn : undefined;
+    if (turn === undefined) {
+      this.run('openAll', sessionID, undefined);
+      return;
+    }
+    const { diffs } = this.deps;
+    if (!diffs || typeof sessionID !== 'string' || !isId(turn)) return;
+    await diffs.openAll(sessionID, turn);
   }
 
   /**
@@ -2255,6 +2321,8 @@ export class ChatEditors implements vscode.Disposable {
       // shows (#249: a page cannot make the manager read any turn it knows).
       hasChange: (id, turn, path) =>
         chat.turns.has(turn) && (this.deps.review?.hasChange(id, turn, path) ?? false),
+      // SPEC-CHG-04 (#232): Open all of a turn of an answer the chat editor shows.
+      hasTurn: (_id, turn) => this.deps.review !== undefined && chat.turns.has(turn),
     });
     if (!checked.ok) {
       const type =
@@ -2418,6 +2486,14 @@ export class ChatEditors implements vscode.Disposable {
           await vscode.commands.executeCommand(command, sessionID, { agent: message.agent });
         else if (message.model !== undefined)
           await vscode.commands.executeCommand(command, sessionID, { model: message.model });
+        // SPEC-CHG-04 (#232): the change or the turn, checked above (`hasChange`, `hasTurn`).
+        else if (message.change !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, {
+            turn: message.change.turn,
+            path: message.change.path,
+          });
+        else if (message.turn !== undefined)
+          await vscode.commands.executeCommand(command, sessionID, { turn: message.turn });
         else await vscode.commands.executeCommand(command, sessionID);
         return;
       }

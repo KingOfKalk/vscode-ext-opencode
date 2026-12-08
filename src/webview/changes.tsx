@@ -7,7 +7,12 @@
 // message holds points to the session's changes. Where OpenCode keeps no snapshots, one note
 // stands in the block's place. Paths are untrusted text: shown with their hidden characters as
 // escapes, never as markup. While a staged revert took the turn back (SPEC-CHG-07), the block is
-// dimmed like its message ("reverted") and its heading says so.
+// dimmed like its message ("reverted") and its heading says so. Each row has "Open diff" beside it
+// (not in it: no button inside a button), the block's heading "Open all" (SPEC-CHG-04, issue 232):
+// VS Code's diff editor and its multi-file diff editor, through the host
+// (`opencode.review.openDiff`, `opencode.review.openAll`). Open diff is disabled (`aria-disabled`,
+// with a tooltip that says why) for a binary change and one whose content before the change the
+// host cannot rebuild (`noBefore`).
 import {
   type ChangesStrings,
   SHOWN_CHANGES,
@@ -26,6 +31,75 @@ import { format } from './state';
 
 /** The block shows this many rows until "Show all" (the host reads sizes for these only, issue 249). */
 export { SHOWN_CHANGES };
+
+/**
+ * The change of a row and the turn of a block, by their element: what Open diff and Open all of
+ * the Command Palette act on, the row or block that has the focus (app.tsx, issue 232).
+ */
+export const CHANGE_OF = new WeakMap<Element, { turn: string; path: string }>();
+export const TURN_OF = new WeakMap<Element, string>();
+
+/** Why Open diff of a change is disabled, if it is: a binary file, or no content before it. */
+export function openDiffBlock(change: ViewChange): 'binary' | 'no-before' | undefined {
+  if (change.binary === true) return 'binary';
+  if (change.noBefore === true) return 'no-before';
+  return undefined;
+}
+
+/**
+ * Open diff (SPEC-CHG-04, FR-CHG-02): an icon button beside a change row, or a toolbar button with
+ * its text in an open diff's bar (`bar`). Disabled, it keeps the focus and says why in its tooltip.
+ */
+export function OpenDiffButton({
+  change,
+  turn,
+  context,
+  bar = false,
+}: {
+  change: ViewChange;
+  turn: string;
+  context: PartsContext;
+  bar?: boolean;
+}) {
+  const strings = context.strings.changes;
+  if (!strings) return null;
+  const blocked = openDiffBlock(change);
+  const tip =
+    blocked === 'binary'
+      ? strings.binaryNoDiff
+      : blocked === 'no-before'
+        ? strings.noBefore
+        : strings.openDiff;
+  const run = () => {
+    if (blocked !== undefined) return;
+    context.command(WEBVIEW_ACTIONS.openDiff, { change: { turn, path: change.path } });
+  };
+  return bar ? (
+    <button
+      {...elementProps('chat.diff-open-diff', blocked === 'no-before' ? blocked : undefined)}
+      class="oc-icon-button oc-diff-toggle"
+      type="button"
+      title={blocked === undefined ? undefined : tip}
+      aria-disabled={blocked === undefined ? undefined : 'true'}
+      onClick={run}
+    >
+      <Codicon id="chat.diff-open-diff-icon" name="diff-single" />
+      {strings.openDiff}
+    </button>
+  ) : (
+    <button
+      {...elementProps('chat.change-open-diff', blocked)}
+      class="oc-icon-button oc-change-open-diff"
+      type="button"
+      aria-label={strings.openDiff}
+      title={tip}
+      aria-disabled={blocked === undefined ? undefined : 'true'}
+      onClick={run}
+    >
+      <Codicon id="chat.change-open-diff-icon" name="diff-single" />
+    </button>
+  );
+}
 
 /**
  * A row opens into a diff: a text change. Not a binary file, one past the size limit or a deleted
@@ -160,30 +234,40 @@ function ChangeRow({
     </>
   );
   return (
-    <li {...elementProps('chat.change', change.kind)} class="oc-change" data-block={block}>
-      {opens ? (
-        <button
-          {...elementProps('chat.change-toggle', open ? 'expanded' : undefined)}
-          class="oc-disclosure oc-change-row"
-          type="button"
-          aria-expanded={open ? 'true' : 'false'}
-          aria-controls={open ? domId(block) : undefined}
-          data-block={block}
-          onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block })}
-        >
-          <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
-          {spoken}
-          {content}
-        </button>
-      ) : (
-        // No diff to open: the same row, read as its text, with room where the chevron would be.
-        <div {...elementProps('chat.change-row')} class="oc-change-row oc-change-static">
-          {spoken}
-          <span {...elementProps('chat.change-shown')} class="oc-change-shown" aria-hidden="true">
+    <li
+      {...elementProps('chat.change', change.kind)}
+      class="oc-change"
+      data-block={block}
+      ref={(element) => {
+        if (element) CHANGE_OF.set(element, { turn, path: change.path });
+      }}
+    >
+      <div {...elementProps('chat.change-line')} class="oc-change-line">
+        {opens ? (
+          <button
+            {...elementProps('chat.change-toggle', open ? 'expanded' : undefined)}
+            class="oc-disclosure oc-change-row"
+            type="button"
+            aria-expanded={open ? 'true' : 'false'}
+            aria-controls={open ? domId(block) : undefined}
+            data-block={block}
+            onClick={() => context.command(WEBVIEW_ACTIONS.toggleBlock, { block })}
+          >
+            <Codicon id="chat.disclosure-icon" name={open ? 'chevron-down' : 'chevron-right'} />
+            {spoken}
             {content}
-          </span>
-        </div>
-      )}
+          </button>
+        ) : (
+          // No diff to open: the same row, read as its text, with room where the chevron would be.
+          <div {...elementProps('chat.change-row')} class="oc-change-row oc-change-static">
+            {spoken}
+            <span {...elementProps('chat.change-shown')} class="oc-change-shown" aria-hidden="true">
+              {content}
+            </span>
+          </div>
+        )}
+        <OpenDiffButton change={change} turn={turn} context={context} />
+      </div>
       {open && (
         <DiffPanel
           turn={turn}
@@ -191,6 +275,7 @@ function ChangeRow({
           print={`${change.kind}:${String(change.added)}:${String(change.removed)}`}
           block={block}
           context={context}
+          actions={<OpenDiffButton change={change} turn={turn} context={context} bar />}
         />
       )}
     </li>
@@ -227,6 +312,9 @@ export function ChangesBlock({
   const shown = all ? changes.files : changes.files.slice(0, SHOWN_CHANGES);
   return (
     <section
+      ref={(element) => {
+        if (element) TURN_OF.set(element, changes.turn);
+      }}
       {...elementProps(
         'chat.changes',
         changes.reverted === true
@@ -238,12 +326,27 @@ export function ChangesBlock({
       class="oc-changes"
       aria-labelledby={heading}
     >
-      <h3 {...elementProps('chat.changes-heading')} class="oc-changes-heading" id={heading}>
-        {format(
-          changes.reverted === true ? strings.headingReverted : strings.heading,
-          fmt.exact(total, language),
+      <div {...elementProps('chat.changes-bar')} class="oc-changes-bar">
+        <h3 {...elementProps('chat.changes-heading')} class="oc-changes-heading" id={heading}>
+          {format(
+            changes.reverted === true ? strings.headingReverted : strings.heading,
+            fmt.exact(total, language),
+          )}
+        </h3>
+        {changes.files.length > 0 && (
+          // SPEC-CHG-04 (issue 232): the turn's files in VS Code's multi-file diff editor; no button
+          // for a turn without a listed file.
+          <button
+            {...elementProps('chat.changes-open-all')}
+            class="oc-icon-button oc-diff-toggle"
+            type="button"
+            onClick={() => context.command(WEBVIEW_ACTIONS.openAll, { turn: changes.turn })}
+          >
+            <Codicon id="chat.changes-open-all-icon" name="diff-multiple" />
+            {strings.openAll}
+          </button>
         )}
-      </h3>
+      </div>
       {changes.state === 'loading' && changes.files.length === 0 && (
         <p {...elementProps('chat.changes-note', 'reading')} class="oc-note" role="status">
           {strings.loading}

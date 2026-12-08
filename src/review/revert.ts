@@ -38,7 +38,13 @@ import {
   turnsOf,
 } from '../store/model';
 import { isUnnamed } from '../store/state';
-import { limitsForTextSize, type PatchLimits, parsePatch, sides } from './patch';
+import type { FileNow, RevertFiles } from './files';
+import { limitsForTextSize } from './patch';
+import { fileSides, type Side, type TurnFile } from './sides';
+
+// Moved to sides.ts and files.ts (#232); kept here for the callers of the revert.
+export { fileSides } from './sides';
+export type { FileNow, RevertFiles } from './files';
 
 /** A modal names at most this many files per list, then "and N more" (SPEC-CHG-07). */
 export const MAX_LISTED_FILES = 20;
@@ -51,24 +57,6 @@ export const FILE_READS = 8;
 
 /** At most this many subagent sessions of the reverted turns are looked at (P8). */
 export const MAX_CHILDREN = 50;
-
-/** What a file is now, as the user sees it (`RevertFiles.read`). */
-export type FileNow =
-  | { state: 'missing' }
-  /** Its text; `dirty`: an editor has unsaved changes to it (the text is the editor's). */
-  | { state: 'text'; text: string; dirty: boolean }
-  /** A symbolic link and its target (git keeps a link's target as its content). */
-  | { state: 'link'; target: string }
-  /** Outside every workspace folder, behind a link out of it, a folder, or not readable. */
-  | { state: 'unreadable' };
-
-/** The file system as the pre-checks need it (the host's: workspace folders, dirty editors). */
-export interface RevertFiles {
-  /** The Git root above a folder (where OpenCode's paths start), if there is one. */
-  root(directory: string): Promise<string | undefined>;
-  /** A file by its path relative to `root` (`/` between segments). */
-  read(root: string, path: string): Promise<FileNow>;
-}
 
 /** What the planner needs of the session store (`SessionStore` has all of it). */
 export interface RevertStore {
@@ -159,53 +147,6 @@ export function listed(
   max = MAX_LISTED_FILES,
 ): { shown: string[]; more: number } {
   return { shown: names.slice(0, max), more: Math.max(0, names.length - max) };
-}
-
-/** One side of a file in a turn: its text, `null` for no file, or not known. */
-type Side = { known: true; text: string | null } | { known: false };
-
-const UNKNOWN: Side = { known: false };
-
-/** Both sides of a file in a turn. */
-interface TurnFile {
-  before: Side;
-  after: Side;
-}
-
-/** Whether a patch has a hunk (`@@` at the start of a line). */
-const hasHunk = (patch: string) => patch.startsWith('@@') || patch.includes('\n@@');
-
-/** A side that holds U+FFFD: OpenCode's stand-in for bytes that are no UTF-8 (P2). */
-const lossy = (text: string) => text.includes('\uFFFD');
-
-/**
- * The sides of a file from a whole-file patch (SPEC-CHG-01): not known for a binary file (an empty
- * patch with 0/0 counts), one past OpenCode's 10 MB cap (no hunk, but counts), a patch that does
- * not parse to one whole file, a patch past `limits` (`limitsForTextSize` of
- * `opencode.diff.maxTextSizeKB`: it is not parsed), or a side that is not UTF-8.
- */
-export function fileSides(diff: FileDiff, limits?: PatchLimits): TurnFile {
-  const absent: Side = { known: true, text: null };
-  if (diff.patch === '' && diff.additions === 0 && diff.deletions === 0) {
-    return { before: UNKNOWN, after: UNKNOWN };
-  }
-  if (!hasHunk(diff.patch)) {
-    // A header only: an empty file added or deleted, or a file past the 10 MB cap (counts).
-    if (diff.additions + diff.deletions > 0) return { before: UNKNOWN, after: UNKNOWN };
-    const empty: Side = { known: true, text: '' };
-    if (diff.status === 'added') return { before: absent, after: empty };
-    if (diff.status === 'deleted') return { before: empty, after: absent };
-    return { before: UNKNOWN, after: UNKNOWN };
-  }
-  const parsed = parsePatch(diff.patch, limits ?? limitsForTextSize());
-  const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
-  const both = file ? sides(file, { fullContext: true }) : undefined;
-  if (!both?.ok) return { before: UNKNOWN, after: UNKNOWN };
-  const side = (text: string): Side => (lossy(text) ? UNKNOWN : { known: true, text });
-  return {
-    before: diff.status === 'added' ? absent : side(both.value.before),
-    after: diff.status === 'deleted' ? absent : side(both.value.after),
-  };
 }
 
 /**

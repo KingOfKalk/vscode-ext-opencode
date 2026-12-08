@@ -578,6 +578,132 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       );
     });
   });
+
+  describe('Open diff and Open all (SPEC-CHG-04, FR-CHG-02, -11, issue 232)', () => {
+    const commands = () =>
+      posted.filter((message) =>
+        ([WEBVIEW_ACTIONS.openDiff.command, WEBVIEW_ACTIONS.openAll.command] as string[]).includes(
+          (message as { command?: string }).command ?? '',
+        ),
+      ) as {
+        command: string;
+        change?: { turn: string; path: string };
+        turn?: string;
+      }[];
+    const rowOf = (path: RegExp) => toggle(path).closest('li') as HTMLElement;
+
+    it('0 files: no Open all; 1 file: an Open diff beside the row and an Open all at the heading, each sends its change or turn', async () => {
+      await show(MESSAGES(turn([])));
+      expect(byID('chat.changes-open-all')).toEqual([]);
+      stop?.();
+      await show(MESSAGES(turn([row('src/a.ts')])));
+      const block = screen.getByRole('region', { name: 'Changed files (1)' });
+      const openDiff = within(rowOf(/^src\/a\.ts, modified/)).getByRole('button', {
+        name: 'Open diff',
+      });
+      expect(openDiff.dataset.ocId).toBe('chat.change-open-diff');
+      expect(openDiff.dataset.ocState).toBeUndefined();
+      expect(openDiff.getAttribute('aria-disabled')).toBeNull();
+      expect(openDiff.title).toBe('Open diff');
+      fireEvent.click(openDiff);
+      fireEvent.click(within(block).getByRole('button', { name: 'Open all' }));
+      expect(commands()).toEqual([
+        {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: WEBVIEW_ACTIONS.openDiff.command,
+          change: { turn: 'msg_1', path: 'src/a.ts' },
+        },
+        {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: WEBVIEW_ACTIONS.openAll.command,
+          turn: 'msg_1',
+        },
+      ]);
+    });
+
+    it.each([50, 1000])(
+      '%i files: one Open all for the block, an Open diff per row shown',
+      async (count) => {
+        const files = Array.from({ length: count }, (_, index) => row(`f${String(index)}.ts`));
+        await show(MESSAGES(turn(files)));
+        expect(byID('chat.changes-open-all')).toHaveLength(1);
+        expect(byID('chat.change-open-diff')).toHaveLength(Math.min(count, SHOWN_CHANGES));
+        fireEvent.click(screen.getByRole('button', { name: 'Open all' }));
+        expect(commands().map((message) => message.turn)).toEqual(['msg_1']);
+      },
+    );
+
+    it('a binary file and one without a "before" side: Open diff stays focusable, says why in its tooltip and sends nothing', async () => {
+      await show(
+        MESSAGES(
+          turn([
+            row('img/logo.png', { kind: 'added', added: 0, removed: 0, binary: true }),
+            row('src/big.ts', { noBefore: true }),
+          ]),
+        ),
+      );
+      const [binary, noBefore] = byID('chat.change-open-diff');
+      expect(binary?.dataset.ocState).toBe('binary');
+      expect(binary?.getAttribute('aria-disabled')).toBe('true');
+      expect(binary?.title).toBe('Binary file: no diff.');
+      expect(noBefore?.dataset.ocState).toBe('no-before');
+      expect(noBefore?.title).toBe('The content before this change is not available.');
+      fireEvent.click(binary as HTMLElement);
+      fireEvent.click(noBefore as HTMLElement);
+      expect(commands()).toEqual([]);
+      // Open all still offers the others (the host leaves these out and says so).
+      expect(byID('chat.changes-open-all')).toHaveLength(1);
+    });
+
+    it('the open diff has Open diff in its bar, beside Whole file; without a "before" side it is disabled with a tooltip', async () => {
+      await show(MESSAGES(turn([row('src/a.ts'), row('src/b.ts', { noBefore: true })])));
+      await click(toggle(/^src\/a\.ts, modified/));
+      await click(toggle(/^src\/b\.ts, modified/));
+      const [enabled, disabled] = byID('chat.diff-open-diff');
+      expect(enabled?.textContent).toBe('Open diff');
+      expect(enabled?.dataset.ocState).toBeUndefined();
+      expect(enabled?.title).toBe('');
+      expect(disabled?.dataset.ocState).toBe('no-before');
+      expect(disabled?.getAttribute('aria-disabled')).toBe('true');
+      expect(disabled?.title).toBe('The content before this change is not available.');
+      fireEvent.click(enabled as HTMLElement);
+      fireEvent.click(disabled as HTMLElement);
+      expect(commands().map((message) => message.change)).toEqual([
+        { turn: 'msg_1', path: 'src/a.ts' },
+      ]);
+    });
+
+    it('from the Command Palette: Open diff of the focused row, Open all of the focused block; a blocked or no focused row sends nothing', async () => {
+      await show(
+        MESSAGES(
+          turn([row('src/a.ts'), row('img/logo.png', { binary: true, added: 0, removed: 0 })]),
+        ),
+      );
+      const run = (action: 'openDiff' | 'openAll') =>
+        host({ type: 'run', protocol: PROTOCOL, action });
+      document.body.focus();
+      await run('openDiff');
+      await run('openAll');
+      expect(commands()).toEqual([]);
+      toggle(/^src\/a\.ts, modified/).focus();
+      await run('openDiff');
+      await run('openAll');
+      byID('chat.change-open-diff')[1]?.focus();
+      await run('openDiff');
+      expect(commands().map(({ change, turn: of }) => change ?? of)).toEqual([
+        { turn: 'msg_1', path: 'src/a.ts' },
+        'msg_1',
+      ]);
+    });
+
+    it('in German: "Diff öffnen" and "Alle öffnen"', async () => {
+      await show(MESSAGES(turn([row('src/a.ts')])), 'de');
+      expect(screen.getAllByRole('button', { name: 'Diff öffnen' })).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Alle öffnen' })).toBeDefined();
+    });
+  });
 });
 
 describe('diffLines: a unified diff, leniently', () => {

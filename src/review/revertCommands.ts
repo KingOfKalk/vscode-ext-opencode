@@ -1,23 +1,15 @@
 // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07, SPEC-CHAT-08,
 // FR-CHG-04, -05, -19, -20, FR-CHAT-07.2): what revert.ts decides, connected to the VS Code API:
-// the Quick Pick of the messages, the modals of the pre-checks, and the file system as the user
-// sees it (workspace folders, unsaved editors). The chat editors run it (chat/editors.ts) and show
-// how it ended.
-import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises';
-import * as nodePath from 'node:path';
+// the Quick Pick of the messages and the modals of the pre-checks. The file system as the user
+// sees it (workspace folders, unsaved editors) is files.ts. The chat editors run it
+// (chat/editors.ts) and show how it ended.
 import * as vscode from 'vscode';
 import type { ActionOutcome } from '../chat/actions';
-import { isInside } from '../chat/files';
 import { notifyText, pickText } from '../ui/safeText';
-import {
-  type FileNow,
-  isClean,
-  listed,
-  type PreCheck,
-  type RevertFiles,
-  type RevertOutcome,
-  type RevertPlanner,
-} from './revert';
+import { isClean, listed, type PreCheck, type RevertOutcome, type RevertPlanner } from './revert';
+
+// Moved to files.ts (#232); kept here for the callers of the revert.
+export { MAX_COMPARED_BYTES, workspaceFiles } from './files';
 
 const t = vscode.l10n.t;
 
@@ -35,12 +27,6 @@ export interface RevertControl {
 
 /** The modal's question and its button (VS Code adds Cancel). */
 type Kind = 'revert' | 'undo';
-
-/** A Git root is looked for at most this many folders up. */
-const MAX_ROOT_DEPTH = 64;
-
-/** A file larger than this is not read for a comparison: it cannot be compared. */
-export const MAX_COMPARED_BYTES = 64 * 1024 * 1024;
 
 /** A pre-check that takes longer than this shows a notification with Cancel. */
 export const PROGRESS_DELAY_MS = 500;
@@ -338,108 +324,4 @@ export class RevertActions implements RevertControl {
     if (outcome.ok) this.log.info('Undid the revert of a session');
     return outcomeOf(outcome, true);
   }
-}
-
-/** Whether two paths name the same file, as the platform compares them. */
-const samePath = (a: string, b: string) =>
-  process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase();
-
-/** Its real path (links resolved), or the path itself if it has none (a missing file). */
-async function real(path: string): Promise<string> {
-  try {
-    return await realpath(path);
-  } catch {
-    return path;
-  }
-}
-
-/**
- * The unsaved text of an editor of the file: a text editor or a notebook (its text is not read:
- * unsaved changes count whatever they are), also one opened through a link to it (their real
- * paths are compared). Undefined: no editor has unsaved changes to it.
- */
-async function unsaved(file: string): Promise<string | undefined> {
-  const open = [
-    ...vscode.workspace.textDocuments
-      .filter((document) => document.isDirty)
-      .map((document) => ({ uri: document.uri, text: () => document.getText() })),
-    ...vscode.workspace.notebookDocuments
-      .filter((notebook) => notebook.isDirty)
-      .map((notebook) => ({ uri: notebook.uri, text: () => '' })),
-  ].filter((editor) => editor.uri.scheme === 'file');
-  if (open.length === 0) return undefined;
-  const direct = open.find((editor) => samePath(editor.uri.fsPath, file));
-  if (direct) return direct.text();
-  const target = await real(file);
-  for (const editor of open) {
-    if (samePath(await real(editor.uri.fsPath), target)) return editor.text();
-  }
-  return undefined;
-}
-
-/**
- * The file system of the pre-checks (FR-CHG-19), as the user sees it: an editor's unsaved text
- * wins over the disk. Only files in a workspace folder are read, never through a link out of it
- * (the real path of the file's folder must be in the real path of a workspace folder); any other
- * path is `unreadable`, and its file is named as one that could not be compared.
- */
-export function workspaceFiles(
-  folders: () => readonly string[] = () =>
-    (vscode.workspace.workspaceFolders ?? [])
-      .filter((folder) => folder.uri.scheme === 'file')
-      .map((folder) => folder.uri.fsPath),
-): RevertFiles {
-  const exists = async (path: string) => {
-    try {
-      await stat(path);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  return {
-    async root(directory) {
-      let at = nodePath.resolve(directory);
-      for (let depth = 0; depth < MAX_ROOT_DEPTH; depth++) {
-        if (await exists(nodePath.join(at, '.git'))) return at;
-        const up = nodePath.dirname(at);
-        if (up === at) return undefined;
-        at = up;
-      }
-      return undefined;
-    },
-    async read(root, path): Promise<FileNow> {
-      const file = nodePath.resolve(root, ...path.split('/'));
-      const folder = folders().find((one) => isInside(nodePath, nodePath.resolve(one), file));
-      if (folder === undefined) return { state: 'unreadable' };
-      try {
-        const realFolder = await realpath(folder);
-        let parent: string;
-        try {
-          parent = await realpath(nodePath.dirname(file));
-        } catch {
-          // Its folder is gone: so is the file.
-          return { state: 'missing' };
-        }
-        if (parent !== realFolder && !isInside(nodePath, realFolder, parent)) {
-          return { state: 'unreadable' };
-        }
-        const editor = await unsaved(file);
-        if (editor !== undefined) return { state: 'text', text: editor, dirty: true };
-        let kind;
-        try {
-          kind = await lstat(file);
-        } catch {
-          return { state: 'missing' };
-        }
-        if (kind.isSymbolicLink()) return { state: 'link', target: await readlink(file) };
-        if (!kind.isFile() || kind.size > MAX_COMPARED_BYTES) return { state: 'unreadable' };
-        // A BOM stays: git's patches keep it as part of the first line.
-        const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await readFile(file));
-        return { state: 'text', text, dirty: false };
-      } catch {
-        return { state: 'unreadable' };
-      }
-    },
-  };
 }

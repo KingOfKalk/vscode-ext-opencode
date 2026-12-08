@@ -101,6 +101,8 @@ interface Box {
   row: { bottom: number };
   box: { top: number; bottom: number; left: number; right: number };
   bar: { top: number; bottom: number; height: number; right: number; paddingRight: number };
+  /** Open diff (issue 232): the last button of the bar, after Whole file. */
+  openDiff: { height: number; right: number; text: string; iconBeforeText: boolean; left: number };
   toggle: {
     height: number;
     right: number;
@@ -168,6 +170,7 @@ function measure(): Box {
 
   const diff = q<HTMLElement>('[data-oc-id="chat.diff"]');
   const toggle = q<HTMLElement>('[data-oc-id="chat.diff-whole-toggle"]');
+  const openDiff = q<HTMLElement>('[data-oc-id="chat.diff-open-diff"]');
   const bar = q<HTMLElement>('[data-oc-id="chat.diff-bar"]');
   const row = q<HTMLElement>('[data-oc-id="chat.change-toggle"]');
   const lines = q<HTMLElement>('[data-oc-id="chat.diff-lines"]');
@@ -195,6 +198,14 @@ function measure(): Box {
       height: rect(bar).height,
       right: rect(bar).right,
       paddingRight: parseFloat(barStyle.paddingRight) + parseFloat(barStyle.borderRightWidth),
+    },
+    openDiff: {
+      height: rect(openDiff).height,
+      left: rect(openDiff).left,
+      right: rect(openDiff).right,
+      text: openDiff.innerText.trim(),
+      iconBeforeText:
+        openDiff.firstElementChild?.getAttribute('data-oc-id') === 'chat.diff-open-diff-icon',
     },
     toggle: {
       height: rect(toggle).height,
@@ -293,9 +304,18 @@ function check(box: Box, label: string): void {
   expect(box.toggle.iconCount, `${label}: one icon in the button`).toBe(1);
   expect(box.toggle.iconDrawn, `${label}: the icon is drawn in the icon font`).toBe(true);
   expect(box.toggle.iconBeforeText, `${label}: the icon comes first`).toBe(true);
+  // Open diff (issue 232) after it, the last button, alike: it ends on the bar's right padding.
+  expect(box.openDiff.text, `${label}: Open diff's visible text`).toBe('Open diff');
+  expect(box.openDiff.iconBeforeText, `${label}: Open diff's icon comes first`).toBe(true);
+  expect(box.openDiff.height, `${label}: Open diff is at least a row high`).toBeGreaterThanOrEqual(
+    box.row22 - 0.5,
+  );
+  expect(box.openDiff.left, `${label}: Open diff is after Whole file`).toBeGreaterThanOrEqual(
+    box.toggle.right,
+  );
   expect(
-    box.bar.right - box.bar.paddingRight - box.toggle.right,
-    `${label}: the button ends on the bar's right padding`,
+    box.bar.right - box.bar.paddingRight - box.openDiff.right,
+    `${label}: the last button ends on the bar's right padding`,
   ).toBeLessThan(1.5);
   // Space inside: half a line above and below the lines.
   near(box.lines.paddingTop, box.line / 2, 'half a line of padding above the lines');

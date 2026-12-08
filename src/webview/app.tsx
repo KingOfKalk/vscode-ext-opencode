@@ -22,6 +22,7 @@ import {
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
+import { CHANGE_OF, openDiffBlock, TURN_OF } from './changes';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
@@ -953,6 +954,18 @@ function interceptLinks(target: Document, api: WebviewApi, state: ChatState): ()
   };
 }
 
+/**
+ * The nearest value of `map` from the element that has the focus up: the change row or the block
+ * of changed files that Open diff or Open all of the Command Palette acts on (issue 232).
+ */
+function focusedOf<T>(map: WeakMap<Element, T>): T | undefined {
+  for (let at: Element | null = document.activeElement; at; at = at.parentElement) {
+    const found = map.get(at);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** The block a command without one acts on: the one that has the focus. */
 function focusedBlock(): string | undefined {
   const active = document.activeElement;
@@ -1050,6 +1063,28 @@ function run(
       // SPEC-CHAT-05: nothing is posted while it cannot be sent; the hints say why.
       const send = state.takeSend(MAX_PROMPT_LENGTH);
       if (send) api.postMessage(send);
+      return;
+    }
+    // SPEC-CHG-04 (issue 232): from the Command Palette, the change row or the block of changed files
+    // that has the focus posts its command, as its button would; a disabled Open diff posts nothing.
+    case 'openDiff': {
+      const change = focusedOf(CHANGE_OF);
+      const sessionID = state.sessionID.peek();
+      if (change === undefined || sessionID === undefined) return;
+      const shown = state.messages
+        .peek()
+        .find((message) => message.changes?.turn === change.turn)
+        ?.changes?.files.find((file) => file.path === change.path);
+      if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
+      postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, { change });
+      return;
+    }
+    case 'openAll': {
+      const turn = focusedOf(TURN_OF);
+      const sessionID = state.sessionID.peek();
+      if (turn !== undefined && sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.openAll, { turn });
+      }
       return;
     }
     case 'openFile': {

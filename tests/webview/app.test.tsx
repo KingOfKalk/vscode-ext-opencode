@@ -267,6 +267,8 @@ describe('chat editor webview', () => {
         reason,
         item,
         model,
+        change,
+        turn: turnID,
         ...rest
       } = posted[0] as {
         text?: unknown;
@@ -281,11 +283,16 @@ describe('chat editor webview', () => {
         reason?: unknown;
         item?: unknown;
         model?: unknown;
+        change?: unknown;
+        turn?: unknown;
       };
       expect(rest).toEqual({ type: 'command', command: action?.command, sessionID: 'ses_a' });
       const arg = action && 'arg' in action ? action.arg : undefined;
       // Edit and Remove of a queued message name it (SPEC-CHAT-05).
       expect(typeof item, element).toBe(arg === 'item' ? 'string' : 'undefined');
+      // Open diff names its change, Open all its turn (SPEC-CHG-04, issue 232).
+      expect(typeof change, element).toBe(arg === 'change' ? 'object' : 'undefined');
+      expect(typeof turnID, element).toBe(arg === 'turn' ? 'string' : 'undefined');
       // An option of the model list names its model: provider and ID (issue 204).
       expect(typeof model, element).toBe(arg === 'model' ? 'object' : 'undefined');
       expect(typeof form, element).toBe(
