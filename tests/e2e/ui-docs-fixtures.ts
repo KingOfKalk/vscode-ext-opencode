@@ -1314,13 +1314,16 @@ export const PICKERS: Step[] = [
       session: session({
         modelLabel: 'Claude Sonnet 4 (high)',
         provider: 'Anthropic',
-        agents: [
+        agentPicker: true,
+        approval: 'asConfigured',
+      }),
+      agents: {
+        list: [
           { name: 'build', description: 'The default agent: builds and changes files' },
           { name: 'plan', description: 'Plans without changing files' },
         ],
-        moreAgents: 3,
-        approval: 'asConfigured',
-      }),
+        more: 3,
+      },
       messages: [user('msg_1', 'Which agent are you?'), assistant('msg_2', [text('Build.')])],
     }),
   ),
@@ -1347,9 +1350,10 @@ export const MODEL_LIST: Step[] = [
         model: 'claude-sonnet-5-5',
         modelLabel: 'Claude Sonnet 5.5',
         provider: 'Anthropic',
-        agents: [{ name: 'build' }, { name: 'plan' }],
+        agentPicker: true,
         approval: 'asConfigured',
       }),
+      agents: { list: [{ name: 'build' }, { name: 'plan' }] },
       messages: [user('msg_1', 'Which model are you?'), assistant('msg_2', [text('Sonnet.')])],
     }),
   ),
