@@ -451,6 +451,21 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(queries().at(-1)?.view).toBe('compact');
     });
 
+    it('a switch keeps the lines of the view before until the answer comes: no "Loading" in between (issue 270)', async () => {
+      const query = await open();
+      await answerDiff(query, { patch: patchOf(3) });
+      const lines = byID('chat.diff-line').length;
+      expect(lines).toBeGreaterThan(0);
+      await click(toggle('Whole file'));
+      // Asked for, not answered: `reading`, with the old lines and without the note.
+      expect(byID('chat.diff')[0]?.dataset.ocState).toBe('reading');
+      expect(byID('chat.diff-line')).toHaveLength(lines);
+      expect(screen.queryByText('Loading the diff...')).toBeNull();
+      await answerDiff(queries().at(-1), { patch: `@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n` });
+      expect(byID('chat.diff')[0]?.dataset.ocState).toBe('whole');
+      expect(byID('chat.diff-line')).toHaveLength(5);
+    });
+
     it('a whole file past the cap comes as the compact diff, with the reason', async () => {
       const query = await open();
       await click(toggle('Whole file'));

@@ -151,7 +151,14 @@
   font-style: italic;
 }
 
+/*
+ * Positioned (issue 270): the hidden "added line 12" of each line is `position: absolute`, and its
+ * containing block is the nearest positioned ancestor. Without this it is the history, so the
+ * texts of the lines past the box's 25 are neither clipped nor scrolled by the box and the history
+ * grows by their height: blank space at its end.
+ */
 .oc-diff-lines {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(max-content, 1fr);
   max-height: var(--oc-diff-max-height);

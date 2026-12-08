@@ -9,6 +9,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { FooterMemo, type TurnMetrics } from '../chat/metrics';
 import { type ScrollAnchor, WEBVIEW_ACTIONS } from '../chat/protocol';
+import { domId } from './blocks';
 import { elementProps } from './elements';
 import { Codicon } from './codicon';
 import { MessageView, type PartsContext } from './parts';
@@ -54,7 +55,28 @@ export interface HistoryControls {
   jump: () => void;
   /** The first visible message and how far it is scrolled, for the saved state (SPEC-CHAT-06). */
   anchor: () => ScrollAnchor | undefined;
+  /**
+   * The diff of the change row `block` switches between the compact diff and the whole file
+   * (SPEC-CHG-03, issue 270): its button keeps its place on the screen until the new view is in,
+   * following the bottom or not, as far as the end of the history allows.
+   */
+  hold: (block: string) => void;
 }
+
+/** A button held in its place (`HistoryControls.hold`). */
+interface Held {
+  block: string;
+  /** Its distance from the top of the viewport. */
+  top: number;
+  /** The state of its diff when it was held: the new view's answer is another one, or `reading`. */
+  from: string | undefined;
+  /** The diff was `reading` since: the new view's answer is still to come. */
+  reading: boolean;
+  at: number;
+}
+
+/** A button is held this long at most: the host that never answers does not hold the view for good. */
+const HOLD_MS = 5000;
 
 interface Props {
   state: ChatState;
@@ -95,6 +117,12 @@ export function History({ state, api, changed, controls, context }: Props) {
    * scroll up from there ends following, also a step of less than 40 px.
    */
   const intent = useRef<{ top: number; at: number } | undefined>(undefined);
+  /**
+   * The toggle of a diff that is switching (issue 270): the layout keeps it where it is instead
+   * of following the bottom, while the box below it changes size, until the new view's answer is
+   * in; following is then decided from where the view ended up.
+   */
+  const holding = useRef<Held | undefined>(undefined);
   const [pinned, setPinned] = useState(true);
   const [heights] = useState(() => new Heights());
   const [viewport, setViewport] = useState<Viewport>({ top: 0, height: 0 });
@@ -274,6 +302,62 @@ export function History({ state, api, changed, controls, context }: Props) {
       const visible = firstVisible(element);
       return visible ? { messageID: visible.id, offset: -visible.top } : undefined;
     },
+    hold: (block) => {
+      const element = ref.current;
+      const found = element ? toggleOf(element, block) : undefined;
+      if (!element || !found) return;
+      holding.current = {
+        block,
+        top: found.toggle.getBoundingClientRect().top - element.getBoundingClientRect().top,
+        from: found.diff.dataset.ocState,
+        reading: false,
+        at: Date.now(),
+      };
+      // Not following the bottom meanwhile: that would move the button as the box changes size.
+      follow.current = false;
+    },
+  };
+
+  /** The diff of the change row `block` and its button that switches the view, if rendered. */
+  const toggleOf = (
+    element: HTMLElement,
+    block: string,
+  ): { diff: HTMLElement; toggle: HTMLElement } | undefined => {
+    const diff = element.ownerDocument.getElementById(domId(block));
+    if (!diff || !element.contains(diff)) return undefined;
+    const toggle = [...diff.querySelectorAll<HTMLElement>('button[data-block]')].find(
+      (button) => button.dataset.block === block,
+    );
+    return toggle ? { diff, toggle } : undefined;
+  };
+
+  /** Ends holding: the view follows the bottom again if it ended up within 40 px of it. */
+  const release = (element: HTMLElement) => {
+    holding.current = undefined;
+    follow.current = fromBottom(element) <= FOLLOW_PX;
+    setPinned(follow.current);
+  };
+
+  /**
+   * Keeps the held button where it was (a scroll the history makes itself), as far as the ends of
+   * the history allow; false when nothing is held.
+   */
+  const keepHeld = (element: HTMLElement): boolean => {
+    const held = holding.current;
+    if (!held) return false;
+    const found = toggleOf(element, held.block);
+    if (!found || intending() !== undefined || Date.now() - held.at > HOLD_MS) {
+      release(element);
+      return false;
+    }
+    const state = found.diff.dataset.ocState;
+    if (state === 'reading') held.reading = true;
+    const delta =
+      found.toggle.getBoundingClientRect().top - element.getBoundingClientRect().top - held.top;
+    if (Math.abs(delta) >= 1) scrollOwn(element, element.scrollTop + delta);
+    // The new view is in: the answer came (or there was one already).
+    if (state !== 'reading' && (held.reading || state !== held.from)) release(element);
+    return true;
   };
 
   /** Measures the rendered messages, then keeps the view where it belongs. */
@@ -326,6 +410,8 @@ export function History({ state, api, changed, controls, context }: Props) {
       } else if (keys.length > 0) {
         state.scrollAnchor.value = undefined;
       }
+    } else if (keepHeld(element)) {
+      // The button of a switching diff stays where it is (issue 270).
     } else if (
       follow.current &&
       intending() === undefined &&
@@ -427,11 +513,13 @@ export function History({ state, api, changed, controls, context }: Props) {
           own.current = undefined;
           moving.current = false;
           intent.current = undefined;
+          // The user scrolls by input: the button of a switching diff is not held against them.
+          if (input) holding.current = undefined;
           if (input && top < input.top - 0.5) {
             // The user scrolled up by input (wheel, keys, scroll bar, touch): following ends, also
             // after a step of less than 40 px.
             follow.current = false;
-          } else if (ours && follow.current) {
+          } else if (ours && follow.current && !holding.current) {
             // The history's own scrolling while it follows, read after the page may have changed
             // size (a font, the input area): it still follows, back to the bottom.
             if (fromBottom(element) > 0) scrollOwn(element, element.scrollHeight);
