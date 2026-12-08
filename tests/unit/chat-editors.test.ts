@@ -14,6 +14,8 @@ import type { EditOutcome } from '../../src/chat/actions';
 import {
   type ChatActions,
   ChatEditors,
+  MAX_DIFF_QUERIES_RUNNING,
+  MAX_DIFF_QUERIES_WAITING,
   MAX_PENDING_BATCHES,
   PATCH_INTERVAL_MS,
 } from '../../src/chat/editors';
@@ -32,6 +34,7 @@ import {
   type PatchMessage,
   type PathsMessage,
   PROTOCOL,
+  SHOWN_CHANGES,
   type ResultMessage,
   type ViewChange,
   type ViewTurnChanges,
@@ -4985,15 +4988,16 @@ describe('ChatEditors', () => {
       ]);
     });
 
-    it('drops a diffQuery of a path the manager does not list: nothing is read or answered', async () => {
-      for (const path of ['src/b.ts', '../../etc/passwd', '/etc/passwd']) {
+    it('#249: a diffQuery of a change the manager does not list is read nowhere and answered gone, so the row does not wait for good; another session gets nothing', async () => {
+      const paths = ['src/b.ts', '../../etc/passwd', '/etc/passwd', 'a'.repeat(4097)];
+      for (const [index, path] of paths.entries()) {
         panel().receive({
           type: 'diffQuery',
           sessionID: 'ses_a',
           turn: 'msg_1',
           path,
           view: 'whole',
-          seq: 1,
+          seq: index,
         });
       }
       panel().receive({
@@ -5002,7 +5006,15 @@ describe('ChatEditors', () => {
         turn: 'msg_5',
         path: 'src/a.ts',
         view: 'compact',
-        seq: 2,
+        seq: 10,
+      });
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'x'.repeat(257),
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 11,
       });
       panel().receive({
         type: 'diffQuery',
@@ -5010,11 +5022,221 @@ describe('ChatEditors', () => {
         turn: 'msg_1',
         path: 'src/a.ts',
         view: 'compact',
-        seq: 3,
+        seq: 12,
       });
       await settle();
       expect(diff).not.toHaveBeenCalled();
-      expect(diffs()).toEqual([]);
+      expect(diffs().map(({ seq, path, reason }) => ({ seq, path, reason }))).toEqual([
+        ...paths.map((path, seq) => ({ seq, path, reason: 'gone' })),
+        { seq: 10, path: 'src/a.ts', reason: 'gone' },
+        { seq: 11, path: 'src/a.ts', reason: 'gone' },
+      ]);
+      expect(diffs().at(-1)?.turn).toBe('x'.repeat(257));
+    });
+
+    it('#249: a turn the chat editor does not show is no change of it, even if the manager knows it: no read', async () => {
+      lists.set('ses_a msg_9', turnOf([row('src/a.ts')], { turn: 'msg_9' }));
+      panel().receive({
+        type: 'diffQuery',
+        sessionID: 'ses_a',
+        turn: 'msg_9',
+        path: 'src/a.ts',
+        view: 'compact',
+        seq: 1,
+      });
+      await settle();
+      expect(diff).not.toHaveBeenCalled();
+      expect(diffs().map(({ seq, reason }) => ({ seq, reason }))).toEqual([
+        { seq: 1, reason: 'gone' },
+      ]);
+    });
+
+    describe('#249: the rate of diff queries (a misbehaving page)', () => {
+      /** A diff read that waits until `release`, counting the reads at once. */
+      let waiting: (() => void)[];
+      let running: number;
+      let peak: number;
+      const query = (path: string, seq: number, view: DiffView = 'compact') =>
+        panel().receive({ type: 'diffQuery', sessionID: 'ses_a', turn: 'msg_1', path, view, seq });
+      const releaseAll = async () => {
+        for (let round = 0; round < 2_000 && (waiting.length > 0 || running > 0); round++) {
+          for (const next of waiting.splice(0)) next();
+          await settle();
+        }
+      };
+      const many = (count: number) =>
+        lists.set(
+          'ses_a msg_1',
+          turnOf(Array.from({ length: count }, (_, index) => row(`f${String(index)}.ts`))),
+        );
+
+      beforeEach(() => {
+        waiting = [];
+        running = 0;
+        peak = 0;
+        diff.mockImplementation((_sessionID, turn, path, view) => {
+          running++;
+          peak = Math.max(peak, running);
+          return new Promise((resolve) => {
+            waiting.push(() => {
+              running--;
+              resolve({ turn, path, view, patch: '@@ -1 +1 @@\n-a\n+b\n' });
+            });
+          });
+        });
+      });
+
+      it('0 queries: nothing is read or answered', async () => {
+        await releaseAll();
+        expect(diff).not.toHaveBeenCalled();
+        expect(diffs()).toEqual([]);
+      });
+
+      it.each([1, 50, 1_000])(
+        '%i rows asked at once: each answered once, at most MAX_DIFF_QUERIES_RUNNING read at once',
+        async (count) => {
+          many(count);
+          for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+          await settle();
+          expect(running).toBeLessThanOrEqual(MAX_DIFF_QUERIES_RUNNING);
+          await releaseAll();
+          expect(peak).toBeLessThanOrEqual(MAX_DIFF_QUERIES_RUNNING);
+          expect(diff).toHaveBeenCalledTimes(count);
+          expect(diffs().map((answer) => answer.seq)).toEqual(
+            Array.from({ length: count }, (_, index) => index),
+          );
+        },
+      );
+
+      it.each([1, 50, 1_000])(
+        'one row asked %i times at once (both views): only the newest query is answered, at most 2 reads',
+        async (count) => {
+          for (let index = 0; index < count; index++) {
+            query('src/a.ts', index, index % 2 === 0 ? 'compact' : 'whole');
+          }
+          await releaseAll();
+          expect(diff.mock.calls.length).toBeLessThanOrEqual(2);
+          expect(diffs().map((answer) => answer.seq)).toEqual([count - 1]);
+        },
+      );
+
+      it(`${String(MAX_DIFF_QUERIES_WAITING + 50)} rows: the oldest waiting past ${String(MAX_DIFF_QUERIES_WAITING)} are answered failed without a read`, async () => {
+        const count = MAX_DIFF_QUERIES_WAITING + 50;
+        many(count);
+        for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+        await releaseAll();
+        expect(peak).toBeLessThanOrEqual(MAX_DIFF_QUERIES_RUNNING);
+        const answers = diffs();
+        expect(answers).toHaveLength(count);
+        expect(answers.filter((answer) => answer.reason === 'failed')).toHaveLength(
+          count - MAX_DIFF_QUERIES_WAITING - MAX_DIFF_QUERIES_RUNNING,
+        );
+        expect(diff).toHaveBeenCalledTimes(MAX_DIFF_QUERIES_WAITING + MAX_DIFF_QUERIES_RUNNING);
+      });
+
+      it('a reload of the page drops the queries that wait: they are the old page’s', async () => {
+        many(20);
+        for (let index = 0; index < 20; index++) query(`f${String(index)}.ts`, index);
+        await settle();
+        panel().receive({ type: 'ready' });
+        await releaseAll();
+        expect(diff).toHaveBeenCalledTimes(MAX_DIFF_QUERIES_RUNNING);
+      });
+
+      it.each([0, 1, 20, 1_000])(
+        'review 1: %i queries waiting, then the tab closes: only the reads that run go on',
+        async (count) => {
+          many(count);
+          for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+          await settle();
+          panel().dispose();
+          await releaseAll();
+          expect(diff).toHaveBeenCalledTimes(Math.min(count, MAX_DIFF_QUERIES_RUNNING));
+          // Nobody is told: the page is gone.
+          expect(diffs()).toEqual([]);
+        },
+      );
+
+      it.each([0, 1, 20, 1_000])(
+        'review 1: %i queries waiting, then the tab is hidden: only the reads that run go on; shown again, it asks anew',
+        async (count) => {
+          many(count);
+          for (let index = 0; index < count; index++) query(`f${String(index)}.ts`, index);
+          await settle();
+          panel().setState({ visible: false });
+          await releaseAll();
+          expect(diff).toHaveBeenCalledTimes(Math.min(count, MAX_DIFF_QUERIES_RUNNING));
+          expect(diffs()).toEqual([]);
+          panel().setState({ visible: true });
+          panel().receive({ type: 'ready' });
+          query('f0.ts', 5_000);
+          await releaseAll();
+          expect(diffs().map((answer) => answer.seq)).toEqual([5_000]);
+        },
+      );
+    });
+
+    describe('review 1: "Show all" names a message that ends a turn of the history (#249)', () => {
+      const showAll = (block: unknown) =>
+        mock.commands.get(COMMANDS.chatShowAll)?.('ses_a', { block });
+      const chatOf = () =>
+        (
+          editors as unknown as {
+            panels: Map<
+              string,
+              { changesAll: ReadonlySet<string>; throttle: { trigger: () => void } }
+            >;
+          }
+        ).panels.get('ses_a');
+      const shown = () => chatOf()?.changesAll;
+
+      it('0 commands: nothing is remembered', () => {
+        expect(shown()?.size).toBe(0);
+      });
+
+      it('1 and n valid ids (the messages that end a turn): remembered once each, the answer is rebuilt once each', () => {
+        const trigger = vi.spyOn(chatOf()?.throttle ?? { trigger: () => undefined }, 'trigger');
+        showAll('msg_3/changes/0');
+        expect([...(shown() ?? [])]).toEqual(['msg_3']);
+        expect(trigger).toHaveBeenCalledTimes(1);
+        showAll('msg_6/changes/0');
+        showAll('msg_6/changes/0');
+        expect([...(shown() ?? [])].sort()).toEqual(['msg_3', 'msg_6']);
+        expect(trigger).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([1_000, 100_000])(
+        '%i unknown ids (and messages that end no turn): nothing is remembered, no rebuild is triggered',
+        (count) => {
+          const trigger = vi.spyOn(chatOf()?.throttle ?? { trigger: () => undefined }, 'trigger');
+          showAll('msg_2/changes/0');
+          showAll('msg_1/changes/0');
+          for (let index = 0; index < count; index++) showAll(`${String(index)}x/changes/0`);
+          vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+          expect(shown()?.size).toBe(0);
+          expect(trigger).not.toHaveBeenCalled();
+        },
+      );
+
+      it('an id that stops ending a turn is forgotten at the next patch', () => {
+        showAll('msg_3/changes/0');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect([...(shown() ?? [])]).toEqual(['msg_3']);
+        // Another answer follows in the turn: msg_3 is not its last message any more.
+        store.applyHistory(
+          'ses_a',
+          [
+            { id: 'msg_7', type: 'assistant', time: { created: 9, completed: 9 } },
+            { id: 'msg_3', type: 'assistant', time: { created: 4, completed: 5 } },
+            { id: 'msg_2', type: 'assistant', time: { created: 2, completed: 3 } },
+            { id: 'msg_1', type: 'user', text: 'go', time: { created: 1 } },
+          ],
+          [],
+        );
+        changed?.('ses_a', 'msg_1');
+        vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        expect(shown()?.size).toBe(0);
+      });
     });
 
     it('answers gone when the manager no longer has the change, and failed when its read throws', async () => {
@@ -5136,6 +5358,63 @@ describe('ChatEditors', () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         expect(mock.statted).toHaveLength(1);
       });
+
+      const lastSizes = () =>
+        patches(panel())
+          .flatMap((patch) => patch.messages ?? [])
+          .filter((message) => message.id === 'msg_3')
+          .at(-1)
+          ?.changes?.files.map((file) => file.size);
+
+      it('#249: a session in a subfolder of the repository: the paths are relative to the Git root, not to the session folder', async () => {
+        // The repository is `work`; the session runs in `work/pkg`, which has an `img/logo.png` too.
+        mkdirSync(join(work, '.git'));
+        mkdirSync(join(work, 'pkg', 'img'), { recursive: true });
+        writeFileSync(join(work, 'pkg', 'img', 'logo.png'), 'decoy');
+        mock.sizes.set(join(work, 'pkg', 'img', 'logo.png'), 5);
+        store.applyEvent(
+          ev('session.moved', { sessionID: 'ses_a', location: { directory: join(work, 'pkg') } }),
+        );
+        lists.set(
+          'ses_a msg_1',
+          turnOf([row('img/logo.png', { kind: 'added', added: 0, removed: 0, binary: true })]),
+        );
+        changed?.('ses_a', 'msg_1');
+        await until(() => lastSizes()?.[0] !== undefined);
+        expect(lastSizes()).toEqual([2 * 1024 * 1024]);
+        expect(mock.statted).toEqual([join(work, 'img', 'logo.png')]);
+      });
+
+      it.each([0, 1, 50, 120])(
+        '#249: %i binary files: only the first 50 rows are read until "Show all", then the rest, in batches',
+        async (count) => {
+          const files = Array.from({ length: count }, (_, index) => {
+            const path = `img/f${String(index)}.png`;
+            writeFileSync(join(work, path), 'x');
+            mock.sizes.set(join(work, path), index + 1);
+            return row(path, { kind: 'added', added: 0, removed: 0, binary: true });
+          });
+          lists.set('ses_a msg_1', turnOf(files));
+          const before = patches(panel()).length;
+          changed?.('ses_a', 'msg_1');
+          const first = Math.min(count, SHOWN_CHANGES);
+          await until(
+            () =>
+              first === 0 ||
+              (mock.statted.length >= first && lastSizes()?.[first - 1] !== undefined),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(mock.statted).toHaveLength(first);
+          // One batch: one patch for the list and one for its sizes, not one per file.
+          expect(patches(panel()).length - before).toBeLessThanOrEqual(count === 0 ? 1 : 2);
+          expect(lastSizes()?.filter((size) => size !== undefined) ?? []).toHaveLength(first);
+          if (count <= SHOWN_CHANGES) return;
+          mock.commands.get(COMMANDS.chatShowAll)?.('ses_a', { block: 'msg_3/changes/0' });
+          await until(() => mock.statted.length >= count && lastSizes()?.at(-1) !== undefined);
+          expect(mock.statted).toHaveLength(count);
+          expect(lastSizes()).toEqual(files.map((_, index) => index + 1));
+        },
+      );
     });
   });
 });

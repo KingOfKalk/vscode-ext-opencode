@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkWebviewMessage,
+  MAX_DIFF_QUERY_FIELD,
   type SenderContext,
   externalUrl,
   parseSavedState,
@@ -1347,13 +1348,14 @@ describe('diffQuery (SPEC-CHG-03, the rule of #16 for every webview message; #22
     }
   });
 
-  it('refuses a malformed query: no turn, an empty or too long path, another view, a bad number', () => {
+  it('refuses a malformed query: no turn, an empty or huge turn or path, another view, a bad number', () => {
     for (const extra of [
       { turn: undefined },
       { turn: '' },
-      { turn: 'x'.repeat(257) },
+      { turn: 'x'.repeat(MAX_DIFF_QUERY_FIELD + 1) },
       { path: '' },
-      { path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+      { path: 'a'.repeat(MAX_DIFF_QUERY_FIELD + 1) },
+      { path: 'a'.repeat(1_000_000) },
       { path: 7 },
       { view: 'all' },
       { view: undefined },
@@ -1378,12 +1380,40 @@ describe('diffQuery (SPEC-CHG-03, the rule of #16 for every webview message; #22
       checkWebviewMessage(query({ sessionID: 'ses_z' }), { ...listed, sessionID: 'ses_z' }),
     ).toEqual({ ok: false, reason: 'unknown-session' });
     for (const extra of [{ path: '../../etc/passwd' }, { path: 'src/b.ts' }, { turn: 'msg_u2' }]) {
-      expect(checkWebviewMessage(query(extra), listed)).toEqual({
+      expect(checkWebviewMessage(query(extra), listed)).toMatchObject({
         ok: false,
         reason: 'unknown-change',
       });
     }
     // A host without a review manager answers no query.
-    expect(check(query())).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(check(query())).toMatchObject({ ok: false, reason: 'unknown-change' });
+  });
+
+  it('#249: a well-formed query of no listed change comes back with the query, to be answered gone: a path the read no longer lists, a turn past 256, a path past 4,096 characters', () => {
+    const everything = { ...listed, hasChange: () => true };
+    for (const extra of [
+      { path: 'src/b.ts' },
+      { turn: 'x'.repeat(257) },
+      { path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+      { path: 'a'.repeat(MAX_DIFF_QUERY_FIELD) },
+    ]) {
+      const sender = 'path' in extra && extra.path === 'src/b.ts' ? listed : everything;
+      expect(
+        checkWebviewMessage(query({ ...extra, seq: 3 }), sender),
+        Object.keys(extra)[0],
+      ).toEqual({
+        ok: false,
+        reason: 'unknown-change',
+        query: {
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_u1',
+          path: 'src/a.ts',
+          view: 'compact',
+          seq: 3,
+          ...extra,
+        },
+      });
+    }
   });
 });

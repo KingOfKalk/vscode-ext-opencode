@@ -188,11 +188,10 @@
   flex: 1 0 auto;
   padding-right: var(--oc-box-padding-in-border);
   white-space: pre;
-  text-decoration: none;
 }
 
 /* In the whole file a removed line is struck through as well: not by its colour alone. */
-.oc-diff[data-oc-state='whole'] del.oc-diff-text {
+.oc-diff[data-oc-state='whole'] .oc-diff-line[data-oc-state='removed'] .oc-diff-text {
   text-decoration: line-through;
 }
 
