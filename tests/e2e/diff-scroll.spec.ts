@@ -5,10 +5,20 @@
 // scrolls its box to the first change when it comes; switching between the compact diff and the
 // whole file keeps the row of the button where it is, the old lines staying until the new ones come.
 // Measured on the laid out page for 0, 1, 25, 26, 252 and 5,000 lines, the change on the first, a
-// middle and the last line, the history following the newest content and not following it.
+// middle and the last line, the history following the newest content and not following it. The
+// diff in the row of an edit call (issue 234) is the same box: no blank space either, for 0, 1, 26
+// and 252 lines.
 import { expect, test, type Page } from '@playwright/test';
 import { PROTOCOL, type ViewMessage } from '../../src/chat/protocol';
-import { changedFile, init, toggleChange, toggleWholeDiff, user } from './fixtures';
+import {
+  changedFile,
+  init,
+  toggleBlockOf,
+  toggleChange,
+  toggleWholeDiff,
+  toolTurn,
+  user,
+} from './fixtures';
 import { openChat, type Chat } from './harness';
 import { DARK_MODERN } from './themes';
 
@@ -374,4 +384,95 @@ test.describe('switching keeps the row of the button in place (issue 270)', () =
       });
     }
   }
+});
+
+/** The `seq` of the newest diff query of file 0 of the call `callID` (issue 234), if any. */
+const toolQuery = async (chat: Chat, callID: string): Promise<number | undefined> =>
+  (await chat.posted())
+    .filter((m): m is { seq: number } => {
+      if (typeof m !== 'object' || m === null) return false;
+      const query = m as { type?: string; call?: { callID?: string; index?: number } };
+      return query.type === 'diffQuery' && query.call?.callID === callID && query.call.index === 0;
+    })
+    .map((m) => m.seq)
+    .at(-1);
+
+/**
+ * Questions and answers, then the tool-row fixture's turn (an edit, a patch, a write): its edit
+ * opened, which opens its one file on its diff, answered with `patch`.
+ */
+async function openToolDiff(page: Page, patch: string): Promise<Chat> {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  const chat = await openChat(page, DARK_MODERN);
+  await chat.send(init({ messages: [...filler(6), ...toolTurn()] }));
+  await toggleBlockOf(page, 'msg_t2/tool/call_edit');
+  await expect
+    .poll(async () => (await toolQuery(chat, 'call_edit')) ?? -1, { message: 'the edit asks' })
+    .toBeGreaterThanOrEqual(0);
+  const seq = await toolQuery(chat, 'call_edit');
+  if (seq === undefined) throw new Error('no query');
+  await chat.send({
+    type: 'diff',
+    protocol: PROTOCOL,
+    seq,
+    turn: 'msg_t2',
+    path: 'call_edit/0',
+    view: 'compact',
+    patch,
+  });
+  await expect(page.locator(DIFF)).toHaveAttribute('data-oc-state', 'compact');
+  if (patch !== '') await page.locator('[data-oc-id="chat.diff-line"]').first().waitFor();
+  return chat;
+}
+
+test.describe('a long diff in a tool row leaves no blank space below it (issues 234, 270)', () => {
+  // 0, 1, one more than a box full (26), n (252).
+  for (const size of [0, 1, 26, 252]) {
+    test(`${String(size)} lines: the history ends at its last message, the box clips the rest`, async ({
+      page,
+    }) => {
+      const chat = await openToolDiff(page, filePatch(size, Math.ceil(size / 2)));
+      // The tool row's diff has no bar: no Whole file, no Open diff (it is no change of the list).
+      await expect(page.locator('[data-oc-id="chat.diff-bar"]')).toHaveCount(0);
+      await expect(page.locator('[data-oc-id="chat.diff-open-diff"]')).toHaveCount(0);
+      await expectNoBlank(page, `${String(size)} lines in the tool row`);
+      // The history follows the newest content: its last message ends where the viewport ends.
+      await expect
+        .poll(async () => {
+          const m = await measure(page);
+          return Math.abs(m.clientHeight - m.lastInView - m.allowed);
+        })
+        .toBeLessThanOrEqual(1.5);
+      if (size === 0) {
+        await expect(page.locator(LINES)).toHaveCount(0);
+      } else {
+        const box = await boxOf(page);
+        // Past 25 lines the box scrolls on its own; up to them it shows all.
+        if (size > 25) expect(box.maxScroll, 'the box scrolls').toBeGreaterThan(0);
+        else expect(box.maxScroll, 'the box shows all its lines').toBeLessThanOrEqual(0);
+      }
+      expect(chat.errors, 'console errors').toEqual([]);
+    });
+  }
+
+  test('252 lines: Jump to latest ends with the last message in view', async ({ page }) => {
+    const chat = await openToolDiff(page, filePatch(252, 126));
+    const bounds = await page.locator(HISTORY).boundingBox();
+    if (!bounds) throw new Error('no history');
+    await page.mouse.move(bounds.x + 20, bounds.y + 20);
+    await page.mouse.wheel(0, -400);
+    const jump = page.getByRole('button', { name: 'Jump to latest' });
+    await expect(jump).toBeVisible();
+    await jump.click();
+    await chat.send({ type: 'run', protocol: PROTOCOL, action: 'jumpToLatest' });
+    await expect(jump).toBeHidden();
+    await expect
+      .poll(async () => {
+        const m = await measure(page);
+        return Math.abs(m.clientHeight - m.lastInView - m.allowed);
+      })
+      .toBeLessThanOrEqual(1.5);
+    await expectNoBlank(page, 'after Jump to latest');
+    expect(chat.errors, 'console errors').toEqual([]);
+  });
 });

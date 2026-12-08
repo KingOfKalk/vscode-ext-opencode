@@ -216,6 +216,8 @@ describe('chat editor webview', () => {
         parts: [
           { kind: 'text', text: '```ts\nconst a = 1;\n```', state: 'done' },
           { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_2', output: long },
+          // "Show in changed files" (decision 8 of #16, issue 234).
+          { ...(MESSAGES[1]?.parts?.[2] as ViewTool), id: 'call_3', reveal: true },
           { kind: 'unknown', type: 'future', json: '{}' },
         ],
       },

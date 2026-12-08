@@ -15,7 +15,7 @@ import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
 import { plural } from '../plural';
 import type { OpenTarget, SessionOpeners } from '../sessions/actions';
-import type { Message } from '../store/model';
+import { type Message, turnsOf } from '../store/model';
 import type { SessionStore, StoreChange } from '../store/store';
 import { signalLabel } from '../notify/signals';
 import { notifyText } from '../ui/safeText';
@@ -39,6 +39,7 @@ import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
 import { findGitRoot } from '../review/openEditors';
+import { fromRoot } from '../review/revert';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
 import { viewModels } from './pickerCommands';
@@ -56,7 +57,9 @@ import {
   type ResultAction,
   type ResultMessage,
   type RunMessage,
+  SHOWN_CHANGES,
   type ThemeKind,
+  type ToolDiffCall,
   type ViewAgentList,
   type ViewApprovalMode,
   type ViewMessage,
@@ -67,6 +70,8 @@ import {
   type WebviewRunAction,
 } from './protocol';
 import { queuedItems } from './queue';
+import { toolDiff } from './toolDiffs';
+import { toolFile } from './tools';
 import { type ClientCommand, slashCall, viewCommands } from './slash';
 import type { CommandRun, Confirmation } from './slashCommands';
 import type { RevertControl } from '../review/revertCommands';
@@ -247,6 +252,9 @@ export const MAX_DIFF_QUERIES_WAITING = 1_000;
 
 /** The end of the key of a turn's changed-files block (`blockKey(message, 'changes', 0)`). */
 const CHANGES_BLOCK = '/changes/0';
+
+/** Between the message and the path in the key of a change's row (`blockKey(message, 'change', path)`). */
+const CHANGE_BLOCK = '/change/';
 
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
@@ -625,6 +633,12 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.reviewToggleWhole,
         (sessionID?: unknown, args?: unknown) => this.run('toggleWhole', sessionID, args),
+      ),
+      // SPEC-CHAT-04 (#234): the file of the tool call named in `{block}`, else the focused one, in the
+      // answer's list of changed files.
+      vscode.commands.registerCommand(
+        COMMANDS.chatRevealChange,
+        (sessionID?: unknown, args?: unknown) => this.revealChange(sessionID, args),
       ),
       // SPEC-CHG-04 (#232): the change `{turn, path}` or the turn `{turn}` of a session, else the
       // focused row or block of the active chat editor. What opens, the review manager decides: only
@@ -1158,12 +1172,7 @@ export class ChatEditors implements vscode.Disposable {
   private nextDiffs(chat: ChatPanel): void {
     const review = this.deps.review;
     // A closed or hidden chat editor reads nothing more: its page is gone (#249).
-    while (
-      review &&
-      chat.ready &&
-      !chat.disposed &&
-      chat.diffsRunning.size < MAX_DIFF_QUERIES_RUNNING
-    ) {
+    while (chat.ready && !chat.disposed && chat.diffsRunning.size < MAX_DIFF_QUERIES_RUNNING) {
       let next: [string, DiffQueryMessage] | undefined;
       for (const entry of chat.diffsWaiting) {
         if (chat.diffsRunning.has(entry[0])) continue;
@@ -1174,9 +1183,13 @@ export class ChatEditors implements vscode.Disposable {
       const [row, query] = next;
       chat.diffsWaiting.delete(row);
       chat.diffsRunning.add(row);
-      const { turn, path, view, seq } = query;
-      void review
-        .diff(chat.sessionID, turn, path, view)
+      const { turn, path, view, seq, call } = query;
+      // A tool call's diff comes from the call's part in the store (#234), the others from the review
+      // manager; only a change the manager lists is read.
+      const read = call
+        ? Promise.resolve(this.toolDiff(chat.sessionID, query, call))
+        : (review?.diff(chat.sessionID, turn, path, view) ?? Promise.resolve(undefined));
+      void read
         .then(
           (answer) => answer ?? { turn, path, view, reason: 'gone' as const },
           () => ({ turn, path, view, reason: 'failed' as const }),
@@ -1190,6 +1203,25 @@ export class ChatEditors implements vscode.Disposable {
           this.nextDiffs(chat);
         });
     }
+  }
+
+  /**
+   * The answer to a `diffQuery` for a file of a tool call (#234): the patch in the result of the
+   * call in the store (`metadata.files`), cut like any diff. A message, call or index the store
+   * does not have is `gone`; nothing of the query but these three is read.
+   */
+  private toolDiff(
+    sessionID: string,
+    query: DiffQueryMessage,
+    call: ToolDiffCall,
+  ): Omit<DiffMessage, 'type' | 'protocol' | 'seq'> {
+    const message = this.deps.store.messages(sessionID).find((one) => one.id === call.messageID);
+    const part =
+      message?.kind === 'assistant'
+        ? message.parts.find((one) => one.kind === 'tool' && one.id === call.callID)
+        : undefined;
+    const { turn, path } = query;
+    return { turn, path, ...toolDiff(part?.kind === 'tool' ? part : undefined, call.index) };
   }
 
   /** A turn's changes changed (a read, a review state, a size): its answer shows them anew. */
@@ -1233,7 +1265,12 @@ export class ChatEditors implements vscode.Disposable {
     ends: ReadonlyMap<string, TurnEnd>,
     message: Message,
   ): ViewMessage | undefined {
-    const view = viewMessage(message, t, this.deps.store);
+    const view = viewMessage(
+      message,
+      t,
+      this.deps.store,
+      this.deps.store.session(chat.sessionID)?.directory,
+    );
     const end = ends.get(message.id);
     const review = this.deps.review;
     if (!view || !end || !review) return view;
@@ -1321,6 +1358,92 @@ export class ChatEditors implements vscode.Disposable {
       return;
     }
     this.postResult(chat, 'openFile', { ok: true });
+  }
+
+  /**
+   * `opencode.chat.revealChange` (SPEC-CHAT-04, decision 8 of #16, #234): shows the file of the tool
+   * call `{block}` names in the list of changed files under the answer. The call comes from the
+   * store (the block names a message and a call it has), and so does its path; the host maps that
+   * path to the one OpenCode's turn diff lists (relative to the Git root) and has the chat editor
+   * open that row (`run` with the row's key). Without a block, the chat editor sends the focused
+   * tool call. A call the list does not name says so.
+   */
+  private async revealChange(sessionID: unknown, args: unknown): Promise<void> {
+    const block = isRecord(args) && typeof args.block === 'string' ? args.block : undefined;
+    if (block === undefined) {
+      this.run('revealChange', sessionID, undefined);
+      return;
+    }
+    const chat = this.target(sessionID);
+    const review = this.deps.review;
+    if (!chat?.ready) return;
+    const notListed = () =>
+      this.postResult(chat, 'revealChange', {
+        ok: false,
+        error: t('This call’s file is not in the changed files of its answer.'),
+      });
+    const messages = this.deps.store.messages(chat.sessionID);
+    let call: { messageID: string; path: string } | undefined;
+    for (const message of messages) {
+      if (message.kind !== 'assistant' || !block.startsWith(`${message.id}/tool/`)) continue;
+      for (const part of message.parts) {
+        if (part.kind !== 'tool' || block !== `${message.id}/tool/${part.id}`) continue;
+        const path = toolFile(part.name, part.input);
+        if (path !== undefined && path !== '') call = { messageID: message.id, path };
+      }
+    }
+    if (!call || !review) {
+      notListed();
+      return;
+    }
+    // The turn the call belongs to, and the message that ends it: the list is under that one.
+    const starts = this.turnStarts(chat);
+    const turn = turnsOf(messages, starts).find((one) => one.messages.includes(call.messageID));
+    const end = [...turnEnds(messages, this.revertBoundary(chat), starts)].find(
+      ([, one]) => one.turn === turn?.id,
+    )?.[0];
+    const directory = this.deps.store.session(chat.sessionID)?.directory;
+    if (!turn || end === undefined || directory === undefined) {
+      notListed();
+      return;
+    }
+    const root = await this.gitRootOf(directory);
+    const relative = fromRoot(root ?? directory, directory, call.path);
+    const files = review.viewChanges(chat.sessionID, turn.id)?.files ?? [];
+    const index = nodePath.isAbsolute(relative)
+      ? -1
+      : files.findIndex((file) => file.path === relative);
+    if (index < 0) {
+      notListed();
+      return;
+    }
+    // A row past the first `SHOWN_CHANGES` shows only after "Show all": the sizes of all its rows
+    // are read from now on, and the chat editor shows all.
+    if (index >= SHOWN_CHANGES && chat.turnEndIDs.has(end) && !chat.changesAll.has(end)) {
+      chat.changesAll.add(end);
+      chat.throttle.trigger();
+    }
+    chat.post({
+      type: 'run',
+      protocol: PROTOCOL,
+      action: 'revealChange',
+      block: `${end}${CHANGE_BLOCK}${relative}`,
+    });
+  }
+
+  /** The Git root of a folder, if it is in a repository (`.git` entry). */
+  private gitRootOf(directory: string): Promise<string | undefined> {
+    return nodePath.isAbsolute(directory)
+      ? findGitRoot(
+          directory,
+          (path) =>
+            lstat(path).then(
+              () => true,
+              () => false,
+            ),
+          nodePath.dirname,
+        ).catch(() => undefined)
+      : Promise.resolve(undefined);
   }
 
   /**
@@ -2565,9 +2688,15 @@ export class ChatEditors implements vscode.Disposable {
         // `MAX_DIFF_LINES` lines and `MAX_DIFF_CHARS` characters. A change it no longer has is
         // `gone`; a read that throws is `failed`. The webview takes only its newest query's answer.
         // At most `MAX_DIFF_QUERIES_RUNNING` run at once; the others wait, the newest per row
-        // (#249).
-        if (!this.deps.review) return;
-        const row = JSON.stringify([message.turn, message.path]);
+        // (#249). A query with a `call` (#234) asks for the diff of a file of a tool call: the store
+        // answers it, so it needs no review manager.
+        const { call } = message;
+        if (!this.deps.review && call === undefined) return;
+        const row = JSON.stringify(
+          call === undefined
+            ? [message.turn, message.path]
+            : ['call', call.messageID, call.callID, call.index],
+        );
         chat.diffsWaiting.delete(row);
         chat.diffsWaiting.set(row, message);
         for (const [oldest, query] of chat.diffsWaiting) {

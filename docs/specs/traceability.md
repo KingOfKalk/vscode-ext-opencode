@@ -75,7 +75,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CON-13 | Must | SPEC-API-04 | specified |
 | FR-CON-14 | Must | SPEC-INST-08 (FR-CON-14.1), SPEC-INST-08 (FR-CON-14.2) | specified |
 | FR-CHAT-01 | Must | SPEC-CHAT-01 | specified |
-| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified |
+| FR-CHAT-02 | Must | SPEC-CHAT-04 | specified; the diffs in the rows of `edit` and `patch` built in v0.5.0 (#234; `tests/unit/chat-tool-diffs.test.ts`, `tests/webview/tool-diffs.test.tsx`, the `tool-diffs` E2E fixture, the tool-row checks of `tests/e2e/diff-scroll.spec.ts`) |
 | FR-CHAT-03 | Must | SPEC-CHAT-03 | specified |
 | FR-CHAT-04 | Must | SPEC-CHAT-04 | specified |
 | FR-CHAT-05 | Must | SPEC-CHAT-07 | specified |

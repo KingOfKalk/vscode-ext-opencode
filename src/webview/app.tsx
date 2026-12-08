@@ -12,6 +12,7 @@ import {
   type ChatStrings,
   MAX_PROMPT_LENGTH,
   PROTOCOL,
+  SHOWN_CHANGES,
   type RunMessage,
   type ViewMessage,
   type ViewPending,
@@ -22,6 +23,7 @@ import {
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
+import { blockKey } from './blocks';
 import { CHANGE_OF, openDiffBlock, TURN_OF } from './changes';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
@@ -858,8 +860,8 @@ export function App(props: Props) {
             // SPEC-CHG-03 (issue 228): the diffs of the change rows that are open.
             diffs,
             whole,
-            askDiff: (turn, path, view, print) => {
-              const query = state.diffQuery(turn, path, view, print);
+            askDiff: (turn, path, view, print, call) => {
+              const query = state.diffQuery(turn, path, view, print, call);
               if (query) api.postMessage(query);
             },
             showDiff: (turn, path, view) => state.showDiff(turn, path, view),
@@ -954,6 +956,54 @@ function interceptLinks(target: Document, api: WebviewApi, state: ChatState): ()
   };
 }
 
+/** The most frames "Show in changed files" scrolls while the row it looks for is not rendered. */
+const REVEAL_FRAMES = 200;
+
+/**
+ * Shows a changed file's row in the answer's list (SPEC-CHAT-04, decision 8 of issue 16, issue
+ * 234): the row opens, the list shows all its rows if the file is past the first `SHOWN_CHANGES`,
+ * and the row's button gets the focus and comes into view. The history renders only the messages
+ * near the viewport, so while the row is not there the history scrolls down toward it (the list
+ * is under the last message of the answer, after the call).
+ */
+function revealChange(block: string, state: ChatState, root: HTMLElement): void {
+  const at = block.indexOf('/change/');
+  const message = state.messages.peek().find((one) => block.startsWith(`${one.id}/change/`));
+  if (at < 0 || !message) return;
+  const index = message.changes?.files.findIndex(
+    (change) => block === blockKey(message.id, 'change', change.path),
+  );
+  if (index !== undefined && index >= SHOWN_CHANGES) {
+    state.showAllOf(blockKey(message.id, 'changes', 0));
+  }
+  state.setExpanded(block, true);
+  let frames = 0;
+  const look = () => {
+    const row = [...root.querySelectorAll<HTMLElement>('[data-block]')].find(
+      (element) => element.dataset.block === block && element.tagName === 'BUTTON',
+    );
+    if (row) {
+      row.focus({ preventScroll: true });
+      // jsdom has no layout and no `scrollIntoView`.
+      if (typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    // A row without a diff (binary, too large) has no button: its list item is the target.
+    const item = [...root.querySelectorAll<HTMLElement>('li[data-block]')].find(
+      (element) => element.dataset.block === block,
+    );
+    if (item) {
+      if (typeof item.scrollIntoView === 'function') item.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const history = root.querySelector<HTMLElement>('[role="log"]');
+    if (!history || frames++ >= REVEAL_FRAMES) return;
+    history.scrollTop += Math.max(1, history.clientHeight);
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
 /**
  * The nearest value of `map` from the element that has the focus up: the change row or the block
  * of changed files that Open diff or Open all of the Command Palette acts on (issue 232).
@@ -1003,6 +1053,19 @@ function run(
       if (block?.includes('/change/') === true) {
         controls.hold(block);
         state.toggleWhole(block);
+      }
+      return;
+    // SPEC-CHAT-04, decision 8 of issue 16 (issue 234): a tool call's file in the answer's list. The
+    // button and the Command Palette name the call's block: the host maps its path and sends the
+    // key of the change's row, which opens and takes the focus.
+    case 'revealChange':
+      if (block === undefined) return;
+      if (block.includes('/change/')) revealChange(block, state, root);
+      else {
+        const sessionID = state.sessionID.peek();
+        if (sessionID !== undefined) {
+          postCommand(api, sessionID, WEBVIEW_ACTIONS.revealChange, { block });
+        }
       }
       return;
     case 'jumpToLatest':

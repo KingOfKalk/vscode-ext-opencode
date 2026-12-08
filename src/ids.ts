@@ -84,6 +84,12 @@ export const COMMANDS = {
    */
   reviewToggleWhole: 'opencode.review.toggleWhole',
   /**
+   * SPEC-CHAT-04, decision 8 of #16: shows the file of a tool call in the answer's list of changed
+   * files (arguments: the session ID and `{block}`, the call's block); without them, the tool call
+   * that has the focus in the active chat editor.
+   */
+  chatRevealChange: 'opencode.chat.revealChange',
+  /**
    * SPEC-CHG-04, FR-CHG-02: opens a changed file in VS Code's diff editor, its content before the
    * agent's change against the file now (arguments: the session ID and `{turn, path}`, a change the
    * review manager lists); without them, the change row that has the focus in the active chat
