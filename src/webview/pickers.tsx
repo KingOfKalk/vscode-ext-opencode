@@ -7,8 +7,8 @@
 //   Home and End move, Enter and Space choose, Escape and Shift+Tab close it, Tab moves on and the
 //   list closes as the focus leaves it, a click outside closes it. Choosing runs
 //   `opencode.session.selectAgent` with the agent through the host (FR-UI-01). The list is the one
-//   the host sends (`ViewSession.agents`: primary or all, not hidden; OpenCode checks nothing, so
-//   the list is the filter). The picker shows the agent the host sends, so one that was not
+//   the host sends (`InitMessage.agents`, issue 188: primary or all, not hidden; OpenCode checks
+//   nothing, so the list is the filter). The picker shows the agent the host sends, so one that was not
 //   switched never shows as switched. It opens from the header's agent too, through
 //   `ChatState.agentPickerRequest`.
 // - The model picker is a button that opens a list of the models above the toolbar the same way (the
@@ -77,6 +77,13 @@ interface PickerProps {
   api: WebviewApi;
 }
 
+/**
+ * The agents the pickers of this session offer (issue 188): the host's list, for a session that has the
+ * pickers (`agentPicker`: a known root session). None: no pickers, whatever the list says.
+ */
+export const pickerAgents = (state: ChatState, session: ViewSession) =>
+  session.agentPicker ? state.agents.value : undefined;
+
 /** The agent picker of the input toolbar; nothing while the host sends no agents or no strings. */
 export function AgentPicker({ state, session, strings, api }: PickerProps) {
   const [open, setOpen] = useState(false);
@@ -87,7 +94,8 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
   // What had the focus when the list opened (the header's agent or the toolbar button): the focus
   // goes back there.
   const opener = useRef<HTMLElement | null>(null);
-  const agents = session.agents;
+  const offered = pickerAgents(state, session);
+  const agents = offered?.list;
   const request = state.agentPickerRequest.value;
   const seen = useRef(request);
   const strs = strings.pickers;
@@ -210,10 +218,10 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
           onHover={setActive}
           onChoose={(index) => choose(agents[index])}
           footer={
-            session.moreAgents !== undefined && session.moreAgents > 0
+            offered?.more !== undefined && offered.more > 0
               ? {
                   id: 'chat.agent-more',
-                  children: counted(strs.moreAgents, session.moreAgents, state.language.value),
+                  children: counted(strs.moreAgents, offered.more, state.language.value),
                 }
               : undefined
           }
@@ -363,7 +371,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
 
   // The host sends the agent list with the pickers; without it (a subagent's chat, a host without
   // the pickers) there is nothing to switch: no list, no query, no Quick Pick.
-  const usable = strs !== undefined && session.agents !== undefined;
+  const usable = strs !== undefined && pickerAgents(state, session) !== undefined;
   const show = (from: HTMLElement | null) => {
     if (!usable) return;
     // A host without the list's strings shows its Quick Pick.
@@ -642,7 +650,7 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
 export function HeaderMeta({ state, session, strings, api }: PickerProps) {
   if (session.model === undefined && session.agent === undefined) return null;
   // Buttons only where the host has the pickers: its strings and its agent list.
-  const pickers = strings.pickers !== undefined && session.agents !== undefined;
+  const pickers = strings.pickers !== undefined && pickerAgents(state, session) !== undefined;
   const model = session.modelLabel ?? session.model;
   const text = (
     id: 'chat.model-label' | 'chat.agent-label' | 'chat.provider-label',

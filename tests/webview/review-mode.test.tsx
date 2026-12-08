@@ -42,6 +42,8 @@ const init = (session: Partial<ViewSession> = {}, texts: ChatStrings = strings):
   strings: texts,
   theme: 'dark',
   session: { ...BASE, ...session },
+  // The host sends the list of the agent picker beside the session (#188).
+  ...(session.agentPicker ? { agents: { list: [{ name: 'build' }, { name: 'plan' }] } } : {}),
   connection: { state: 'connected', text: '', retry: false },
   history: { older: false, loadingOlder: false },
   messages: [],
@@ -105,7 +107,7 @@ describe('the review mode picker (SPEC-CHG-11, FR-CHG-12)', () => {
     await open({
       grants: 3,
       agent: 'build',
-      agents: [{ name: 'build' }, { name: 'plan' }],
+      agentPicker: true,
       model: 'claude-sonnet-5-5',
       modelLabel: 'Claude Sonnet 5.5',
     });

@@ -4,7 +4,7 @@
 // and that the next model request carries the new model.
 import { afterEach, describe, expect, it } from 'vitest';
 import { PickerCatalog } from '../../src/api/pickers';
-import { sessionChoice, viewSession } from '../../src/chat/view';
+import { sessionChoice, viewAgents, viewSession } from '../../src/chat/view';
 import { format } from '../unit/l10n-format';
 import { cleanUp, eventually, KEY_VARIABLE, MODEL, PROVIDER } from './harness';
 import { fromUser } from './mock-llm';
@@ -116,13 +116,14 @@ describe.each(TARGETS)('OpenCode $version: model and agent pickers', ({ binary, 
         folder: undefined,
         t: format,
         pickers: {
-          agents: pickers.state.agents,
-          moreAgents: pickers.state.moreAgents,
           models: pickers.state.models.models,
         },
       });
       expect(view).toMatchObject({ model: SECOND, modelLabel: 'Second mock model', agent: 'plan' });
-      expect(view.agents?.map((agent) => agent.name)).toContain('build');
+      expect(view.agentPicker).toBe(true);
+      expect(
+        viewAgents(pickers.state.agents, pickers.state.moreAgents).list.map((agent) => agent.name),
+      ).toContain('build');
       // The record's variant is `default` after a switch without one: the label hides it.
       expect(sessionChoice(store, id).model?.variant ?? 'default').toBe('default');
 

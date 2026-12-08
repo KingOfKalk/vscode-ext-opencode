@@ -10,6 +10,7 @@ import type {
   ChatStrings,
   HostMessage,
   InitMessage,
+  ViewAgentList,
   ViewModel,
   ViewProviderLogin,
   ViewSession,
@@ -42,7 +43,7 @@ const BASE: ViewSession = {
   model: 'claude-sonnet-5-5',
   modelLabel: 'Claude Sonnet 5.5',
   provider: 'Anthropic',
-  agents: [{ name: 'build' }, { name: 'plan' }],
+  agentPicker: true,
 };
 
 const model = (providerID: string, id: string, extra: Partial<ViewModel> = {}): ViewModel => ({
@@ -71,7 +72,12 @@ const OPUS = model('anthropic', 'claude-opus-5-5', {
 const GPT = model('openai', 'gpt-6', { name: 'GPT-6', provider: 'OpenAI' });
 const LATER: ViewProviderLogin = { providerID: 'mistral', name: 'Mistral' };
 
-function init(session: Partial<ViewSession> = {}, strings?: ChatStrings): InitMessage {
+/** `agents: null`: the host sends no agent list (#188). */
+function init(
+  given: Partial<ViewSession> & { agents?: ViewAgentList | null } = {},
+  strings?: ChatStrings,
+): InitMessage {
+  const { agents, ...session } = given;
   return {
     type: 'init',
     protocol: PROTOCOL,
@@ -80,6 +86,9 @@ function init(session: Partial<ViewSession> = {}, strings?: ChatStrings): InitMe
     strings: strings ?? chatStrings(identity),
     theme: 'dark',
     session: { ...BASE, ...session },
+    ...(agents === null
+      ? {}
+      : { agents: agents ?? { list: [{ name: 'build' }, { name: 'plan' }] } }),
     connection: { state: 'connected', text: '', retry: false },
     history: { older: false, loadingOlder: false },
     messages: [],
@@ -101,7 +110,10 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     act(() => {
       window.dispatchEvent(new MessageEvent('message', { data: message }));
     });
-  const open = async (session: Partial<ViewSession> = {}, strings?: ChatStrings) => {
+  const open = async (
+    session: Partial<ViewSession> & { agents?: ViewAgentList | null } = {},
+    strings?: ChatStrings,
+  ) => {
     stop = start(api, root);
     await host(init(session, strings));
   };
@@ -375,7 +387,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     });
 
     it("no list in a subagent's chat: the host sends no agents, so there is no picker", async () => {
-      await open({ agents: undefined });
+      await open({ agentPicker: undefined, agents: null });
       expect(byId('chat.model-picker')).toHaveLength(0);
       // Asked for anyway (`run modelList` of an older host): no query, no list, no Quick Pick.
       await host({ type: 'run', protocol: PROTOCOL, action: 'modelList' });
