@@ -794,6 +794,12 @@ export class ChatEditors implements vscode.Disposable {
         enableFindWidget: true,
       },
     );
+    // SPEC-CHAT-09 (#215, review 1): a fresh page shows no chips. A session without a chat editor
+    // holds only items of before a reload (an add needs an open chat editor, a close takes out
+    // its items), whose tab VS Code has not restored yet (a background tab is revived only when
+    // shown): none of them may go from this page, not even before its first saved state. That
+    // tab, shown later, merges into this one and drops its chips.
+    this.grants.closed(sessionID);
     const chat = this.attach(sessionID, panel);
     this.focusTarget(chat, target);
   }
@@ -874,7 +880,8 @@ export class ChatEditors implements vscode.Disposable {
     if (live) {
       // VS Code revives a background tab only when it is shown, so the session may have opened
       // in a new tab meanwhile. One tab per session stays (SPEC-CHAT-01 AC-1): the open one,
-      // with the draft of the restored one appended, so no typed text is lost.
+      // with the draft of the restored one appended, so no typed text is lost. Its chips are not
+      // (SPEC-CHAT-09): `open` took out the items of before the reload (#215, review 1).
       const draft = savedDraft(state);
       if (draft !== undefined) this.addDraft(live, draft);
       this.deps.logger.info('Merged a restored chat editor into the open one of its session');
@@ -2281,7 +2288,10 @@ export class ChatEditors implements vscode.Disposable {
         this.updateFocusContext();
         // SPEC-CHAT-09 (#215): a page that (re)loaded applied every add posted to it before, or
         // lost it with its teardown (a hidden tab has no DOM); those `init` posts below come later.
+        // Their items no saved state listed go now (review 1), not with the page's next saved
+        // state: a script in the page decides when that comes.
         chat.coveredSeq = chat.postedSeq;
+        this.grants.reloaded(chat.sessionID, chat.coveredSeq);
         this.init(chat);
         return;
       case 'send': {

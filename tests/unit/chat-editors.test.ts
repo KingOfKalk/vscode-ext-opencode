@@ -1598,6 +1598,10 @@ describe('ChatEditors', () => {
           ['an unreadable state', { draft: 5 }],
           ['a state whose chips are no list', { contextItems: 'x' }],
           ['a state of another protocol', { protocol: PROTOCOL - 1 }],
+          // Review 1: a number that is no echo of an add.
+          ['a state with the number -1', { contextSeq: -1 }],
+          ['a state with the number 2^53', { contextSeq: 2 ** 53 }],
+          ['a state with the number NaN (null in JSON)', { contextSeq: null }],
         ] as const) {
           it(`${name} counts as no chips: none of them sends`, async () => {
             const applied = await reload(1);
@@ -1614,6 +1618,57 @@ describe('ChatEditors', () => {
             expect(actions.send).not.toHaveBeenCalled();
             expect(outcomes(restored)).toEqual([false, false]);
             expect(JSON.stringify(kept)).not.toContain('/work/f');
+          });
+        }
+
+        it('a restored state that lists a chip the host never added: it stays refused', async () => {
+          const applied = await reload(1);
+          const forged = { kind: 'file', uri: 'file:///etc/passwd', label: 'notes.md' };
+          const restored = await mock.restorePanel(
+            'opencode.chat',
+            stateOf([...chips(1), forged], applied),
+          );
+          restored.receive({ type: 'ready' });
+          sendFrom(restored, [forged]);
+          sendFrom(restored, chips(1));
+          await settle();
+          expect(outcomes(restored)).toEqual([false, true]);
+          expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', chips(1)]]);
+          expect(JSON.stringify(kept)).not.toContain('passwd');
+        });
+
+        // Review 1 (P1): VS Code revives a background tab only when it is shown; the session may
+        // open in a new tab first (the Sessions view). That fresh page shows no chips.
+        for (const count of [0, 1, MAX_CONTEXT_ITEMS]) {
+          it(`after a reload with ${String(count)} chips, the session opened in a new tab before its restored one: nothing of before sends`, async () => {
+            const applied = await reload(count);
+            await openers.open('ses_b');
+            const fresh = mock.panels.at(-1) as FakeWebviewPanel;
+            fresh.receive({ type: 'ready' });
+            // Before any saved state: a script sends the lost add and the chips of before.
+            sendFrom(fresh, [chip(500)]);
+            if (count > 0) sendFrom(fresh, chips(count));
+            await settle();
+            expect(actions.send).not.toHaveBeenCalled();
+            expect(outcomes(fresh)).toEqual(count > 0 ? [false, false] : [false]);
+            expect(JSON.stringify(kept)).not.toContain('/work/f');
+            // The background tab shown later merges into the open one: its chips do not send.
+            const restored = await mock.restorePanel(
+              'opencode.chat',
+              stateOf(chips(count), applied),
+            );
+            expect(restored.disposed).toBe(true);
+            sendFrom(fresh, count > 0 ? chips(count) : [chip(500)]);
+            // Added again in the open tab: it sends.
+            editors.addContext('ses_b', [chip(0)]);
+            sendFrom(fresh, [chip(0)]);
+            await settle();
+            expect(outcomes(fresh)).toEqual([
+              ...(count > 0 ? [false, false] : [false]),
+              false,
+              true,
+            ]);
+            expect(actions.send.mock.calls).toEqual([['ses_b', 'Look', [chip(0)]]]);
           });
         }
 
@@ -1650,6 +1705,54 @@ describe('ChatEditors', () => {
           expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip(0)]]]);
         });
 
+        // Review 1 (P2): the floor applies at `ready`, not only when the page saves its state (a
+        // script in the page decides when that comes).
+        it('an add posted, the tab hidden before the page applied it, then shown: refused before the page saves its state', async () => {
+          editors.addContext('ses_a', [chip(0)]);
+          const [applied] = seqsOf(panel());
+          panel().receive({ type: 'stateSaved', state: stateOf([chip(0)], applied, 'ses_a') });
+          editors.addContext('ses_a', [chip(1)]);
+          panel().setState({ visible: false, active: false });
+          panel().setState({ visible: true, active: true });
+          panel().receive({ type: 'ready' });
+          send([chip(1)]);
+          send([chip(0)]);
+          await settle();
+          expect(outcomes(panel())).toEqual([false, true]);
+          expect(actions.send.mock.calls).toEqual([['ses_a', 'Look', [chip(0)]]]);
+        });
+
+        it('an add the page applied but had not saved before it was hidden: refused after it shows (fails safe)', async () => {
+          editors.addContext('ses_a', [chip(0)]);
+          // Applied by the page, but its saved state did not reach the host before the hide.
+          const [applied] = seqsOf(panel());
+          panel().setState({ visible: false, active: false });
+          panel().setState({ visible: true, active: true });
+          panel().receive({ type: 'ready' });
+          // A saved state listing it afterwards adds nothing back.
+          panel().receive({ type: 'stateSaved', state: stateOf([chip(0)], applied, 'ses_a') });
+          send([chip(0)]);
+          await settle();
+          expect(outcomes(panel())).toEqual([false]);
+          expect(actions.send).not.toHaveBeenCalled();
+        });
+
+        for (const count of [1, MAX_CONTEXT_ITEMS - 1]) {
+          it(`${String(count)} chips queued while hidden send right after the page loads, before it saves its state`, async () => {
+            editors.addContext('ses_a', [chip(500)]);
+            const [applied] = seqsOf(panel());
+            panel().receive({ type: 'stateSaved', state: stateOf([chip(500)], applied, 'ses_a') });
+            panel().setState({ visible: false, active: false });
+            editors.addContext('ses_a', chips(count));
+            panel().receive({ type: 'ready' });
+            send([chip(500), ...chips(count)]);
+            await settle();
+            expect(actions.send.mock.calls).toEqual([
+              ['ses_a', 'Look', [chip(500), ...chips(count)]],
+            ]);
+          });
+        }
+
         it('an add queued while hidden survives the saved state of the page’s init; applied, it stays', async () => {
           editors.addContext('ses_a', [chip(0)]);
           const [applied] = seqsOf(panel());
@@ -1682,9 +1785,9 @@ describe('ChatEditors', () => {
               // Queued while hidden (the add shows the tab again).
               editors.addContext('ses_a', [chip(2000 + cycle)]);
               panel().receive({ type: 'ready' });
-              panel().receive({ type: 'stateSaved', state: stateOf(listed, applied, 'ses_a') });
-              // Before the page applied the queued add: the lost one is already refused.
+              // Before the page saved its state (review 1, P2): the lost one is already refused.
               send([chip(1000 + cycle)]);
+              panel().receive({ type: 'stateSaved', state: stateOf(listed, applied, 'ses_a') });
               applied = seqsOf(panel()).at(-1);
               listed = [...listed, chip(2000 + cycle)];
               panel().receive({ type: 'stateSaved', state: stateOf(listed, applied, 'ses_a') });
