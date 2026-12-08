@@ -90,8 +90,10 @@ export function ApprovalPicker({ session, strings, api }: PickerProps) {
       if (event.target instanceof Node && root.current?.contains(event.target)) return;
       setOpen(false);
     };
-    document.addEventListener('mousedown', onDown, true);
-    return () => document.removeEventListener('mousedown', onDown, true);
+    // Preact runs the cleanup after the next frame: keep the document of the effect.
+    const doc = document;
+    doc.addEventListener('mousedown', onDown, true);
+    return () => doc.removeEventListener('mousedown', onDown, true);
   }, [open]);
   if (mode === undefined) return null;
   const show = () => {

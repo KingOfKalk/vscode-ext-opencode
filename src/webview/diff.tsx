@@ -115,7 +115,7 @@ function LineView({ line, strings }: { line: DiffLine; strings: ChangesStrings }
       </div>
     );
   }
-  const Text = line.kind === 'added' ? 'ins' : line.kind === 'removed' ? 'del' : 'span';
+  // A `span`, not `ins`/`del`: a screen reader would say "insertion" before "added line 12" (issue 249).
   return (
     <div {...elementProps('chat.diff-line', line.kind)} class="oc-diff-line">
       <span {...elementProps('chat.diff-number')} class="oc-diff-number" aria-hidden="true">
@@ -127,12 +127,12 @@ function LineView({ line, strings }: { line: DiffLine; strings: ChangesStrings }
       <span {...elementProps('chat.diff-glyph')} class="oc-diff-glyph" aria-hidden="true">
         {GLYPHS[line.kind]}
       </span>
-      <Text {...elementProps('chat.diff-text')} class="oc-diff-text" dir="ltr">
+      <span {...elementProps('chat.diff-text')} class="oc-diff-text" dir="ltr">
         <span {...elementProps('chat.diff-spoken')} class="oc-visually-hidden">
           {`${spoken(line, strings)}: `}
         </span>
         <Visible text={line.text} />
-      </Text>
+      </span>
     </div>
   );
 }
@@ -159,10 +159,14 @@ export function DiffPanel({
   const strings = context.strings.changes;
   const whole = context.whole?.has(block) === true;
   const view: DiffView = whole ? 'whole' : 'compact';
-  const { askDiff, dropDiff } = context;
+  const { askDiff, showDiff, dropDiff } = context;
+  // Shown while the panel shows this view: its entry is not evicted meanwhile (issue 249).
+  useEffect(() => {
+    showDiff?.(turn, path, view);
+    return () => dropDiff?.(turn, path, view);
+  }, [turn, path, view]);
   // Asked once per change and view; not again when only the context changed (that would loop).
   useEffect(() => askDiff?.(turn, path, view, print), [turn, path, view, print]);
-  useEffect(() => () => dropDiff?.(turn, path, view), [turn, path, view]);
   const answer = context.diffs?.get(diffKey(turn, path, view))?.answer;
   const lines = useMemo(
     () => (answer?.patch === undefined ? [] : diffLines(answer.patch)),

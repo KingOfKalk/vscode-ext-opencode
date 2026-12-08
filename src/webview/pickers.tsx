@@ -112,8 +112,10 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
       if (event.target instanceof Node && root.current?.contains(event.target)) return;
       setOpen(false);
     };
-    document.addEventListener('mousedown', onDown, true);
-    return () => document.removeEventListener('mousedown', onDown, true);
+    // Preact runs the cleanup after the next frame: keep the document of the effect.
+    const doc = document;
+    doc.addEventListener('mousedown', onDown, true);
+    return () => doc.removeEventListener('mousedown', onDown, true);
   }, [open]);
   // The header's agent or the Command Palette asks for the list (not on the first render).
   useEffect(() => {
@@ -438,8 +440,10 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
       if (event.target instanceof Node && root.current?.contains(event.target)) return;
       setOpen(false);
     };
-    document.addEventListener('mousedown', onDown, true);
-    return () => document.removeEventListener('mousedown', onDown, true);
+    // Preact runs the cleanup after the next frame: keep the document of the effect.
+    const doc = document;
+    doc.addEventListener('mousedown', onDown, true);
+    return () => doc.removeEventListener('mousedown', onDown, true);
   }, [open]);
   // The header's model asks for the list (not on the first render).
   useEffect(() => {

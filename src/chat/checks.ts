@@ -38,13 +38,18 @@
 //    from what it offered itself (chat/mentions.ts); a pick never names a path.
 // 6. Diff: a query (`diffQuery`, SPEC-CHG-03) names a turn and a path that the review manager lists
 //    for the chat editor's session (`hasChange`), with a rising number; the host reads the patch
-//    from what OpenCode sent it, never from the path (review/manager.ts).
+//    from what OpenCode sent it, never from the path (review/manager.ts). A query of the chat
+//    editor's session that names no listed change (`unknown-change`: a path the turn's read no
+//    longer lists, a turn ID past 256 or a path past 4,096 characters) comes back with the query,
+//    so that the host answers it `gone` and its row does not wait for good (#249); a turn or a
+//    path past `MAX_DIFF_QUERY_FIELD` characters is no query at all.
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
 import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
   type CommandMessage,
+  type DiffQueryMessage,
   type FormValue,
   MAX_ANSWER_LENGTH,
   MAX_AGENT_NAME_LENGTH,
@@ -94,7 +99,18 @@ export type DropReason =
   | 'argument-not-allowed'
   | 'scheme-not-allowed';
 
-export type Checked = { ok: true; message: WebviewMessage } | { ok: false; reason: DropReason };
+export type Checked =
+  | { ok: true; message: WebviewMessage }
+  | { ok: false; reason: DropReason; query?: DiffQueryMessage };
+
+/**
+ * The longest turn or path a `diffQuery` may name to be answered at all (#249): one past the
+ * limit of an ID (256) or a path (`MAX_PATH_LENGTH`) is answered `gone`, one past this is dropped.
+ */
+export const MAX_DIFF_QUERY_FIELD = 65_536;
+
+const isQueryField = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_DIFF_QUERY_FIELD;
 
 /** What the checks need to know about the chat editor that sent the message. */
 export interface SenderContext {
@@ -420,9 +436,11 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         : undefined;
     // SPEC-CHG-03: a change's diff, by the turn and the path the host listed.
     case 'diffQuery':
+      // Any turn and path up to `MAX_DIFF_QUERY_FIELD`: one the host cannot have listed is
+      // answered `gone` (#249).
       return isSessionID(raw.sessionID) &&
-        isId(raw.turn) &&
-        isPath(raw.path) &&
+        isQueryField(raw.turn) &&
+        isQueryField(raw.path) &&
         (raw.view === 'compact' || raw.view === 'whole') &&
         isMentionSeq(raw.seq)
         ? {
@@ -576,9 +594,11 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
     case 'diffQuery':
       if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
       if (!sender.exists(message.sessionID)) return { ok: false, reason: 'unknown-session' };
-      return sender.hasChange?.(message.sessionID, message.turn, message.path) === true
+      return isId(message.turn) &&
+        isPath(message.path) &&
+        sender.hasChange?.(message.sessionID, message.turn, message.path) === true
         ? { ok: true, message }
-        : { ok: false, reason: 'unknown-change' };
+        : { ok: false, reason: 'unknown-change', query: message };
     case 'openLink':
       return externalUrl(message.url) === undefined
         ? { ok: false, reason: 'scheme-not-allowed' }
