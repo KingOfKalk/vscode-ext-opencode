@@ -102,6 +102,19 @@ export const COMMANDS = {
    * files that has the focus in the active chat editor.
    */
   reviewOpenAll: 'opencode.review.openAll',
+  /**
+   * SPEC-CHG-05, FR-CHG-03: accepts a changed file (arguments: the session ID and `{turn, path}`, a
+   * change the review manager lists, in a turn that ended): its state becomes `accepted`, no file
+   * changes. Without them, the change row that has the focus in the active chat editor.
+   */
+  reviewAccept: 'opencode.review.accept',
+  /**
+   * SPEC-CHG-05, FR-CHG-03, FR-CHG-15.2: discards a changed file (arguments: the session ID and
+   * `{turn, path}`): the agent's change is taken back out of the file (an added file deleted, a
+   * deleted one created again), only while the session is idle, and the agent is told. Without
+   * them, the change row that has the focus in the active chat editor.
+   */
+  reviewDiscard: 'opencode.review.discard',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**

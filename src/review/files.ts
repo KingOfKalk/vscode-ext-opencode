@@ -77,7 +77,7 @@ async function real(path: string): Promise<string> {
  * unsaved changes count whatever they are), also one opened through a link to it (their real
  * paths are compared). Undefined: no editor has unsaved changes to it.
  */
-async function unsaved(file: string): Promise<string | undefined> {
+export async function unsaved(file: string): Promise<string | undefined> {
   const open = [
     ...vscode.workspace.textDocuments
       .filter((document) => document.isDirty)

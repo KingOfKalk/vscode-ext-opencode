@@ -704,6 +704,159 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(screen.getByRole('button', { name: 'Alle öffnen' })).toBeDefined();
     });
   });
+
+  describe('Accept and Discard (SPEC-CHG-05, FR-CHG-03, issue 233)', () => {
+    const commands = () =>
+      posted.filter((message) =>
+        ([WEBVIEW_ACTIONS.accept.command, WEBVIEW_ACTIONS.discard.command] as string[]).includes(
+          (message as { command?: string }).command ?? '',
+        ),
+      ) as { command: string; change?: { turn: string; path: string } }[];
+    const rowOf = (path: RegExp) => toggle(path).closest('li') as HTMLElement;
+
+    it('1 file: Accept and Discard after Open diff, each sends its change', async () => {
+      await show(MESSAGES(turn([row('src/a.ts')])));
+      const line = rowOf(/^src\/a\.ts, modified/);
+      const accept = within(line).getByRole('button', { name: 'Accept' });
+      const discard = within(line).getByRole('button', { name: 'Discard' });
+      expect([accept.dataset.ocId, discard.dataset.ocId]).toEqual([
+        'chat.change-accept',
+        'chat.change-discard',
+      ]);
+      // In the row's order: Open diff, Accept, Discard.
+      const buttons = within(line)
+        .getAllByRole('button')
+        .map((button) => button.dataset.ocId);
+      expect(buttons.slice(-3)).toEqual([
+        'chat.change-open-diff',
+        'chat.change-accept',
+        'chat.change-discard',
+      ]);
+      expect(accept.title).toBe('Accept');
+      expect(discard.title).toBe('Discard');
+      fireEvent.click(accept);
+      fireEvent.click(discard);
+      expect(commands()).toEqual([
+        {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: WEBVIEW_ACTIONS.accept.command,
+          change: { turn: 'msg_1', path: 'src/a.ts' },
+        },
+        {
+          type: 'command',
+          sessionID: 'ses_a',
+          command: WEBVIEW_ACTIONS.discard.command,
+          change: { turn: 'msg_1', path: 'src/a.ts' },
+        },
+      ]);
+    });
+
+    it('0 files: no buttons; 1,000 files: one pair per row shown', async () => {
+      await show(MESSAGES(turn([])));
+      expect(byID('chat.change-accept')).toEqual([]);
+      stop?.();
+      const files = Array.from({ length: 1000 }, (_, index) => row(`f${String(index)}.ts`));
+      await show(MESSAGES(turn(files)));
+      expect(byID('chat.change-accept')).toHaveLength(SHOWN_CHANGES);
+      expect(byID('chat.change-discard')).toHaveLength(SHOWN_CHANGES);
+    });
+
+    it('a running turn: neither button', async () => {
+      await show(MESSAGES(turn([row('src/a.ts')], { running: true })));
+      expect(byID('chat.change-accept')).toEqual([]);
+      expect(byID('chat.change-discard')).toEqual([]);
+    });
+
+    it('accepted: Accept disabled; discarded: no Accept, Discard disabled; binary or no "before" side: Discard says to use Revert; nothing is sent', async () => {
+      await show(
+        MESSAGES(
+          turn([
+            row('a.ts', { state: 'accepted' }),
+            row('b.ts', { state: 'discarded' }),
+            row('c.png', { binary: true, added: 0, removed: 0 }),
+            row('d.ts', { noBefore: true }),
+          ]),
+        ),
+      );
+      const accepts = byID('chat.change-accept');
+      const discards = byID('chat.change-discard');
+      expect(accepts).toHaveLength(3);
+      expect(accepts[0]?.dataset.ocState).toBe('accepted');
+      expect(accepts[0]?.getAttribute('aria-disabled')).toBe('true');
+      expect(accepts[0]?.title).toBe('Accepted');
+      expect(discards.map((button) => button.dataset.ocState)).toEqual([
+        undefined,
+        'discarded',
+        'use-revert',
+        'use-revert',
+      ]);
+      expect(discards.map((button) => button.title)).toEqual([
+        'Discard',
+        'Discarded',
+        'Use Revert to before this message',
+        'Use Revert to before this message',
+      ]);
+      fireEvent.click(accepts[0] as HTMLElement);
+      for (const button of discards.slice(1)) fireEvent.click(button);
+      expect(commands()).toEqual([]);
+    });
+
+    it('while the session works: Discard disabled, "Stop the agent first to discard."; Accept still works', async () => {
+      stop = start(api, root);
+      const init = initOf(MESSAGES(turn([row('a.ts')]))) as HostMessage & {
+        session: Record<string, unknown>;
+      };
+      await host({ ...init, session: { ...init.session, busy: true } } as HostMessage);
+      const [discard] = byID('chat.change-discard');
+      expect(discard?.dataset.ocState).toBe('busy');
+      expect(discard?.title).toBe('Stop the agent first to discard.');
+      fireEvent.click(discard as HTMLElement);
+      fireEvent.click(byID('chat.change-accept')[0] as HTMLElement);
+      expect(commands().map((message) => message.command)).toEqual([
+        WEBVIEW_ACTIONS.accept.command,
+      ]);
+    });
+
+    it('without the texts of its host (no Accept and Discard there): no buttons', async () => {
+      stop = start(api, root);
+      const init = initOf(MESSAGES(turn([row('a.ts')]))) as HostMessage & {
+        strings: ReturnType<typeof strings>;
+      };
+      const changes = { ...init.strings.changes };
+      delete changes.accept;
+      delete changes.discard;
+      await host({ ...init, strings: { ...init.strings, changes } } as HostMessage);
+      expect(byID('chat.change-accept')).toEqual([]);
+      expect(byID('chat.change-discard')).toEqual([]);
+    });
+
+    it('from the Command Palette: the focused row; a disabled one or none sends nothing', async () => {
+      await show(MESSAGES(turn([row('a.ts'), row('b.ts', { state: 'discarded' })])));
+      const run = (action: 'accept' | 'discard') =>
+        host({ type: 'run', protocol: PROTOCOL, action });
+      document.body.focus();
+      await run('accept');
+      await run('discard');
+      expect(commands()).toEqual([]);
+      toggle(/^a\.ts, modified/).focus();
+      await run('accept');
+      await run('discard');
+      toggle(/^b\.ts, modified/).focus();
+      await run('accept');
+      await run('discard');
+      expect(commands().map((message) => [message.command, message.change?.path])).toEqual([
+        [WEBVIEW_ACTIONS.accept.command, 'a.ts'],
+        [WEBVIEW_ACTIONS.discard.command, 'a.ts'],
+      ]);
+    });
+
+    it('in German: "Annehmen" and "Verwerfen"', async () => {
+      await show(MESSAGES(turn([row('src/a.ts')])), 'de');
+      expect(screen.getByRole('button', { name: 'Annehmen' })).toBeDefined();
+      expect(screen.getByRole('button', { name: 'Verwerfen' })).toBeDefined();
+    });
+  });
 });
 
 describe('diffLines: a unified diff, leniently', () => {

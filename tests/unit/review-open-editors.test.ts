@@ -308,6 +308,25 @@ describe('documents without unsaved changes (FR-CHG-06, AC-1)', () => {
     expect(host.warnings).toEqual([]);
     expect(host.reverted).toEqual([]);
   });
+
+  it("the extension's own Discard (SPEC-CHG-05, #233): an edit, its save, then the watcher's event: no warning", async () => {
+    const [path = ''] = open(['a.ts'], false);
+    await settle();
+    // The agent changed the file; a step names it.
+    host.touch(path);
+    step(['a.ts']);
+    await settle();
+    // Discard: one WorkspaceEdit (unsaved for a moment), saved at once, then the watcher reports it.
+    host.set(path, true);
+    host.save(path);
+    host.touch(path);
+    await settle();
+    // A file Discard creates or deletes has no document with unsaved changes either.
+    host.touch('/ws/gone.ts');
+    await settle(AGENT_GRACE_MS);
+    expect(host.warnings).toEqual([]);
+    expect(host.reverted).toEqual([]);
+  });
 });
 
 describe('a document with unsaved changes (FR-CHG-07, AC-2)', () => {

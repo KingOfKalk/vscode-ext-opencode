@@ -1652,10 +1652,22 @@ export const CHANGES: Step[] = [
  */
 export const CHANGES_OPEN: Step[] = [
   send(
-    'a text change, a binary file, one without its content before the change',
+    'a text change, a binary file, one without its content before the change, an accepted and a discarded one',
     init({
       messages: changesTurn([
         changedFile('src/build/config.ts'),
+        changedFile('src/build/new-step.ts', {
+          kind: 'added',
+          added: 24,
+          removed: 0,
+          state: 'accepted',
+        }),
+        changedFile('src/build/old-step.ts', {
+          kind: 'deleted',
+          added: 0,
+          removed: 12,
+          state: 'discarded',
+        }),
         changedFile('media/logo.png', {
           kind: 'added',
           added: 0,

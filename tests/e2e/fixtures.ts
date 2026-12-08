@@ -3655,6 +3655,30 @@ const changes: Fixture = {
         await expect(buttons.nth(1)).not.toHaveAttribute('aria-disabled');
       },
     },
+    {
+      label:
+        'Accept and Discard beside each row: Accept off once accepted and gone once discarded, Discard off for a discarded file (SPEC-CHG-05, issue 233)',
+      message: init({ messages: changesTurn(CHANGED_FILES) }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.change-discard"]')).toHaveCount(5);
+        await expect(page.locator('[data-oc-id="chat.change-accept"]')).toHaveCount(4);
+        await expect(
+          page.locator('[data-oc-id="chat.change-accept"][data-oc-state="accepted"]'),
+        ).toHaveAttribute('aria-disabled', 'true');
+        await expect(
+          page.locator('[data-oc-id="chat.change-discard"][data-oc-state="discarded"]'),
+        ).toHaveAttribute('aria-disabled', 'true');
+      },
+    },
+    {
+      label: 'the agent works: Discard off on every row not yet discarded',
+      message: init({ messages: changesTurn(CHANGED_FILES), session: session(WORKING) }),
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.change-discard"][data-oc-state="busy"]'),
+        ).toHaveCount(4);
+      },
+    },
   ],
 };
 

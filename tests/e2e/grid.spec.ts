@@ -140,8 +140,8 @@ const PLACES: Place[] = [
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
   { id: 'chat.metrics-details', left: { box: 'text' }, right: { box: 'text' } },
   // The changed files under an answer (#228): the block and its diffs boxes on the text column, a
-  // row's content on it as a tool row's; Open diff (issue 232) at the end of the row, as a tool
-  // row's file link.
+  // row's content on it as a tool row's; Discard (issue 233), the last of the row's buttons, at
+  // the end of the row, as a tool row's file link.
   ...['chat.changes', 'chat.diff'].map((id): Place => ({
     id,
     left: { box: 'text' },
@@ -149,7 +149,7 @@ const PLACES: Place[] = [
   })),
   { id: 'chat.change-line', left: { box: 'text' }, right: { box: 'text' } },
   { id: 'chat.change-toggle', left: { content: 'text' } },
-  { id: 'chat.change-open-diff', right: { box: 'text' } },
+  { id: 'chat.change-discard', right: { box: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -680,7 +680,7 @@ const CASES: Case[] = [
     'chat.changes',
     'chat.change-line',
     'chat.change-toggle',
-    'chat.change-open-diff',
+    'chat.change-discard',
     'chat.diff',
   ]),
   {

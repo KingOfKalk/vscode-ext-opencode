@@ -177,6 +177,11 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * `binaryNoDiff` and `noBefore` of `ChangesStrings`. The host checks a change and a turn as it
  * checks a `diffQuery` (`hasChange`, and a turn of an answer the chat editor shows). Saved state is
  * unchanged.
+ * Still 4 with Accept and Discard per file (#233, unreleased 4): the actions `accept` and `discard`
+ * (argument `change`) and their run actions, `ViewTurnChanges.running`, and the strings `accept`,
+ * `discard`, `useRevert` and `stopToDiscard` of `ChangesStrings`. All of them are optional or new:
+ * a webview shows the buttons only where its host sent the strings, and an older webview ignores
+ * `running`. The host checks the change as for Open diff (`hasChange`). Saved state is unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -715,6 +720,17 @@ export interface ChangesStrings {
   binaryNoDiff: string;
   /** "The content before this change is not available.": the tooltip of a disabled Open diff (`noBefore`). */
   noBefore: string;
+  /** "Accept": the change is reviewed and kept (`opencode.review.accept`, SPEC-CHG-05, FR-CHG-03). */
+  accept?: string;
+  /** "Discard": the change is taken back out of its file (`opencode.review.discard`, SPEC-CHG-05). */
+  discard?: string;
+  /**
+   * "Use Revert to before this message": the tooltip of a disabled Discard (a binary change, one
+   * without its content before the change; decision 10 of #16).
+   */
+  useRevert?: string;
+  /** "Stop the agent first to discard.": the tooltip of Discard while the session or a subagent works. */
+  stopToDiscard?: string;
 }
 
 /** The texts of the revert (SPEC-CHG-07, FR-CHG-04, -05, -20). */
@@ -1708,6 +1724,8 @@ export interface ViewTurnChanges {
    * message IDs ascend), so the block is shown dimmed until the revert is undone or committed.
    */
   reverted?: true;
+  /** The turn still runs: its rows offer no Accept or Discard yet (SPEC-CHG-05). */
+  running?: true;
 }
 
 /** A turn lists at most this many changed files in a message; `moreChanges` counts the rest. */
@@ -1862,7 +1880,9 @@ export type WebviewRunAction =
   | 'toggleWhole'
   | 'revealChange'
   | 'openDiff'
-  | 'openAll';
+  | 'openAll'
+  | 'accept'
+  | 'discard';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -2496,6 +2516,30 @@ export const WEBVIEW_ACTIONS = {
     needsSession: true,
     arg: 'turn',
     run: 'openAll',
+  },
+  /**
+   * Accept of a change row (SPEC-CHG-05, FR-CHG-03): the change goes along; the host sets the state
+   * only for a change its review manager lists, in a turn that ended. From the Command Palette: the
+   * focused row.
+   */
+  accept: {
+    command: COMMANDS.reviewAccept,
+    elements: ['chat.change-accept'],
+    needsSession: true,
+    arg: 'change',
+    run: 'accept',
+  },
+  /**
+   * Discard of a change row (SPEC-CHG-05, FR-CHG-03): the change goes along; the host takes it out of
+   * the file only for a change its review manager lists, while the session is idle. From the
+   * Command Palette: the focused row.
+   */
+  discard: {
+    command: COMMANDS.reviewDiscard,
+    elements: ['chat.change-discard'],
+    needsSession: true,
+    arg: 'change',
+    run: 'discard',
   },
   /** Pins the history to the newest content again (FR-CHAT-22). */
   jumpToLatest: {

@@ -330,6 +330,17 @@ export interface ChatEditorDeps {
    * editor, a turn's changes in the multi-file diff editor. Without it the commands do nothing.
    */
   diffs?: DiffOpening;
+  /**
+   * Accept and Discard per file (SPEC-CHG-05, #233; review/discard.ts). Without it the rows show
+   * neither button and the commands do nothing.
+   */
+  reviewActions?: ChangeReview;
+}
+
+/** What the chat editors need for Accept and Discard (`ReviewActions` has both; #233). */
+export interface ChangeReview {
+  accept(sessionID: string, changes: readonly { turn: string; path: string }[]): Promise<void>;
+  discard(sessionID: string, changes: readonly { turn: string; path: string }[]): Promise<void>;
 }
 
 /** What the chat editors need for Open diff and Open all (`DiffOpener` has both; #232). */
@@ -650,6 +661,17 @@ export class ChatEditors implements vscode.Disposable {
       vscode.commands.registerCommand(
         COMMANDS.reviewOpenAll,
         (sessionID?: unknown, args?: unknown) => this.openAll(sessionID, args),
+      ),
+      // SPEC-CHG-05 (#233): the change `{turn, path}` of a session, else the focused row of the
+      // active chat editor. What is accepted or discarded, review/discard.ts decides: only a change
+      // the review manager lists.
+      vscode.commands.registerCommand(
+        COMMANDS.reviewAccept,
+        (sessionID?: unknown, args?: unknown) => this.review('accept', sessionID, args),
+      ),
+      vscode.commands.registerCommand(
+        COMMANDS.reviewDiscard,
+        (sessionID?: unknown, args?: unknown) => this.review('discard', sessionID, args),
       ),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
@@ -1488,6 +1510,36 @@ export class ChatEditors implements vscode.Disposable {
     }
     const chat = this.panels.get(sessionID);
     await diffs.openDiff(sessionID, turn, path, chat ? this.fileColumn(chat) : undefined);
+  }
+
+  /**
+   * SPEC-CHG-05, FR-CHG-03: Accept or Discard of the change `{turn, path}` of a session (any caller:
+   * review/discard.ts acts only on a change the review manager lists); without them, the change
+   * row that has the focus in the active chat editor posts it.
+   */
+  private async review(
+    action: 'accept' | 'discard',
+    sessionID: unknown,
+    args: unknown,
+  ): Promise<void> {
+    const turn = isRecord(args) ? args.turn : undefined;
+    const path = isRecord(args) ? args.path : undefined;
+    if (turn === undefined && path === undefined) {
+      this.run(action, sessionID, undefined);
+      return;
+    }
+    const { reviewActions } = this.deps;
+    if (
+      !reviewActions ||
+      typeof sessionID !== 'string' ||
+      !isId(turn) ||
+      typeof path !== 'string' ||
+      path === '' ||
+      path.length > MAX_PATH_LENGTH
+    ) {
+      return;
+    }
+    await reviewActions[action](sessionID, [{ turn, path }]);
   }
 
   /** SPEC-CHG-04, FR-CHG-11: Open all of the turn `{turn}`; without it, the focused block's. */
@@ -2754,6 +2806,15 @@ export class ChatEditors implements vscode.Disposable {
     // The queries of the page before wait no more (#249): its rows are gone.
     chat.diffsWaiting.clear();
     const { mentions, revert, ...rest } = chatStrings(t);
+    // Without Accept and Discard the rows show neither button (SPEC-CHG-05, #233).
+    if (!this.deps.reviewActions && rest.changes) {
+      const changes = { ...rest.changes };
+      delete changes.accept;
+      delete changes.discard;
+      delete changes.useRevert;
+      delete changes.stopToDiscard;
+      rest.changes = changes;
+    }
     // Without the revert the webview shows no revert button and no banner (SPEC-CHG-07).
     const strings = this.deps.revert && revert ? { ...rest, revert } : rest;
     chat.post({

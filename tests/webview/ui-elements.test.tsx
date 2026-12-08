@@ -767,6 +767,16 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // One still on its way.
   expand(CHANGE('f4.ts')),
   ...CHANGES_NOTES.map((messages) => init({ messages })),
+  // Discard off while the agent works (SPEC-CHG-05, #233).
+  init({
+    messages: [
+      { id: 'msg_ch11', role: 'user', text: 'Again.' },
+      assistant('msg_ch12', {
+        changes: { turn: 'msg_ch11', state: 'ready', files: [change('e.ts')] },
+      }),
+    ],
+    session: session({ busy: true }),
+  }),
   // The diffs in the rows of tool calls (#234): an expanded patch call lists its files, one of them
   // open on its diff; a write row links to the answer's list.
   init({ messages: TOOL_DIFFS }),

@@ -12,7 +12,10 @@
 // VS Code's diff editor and its multi-file diff editor, through the host
 // (`opencode.review.openDiff`, `opencode.review.openAll`). Open diff is disabled (`aria-disabled`,
 // with a tooltip that says why) for a binary change and one whose content before the change the
-// host cannot rebuild (`noBefore`).
+// host cannot rebuild (`noBefore`). Accept and Discard follow it once the turn has ended (SPEC-CHG-05,
+// issue 233), through the host (`opencode.review.accept`, `opencode.review.discard`): Discard is
+// disabled for a discarded change, one Revert must restore (binary, `noBefore`) and while the session
+// or a subagent works.
 import {
   type ChangesStrings,
   SHOWN_CHANGES,
@@ -102,6 +105,85 @@ export function OpenDiffButton({
 }
 
 /**
+ * Why Discard of a change is disabled, if it is (SPEC-CHG-05): it is discarded; a binary change or
+ * one without its content before the change (decision 10 of #16: Revert does it); the session or a
+ * subagent works.
+ */
+export function discardBlock(
+  change: ViewChange,
+  busy: boolean,
+): 'discarded' | 'use-revert' | 'busy' | undefined {
+  if (change.state === 'discarded') return 'discarded';
+  if (change.binary === true || change.noBefore === true) return 'use-revert';
+  if (busy) return 'busy';
+  return undefined;
+}
+
+/**
+ * Accept and Discard of a change row (SPEC-CHG-05, FR-CHG-03, issue 233): icon buttons beside the
+ * row, after Open diff, once the turn has ended and only where the host sent their texts. Accept is
+ * disabled once accepted and gone once discarded; Discard disabled, with a tooltip that says why
+ * (`discardBlock`). Disabled, they keep the focus.
+ */
+export function ReviewButtons({
+  change,
+  turn,
+  running,
+  context,
+}: {
+  change: ViewChange;
+  turn: string;
+  running: boolean;
+  context: PartsContext;
+}) {
+  const strings = context.strings.changes;
+  if (!strings?.accept || !strings.discard || running) return null;
+  const accepted = change.state === 'accepted';
+  const blocked = discardBlock(change, context.treeBusy);
+  const discardTip =
+    blocked === 'discarded'
+      ? strings.states.discarded
+      : blocked === 'use-revert'
+        ? (strings.useRevert ?? strings.discard)
+        : blocked === 'busy'
+          ? (strings.stopToDiscard ?? strings.discard)
+          : strings.discard;
+  const ref = { turn, path: change.path };
+  return (
+    <>
+      {change.state !== 'discarded' && (
+        <button
+          {...elementProps('chat.change-accept', accepted ? 'accepted' : undefined)}
+          class="oc-icon-button oc-change-action"
+          type="button"
+          aria-label={strings.accept}
+          title={accepted ? strings.states.accepted : strings.accept}
+          aria-disabled={accepted ? 'true' : undefined}
+          onClick={() => {
+            if (!accepted) context.command(WEBVIEW_ACTIONS.accept, { change: ref });
+          }}
+        >
+          <Codicon id="chat.change-accept-icon" name="check" />
+        </button>
+      )}
+      <button
+        {...elementProps('chat.change-discard', blocked)}
+        class="oc-icon-button oc-change-action"
+        type="button"
+        aria-label={strings.discard}
+        title={discardTip}
+        aria-disabled={blocked === undefined ? undefined : 'true'}
+        onClick={() => {
+          if (blocked === undefined) context.command(WEBVIEW_ACTIONS.discard, { change: ref });
+        }}
+      >
+        <Codicon id="chat.change-discard-icon" name="discard" />
+      </button>
+    </>
+  );
+}
+
+/**
  * A row opens into a diff: a text change. Not a binary file, one past the size limit or a deleted
  * one (FR-CHG-18): those show their kind and size instead.
  */
@@ -142,11 +224,13 @@ function ChangeRow({
   change,
   turn,
   messageID,
+  running,
   context,
 }: {
   change: ViewChange;
   turn: string;
   messageID: string;
+  running: boolean;
   context: PartsContext;
 }) {
   const strings = context.strings.changes;
@@ -267,6 +351,7 @@ function ChangeRow({
           </div>
         )}
         <OpenDiffButton change={change} turn={turn} context={context} />
+        <ReviewButtons change={change} turn={turn} running={running} context={context} />
       </div>
       {open && (
         <DiffPanel
@@ -365,6 +450,7 @@ export function ChangesBlock({
               change={change}
               turn={changes.turn}
               messageID={messageID}
+              running={changes.running === true}
               context={context}
             />
           ))}
