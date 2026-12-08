@@ -3,8 +3,11 @@
  * block sits below the answer's status row, on its column: a heading, then one row per file like a
  * tool call's row (chevron, the path, then kind, size, +a −r and state at the right end). A long
  * path gives way in its folder first, so the file's name stays. An open row shows its diff in a box
- * below it: the line numbers of both sides, a +/− glyph and VS Code's diff colours; it scrolls on
- * its own past about 25 lines and to the side for long lines.
+ * one empty line below it, roomy like VS Code's diff editor (issue 264): a bar of at least a row's
+ * height with its buttons (an icon and a text) at the right, then the lines in the editor's font
+ * size and line height with half a line of space above and below, the line numbers of both sides in
+ * a gutter of five digits, a +/− glyph and VS Code's diff colours, a hunk header as a light band
+ * across the box; it scrolls on its own past 25 lines and to the side for long lines.
  */
 
 .oc-changes {
@@ -107,20 +110,38 @@
   content: '·' / '';
 }
 
-/* The diff of an open row: a box on the text column, under the row. */
+/* The diff of an open row: a box on the text column, one empty line under the row. */
 .oc-diff {
   min-width: 0;
-  margin: var(--oc-inner-gap) 0 0;
+  margin: var(--oc-block-gap) 0 0;
   overflow: hidden;
   border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
   border-radius: var(--oc-radius);
 }
 
+/* The toolbar of the box: a row high at least, the buttons at the right (Open diff joins them). */
 .oc-diff-bar {
   display: flex;
+  gap: var(--oc-control-gap);
+  align-items: center;
   justify-content: flex-end;
-  padding: 0 var(--oc-box-padding-in-border);
+  min-height: var(--oc-row-height);
+  padding: var(--oc-control-gap) var(--oc-box-padding-in-border);
   border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder, transparent));
+}
+
+/*
+ * A button of the bar: a toolbar button (`oc-icon-button`: hover background, focus ring) with its
+ * icon and its text. The icon's side bearing is part of the left padding, as on other buttons.
+ */
+.oc-diff-toggle {
+  gap: var(--oc-control-gap);
+  min-height: var(--oc-row-height);
+  padding: var(--oc-control-padding-block) var(--oc-control-gap);
+  padding-left: calc(var(--oc-control-gap) - var(--oc-icon-bearing));
+  font-family: var(--oc-font-family);
+  font-size: var(--oc-font-size);
+  line-height: var(--oc-line-height);
 }
 
 .oc-diff-note {
@@ -131,10 +152,14 @@
 }
 
 .oc-diff-lines {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
   max-height: var(--oc-diff-max-height);
+  padding: var(--oc-inner-gap) 0;
   overflow: auto;
   font-family: var(--oc-font-mono);
-  font-size: var(--oc-font-size-mono-small);
+  font-size: var(--oc-font-size-mono);
+  line-height: var(--oc-diff-line-height);
 
   &:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
@@ -142,11 +167,12 @@
   }
 }
 
-/* A line as wide as the longest, so its colour reaches across when the box scrolls to the side. */
+/*
+ * Every line is as wide as the longest (the one column of the grid of the lines), so the colour of a
+ * change and the band of a hunk header reach across when the box scrolls to the side.
+ */
 .oc-diff-line {
   display: flex;
-  width: max-content;
-  min-width: 100%;
 
   &[data-oc-state='added'] {
     background: var(--vscode-diffEditor-insertedTextBackground);
@@ -176,7 +202,7 @@
 
 .oc-diff-number {
   min-width: var(--oc-diff-number-width);
-  padding: 0 var(--oc-control-gap);
+  padding: 0 var(--oc-inner-gap);
 }
 
 .oc-diff-glyph {
@@ -205,4 +231,25 @@
   padding: 0 var(--oc-box-padding-in-border);
   color: var(--vscode-descriptionForeground);
   white-space: pre;
+}
+
+/*
+ * A hunk header: a light band across the whole box (the line is as wide as the longest, so the band
+ * also reaches across when the box scrolls to the side), flush with the top of the box when it is
+ * the first line, half a line of space below it. The colour is that of the unchanged regions of
+ * VS Code's diff editor; in high contrast it equals the page, so a contrast border outlines it.
+ */
+.oc-diff-line[data-oc-state='hunk'] {
+  margin: var(--oc-inner-gap) 0;
+  background: var(
+    --vscode-diffEditor-unchangedRegionBackground,
+    var(--vscode-textBlockQuote-background)
+  );
+  box-shadow:
+    inset 0 var(--oc-line) 0 var(--vscode-contrastBorder, transparent),
+    inset 0 calc(-1 * var(--oc-line)) 0 var(--vscode-contrastBorder, transparent);
+
+  &:first-child {
+    margin-top: calc(-1 * var(--oc-inner-gap));
+  }
 }

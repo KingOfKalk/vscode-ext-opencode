@@ -1,12 +1,13 @@
 // The diff of one changed file under an answer (SPEC-CHG-03, FR-CHG-08, -09; issue 228): the git patch
 // the host sent (`diff`, cut at 5,000 lines or 1 MiB), as lines with the numbers of both sides, a
 // +/− glyph and the change's colours of VS Code's diff editor. A screen reader hears "added line
-// 12" and the text. The button above it switches between the compact diff and the whole file
-// (`opencode.review.toggleWhole`, FR-UI-01). The patch is the file's content: untrusted text, its
+// 12" and the text. The bar above it holds a toolbar button, an icon and its text, that switches
+// between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264). The patch is the file's content: untrusted text, its
 // hidden characters shown as escapes (issue 138), never markup.
 import { useEffect, useMemo } from 'preact/hooks';
 import { type ChangesStrings, type DiffView, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { domId } from './blocks';
+import { Codicon } from './codicon';
 import { type ElementState, elementProps } from './elements';
 import * as fmt from './format';
 import { Visible, visibleText } from './permission';
@@ -185,11 +186,12 @@ export function DiffPanel({
       <div {...elementProps('chat.diff-bar')} class="oc-diff-bar">
         <button
           {...elementProps('chat.diff-whole-toggle')}
-          class="oc-link-button"
+          class="oc-icon-button oc-diff-toggle"
           type="button"
           data-block={block}
           onClick={() => context.command(WEBVIEW_ACTIONS.toggleWhole, { block })}
         >
+          <Codicon id="chat.diff-toggle-icon" name={whole ? 'fold' : 'unfold'} />
           {whole ? strings.compact : strings.wholeFile}
         </button>
       </div>
