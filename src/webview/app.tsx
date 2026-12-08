@@ -985,8 +985,12 @@ function run(
       if (block !== undefined) state.showAllOf(block);
       return;
     // SPEC-CHG-03 (issue 228): the diff of the change row named or focused.
+    // Issue 270: its button stays where it is on the screen while the box changes size.
     case 'toggleWhole':
-      if (block?.includes('/change/') === true) state.toggleWhole(block);
+      if (block?.includes('/change/') === true) {
+        controls.hold(block);
+        state.toggleWhole(block);
+      }
       return;
     case 'jumpToLatest':
       controls.jump();
@@ -1109,7 +1113,7 @@ export function start(
   const state = new ChatState(restoredState(api.getState()));
   const sources = (options.sources ?? completionSources)(state, api);
   const controls: Props['controls'] = {
-    current: { jump: () => undefined, anchor: () => undefined },
+    current: { jump: () => undefined, anchor: () => undefined, hold: () => undefined },
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
