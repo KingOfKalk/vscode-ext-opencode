@@ -24,7 +24,8 @@
 //   failed is one step).
 // - Only documents of files inside a workspace folder by their real path: a file outside, or a
 //   symbolic link out of the folders, is ignored. A file open by two paths (a link) warns for each.
-// - One notification per document at a time: events while one is pending add none. Events of one
+// - One notification in charge per document: events of the same write while one is pending add none;
+//   a newer write (a later step) shows another, and the older one, still on screen, is superseded. Events of one
 //   burst (debounced by `BURST_MS`, at most `BURST_MAX_MS`) are notified together.
 // - The watch set of OpenCode: the open documents whose files a session's steps changed, at most
 //   `MAX_WATCHED` (those with unsaved changes first). A file leaves it when its document closes or
@@ -85,11 +86,13 @@ export interface DocumentChange extends OpenDocument {
 /**
  * What a revert did. `reverted`: the document has its file's text; `notActive`: it could not be
  * made the active editor and tab, so the command did not run; `changed`: its version is not the
- * one given, so nothing ran; `failed`: it is not open, or still has unsaved changes. `others`: the
- * documents (paths) that lost their unsaved changes while the command ran.
+ * one given, so nothing ran; `failed`: it is not open; `stillDirty`: the command ran and it still
+ * has unsaved changes (the renderer reverted something else, or nothing; #250, N3). `others`: the
+ * documents (paths) that lost their unsaved changes while the command ran (not those the user
+ * saved meanwhile, #250, N1).
  */
 export interface RevertResult {
-  outcome: 'reverted' | 'notActive' | 'changed' | 'failed';
+  outcome: 'reverted' | 'notActive' | 'changed' | 'failed' | 'stillDirty';
   others: readonly string[];
 }
 
@@ -203,6 +206,8 @@ interface Pending {
   stale: boolean;
   /** The document's version when the notification came. */
   version: number | undefined;
+  /** A newer notification for the document came; this one is on screen, but no longer in charge. */
+  superseded?: boolean;
 }
 
 /** A folder's Git root, and whether there was none, to look again after `ROOT_RETRY_MS`. */
@@ -474,7 +479,8 @@ export class OpenEditorGuard {
 
   private candidate(doc: Doc, at: number): void {
     if (this.disposed || !doc.dirty || this.docs.get(doc.key) !== doc) return;
-    if (this.pending.has(doc.key)) return;
+    // A notification still pending does not stop this: a newer write (a later step) warns again,
+    // the same write does not (`consumed`, #250 N2).
     // The user's own save, reported after the user typed on.
     if (doc.savedAt !== undefined && at - doc.savedAt < SAVE_QUIET_MS) return;
     // A document whose file was not there when it opened: the file may be there now.
@@ -500,11 +506,12 @@ export class OpenEditorGuard {
             const real = inside(root, file);
             if (real === undefined) continue;
             const key = this.keyOf(real);
-            // The same step again (ended, then failed on Stop): the same write.
-            if (this.stamps.get(key)?.step !== step) {
-              this.stamps.delete(key);
-              this.stamps.set(key, { at, seq: ++this.seq, step });
-            }
+            // The same step again (ended, then failed on Stop): the same write, so the same
+            // sequence number; its time is refreshed, as events of the write may come late.
+            const previous = this.stamps.get(key);
+            const seq = previous?.step === step ? previous.seq : ++this.seq;
+            this.stamps.delete(key);
+            this.stamps.set(key, { at, seq, step });
             const known = this.agentFiles.get(key);
             this.agentFiles.delete(key);
             this.agentFiles.set(key, {
@@ -619,7 +626,7 @@ export class OpenEditorGuard {
     this.burst = undefined;
     if (this.disposed) return;
     const docs = [...this.ready.values()].filter(
-      (doc) => doc.dirty && this.docs.get(doc.key) === doc && !this.pending.has(doc.key),
+      (doc) => doc.dirty && this.docs.get(doc.key) === doc,
     );
     this.ready.clear();
     if (docs.length === 0) return;
@@ -631,6 +638,10 @@ export class OpenEditorGuard {
         stale: false,
         version: this.deps.host.version(doc.path),
       };
+      // An older notification of the document stays on screen (VS Code cannot close it), but the
+      // new one is in charge: the older one's Compare no longer brings it back (#250, N2).
+      const older = this.pending.get(doc.key);
+      if (older) older.superseded = true;
       this.pending.set(doc.key, entry);
       return entry;
     });
@@ -646,7 +657,7 @@ export class OpenEditorGuard {
 
   /** Whether a notification's document still has the unsaved changes it was about. */
   private live(entry: Pending): boolean {
-    return !entry.stale && this.docs.get(entry.key)?.dirty === true;
+    return !entry.stale && entry.superseded !== true && this.docs.get(entry.key)?.dirty === true;
   }
 
   private release(entry: Pending): void {
@@ -877,12 +888,38 @@ export class OpenEditorGuard {
         );
       } else {
         failed++;
-        host.info(
-          t(
-            'Could not load OpenCode’s version of {0}; your unsaved changes were kept.',
-            entry.name,
-          ),
-        );
+        // The command ran and the document still has its changes: the next ones may hit the same
+        // wrong target, so the group stops (#250, N3). When other documents lost theirs, the
+        // message below names that. `failed` is "not open": the next documents are unaffected.
+        const ranStillDirty = result.outcome === 'stillDirty';
+        if (ranStillDirty && rest > 0 && result.others.length === 0) {
+          stop = true;
+          host.info(
+            plural(
+              rest,
+              {
+                one: t(
+                  'Could not load OpenCode’s version of {0}; the other {1} file keeps your unsaved changes too.',
+                  entry.name,
+                  rest,
+                ),
+                other: t(
+                  'Could not load OpenCode’s version of {0}; the other {1} files keep your unsaved changes too.',
+                  entry.name,
+                  rest,
+                ),
+              },
+              this.deps.language ?? 'en',
+            ),
+          );
+        } else {
+          host.info(
+            t(
+              'Could not load OpenCode’s version of {0}; your unsaved changes were kept.',
+              entry.name,
+            ),
+          );
+        }
       }
       if (!stop && result.others.length > 0 && rest > 0) {
         stop = true;

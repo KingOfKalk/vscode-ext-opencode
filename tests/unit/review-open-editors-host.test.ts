@@ -278,16 +278,78 @@ describe('revert: only the document the user chose (review 1, blocker 1)', () =>
     expect(reverts()).toBe(0);
   });
 
-  it('(b) the renderer reverted another document instead: failed, and that one is named', async () => {
+  it('(b) the renderer reverted another document instead: still dirty, and that one is named', async () => {
     const target = doc('/ws/target.ts', true, 2);
     const other = doc('/ws/other.ts', true, 1);
     state.onRevert = () => {
       other.isDirty = false;
     };
     expect(await host.revert(target.uri.fsPath, 1)).toEqual({
-      outcome: 'failed',
+      outcome: 'stillDirty',
       others: ['/ws/other.ts'],
     });
+  });
+
+  it('N3: the command ran and the target is still dirty: stillDirty, not failed (failed is: not open)', async () => {
+    const target = doc('/ws/target.ts', true, 1);
+    state.onRevert = () => undefined;
+    expect(await host.revert(target.uri.fsPath, 1)).toEqual({ outcome: 'stillDirty', others: [] });
+    expect(reverts()).toBe(1);
+    expect(await host.revert('/ws/gone.ts', 1)).toEqual({ outcome: 'failed', others: [] });
+  });
+
+  it('N1: another document saved while the command ran is not named (0, 1, 30, 1,000 saved)', async () => {
+    for (const saved of [0, 1, 30, 1_000]) {
+      state.docs = [];
+      state.groups = [];
+      const target = doc('/ws/target.ts', true, 1);
+      const others = Array.from({ length: saved }, (_, i) => doc(`/ws/s${String(i)}.ts`, true));
+      state.onRevert = () => {
+        target.isDirty = false;
+        for (const other of others) {
+          other.isDirty = false;
+          state.saved.fire(other);
+        }
+      };
+      expect(await host.revert(target.uri.fsPath, 1), `${String(saved)} saved`).toEqual({
+        outcome: 'reverted',
+        others: [],
+      });
+    }
+  });
+
+  it('N1: one saved and one reverted during the command: only the reverted one is named', async () => {
+    const target = doc('/ws/target.ts', true, 1);
+    const saved = doc('/ws/saved.ts', true);
+    const lost = doc('/ws/lost.ts', true);
+    state.onRevert = () => {
+      target.isDirty = false;
+      saved.isDirty = false;
+      state.saved.fire(saved);
+      lost.isDirty = false;
+    };
+    expect(await host.revert(target.uri.fsPath, 1)).toEqual({
+      outcome: 'reverted',
+      others: ['/ws/lost.ts'],
+    });
+  });
+
+  it('N1: a save before the command changes nothing; the listener ends with the call', async () => {
+    const target = doc('/ws/target.ts', true, 1);
+    const other = doc('/ws/other.ts', true);
+    state.saved.fire(other);
+    expect(await host.revert(target.uri.fsPath, 1)).toEqual({ outcome: 'reverted', others: [] });
+    expect(state.saved.listeners.size).toBe(0);
+    target.isDirty = true;
+    state.onRevert = () => {
+      target.isDirty = false;
+      other.isDirty = false;
+    };
+    expect(await host.revert(target.uri.fsPath, 1)).toEqual({
+      outcome: 'reverted',
+      others: ['/ws/other.ts'],
+    });
+    expect(state.saved.listeners.size).toBe(0);
   });
 
   it('(b) 30 others reverted with it (an Open Editors selection): all 30 named, an untitled one by its name', async () => {
