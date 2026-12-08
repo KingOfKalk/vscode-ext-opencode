@@ -162,12 +162,15 @@
   --oc-gutter-min-width: 2ch;
 
   /*
-   * A diff under an answer (SPEC-CHG-03, #228): each line number at least four digits wide, the
-   * +/− glyph one column; it shows at most about 25 lines before it scrolls.
+   * A diff under an answer (SPEC-CHG-03, issue 228, 264), roomy like VS Code's diff editor: each
+   * line number at least five digits wide, the +/− glyph one column; a line as high as the
+   * editor's (about 20px at its default size, at least 1.4 times the font size); at most 25 of
+   * them before it scrolls.
    */
-  --oc-diff-number-width: 4ch;
+  --oc-diff-number-width: 5ch;
   --oc-diff-glyph-width: 2ch;
-  --oc-diff-max-height: 25lh;
+  --oc-diff-line-height: max(20px, calc(1.4 * var(--oc-font-size-mono)));
+  --oc-diff-max-height: calc(25 * var(--oc-diff-line-height));
 
   /* Fonts: the UI font for text, the editor font for code. */
   --oc-font-family: var(--vscode-font-family);

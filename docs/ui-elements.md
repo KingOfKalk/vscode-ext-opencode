@@ -270,11 +270,12 @@ The files a turn changed, under the last message of its answer, below its status
 | `chat.change-removed` | Lines removed | line counts | "−1" | – |
 | `chat.change-state` | Review state | end of the row | "Not reviewed", "Accepted" or "Discarded" (SPEC-CHG-05) | `unreviewed`, `accepted`, `discarded` |
 | `chat.diff` | Diff | open changed file | the diff of one file; the state is the view shown, or why there is none: `reading` until the host's answer came; `truncated`: the whole file was past OpenCode's cap, the compact diff stands in | `reading`, `compact`, `whole`, `binary`, `too-large`, `truncated`, `gone`, `failed` |
-| `chat.diff-bar` | Diff bar | diff | the buttons above the lines | – |
-| `chat.diff-whole-toggle` | Whole file | diff bar | "Whole file", in the whole view "Compact diff": runs `opencode.review.toggleWhole` | – |
+| `chat.diff-bar` | Diff bar | diff | the toolbar above the lines, at least a row high, its buttons right-aligned (Open diff joins them, SPEC-CHG-04) | – |
+| `chat.diff-whole-toggle` | Whole file | diff bar | a toolbar button with an icon and its text, named by the text: "Whole file", in the whole view "Compact diff": runs `opencode.review.toggleWhole` | – |
+| `chat.diff-toggle-icon` | Whole file icon | Whole file | the codicon `unfold` ("Whole file"), `fold` in the whole view ("Compact diff"), hidden from screen readers | – |
 | `chat.diff-note` | Diff note | diff | "Loading the diff...", why there is no diff or not the one asked for, "N more lines are not shown." (cut at 5,000 lines or 1 MiB), "The last line is cut." | – |
-| `chat.diff-lines` | Diff lines | diff | the lines, a group named "Diff of <path>"; scrolls past about 25 lines and to the side, and takes the focus for the arrow keys | – |
-| `chat.diff-line` | Diff line | diff lines | one line of the patch: added, removed, context, a hunk header, or "No newline at end of file" | `added`, `removed`, `context`, `hunk`, `no-newline` |
+| `chat.diff-lines` | Diff lines | diff | the lines, a group named "Diff of <path>", in the editor's font size with half a line of space above and below; scrolls past 25 lines and to the side, and takes the focus for the arrow keys | – |
+| `chat.diff-line` | Diff line | diff lines | one line of the patch: added, removed, context, a hunk header (a light band across the box), or "No newline at end of file" | `added`, `removed`, `context`, `hunk`, `no-newline` |
 | `chat.diff-number` | Line number | diff line | the number in the old file, then in the new one; hidden from screen readers and not copied | – |
 | `chat.diff-glyph` | Glyph | diff line | "+" or "−"; hidden from screen readers and not copied | – |
 | `chat.diff-text` | Line text | diff line | the line, as `ins`, `del` or text; removed lines are struck through in the whole view | – |

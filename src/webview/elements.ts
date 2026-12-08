@@ -142,6 +142,7 @@ export const ELEMENT_STATES = {
   ],
   'chat.diff-bar': [],
   'chat.diff-whole-toggle': [],
+  'chat.diff-toggle-icon': [],
   'chat.diff-note': [],
   'chat.diff-lines': [],
   'chat.diff-line': ['added', 'removed', 'context', 'hunk', 'no-newline'],

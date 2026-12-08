@@ -312,6 +312,7 @@
         "chat.diff-number",
         "chat.diff-spoken",
         "chat.diff-text",
+        "chat.diff-toggle-icon",
         "chat.diff-whole-toggle",
         "chat.disclosure-icon"
       ]
@@ -347,6 +348,7 @@
         "chat.diff-number",
         "chat.diff-spoken",
         "chat.diff-text",
+        "chat.diff-toggle-icon",
         "chat.diff-whole-toggle",
         "chat.disclosure-icon",
         "chat.md-paragraph",

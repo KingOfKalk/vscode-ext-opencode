@@ -3460,6 +3460,25 @@ export const CONFIG_DIFF = [
   '',
 ].join('\n');
 
+/**
+ * A hunk of `count` lines from line `first`, every fifth one removed and added (0, 1, n and very
+ * large lines, five-digit numbers, a very long line: issue 264).
+ */
+export function longDiff(count: number, first: number, longLine = 0): string {
+  const lines = Array.from({ length: count }, (_, index) => {
+    const n = first + index;
+    const text = longLine > 0 && index === 2 ? 'x'.repeat(longLine) : `const line${String(n)} = 1;`;
+    return index % 5 === 3 ? `-${text}` : index % 5 === 4 ? `+${text}` : ` ${text}`;
+  });
+  const old = lines.filter((line) => !line.startsWith('+')).length;
+  const next = lines.filter((line) => !line.startsWith('-')).length;
+  return [
+    `@@ -${String(first)},${String(old)} +${String(first)},${String(next)} @@`,
+    ...lines,
+    '',
+  ].join('\n');
+}
+
 /** The answer of the host to the diff query `seq` of the config file (SPEC-CHG-03). */
 export const configDiff = (
   seq: number,
@@ -3546,6 +3565,19 @@ const changes: Fixture = {
           'data-oc-state',
           'whole',
         );
+      },
+    },
+    {
+      label: 'a long diff: five-digit line numbers, a line of 400 characters, scrolls both ways',
+      message: configDiff(1, 'whole', longDiff(60, 12_340, 400)),
+      shows: async (page) => {
+        const lines = page.locator('[data-oc-id="chat.diff-lines"]');
+        await expect(lines).toBeVisible();
+        expect(
+          await lines.evaluate(
+            (el) => el.scrollHeight > el.clientHeight && el.scrollWidth > el.clientWidth,
+          ),
+        ).toBe(true);
       },
     },
     {

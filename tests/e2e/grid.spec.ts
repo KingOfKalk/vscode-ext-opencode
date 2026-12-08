@@ -516,11 +516,10 @@ function measureGrid(spec: {
   }
 
   // Native sizes: every button and text field at least a row high (but the link buttons, Show
-  // all, Whole file and Manage saved approvals, which are text), every checkbox 16 px.
+  // all and Manage saved approvals, which are text), every checkbox 16 px.
   const textButtons = new Set([
     'chat.tool-show-all',
     'chat.changes-show-all',
-    'chat.diff-whole-toggle',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',
     // The model and the agent of the header: buttons that look like text, as the others.
