@@ -15,8 +15,10 @@
 // is the last line of its side in the file. Anything else is a typed error, never a guess. Lenient
 // only where every diff tool is: an empty line in a hunk is an empty context line, and old jsdiff's
 // `-1,0` start of a first hunk without old lines reads as `-0,0`. Quoted git paths are unquoted; a
-// quote that does not read is `badFileHeader`. Header paths are untrusted: one that is not confined
-// to the repository (`isConfinedPath`) is left out and the file flagged `unsafePath` (#255).
+// quote that does not read, a header path above `MAX_PATH_LENGTH` units, and git's mode lines
+// against a `---`/`+++` that is not /dev/null are `badFileHeader`. Header paths are untrusted: one
+// that is not confined to the repository or names a file dangerous to write (`isConfinedPath`) is
+// left out and the file flagged `unsafePath` (#255, review 1 of #256).
 //
 // Bounded: the text of a patch or of a file is at most `maxLength` UTF-16 units and `maxLines`
 // lines (checked before the text is split; callers pass `limitsForTextSize`, the defaults are hard
@@ -72,8 +74,9 @@ export interface FilePatch {
   readonly renameTo?: string;
   /**
    * A header (`diff --git`, `---`, `+++`, `rename from`, `rename to`) named a path that is not
-   * confined (absolute, `..`, a NUL or line break, …; also the absolute paths of a jsdiff patch of a
-   * tool call): that path is left out, as if the header had none.
+   * confined (absolute, `..`, a control character, `.git`, a Windows device name, … as
+   * `isConfinedPath` has it; also the absolute paths of a jsdiff patch of a tool call): that path is
+   * left out, as if the header had none.
    */
   readonly unsafePath?: true;
   /** `Binary files … differ` or `GIT binary patch`: there are no lines to show or apply. */
@@ -88,7 +91,11 @@ export type PatchErrorCode =
   | 'tooLarge'
   /** A line that is no part of a patch where it stands. */
   | 'unexpectedLine'
-  /** `---` without `+++`, or a header that contradicts the hunks (a new file with old lines). */
+  /**
+   * `---` without `+++`; a header that contradicts the hunks (a new file with old lines) or git's
+   * mode lines (`new file mode` with a `---` path); a quoted path that does not read; a path above
+   * `MAX_PATH_LENGTH` units.
+   */
   | 'badFileHeader'
   /** A hunk header that does not read `@@ -a[,b] +c[,d] @@`, or impossible numbers. */
   | 'badHunkHeader'
@@ -157,6 +164,13 @@ export const COMPACT_CONTEXT = 3;
 
 /** The largest context `compact` takes. */
 export const MAX_CONTEXT = 100_000;
+
+/**
+ * The longest path a header may name, in UTF-16 units, as the header writes it (unquoted, git's
+ * `a/`/`b/` included); a longer one is `badFileHeader`. A quoted path is read no further than this
+ * bound, so a hostile one costs no more than a short one (review 1 of #256).
+ */
+export const MAX_PATH_LENGTH = 4096;
 
 /** A NUL in this many first units of a side makes it binary (FR-CHG-18). */
 export const BINARY_PROBE = 8192;
@@ -385,35 +399,62 @@ const ESCAPES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The most UTF-8 bytes of a path of `MAX_PATH_LENGTH` units: a unit is at most 3 bytes (a surrogate
+ * pair is 4 bytes for 2 units), so more bytes are more units.
+ */
+const MAX_PATH_BYTES = 3 * MAX_PATH_LENGTH;
+
+/**
  * A path git quoted (`"a/x\"y"`: C escapes, three-digit octal bytes of UTF-8 such as `\303\274`):
  * the path and the text after the closing quote; `undefined` if `text` starts with no quote, the
- * quote does not close, an escape is unknown, an octal byte is above `\377` or the bytes are no
- * UTF-8. Never the raw text: a caller treats `undefined` after a quote as a bad header.
+ * quote does not close, an escape is unknown, an octal byte has fewer than three digits or is
+ * above `\377`, the bytes are no UTF-8 (overlong forms and surrogates included), or the path is
+ * longer than `MAX_PATH_LENGTH` units (read no further than that). A BOM stays part of the path.
+ * Never the raw text: a caller treats `undefined` after a quote as a bad header.
  */
 function unquote(text: string): { path: string; rest: string } | undefined {
   if (!text.startsWith('"')) return undefined;
-  const encoder = new TextEncoder();
-  const bytes: number[] = [];
-  const add = (part: string) => {
-    for (const byte of encoder.encode(part)) bytes.push(byte);
+  const bytes = new Uint8Array(MAX_PATH_BYTES + 4);
+  let size = 0;
+  /** Appends a code point as UTF-8; a lone surrogate as U+FFFD, as `TextEncoder` writes it. */
+  const add = (point: number) => {
+    const code = point >= 0xd800 && point <= 0xdfff ? 0xfffd : point;
+    if (code < 0x80) {
+      bytes[size++] = code;
+    } else if (code < 0x800) {
+      bytes[size++] = 0xc0 | (code >> 6);
+      bytes[size++] = 0x80 | (code & 0x3f);
+    } else if (code < 0x10000) {
+      bytes[size++] = 0xe0 | (code >> 12);
+      bytes[size++] = 0x80 | ((code >> 6) & 0x3f);
+      bytes[size++] = 0x80 | (code & 0x3f);
+    } else {
+      bytes[size++] = 0xf0 | (code >> 18);
+      bytes[size++] = 0x80 | ((code >> 12) & 0x3f);
+      bytes[size++] = 0x80 | ((code >> 6) & 0x3f);
+      bytes[size++] = 0x80 | (code & 0x3f);
+    }
   };
   let i = 1;
   while (i < text.length) {
+    if (size > MAX_PATH_BYTES) return undefined;
     const char = text.charAt(i);
     if (char === '"') {
       let path: string;
       try {
-        path = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
+        path = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+          bytes.subarray(0, size),
+        );
       } catch {
         return undefined;
       }
+      if (path.length > MAX_PATH_LENGTH) return undefined;
       return { path, rest: text.slice(i + 1) };
     }
     if (char !== '\\') {
       const point = text.codePointAt(i) ?? 0;
-      const whole = String.fromCodePoint(point);
-      add(whole);
-      i += whole.length;
+      add(point);
+      i += point > 0xffff ? 2 : 1;
       continue;
     }
     const next = text.charAt(i + 1);
@@ -421,30 +462,64 @@ function unquote(text: string): { path: string; rest: string } | undefined {
       // git writes every octal byte with three digits, `\000` to `\377`.
       const octal = /^[0-3][0-7]{2}/.exec(text.slice(i + 1, i + 4));
       if (octal === null) return undefined;
-      bytes.push(parseInt(octal[0], 8));
+      bytes[size++] = parseInt(octal[0], 8);
       i += 4;
       continue;
     }
     const escaped = ESCAPES[next];
     if (escaped === undefined) return undefined;
-    add(escaped);
+    add(escaped.charCodeAt(0));
     i += 2;
   }
   return undefined;
 }
 
 /**
- * Whether a path from a patch stays inside the repository when joined to its root: relative (no
- * `/`, `\` or drive letter in front), no `..`, `.` or empty segment (split at `/` and `\`, so a
- * Windows host reads it the same), no NUL, `\n` or `\r`. The paths of a patch are its text, as
- * untrusted as the patch: a path that is not confined is never handed out (SPEC-CHG-05, #255).
+ * Besides the controls: a bidi control (U+061C, U+200E/F, U+202A–E, U+2066–9), which can make a
+ * name read as another, or `:` (a drive letter, an NTFS stream such as `::$DATA`).
+ */
+const UNSAFE_CHARACTER = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069:]/u;
+
+/**
+ * Whether a path holds a character no confined path holds: a C0 or C1 control (NUL, line breaks
+ * and tab included), DEL, or one of `UNSAFE_CHARACTER`.
+ */
+function hasUnsafeCharacter(path: string): boolean {
+  for (let i = 0; i < path.length; i++) {
+    const unit = path.charCodeAt(i);
+    if (unit < 0x20 || (unit >= 0x7f && unit <= 0x9f)) return true;
+  }
+  return UNSAFE_CHARACTER.test(path);
+}
+
+/** Code points HFS+ ignores in a name (as git's `is_hfs_dotgit`): there, `.g\u200cit` is `.git`. */
+const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+/**
+ * A segment Windows reads as a device (any case, with any extension, blanks before it): `CON`,
+ * `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9`, `LPT0`–`LPT9`, also with `¹²³`.
+ */
+const DEVICE_NAME =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)/iu;
+
+/**
+ * Whether a path from a patch stays inside the repository when joined to its root, and names no
+ * file that is dangerous to write (git's `protectNTFS` and `protectHFS` checks): relative (no `/`,
+ * `\` or drive letter in front); no `..`, `.` or empty segment (split at `/` and `\`, so a Windows
+ * host reads it the same); no segment that ends in a dot or a blank (Windows drops them, so `.. `
+ * is `..`); no `.git` segment in any case, also as HFS+ (ignored code points) or NTFS (`git~1`)
+ * reads it; no Windows device name; no `:`, control or bidi character (`hasUnsafeCharacter`).
+ * The paths of a patch are its text, as untrusted as the patch: a path that is not confined is
+ * never handed out (SPEC-CHG-05, #255, review 1 of #256).
  */
 export function isConfinedPath(path: string): boolean {
   if (typeof path !== 'string' || path === '') return false;
-  if (/[\0\n\r]/.test(path)) return false;
-  if (/^[A-Za-z]:/.test(path)) return false;
+  if (hasUnsafeCharacter(path)) return false;
   for (const segment of path.split(/[/\\]/)) {
-    if (segment === '' || segment === '.' || segment === '..') return false;
+    if (segment === '' || segment.endsWith('.') || segment.endsWith(' ')) return false;
+    if (DEVICE_NAME.test(segment)) return false;
+    const name = segment.replace(HFS_IGNORED, '').toLowerCase();
+    if (name === '.git' || name === 'git~1') return false;
   }
   return true;
 }
@@ -455,11 +530,19 @@ type HeaderPath =
   | { readonly kind: 'path'; readonly path: string }
   | { readonly kind: 'unsafe' };
 
-/** A path git may have quoted, with nothing after it but what `rest` allows; `undefined` if bad. */
+/**
+ * A path git may have quoted, with nothing after it but what `rest` allows; `undefined` if bad. A
+ * plain path is the whole text: its caller checks its length (`tooLong`).
+ */
 function quotedOrPlain(text: string, rest: (after: string) => boolean): string | undefined {
   if (!text.startsWith('"')) return text;
   const quoted = unquote(text);
   return quoted !== undefined && rest(quoted.rest) ? quoted.path : undefined;
+}
+
+/** A path longer than `MAX_PATH_LENGTH` units: a bad header (review 1 of #256). */
+function tooLong(path: string): boolean {
+  return path.length > MAX_PATH_LENGTH;
 }
 
 /** A path as it is handed out: confined, or flagged and left out. */
@@ -471,7 +554,8 @@ function confined(path: string): HeaderPath {
  * The path of a `---`/`+++` line: no `\r`, unquoted (git quotes a name with `"`, a control or,
  * unless told otherwise, a non-ASCII character), no tab and what follows it (git puts a tab after a
  * name with a blank; jsdiff a tab before its header), git's prefix dropped. `/dev/null`, quoted or
- * not, is no path. `undefined` for a quote that is no quoted path.
+ * not, is no path. `undefined` for a quote that is no quoted path, or a path above
+ * `MAX_PATH_LENGTH` units.
  */
 function headerPath(rest: string, git: boolean, prefix: 'a/' | 'b/'): HeaderPath | undefined {
   const text = stripCr(rest);
@@ -481,20 +565,25 @@ function headerPath(rest: string, git: boolean, prefix: 'a/' | 'b/'): HeaderPath
     const tab = path.indexOf('\t');
     if (tab !== -1) path = path.slice(0, tab);
   }
+  if (tooLong(path)) return undefined;
   if (path === '/dev/null') return { kind: 'devNull' };
   if (git && path.startsWith(prefix)) path = path.slice(2);
   return confined(path);
 }
 
-/** A path as git's `rename from`/`rename to` have it, quoted or not; `undefined` for a bad quote. */
+/**
+ * A path as git's `rename from`/`rename to` have it, quoted or not; `undefined` for a bad quote or
+ * a path above `MAX_PATH_LENGTH` units.
+ */
 function pathOf(text: string): HeaderPath | undefined {
   const path = quotedOrPlain(text, (after) => after === '');
-  return path === undefined ? undefined : confined(path);
+  return path === undefined || tooLong(path) ? undefined : confined(path);
 }
 
 /**
  * The two paths of `diff --git a/… b/…`, quoted or not, without the prefixes; `null` for a quote
- * that is no quoted path, `undefined` for a line that names no two paths.
+ * that is no quoted path or a path above `MAX_PATH_LENGTH` units, `undefined` for a line that
+ * names no two paths.
  */
 function gitPaths(text: string): [HeaderPath, HeaderPath] | null | undefined {
   let old: string;
@@ -512,7 +601,7 @@ function gitPaths(text: string): [HeaderPath, HeaderPath] | null | undefined {
   }
   if (!rest.startsWith(' ')) return undefined;
   const neu = quotedOrPlain(rest.slice(1), (after) => after === '');
-  if (neu === undefined) return null;
+  if (neu === undefined || tooLong(old) || tooLong(neu)) return null;
   if (!old.startsWith('a/') || !neu.startsWith('b/')) return undefined;
   return [confined(old.slice(2)), confined(neu.slice(2))];
 }
@@ -652,7 +741,7 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
     if (line.startsWith('diff --git ')) {
       const current = start(true);
       const paths = gitPaths(stripCr(line.slice('diff --git '.length)));
-      if (paths === null) return fail('badFileHeader', 'a quoted path that does not read', no);
+      if (paths === null) return fail('badFileHeader', 'a header path that does not read', no);
       if (paths !== undefined) {
         setPath(current, 'oldPath', paths[0]);
         setPath(current, 'newPath', paths[1]);
@@ -679,9 +768,17 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
       const oldPath = headerPath(line.slice(4), current.git, 'a/');
       const newPath = headerPath(next.slice(4), current.git, 'b/');
       if (oldPath === undefined)
-        return fail('badFileHeader', 'a quoted path that does not read', no);
+        return fail('badFileHeader', 'a header path that does not read', no);
       if (newPath === undefined) {
-        return fail('badFileHeader', 'a quoted path that does not read', no + 1);
+        return fail('badFileHeader', 'a header path that does not read', no + 1);
+      }
+      // git's mode lines name a new or a deleted file: its `---` (`+++`) must be /dev/null then,
+      // as `git apply` has it (review 1 of #256).
+      if (current.isNew && oldPath.kind !== 'devNull') {
+        return fail('badFileHeader', '`new file mode` with a `---` path', no);
+      }
+      if (current.isDeleted && newPath.kind !== 'devNull') {
+        return fail('badFileHeader', '`deleted file mode` with a `+++` path', no + 1);
       }
       // These win over the paths of `diff --git`, which names both sides even for a new file.
       setPath(current, 'oldPath', oldPath);
@@ -709,24 +806,26 @@ function parse(text: unknown, limits: Limits): PatchResult<FilePatch[]> {
         continue;
       }
       if (line.startsWith('new file mode ')) {
+        if (draft.isDeleted) return fail('badFileHeader', 'a file both new and deleted', no);
         draft.isNew = true;
         continue;
       }
       if (line.startsWith('deleted file mode ')) {
+        if (draft.isNew) return fail('badFileHeader', 'a file both new and deleted', no);
         draft.isDeleted = true;
         continue;
       }
       if (line.startsWith('rename from ')) {
         const path = pathOf(stripCr(line.slice('rename from '.length)));
         if (path === undefined)
-          return fail('badFileHeader', 'a quoted path that does not read', no);
+          return fail('badFileHeader', 'a header path that does not read', no);
         setPath(draft, 'renameFrom', path);
         continue;
       }
       if (line.startsWith('rename to ')) {
         const path = pathOf(stripCr(line.slice('rename to '.length)));
         if (path === undefined)
-          return fail('badFileHeader', 'a quoted path that does not read', no);
+          return fail('badFileHeader', 'a header path that does not read', no);
         setPath(draft, 'renameTo', path);
         continue;
       }
@@ -1101,19 +1200,23 @@ export type ApplyResult =
  * new lines (context and added) must stand in the file exactly as they are, line breaks included:
  * first at the hunk's place (moved by how far the hunks before it were found), else anywhere at
  * most `maxOffset` lines up or down, where a second match is an `ambiguous` conflict. A hunk at the
- * start of the file, one with less trailing context than `context`, and one whose restored last
- * line has no line break are pinned to the start or the end of the file (as git's `apply`; with a
- * `context` above 0, which assumes the patch had at least that much context: OpenCode's full-context
- * patches, or its compact ones with 3 lines); one pinned to both must match the whole file. No
- * fuzz: a context line is never ignored. Takes the file patches of `parsePatch` only; callers pass
- * `limitsForTextSize(maxTextSizeKB)` to both. A hunk without new lines has nothing to be found by:
- * it applies only where the change emptied the whole file and the file is still empty (a deleted
- * file reads as empty); anywhere else it is a conflict. A deleted file (`+++ /dev/null`) needs an
- * empty current file. An added file (`isNew`) comes back as the empty text, and only from a file
- * that still holds just the added lines (an empty one for 0 hunks): the caller deletes the file
- * then instead of writing the empty text. A removed line with U+FFFD is the error `lossy`: OpenCode
- * sends bytes that are no UTF-8 as U+FFFD (#225), so the patch does not hold what to restore; so a
- * lossy deleted file is never recreated.
+ * start of the file, one with less trailing context than the patch has, and one whose restored
+ * last line has no line break are pinned to the start or the end of the file (GNU patch's
+ * `locate_hunk` without fuzz); one pinned to both must match the whole file. The patch's context
+ * is GNU patch's `pch_context`: the most context lines a hunk shows where it is not cut by the
+ * file's edge (before the first change of a hunk that does not start at line 1, after the last
+ * change of a hunk that is not the last), at most `context`; `context` itself if no hunk shows it
+ * (one hunk from line 1, as OpenCode's full-context patches have), and nothing is pinned by it at
+ * 0 (a `-U0` patch, or `context` 0). No fuzz: a context line is never ignored. Takes the file
+ * patches of `parsePatch` only; callers pass `limitsForTextSize(maxTextSizeKB)` to both. A hunk
+ * without new lines has nothing to be found by: it applies only where the change emptied the whole
+ * file and the file is still empty (a deleted file reads as empty); anywhere else it is a
+ * conflict. A deleted file (`+++ /dev/null`) needs an empty current file. An added file (`isNew`)
+ * comes back as the empty text, and only from a file that holds just the added lines, at any
+ * `context` (an empty one for 0 hunks): anything else is a `noMatch` conflict of hunk 0. The
+ * caller deletes the file then instead of writing the empty text. A removed line with U+FFFD is
+ * the error `lossy`: OpenCode sends bytes that are no UTF-8 as U+FFFD (#225), so the patch does not
+ * hold what to restore; so a lossy deleted file is never recreated.
  *
  * Known limit (git and GNU patch share it): a user line equal to a context line near the start or
  * the end of the file can make a hunk land one line off (4 of 20,000 random cases at context 3
@@ -1173,11 +1276,8 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
   if (file.isDeleted && current !== '') {
     return { status: 'conflict', hunk: 0, reason: 'noMatch' };
   }
-  // An added file without lines (an empty new file): taken back only while it is still empty; the
-  // caller deletes it (`isNew`) rather than writing the empty text.
-  if (file.isNew && hunks.length === 0 && current !== '') {
-    return { status: 'conflict', hunk: 0, reason: 'noMatch' };
-  }
+  // The context the patch shows it has, at most `context`: the pins below assume no more.
+  const pinContext = Math.min(context, patchContext(file.hunks) ?? context);
 
   let work = 0;
   /** Whether `wanted` stands at `at`: 'yes', 'no', or 'limit' once `maxWork` is spent. */
@@ -1221,16 +1321,16 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
       // empty file). A hunk that only removed lines has context unless the patch had none.
       if (hunks.length === 1 && place === 0 && lines.length === 0) found = 0;
     } else {
-      // Pinned to the start or the end of the file (git's match_beginning and match_end): a hunk
-      // that begins at the first line, one with less trailing context than `context` (a diff only
-      // cuts it short at the end of the file, and so does `compact`; #255), and one whose restored
-      // last line has no line break.
+      // Pinned to the start or the end of the file (GNU patch's locate_hunk without fuzz): a hunk
+      // that begins at the first line, one with less trailing context than the patch has (a diff
+      // only cuts it short at the end of the file, and so does `compact`; #255, review 1 of #256),
+      // and one whose restored last line has no line break.
       let trailing = 0;
       for (let j = hunk.lines.length - 1; j >= 0 && hunk.lines[j]?.kind === 'context'; j--) {
         trailing++;
       }
-      const pinStart = context > 0 && place === 0;
-      const pinEnd = trailing < context || restored.at(-1)?.endsWith('\n') === false;
+      const pinStart = pinContext > 0 && place === 0;
+      const pinEnd = trailing < pinContext || restored.at(-1)?.endsWith('\n') === false;
       if (pinStart || pinEnd) {
         const at = pinEnd ? lines.length - wanted.length : 0;
         const match = pinStart && at !== 0 ? 'no' : matchAt(wanted, at, copied);
@@ -1265,7 +1365,61 @@ function reverse(current: unknown, file: unknown, options: ApplyOptions | undefi
     offsets.push(shift);
   }
   for (let j = copied; j < lines.length; j++) out.push(lines[j] ?? '');
-  return { status: 'applied', text: out.join(''), offsets };
+  const text = out.join('');
+  // An added file goes back only as a whole: the file held just the agent's lines (none for an
+  // empty one). Without this, a small `context` would leave the user's lines as the "old" file
+  // (review 1 of #256); the caller deletes the file rather than writing the empty text.
+  if (file.isNew && text !== '') return { status: 'conflict', hunk: 0, reason: 'noMatch' };
+  return { status: 'applied', text, offsets };
+}
+
+/**
+ * The context a patch shows it has (GNU patch's `pch_context`): the most context lines of its runs
+ * of touching hunks where the file's edge cannot have cut them, before the first change of a run
+ * that does not start at line 1 and after the last change of a run that is not the last.
+ * `undefined` if no run shows it (one run from line 1, as a full-context patch is). Runs without a
+ * change show nothing.
+ */
+function patchContext(hunks: readonly Hunk[]): number | undefined {
+  let most = -1;
+  const seen = (count: number) => {
+    most = Math.max(most, count);
+  };
+  let open = false;
+  let oldEnd = 0;
+  let newEnd = 0;
+  let atStart = false;
+  let changed = false;
+  let leading = 0;
+  let trailing = 0;
+  const close = (last: boolean) => {
+    if (!open || !changed) return;
+    if (!atStart) seen(leading);
+    if (!last) seen(trailing);
+  };
+  for (const hunk of hunks) {
+    const oldIndex = startIndex(hunk.oldStart, hunk.oldLines);
+    const newIndex = startIndex(hunk.newStart, hunk.newLines);
+    if (!open || oldIndex !== oldEnd || newIndex !== newEnd) {
+      close(false);
+      open = true;
+      atStart = oldIndex === 0 || newIndex === 0;
+      changed = false;
+      leading = 0;
+      trailing = 0;
+    }
+    for (const line of hunk.lines) {
+      if (line.kind !== 'context') {
+        changed = true;
+        trailing = 0;
+      } else if (changed) trailing++;
+      else leading++;
+    }
+    oldEnd = oldIndex + hunk.oldLines;
+    newEnd = newIndex + hunk.newLines;
+  }
+  close(true);
+  return most < 0 ? undefined : most;
 }
 
 // ---------------------------------------------------------------------------------------------

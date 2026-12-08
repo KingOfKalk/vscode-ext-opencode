@@ -15,6 +15,7 @@ import {
   isBinary,
   isConfinedPath,
   limitsForTextSize,
+  MAX_PATH_LENGTH,
   parsePatch,
   type PatchErrorCode,
   reverseApply,
@@ -1187,10 +1188,12 @@ describe("OpenCode 2.4.1–2.4.3's patches as #225 probed them", () => {
     );
     expect(unicode).toMatchObject({ oldPath: 'Grüße.txt', newPath: 'Grüße.txt' });
     // A header alone keeps the paths of `diff --git`, quoted or not.
-    expect(one('diff --git "a/x\\ty" "b/x\\ty"\n')).toMatchObject({
-      oldPath: 'x\ty',
-      newPath: 'x\ty',
+    expect(one('diff --git "a/\\303\\274" "b/\\303\\274"\n')).toMatchObject({
+      oldPath: 'ü',
+      newPath: 'ü',
     });
+    // A control character such as a tab makes no confined path (review 1 of #256).
+    expect(one('diff --git "a/x\\ty" "b/x\\ty"\n')).toMatchObject({ unsafePath: true });
     // A quote that does not close is no quoted path, and no raw text either (#255).
     expect(errorOf('--- "a/x\n+++ "b/x\n')).toBe('badFileHeader');
   });
@@ -1307,7 +1310,7 @@ describe('hardening before Discard writes files (#255)', () => {
 
   describe('header paths are confined to the repository', () => {
     it('isConfinedPath: relative, inside, no line break or NUL', () => {
-      for (const path of ['a', 'a.txt', 'src/a.ts', 'say "hi".txt', 'x\ty', 'Grüße.txt', '...']) {
+      for (const path of ['a', 'a.txt', 'src/a.ts', 'say "hi".txt', 'Grüße.txt', '.a', 'a..b']) {
         expect(isConfinedPath(path), path).toBe(true);
       }
       for (const path of [
@@ -1331,6 +1334,9 @@ describe('hardening before Discard writes files (#255)', () => {
         `a${NUL}b`,
         'a\nb',
         'a\rb',
+        // Review 1 of #256: a tab (a control character) and a name that ends in a dot.
+        'x\ty',
+        '...',
       ]) {
         expect(isConfinedPath(path), JSON.stringify(path)).toBe(false);
       }
@@ -1613,6 +1619,406 @@ describe('hardening before Discard writes files (#255)', () => {
     it('reverseApply never recreates a lossy deleted file', () => {
       const lossy = one('--- a/d\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-ok\n-bad \uFFFD\n');
       expect(reverseApply('', lossy)).toMatchObject({ status: 'error', error: { code: 'lossy' } });
+    });
+  });
+
+  describe('review 1 of #256', () => {
+    const hunk = '@@ -1 +1 @@\n-a\n+b\n';
+
+    describe('isConfinedPath refuses names that are dangerous to write (minor 1, nit 4)', () => {
+      it("no `.git` segment, as git's protectNTFS and protectHFS read it", () => {
+        for (const path of [
+          '.git',
+          '.git/config',
+          '.git/hooks/pre-commit',
+          'sub/.git/config',
+          'a\\.git\\config',
+          '.GIT/config',
+          '.Git',
+          '.git.',
+          '.git ',
+          '.git. .',
+          'git~1/config',
+          'GIT~1',
+          // HFS+ ignores these code points in a name.
+          '.g\u200cit/config',
+          '.gi\u200dt',
+          '\ufeff.git/config',
+          '.git\u206a',
+        ]) {
+          expect(isConfinedPath(path), JSON.stringify(path)).toBe(false);
+        }
+        for (const path of ['.gitignore', '.github/workflows/ci.yml', 'git', 'x.git', '.git2']) {
+          expect(isConfinedPath(path), path).toBe(true);
+        }
+      });
+
+      it('no `:`, no segment that ends in a dot or a blank, no Windows device name', () => {
+        for (const path of [
+          'a/b:c',
+          'a/b::$DATA',
+          '.git::$INDEX_ALLOCATION/config',
+          'x/C:/y',
+          'a:',
+          'a/b.',
+          'a/b ',
+          'a/.. /x',
+          'a/. /x',
+          ' /etc/passwd',
+          ' ',
+          'a/.../b',
+          'CON',
+          'a/CON',
+          'a/con',
+          'a/nul.txt',
+          'NUL.tar.gz',
+          'aux',
+          'PRN.x',
+          'COM1',
+          'com9.log',
+          'LPT1',
+          'lpt9.txt',
+          'COM0',
+          'lpt0.x',
+          'COM\u00b9',
+          'lpt\u00b3.c',
+          'CONIN$',
+          'conout$.x',
+          'a/CON .txt',
+        ]) {
+          expect(isConfinedPath(path), JSON.stringify(path)).toBe(false);
+        }
+        for (const path of [
+          'CONSOLE',
+          'a/console.txt',
+          'COM',
+          'COM10',
+          'LPT',
+          'nul_x',
+          'auxiliary.ts',
+          'a.b',
+          '.env',
+          'a b/c d',
+          ' a',
+          'a\u00a0',
+        ]) {
+          expect(isConfinedPath(path), JSON.stringify(path)).toBe(true);
+        }
+      });
+
+      it('no C0 or C1 control, DEL or bidi control; other Unicode is fine', () => {
+        for (const path of [
+          'a\tb',
+          'a\x1b[2Jb',
+          'a\x01',
+          'a\x1f',
+          'a\x7f',
+          'a\x80',
+          'a\x85b',
+          'a\x9f',
+          'a/\u202eexe.txt',
+          'a\u200eb',
+          'a\u200fb',
+          'a\u202ab',
+          'a\u202db',
+          'a\u2066b',
+          'a\u2069b',
+          'a\u061cb',
+        ]) {
+          expect(isConfinedPath(path), JSON.stringify(path)).toBe(false);
+        }
+        for (const path of ['Grüße', '漢字.txt', 'a\u00a0b', '\u{1f468}\u200d\u{1f469}', 'é']) {
+          expect(isConfinedPath(path), JSON.stringify(path)).toBe(true);
+        }
+      });
+
+      it('0, 1, n and very large: one bad segment anywhere is enough', () => {
+        expect(isConfinedPath('')).toBe(false);
+        expect(isConfinedPath('a')).toBe(true);
+        const deep = Array.from({ length: 1000 }, (_, i) => `d${i}`);
+        expect(isConfinedPath(deep.join('/'))).toBe(true);
+        for (const bad of ['.git', 'CON', 'x:', 'x.', '\u202e']) {
+          expect(isConfinedPath([...deep.slice(0, 999), bad].join('/')), bad).toBe(false);
+          expect(isConfinedPath([bad, ...deep].join('/')), bad).toBe(false);
+        }
+        expect(isConfinedPath(`${'n'.repeat(100_000)}.`)).toBe(false);
+      });
+
+      it('a parsed header and classify hand none of them out (probe P10)', () => {
+        for (const path of ['.git/hooks/pre-commit', 'a/CON', 'a:b']) {
+          const file = one(`--- ${path}\n+++ ${path}\n${hunk}`);
+          expect(file.oldPath, path).toBeUndefined();
+          expect(file.unsafePath, path).toBe(true);
+        }
+        const bidi = one(`--- "a/\\342\\200\\256evil"\n+++ "b/\\342\\200\\256evil"\n${hunk}`);
+        expect(bidi).toMatchObject({ unsafePath: true });
+        expect(bidi.oldPath).toBeUndefined();
+        const result = value(
+          classify([
+            {
+              file: 'b.ts',
+              status: 'added',
+              patch: 'diff --git a/a b/b.ts\nrename from .git/hooks/pre-commit\nrename to b.ts\n',
+            },
+            {
+              file: 'c.ts',
+              status: 'added',
+              patch: 'diff --git a/a b/c.ts\nrename from "\\342\\200\\256evil"\nrename to c.ts\n',
+            },
+          ]),
+        );
+        expect(result.map((entry) => entry.rename)).toEqual([undefined, undefined]);
+      });
+    });
+
+    describe('reverseApply takes an added file back only as a whole (minor 2)', () => {
+      const added = one('--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+a\n+b\n');
+
+      it('at any context, 0 included', () => {
+        for (const context of [0, 1, 3, 100]) {
+          expect(applied(reverseApply('a\nb\n', added, { context })), String(context)).toBe('');
+          for (const current of ['user\na\nb\n', 'a\nb\nuser\n', 'a\nuser\nb\n', 'a\n', '']) {
+            expect(
+              reverseApply(current, added, { context }),
+              `${String(context)} ${JSON.stringify(current)}`,
+            ).toMatchObject({ status: 'conflict', hunk: 0, reason: 'noMatch' });
+          }
+        }
+      });
+
+      it('0, 1, n and very many lines', () => {
+        for (const n of [1, 30, 10_000]) {
+          const lines = numbered(n);
+          const file = one(
+            `--- /dev/null\n+++ b/n\n@@ -0,0 +1,${String(n)} @@\n${text(lines.map((line) => `+${line}`))}`,
+          );
+          expect(file.isNew).toBe(true);
+          expect(applied(reverseApply(text(lines), file, { context: 0 }))).toBe('');
+          expect(reverseApply(`${text(lines)}user\n`, file, { context: 0 })).toMatchObject({
+            status: 'conflict',
+          });
+          expect(reverseApply(`user\n${text(lines)}`, file, { context: 0 })).toMatchObject({
+            status: 'conflict',
+          });
+        }
+        const empty = one('diff --git a/n b/n\nnew file mode 100644\n');
+        expect(applied(reverseApply('', empty, { context: 0 }))).toBe('');
+        expect(reverseApply('x\n', empty, { context: 0 })).toMatchObject({ status: 'conflict' });
+      });
+    });
+
+    describe("reverseApply pins by the patch's own context (minor 3, GNU patch's pch_context)", () => {
+      const lines = numbered(20);
+      const after = text(lines.map((line, i) => (i === 9 ? 'X' : line)));
+
+      it('a patch with less context than `context` applies to its unchanged file', () => {
+        const u1 = one('--- a/f\n+++ b/f\n@@ -9,3 +9,3 @@\n line 9\n-line 10\n+X\n line 11\n');
+        for (const context of [0, 1, 3, 5]) {
+          expect(applied(reverseApply(after, u1, { context })), String(context)).toBe(text(lines));
+        }
+        expect(applied(reverseApply(`top\n${after}more\n`, u1))).toBe(`top\n${text(lines)}more\n`);
+        const u3 =
+          '--- a/f\n+++ b/f\n@@ -7,7 +7,7 @@\n line 7\n line 8\n line 9\n-line 10\n+X\n' +
+          ' line 11\n line 12\n line 13\n';
+        expect(applied(reverseApply(after, one(u3), { context: 5 }))).toBe(text(lines));
+        // git's -U0: no context at all, so nothing is pinned by its context.
+        const u0 = one('--- a/f\n+++ b/f\n@@ -10 +10 @@\n-line 10\n+X\n');
+        expect(applied(reverseApply(after, u0))).toBe(text(lines));
+        expect(applied(reverseApply(`top\n${after}`, u0))).toBe(`top\n${text(lines)}`);
+      });
+
+      it('a hunk with less trailing context than the patch has is still pinned to the end', () => {
+        // -U1, the last line changed: 0 lines after it, where the patch has 1.
+        const last = one('--- a/f\n+++ b/f\n@@ -19,2 +19,2 @@\n line 19\n-line 20\n+Y\n');
+        const lastAfter = text([...lines.slice(0, 19), 'Y']);
+        expect(applied(reverseApply(lastAfter, last))).toBe(text(lines));
+        expect(reverseApply(`${lastAfter}more\n`, last)).toMatchObject({
+          status: 'conflict',
+          reason: 'noMatch',
+        });
+        // Two -U1 hunks: the first shows the context, the second is cut by the end of the file.
+        const two = one(
+          '--- a/f\n+++ b/f\n@@ -4,3 +4,3 @@\n line 4\n-line 5\n+V\n line 6\n' +
+            '@@ -19,2 +19,2 @@\n line 19\n-line 20\n+Y\n',
+        );
+        const twoAfter = text(lines.map((line, i) => (i === 4 ? 'V' : i === 19 ? 'Y' : line)));
+        expect(applied(reverseApply(twoAfter, two))).toBe(text(lines));
+        expect(reverseApply(`${twoAfter}more\n`, two)).toMatchObject({ status: 'conflict' });
+      });
+
+      it('n and very many -U1 hunks apply where they stand, and after lines came above', () => {
+        for (const count of [1, 30, 1000]) {
+          const size = count * 4;
+          const base = numbered(size);
+          // Line 4k+3 (1-based) changed in each block of 4, a hunk of one line of context round it:
+          // no hunk starts at line 1, so each shows the patch's context.
+          const changed = base.map((line, i) => (i % 4 === 2 ? `${line}!` : line));
+          const hunks: string[] = [];
+          for (let k = 0; k < count; k++) {
+            const at = 4 * k + 1;
+            hunks.push(
+              `@@ -${at + 1},3 +${at + 1},3 @@\n ${base[at] ?? ''}\n-${base[at + 1] ?? ''}\n` +
+                `+${changed[at + 1] ?? ''}\n ${base[at + 2] ?? ''}\n`,
+            );
+          }
+          const patch = one(`--- a/f\n+++ b/f\n${hunks.join('')}`);
+          expect(applied(reverseApply(text(changed), patch)), String(count)).toBe(text(base));
+          expect(applied(reverseApply(`top\n${text(changed)}`, patch)), String(count)).toBe(
+            `top\n${text(base)}`,
+          );
+        }
+      });
+    });
+
+    describe('a header path is at most MAX_PATH_LENGTH units (minor 4)', () => {
+      it(`${String(MAX_PATH_LENGTH)} units`, () => {
+        expect(MAX_PATH_LENGTH).toBe(4096);
+      });
+
+      it('quoted: 0, 1, 4,096 and 4,097 units', () => {
+        const name = (n: number) => '\u6f22'.repeat(n);
+        // 0: the empty path is no confined path.
+        expect(one(`--- ""\n+++ ""\n${hunk}`)).toMatchObject({ unsafePath: true });
+        for (const n of [1, MAX_PATH_LENGTH]) {
+          expect(one(`--- "${name(n)}"\n+++ "${name(n)}"\n${hunk}`).oldPath).toBe(name(n));
+        }
+        expect(errorOf(`--- "${name(MAX_PATH_LENGTH + 1)}"\n+++ b/x\n${hunk}`)).toBe(
+          'badFileHeader',
+        );
+        // As octal bytes, and in surrogate pairs.
+        const octal = (n: number) => '\\346\\274\\242'.repeat(n);
+        expect(one(`--- "${octal(MAX_PATH_LENGTH)}"\n+++ b/x\n${hunk}`).oldPath).toBe(
+          name(MAX_PATH_LENGTH),
+        );
+        expect(errorOf(`--- "${octal(MAX_PATH_LENGTH + 1)}"\n+++ b/x\n${hunk}`)).toBe(
+          'badFileHeader',
+        );
+        const pairs = (n: number) => '\u{1f600}'.repeat(n);
+        expect(one(`--- "${pairs(MAX_PATH_LENGTH / 2)}"\n+++ b/x\n${hunk}`).oldPath).toBe(
+          pairs(MAX_PATH_LENGTH / 2),
+        );
+        expect(errorOf(`--- "${pairs(MAX_PATH_LENGTH / 2 + 1)}"\n+++ b/x\n${hunk}`)).toBe(
+          'badFileHeader',
+        );
+      });
+
+      it('plain, in every header that names a path', () => {
+        const ok = 'x'.repeat(MAX_PATH_LENGTH);
+        const long = 'x'.repeat(MAX_PATH_LENGTH + 1);
+        expect(one(`--- ${ok}\n+++ ${ok}\n${hunk}`).oldPath).toBe(ok);
+        expect(one(`--- ${ok}\t2026\n+++ ${ok}\n${hunk}`).oldPath).toBe(ok);
+        for (const head of [
+          `--- ${long}\n+++ x\n`,
+          `--- x\n+++ ${long}\n`,
+          `--- "${long}"\n+++ x\n`,
+          `diff --git a/${long} b/x\n`,
+          `diff --git a/x b/${long}\n`,
+          `diff --git "a/${long}" "b/x"\n`,
+          `diff --git a/x b/x\nrename from ${long}\nrename to x\n`,
+          `diff --git a/x b/x\nrename from x\nrename to "${long}"\n`,
+        ]) {
+          expect(errorOf(`${head}${hunk}`), head.slice(0, 20)).toBe('badFileHeader');
+        }
+      });
+
+      it('8,000,000 units cost no time: the quote is read no further than the bound', () => {
+        const huge = '\u6f22'.repeat(8_000_000);
+        const started = performance.now();
+        expect(errorOf(`--- "${huge}"\n+++ b/x\n${hunk}`)).toBe('badFileHeader');
+        expect(errorOf(`--- ${huge}\n+++ b/x\n${hunk}`)).toBe('badFileHeader');
+        expect(performance.now() - started).toBeLessThan(2000);
+      });
+    });
+
+    describe('mode lines that contradict the headers (minor 5)', () => {
+      it('`new file mode` needs `--- /dev/null`, `deleted file mode` needs `+++ /dev/null`', () => {
+        for (const patch of [
+          'diff --git a/m b/m\nnew file mode 100644\n--- a/m\n+++ b/m\n@@ -0,0 +1,2 @@\n+a\n+b\n',
+          'diff --git a/o b/o\ndeleted file mode 100644\n--- a/o\n+++ b/o\n@@ -1,2 +0,0 @@\n-a\n-b\n',
+          'diff --git a/m b/m\nnew file mode 100644\n--- "a/m"\n+++ b/m\n@@ -0,0 +1 @@\n+a\n',
+          'diff --git a/o b/o\ndeleted file mode 100644\n--- a/o\n+++ "b/o"\n@@ -1 +0,0 @@\n-a\n',
+          'diff --git a/m b/m\nnew file mode 100644\n--- a/../m\n+++ b/m\n@@ -0,0 +1 @@\n+a\n',
+          'diff --git a/x b/x\nnew file mode 100644\ndeleted file mode 100644\n',
+          'diff --git a/x b/x\ndeleted file mode 100644\nnew file mode 100644\n',
+        ]) {
+          expect(errorOf(patch), JSON.stringify(patch.split('\n')[1])).toBe('badFileHeader');
+        }
+        // The headers that agree still read.
+        expect(
+          one(
+            'diff --git a/m b/m\nnew file mode 100644\n--- /dev/null\n+++ b/m\n@@ -0,0 +1 @@\n+a\n',
+          ),
+        ).toMatchObject({ isNew: true, newPath: 'm' });
+        expect(
+          one(
+            'diff --git a/o b/o\ndeleted file mode 100644\n--- "a/o"\n+++ "/dev/null"\n@@ -1 +0,0 @@\n-a\n',
+          ),
+        ).toMatchObject({ isDeleted: true, oldPath: 'o' });
+      });
+
+      it('so a mode line alone pairs no rename and takes back no file (probes P8, P9)', () => {
+        const del =
+          'diff --git a/o b/o\ndeleted file mode 100644\n--- a/o\n+++ b/o\n@@ -1,2 +0,0 @@\n-a\n-b\n';
+        const add =
+          'diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1,2 @@\n+a\n+b\n';
+        const [gone, came] = value(
+          classify([
+            { file: 'o', status: 'deleted', patch: del },
+            { file: 'n', status: 'added', patch: add },
+          ]),
+        );
+        expect(gone).toMatchObject({ content: 'malformed', error: { code: 'badFileHeader' } });
+        expect(gone?.rename).toBeUndefined();
+        expect(came?.rename).toBeUndefined();
+      });
+    });
+
+    describe('missing tests (minor 6)', () => {
+      it('overlong, surrogate and cut UTF-8 in a quoted path is badFileHeader', () => {
+        for (const bytes of [
+          '\\300\\256\\300\\256',
+          '\\340\\200\\256',
+          '\\355\\240\\200',
+          '\\364\\220\\200\\200',
+          '\\303',
+          '\\377',
+        ]) {
+          expect(errorOf(`--- "a/${bytes}/x"\n+++ b/x\n${hunk}`), bytes).toBe('badFileHeader');
+        }
+      });
+
+      it('a rename with both sides unsafe keeps neither and pairs nothing', () => {
+        const patch = 'diff --git a/a b/b\nrename from ../a\nrename to /b\n';
+        const file = one(patch);
+        expect(file).toMatchObject({ unsafePath: true });
+        expect(file.renameFrom).toBeUndefined();
+        expect(file.renameTo).toBeUndefined();
+        const result = value(
+          classify([
+            { file: 'a', status: 'deleted', patch },
+            { file: 'b', status: 'added', patch },
+          ]),
+        );
+        expect(result.map((entry) => entry.rename)).toEqual([undefined, undefined]);
+      });
+    });
+
+    describe('nits', () => {
+      it('a BOM at the start of a quoted path stays (nit 3)', () => {
+        const file = one(`--- "\\357\\273\\277a/x"\n+++ "a/\\357\\273\\277x"\n${hunk}`);
+        expect(file.oldPath).toBe('\ufeffa/x');
+        expect(file.newPath).toBe('a/\ufeffx');
+      });
+
+      it('an octal byte of fewer than three digits, and text after the quote (nit 2)', () => {
+        for (const head of [
+          '--- "a/\\1"\n+++ b/x\n',
+          '--- "a/\\12x"\n+++ b/x\n',
+          '--- "a/x"y\n+++ b/x\n',
+        ]) {
+          expect(errorOf(`${head}${hunk}`), head).toBe('badFileHeader');
+        }
+      });
     });
   });
 });
