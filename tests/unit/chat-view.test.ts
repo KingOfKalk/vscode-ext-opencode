@@ -8,6 +8,7 @@ import {
   PROTOCOL,
   QUEUE_LIST_LENGTH,
   QUEUE_TEXT_LENGTH,
+  type ViewAgentList,
 } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import {
@@ -16,6 +17,7 @@ import {
   PatchTracker,
   sessionChoice,
   tabTitle,
+  viewAgents,
   viewConnection,
   viewHistory,
   viewMessage,
@@ -152,20 +154,17 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     const bare = viewSession(store, base);
     expect(bare).toMatchObject({ model: 'm1' });
     expect('provider' in bare).toBe(false);
-    expect('modelLabel' in bare || 'agents' in bare || 'moreAgents' in bare).toBe(false);
-    // With them: the catalog's name, the variant unless `default`, the agents with their text.
+    expect('modelLabel' in bare || 'agentPicker' in bare).toBe(false);
+    // With them: the catalog's name, the variant unless `default`, and the agent picker (the list
+    // itself is no part of the session: `viewAgents`, #188).
     const models = [{ providerID: 'p', id: 'm1', name: 'Model One', providerName: 'P' }];
-    const pickers = {
-      agents: [{ name: 'build' }, { name: 'plan', description: 'Plans' }],
-      moreAgents: 0,
-      models,
-    };
+    const pickers = { models };
     const one = viewSession(store, { ...base, pickers });
     expect(one.modelLabel).toBe('Model One');
     // The provider as the catalog names it (issue 202).
     expect(one.provider).toBe('P');
-    expect(one.agents).toEqual([{ name: 'build' }, { name: 'plan', description: 'Plans' }]);
-    expect('moreAgents' in one).toBe(false);
+    expect(one.agentPicker).toBe(true);
+    expect('agents' in one || 'moreAgents' in one).toBe(false);
     select({ id: 'm1', providerID: 'p', variant: 'high' });
     expect(viewSession(store, { ...base, pickers }).modelLabel).toBe('Model One (high)');
     select({ id: 'm1', providerID: 'p', variant: 'default' });
@@ -175,21 +174,74 @@ describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
     expect('modelLabel' in viewSession(store, { ...base, pickers })).toBe(false);
     // ... nor its provider: the header and the tooltip name the model alone.
     expect('provider' in viewSession(store, { ...base, pickers })).toBe(false);
-    // No agents yet (0), and very many left out.
-    expect(viewSession(store, { ...base, pickers: { ...pickers, agents: [] } }).agents).toEqual([]);
-    expect(
-      viewSession(store, { ...base, pickers: { ...pickers, moreAgents: 1000 } }).moreAgents,
-    ).toBe(1000);
-    // A subagent's session: model and agent show, but no pickers (no agents, not even 1000 more).
+    // No models yet (0): the picker is offered all the same, and the session says nothing of the
+    // agents.
+    const empty = viewSession(store, { ...base, pickers: { models: [] } });
+    expect(empty.agentPicker).toBe(true);
+    expect('agents' in empty || 'moreAgents' in empty).toBe(false);
+    // Loading (not in the store) and deleted: no picker, whatever the host has.
+    const loading = viewSession(store, { ...base, sessionID: 'ses_none', pickers });
+    expect(loading.presence).toBe('loading');
+    expect('agentPicker' in loading).toBe(false);
+    expect('agentPicker' in viewSession(store, { ...base, deleted: true, pickers })).toBe(false);
+    // A subagent's session: model and agent show, but no pickers.
     store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
     store.applyEvent(ev('session.agent.selected', { sessionID: 'ses_c', agent: 'explore' }));
-    const child = viewSession(store, {
-      ...base,
-      sessionID: 'ses_c',
-      pickers: { ...pickers, moreAgents: 1000 },
-    });
+    const child = viewSession(store, { ...base, sessionID: 'ses_c', pickers });
     expect(child.agent).toBe('explore');
-    expect('agents' in child || 'moreAgents' in child).toBe(false);
+    expect('agentPicker' in child || 'agents' in child || 'moreAgents' in child).toBe(false);
+  });
+
+  it('viewAgents: the list of the agent picker with 0, 1, n and very many agents (SPEC-CFG-07, #188)', () => {
+    // 0: an empty list is an empty picker, not no picker.
+    expect(viewAgents([], 0)).toEqual({ list: [] });
+    // 1, with and without a description; `more` only from 1.
+    expect(viewAgents([{ name: 'build' }], 0)).toEqual({ list: [{ name: 'build' }] });
+    expect(viewAgents([{ name: 'plan', description: 'Plans' }], 1)).toEqual({
+      list: [{ name: 'plan', description: 'Plans' }],
+      more: 1,
+    });
+    // Very large: 200 agents with a name of 256 and a description of 300 characters, 1000 more.
+    const many = Array.from({ length: 200 }, (_, index) => ({
+      name: `${String(index)}-`.padEnd(256, 'n'),
+      description: 'd'.repeat(300),
+    }));
+    const view = viewAgents(many, 1000);
+    expect(view.list).toHaveLength(200);
+    expect(view.list[199]).toEqual(many[199]);
+    expect(view.more).toBe(1000);
+    // A copy: the catalog's objects are not the ones the webview gets.
+    expect(view.list[0]).not.toBe(many[0]);
+  });
+
+  it('PatchTracker sends the agent list when it changes, by identity, and again when it comes back (#188)', () => {
+    const store = storeWith('T');
+    const head = (agents?: ViewAgentList): Omit<ViewState, 'messages'> => ({
+      session: viewSession(store, {
+        sessionID: 'ses_a',
+        deleted: false,
+        folder: undefined,
+        t: format,
+      }),
+      connection: { state: 'connected', text: '', retry: false },
+      history: { older: false, loadingOlder: false },
+      ...(agents ? { agents } : {}),
+    });
+    const list: ViewAgentList = { list: [{ name: 'build' }] };
+    const tracker = new PatchTracker();
+    tracker.reset({ ...head(list), messages: [] });
+    // The same object: nothing.
+    expect(tracker.patch(head(list), [])).toBeUndefined();
+    const next: ViewAgentList = { list: [{ name: 'build' }, { name: 'plan' }] };
+    expect(tracker.patch(head(next), [])?.agents).toBe(next);
+    expect(tracker.patch(head(next), [])).toBeUndefined();
+    // The session lost the picker (deleted): nothing is sent, and when it is back the list is.
+    expect(tracker.patch(head(), [])).toBeUndefined();
+    expect(tracker.patch(head(next), [])?.agents).toBe(next);
+    // Without a list at the start (loading): the first one is sent.
+    const fresh = new PatchTracker();
+    fresh.reset({ ...head(), messages: [] });
+    expect(fresh.patch(head(list), [])?.agents).toBe(list);
   });
 
   it('sessionChoice: the selection of the session, else the latest answer, per field (SPEC-CFG-07)', () => {

@@ -632,13 +632,16 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   // pickers, and the agent list open with its description and its "more" note.
   init({
     messages: [],
+    agents: {
+      list: [{ name: 'build', description: 'Builds the project' }, { name: 'plan' }],
+      more: 3,
+    },
     session: session({
       model: 'model-x',
       modelLabel: 'Model X (high)',
       provider: 'Provider X',
       agent: 'build',
-      agents: [{ name: 'build', description: 'Builds the project' }, { name: 'plan' }],
-      moreAgents: 3,
+      agentPicker: true,
     }),
   }),
   () => document.querySelector<HTMLElement>('[data-oc-id="chat.agent-picker"]')?.click(),

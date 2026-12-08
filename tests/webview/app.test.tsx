@@ -9,6 +9,7 @@ import type {
   ChatStrings,
   HostMessage,
   InitMessage,
+  ViewAgentList,
   ViewCommand,
   ViewMessage,
   ViewPending,
@@ -525,11 +526,8 @@ describe('chat editor webview', () => {
     // command with the agent, its only argument.
     await host(
       init({
-        session: {
-          ...init().session,
-          agent: 'build',
-          agents: [{ name: 'build' }, { name: 'plan', description: 'Plans' }],
-        },
+        session: { ...init().session, agent: 'build', agentPicker: true },
+        agents: { list: [{ name: 'build' }, { name: 'plan', description: 'Plans' }] },
         messages: [],
       }),
     );
@@ -3881,15 +3879,25 @@ describe('chat editor webview', () => {
   describe('model and agent pickers (SPEC-CFG-07, FR-CFG-01, FR-CFG-02)', () => {
     const agentsOf = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ name: `agent-${String(index)}` }));
-    const known = (extra: Record<string, unknown> = {}) =>
+    const agentList = (list: { name: string; description?: string }[], more?: number) => ({
+      list,
+      ...(more === undefined ? {} : { more }),
+    });
+    const known = (
+      extra: Record<string, unknown> = {},
+      agents: ViewAgentList = {
+        list: [{ name: 'build', description: 'Builds' }, { name: 'plan' }],
+      },
+    ) =>
       init({
         session: {
           ...init().session,
           agent: 'build',
           model: 'm1',
-          agents: [{ name: 'build', description: 'Builds' }, { name: 'plan' }],
+          agentPicker: true,
           ...extra,
         },
+        agents,
         messages: [],
       });
     const agentPicker = () => screen.getByRole('button', { name: /^Agent: / });
@@ -3912,6 +3920,16 @@ describe('chat editor webview', () => {
       expect(screen.queryByRole('button', { name: /^Model: / })).toBeNull();
       expect(root.querySelector('button[data-oc-id="chat.agent"]')).toBeNull();
       expect(root.querySelector('button[data-oc-id="chat.model"]')).toBeNull();
+    });
+
+    it("no picker with only half of it: the list without the flag of the session (a subagent's chat), or the flag without the list (not sent yet)", async () => {
+      await run({ ...known({ agentPicker: undefined }) });
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull();
+      expect(root.querySelector('button[data-oc-id="chat.agent"]')).toBeNull();
+      await host(init({ session: { ...known().session }, messages: [] }));
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull();
+      await host({ type: 'patch', protocol: PROTOCOL, agents: { list: [{ name: 'build' }] } });
+      expect(screen.getByRole('button', { name: /^Agent: / })).toBeTruthy();
     });
 
     it('two buttons that say the agent and the model as the host sends them, and that a switch applies later', async () => {
@@ -3989,13 +4007,13 @@ describe('chat editor webview', () => {
     });
 
     it('with no agents (0) the picker says so and does not open; with one (1) it lists it', async () => {
-      await run(known({ agents: [] }));
+      await run(known({}, { list: [] }));
       expect(agentPicker().getAttribute('aria-disabled')).toBe('true');
       expect(agentPicker().title).toBe('Agent: Build\nNo agents available.');
       fireEvent.click(agentPicker());
       await act(() => undefined);
       expect(screen.queryByRole('listbox')).toBeNull();
-      await host(known({ agents: agentsOf(1) }));
+      await host(known({}, agentList(agentsOf(1))));
       fireEvent.click(agentPicker());
       await act(() => undefined);
       expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1);
@@ -4003,9 +4021,7 @@ describe('chat editor webview', () => {
 
     it('lists 200 agents and says how many more are not shown; a name of 200 characters stays one option', async () => {
       const long = 'n'.repeat(200);
-      await run(
-        known({ agent: long, agents: [{ name: long }, ...agentsOf(199)], moreAgents: 1000 }),
-      );
+      await run(known({ agent: long }, agentList([{ name: long }, ...agentsOf(199)], 1000)));
       fireEvent.click(agentPicker());
       await act(() => undefined);
       const list = screen.getByRole('listbox');
@@ -4042,7 +4058,7 @@ describe('chat editor webview', () => {
     });
 
     it('keeps the active agent in the list when it shrinks while the list is open', async () => {
-      await run(known({ agents: agentsOf(5) }));
+      await run(known({}, agentList(agentsOf(5))));
       fireEvent.click(agentPicker());
       await act(() => undefined);
       keys('End');
@@ -4050,7 +4066,7 @@ describe('chat editor webview', () => {
       await host({
         type: 'patch',
         protocol: PROTOCOL,
-        session: { ...known().session, agents: [{ name: 'only' }] },
+        agents: { list: [{ name: 'only' }] },
       });
       const list = screen.getByRole('listbox');
       const options = within(list).getAllByRole('option');
@@ -4069,9 +4085,37 @@ describe('chat editor webview', () => {
       await host({
         type: 'patch',
         protocol: PROTOCOL,
-        session: { ...known().session, agents: [] },
+        agents: { list: [] },
       });
       expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    it('closes the list when the session loses the picker (deleted) while it is open, and an agent list in a patch alone keeps the rest', async () => {
+      await run(known());
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...known().session, presence: 'deleted', agentPicker: undefined },
+      });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull();
+      expect(root.querySelector('button[data-oc-id="chat.agent"]')).toBeNull();
+    });
+
+    it('a patch without the list keeps the picker and its list; a new init without it takes it away (hidden, then shown without)', async () => {
+      await run(known());
+      await host({
+        type: 'patch',
+        protocol: PROTOCOL,
+        session: { ...known().session, busy: true },
+      });
+      fireEvent.click(agentPicker());
+      await act(() => undefined);
+      expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(2);
+      await host(init({ session: { ...known().session }, messages: [] }));
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull();
     });
 
     it('works while a turn runs: the buttons stay enabled', async () => {
