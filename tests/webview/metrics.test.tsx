@@ -260,9 +260,14 @@ describe('metrics, clock times and the usage indicator', () => {
       expect(button.getAttribute('aria-expanded')).toBe('false');
       const meta = byID('chat.row-meta')[0] as HTMLElement;
       expect(meta.textContent?.replace(/\s+/g, ' ').trim()).toBe('Done 0.12 s 09:41 AM');
-      expect(pieces(button)).toEqual(['chat.tool-status', 'chat.tool-duration', 'chat.time']);
+      // Outside the button (issue 275), beside it in the row, and not read a second time.
+      const row = button.closest('[data-oc-id="chat.tool-row"]');
+      expect(button.contains(meta)).toBe(false);
+      expect(row?.contains(meta)).toBe(true);
+      expect(meta.getAttribute('aria-hidden')).toBe('true');
+      expect(pieces(row)).toEqual(['chat.tool-status', 'chat.tool-duration', 'chat.time']);
       expect(byID('chat.time')).toHaveLength(1);
-      // Inside the button its name says it: no extra "at 09:41 AM".
+      // The name of the button says it: no extra "at 09:41 AM".
       expect(byID('chat.time-spoken')).toHaveLength(0);
       await click(button);
       expect(byID('chat.time')).toHaveLength(1);
