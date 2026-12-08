@@ -147,6 +147,15 @@ export const IMAGES: Shot[] = [
     css: states.TOOL_DIFFS_FILES_ONLY,
   },
   {
+    name: 'tool-diffs-many',
+    state:
+      'a patch of 55 files open: the first 4 rows, Show all and the note of the 4 files not listed; rows 5 to 50 and the other calls left out of the picture',
+    steps: states.TOOL_DIFFS_MANY,
+    scope: 'chat.assistant-message',
+    height: 800,
+    css: states.TOOL_DIFFS_MANY_ONLY,
+  },
+  {
     name: 'changes-notes',
     state:
       'a block reading, one whose read failed, the note without snapshots, a block a staged revert took back',

@@ -266,6 +266,8 @@ The files a turn changed, under the last message of its answer, below its status
 
 ![A patch of three files, its second row open on its diff](ui/tool-diffs-files.png)
 
+![A patch of 55 files: the first rows, Show all and the note of the files not listed (rows 5 to 50 left out)](ui/tool-diffs-many.png)
+
 ![The notes of a block: its files still being read, a read that failed, and no snapshots; a block a staged revert took back, dimmed](ui/changes-notes.png)
 
 | ID | Name | Where | What for | States |

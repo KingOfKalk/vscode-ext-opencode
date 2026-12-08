@@ -1760,3 +1760,17 @@ export const TOOL_DIFFS_ONLY = leaveOut('call_patch', 'call_many');
 
 /** The patch of three files: the other calls are left out of the picture. */
 export const TOOL_DIFFS_FILES_ONLY = leaveOut('call_edit', 'call_many', 'call_write');
+
+/** The patch of 55 files, open: its first 4 rows, Show all and the note of the 4 not listed. */
+export const TOOL_DIFFS_MANY: Step[] = [
+  send('an edit, two patches and a write', init({ messages: toolTurn(55, 4) })),
+  {
+    label: 'the patch of 55 files opened',
+    act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_many'),
+  },
+];
+
+/** Rows 5 to 50 of the patch of many files are left out of the picture: Show all fits in it. */
+export const TOOL_DIFFS_MANY_ONLY =
+  leaveOut('call_edit', 'call_patch', 'call_write') +
+  ' [data-oc-id="chat.tool-diffs-list"] > li:nth-child(n + 5) { display: none; }';
