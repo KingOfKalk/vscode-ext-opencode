@@ -91,20 +91,26 @@ const session = (extra: Partial<ViewSession> = {}): ViewSession => ({
   ...extra,
 });
 
-export const init = (extra: Partial<InitMessage> = {}): InitMessage => ({
-  type: 'init',
-  protocol: PROTOCOL,
-  sessionID: 'ses_e2e',
-  language: 'en',
-  strings,
-  // The harness sends the kind of the theme under test (HostMessage `init`, see harness.ts).
-  theme: 'dark',
-  session: session(),
-  connection: { state: 'connected', text: '', retry: false },
-  history: { older: false, loadingOlder: false },
-  messages: [],
-  ...extra,
-});
+export const init = (extra: Partial<InitMessage> = {}): InitMessage => {
+  const message: InitMessage = {
+    type: 'init',
+    protocol: PROTOCOL,
+    sessionID: 'ses_e2e',
+    language: 'en',
+    strings,
+    // The harness sends the kind of the theme under test (HostMessage `init`, see harness.ts).
+    theme: 'dark',
+    session: session(),
+    connection: { state: 'connected', text: '', retry: false },
+    history: { older: false, loadingOlder: false },
+    messages: [],
+    ...extra,
+  };
+  // A session with the pickers gets the host's list of two agents unless the step says another (#188).
+  if (message.session.agentPicker && !('agents' in extra)) message.agents = { list: AGENTS_TWO };
+  return message;
+};
+const AGENTS_TWO: ViewAgent[] = [{ name: 'build' }, { name: 'plan' }];
 
 const patch = (extra: Omit<PatchMessage, 'type' | 'protocol'>): PatchMessage => ({
   type: 'patch',
@@ -2547,14 +2553,17 @@ const pickers: Fixture = {
       label: 'two agents, the model with its variant',
       message: init({
         session: session({
+          agentPicker: true,
           model: 'claude-sonnet-4',
           modelLabel: 'Claude Sonnet 4 (high)',
           provider: 'Anthropic',
-          agents: [
+        }),
+        agents: {
+          list: [
             { name: 'build', description: 'The default agent: builds and changes files' },
             { name: 'plan', description: 'Plans without changing files' },
           ],
-        }),
+        },
         messages: [
           user('msg_1', 'Which agent are you?'),
           {
@@ -2568,7 +2577,7 @@ const pickers: Fixture = {
     { label: 'the agent list open, the keyboard on the other agent', act: openAgentList },
     {
       label: 'no agents (the catalog has not loaded): the picker says so',
-      message: patch({ session: session({ agents: [] }) }),
+      message: patch({ session: session({ agentPicker: true }), agents: { list: [] } }),
       act: closeAgentList,
       shows: async (page) => {
         await expect(page.locator('[data-oc-id="chat.agent-picker"]')).toHaveAttribute(
@@ -2579,12 +2588,12 @@ const pickers: Fixture = {
     },
     {
       label: 'one agent',
-      message: patch({ session: session({ agents: agentsOf(1) }) }),
+      message: patch({ session: session({ agentPicker: true }), agents: { list: agentsOf(1) } }),
       act: openAgentList,
     },
     {
       label: '20 agents, the list scrolls',
-      message: patch({ session: session({ agents: agentsOf(20) }) }),
+      message: patch({ session: session({ agentPicker: true }), agents: { list: agentsOf(20) } }),
       act: async (page) => {
         await closeAgentList(page);
         await openAgentList(page);
@@ -2595,13 +2604,16 @@ const pickers: Fixture = {
       label: 'very large: 200 agents and more not shown, a name of 200 characters',
       message: patch({
         session: session({
+          agentPicker: true,
           agent: 'a'.repeat(200),
           model: 'm'.repeat(200),
           modelLabel: `${'Very long model name '.repeat(10)} (variant)`,
           provider: `${'Very long provider name '.repeat(8)}`,
-          agents: [{ name: 'b'.repeat(200), description: 'd'.repeat(300) }, ...agentsOf(199)],
-          moreAgents: 1000,
         }),
+        agents: {
+          list: [{ name: 'b'.repeat(200), description: 'd'.repeat(300) }, ...agentsOf(199)],
+          more: 1000,
+        },
       }),
       act: async (page) => {
         await closeAgentList(page);
@@ -2891,7 +2903,7 @@ export const toolbarSession = (extra: Partial<ViewSession> = {}): ViewSession =>
     model: 'claude-sonnet-5-5',
     modelLabel: 'Claude Sonnet 5.5',
     provider: 'Anthropic',
-    agents: [{ name: 'build' }, { name: 'plan' }],
+    agentPicker: true,
     approval: 'asConfigured',
     review: 'perTask',
     usage: { ...TOOLBAR_USAGE, cost: 0.0102 },
@@ -3033,17 +3045,17 @@ const toolbar: Fixture = {
           modelLabel: 'M'.repeat(200),
           provider: 'P'.repeat(200),
           agent: 'a'.repeat(30),
-          agents: agentsOf(1),
         }),
+        agents: { list: agentsOf(1) },
       }),
     },
     {
       label: 'no agents (0)',
-      message: patch({ session: toolbarSession({ agents: [] }) }),
+      message: patch({ session: toolbarSession(), agents: { list: [] } }),
     },
     {
       label: '30 agents, the list open',
-      message: patch({ session: toolbarSession({ agents: agentsOf(30) }) }),
+      message: patch({ session: toolbarSession(), agents: { list: agentsOf(30) } }),
       act: openAgentList,
     },
   ],

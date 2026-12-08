@@ -8,7 +8,7 @@ import type { Connection } from '../api/connection';
 import { OpenCodeError } from '../api/errors';
 import { isRecord } from '../api/json';
 import type { CommandCatalog, CommandState } from '../api/commands';
-import type { PickerCatalog } from '../api/pickers';
+import type { PickerCatalog, PickerState } from '../api/pickers';
 import type { ProviderCheck } from '../api/providers';
 import { COMMANDS, CONTEXT, VIEW_TYPES } from '../ids';
 import type { Logger } from '../log/logger';
@@ -53,6 +53,7 @@ import {
   type ResultMessage,
   type RunMessage,
   type ThemeKind,
+  type ViewAgentList,
   type ViewApprovalMode,
   type ViewMessage,
   type ViewReviewMode,
@@ -72,6 +73,7 @@ import {
   sessionChoice,
   tabTitle,
   type ViewState,
+  viewAgents,
   viewConnection,
   viewHistory,
   viewMessage,
@@ -487,6 +489,12 @@ export class ChatEditors implements vscode.Disposable {
    * again only when that changes, so a patch sends it only then (compared by identity).
    */
   private commandList: { from: CommandState; list: ViewSlashCommand[] } | undefined;
+  /**
+   * The agent list the chat editors got (#188), the picker state it was made from, and its JSON: a
+   * new object only when the agents changed, so a patch sends it only then (compared by identity)
+   * and a change of the models alone sends nothing.
+   */
+  private agentCache: { from: PickerState; json: string; list: ViewAgentList } | undefined;
   /** The value of the context key `opencode.chat.inputFocused` last set. */
   private inputContext = false;
   /** The value of the context key `opencode.chat.pageFocused` last set. */
@@ -1948,44 +1956,61 @@ export class ChatEditors implements vscode.Disposable {
   /** Everything of the view but the messages: the header, the connection and the paging. */
   private viewHead(chat: ChatPanel): Omit<ViewState, 'messages'> {
     const { store, connection } = this.deps;
+    const session = viewSession(store, {
+      sessionID: chat.sessionID,
+      deleted: chat.deleted,
+      folder: viewDescription(
+        vscode.workspace.workspaceFolders?.map((folder) => ({
+          name: folder.name,
+          scheme: folder.uri.scheme,
+        })),
+      ),
+      t,
+      stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
+      replying: (id) =>
+        (this.deps.permissions?.replying(id) ?? false) || (this.deps.forms?.replying(id) ?? false),
+      ...(this.deps.approval
+        ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
+        : {}),
+      ...(this.deps.reviewMode
+        ? { review: (id: string) => this.deps.reviewMode?.mode(id) ?? 'perTask' }
+        : {}),
+      ...(this.deps.pickers
+        ? {
+            pickers: {
+              models: this.deps.pickers.state.models.models,
+            },
+          }
+        : {}),
+      ...(this.deps.grants
+        ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
+        : {}),
+    });
     return {
-      session: viewSession(store, {
-        sessionID: chat.sessionID,
-        deleted: chat.deleted,
-        folder: viewDescription(
-          vscode.workspace.workspaceFolders?.map((folder) => ({
-            name: folder.name,
-            scheme: folder.uri.scheme,
-          })),
-        ),
-        t,
-        stopping: this.deps.actions?.stopping?.(chat.sessionID) ?? false,
-        replying: (id) =>
-          (this.deps.permissions?.replying(id) ?? false) ||
-          (this.deps.forms?.replying(id) ?? false),
-        ...(this.deps.approval
-          ? { approval: (id: string) => this.deps.approval?.mode(id) ?? 'asConfigured' }
-          : {}),
-        ...(this.deps.reviewMode
-          ? { review: (id: string) => this.deps.reviewMode?.mode(id) ?? 'perTask' }
-          : {}),
-        ...(this.deps.pickers
-          ? {
-              pickers: {
-                agents: this.deps.pickers.state.agents,
-                moreAgents: this.deps.pickers.state.moreAgents,
-                models: this.deps.pickers.state.models.models,
-              },
-            }
-          : {}),
-        ...(this.deps.grants
-          ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
-          : {}),
-      }),
+      session,
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
       history: viewHistory(store.olderCursor(chat.sessionID) !== undefined, chat.loadingOlder),
       ...(this.deps.commands ? { commands: this.slashList(this.deps.commands) } : {}),
+      // The agent list rides in `init` and when the agents change, not in the session (#188): only
+      // for a session with the pickers (a subagent's chat, a loading or deleted one has none).
+      ...(session.agentPicker && this.deps.pickers
+        ? { agents: this.agentList(this.deps.pickers) }
+        : {}),
     };
+  }
+
+  /**
+   * The agent list (#188): the same object while the agents (and how many more there are) are the
+   * same, whatever else the catalog read changed (the models).
+   */
+  private agentList(pickers: Pick<PickerCatalog, 'state'>): ViewAgentList {
+    const from = pickers.state;
+    if (this.agentCache?.from === from) return this.agentCache.list;
+    const list = viewAgents(from.agents, from.moreAgents);
+    const json = JSON.stringify(list);
+    if (this.agentCache?.json === json) this.agentCache = { ...this.agentCache, from };
+    else this.agentCache = { from, json, list };
+    return this.agentCache.list;
   }
 
   /** The list of slash commands (SPEC-CHAT-08): made again only when the catalog changed. */

@@ -148,13 +148,21 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * and shows no picker. The saved state is unchanged.
  * Still 4 with the lists under the answers (#228, unreleased 4): `ChatStrings.changes`, the
  * webview action `toggleWhole` and its run action, `MAX_VIEW_CHANGES` 1,000 instead of 200, and the
- * route of `diffQuery`, `ViewTurnChanges.reverted` and `ChangesStrings.headingReverted`.
+ * route of `diffQuery`, `ViewTurnChanges.reverted` and `ChangesStrings.headingReverted`. Saved state
+ * is unchanged.
  * Still 4 with the revert (`ViewSession.revert`, `ChatStrings.revert`, the actions `revert` and
  * `undoRevert`, the result `revert`, the state `reverted` of the messages; SPEC-CHG-07,
  * FR-CHG-04, -05, #230): all optional or new. A webview shows the revert buttons and the banner only
  * when its host sends `revert` strings, so an older host never gets their commands; an older
  * webview shows no banner and no dimmed messages, and `/undo` and `/redo` still work, as the host
  * reads them from the text of a send. The saved state is unchanged.
+ * Still 4 with the agent list outside the session (#188, unreleased 4): `ViewSession.agents` and
+ * `moreAgents` are gone; the host sends `InitMessage.agents` and `PatchMessage.agents` (a
+ * `ViewAgentList`, whole, when it changed) and `ViewSession.agentPicker` says the session offers
+ * the pickers. So a change of the session no longer carries up to 200 agents to every chat editor.
+ * Protocol 3 carried them in the session; no peer of 3 takes a message of 4 (the `protocol` check
+ * drops it), so no duplicate field is kept. The notes above that name `ViewSession.agents` and
+ * `moreAgents` describe 3.
  */
 export const PROTOCOL = 4;
 
@@ -997,6 +1005,18 @@ export interface ViewAgent {
   description?: string;
 }
 
+/**
+ * The agents the agent picker offers (primary or all, not hidden; SPEC-CFG-07, #188): the host sends
+ * it once per chat editor, in `init`, and whole in a `patch` when the catalog's agents change, so a
+ * change of the session never carries it. `list` is at most `MAX_AGENTS` long; an empty list is an
+ * empty picker (the catalog has not loaded, or OpenCode has no agent to offer).
+ */
+export interface ViewAgentList {
+  list: ViewAgent[];
+  /** How many more agents there are than `list` has; never set means none. */
+  more?: number;
+}
+
 /** An agent name is at most this long (`MAX_NAME_LENGTH` of api/pickers.ts); the switch refuses more. */
 export const MAX_AGENT_NAME_LENGTH = 256;
 
@@ -1066,13 +1086,11 @@ export interface ViewSession {
    */
   modelLabel?: string;
   /**
-   * The agents the agent picker offers (primary or all, not hidden; SPEC-CFG-07), at most
-   * `MAX_AGENTS`. Never set (a host without the pickers) means no agent picker; an empty list is an
-   * empty picker (the catalog has not loaded, or OpenCode has no agent to offer).
+   * The session offers the model and agent pickers (SPEC-CFG-07): a known session of a host with
+   * the pickers that is no subagent's. The agents the picker lists are not part of the session: they
+   * come in `InitMessage.agents` and `PatchMessage.agents` (#188). Never set means no pickers.
    */
-  agents?: ViewAgent[];
-  /** How many more agents there are than `agents` lists; never set means none. */
-  moreAgents?: number;
+  agentPicker?: true;
   /** `known`: in the store; `deleted`: gone (SPEC-CHAT-01); `loading`: not known yet. */
   presence: 'known' | 'deleted' | 'loading';
   /**
@@ -1687,6 +1705,11 @@ export interface InitMessage {
   messages: ViewMessage[];
   /** The slash commands (SPEC-CHAT-08): the extension's first, then OpenCode's. None: no list. */
   commands?: ViewSlashCommand[];
+  /**
+   * The agents of the agent picker (SPEC-CFG-07, #188): only for a session with `agentPicker`.
+   * None: no picker.
+   */
+  agents?: ViewAgentList;
 }
 
 /** Store deltas, coalesced to at most one message every 50 ms (SPEC-API-10). */
@@ -1702,6 +1725,11 @@ export interface PatchMessage {
   order?: string[];
   /** The slash commands, whole, when they changed (SPEC-CHAT-08). */
   commands?: ViewSlashCommand[];
+  /**
+   * The agents of the agent picker, whole, when they changed or when the session got the picker
+   * (SPEC-CFG-07, #188). Never sent for a session without `agentPicker`.
+   */
+  agents?: ViewAgentList;
 }
 
 export interface ThemeMessage {

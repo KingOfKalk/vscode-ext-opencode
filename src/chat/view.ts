@@ -26,6 +26,7 @@ import { statusIcon, statusLabel } from '../ui/sessionRows';
 import { statusBarView } from '../ui/statusBarText';
 import type {
   PatchMessage,
+  ViewAgentList,
   ViewApprovalMode,
   ViewCommand,
   ViewCommandPart,
@@ -499,10 +500,11 @@ export interface SessionInput {
   approval?: (sessionID: string) => ViewApprovalMode;
   /** The review mode of a session (`ReviewModes.mode`); none: no picker (SPEC-CHG-11). */
   review?: (sessionID: string) => ViewReviewMode;
-  /** The lists of the model and agent pickers (`PickerCatalog.state`); none: no pickers (SPEC-CFG-07). */
+  /**
+   * The model lists of the pickers (`PickerCatalog.state`); none: no pickers (SPEC-CFG-07). The
+   * agents are no part of the session view: `viewAgents`, sent beside it (#188).
+   */
   pickers?: {
-    agents: readonly PickAgent[];
-    moreAgents: number;
     models: readonly PickModel[];
   };
   /**
@@ -572,6 +574,23 @@ export function viewUsage(
   return usage;
 }
 
+/**
+ * The list of the agent picker as the webview gets it (SPEC-CFG-07, #188): copies of the catalog's
+ * agents (name, description where there is one), and how many more there are, from 1. 0 agents is an
+ * empty list, the empty picker.
+ */
+export function viewAgents(agents: readonly PickAgent[], more: number): ViewAgentList {
+  const view: ViewAgentList = {
+    list: agents.map((one) =>
+      one.description === undefined
+        ? { name: one.name }
+        : { name: one.name, description: one.description },
+    ),
+  };
+  if (more > 0) view.more = more;
+  return view;
+}
+
 export function viewSession(source: ViewSource, input: SessionInput): ViewSession {
   const { sessionID, t } = input;
   const record = source.session(sessionID);
@@ -595,20 +614,15 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (model) view.model = model;
     if (agent) view.agent = agent;
     // The model as it reads (its catalog name, its variant unless `default`); the ID where that is
-    // all there is. The agents the picker offers, whatever the session uses now (SPEC-CFG-07); none
-    // for a subagent's session, whose model and agent its parent chose: no pickers there.
+    // all there is.
     const label = modelLabel(choice.model, input.pickers?.models ?? []);
     if (label !== undefined && label !== model) view.modelLabel = label;
     const provider = providerLabel(choice.model, input.pickers?.models ?? []);
     if (provider !== undefined) view.provider = provider;
-    if (input.pickers && record.parentID === undefined) {
-      view.agents = input.pickers.agents.map((one) =>
-        one.description === undefined
-          ? { name: one.name }
-          : { name: one.name, description: one.description },
-      );
-      if (input.pickers.moreAgents > 0) view.moreAgents = input.pickers.moreAgents;
-    }
+    // The agent picker (SPEC-CFG-07): a known root session of a host with the pickers. The list is
+    // not here (#188): `viewAgents`, sent once per chat editor. None for a subagent's session,
+    // whose model and agent its parent chose.
+    if (input.pickers && record.parentID === undefined) view.agentPicker = true;
     // SPEC-CHAT-05, -07: Send waits for the session itself only; Stop is offered while anything
     // of the tree works.
     const busy = source.serverStatus(sessionID) !== 'idle';
@@ -817,6 +831,11 @@ export interface ViewState {
    * a patch compares it by identity, as it can be long.
    */
   commands?: ViewSlashCommand[];
+  /**
+   * The agents of the agent picker (#188); none while the session has no `agentPicker`. The same
+   * object until the agents change: a patch compares it by identity, as it can be long.
+   */
+  agents?: ViewAgentList;
 }
 
 /** The messages of the store for a patch, with what tells which changed. */
@@ -841,6 +860,7 @@ export class PatchTracker {
   private connection = '';
   private history = '';
   private commands: ViewSlashCommand[] | undefined;
+  private agents: ViewAgentList | undefined;
   private order: string[] = [];
   private readonly sent = new Map<string, string>();
   /** The store version of each message when it was last compared. */
@@ -854,6 +874,7 @@ export class PatchTracker {
     this.connection = JSON.stringify(state.connection);
     this.history = JSON.stringify(state.history);
     this.commands = state.commands;
+    this.agents = state.agents;
     this.order = state.messages.map((message) => message.id);
     this.sent.clear();
     this.versions.clear();
@@ -909,6 +930,14 @@ export class PatchTracker {
     if (head.commands !== undefined && head.commands !== this.commands) {
       this.commands = head.commands;
       patch.commands = head.commands;
+      changed = true;
+    }
+    // #188: by identity too. While the session has no picker (loading, deleted, a subagent's) the
+    // webview needs none, and the next one is sent when it has it.
+    if (head.agents === undefined) this.agents = undefined;
+    else if (head.agents !== this.agents) {
+      this.agents = head.agents;
+      patch.agents = head.agents;
       changed = true;
     }
     const messages: ViewMessage[] = [];

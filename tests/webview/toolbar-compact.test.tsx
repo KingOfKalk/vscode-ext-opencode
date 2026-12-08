@@ -6,11 +6,18 @@
 // tried with 0, 1, n and a very large one.
 import { act, fireEvent, screen, within } from '@testing-library/preact';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ChatStrings, HostMessage, InitMessage, ViewSession } from '../../src/chat/protocol';
+import type {
+  ChatStrings,
+  HostMessage,
+  InitMessage,
+  ViewAgentList,
+  ViewSession,
+} from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL, WEBVIEW_ACTIONS } from '../../src/chat/protocol';
 import { chatStrings } from '../../src/chat/strings';
 import { start } from '../../src/webview/app';
 import { keepsKeys } from '../../src/webview/page-keys';
+import { agentListOf } from '../../src/webview/state';
 import { agentLabel } from '../../src/webview/pickers';
 
 const identity = (key: string, ...args: unknown[]) =>
@@ -28,10 +35,22 @@ const BASE: ViewSession = {
   model: 'claude-sonnet-5-5',
   modelLabel: 'Claude Sonnet 5.5',
   provider: 'Anthropic',
-  agents: [{ name: 'build' }, { name: 'plan' }],
+  agentPicker: true,
 };
 
-function init(session: Partial<ViewSession> = {}, strings?: ChatStrings): InitMessage {
+/**
+ * What a test says about the session, and the agent list the host sends beside it (#188): none of
+ * `agents` is the default list of two, `null` is no list.
+ */
+type Given = Partial<ViewSession> & { agents?: ViewAgentList | null };
+const AGENTS: ViewAgentList = { list: [{ name: 'build' }, { name: 'plan' }] };
+const split = ({ agents, ...session }: Given) => ({
+  session,
+  agents: agents === undefined ? AGENTS : (agents ?? undefined),
+});
+
+function init(given: Given = {}, strings?: ChatStrings): InitMessage {
+  const { session, agents } = split(given);
   return {
     type: 'init',
     protocol: PROTOCOL,
@@ -40,6 +59,7 @@ function init(session: Partial<ViewSession> = {}, strings?: ChatStrings): InitMe
     strings: strings ?? chatStrings(identity),
     theme: 'dark',
     session: { ...BASE, ...session },
+    ...(agents ? { agents } : {}),
     connection: { state: 'connected', text: '', retry: false },
     history: { older: false, loadingOlder: false },
     messages: [],
@@ -59,12 +79,17 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
     act(() => {
       window.dispatchEvent(new MessageEvent('message', { data: message }));
     });
-  const open = async (session: Partial<ViewSession> = {}, strings?: ChatStrings) => {
+  const open = async (session: Given = {}, strings?: ChatStrings) => {
     stop = start(api, root);
     await host(init(session, strings));
   };
-  const patch = (session: Partial<ViewSession>) =>
-    host({ type: 'patch', protocol: PROTOCOL, session: { ...BASE, ...session } });
+  const patch = ({ agents, ...session }: Given) =>
+    host({
+      type: 'patch',
+      protocol: PROTOCOL,
+      session: { ...BASE, ...session },
+      ...(agents ? { agents } : {}),
+    });
   const byId = (id: string) => [...root.querySelectorAll<HTMLElement>(`[data-oc-id="${id}"]`)];
   const field = () => root.querySelector<HTMLTextAreaElement>('[data-oc-id="chat.input"]');
   const toolbar = () => byId('chat.input-toolbar')[0] as HTMLElement;
@@ -79,6 +104,29 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
     stop?.();
     stop = undefined;
     root.remove();
+  });
+
+  describe('agentListOf: the agent list of a host message (issue 188)', () => {
+    it('0, 1, n and very many entries; a bad entry is dropped, `more` counts only as a whole number from 1', () => {
+      expect(agentListOf(undefined)).toBeUndefined();
+      expect(agentListOf({ list: 'x' })).toBeUndefined();
+      expect(agentListOf({ list: [] })).toEqual({ list: [] });
+      expect(agentListOf({ list: [{ name: 'build' }] })).toEqual({ list: [{ name: 'build' }] });
+      expect(
+        agentListOf({
+          list: [{ name: 'a', description: 'd' }, { name: '' }, { name: 3 }, null],
+          more: 2,
+        }),
+      ).toEqual({ list: [{ name: 'a', description: 'd' }], more: 2 });
+      for (const more of [0, -1, 1.5, '3', undefined]) {
+        expect(agentListOf({ list: [], more })).toEqual({ list: [] });
+      }
+      const many = Array.from({ length: 200 }, (_, index) => ({
+        name: `${String(index)}-`.padEnd(256, 'n'),
+        description: 'd'.repeat(300),
+      }));
+      expect(agentListOf({ list: many, more: 1000 })).toEqual({ list: many, more: 1000 });
+    });
   });
 
   describe('the pickers: icon and value only', () => {
@@ -156,9 +204,10 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
     });
 
     it('0, 1 and 30 agents: the list and the button say them with a capital, the command keeps the name', async () => {
-      const agents = (count: number) =>
-        Array.from({ length: count }, (_, index) => ({ name: `agent-${String(index)}` }));
-      await open({ agents: [] });
+      const agents = (count: number): ViewAgentList => ({
+        list: Array.from({ length: count }, (_, index) => ({ name: `agent-${String(index)}` })),
+      });
+      await open({ agents: { list: [] } });
       expect(byId('chat.agent-picker')[0]?.textContent).toBe('Build');
       await patch({ agents: agents(1), agent: 'agent-0' });
       expect(byId('chat.agent-picker')[0]?.textContent).toBe('Agent-0');
@@ -200,10 +249,28 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
     });
 
     it('the header leaves the provider out where it is unknown, and says the agent with a capital without the pickers', async () => {
-      await open({ provider: undefined, agents: undefined });
+      await open({ provider: undefined, agentPicker: undefined, agents: null });
       expect(byId('chat.provider')).toHaveLength(0);
       expect(byId('chat.agent')[0]?.tagName).toBe('SPAN');
       expect(byId('chat.agent')[0]?.textContent).toBe('Agent Build');
+    });
+
+    it('the pickers need both the session flag and the host list (#188): either alone shows none, a patch without the list keeps it', async () => {
+      // The flag without a list (a list not sent yet): no picker, the header is text.
+      await open({ agents: null });
+      expect(byId('chat.agent-picker')).toHaveLength(0);
+      expect(byId('chat.agent')[0]?.tagName).toBe('SPAN');
+      // The list arrives in a patch: the pickers show.
+      await patch({ agents: AGENTS });
+      expect(byId('chat.agent-picker')).toHaveLength(1);
+      expect(byId('chat.agent')[0]?.tagName).toBe('BUTTON');
+      // A patch without the list (every status change) keeps it.
+      await patch({ busy: true });
+      expect(byId('chat.agent-picker')).toHaveLength(1);
+      // The session loses the flag (deleted): the list is still there, the picker is gone.
+      await patch({ agentPicker: undefined });
+      expect(byId('chat.agent-picker')).toHaveLength(0);
+      expect(byId('chat.agent')[0]?.tagName).toBe('SPAN');
     });
 
     it('the header leaves the provider out of a host without the toolbar strings', async () => {
@@ -667,7 +734,9 @@ describe('the compact input toolbar (issue 202, issue 193)', () => {
       ['30', 30],
     ])('the open list of the agent picker with %s agents keeps them', async (_, count) => {
       await open({
-        agents: Array.from({ length: count }, (__, index) => ({ name: `agent${String(index)}` })),
+        agents: {
+          list: Array.from({ length: count }, (__, index) => ({ name: `agent${String(index)}` })),
+        },
       });
       fireEvent.click(byId('chat.agent-picker')[0] as HTMLElement);
       await act(() => undefined);
