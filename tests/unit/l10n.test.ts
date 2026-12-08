@@ -29,6 +29,83 @@ function runtimeStrings(): Set<string> {
   return found;
 }
 
+interface CountText {
+  file: string;
+  /** `one` or `other` when the text is a form in `{ one: t('...'), other: t('...') }`. */
+  form: 'one' | 'other' | undefined;
+  text: string;
+}
+
+/** Every literal `t('...')` of src/ in source order, with the `one:` or `other:` it stands for. */
+function countTexts(): CountText[] {
+  return sources(join(ROOT, 'src')).flatMap((file) =>
+    [
+      ...readFileSync(file, 'utf8').matchAll(/(?:\b(one|other):\s*)?\bt\(\s*'((?:[^'\\]|\\.)*)'/g),
+    ].map((match) => ({
+      file: file.slice(ROOT.length + 1),
+      form: match[1] as 'one' | 'other' | undefined,
+      text: (match[2] ?? '').replace(/\\(.)/g, '$1'),
+    })),
+  );
+}
+
+/**
+ * The nouns of a text that names a count. A text with `{n}` and then one of them (a few words
+ * between: "{0} held messages", "Deny all {0} requests") must be a form of a pair (issue #248),
+ * so "1 lines" cannot come back; or be listed in `ALWAYS_PLURAL`.
+ */
+const COUNT_NOUN =
+  /\{\d+\}(?: [A-Za-z-]+){0,3}? (?:characters|lines|files|folders|entries|requests|sessions|subagents|messages|attachments|patterns|commands|targets|items|models|agents|providers|tokens|steps|suggestions|approvals|grants)\b/;
+
+/**
+ * The count texts that stay plain, each with the reason its count is never 1 (or 0): a limit that
+ * is a constant above 1, a count shown only from a threshold, or a branch that has the one case
+ * apart. A new one needs a reason here; a text that can be 1 gets a pair instead.
+ */
+const ALWAYS_PLURAL: Record<string, string> = {
+  'Allow for this session ({0} patterns)': 'only on a card with more than one pattern',
+  'At most {0} requests can be answered at once.': 'limit MAX_STEP',
+  'Deny all {0} requests of this step': 'a step of more than one request',
+  'Deny these {0} requests': 'a card of several requests',
+  'More than {0} requests of this step are waiting: they cannot be denied at once. Use Stop to end the turn.':
+    'limit MAX_STEP',
+  'OpenCode changed {0} files with unsaved changes.':
+    'the branch for two or more; one has its own text',
+  'Show all {0} files': 'the block lists 50 first',
+  'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':
+    'the branch for two or more; one has its own text',
+  'Show all {0} lines': 'the output is cut after 200 lines',
+  'The answers are too long: {0} characters at most.': 'limit MAX_ANSWER_LENGTH',
+  'The draft would be too long: {0} characters at most.': 'limit MAX_PROMPT_LENGTH',
+  'The feedback is too long: {0} characters at most.': 'limit MAX_FEEDBACK_LENGTH',
+  'The first {0} files of the workspace. Send others from the Explorer.': 'limit MAX_PICK_FILES',
+  'The message is too long: {0} characters at most.': 'limit MAX_PROMPT_LENGTH',
+  'The message with the lines and unsaved files as text is too long: {0} characters at most.':
+    'limit MAX_PROMPT_LENGTH',
+  'The name has {0} characters; the middle is not shown (SHA-256 {1}).':
+    'a name cut past 100 characters',
+  'The reason is too long: {0} characters at most.': 'limit MAX_FEEDBACK_LENGTH',
+  'The title is too long: {0} characters, {1} at most.': 'more than the title limit',
+  'The workspace path is {0} characters long, but Windows starts OpenCode in a folder of at most {1} characters (MAX_PATH). Move the workspace to a shorter path.':
+    'more than MAX_PATH (260)',
+  'With the text ({0} characters, the middle not shown): {1}':
+    'an argument cut past 500 characters',
+  '{0} context items added': 'announced by count only from four chips',
+  '{0} has more than {1} entries. Send a folder inside it instead.': 'limit of a folder',
+  '{0} of these files changed in the editor since the warning. Discard all their unsaved changes too?':
+    '"1 of these files": the noun names the group of two or more',
+  '{0} other files lost their unsaved changes too ({1}); Undo in their editors brings them back.':
+    'the branch for two or more; one has its own text',
+  '{0} items were not added. The first: {1}': 'the branch for two or more; one says its own text',
+  '{0} of {1} tokens': 'the context limit of a model, in thousands',
+  '{0} requests': 'the heading of a card of several requests',
+  '{0} requests are waiting': 'shown from COUNT_FROM (4) requests',
+  '{0} requests: {1}': 'a group of two or more; one says its own text',
+  '{0} sessions need you': 'more than MAX_NOTIFICATIONS (3)',
+  '{0} sessions were set to unattended outside this window. Their requests are not approved automatically; set a session to unattended here to allow it.':
+    'more than MAX_WIDENED_NOTICES',
+};
+
 /** The `%key%` placeholders in package.json. */
 function manifestKeys(): Set<string> {
   const text = readFileSync(join(ROOT, 'package.json'), 'utf8');
@@ -58,6 +135,38 @@ describe('localization (SPEC-PLAT-01)', () => {
     const strings = runtimeStrings();
     expect(strings.size).toBeGreaterThan(0);
     expect(sorted(Object.keys(read('l10n/bundle.l10n.json')))).toEqual(sorted(strings));
+  });
+
+  it('has every text that names a count as singular and plural form, or says why not (#248)', () => {
+    const texts = countTexts();
+    const unlisted = texts.filter(
+      (entry) =>
+        entry.form === undefined && COUNT_NOUN.test(entry.text) && !(entry.text in ALWAYS_PLURAL),
+    );
+    // A text such as "{0} lines added" without its other form: the helper `plural` picks one of two.
+    expect(unlisted.map((entry) => `${entry.file}: ${entry.text}`)).toEqual([]);
+    // No stale entry: the text of the list still is a plain `t(...)` somewhere.
+    const plain = new Set(texts.filter((entry) => entry.form === undefined).map((e) => e.text));
+    expect(Object.keys(ALWAYS_PLURAL).filter((text) => !plain.has(text))).toEqual([]);
+    for (const text of Object.keys(ALWAYS_PLURAL)) expect(text, text).toMatch(COUNT_NOUN);
+  });
+
+  it('writes the two forms of a count text side by side, `one` first, and they differ (#248)', () => {
+    const forms = countTexts().filter((entry) => entry.form !== undefined);
+    expect(forms.length).toBeGreaterThanOrEqual(60);
+    for (const file of new Set(forms.map((entry) => entry.file))) {
+      const mine = forms.filter((entry) => entry.file === file);
+      mine.forEach((entry, index) => {
+        expect(entry.form, `${file}: ${entry.text}`).toBe(index % 2 === 0 ? 'one' : 'other');
+        const other = mine[index + 1];
+        if (entry.form === 'one' && other) {
+          expect(entry.text, file).not.toBe(other.text);
+          // The `other` form names the count; `one` may say "the" (no `{0}`).
+          expect(other.text, other.text).toMatch(/\{\d\}/);
+        }
+      });
+      expect(mine.length % 2, file).toBe(0);
+    }
   });
 
   it('keeps the English bundle identical to its keys', () => {

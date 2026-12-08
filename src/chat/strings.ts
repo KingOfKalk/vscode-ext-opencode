@@ -50,8 +50,10 @@ export function chatStrings(t: Translate): ChatStrings {
     task: t('Task'),
     answering: t('OpenCode is answering'),
     answerFinished: t('Answer finished'),
-    answerFinishedFile: t('Answer finished, 1 file changed'),
-    answerFinishedFiles: t('Answer finished, {0} files changed', '{0}'),
+    answerFinishedFiles: {
+      one: t('Answer finished, {0} file changed', '{0}'),
+      other: t('Answer finished, {0} files changed', '{0}'),
+    },
     answerFailed: t('The answer failed'),
     answerStopped: t('The answer was stopped'),
     // The name matches the hint in every state (issue 202): idle both are "Ask OpenCode".
@@ -71,8 +73,10 @@ export function chatStrings(t: Translate): ChatStrings {
     compacted: t('Compacted.'),
     notCompacted: t('Not compacted.'),
     sessionActions: t('Session actions'),
-    subagentWorking: t('1 subagent is working'),
-    subagentsWorking: t('{0} subagents are working', '{0}'),
+    subagentsWorking: {
+      one: t('{0} subagent is working', '{0}'),
+      other: t('{0} subagents are working', '{0}'),
+    },
     sendBlocked: t('Not connected to OpenCode. Your message is kept.'),
     tooLong: t('The message is too long: {0} characters at most.', '{0}'),
     noProvider: t('No model provider is set up in OpenCode.'),
@@ -97,7 +101,10 @@ export function chatStrings(t: Translate): ChatStrings {
         'Full command not available. It may run more than OpenCode asks about: {0}',
         '{0}',
       ),
-      commandCut: t('Long command: {0} more characters are not shown.', '{0}'),
+      commandCut: {
+        one: t('Long command: {0} more character is not shown.', '{0}'),
+        other: t('Long command: {0} more characters are not shown.', '{0}'),
+      },
       workdir: t('In folder: {0}', '{0}'),
       nameAlso: t('runs more than OpenCode asks about'),
       nameMissing: t('full command not available'),
@@ -148,14 +155,22 @@ export function chatStrings(t: Translate): ChatStrings {
       denyHintStopSubagent: t('Without feedback the turn of the subagent stops.'),
       denyHintGoOnSubagent: t('The subagent gets your feedback and goes on.'),
       saveNotOffered: t('Save for this project is not offered for this request.'),
-      unlistedCommands: t('{0} commands are not shown.', '{0}'),
-      unlistedCommandsOne: t('1 command is not shown.'),
-      unlistedRequests: t('{0} requests are not shown.', '{0}'),
-      unlistedRequestsOne: t('1 request is not shown.'),
-      unlistedPatterns: t('{0} patterns are not shown.', '{0}'),
-      unlistedPatternsOne: t('1 pattern is not shown.'),
-      unlistedTargets: t('{0} targets are not shown.', '{0}'),
-      unlistedTargetsOne: t('1 target is not shown.'),
+      unlistedCommands: {
+        one: t('{0} command is not shown.', '{0}'),
+        other: t('{0} commands are not shown.', '{0}'),
+      },
+      unlistedRequests: {
+        one: t('{0} request is not shown.', '{0}'),
+        other: t('{0} requests are not shown.', '{0}'),
+      },
+      unlistedPatterns: {
+        one: t('{0} pattern is not shown.', '{0}'),
+        other: t('{0} patterns are not shown.', '{0}'),
+      },
+      unlistedTargets: {
+        one: t('{0} target is not shown.', '{0}'),
+        other: t('{0} targets are not shown.', '{0}'),
+      },
       allowAnyway: t('Allow all anyway?'),
       allowOneAnyway: t('Allow anyway?'),
       saveAnyway: t('Save anyway?'),
@@ -188,8 +203,14 @@ export function chatStrings(t: Translate): ChatStrings {
       integerError: t('Enter a whole number.'),
       minimumError: t('At least {0}.', '{0}'),
       maximumError: t('At most {0}.', '{0}'),
-      minLengthError: t('At least {0} characters.', '{0}'),
-      maxLengthError: t('At most {0} characters.', '{0}'),
+      minLengthError: {
+        one: t('At least {0} character.', '{0}'),
+        other: t('At least {0} characters.', '{0}'),
+      },
+      maxLengthError: {
+        one: t('At most {0} character.', '{0}'),
+        other: t('At most {0} characters.', '{0}'),
+      },
       minItemsError: t('Choose at least {0}.', '{0}'),
       maxItemsError: t('Choose at most {0}.', '{0}'),
       tooLong: t('The answers are too long: {0} characters at most.', '{0}'),
@@ -238,8 +259,10 @@ export function chatStrings(t: Translate): ChatStrings {
       },
     },
     grants: {
-      one: t('1 session grant'),
-      many: t('{0} session grants', '{0}'),
+      count: {
+        one: t('{0} session grant', '{0}'),
+        other: t('{0} session grants', '{0}'),
+      },
       hint: t('Show the session grants of this chat and its subagents, and the saved approvals'),
     },
     keyHint: t('Enter to send · Shift+Enter for a new line'),
@@ -249,26 +272,36 @@ export function chatStrings(t: Translate): ChatStrings {
       loading: t('Loading suggestions...'),
       empty: t('No matches'),
       more: t('{0} more. Type on to narrow the list.', '{0}'),
-      one: t('1 suggestion'),
-      count: t('{0} suggestions', '{0}'),
+      count: {
+        one: t('{0} suggestion', '{0}'),
+        other: t('{0} suggestions', '{0}'),
+      },
     },
     queue: {
-      one: t('1 queued message'),
-      count: t('{0} queued messages', '{0}'),
-      heldOne: t('1 held message'),
-      heldCount: t('{0} held messages', '{0}'),
+      count: {
+        one: t('{0} queued message', '{0}'),
+        other: t('{0} queued messages', '{0}'),
+      },
+      heldCount: {
+        one: t('{0} held message', '{0}'),
+        other: t('{0} held messages', '{0}'),
+      },
       queuedHint: t('Sent after the current answer, oldest first, one turn each.'),
       heldHint: t('Held: they wait until you send or remove them.'),
       heldBySubagent: t('Held. A subagent is still working: its result sends them.'),
-      attachment: t('1 attachment'),
-      attachments: t('{0} attachments', '{0}'),
+      attachments: {
+        one: t('{0} attachment', '{0}'),
+        other: t('{0} attachments', '{0}'),
+      },
       edit: t('Edit'),
       remove: t('Remove'),
       sendNow: t('Send queue now'),
       removeAll: t('Remove all'),
       more: t('and {0} more', '{0}'),
-      questionOne: t('1 held message will be sent first.'),
-      question: t('{0} held messages will be sent first.', '{0}'),
+      question: {
+        one: t('{0} held message will be sent first.', '{0}'),
+        other: t('{0} held messages will be sent first.', '{0}'),
+      },
       sendAll: t('Send all'),
       removeHeldAndSend: t('Remove held and send'),
       cancel: t('Cancel'),
@@ -297,11 +330,14 @@ export function chatStrings(t: Translate): ChatStrings {
       unsavedHint: t('Has unsaved changes: the text of its editor is sent, not the file on disk.'),
       added: t('Context added: {0}', '{0}'),
       addedCount: t('{0} context items added', '{0}'),
-      tooMany: t(
-        'At most {0} context items go with one message; {1} were not added.',
-        '{0}',
-        '{1}',
-      ),
+      tooMany: {
+        one: t('At most {0} context items go with one message; {1} was not added.', '{0}', '{1}'),
+        other: t(
+          'At most {0} context items go with one message; {1} were not added.',
+          '{0}',
+          '{1}',
+        ),
+      },
     },
     // The compact input toolbar (#202, #193).
     toolbar: {
@@ -325,7 +361,10 @@ export function chatStrings(t: Translate): ChatStrings {
       },
       added: t('+{0}', '{0}'),
       removed: t('−{0}', '{0}'),
-      lines: t('{0} lines added, {1} removed', '{0}', '{1}'),
+      lines: {
+        one: t('{0} line added, {1} removed', '{0}', '{1}'),
+        other: t('{0} lines added, {1} removed', '{0}', '{1}'),
+      },
       binary: t('binary'),
       tooLarge: t('too large for a diff'),
       bytes: t('{0} B', '{0}'),
@@ -333,10 +372,16 @@ export function chatStrings(t: Translate): ChatStrings {
       megabytes: t('{0} MB', '{0}'),
       gigabytes: t('{0} GB', '{0}'),
       showAll: t('Show all {0} files', '{0}'),
-      more: t(
-        '{0} more files are not listed here. Open them in the diff editor or in the session’s changes.',
-        '{0}',
-      ),
+      more: {
+        one: t(
+          '{0} more file is not listed here. Open it in the diff editor or in the session’s changes.',
+          '{0}',
+        ),
+        other: t(
+          '{0} more files are not listed here. Open them in the diff editor or in the session’s changes.',
+          '{0}',
+        ),
+      },
       loading: t('Reading the changed files...'),
       failed: t('The changed files could not be read.'),
       snapshotsOff: t(
@@ -353,7 +398,10 @@ export function chatStrings(t: Translate): ChatStrings {
         gone: t('This change is no longer available.'),
         failed: t('The diff could not be read.'),
       },
-      moreLines: t('{0} more lines are not shown.', '{0}'),
+      moreLines: {
+        one: t('{0} more line is not shown.', '{0}'),
+        other: t('{0} more lines are not shown.', '{0}'),
+      },
       cutLine: t('The last line is cut.'),
       addedLine: t('added line {0}', '{0}'),
       removedLine: t('removed line {0}', '{0}'),
@@ -374,7 +422,10 @@ export function chatStrings(t: Translate): ChatStrings {
       noAgent: t('Default agent'),
       appliesLater: t('Applies from the next model step.'),
       noAgents: t('No agents available.'),
-      moreAgents: t('{0} more agents are not listed.', '{0}'),
+      moreAgents: {
+        one: t('{0} more agent is not listed.', '{0}'),
+        other: t('{0} more agents are not listed.', '{0}'),
+      },
       // The model list in the page (#204).
       models: {
         list: t('Models'),
@@ -386,9 +437,18 @@ export function chatStrings(t: Translate): ChatStrings {
         loading: t('Loading models...'),
         none: t('No models. Log in to a provider, or try again in a moment.'),
         noMatch: t('No model matches the filter.'),
-        moreMatch: t('{0} more models match. Type to narrow the list.', '{0}'),
-        moreModels: t('{0} more models are not listed.', '{0}'),
-        moreProviders: t('{0} more providers that are not set up are not listed.', '{0}'),
+        moreMatch: {
+          one: t('{0} more model matches. Type to narrow the list.', '{0}'),
+          other: t('{0} more models match. Type to narrow the list.', '{0}'),
+        },
+        moreModels: {
+          one: t('{0} more model is not listed.', '{0}'),
+          other: t('{0} more models are not listed.', '{0}'),
+        },
+        moreProviders: {
+          one: t('{0} more provider that is not set up is not listed.', '{0}'),
+          other: t('{0} more providers that are not set up are not listed.', '{0}'),
+        },
       },
     },
     workingOn: t('Working: {0}', '{0}'),
@@ -401,7 +461,10 @@ export function chatStrings(t: Translate): ChatStrings {
       minutesSeconds: t('{0} min {1} s', '{0}', '{1}'),
       hoursMinutes: t('{0} h {1} min', '{0}', '{1}'),
       percent: t('{0} %', '{0}'),
-      tokens: t('{0} tokens', '{0}'),
+      tokens: {
+        one: t('{0} token', '{0}'),
+        other: t('{0} tokens', '{0}'),
+      },
       context: t('context {0}', '{0}'),
       contextUnknown: t('context n/a'),
       usage: t('Session usage'),
@@ -420,8 +483,10 @@ export function chatStrings(t: Translate): ChatStrings {
       models: t('Models'),
       firstOutput: t('Time to first output'),
       totalTime: t('Total response time'),
-      steps: t('{0} answer steps', '{0}'),
-      stepsOne: t('1 answer step'),
+      steps: {
+        one: t('{0} answer step', '{0}'),
+        other: t('{0} answer steps', '{0}'),
+      },
     },
     openFile: t('Open {0}', '{0}'),
     // The slash commands (SPEC-CHAT-08).

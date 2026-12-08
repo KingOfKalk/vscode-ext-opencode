@@ -16,6 +16,7 @@
 // notification goes through `notifyText` (no link, no icon, at most 200 characters).
 import * as vscode from 'vscode';
 import { COMMANDS } from '../ids';
+import { plural } from '../plural';
 import type { SessionRecord } from '../store/model';
 import type { StoreChange } from '../store/state';
 import { notifyText } from '../ui/safeText';
@@ -252,7 +253,7 @@ export class ApprovalsList implements vscode.Disposable {
   private items(saved: Saved, groups: GrantGroup[]): Item[] {
     const remove = { iconPath: new vscode.ThemeIcon('trash'), tooltip: t('Remove') };
     const entry = (listed: Listed): Item => ({
-      ...entryText(listed, t, (ms) => this.time(ms)),
+      ...entryText(listed, t, (ms) => this.time(ms), this.deps.language()),
       key: listed.key,
       entry: listed,
       entries: [listed],
@@ -274,11 +275,14 @@ export class ApprovalsList implements vscode.Disposable {
       items.push({ kind: vscode.QuickPickItemKind.Separator, label: group.label });
       // #137: all grants of the session at once, behind the same modal.
       items.push({
-        label: `$(close-all) ${
-          group.entries.length === 1
-            ? t('Revoke the grant of {0}', group.title)
-            : t('Revoke all {0} grants of {1}', group.entries.length, group.title)
-        }`,
+        label: `$(close-all) ${plural(
+          group.entries.length,
+          {
+            one: t('Revoke the grant of {0}', group.title),
+            other: t('Revoke all {0} grants of {1}', group.entries.length, group.title),
+          },
+          this.deps.language(),
+        )}`,
         key: `all\u0000${group.sessionID}`,
         entries: group.entries,
         alwaysShow: true,
@@ -398,7 +402,7 @@ export class ApprovalsList implements vscode.Disposable {
     const removal = removalOf(listed);
     const total = removal.saved.length + removal.grantCount;
     const confirm = t('Remove');
-    const phrase = removalPhrase(removal, t);
+    const phrase = removalPhrase(removal, t, this.deps.language());
     const answer = await vscode.window.showWarningMessage(
       all
         ? t('Remove all listed entries, also those the filter hides: {0}?', phrase)

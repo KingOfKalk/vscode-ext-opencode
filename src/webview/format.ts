@@ -4,6 +4,7 @@
 // language `Intl` does not know) gives a fallback or an empty text, never an exception: the
 // numbers come from OpenCode.
 import type { ChangesStrings, MetricsStrings } from '../chat/protocol';
+import { type Plural, plural } from '../plural';
 
 /**
  * `Intl.DateTimeFormat` objects are costly to make: one per language and kind. A language `Intl`
@@ -82,6 +83,22 @@ export function isoTime(ms: number): string {
 /** `{0}` and on in a text of the host. */
 const fill = (template: string, ...args: string[]): string =>
   template.replace(/\{(\d+)\}/g, (match, index: string) => args[Number(index)] ?? match);
+
+/**
+ * A text of `ChatStrings` that names a count, in the form the count takes in the display language
+ * (SPEC-PLAT-01, issue 248): `counted(strings.queue.count, 1, 'en')` is "1 queued message", with
+ * 0 or 2 "0 queued messages", "2 queued messages". `shown` is how the count is written when that
+ * is not `String(count)` ("999+", "12.6k", "1,000"); more arguments fill `{1}` and on.
+ */
+export function counted(
+  forms: Plural,
+  count: number,
+  language: string,
+  shown: string = String(count),
+  ...more: string[]
+): string {
+  return fill(plural(count, forms, language), shown, ...more);
+}
 
 const plain = (value: number, language: string, digits: number): string =>
   number(language, `plain${String(digits)}`, { maximumFractionDigits: digits })?.format(value) ??

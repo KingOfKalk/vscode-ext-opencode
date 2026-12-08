@@ -24,7 +24,8 @@ import {
 import { Codicon } from '../codicon';
 import { postCommand } from '../commands';
 import { elementProps } from '../elements';
-import { type ChatState, format, type WebviewApi } from '../state';
+import { counted } from '../format';
+import type { ChatState, WebviewApi } from '../state';
 import {
   type CompletionSource,
   findToken,
@@ -185,10 +186,13 @@ export function InputBox({ state, api, changed, sources, slots: fill }: InputBox
         ? undefined
         : count === 0
           ? strings?.completion.empty
-          : count === 1
-            ? strings?.completion.one
-            : strings &&
-              format(strings.completion.count, count.toLocaleString(state.language.value));
+          : strings &&
+            counted(
+              strings.completion.count,
+              count,
+              state.language.value,
+              count.toLocaleString(state.language.value),
+            );
   const lastSaid = useRef<string | undefined>(undefined);
   const closed = results === undefined;
   useEffect(() => {

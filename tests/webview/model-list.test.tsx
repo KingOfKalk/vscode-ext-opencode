@@ -600,7 +600,7 @@ describe('the model list (SPEC-CFG-07, issue 204)', () => {
     it('says how many providers that are not set up the host left out, as the Quick Pick does', async () => {
       await open();
       await show([SONNET], { notSetUp: [LATER], moreProviders: 1 });
-      expect(status()?.textContent).toBe('1 more providers that are not set up are not listed.');
+      expect(status()?.textContent).toBe('1 more provider that is not set up is not listed.');
       await answer([SONNET], { notSetUp: [LATER], moreModels: 3, moreProviders: 12 });
       expect(status()?.textContent).toBe(
         '3 more models are not listed. 12 more providers that are not set up are not listed.',

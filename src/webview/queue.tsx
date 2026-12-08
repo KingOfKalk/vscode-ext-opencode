@@ -17,6 +17,7 @@ import {
 import { Codicon } from './codicon';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
+import { counted } from './format';
 import { type ChatState, format, type QueueAction, type WebviewApi } from './state';
 
 interface Props {
@@ -112,13 +113,8 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
     : (session.subagents ?? 0) > 0
       ? texts.heldBySubagent
       : texts.heldHint;
-  const title = held
-    ? count === 1
-      ? texts.heldOne
-      : format(texts.heldCount, String(count))
-    : count === 1
-      ? texts.one
-      : format(texts.count, String(count));
+  const language = state.language.value;
+  const title = counted(held ? texts.heldCount : texts.count, count, language);
   /** Edit or Remove of one message; one at a time per message, until the host's result. */
   const runItem = (action: WebviewAction, item: string, kind: QueueAction) => {
     if (!connected || state.queueBusy.peek().has(item)) return;
@@ -205,7 +201,7 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
             class="oc-card-step-heading"
             id={questionID}
           >
-            {count === 1 ? texts.questionOne : format(texts.question, String(count))}
+            {counted(texts.question, count, language)}
           </p>
           <div {...elementProps('chat.queue-held-actions')} class="oc-card-actions">
             <button
@@ -265,6 +261,7 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
             key={item.id}
             item={item}
             texts={texts}
+            language={language}
             removing={busy.has(item.id)}
             disabled={!connected}
             onEdit={() => edit(item)}
@@ -284,6 +281,7 @@ export function QueueCard({ state, api, session, texts, connected, focusLost }: 
 function QueueItem({
   item,
   texts,
+  language,
   removing,
   disabled,
   onEdit,
@@ -291,6 +289,7 @@ function QueueItem({
 }: {
   item: ViewQueued;
   texts: QueueStrings;
+  language: string;
   removing: boolean;
   disabled: boolean;
   onEdit: () => void;
@@ -313,7 +312,7 @@ function QueueItem({
       </span>
       {attachments > 0 && (
         <span {...elementProps('chat.queue-attachments')} class="oc-card-meta oc-queue-meta">
-          {attachments === 1 ? texts.attachment : format(texts.attachments, String(attachments))}
+          {counted(texts.attachments, attachments, language)}
         </span>
       )}
       <button

@@ -9,6 +9,7 @@ import {
   type Translate,
   untrustedMessage,
 } from '../instance/messages';
+import { plural } from '../plural';
 
 /** The product icon in front of the text: the "OC" glyph of `contributes.icons` (`media/opencode.woff`, SPEC-SES-03). */
 export const ICON = '$(opencode-icon)';
@@ -60,15 +61,18 @@ export function escapeMarkdown(text: string): string {
 }
 
 /** The counts in words for screen readers: "3 open, 1 working, 2 waiting for you, 1 subagent running". */
-function countsLabel(summary: StatusSummary, t: Translate): string {
+function countsLabel(summary: StatusSummary, t: Translate, language: string): string {
   const parts = [t('{0} open', summary.open)];
   if (summary.working > 0) parts.push(t('{0} working', summary.working));
   if (summary.waiting > 0) parts.push(t('{0} waiting for you', summary.waiting));
   if (summary.subagents > 0) {
+    const count = summary.subagents;
     parts.push(
-      summary.subagents === 1
-        ? t('{0} subagent running', summary.subagents)
-        : t('{0} subagents running', summary.subagents),
+      plural(
+        count,
+        { one: t('{0} subagent running', count), other: t('{0} subagents running', count) },
+        language,
+      ),
     );
   }
   return parts.join(', ');
@@ -103,6 +107,8 @@ export function statusBarView(
   status: ConnectionStatus,
   t: Translate,
   summary?: StatusSummary,
+  /** The display language (`env.language`), for the plural forms; English if not given. */
+  language = 'en',
 ): StatusBarView {
   const { state, reason } = status;
   // Counts only while connected: without a connection they would be stale.
@@ -118,7 +124,7 @@ export function statusBarView(
           : untrusted
             ? t('OpenCode in restricted mode')
             : t('OpenCode error');
-  const label = counts ? `${stateLabel}, ${countsLabel(counts, t)}` : stateLabel;
+  const label = counts ? `${stateLabel}, ${countsLabel(counts, t, language)}` : stateLabel;
   const text =
     state === 'connected'
       ? counts

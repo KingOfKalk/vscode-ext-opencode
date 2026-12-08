@@ -34,6 +34,7 @@
 // Logs name counts, never a path. No VS Code API here (openEditorsHost.ts is the VS Code side):
 // the unit tests drive it with a fake host, a real store and a fake client.
 import { basename, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { plural } from '../plural';
 import type { StoreChange, SteppedFiles } from '../store/state';
 
 /** An event counts as the agent's if a step named its file at most this long before it. */
@@ -150,6 +151,8 @@ export interface OpenEditorsDeps {
   host: OpenEditorsHost;
   log: { info(message: string): void; debug(message: string): void };
   t: (message: string, ...args: (string | number)[]) => string;
+  /** The display language (`env.language`), for the plural forms; English if not given. */
+  language?: string;
   now?: () => number;
   timers?: Timers;
   /** Paths compare without case on Windows. */
@@ -800,9 +803,19 @@ export class OpenEditorGuard {
         kept += edited.length;
         if (group) {
           host.info(
-            t(
-              '{0} files changed in the editor since the warning; your unsaved changes to them were kept.',
+            plural(
               edited.length,
+              {
+                one: t(
+                  '{0} file changed in the editor since the warning; your unsaved changes to it were kept.',
+                  edited.length,
+                ),
+                other: t(
+                  '{0} files changed in the editor since the warning; your unsaved changes to them were kept.',
+                  edited.length,
+                ),
+              },
+              this.deps.language ?? 'en',
             ),
           );
         }
@@ -841,10 +854,21 @@ export class OpenEditorGuard {
         stop = true;
         host.info(
           rest > 0
-            ? t(
-                'Could not show {0} as the active editor, so OpenCode’s version was not loaded; the other {1} files keep your unsaved changes too.',
-                entry.name,
+            ? plural(
                 rest,
+                {
+                  one: t(
+                    'Could not show {0} as the active editor, so OpenCode’s version was not loaded; the other {1} file keeps your unsaved changes too.',
+                    entry.name,
+                    rest,
+                  ),
+                  other: t(
+                    'Could not show {0} as the active editor, so OpenCode’s version was not loaded; the other {1} files keep your unsaved changes too.',
+                    entry.name,
+                    rest,
+                  ),
+                },
+                this.deps.language ?? 'en',
               )
             : t(
                 'Could not show {0} as the active editor, so OpenCode’s version was not loaded; your unsaved changes were kept.',
@@ -863,10 +887,21 @@ export class OpenEditorGuard {
       if (!stop && result.others.length > 0 && rest > 0) {
         stop = true;
         host.info(
-          t(
-            'Stopped after {0}: other files lost their unsaved changes as well. The other {1} files keep your unsaved changes.',
-            entry.name,
+          plural(
             rest,
+            {
+              one: t(
+                'Stopped after {0}: other files lost their unsaved changes as well. The other {1} file keeps your unsaved changes.',
+                entry.name,
+                rest,
+              ),
+              other: t(
+                'Stopped after {0}: other files lost their unsaved changes as well. The other {1} files keep your unsaved changes.',
+                entry.name,
+                rest,
+              ),
+            },
+            this.deps.language ?? 'en',
           ),
         );
       }

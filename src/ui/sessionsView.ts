@@ -8,6 +8,7 @@ import type { Connection } from '../api/connection';
 import type { ProviderCheck } from '../api/providers';
 import { CONTEXT, COMMANDS, VIEWS } from '../ids';
 import type { InstanceManager } from '../instance/manager';
+import { plural } from '../plural';
 import type { SessionStore } from '../store/store';
 import { waitingIDs } from './sessionOverview';
 import { type SessionRow, sessionRows } from './sessionRows';
@@ -216,10 +217,14 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
         ? undefined
         : {
             value: count,
-            tooltip:
-              count === 1
-                ? t('{0} session waiting for you', count)
-                : t('{0} sessions waiting for you', count),
+            tooltip: plural(
+              count,
+              {
+                one: t('{0} session waiting for you', count),
+                other: t('{0} sessions waiting for you', count),
+              },
+              vscode.env.language,
+            ),
           };
   }
 

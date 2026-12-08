@@ -18,6 +18,7 @@
 import { OpenCodeError } from '../api/errors';
 import { isRecord, type Json, num, str } from '../api/json';
 import type { Translate } from '../instance/messages';
+import { plural } from '../plural';
 import { pickText as safePickText, safeType } from '../ui/safeText';
 import { isGrantAction, type SessionGrant } from './grants';
 import { isBroad } from './wildcard';
@@ -152,7 +153,13 @@ export interface EntryText {
  * action, `isBroad`), the action, and a detail with the time it was saved, the warning in words and
  * how much of a long pattern is not shown.
  */
-export function entryText(entry: Listed, t: Translate, time: (ms: number) => string): EntryText {
+export function entryText(
+  entry: Listed,
+  t: Translate,
+  time: (ms: number) => string,
+  /** The display language (`env.language`), for the plural forms; English if not given. */
+  language = 'en',
+): EntryText {
   const pattern = pickText(entry.pattern);
   const broad = isBroad(entry.pattern);
   const notes = [
@@ -160,7 +167,16 @@ export function entryText(entry: Listed, t: Translate, time: (ms: number) => str
       ? t('Saved {0}', time(entry.created))
       : '',
     broad ? t('Allows every {0} request', entry.action) : '',
-    pattern.cut > 0 ? t('{0} more characters are not shown', pattern.cut) : '',
+    pattern.cut > 0
+      ? plural(
+          pattern.cut,
+          {
+            one: t('{0} more character is not shown', pattern.cut),
+            other: t('{0} more characters are not shown', pattern.cut),
+          },
+          language,
+        )
+      : '',
   ].filter((note) => note !== '');
   return {
     label: broad ? `$(warning) ${pattern.text}` : pattern.text,
@@ -207,11 +223,19 @@ export function removalOf(entries: readonly Listed[]): Removal {
 }
 
 /** "3 saved approvals", "1 session grant", or both: what a confirmation names. */
-export function removalPhrase(removal: Removal, t: Translate): string {
+export function removalPhrase(removal: Removal, t: Translate, language = 'en'): string {
   const saved = removal.saved.length;
   const grants = removal.grantCount;
-  const savedText = saved === 1 ? t('1 saved approval') : t('{0} saved approvals', saved);
-  const grantText = grants === 1 ? t('1 session grant') : t('{0} session grants', grants);
+  const savedText = plural(
+    saved,
+    { one: t('{0} saved approval', saved), other: t('{0} saved approvals', saved) },
+    language,
+  );
+  const grantText = plural(
+    grants,
+    { one: t('{0} session grant', grants), other: t('{0} session grants', grants) },
+    language,
+  );
   if (saved > 0 && grants > 0) return t('{0} and {1}', savedText, grantText);
   return saved > 0 ? savedText : grantText;
 }

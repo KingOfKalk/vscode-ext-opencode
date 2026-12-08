@@ -9,6 +9,7 @@ import {
   type ViewFormField,
   type ViewFormWhen,
 } from '../chat/protocol';
+import { counted } from './format';
 import { format } from './state';
 
 /** The choice "Own answer" of a single choice with `custom`: no option has this value. */
@@ -247,10 +248,10 @@ export function problem(
       // Characters as the user counts them: code points, not UTF-16 units.
       const length = [...value].length;
       if (field.minLength !== undefined && length < field.minLength) {
-        return format(strings.minLengthError, number(field.minLength));
+        return counted(strings.minLengthError, field.minLength, language, number(field.minLength));
       }
       if (field.maxLength !== undefined && length > field.maxLength) {
-        return format(strings.maxLengthError, number(field.maxLength));
+        return counted(strings.maxLengthError, field.maxLength, language, number(field.maxLength));
       }
       return undefined;
     }
