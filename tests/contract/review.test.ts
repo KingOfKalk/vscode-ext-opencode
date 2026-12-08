@@ -1,14 +1,16 @@
 // The review manager, the revert state of the store and the review routes of the client
 // (SPEC-CHG-01, SPEC-CHG-02 data, SPEC-API-03; FR-CHG-01, FR-CHG-18) against the released OpenCode
 // binaries and the mock LLM: the extension's own stack (stack.ts) with a real turn that changes
-// files. OpenCode's snapshots run `git` and need a Git repository, so these tests need `git` on
-// PATH and start OpenCode in a fresh repository; one test starts it without one (no snapshots).
+// files, and Discard (SPEC-CHG-05) with its note in the next request. OpenCode's snapshots run
+// `git` and need a Git repository, so these tests need `git` on PATH and start OpenCode in a
+// fresh repository; one test starts it without one (no snapshots).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BusyError } from '../../src/api/errors';
 import { MetadataWriter } from '../../src/permissions/modes';
+import { type DiscardFiles, ReviewActions } from '../../src/review/discard';
 import { ReviewManager } from '../../src/review/manager';
 import { REVIEW_KEY, ReviewStates } from '../../src/review/states';
 import { isBefore } from '../../src/store/state';
@@ -92,6 +94,44 @@ function managerOf(setup: Setup): ReviewManager {
     states: new ReviewStates(new MetadataWriter(client)),
   });
   return manager;
+}
+
+/**
+ * The file system of Discard on Node (discardHost.ts needs VS Code): the files of `work`, each
+ * step only while the file is still what it expects.
+ */
+function nodeFiles(work: string): DiscardFiles {
+  const read = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : undefined);
+  return {
+    root: () => Promise.resolve(work),
+    resolver: () =>
+      Promise.resolve((path: string) => {
+        const file = join(work, path);
+        return Promise.resolve(
+          file.startsWith(`${work}/`) ? { file, exists: existsSync(file) } : undefined,
+        );
+      }),
+    read(file) {
+      const text = read(file);
+      return Promise.resolve(
+        text === undefined ? { state: 'missing' } : { state: 'text', text, dirty: false },
+      );
+    },
+    write(file, step) {
+      const now = read(file);
+      if (step.kind === 'create') {
+        if (now !== undefined) return Promise.resolve('changed');
+        writeFileSync(file, step.text);
+      } else if (now !== step.expected) {
+        return Promise.resolve('changed');
+      } else if (step.kind === 'edit') {
+        writeFileSync(file, step.text);
+      } else {
+        rmSync(file);
+      }
+      return Promise.resolve('done');
+    },
+  };
 }
 
 describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, version }) => {
@@ -229,6 +269,60 @@ describe.each(TARGETS)('OpenCode $version: the review manager', ({ binary, versi
         's1.txt',
         's2.txt',
         's3.txt',
+      ]);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('Discard: the file is back, the next request carries the note once, and the next prompt’s turn still lists its own changes (SPEC-CHG-05 AC-1, FR-CHG-15.2)', async () => {
+    const setup = await connect(binary, version, { beforeStart: repo });
+    const { store, connection, mock, sandbox } = setup;
+    const manager = managerOf(setup);
+    const warned: string[] = [];
+    const actions = new ReviewActions({
+      source: manager,
+      store,
+      client: () => (connection.state === 'connected' ? connection.client : undefined),
+      files: nodeFiles(sandbox.work),
+      ui: {
+        confirm: () => Promise.resolve(false),
+        info: () => Promise.resolve(undefined),
+        warn: (message) => {
+          warned.push(message);
+        },
+      },
+      log: { info: () => {}, debug: () => {}, warn: (message) => setup.lines.push(message) },
+      t: (text, ...args) =>
+        text.replace(/\{(\d+)\}/g, (_all, index: string) => String(args[Number(index)])),
+    });
+    try {
+      const id = await newSession(setup);
+      setup.store.registerOpenSessions(() => [id]);
+      toolTurn(setup, 'EDIT', [
+        { name: 'edit', args: { path: 'a.txt', oldString: 'alpha', newString: 'beta' } },
+      ]);
+      const turn = await send(setup, id, 'EDIT a.txt');
+      await until('the turn is final', () => manager.changes(id, turn)?.final === true);
+      expect(readFileSync(join(sandbox.work, 'a.txt'), 'utf8')).toBe('beta\n');
+
+      await actions.discard(id, [{ turn, path: 'a.txt' }]);
+      expect(warned).toEqual([]);
+      expect(readFileSync(join(sandbox.work, 'a.txt'), 'utf8')).toBe('alpha\n');
+      await until('the state is back', () => manager.stateOf(id, turn, 'a.txt') === 'discarded');
+
+      // The note waits in the inbox; the next prompt's request carries it once, before the prompt.
+      toolTurn(setup, 'NEXT', [{ name: 'write', args: { path: 'c.txt', content: 'c\n' } }]);
+      const next = await send(setup, id, 'NEXT write c.txt');
+      const request = mock.turns().find(fromUser('NEXT'));
+      const note = 'The user discarded your changes to "a.txt"';
+      expect(request?.text.split(note).length).toBe(2);
+      expect(request?.text.indexOf(note)).toBeLessThan(request?.text.indexOf('NEXT write') ?? -1);
+      // The synthetic item takes no steps of the turn: its changes stay under its answer.
+      await until('the next turn is final', () => manager.changes(id, next)?.final === true);
+      expect(manager.viewChanges(id, next)?.files.map((file) => file.path)).toEqual(['c.txt']);
+      expect(manager.viewChanges(id, turn)?.files).toEqual([
+        expect.objectContaining({ path: 'a.txt', state: 'discarded' }),
       ]);
     } finally {
       manager.dispose();

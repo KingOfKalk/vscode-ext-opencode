@@ -320,8 +320,12 @@
       ]
     },
     "changes-open.png": {
-      "state": "Open diff beside each row and in the bar of an open diff, Open all at the heading; Open diff off for a binary file and for one without its content before the change",
+      "state": "Open diff, Accept and Discard beside each row, Open diff in the bar of an open diff, Open all at the heading; Open diff off for a binary file and for one without its content before the change; Discard off for those two and for a discarded file, Accept off for an accepted one",
       "ids": [
+        "chat.change-accept",
+        "chat.change-accept-icon",
+        "chat.change-discard",
+        "chat.change-discard-icon",
         "chat.change-line",
         "chat.change-open-diff",
         "chat.change-open-diff-icon",
@@ -380,7 +384,11 @@
       "ids": [
         "chat.assistant-message",
         "chat.change",
+        "chat.change-accept",
+        "chat.change-accept-icon",
         "chat.change-added",
+        "chat.change-discard",
+        "chat.change-discard-icon",
         "chat.change-folder",
         "chat.change-kind",
         "chat.change-line",
@@ -447,7 +455,11 @@
       "ids": [
         "chat.assistant-message",
         "chat.change",
+        "chat.change-accept",
+        "chat.change-accept-icon",
         "chat.change-added",
+        "chat.change-discard",
+        "chat.change-discard-icon",
         "chat.change-folder",
         "chat.change-kind",
         "chat.change-line",
@@ -508,7 +520,11 @@
       "ids": [
         "chat.assistant-message",
         "chat.change",
+        "chat.change-accept",
+        "chat.change-accept-icon",
         "chat.change-added",
+        "chat.change-discard",
+        "chat.change-discard-icon",
         "chat.change-folder",
         "chat.change-kind",
         "chat.change-line",

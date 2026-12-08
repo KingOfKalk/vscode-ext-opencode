@@ -673,7 +673,11 @@ async function discardAndUndo(): Promise<void> {
     await vscode.window.showTextDocument(document, { preview: false });
     await within(30, 'Discard', actions.discard('ses_int', [{ turn: 'msg_int', path: mod.name }]));
     assert.deepEqual(warned, [], 'Discard warned');
-    assert.equal(disk(mod.name), mod.before, 'the disk does not have the content before the change');
+    assert.equal(
+      disk(mod.name),
+      mod.before,
+      'the disk does not have the content before the change',
+    );
     await until(
       'the editor shows the content before the change',
       () => document.getText() === mod.before,
