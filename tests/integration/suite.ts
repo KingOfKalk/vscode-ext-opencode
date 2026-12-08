@@ -642,7 +642,11 @@ async function discardAndUndo(): Promise<void> {
       stateOf: () => 'unreviewed',
       running: () => false,
     },
-    store: { session: () => ({ directory: folder.fsPath }), treeBusy: () => false },
+    store: {
+      session: () => ({ directory: folder.fsPath }),
+      messages: () => [],
+      treeBusy: () => false,
+    },
     client: () => ({
       synthetic: (_sessionID, body) => {
         notes.push(body.text);
@@ -716,7 +720,11 @@ async function discardAndUndo(): Promise<void> {
       () => disk(added.name) === added.after && disk(deleted.name) === null,
     );
     assert.deepEqual(warned, [], 'Undo warned');
-    assert.equal(notes.length, 2, 'Undo sent a note');
+    assert.equal(notes.length, 3, 'Undo did not send one note');
+    assert.ok(
+      notes[2]?.startsWith('The user undid the discard'),
+      `not the Undo note: ${notes[2] ?? ''}`,
+    );
   } finally {
     for (const message of messages) message.answer(undefined);
     await vscode.window.showTextDocument(document, { viewColumn: groupOf(document) });

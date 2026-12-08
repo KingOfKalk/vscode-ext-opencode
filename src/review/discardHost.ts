@@ -10,11 +10,14 @@
 //   with the disk checked too, then one `WorkspaceEdit` over the lines that differ, and saved. So
 //   Ctrl+Z in its editor undoes it (AC-2), and the guard of open editors (SPEC-CHG-08) sees a saved
 //   document, not unsaved changes. A text whose line ends are not the document's is refused before
-//   anything changes: the editor would turn them into its own.
-// - A file is created only where none is (`wx`), its folders with it; a file is deleted only if it
+//   anything changes: the editor would turn them into its own. If the edit or the save fails, the
+//   document goes back to the disk's text (no unsaved changes left); after the save the disk is
+//   read again: a save participant (format on save) that changed it makes the write `altered`.
+// - A file is created only where none is (`wx`, also not through a dangling link), its folders with
+//   it, then given git's permission bits (POSIX); a file is deleted only if it
 //   is still a file with the text planned on and no editor has unsaved changes to it.
 // Logs nothing: paths are the user's.
-import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -78,19 +81,58 @@ async function edit(file: string, step: Extract<Step, { kind: 'edit' }>): Promis
   // Checked once more in the same tick as the edit goes out.
   if (document.isDirty || document.getText() !== from) return 'changed';
   if (!(await vscode.workspace.applyEdit(workspaceEdit))) return 'failed';
-  if (document.getText() !== to) return 'failed';
-  return (await document.save()) ? 'done' : 'failed';
+  let saved: boolean;
+  try {
+    saved = document.getText() === to && (await document.save());
+  } catch {
+    saved = false;
+  }
+  if (!saved) {
+    await rollBack(document, from);
+    return 'failed';
+  }
+  // A save participant (format on save) may have changed what was saved.
+  return (await holds(file, step.text)) ? 'done' : 'altered';
 }
 
-async function create(file: string, text: string): Promise<WriteOutcome> {
+/**
+ * After a failed edit or save: the document's text back to `from` (what the disk still holds) and
+ * saved, so no unsaved changes are left behind. Best effort: what does not work stays as it is.
+ */
+async function rollBack(document: vscode.TextDocument, from: string): Promise<void> {
+  try {
+    if (document.getText() !== from) {
+      const back = new vscode.WorkspaceEdit();
+      back.replace(
+        document.uri,
+        new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length)),
+        from,
+      );
+      await vscode.workspace.applyEdit(back);
+    }
+    if (document.isDirty) await document.save();
+  } catch {
+    // Left as it is: the warning says the write failed.
+  }
+}
+
+async function create(file: string, text: string, mode: number | undefined): Promise<WriteOutcome> {
   try {
     await mkdir(dirname(file), { recursive: true });
-    // `wx`: never over a file that is there now.
+    // `wx`: never over a file that is there now, nor through a link (also a dangling one).
     await writeFile(file, new TextEncoder().encode(text), { flag: 'wx' });
-    return 'done';
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'changed' : 'failed';
   }
+  // git's permission bits (an executable script); Windows has none.
+  if (mode !== undefined && process.platform !== 'win32') {
+    try {
+      await chmod(file, mode);
+    } catch {
+      return 'altered';
+    }
+  }
+  return 'done';
 }
 
 async function remove(file: string, expected: string): Promise<WriteOutcome> {
@@ -118,7 +160,7 @@ export function discardFiles(files: Pick<ChangeFiles, 'root' | 'resolver'>): Dis
         case 'edit':
           return edit(file, step);
         case 'create':
-          return create(file, step.text);
+          return create(file, step.text, step.mode);
         case 'delete':
           return remove(file, step.expected);
       }

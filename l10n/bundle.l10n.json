@@ -724,5 +724,16 @@
   "{0} cannot be discarded on its own. Use Revert to before this message.": "{0} cannot be discarded on its own. Use Revert to before this message.",
   "Save or revert your unsaved changes to {0} first.": "Save or revert your unsaved changes to {0} first.",
   "{0} changed since the agent created it, so it is not deleted. Use Revert to before this message.": "{0} changed since the agent created it, so it is not deleted. Use Revert to before this message.",
-  "Could not write {0}.": "Could not write {0}."
+  "Could not write {0}.": "Could not write {0}.",
+  "Stop the agent first to undo the discard.": "Stop the agent first to undo the discard.",
+  "And {0} more.": "And {0} more.",
+  "{0}: this change is no longer available.": "{0}: this change is no longer available.",
+  "{0} was saved, but saving changed it again (format on save, for example). Check the file.": "{0} was saved, but saving changed it again (format on save, for example). Check the file.",
+  "Discarded the changes to {0}. Undo puts them back.": "Discarded the changes to {0}. Undo puts them back.",
+  "Discarded the changes to {0}.": "Discarded the changes to {0}.",
+  "Discarded the changes to {0} file.": "Discarded the changes to {0} file.",
+  "Discarded the changes to {0} files.": "Discarded the changes to {0} files.",
+  "The session changed since the discard, so Undo no longer puts the files back.": "The session changed since the discard, so Undo no longer puts the files back.",
+  "{0}: this change is no longer available, so Undo did not put it back.": "{0}: this change is no longer available, so Undo did not put it back.",
+  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} is not in a workspace folder, so Undo did not put it back."
 }

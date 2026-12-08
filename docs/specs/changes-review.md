@@ -149,11 +149,46 @@ The review manager lists what the agent changed, shows it as diffs, lets the use
 
 - **Where:** Accept (`check`) and Discard (`discard`) are icon buttons beside each row of the changed files under an answer, after Open diff (SPEC-CHG-04), in every review mode, once the turn has ended (`ViewTurnChanges.running` while it runs: no buttons). `opencode.review.accept` and `opencode.review.discard` (arguments: the session ID and `{turn, path}`); from the Command Palette, the row that has the focus. The host takes a `change` of a `command` message only for these actions and only for a change its review manager lists (`hasChange`); the review actions look the change up again (`patches`), never a path from the webview. `PROTOCOL` stays 4 (unreleased): `ViewTurnChanges.running`, two run actions and four strings are new.
 - **Accept:** the state `accepted` (states.ts: one metadata write per burst, 30 quick clicks give at most 2 writes); off (`aria-disabled`) once accepted, gone once discarded. An accepted change can still be discarded.
-- **Discard, the checks:** off while the session or a subagent works ("Stop the agent first to discard."; the host checks it again before the write), for a discarded change and for a binary or `noBefore` one ("Use Revert to before this message"). The host refuses with that text too: a symlink (git's mode `120000` in the patch, or a link on disk), mixed line endings (in the file or in what would be written: VS Code's editor keeps one line end per document), a file that is not UTF-8 now, a mode-only change, a patch that does not parse to the change's one file or does not match its kind. An editor with unsaved changes blocks it: "Save or revert your unsaved changes to <name> first.". The file is the change's `file` only: `isConfinedPath`, then the resolver of SPEC-CHG-04 (a workspace folder by real path, no link out); else "<path> is not in a workspace folder, so it is not discarded.". The bounds are OpenCode's 10 MB cap, as Open diff (the refinement of #233), not `opencode.diff.maxTextSizeKB`.
-- **Discard, the write:** from OpenCode's whole-file patch only. Modified: the reverse apply (cut to 3 lines of context) on the text now; one `WorkspaceEdit` over the lines that differ, then saved; a BOM and CRLF stay as the file has them. Added: deleted only if the change is `added`, the patch `isNew` and the reverse apply leaves the empty text; a file the user typed into is left alone ("<path> changed since the agent created it, so it is not deleted. Use Revert to before this message."). Deleted: created again (`wx`: never over a file). A conflict (the lines are not there or twice, the work limit, a modified file that is gone, a deleted file that exists again) asks first with a modal: "Restore the content before this change (overwrites later changes)" writes the whole "before" side. Right before the write the file is looked up and read again; if it is no longer what was planned, "<path> changed while it was discarded. Nothing was written.". The extension's own write raises no open-editor warning (SPEC-CHG-08).
-- **Then:** the state `discarded` and one note per burst, `POST /api/session/{sessionID}/synthetic` `{text, resume: false}`: one path "The user discarded your changes to "<path>"; the file is back to its content before your change.", more "The user discarded your changes to N files: "<a>", "<b>"…; the files are back to their content before your changes.", the paths as JSON strings (a quote or a line break cannot end the list), at most 50, then "and N more". A failed note keeps the state and warns "The agent was not told.". The API takes 1 to n files (#235 reuses it for Discard all); one burst per session at a time ("A discard in this session is already on its way.").
-- **Undo:** one file goes without a modal (decision 7); the message "Discarded the changes to <name>. Undo, or Ctrl+Z in its editor, puts them back." ("… to N files. Undo puts them back.") has "Undo": it puts back each file as it was right before the discard (the agent's version, with any edit of the user's), for every kind, only if the file is still what the discard left ("<path> changed since the discard, so Undo did not put it back."), and sets the states back. Undo sends no note. Ctrl+Z in an open editor still works for a modified file.
-- **Limits:** the note names 1, 30 and 1,000 paths (cut after 50); a file of 50,000 lines and 200 hunks; an empty file. Logs name session IDs and counts, never a path or a text. Known limit: a save participant (format on save) can change what Discard saved.
+- **Discard, the checks:** off while the session or a subagent works ("Stop the agent first to discard."; the host checks it again before the write), for a discarded change and for a binary or `noBefore` one ("Use Revert to before this message"). The host refuses with that text too:
+  - a symlink: git's mode `120000` in a mode line, or in the `index a..b 120000` line of a retargeted link; or a link on disk;
+  - mixed line endings, in the file or in what would be written (VS Code's editor keeps one line end per document);
+  - a BOM the discard would add or drop (the document keeps the file's own);
+  - a file that is not UTF-8 now;
+  - a mode-only change;
+  - a rename, a patch whose header paths are not the change's own, and a patch that does not parse to one file or does not match the change's kind.
+  
+  An editor with unsaved changes blocks it: "Save or revert your unsaved changes to <name> first.". The file is the change's `file` only: `isConfinedPath`, then the resolver of SPEC-CHG-04 (a workspace folder by real path, no link out); else "<name> is not in a workspace folder, so it is not discarded.". Names in messages show control and bidi characters as U+FFFD. The bounds are OpenCode's 10 MB cap, as for Open diff (the refinement of #233), not `opencode.diff.maxTextSizeKB`.
+- **Discard, the write:** from OpenCode's whole-file patch only.
+  - Modified: the reverse apply (cut to 3 lines of context) on the text now, one `WorkspaceEdit` over the lines that differ, then saved. A BOM and CRLF stay as the file has them. If the edit or the save fails, the document goes back to the disk's text, so no unsaved changes are left. After the save the disk is read again. If a save participant (format on save) changed it, a warning says so ("<name> was saved, but saving changed it again (format on save, for example). Check the file."), and the note tells the agent.
+  - Added: deleted only if the change is `added`, the patch `isNew` and the reverse apply leaves the empty text. A file the user typed into is left alone ("<name> changed since the agent created it, so it is not deleted. Use Revert to before this message.").
+  - Deleted: created again (`wx`: never over a file, nor through a dangling link) with git's permission bits (`deleted file mode 100755`, POSIX).
+  - A conflict (the lines are not there or are there twice, the work limit, a modified file that is gone, a deleted file that exists again) asks first with a modal: "Restore the content before this change (overwrites later changes)" writes the whole "before" side. A file that already holds that side needs no question and no write.
+  
+  Right before the write the file is looked up and read again. If it is no longer what was planned: "<name> changed while it was discarded. Nothing was written.". The extension's own write raises no open-editor warning (SPEC-CHG-08).
+- **A burst:**
+  - Order: each change once; the changes of one file newest turn first (message IDs ascend with time), so each reverse apply meets the text the one before it made.
+  - Then: the state `discarded`, one metadata write per turn, and one note per burst, `POST /api/session/{sessionID}/synthetic` `{text, resume: false}`, naming the files it wrote:
+    - one path: "The user discarded your changes to "<path>"; the file is back to its content before your change.";
+    - more: "The user discarded your changes to N files: "<a>", "<b>"…; the files are back to their content before your changes.";
+    - files that saving changed again are named in a sentence after it.
+    
+    The paths are JSON strings (a quote or a line break cannot end the list), at most 50, then "and N more".
+  - Every problem of a burst goes into one warning (at most 10 named, then "And N more.").
+  - A change that fails on its way does not keep the ones before it from being recorded.
+  - A failed note keeps the state and warns "The agent was not told.".
+  - The API takes 1 to n files (#235 reuses it for Discard all). One burst per session at a time ("A discard in this session is already on its way.").
+- **Undo:** one file goes without a modal (decision 7). The message has "Undo":
+  - "Discarded the changes to <name>. Undo, or Ctrl+Z in its editor, puts them back." for a modified file;
+  - "… Undo puts them back." for an added or deleted one and for N files;
+  - no Undo if nothing was written.
+  
+  Undo puts each file back as it was right before the discard (the agent's version, with any edit of the user's), in reverse order, with the guards of Discard (review 1 of #279):
+  - idle and connected ("Stop the agent first to undo the discard.");
+  - the session neither worked nor was reverted since ("The session changed since the discard, so Undo no longer puts the files back.");
+  - per file: the change still listed, the file looked up to the same place, and still what the discard left ("<name> changed since the discard, so Undo did not put it back.").
+  
+  Then the states as they were, and one note: "The user undid the discard of your changes to "<path>"; the file has your change again.". Folders that a create made stay: an empty folder does no harm, and one the user put files in since must not go. Ctrl+Z in an open editor still works for a modified file.
+- **Limits:** the note names 1, 30 and 1,000 paths (cut after 50); a file of 50,000 lines and 200 hunks; an empty file. Logs name session IDs and counts, never a path or a text.
 
 ## SPEC-CHG-06 Waiting for review
 

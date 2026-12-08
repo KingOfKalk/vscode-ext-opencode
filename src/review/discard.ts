@@ -17,22 +17,31 @@
 //   - added: the file is deleted only if the change is `added`, the patch `isNew` and the reverse
 //     apply leaves the empty text (the file holds just the agent's lines; review of #256); a file
 //     the user changed since is left alone (no modal: when in doubt, nothing is written);
-//   - deleted: the file is created again from the "before" side, never over a file that exists;
+//   - deleted: the file is created again from the "before" side, never over a file that exists,
+//     with git's permission bits (e.g. 0o755);
 //   - a conflict (the lines are not there, twice, the work limit; a modified file that is gone; a
 //     deleted file that exists again) asks first: "Restore the content before this change
-//     (overwrites later changes)" writes the whole "before" side.
+//     (overwrites later changes)" writes the whole "before" side; a file that already holds it
+//     needs no question and no write.
 // - Refused with "Use Revert to before this message" (decision 10): a binary, truncated or non-UTF-8
 //   change (`noBefore`), a symbolic link (git's mode 120000 in the patch, or a link on disk: a write
-//   would follow it), a file that is no UTF-8 text now, mixed line ends (VS Code's editor would make
-//   them one), a mode-only change (nothing to restore) and a patch that does not parse. An editor
-//   with unsaved changes to the file blocks it: "Save or revert your unsaved changes to <name> first."
-// - Then one note to the agent per burst, `synthetic {text, resume: false}`, naming the discarded
-//   paths (quoted as JSON strings, at most `MAX_NOTE_PATHS`, then "and N more"), and the state
-//   `discarded` in one metadata write per burst. A note that fails keeps the state and warns "The
-//   agent was not told.".
+//   would follow it), a file that is no UTF-8 text now, mixed line ends or a BOM gained or lost
+//   (VS Code's editor would not keep them), a mode-only change (nothing to restore), a rename and a
+//   patch of another path or that does not parse. An editor with unsaved changes to the file
+//   blocks it: "Save or revert your unsaved changes to <name> first."
+// - A burst takes each change once, the changes of one file newest turn first. Then one note to
+//   the agent, `synthetic {text, resume: false}`, naming the files it wrote (quoted as JSON
+//   strings, at most `MAX_NOTE_PATHS`, then "and N more"; files that saving changed again are
+//   named as such), the state `discarded` in one metadata write per turn, and one warning that
+//   names every problem. A note that fails keeps the state and warns "The agent was not told.".
+//   A change that fails on its way does not keep the ones before it from being recorded.
 // - One file goes without a modal (decision 7); a message says how to undo it and has "Undo", which
 //   puts back each file as it was right before the discard (the agent's version, and nothing of the
-//   user's is lost), if the file is still what the discard left, and sets the states back.
+//   user's is lost), in the reverse order, with the guards of Discard: idle and connected, the
+//   session neither worked nor was reverted since, the change still listed, the file looked up to
+//   the same place and still what the discard left. Then the states as they were and one note.
+//   Folders that a create made stay when Undo deletes the file: an empty folder does no harm, and
+//   one the user put files in since must not go.
 // Logs name session IDs and counts, never a path or a text.
 import { isBinary, isConfinedPath, parsePatch, reverseApply, sides } from './patch';
 import type { FilePatch } from './patch';
@@ -60,17 +69,24 @@ export type DiskFile =
   /** A folder, too large, not readable. */
   | { state: 'unreadable' };
 
-/** How a write ended: done, refused because the file is no longer what was read, or failed. */
-export type WriteOutcome = 'done' | 'changed' | 'lineEnds' | 'failed';
+/**
+ * How a write ended: done; `altered`: written and saved, but the file on disk is not what was
+ * planned (a save participant such as format on save changed it); refused because the file is no
+ * longer what was read (`changed`) or its line ends are not the editor's (`lineEnds`); failed.
+ */
+export type WriteOutcome = 'done' | 'altered' | 'changed' | 'lineEnds' | 'failed';
 
 /** One write of a discard (or of its undo). */
 export type Step =
   /** Replace the text `expected` (the file now) with `text`: one edit, then save. */
   | { kind: 'edit'; expected: string; text: string }
-  /** Create the file with `text`; never over a file that exists. */
-  | { kind: 'create'; text: string }
-  /** Delete the file, if it still holds `expected`. */
-  | { kind: 'delete'; expected: string };
+  /**
+   * Create the file with `text`; never over a file that exists. `mode`: git's permission bits of
+   * the file (e.g. 0o755) where they are not 0o644, set after the write (POSIX only).
+   */
+  | { kind: 'create'; text: string; mode?: number }
+  /** Delete the file, if it still holds `expected`; `mode` is kept for its Undo (`create`). */
+  | { kind: 'delete'; expected: string; mode?: number };
 
 /** Why a change cannot be discarded. */
 export type Refusal =
@@ -126,7 +142,9 @@ export interface DiscardSource {
 export interface ReviewActionsDeps {
   source: DiscardSource;
   store: {
-    session(id: string): { directory?: string } | undefined;
+    session(id: string): { directory?: string; revert?: { messageID: string } } | undefined;
+    /** The session's messages: Undo goes only while they are as after the discard. */
+    messages(id: string): readonly { id: string }[];
     /** The session or a subagent of it works. */
     treeBusy(id: string): boolean;
   };
@@ -148,8 +166,15 @@ export interface ChangeRef {
   path: string;
 }
 
-/** A file's name, the last segment of OpenCode's path. */
-const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+/**
+ * A file's name for a message: the last segment of OpenCode's path, its control and bidi
+ * characters (which could reorder or hide the text of a message) shown as U+FFFD.
+ */
+const nameOf = (path: string) =>
+  path
+    .slice(path.lastIndexOf('/') + 1)
+    // eslint-disable-next-line no-control-regex -- the control characters are what it removes
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '\uFFFD');
 
 const BOM = '\uFEFF';
 export const withoutBom = (text: string) => (text.startsWith(BOM) ? text.slice(1) : text);
@@ -219,7 +244,24 @@ export function lineEdit(
 function isLinkPatch(patch: string): boolean {
   const hunk = patch.search(/^@@/m);
   const header = hunk < 0 ? patch : patch.slice(0, hunk);
-  return /^(?:new file |deleted file |old |new )?mode 120000\s*$/m.test(header);
+  // A new, deleted or mode-changed link has a mode line; a link whose target changed has only
+  // git's `index <old>..<new> 120000` (review 1 of #279).
+  return (
+    /^(?:new file |deleted file |old |new )?mode 120000\s*$/m.test(header) ||
+    /^index [0-9a-f]+\.\.[0-9a-f]+ 120000\s*$/m.test(header)
+  );
+}
+
+/**
+ * git's permission bits of a new or deleted file in a patch's header (`new file mode 100755`,
+ * `deleted file mode 100755`), where they are not the usual 0o644; undefined otherwise.
+ */
+function headerMode(patch: string, which: 'new file' | 'deleted file'): number | undefined {
+  const hunk = patch.search(/^@@/m);
+  const header = hunk < 0 ? patch : patch.slice(0, hunk);
+  const found = new RegExp(`^${which} mode 100([0-7]{3})\\s*$`, 'm').exec(header);
+  const mode = found?.[1] === undefined ? undefined : Number.parseInt(found[1], 8);
+  return mode === undefined || mode === 0o644 ? undefined : mode;
 }
 
 /** A text that is no UTF-8 text now: a NUL near its start, or U+FFFD for bytes that are no UTF-8. */
@@ -241,6 +283,14 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
   const file: FilePatch | undefined =
     parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
   if (!file || file.binary) return refused('useRevert');
+  // The patch must be the change's own file: no rename, no path that is not confined, no header
+  // path other than the change's (review 1 of #279).
+  if (file.unsafePath === true || file.renameFrom !== undefined || file.renameTo !== undefined) {
+    return refused('useRevert');
+  }
+  for (const named of [file.oldPath, file.newPath]) {
+    if (named !== undefined && named !== change.path) return refused('useRevert');
+  }
   // The patch must say what the change says (git's headers: OpenCode's patches have them, P1).
   if (change.kind === 'added' ? !file.isNew : file.isNew) return refused('useRevert');
   if (change.kind === 'deleted' ? !file.isDeleted : file.isDeleted) return refused('useRevert');
@@ -254,24 +304,39 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
   const current = now.state === 'text' ? now.text : '';
   const applied = reverseApply(current, file, DISCARD_LIMITS);
   if (applied.status === 'error') return refused('useRevert');
-  /** The modal's restore: the whole "before" side over the file, or as a new file if it is gone. */
+  const mode = headerMode(whole.patch, 'deleted file');
+  /**
+   * The modal's restore: the whole "before" side over the file, or as a new file if it is gone.
+   * A file that already holds it needs no write and no question.
+   */
   const restore = (): Plan => {
     const text = beforeSide(file);
     if (text === undefined) return refused('useRevert');
-    if (now.state === 'missing') return { kind: 'conflict', step: { kind: 'create', text } };
+    if (now.state === 'missing') {
+      return { kind: 'conflict', step: { kind: 'create', text, ...(mode ? { mode } : {}) } };
+    }
+    if (text === current) return { kind: 'clean' };
     return checked({ kind: 'conflict', step: { kind: 'edit', expected: current, text } });
   };
   switch (change.kind) {
-    case 'added':
+    case 'added': {
       if (now.state === 'missing') return { kind: 'clean' };
       // Deleted only as a whole: the file holds just the agent's lines (review of #256).
       if (applied.status === 'applied' && applied.text === '' && file.isNew) {
-        return { kind: 'clean', step: { kind: 'delete', expected: current } };
+        const was = headerMode(whole.patch, 'new file');
+        return {
+          kind: 'clean',
+          step: { kind: 'delete', expected: current, ...(was ? { mode: was } : {}) },
+        };
       }
       return refused('changedSince');
+    }
     case 'deleted':
       if (now.state === 'missing' && applied.status === 'applied') {
-        return { kind: 'clean', step: { kind: 'create', text: applied.text } };
+        return {
+          kind: 'clean',
+          step: { kind: 'create', text: applied.text, ...(mode ? { mode } : {}) },
+        };
       }
       return restore();
     case 'modified':
@@ -286,39 +351,80 @@ export function planDiscard(patches: ChangePatches, now: DiskFile): Plan {
   }
 }
 
-/** An edit whose new text VS Code's editor would change (mixed line ends) goes to Revert. */
+/**
+ * An edit whose new text VS Code's editor would change goes to Revert: mixed line ends, and a BOM
+ * the text gains or loses (the document keeps the file's BOM; review 1 of #279).
+ */
 function checked(plan: Plan): Plan {
   if (plan.kind === 'refused' || plan.step?.kind !== 'edit') return plan;
   const { expected, text } = plan.step;
-  if (notText(text) || mixedLineEnds(text) || mixedLineEnds(expected + text)) {
+  if (
+    notText(text) ||
+    mixedLineEnds(text) ||
+    mixedLineEnds(expected + text) ||
+    expected.startsWith(BOM) !== text.startsWith(BOM)
+  ) {
     return { kind: 'refused', reason: 'useRevert' };
   }
   return plan;
 }
 
 /**
- * The note to the agent (SPEC-CHG-05): the discarded paths, each as a JSON string (a quote or a
- * line break in a path stays inside it), at most `MAX_NOTE_PATHS`, then "and N more". English: it
- * is for the model. Undefined for no path.
+ * The paths a note names: each as a JSON string (a quote or a line break in a path stays inside
+ * it), at most `MAX_NOTE_PATHS`, then "and N more".
  */
-export function discardNote(paths: readonly string[]): string | undefined {
-  if (paths.length === 0) return undefined;
+function pathList(paths: readonly string[]): string {
   const shown = paths.slice(0, MAX_NOTE_PATHS).map((path) => JSON.stringify(path));
   const more = paths.length - shown.length;
-  const list = more > 0 ? `${shown.join(', ')} and ${String(more)} more` : shown.join(', ');
-  return paths.length === 1
-    ? `The user discarded your changes to ${list}; the file is back to its content before your change.`
-    : `The user discarded your changes to ${String(paths.length)} files: ${list}; the files are back to their content before your changes.`;
+  return more > 0 ? `${shown.join(', ')} and ${String(more)} more` : shown.join(', ');
 }
 
-/** A file one discard wrote, and what puts it back. */
+/**
+ * The note to the agent (SPEC-CHG-05): the discarded paths (`pathList`). `altered`: files that
+ * saving changed again (a save participant such as format on save): the note says so rather than
+ * "back to before". English: it is for the model. Undefined for no path.
+ */
+export function discardNote(
+  paths: readonly string[],
+  altered: readonly string[] = [],
+): string | undefined {
+  if (paths.length === 0) return undefined;
+  const list = pathList(paths);
+  const note =
+    paths.length === 1
+      ? `The user discarded your changes to ${list}; the file is back to its content before your change.`
+      : `The user discarded your changes to ${String(paths.length)} files: ${list}; the files are back to their content before your changes.`;
+  if (altered.length === 0) return note;
+  return `${note} Saving changed ${pathList(altered)} again (a formatter, for example), so ${altered.length === 1 ? 'it is' : 'they are'} not exactly as before.`;
+}
+
+/**
+ * The note after Undo of a discard (review 1 of #279: the agent was told of the discard, so it is
+ * told its changes are back; one place to drop it if the owner decides otherwise).
+ */
+export function undoNote(paths: readonly string[]): string | undefined {
+  if (paths.length === 0) return undefined;
+  const list = pathList(paths);
+  return paths.length === 1
+    ? `The user undid the discard of your changes to ${list}; the file has your change again.`
+    : `The user undid the discard of your changes to ${String(paths.length)} files: ${list}; the files have your changes again.`;
+}
+
+/** At most this many problems are named in one warning; the rest are counted. */
+const MAX_PROBLEMS = 10;
+
+/** A change one discard took out, and what puts it back. */
 interface Discarded {
   turn: string;
   path: string;
   file: string;
   /** The state before the discard, set again by Undo. */
   state: ReviewState;
-  /** The step that puts the file back as it was before the discard; none: nothing was written. */
+  /** What the discard wrote; none: the file already was as before the change. */
+  step?: Step;
+  /** Saving changed the file again (`altered`). */
+  altered?: true;
+  /** The step that puts the file back as it was before the discard; none: nothing to put back. */
   undo?: Step;
 }
 
@@ -329,10 +435,31 @@ function undoOf(step: Step, was: DiskFile): Step | undefined {
       return { kind: 'edit', expected: step.text, text: step.expected };
     case 'create':
       // The file the discard created (a deleted one) goes again, if it is still as created.
-      return { kind: 'delete', expected: step.text };
+      return { kind: 'delete', expected: step.text, ...(step.mode ? { mode: step.mode } : {}) };
     case 'delete':
-      return was.state === 'text' ? { kind: 'create', text: was.text } : undefined;
+      return was.state === 'text'
+        ? { kind: 'create', text: was.text, ...(step.mode ? { mode: step.mode } : {}) }
+        : undefined;
   }
+}
+
+/**
+ * The order of a burst (review 1 of #279): each change once; the changes of one file newest turn
+ * first (OpenCode's message IDs ascend with time), so each reverse apply meets the text it made.
+ */
+function burstOrder(changes: readonly ChangeRef[]): ChangeRef[] {
+  const byPath = new Map<string, Set<string>>();
+  for (const { turn, path } of changes) {
+    let turns = byPath.get(path);
+    if (!turns) {
+      turns = new Set();
+      byPath.set(path, turns);
+    }
+    turns.add(turn);
+  }
+  return [...byPath].flatMap(([path, turns]) =>
+    [...turns].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)).map((turn) => ({ turn, path })),
+  );
 }
 
 /** Accept and Discard (SPEC-CHG-05): what the chat editors and the commands run. */
@@ -374,9 +501,11 @@ export class ReviewActions {
   }
 
   /**
-   * Discard (SPEC-CHG-05) of 1..n changes of a session, one after the other: each refused, asked
-   * or written as `planDiscard` says, checked again right before its write; then one note and one
-   * metadata write for those written, and a message with Undo.
+   * Discard (SPEC-CHG-05) of 1..n changes of a session, one after the other (`burstOrder`): each
+   * refused, asked or written as `planDiscard` says, checked again right before its write; then
+   * one note and one metadata write for those it took out, one warning that names every problem,
+   * and a message with Undo. A change that fails on its way does not stop the ones before it from
+   * being recorded.
    */
   async discard(sessionID: string, changes: readonly ChangeRef[]): Promise<void> {
     const { ui } = this.deps;
@@ -387,20 +516,52 @@ export class ReviewActions {
       return;
     }
     this.running.add(sessionID);
+    const done: Discarded[] = [];
+    const problems: string[] = [];
     try {
-      const done = await this.discardAll(sessionID, changes);
-      if (done.length > 0) await this.finish(sessionID, done);
+      await this.discardAll(sessionID, burstOrder(changes), done, problems);
     } finally {
-      this.running.delete(sessionID);
+      try {
+        if (done.length > 0) await this.finish(sessionID, done);
+      } finally {
+        this.warnAll(problems);
+        this.running.delete(sessionID);
+      }
     }
   }
 
   /** Busy or not connected: nothing is read or written. */
-  private refusal(sessionID: string): string | undefined {
+  private refusal(sessionID: string, undo = false): string | undefined {
     const t = this.deps.t;
-    if (this.deps.store.treeBusy(sessionID)) return t('Stop the agent first to discard.');
+    if (this.deps.store.treeBusy(sessionID)) {
+      return undo
+        ? t('Stop the agent first to undo the discard.')
+        : t('Stop the agent first to discard.');
+    }
     if (!this.deps.client()) return t('Not connected to OpenCode.');
     return undefined;
+  }
+
+  /**
+   * What tells that the session worked or was reverted since a discard: its messages (count and
+   * last) and a staged revert. Undo goes only while it is the same.
+   */
+  private signature(sessionID: string): string {
+    const { store } = this.deps;
+    const messages = store.messages(sessionID);
+    const revert = store.session(sessionID)?.revert?.messageID ?? '';
+    return JSON.stringify([messages.length, messages.at(-1)?.id ?? '', revert]);
+  }
+
+  /** One warning for all problems of a burst: each sentence, at most `MAX_PROBLEMS`. */
+  private warnAll(problems: readonly string[]): void {
+    if (problems.length === 0) return;
+    const t = this.deps.t;
+    const shown = problems.slice(0, MAX_PROBLEMS);
+    const more = problems.length - shown.length;
+    this.deps.ui.warn(
+      more > 0 ? `${shown.join(' ')} ${t('And {0} more.', more)}` : shown.join(' '),
+    );
   }
 
   /** The lookup of the session's files, from the Git root of its folder; undefined: none. */
@@ -428,84 +589,125 @@ export class ReviewActions {
     }
   }
 
-  private async discardAll(sessionID: string, changes: readonly ChangeRef[]): Promise<Discarded[]> {
-    const { source, files, ui, log } = this.deps;
+  private async discardAll(
+    sessionID: string,
+    changes: readonly ChangeRef[],
+    done: Discarded[],
+    problems: string[],
+  ): Promise<void> {
+    const { log } = this.deps;
     const t = this.deps.t;
-    const done: Discarded[] = [];
     const refused = this.refusal(sessionID);
     if (refused !== undefined) {
-      ui.warn(refused);
-      return done;
+      problems.push(refused);
+      return;
     }
     const resolve = await this.lookup(sessionID);
-    for (const { turn, path } of changes) {
-      const name = nameOf(path);
+    for (const change of changes) {
       const stop = this.refusal(sessionID);
       if (stop !== undefined) {
-        ui.warn(stop);
+        problems.push(stop);
         break;
       }
-      if (source.running(sessionID, turn)) continue;
-      const state = source.stateOf(sessionID, turn, path);
-      if (state === 'discarded') continue;
-      const patches = await source.patches(sessionID, turn, path);
-      if (!patches) {
-        ui.warn(t('This change is no longer available.'));
-        continue;
-      }
-      const found = resolve ? await resolve(path) : undefined;
-      if (!found) {
-        ui.warn(t('{0} is not in a workspace folder, so it is not discarded.', name));
-        continue;
-      }
-      const plan = planDiscard(patches, await files.read(found.file));
-      if (plan.kind === 'refused') {
-        ui.warn(this.refusalText(plan.reason, name));
-        continue;
-      }
-      if (plan.kind === 'conflict') {
-        const go = t('Restore the content before this change (overwrites later changes)');
-        const asked = await ui.confirm(
-          t('The change to {0} cannot be taken out on its own: the file changed since.', name),
-          t('Restoring writes the whole file as it was before this change.'),
-          go,
+      try {
+        await this.discardOne(sessionID, change, resolve, done, problems);
+      } catch (error) {
+        log.warn(
+          `Discard in session ${sessionID} failed: ${error instanceof Error ? error.name : 'error'}`,
         );
-        if (!asked) continue;
+        problems.push(t('Could not write {0}.', nameOf(change.path)));
       }
-      // Checked again right before the write: still idle, the same file, still what was read.
-      const again = this.refusal(sessionID);
-      if (again !== undefined) {
-        ui.warn(again);
-        break;
-      }
-      const recheck = resolve ? await resolve(path) : undefined;
-      if (recheck?.file !== found.file) {
-        ui.warn(t('{0} is not in a workspace folder, so it is not discarded.', name));
-        continue;
-      }
-      const was = await files.read(found.file);
-      // The write goes only as planned (and, for a conflict, as the user agreed to).
-      if (!sameStep(plan, planDiscard(patches, was))) {
-        ui.warn(t('{0} changed while it was discarded. Nothing was written.', name));
-        continue;
-      }
-      const { step } = plan;
-      if (step) {
-        const outcome = await this.write(found.file, step);
-        if (outcome !== 'done') {
-          ui.warn(this.writeText(outcome, name));
-          continue;
-        }
-      }
-      const discarded: Discarded = { turn, path, file: found.file, state };
-      const undo = step ? undoOf(step, was) : undefined;
-      if (undo) discarded.undo = undo;
-      done.push(discarded);
     }
     log.debug(
       `Discard in session ${sessionID}: ${String(done.length)} of ${String(changes.length)} files`,
     );
-    return done;
+  }
+
+  /** One change of a burst: refused, asked, checked again, written; recorded in `done`. */
+  private async discardOne(
+    sessionID: string,
+    { turn, path }: ChangeRef,
+    resolve: ((path: string) => Promise<WorkspaceFile | undefined>) | undefined,
+    done: Discarded[],
+    problems: string[],
+  ): Promise<void> {
+    const { source, files, ui } = this.deps;
+    const t = this.deps.t;
+    const name = nameOf(path);
+    if (source.running(sessionID, turn)) return;
+    const state = source.stateOf(sessionID, turn, path);
+    if (state === 'discarded') return;
+    const patches = await source.patches(sessionID, turn, path);
+    if (!patches) {
+      problems.push(t('{0}: this change is no longer available.', name));
+      return;
+    }
+    const found = resolve ? await resolve(path) : undefined;
+    if (!found) {
+      problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+      return;
+    }
+    const plan = planDiscard(patches, await files.read(found.file));
+    if (plan.kind === 'refused') {
+      problems.push(this.refusalText(plan.reason, name));
+      return;
+    }
+    if (plan.kind === 'conflict') {
+      const go = t('Restore the content before this change (overwrites later changes)');
+      const asked = await ui.confirm(
+        t('The change to {0} cannot be taken out on its own: the file changed since.', name),
+        t('Restoring writes the whole file as it was before this change.'),
+        go,
+      );
+      if (!asked) return;
+    }
+    // Checked again right before the write: still idle, the same file, still what was read.
+    const again = this.refusal(sessionID);
+    if (again !== undefined) {
+      problems.push(again);
+      return;
+    }
+    const recheck = resolve ? await resolve(path) : undefined;
+    if (recheck?.file !== found.file) {
+      problems.push(t('{0} is not in a workspace folder, so it is not discarded.', name));
+      return;
+    }
+    const was = await files.read(found.file);
+    // The write goes only as planned (and, for a conflict, as the user agreed to).
+    if (!sameStep(plan, planDiscard(patches, was))) {
+      problems.push(t('{0} changed while it was discarded. Nothing was written.', name));
+      return;
+    }
+    const discarded: Discarded = { turn, path, file: found.file, state };
+    const { step } = plan;
+    if (step) {
+      const outcome = await this.write(found.file, step);
+      if (outcome !== 'done' && outcome !== 'altered') {
+        problems.push(this.writeText(outcome, name));
+        return;
+      }
+      discarded.step = step;
+      let undo = undoOf(step, was);
+      if (outcome === 'altered') {
+        discarded.altered = true;
+        problems.push(
+          t(
+            '{0} was saved, but saving changed it again (format on save, for example). Check the file.',
+            name,
+          ),
+        );
+        if (step.kind === 'edit') {
+          // Undo puts the agent's version back over what saving made of it.
+          const after = await files.read(found.file);
+          undo =
+            after.state === 'text' && !after.dirty
+              ? { kind: 'edit', expected: after.text, text: step.expected }
+              : undefined;
+        }
+      }
+      if (undo) discarded.undo = undo;
+    }
+    done.push(discarded);
   }
 
   private async write(file: string, step: Step): Promise<WriteOutcome> {
@@ -516,104 +718,193 @@ export class ReviewActions {
     }
   }
 
-  /** The states, the note, and the message with Undo, for the files a discard wrote. */
-  private async finish(sessionID: string, done: readonly Discarded[]): Promise<void> {
-    const { source, ui, log } = this.deps;
-    const t = this.deps.t;
-    const language = this.deps.language ?? 'en';
+  /** States back to before, by turn, in one metadata write per turn. */
+  private async setStates(
+    sessionID: string,
+    entries: readonly { turn: string; path: string; state: ReviewState }[],
+  ): Promise<boolean> {
     const byTurn = new Map<string, Map<string, ReviewState>>();
-    for (const { turn, path } of done) {
+    for (const { turn, path, state } of entries) {
       let files = byTurn.get(turn);
       if (!files) {
         files = new Map();
         byTurn.set(turn, files);
       }
-      files.set(path, 'discarded');
+      files.set(path, state);
     }
-    const note = discardNote(done.map((each) => each.path));
-    const [states, told] = await Promise.allSettled([
-      Promise.all([...byTurn].map(([turn, files]) => source.setStates(sessionID, turn, files))),
-      (async () => {
-        const api = this.deps.client();
-        if (!api || note === undefined) throw new Error('not connected');
-        await api.synthetic(sessionID, { text: note, resume: false });
-      })(),
+    try {
+      await Promise.all(
+        [...byTurn].map(([turn, files]) => this.deps.source.setStates(sessionID, turn, files)),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Sends a note; false if it could not. */
+  private async tell(sessionID: string, note: string | undefined): Promise<boolean> {
+    if (note === undefined) return true;
+    try {
+      const api = this.deps.client();
+      if (!api) return false;
+      await api.synthetic(sessionID, { text: note, resume: false });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The states, the note, and the message with Undo, for the changes a discard took out. */
+  private async finish(sessionID: string, done: readonly Discarded[]): Promise<void> {
+    const { ui, log } = this.deps;
+    const t = this.deps.t;
+    const language = this.deps.language ?? 'en';
+    // The note names the files the discard wrote; one that already was as before needs none.
+    const written = done.filter((each) => each.step !== undefined);
+    const note = discardNote(
+      written.map((each) => each.path),
+      written.filter((each) => each.altered).map((each) => each.path),
+    );
+    const [saved, told] = await Promise.all([
+      this.setStates(
+        sessionID,
+        done.map(({ turn, path }) => ({ turn, path, state: 'discarded' as const })),
+      ),
+      this.tell(sessionID, note),
     ]);
     log.info(`Discarded ${String(done.length)} files of a session`);
-    if (states.status === 'rejected') {
+    if (!saved) {
       log.warn(`Could not save the review states of session ${sessionID}`);
       ui.warn(t('The review state could not be saved.'));
     }
-    if (told.status === 'rejected') {
+    if (!told) {
       log.warn(`Could not tell the agent of session ${sessionID} about a discard`);
       ui.warn(t('The agent was not told.'));
     }
-    const undo = t('Undo');
+    const undoable = done.some((each) => each.undo !== undefined);
     const first = done[0];
     const message =
       done.length === 1 && first
-        ? t(
-            'Discarded the changes to {0}. Undo, or Ctrl+Z in its editor, puts them back.',
-            nameOf(first.path),
-          )
+        ? first.step?.kind === 'edit' && undoable
+          ? t(
+              'Discarded the changes to {0}. Undo, or Ctrl+Z in its editor, puts them back.',
+              nameOf(first.path),
+            )
+          : undoable
+            ? t('Discarded the changes to {0}. Undo puts them back.', nameOf(first.path))
+            : t('Discarded the changes to {0}.', nameOf(first.path))
         : plural(
             done.length,
-            {
-              one: t('Discarded the changes to {0} file. Undo puts them back.', done.length),
-              other: t('Discarded the changes to {0} files. Undo puts them back.', done.length),
-            },
+            undoable
+              ? {
+                  one: t('Discarded the changes to {0} file. Undo puts them back.', done.length),
+                  other: t('Discarded the changes to {0} files. Undo puts them back.', done.length),
+                }
+              : {
+                  one: t('Discarded the changes to {0} file.', done.length),
+                  other: t('Discarded the changes to {0} files.', done.length),
+                },
             language,
           );
+    if (!undoable) {
+      void ui.info(message);
+      return;
+    }
+    const undo = t('Undo');
+    const signature = this.signature(sessionID);
     // Not awaited: the message stays while the user works on.
     void Promise.resolve(ui.info(message, undo)).then(async (chosen) => {
-      if (chosen === undo) await this.undo(sessionID, done);
+      if (chosen === undo) await this.undo(sessionID, done, signature);
     });
   }
 
   /**
-   * Undo of a discard: each file back as it was right before it, if it is still what the discard
-   * left (else it says so and leaves it), and the states as they were. No note: the agent's version
-   * is back.
+   * Undo of a discard (review 1 of #279: the guards of Discard): only while the session is idle
+   * and connected, only if it neither worked nor was reverted since (`signature`), and per file
+   * only if the review manager still lists the change, the file is looked up to the same place,
+   * and it is still what the discard left. Files go back in the reverse order of the discard; the
+   * states as they were; one note names the files put back. One warning names every problem.
    */
-  private async undo(sessionID: string, done: readonly Discarded[]): Promise<void> {
-    const { source, ui, log } = this.deps;
+  private async undo(
+    sessionID: string,
+    done: readonly Discarded[],
+    signature: string,
+  ): Promise<void> {
+    const { source, log } = this.deps;
     const t = this.deps.t;
     if (this.running.has(sessionID)) {
-      ui.warn(t('A discard in this session is already on its way.'));
+      this.deps.ui.warn(t('A discard in this session is already on its way.'));
       return;
     }
     this.running.add(sessionID);
+    const problems: string[] = [];
     try {
-      const back = new Map<string, Map<string, ReviewState>>();
-      for (const each of done) {
+      const refused = this.refusal(sessionID, true);
+      if (refused !== undefined) {
+        problems.push(refused);
+        return;
+      }
+      if (signature !== this.signature(sessionID)) {
+        problems.push(
+          t('The session changed since the discard, so Undo no longer puts the files back.'),
+        );
+        return;
+      }
+      const resolve = await this.lookup(sessionID);
+      const back: { turn: string; path: string; state: ReviewState }[] = [];
+      const restored: string[] = [];
+      for (const each of [...done].reverse()) {
         const name = nameOf(each.path);
+        const stop = this.refusal(sessionID, true);
+        if (stop !== undefined) {
+          problems.push(stop);
+          break;
+        }
+        if (!(await source.patches(sessionID, each.turn, each.path))) {
+          problems.push(
+            t('{0}: this change is no longer available, so Undo did not put it back.', name),
+          );
+          continue;
+        }
         if (each.undo) {
+          const found = resolve ? await resolve(each.path) : undefined;
+          if (found?.file !== each.file) {
+            problems.push(
+              t('{0} is not in a workspace folder, so Undo did not put it back.', name),
+            );
+            continue;
+          }
           const outcome = await this.write(each.file, each.undo);
-          if (outcome !== 'done') {
-            ui.warn(
+          if (outcome !== 'done' && outcome !== 'altered') {
+            problems.push(
               outcome === 'changed'
                 ? t('{0} changed since the discard, so Undo did not put it back.', name)
                 : this.writeText(outcome, name),
             );
             continue;
           }
+          if (outcome === 'altered') {
+            problems.push(
+              t(
+                '{0} was saved, but saving changed it again (format on save, for example). Check the file.',
+                name,
+              ),
+            );
+          }
+          restored.push(each.path);
         }
-        let files = back.get(each.turn);
-        if (!files) {
-          files = new Map();
-          back.set(each.turn, files);
-        }
-        files.set(each.path, each.state);
+        back.push({ turn: each.turn, path: each.path, state: each.state });
       }
-      try {
-        await Promise.all(
-          [...back].map(([turn, states]) => source.setStates(sessionID, turn, states)),
-        );
-      } catch {
-        ui.warn(t('The review state could not be saved.'));
+      if (back.length > 0 && !(await this.setStates(sessionID, back))) {
+        this.deps.ui.warn(t('The review state could not be saved.'));
       }
-      log.info(`Undid a discard of ${String(done.length)} files of a session`);
+      if (!(await this.tell(sessionID, undoNote(restored)))) {
+        this.deps.ui.warn(t('The agent was not told.'));
+      }
+      log.info(`Undid a discard of ${String(back.length)} files of a session`);
     } finally {
+      this.warnAll(problems);
       this.running.delete(sessionID);
     }
   }
@@ -633,7 +924,7 @@ export class ReviewActions {
     }
   }
 
-  private writeText(outcome: Exclude<WriteOutcome, 'done'>, name: string): string {
+  private writeText(outcome: Exclude<WriteOutcome, 'done' | 'altered'>, name: string): string {
     const t = this.deps.t;
     switch (outcome) {
       case 'changed':

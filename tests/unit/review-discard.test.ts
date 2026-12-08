@@ -207,19 +207,90 @@ describe('planDiscard: what a discard writes (SPEC-CHG-05)', () => {
     });
   });
 
-  it('a symbolic link: mode 120000 in the patch, or a link on disk, goes to Revert', () => {
+  it("a symbolic link, in git's real formats: a new, a deleted and a retargeted link (`index a..b 120000`), or a link on disk, goes to Revert", () => {
     const link = patchesOf('l', null, 'target', {}, '120000');
+    expect(link.whole?.patch).toContain('new file mode 120000');
     expect(planDiscard(link, text('target'))).toEqual({ kind: 'refused', reason: 'useRevert' });
-    const changed = patchesOf('l', 'old', 'new');
-    changed.whole = {
-      ...changed.whole!,
-      patch: changed.whole!.patch.replace('--- a/l', 'old mode 120000\nnew mode 120000\n--- a/l'),
+    const gone = patchesOf('l', 'target', null, {}, '120000');
+    expect(gone.whole?.patch).toContain('deleted file mode 120000');
+    expect(planDiscard(gone, MISSING)).toEqual({ kind: 'refused', reason: 'useRevert' });
+    // git diff of a link whose target changed: no mode line, only the index line's mode.
+    const retargeted = patchesOf('l', 'old-target', 'new-target');
+    retargeted.whole = {
+      ...retargeted.whole!,
+      patch: retargeted.whole!.patch.replace('--- a/l', 'index 1a2b3c4..5d6e7f8 120000\n--- a/l'),
     };
-    expect(planDiscard(changed, text('new'))).toEqual({ kind: 'refused', reason: 'useRevert' });
+    expect(retargeted.whole.patch).toMatch(/^index 1a2b3c4\.\.5d6e7f8 120000$/m);
+    expect(planDiscard(retargeted, text('new-target'))).toEqual({
+      kind: 'refused',
+      reason: 'useRevert',
+    });
+    // A regular file's index line is no link.
+    const plain = patchesOf('a.ts', 'a\n', 'b\n');
+    plain.whole = {
+      ...plain.whole!,
+      patch: plain.whole!.patch.replace('--- a/a.ts', 'index 1a2b3c4..5d6e7f8 100644\n--- a/a.ts'),
+    };
+    expect(planDiscard(plain, text('b\n')).kind).toBe('clean');
     expect(planDiscard(patchesOf('a.ts', 'a\n', 'b\n'), { state: 'link' })).toEqual({
       kind: 'refused',
       reason: 'useRevert',
     });
+  });
+
+  it("a BOM the discard would add or drop goes to Revert (the editor keeps the file's own); one kept is fine", () => {
+    const bom = '\uFEFF';
+    expect(planDiscard(patchesOf('a.ts', `${bom}a\n`, 'b\n'), text('b\n'))).toEqual({
+      kind: 'refused',
+      reason: 'useRevert',
+    });
+    expect(planDiscard(patchesOf('a.ts', 'a\n', `${bom}b\n`), text(`${bom}b\n`))).toEqual({
+      kind: 'refused',
+      reason: 'useRevert',
+    });
+    expect(planDiscard(patchesOf('a.ts', `${bom}a\n`, `${bom}b\n`), text(`${bom}b\n`))).toEqual({
+      kind: 'clean',
+      step: { kind: 'edit', expected: `${bom}b\n`, text: `${bom}a\n` },
+    });
+  });
+
+  it("a patch of another path or a rename goes to Revert: only the change's own file is written", () => {
+    const other = patchesOf('a.ts', 'a\n', 'b\n');
+    other.change = { ...other.change, path: 'b.ts' };
+    expect(planDiscard(other, text('b\n'))).toEqual({ kind: 'refused', reason: 'useRevert' });
+    const renamed = patchesOf('new.ts', 'a\n', 'b\n');
+    renamed.whole = {
+      ...renamed.whole!,
+      patch: renamed
+        .whole!.patch.replace(
+          'diff --git a/new.ts b/new.ts',
+          'diff --git a/old.ts b/new.ts\nsimilarity index 50%\nrename from old.ts\nrename to new.ts',
+        )
+        .replace('--- a/new.ts', '--- a/old.ts'),
+    };
+    expect(planDiscard(renamed, text('b\n'))).toEqual({ kind: 'refused', reason: 'useRevert' });
+  });
+
+  it("git's permission bits: a deleted executable comes back executable; an added one is deleted with its bits kept for Undo; 0o644 needs none", () => {
+    expect(planDiscard(patchesOf('run.sh', 'echo\n', null, {}, '100755'), MISSING)).toEqual({
+      kind: 'clean',
+      step: { kind: 'create', text: 'echo\n', mode: 0o755 },
+    });
+    expect(planDiscard(patchesOf('run.sh', null, 'echo\n', {}, '100755'), text('echo\n'))).toEqual({
+      kind: 'clean',
+      step: { kind: 'delete', expected: 'echo\n', mode: 0o755 },
+    });
+    expect(planDiscard(patchesOf('a.ts', 'a\n', null), MISSING)).toEqual({
+      kind: 'clean',
+      step: { kind: 'create', text: 'a\n' },
+    });
+  });
+
+  it('a file that already holds the content before the change: no question, nothing to write', () => {
+    // A modified file the user already put back by hand.
+    expect(planDiscard(patchesOf('a.ts', 'a\n', 'b\n'), text('a\n'))).toEqual({ kind: 'clean' });
+    // A deleted file that exists again with its old content.
+    expect(planDiscard(patchesOf('a.ts', 'a\n', null), text('a\n'))).toEqual({ kind: 'clean' });
   });
 
   it('a mode-only change has nothing to restore: Revert', () => {
@@ -426,11 +497,24 @@ class FakeFiles implements DiscardFiles {
     this.afterRead?.(file, this.reads.filter((each) => each === file).length);
     return Promise.resolve(now);
   }
+  /** A save participant (format on save): what an edit's save makes of its text (`altered`). */
+  formatter?: (text: string) => string;
+
   write(file: string, step: Step): Promise<WriteOutcome> {
     this.writes.push({ file, step });
     if (this.outcome) return Promise.resolve(this.outcome);
-    if (step.kind === 'delete') this.disk.delete(file);
-    else this.disk.set(file, step.text);
+    // As the host: only while the file is what the step expects; never over a file.
+    if (step.kind === 'create' ? this.disk.has(file) : this.disk.get(file) !== step.expected) {
+      return Promise.resolve('changed');
+    }
+    if (step.kind === 'delete') {
+      this.disk.delete(file);
+    } else if (step.kind === 'edit' && this.formatter) {
+      this.disk.set(file, this.formatter(step.text));
+      return Promise.resolve('altered');
+    } else {
+      this.disk.set(file, step.text);
+    }
     return Promise.resolve('done');
   }
 }
@@ -466,6 +550,9 @@ interface Setup {
   connected: { value: boolean };
   noteFails: { value: boolean };
   running: Set<string>;
+  /** The session's messages and its staged revert (Undo's check that nothing happened since). */
+  messages: { id: string }[];
+  revert: { value?: { messageID: string } };
 }
 
 function setup(): Setup {
@@ -479,6 +566,8 @@ function setup(): Setup {
   const connected = { value: true };
   const noteFails = { value: false };
   const running = new Set<string>();
+  const messages: { id: string }[] = [{ id: 'msg_u1' }, { id: 'msg_u2' }];
+  const revert: Setup['revert'] = {};
   const source: DiscardSource = {
     patches: (_sessionID, turn, path) => Promise.resolve(patches.get(`${turn} ${path}`)),
     setStates: (_sessionID, turn, changed) => {
@@ -492,7 +581,8 @@ function setup(): Setup {
   const actions = new ReviewActions({
     source,
     store: {
-      session: () => ({ directory: '/ws' }),
+      session: () => ({ directory: '/ws', ...(revert.value ? { revert: revert.value } : {}) }),
+      messages: () => messages,
       treeBusy: () => busy.value,
     },
     client: () =>
@@ -522,6 +612,8 @@ function setup(): Setup {
     connected,
     noteFails,
     running,
+    messages,
+    revert,
   };
 }
 
@@ -535,7 +627,7 @@ function modified(s: Setup, path: string, turn = 'msg_u1'): void {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('ReviewActions.discard (SPEC-CHG-05)', () => {
-  it('1 file: written, one note (resume false), the state, a message with Undo; Undo puts it back', async () => {
+  it('1 file: written, one note (resume false), the state, a message with Undo; Undo puts it back and tells the agent', async () => {
     const s = setup();
     modified(s, 'src/a.ts');
     await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'src/a.ts' }]);
@@ -559,8 +651,14 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     await flush();
     expect(s.files.disk.get('/ws/src/a.ts')).toBe('agent\n');
     expect(s.stateOf.get('msg_u1 src/a.ts')).toBe('unreviewed');
-    // No second note: the agent's version is back.
-    expect(s.notes).toHaveLength(1);
+    // One more note: the agent's version is back (review 1 of #279).
+    expect(s.notes.map((note) => note.body)).toEqual([
+      expect.anything(),
+      {
+        text: 'The user undid the discard of your changes to "src/a.ts"; the file has your change again.',
+        resume: false,
+      },
+    ]);
   });
 
   it('30 files of two turns in one burst: 30 writes, one note, one state write per turn', async () => {
@@ -613,7 +711,7 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
   it('a change the manager does not list: "no longer available", nothing read', async () => {
     const s = setup();
     await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'a.ts' }]);
-    expect(s.ui.warnings).toEqual(['This change is no longer available.']);
+    expect(s.ui.warnings).toEqual(['a.ts: this change is no longer available.']);
     expect(s.files.reads).toEqual([]);
   });
 
@@ -633,7 +731,9 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     // The paths that are not confined never reach the lookup.
     expect(s.files.resolved).toEqual(['out.ts']);
     expect(s.files.writes).toEqual([]);
-    expect(s.ui.warnings).toHaveLength(5);
+    // One warning names them all.
+    expect(s.ui.warnings).toHaveLength(1);
+    expect(s.ui.warnings[0]?.match(/not in a workspace folder/g)).toHaveLength(5);
     expect(s.notes).toEqual([]);
   });
 
@@ -649,10 +749,13 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
       'ses_a',
       ['bin.png', 'dirty.ts', 'new.ts'].map((path) => ({ turn: 'msg_u1', path })),
     );
+    // One warning, each reason in it.
     expect(s.ui.warnings).toEqual([
-      'bin.png cannot be discarded on its own. Use Revert to before this message.',
-      'Save or revert your unsaved changes to dirty.ts first.',
-      'new.ts changed since the agent created it, so it is not deleted. Use Revert to before this message.',
+      [
+        'bin.png cannot be discarded on its own. Use Revert to before this message.',
+        'Save or revert your unsaved changes to dirty.ts first.',
+        'new.ts changed since the agent created it, so it is not deleted. Use Revert to before this message.',
+      ].join(' '),
     ]);
     expect(s.files.writes).toEqual([]);
   });
@@ -747,6 +850,197 @@ describe('ReviewActions.discard (SPEC-CHG-05)', () => {
     expect(s.stateOf.get('msg_u1 a.ts')).toBe('discarded');
   });
 
+  describe('Undo has the guards of Discard (review 1 of #279)', () => {
+    /** Discards a.ts (modified) and returns the answer of its message. */
+    const discarded = async (s: Setup) => {
+      modified(s, 'a.ts');
+      await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'a.ts' }]);
+      expect(s.files.disk.get('/ws/a.ts')).toBe('old\n');
+      const info = s.ui.infos[0];
+      if (!info) throw new Error('no message');
+      return async () => {
+        info.answer('Undo');
+        await flush();
+      };
+    };
+
+    it('while the agent runs: refused, nothing written', async () => {
+      const s = setup();
+      const undo = await discarded(s);
+      s.busy.value = true;
+      await undo();
+      expect(s.ui.warnings).toEqual(['Stop the agent first to undo the discard.']);
+      expect(s.files.disk.get('/ws/a.ts')).toBe('old\n');
+      expect(s.stateOf.get('msg_u1 a.ts')).toBe('discarded');
+      expect(s.notes).toHaveLength(1);
+    });
+
+    it('after the session worked again, or after "Revert to before this message": refused', async () => {
+      const worked = setup();
+      const undoWorked = await discarded(worked);
+      worked.messages.push({ id: 'msg_u3' });
+      await undoWorked();
+      const reverted = setup();
+      const undoReverted = await discarded(reverted);
+      reverted.revert.value = { messageID: 'msg_u1' };
+      await undoReverted();
+      for (const s of [worked, reverted]) {
+        expect(s.ui.warnings).toEqual([
+          'The session changed since the discard, so Undo no longer puts the files back.',
+        ]);
+        expect(s.files.disk.get('/ws/a.ts')).toBe('old\n');
+        expect(s.notes).toHaveLength(1);
+      }
+    });
+
+    it('a change no longer listed (a committed revert): that file stays', async () => {
+      const s = setup();
+      const undo = await discarded(s);
+      s.patches.clear();
+      await undo();
+      expect(s.ui.warnings).toEqual([
+        'a.ts: this change is no longer available, so Undo did not put it back.',
+      ]);
+      expect(s.files.disk.get('/ws/a.ts')).toBe('old\n');
+    });
+
+    it('a parent folder that became a link out of the workspace: never written', async () => {
+      const s = setup();
+      const undo = await discarded(s);
+      s.files.outside.add('a.ts');
+      const writes = s.files.writes.length;
+      await undo();
+      expect(s.ui.warnings).toEqual([
+        'a.ts is not in a workspace folder, so Undo did not put it back.',
+      ]);
+      expect(s.files.writes).toHaveLength(writes);
+    });
+  });
+
+  it('one call: the same change twice is taken once; one file of two turns goes newest turn first, back to before both; Undo goes in reverse', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 f.ts', patchesOf('f.ts', 'a\n', 'b\n'));
+    s.patches.set('msg_u2 f.ts', patchesOf('f.ts', 'b\n', 'c\n'));
+    s.files.disk.set('/ws/f.ts', 'c\n');
+    await s.actions.discard('ses_a', [
+      { turn: 'msg_u1', path: 'f.ts' },
+      { turn: 'msg_u2', path: 'f.ts' },
+      { turn: 'msg_u1', path: 'f.ts' },
+    ]);
+    expect(s.files.writes.map((each) => each.step)).toEqual([
+      { kind: 'edit', expected: 'c\n', text: 'b\n' },
+      { kind: 'edit', expected: 'b\n', text: 'a\n' },
+    ]);
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    expect(s.ui.warnings).toEqual([]);
+    expect(s.notes).toHaveLength(1);
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.get('/ws/f.ts')).toBe('c\n');
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('unreviewed');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('unreviewed');
+  });
+
+  it('two single discards of one file of two turns: Undo of the first leaves the file as the second left it', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 f.ts', patchesOf('f.ts', 'a\n', 'b\n'));
+    s.patches.set('msg_u2 f.ts', patchesOf('f.ts', 'b\n', 'c\n'));
+    s.files.disk.set('/ws/f.ts', 'c\n');
+    await s.actions.discard('ses_a', [{ turn: 'msg_u2', path: 'f.ts' }]);
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'f.ts' }]);
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.ui.warnings).toEqual(['f.ts changed since the discard, so Undo did not put it back.']);
+    expect(s.files.disk.get('/ws/f.ts')).toBe('a\n');
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('discarded');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
+    // The second one's Undo brings turn 1's change back, and only its state.
+    s.ui.infos[1]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.get('/ws/f.ts')).toBe('b\n');
+    expect(s.stateOf.get('msg_u1 f.ts')).toBe('unreviewed');
+    expect(s.stateOf.get('msg_u2 f.ts')).toBe('discarded');
+  });
+
+  it('a change that throws on its way: the ones before it still get their state, note and Undo', async () => {
+    const s = setup();
+    modified(s, 'a.ts');
+    modified(s, 'b.ts');
+    s.files.afterRead = (file) => {
+      if (file === '/ws/b.ts') throw new Error('EIO');
+    };
+    await s.actions.discard('ses_a', [
+      { turn: 'msg_u1', path: 'a.ts' },
+      { turn: 'msg_u1', path: 'b.ts' },
+    ]);
+    expect(s.stateOf.get('msg_u1 a.ts')).toBe('discarded');
+    expect(s.stateOf.get('msg_u1 b.ts')).toBeUndefined();
+    expect(s.notes.map((note) => note.body.text)).toEqual([
+      'The user discarded your changes to "a.ts"; the file is back to its content before your change.',
+    ]);
+    expect(s.ui.warnings).toEqual(['Could not write b.ts.']);
+    expect(s.ui.infos[0]?.actions).toEqual(['Undo']);
+  });
+
+  it("saving changed the file again (format on save): it says so, the note too; Undo puts the agent's version back", async () => {
+    const s = setup();
+    modified(s, 'a.ts');
+    s.files.formatter = (text) => `${text}// formatted\n`;
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'a.ts' }]);
+    expect(s.files.disk.get('/ws/a.ts')).toBe('old\n// formatted\n');
+    expect(s.ui.warnings).toEqual([
+      'a.ts was saved, but saving changed it again (format on save, for example). Check the file.',
+    ]);
+    expect(s.notes[0]?.body.text).toBe(
+      'The user discarded your changes to "a.ts"; the file is back to its content before your change. Saving changed "a.ts" again (a formatter, for example), so it is not exactly as before.',
+    );
+    s.files.formatter = undefined;
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.disk.get('/ws/a.ts')).toBe('agent\n');
+  });
+
+  it('the message: no Ctrl+Z for a deleted file; a file already as before needs no question, no write, no note and no Undo', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 gone.ts', patchesOf('gone.ts', 'x\n', null));
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'gone.ts' }]);
+    expect(s.ui.infos[0]?.message).toBe('Discarded the changes to gone.ts. Undo puts them back.');
+    modified(s, 'a.ts');
+    s.files.disk.set('/ws/a.ts', 'old\n');
+    const writes = s.files.writes.length;
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'a.ts' }]);
+    expect(s.ui.confirms).toEqual([]);
+    expect(s.files.writes).toHaveLength(writes);
+    expect(s.notes).toHaveLength(1);
+    expect(s.stateOf.get('msg_u1 a.ts')).toBe('discarded');
+    expect(s.ui.infos[1]).toMatchObject({ message: 'Discarded the changes to a.ts.', actions: [] });
+  });
+
+  it('a name with control or bidi characters shows them as U+FFFD in its warning', async () => {
+    const s = setup();
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'dir/a\u202Eb\n.ts' }]);
+    s.patches.set('msg_u1 dir/a\u202Eb\n.ts', patchesOf('x.ts', 'a\n', 'b\n'));
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'dir/a\u202Eb\n.ts' }]);
+    expect(s.ui.warnings).toEqual([
+      'a\uFFFDb\uFFFD.ts: this change is no longer available.',
+      'a\uFFFDb\uFFFD.ts is not in a workspace folder, so it is not discarded.',
+    ]);
+  });
+
+  it('Undo of an added executable that the discard deleted keeps its permission bits', async () => {
+    const s = setup();
+    s.patches.set('msg_u1 run.sh', patchesOf('run.sh', null, 'echo\n', {}, '100755'));
+    s.files.disk.set('/ws/run.sh', 'echo\n');
+    await s.actions.discard('ses_a', [{ turn: 'msg_u1', path: 'run.sh' }]);
+    s.ui.infos[0]?.answer('Undo');
+    await flush();
+    expect(s.files.writes.map((each) => each.step)).toEqual([
+      { kind: 'delete', expected: 'echo\n', mode: 0o755 },
+      { kind: 'create', text: 'echo\n', mode: 0o755 },
+    ]);
+  });
+
   it('a second discard while one runs is refused', async () => {
     const s = setup();
     modified(s, 'a.ts');
@@ -808,7 +1102,7 @@ describe('ReviewActions.accept (SPEC-CHG-05, decision 5 of #16)', () => {
         stateOf: () => 'unreviewed',
         running: () => false,
       },
-      store: { session: () => ({ directory: '/ws' }), treeBusy: () => false },
+      store: { session: () => ({ directory: '/ws' }), messages: () => [], treeBusy: () => false },
       client: () => undefined,
       files: s.files,
       ui: s.ui,

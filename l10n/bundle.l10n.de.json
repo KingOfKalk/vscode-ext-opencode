@@ -724,5 +724,16 @@
   "{0} cannot be discarded on its own. Use Revert to before this message.": "{0} lässt sich nicht allein verwerfen. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“.",
   "Save or revert your unsaved changes to {0} first.": "Speichern oder verwerfen Sie zuerst Ihre ungespeicherten Änderungen an {0}.",
   "{0} changed since the agent created it, so it is not deleted. Use Revert to before this message.": "{0} wurde geändert, seit der Agent die Datei erstellt hat, und wird daher nicht gelöscht. Verwenden Sie „Auf den Stand vor dieser Nachricht zurücksetzen“.",
-  "Could not write {0}.": "{0} konnte nicht geschrieben werden."
+  "Could not write {0}.": "{0} konnte nicht geschrieben werden.",
+  "Stop the agent first to undo the discard.": "Stoppen Sie zuerst den Agenten, um das Verwerfen rückgängig zu machen.",
+  "And {0} more.": "Und {0} weitere.",
+  "{0}: this change is no longer available.": "{0}: Diese Änderung ist nicht mehr verfügbar.",
+  "{0} was saved, but saving changed it again (format on save, for example). Check the file.": "{0} wurde gespeichert, aber beim Speichern erneut geändert (zum Beispiel durch Formatieren beim Speichern). Prüfen Sie die Datei.",
+  "Discarded the changes to {0}. Undo puts them back.": "Die Änderungen an {0} wurden verworfen. „Rückgängig“ stellt sie wieder her.",
+  "Discarded the changes to {0}.": "Die Änderungen an {0} wurden verworfen.",
+  "Discarded the changes to {0} file.": "Die Änderungen an {0} Datei wurden verworfen.",
+  "Discarded the changes to {0} files.": "Die Änderungen an {0} Dateien wurden verworfen.",
+  "The session changed since the discard, so Undo no longer puts the files back.": "Die Sitzung hat sich seit dem Verwerfen geändert, daher stellt „Rückgängig“ die Dateien nicht mehr wieder her.",
+  "{0}: this change is no longer available, so Undo did not put it back.": "{0}: Diese Änderung ist nicht mehr verfügbar und wurde daher nicht wiederhergestellt.",
+  "{0} is not in a workspace folder, so Undo did not put it back.": "{0} liegt in keinem Arbeitsbereichsordner und wurde daher nicht wiederhergestellt."
 }
