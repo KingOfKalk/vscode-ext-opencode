@@ -71,6 +71,7 @@ const ALWAYS_PLURAL: Record<string, string> = {
     'limit MAX_STEP',
   'OpenCode changed {0} files with unsaved changes.':
     'the branch for two or more; one has its own text',
+  'Opened {0} of {1} files.': 'shown only when one file opened and another was left out',
   'Show all {0} files': 'the block lists 50 first',
   'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':
     'the branch for two or more; one has its own text',

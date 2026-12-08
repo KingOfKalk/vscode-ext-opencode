@@ -2,8 +2,10 @@
 // the host sent (`diff`, cut at 5,000 lines or 1 MiB), as lines with the numbers of both sides, a
 // +/− glyph and the change's colours of VS Code's diff editor. A screen reader hears "added line
 // 12" and the text. The bar above it holds a toolbar button, an icon and its text, that switches
-// between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264). The patch is the file's content: untrusted text, its
-// hidden characters shown as escapes (issue 138), never markup.
+// between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264),
+// and Open diff (issue 232), the change in VS Code's diff editor. The patch is the file's content:
+// untrusted text, its hidden characters shown as escapes (issue 138), never markup.
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo } from 'preact/hooks';
 import { type ChangesStrings, type DiffView, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { domId } from './blocks';
@@ -148,6 +150,7 @@ export function DiffPanel({
   print,
   block,
   context,
+  actions,
 }: {
   turn: string;
   path: string;
@@ -156,6 +159,8 @@ export function DiffPanel({
   /** The row's key: `toggleWhole` names it. */
   block: string;
   context: PartsContext;
+  /** More buttons of the bar after Whole file: Open diff (issue 232). */
+  actions?: ComponentChildren;
 }) {
   const strings = context.strings.changes;
   const whole = context.whole?.has(block) === true;
@@ -194,6 +199,7 @@ export function DiffPanel({
           <Codicon id="chat.diff-toggle-icon" name={whole ? 'fold' : 'unfold'} />
           {whole ? strings.compact : strings.wholeFile}
         </button>
+        {actions}
       </div>
       {answer === undefined ? (
         <p {...elementProps('chat.diff-note')} class="oc-diff-note" role="status">

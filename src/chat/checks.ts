@@ -42,7 +42,10 @@
 //    editor's session that names no listed change (`unknown-change`: a path the turn's read no
 //    longer lists, a turn ID past 256 or a path past 4,096 characters) comes back with the query,
 //    so that the host answers it `gone` and its row does not wait for good (#249); a turn or a
-//    path past `MAX_DIFF_QUERY_FIELD` characters is no query at all.
+//    path past `MAX_DIFF_QUERY_FIELD` characters is no query at all. Open diff (`change`) and
+//    Open all (`turn`, SPEC-CHG-04, #232) go with their actions only: a change the review manager
+//    lists (`hasChange`), a turn of an answer the chat editor shows (`hasTurn`); any other is
+//    dropped (`unknown-change`), nothing opens.
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
@@ -134,6 +137,8 @@ export interface SenderContext {
    * (SPEC-CHG-02, the rule of #16 for every webview message).
    */
   hasChange?(sessionID: string, turn: string, path: string): boolean;
+  /** Whether the turn is one of an answer the chat editor shows (Open all, SPEC-CHG-04). */
+  hasTurn?(sessionID: string, turn: string): boolean;
 }
 
 /** A plausible ID of OpenCode (a message, a request, an inbox item): a string, not empty, not huge. */
@@ -384,6 +389,17 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
         if (!isPath(raw.path)) return undefined;
         command.path = raw.path;
       }
+      if (raw.change !== undefined) {
+        // SPEC-CHG-04: a turn and a path, nothing else of it is passed on.
+        if (!isRecord(raw.change) || !isId(raw.change.turn) || !isPath(raw.change.path)) {
+          return undefined;
+        }
+        command.change = { turn: raw.change.turn, path: raw.change.path };
+      }
+      if (raw.turn !== undefined) {
+        if (!isId(raw.turn)) return undefined;
+        command.turn = raw.turn;
+      }
       return command;
     }
     case 'resolvePaths':
@@ -509,7 +525,12 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         const item = message.item !== undefined;
         // A path goes with the file link's command only (SPEC-CHAT-12).
         const path = message.path !== undefined;
+        // A change goes with Open diff only, a turn with Open all only (SPEC-CHG-04).
+        const change = message.change !== undefined;
+        const turn = message.turn !== undefined;
         if (
+          (change && action.arg !== 'change') ||
+          (turn && action.arg !== 'turn') ||
           (item && action.arg !== 'item') ||
           (path && action.arg !== 'path') ||
           (text && action.arg !== 'text') ||
@@ -572,6 +593,21 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
         !message.requests.some((id) => sender.hasRequest?.(message.sessionID, id) ?? false)
       ) {
         return { ok: false, reason: 'unknown-request' };
+      }
+      // SPEC-CHG-04 (#232): only a change the review manager lists, a turn the chat editor shows.
+      if (
+        message.type === 'command' &&
+        message.change !== undefined &&
+        sender.hasChange?.(message.sessionID, message.change.turn, message.change.path) !== true
+      ) {
+        return { ok: false, reason: 'unknown-change' };
+      }
+      if (
+        message.type === 'command' &&
+        message.turn !== undefined &&
+        sender.hasTurn?.(message.sessionID, message.turn) !== true
+      ) {
+        return { ok: false, reason: 'unknown-change' };
       }
       return { ok: true, message };
     }

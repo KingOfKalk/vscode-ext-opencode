@@ -1643,6 +1643,31 @@ export const CHANGES: Step[] = [
   send('its compact diff came', configDiff(0, 'compact')),
 ];
 
+/**
+ * Open diff and Open all (SPEC-CHG-04, issue 232): beside each row, in the bar of an open diff, at
+ * the heading; off for a binary file and for one without its content before the change.
+ */
+export const CHANGES_OPEN: Step[] = [
+  send(
+    'a text change, a binary file, one without its content before the change',
+    init({
+      messages: changesTurn([
+        changedFile('src/build/config.ts'),
+        changedFile('media/logo.png', {
+          kind: 'added',
+          added: 0,
+          removed: 0,
+          binary: true,
+          size: 2_097_152,
+        }),
+        changedFile('docs/latin1.txt', { noBefore: true }),
+      ]),
+    }),
+  ),
+  { label: 'the first row opened', act: (page) => expand(page, 'chat.change-toggle') },
+  send('its compact diff came', configDiff(0, 'compact')),
+];
+
 /** Rows 4 to 50 of a list of changed files are left out of the picture: Show all fits in it. */
 export const FEW_CHANGES =
   '[data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';

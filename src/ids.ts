@@ -83,6 +83,19 @@ export const COMMANDS = {
    * focus in the active chat editor.
    */
   reviewToggleWhole: 'opencode.review.toggleWhole',
+  /**
+   * SPEC-CHG-04, FR-CHG-02: opens a changed file in VS Code's diff editor, its content before the
+   * agent's change against the file now (arguments: the session ID and `{turn, path}`, a change the
+   * review manager lists); without them, the change row that has the focus in the active chat
+   * editor. A file outside every workspace folder, or behind a link out of one, opens nothing.
+   */
+  reviewOpenDiff: 'opencode.review.openDiff',
+  /**
+   * SPEC-CHG-04, FR-CHG-11: opens the changed files of a turn in VS Code's multi-file diff editor
+   * (arguments: the session ID and `{turn}`), at most 500; without them, the block of changed
+   * files that has the focus in the active chat editor.
+   */
+  reviewOpenAll: 'opencode.review.openAll',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**

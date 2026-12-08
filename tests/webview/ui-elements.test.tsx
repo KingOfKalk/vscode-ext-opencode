@@ -356,6 +356,8 @@ const CHANGES_TURN: ViewMessage[] = [
         }),
         change('old.ts', { kind: 'deleted', added: 0, removed: 40, size: 1229 }),
         change('big.json', { size: 900_000, tooLarge: true }),
+        // No content before the change for the native diff editor: Open diff off (issue 232).
+        change('latin1.txt', { noBefore: true }),
         ...Array.from({ length: 50 }, (_, index) => change(`f${String(index)}.ts`)),
       ],
       moreChanges: 3,
@@ -719,6 +721,9 @@ const FIXTURES: (HostMessage | (() => void))[] = [
   answerDiff({ reason: 'gone' }),
   expand(CHANGE('f3.ts')),
   answerDiff({ reason: 'failed' }),
+  // Open diff off in the bar of a diff without content before the change (issue 232).
+  expand(CHANGE('latin1.txt')),
+  answerDiff({ patch: DIFF_PATCH }),
   // One still on its way.
   expand(CHANGE('f4.ts')),
   ...CHANGES_NOTES.map((messages) => init({ messages })),

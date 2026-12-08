@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEWS } from '../../src/ids';
+import { type BeforeSide, beforeParts, MAX_OPEN_ALL } from '../../src/review/documents';
 import { type CheckResult, VIEW_CHECK } from './results.mjs';
 
 /** The suite is in `driver/` of the directory that run.mjs made for this run. */
@@ -153,6 +154,68 @@ async function changesCommand(): Promise<void> {
   assert.ok(commands.includes('vscode.changes'), 'vscode.changes is not a command of this VS Code');
 }
 
+/**
+ * SPEC-CHG-04 (issue 232): Open diff and Open all on this VS Code. The "before" side of a change is
+ * a document of `opencode-before:`, which the extension serves only for a change its review
+ * manager lists: here none (no OpenCode), so it reads the note, never a file. `vscode.diff` opens
+ * one such pair; `vscode.changes` opens 4 and `MAX_OPEN_ALL` of them in the multi-file diff editor.
+ */
+async function nativeDiffEditor(): Promise<void> {
+  const side = (path: string, of: BeforeSide) =>
+    vscode.Uri.from(beforeParts({ sessionID: 'ses_smoke', turn: 'msg_smoke', path, side: of }));
+  const note = 'This change is no longer available.';
+  const document = await within(
+    10,
+    'the "before" side',
+    vscode.workspace.openTextDocument(side('src/a.ts', 'before')),
+  );
+  assert.equal(
+    document.getText(),
+    note,
+    'the "before" side of a change nobody lists is not the note',
+  );
+  const tabs = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+  const title = 'a.ts (before agent change) ↔ current';
+  await within(
+    10,
+    'vscode.diff',
+    vscode.commands.executeCommand(
+      'vscode.diff',
+      side('src/a.ts', 'before'),
+      side('src/a.ts', 'empty'),
+      title,
+      { preview: true },
+    ),
+  );
+  await until('the diff editor is open', () =>
+    tabs().some((tab) => tab.label === title && tab.input instanceof vscode.TabInputTextDiff),
+  );
+  const opened = [title];
+  for (const count of [4, MAX_OPEN_ALL]) {
+    const name = `Changes by the agent (${String(count)})`;
+    const rows = Array.from({ length: count }, (_, index) => {
+      const path = `src/f${String(index)}.ts`;
+      return [vscode.Uri.file(`/smoke/${path}`), side(path, 'before'), side(path, 'empty')];
+    });
+    await within(
+      30,
+      `vscode.changes of ${String(count)} files`,
+      vscode.commands.executeCommand('vscode.changes', name, rows),
+    );
+    await until(
+      `the multi-file diff editor of ${String(count)} files is open`,
+      () => tabs().some((tab) => tab.label === name),
+      30,
+    );
+    opened.push(name);
+  }
+  await within(
+    10,
+    'closing the diff editors',
+    vscode.window.tabGroups.close(tabs().filter((tab) => opened.includes(tab.label))),
+  );
+}
+
 const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['is installed from the .vsix', installed],
   ['activates on startup without OpenCode installed (SPEC-INST-02)', activatesOnStartup],
@@ -160,6 +223,10 @@ const CHECKS: [name: string, check: () => Promise<void>][] = [
   ['activates when its command runs', activates],
   ['registers its commands', commandListed],
   ['has the built-in command vscode.changes (ADR-4)', changesCommand],
+  [
+    'opens the "before" side of a change in vscode.diff and vscode.changes, 4 and 500 files (SPEC-CHG-04)',
+    nativeDiffEditor,
+  ],
   [VIEW_CHECK, viewContainerStartsInstance],
 ];
 

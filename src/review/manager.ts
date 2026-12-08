@@ -38,7 +38,8 @@
 //   (`tooLarge`).
 // - The webview asks for a diff by `(sessionID, turn, path)`; the manager answers only for a change
 //   it lists, after reading the turn if its list is not in the cache, from the patches OpenCode
-//   sent: no path of the webview is ever read.
+//   sent: no path of the webview is ever read. The native diff editor (documents.ts, SPEC-CHG-04)
+//   asks for a change's patches uncut (`patches`) by the same rule, with the whole files read.
 // - Review states (decision 5 of #16) live in the session's metadata (states.ts).
 // Logs name session IDs and counts, never a path or a patch. No VS Code API here: the unit tests
 // drive it with a real store and a fake client.
@@ -80,6 +81,7 @@ import {
   type StoredReview,
   stateOf,
 } from './states';
+import { hasBefore } from './sides';
 
 /** Steps that end within this time are one read of the running turn (ms). */
 export const COALESCE_MS = 250;
@@ -127,6 +129,23 @@ export interface Change {
   truncated: boolean;
   /** Bytes of the file after the change (before it, for a deleted file), once the whole file was read. */
   size?: number;
+  /**
+   * The whole-file read shows that the "before" side cannot be rebuilt for the native diff editor
+   * (truncated, not UTF-8, past the bounds; `hasBefore` of sides.ts, SPEC-CHG-04). Not set for a
+   * binary file (`binary` says it) or before the whole files were read.
+   */
+  noBefore?: true;
+}
+
+/** The patches of one change, uncut (`patches`): what the native diff editor shows (SPEC-CHG-04). */
+export interface ChangePatches {
+  change: Change;
+  /** The compact read's patch of the file, if it lists it. */
+  compact?: FileDiff;
+  /** The whole-file read's patch of the file, if there is one. */
+  whole?: FileDiff;
+  /** The turn ended and both reads came: the patches do not change any more. */
+  final: boolean;
 }
 
 /** What the manager knows of a turn's changes. */
@@ -457,6 +476,7 @@ export class ReviewManager {
         state: stateOf(review, turn, change.path, at),
       };
       if (change.binary) view.binary = true;
+      if (change.noBefore) view.noBefore = true;
       if (change.size !== undefined) {
         view.size = change.size;
         if (change.size > max) view.tooLarge = true;
@@ -559,7 +579,46 @@ export class ReviewManager {
     return { turn, path, view, ...cutPatch(compact.patch) };
   }
 
+  /**
+   * The patches of one change, uncut, for the native diff editor (SPEC-CHG-04): reads the turn
+   * first if its list is not in the cache, and its whole files once if it has no such read yet
+   * (one read per turn at a time; a failed one only after `RETRY_AFTER_MS`). Undefined for a change
+   * the manager does not list: not read, unknown, dropped (a committed revert, a deleted session).
+   * Nothing but OpenCode's patches: no path is ever read.
+   */
+  async patches(sessionID: string, turn: string, path: string): Promise<ChangePatches | undefined> {
+    const entry = await this.withWhole(sessionID, turn);
+    const change = entry ? this.find(entry, path) : undefined;
+    if (!entry || !change) return undefined;
+    const patches: ChangePatches = { change, final: entry.final };
+    const compact = entry.compact?.find((diff) => diff.file === path);
+    const whole = entry.whole?.get(path);
+    if (compact) patches.compact = compact;
+    if (whole) patches.whole = whole;
+    return patches;
+  }
+
+  /**
+   * Every change of a turn, after its whole files were read as for `patches`, so that `noBefore`
+   * is known (Open all, SPEC-CHG-04). Undefined for a turn the manager does not know or no longer
+   * has.
+   */
+  async wholeChanges(sessionID: string, turn: string): Promise<readonly Change[] | undefined> {
+    const entry = await this.withWhole(sessionID, turn);
+    return entry ? this.turnChanges(entry).changes : undefined;
+  }
+
   // Internals
+
+  /** The turn's entry with a list (`loaded`), and its whole files read if it has none yet. */
+  private async withWhole(sessionID: string, turn: string): Promise<Entry | undefined> {
+    const entry = await this.loaded(sessionID, turn);
+    if (!entry) return undefined;
+    this.use(entry);
+    // A whole read that failed is tried again only after `RETRY_AFTER_MS`.
+    if (!entry.whole && (!entry.wholeFailed || this.retry(entry))) await this.readWhole(entry);
+    return entry.gone || this.disposed ? undefined : entry;
+  }
 
   /**
    * The turn's entry with a list, read if needed (not read yet, evicted, stale); undefined for a
@@ -741,6 +800,8 @@ export class ReviewManager {
       if (whole && !change.binary && !truncated) {
         change.size = sideBytes(whole.patch, whole.status === 'deleted' ? 'before' : 'after');
       }
+      // Its "before" side for the native diff editor (SPEC-CHG-04), once the whole file was read.
+      if (whole && !change.binary && (truncated || !hasBefore(whole))) change.noBefore = true;
       changes.push(change);
       byPath.set(change.path, change);
     };

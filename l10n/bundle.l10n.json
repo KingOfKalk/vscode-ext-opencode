@@ -690,5 +690,15 @@
   "Revert to before which message? It and everything after it are undone, files included.": "Revert to before which message? It and everything after it are undone, files included.",
   "Reverted": "Reverted",
   "The revert changed while you were asked. Nothing was changed.": "The revert changed while you were asked. Nothing was changed.",
-  "Checking the files before the revert…": "Checking the files before the revert…"
+  "Checking the files before the revert…": "Checking the files before the revert…",
+  "Open diff": "Open diff",
+  "Open all": "Open all",
+  "Binary file: no diff.": "Binary file: no diff.",
+  "The content before this change is not available.": "The content before this change is not available.",
+  "This file is not in a workspace folder, so its diff does not open.": "This file is not in a workspace folder, so its diff does not open.",
+  "{0} (before agent change) ↔ current": "{0} (before agent change) ↔ current",
+  "These changes are no longer available.": "These changes are no longer available.",
+  "None of these files can be shown in a diff editor.": "None of these files can be shown in a diff editor.",
+  "Changes by the agent": "Changes by the agent",
+  "Opened {0} of {1} files.": "Opened {0} of {1} files."
 }

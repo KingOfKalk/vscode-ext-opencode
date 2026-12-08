@@ -765,14 +765,34 @@ export const l10n = {
 };
 
 export class Uri {
+  /** The path and query of a URI made with `from` (another scheme than `file`, #232). */
+  path = '';
+  query = '';
+
   constructor(
     readonly fsPath: string,
     readonly fragment = '',
     readonly scheme = 'file',
-  ) {}
+  ) {
+    this.path = fsPath;
+  }
 
   static file(path: string): Uri {
     return new Uri(path);
+  }
+
+  /** The stand-in keeps the parts as they are; `toString` joins them, unencoded. */
+  static from(parts: { scheme: string; path?: string; query?: string }): Uri {
+    const path = parts.path ?? '';
+    const query = parts.query ?? '';
+    const uri = new Uri(
+      `${parts.scheme}:${path}${query === '' ? '' : `?${query}`}`,
+      '',
+      parts.scheme,
+    );
+    uri.path = path;
+    uri.query = query;
+    return uri;
   }
 
   static joinPath(base: Uri, ...parts: string[]): Uri {

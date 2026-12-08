@@ -19,9 +19,11 @@ import { ApprovalModes, MetadataWriter, reviewDefault } from './permissions/mode
 import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
+import { BEFORE_SCHEME, BeforeDocuments, DiffOpener } from './review/documents';
 import { maxTextBytes, ReviewManager } from './review/manager';
 import { RevertPlanner } from './review/revert';
-import { RevertActions, workspaceFiles } from './review/revertCommands';
+import { workspaceFiles } from './review/files';
+import { RevertActions } from './review/revertCommands';
 import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
 import { vscodeOpenEditorsHost } from './review/openEditorsHost';
@@ -108,6 +110,20 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidSaveTextDocument((document) => onSave(document.uri)),
     vscode.workspace.onDidSaveNotebookDocument((notebook) => onSave(notebook.uri)),
   );
+  // Open diff and Open all (SPEC-CHG-04): the "before" side of a change is a document of
+  // `opencode-before:`, served from OpenCode's patches of a change the review manager lists; the
+  // file side only in a workspace folder (files.ts). Logs name session IDs and counts.
+  const beforeDocuments = new BeforeDocuments(review);
+  context.subscriptions.push(
+    beforeDocuments,
+    vscode.workspace.registerTextDocumentContentProvider(BEFORE_SCHEME, beforeDocuments),
+  );
+  const diffs = new DiffOpener({
+    source: review,
+    directory: (sessionID) => instance.store.session(sessionID)?.directory,
+    files: revertFiles,
+    log: instance.logger,
+  });
   const revert = new RevertActions(
     new RevertPlanner({
       store: instance.store,
@@ -291,6 +307,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     // The changed files under each answer and their diffs (SPEC-CHG-02, -03; #228).
     review,
+    // Open diff and Open all (SPEC-CHG-04, #232).
+    diffs,
   });
   // The model and agent of a session: the model picker, the agent key and the agent switch
   // (SPEC-CFG-07); logs name session IDs only.

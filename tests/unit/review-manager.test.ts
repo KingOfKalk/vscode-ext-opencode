@@ -348,7 +348,15 @@ describe('ReviewManager: which turns it reads, and when (SPEC-CHG-01)', () => {
         tooLarge: true,
         state: 'unreviewed',
       },
-      { path: 'late.txt', kind: 'modified', added: 2, removed: 1, state: 'unreviewed' },
+      // Truncated: no content before the change for the native diff editor either (SPEC-CHG-04).
+      {
+        path: 'late.txt',
+        kind: 'modified',
+        added: 2,
+        removed: 1,
+        noBefore: true,
+        state: 'unreviewed',
+      },
     ]);
     expect(review.changes('ses_a', 'msg_u1')?.changes[2]).toMatchObject({ truncated: true });
     expect(await review.diff('ses_a', 'msg_u1', 'img.png', 'compact')).toEqual({
@@ -1775,5 +1783,151 @@ describe('follow-ups of the changed-files block (#249)', () => {
     await vi.advanceTimersByTimeAsync(20 * RETRY_AFTER_MS);
     expect(messages.mock.calls.length - before).toBe(1);
     expect(store.unnamedTurns('ses_a')).toHaveLength(1);
+  });
+});
+
+describe('patches: a change uncut for the native diff editor (SPEC-CHG-04, #232)', () => {
+  /** One turn that ran, changed `a.ts` and ended: read compact and whole (a root session). */
+  async function endedTurn(user = 'msg_u1'): Promise<void> {
+    startTurn('ses_a', user);
+    step('ses_a', ['a.ts']);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+  }
+
+  const wholeReads = (calls: { query: DiffQuery }[]) =>
+    calls.filter((call) => call.query.context === undefined).length;
+
+  it('a listed change: its compact and whole patches uncut, final; an unlisted path, an unknown turn or session: undefined', async () => {
+    // 6,000 lines: more than a diff of the chat editor holds (MAX_DIFF_LINES), all of it here.
+    const lines = Array.from({ length: 6_000 }, (_, index) => `line ${String(index)}`);
+    const long = wholePatch('a.ts', [], lines);
+    const { client } = fakeClient(() => [diff('a.ts', { patch: long, additions: 6_000 })]);
+    const review = managerOf(client);
+    await endedTurn();
+    const patches = await review.patches('ses_a', 'msg_u1', 'a.ts');
+    expect(patches).toMatchObject({
+      change: { path: 'a.ts', kind: 'modified', added: 6_000, binary: false, truncated: false },
+      final: true,
+    });
+    expect(patches?.whole?.patch).toBe(long);
+    expect(patches?.compact?.patch).toBe(long);
+    expect(patches?.change.noBefore).toBeUndefined();
+    expect(await review.patches('ses_a', 'msg_u1', 'b.ts')).toBeUndefined();
+    expect(await review.patches('ses_a', 'msg_none', 'a.ts')).toBeUndefined();
+    expect(await review.patches('ses_none', 'msg_u1', 'a.ts')).toBeUndefined();
+  });
+
+  it('not in the cache (evicted): the turn is read again first, compact and whole', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client, { limits: { turns: 1 } });
+    await endedTurn('msg_u1');
+    await endedTurn('msg_u2');
+    expect(review.cacheSize.turns).toBe(1);
+    const before = calls.length;
+    const patches = await review.patches('ses_a', 'msg_u1', 'a.ts');
+    expect(patches?.change.path).toBe('a.ts');
+    expect(patches?.whole).toBeDefined();
+    expect(calls.slice(before).map((call) => call.query)).toEqual([
+      { from: 'msg_u1', context: 3 },
+      { from: 'msg_u1' },
+    ]);
+  });
+
+  it('a running turn: its whole files are read once for it, and it is not final', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(wholeReads(calls)).toBe(0);
+    const [first, second] = await Promise.all([
+      review.patches('ses_a', 'msg_u1', 'a.ts'),
+      review.patches('ses_a', 'msg_u1', 'a.ts'),
+    ]);
+    expect(first).toMatchObject({ final: false, change: { path: 'a.ts' } });
+    expect(first?.whole).toBeDefined();
+    expect(second?.whole).toBeDefined();
+    expect(wholeReads(calls)).toBe(1);
+    await review.patches('ses_a', 'msg_u1', 'a.ts');
+    expect(wholeReads(calls)).toBe(1);
+  });
+
+  it('a whole read that failed: no whole patch, tried again only after RETRY_AFTER_MS', async () => {
+    let fail = true;
+    const { client, calls } = fakeClient((_id, query) => {
+      if (query.context === undefined && fail) throw new OpenCodeError(500, 'boom', 'x', {});
+      return [diff('a.ts')];
+    });
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    const failed = await review.patches('ses_a', 'msg_u1', 'a.ts');
+    expect(failed?.whole).toBeUndefined();
+    expect(failed?.compact).toBeDefined();
+    const reads = wholeReads(calls);
+    fail = false;
+    expect((await review.patches('ses_a', 'msg_u1', 'a.ts'))?.whole).toBeUndefined();
+    expect(wholeReads(calls)).toBe(reads);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    expect((await review.patches('ses_a', 'msg_u1', 'a.ts'))?.whole).toBeDefined();
+  });
+
+  it('dropped: a committed revert and a deleted session leave nothing to show', async () => {
+    const { client } = fakeClient(() => [diff('a.ts')]);
+    const review = managerOf(client);
+    await endedTurn('msg_u1');
+    await endedTurn('msg_u2');
+    apply(ev('session.revert.committed', { sessionID: 'ses_a', to: 'msg_u2' }));
+    expect(await review.patches('ses_a', 'msg_u2', 'a.ts')).toBeUndefined();
+    expect(await review.patches('ses_a', 'msg_u1', 'a.ts')).toBeDefined();
+    apply(ev('session.deleted', { sessionID: 'ses_a' }));
+    expect(await review.patches('ses_a', 'msg_u1', 'a.ts')).toBeUndefined();
+    expect(await review.wholeChanges('ses_a', 'msg_u1')).toBeUndefined();
+  });
+
+  it('noBefore once the whole read shows no "before" side: truncated, not UTF-8; never for an added or binary file', async () => {
+    const header = (path: string) =>
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n`;
+    const compact = [
+      diff('ok.ts'),
+      diff('cut.ts', { additions: 3, deletions: 0 }),
+      diff('lossy.ts'),
+      diff('new.ts', { status: 'added', additions: 1, deletions: 0 }),
+      diff('bin.png', { patch: '', additions: 0, deletions: 0 }),
+    ];
+    const whole = [
+      diff('ok.ts'),
+      // Past OpenCode's 10 MB cap: a header without a hunk, with counts (P2).
+      diff('cut.ts', { patch: header('cut.ts'), additions: 3, deletions: 0 }),
+      diff('lossy.ts', { patch: wholePatch('lossy.ts', ['caf\uFFFD'], ['café']) }),
+      diff('new.ts', {
+        status: 'added',
+        additions: 1,
+        deletions: 0,
+        patch: wholePatch('new.ts', [], ['x']),
+      }),
+      diff('bin.png', { patch: '', additions: 0, deletions: 0 }),
+    ];
+    const { client } = fakeClient((_id, query) => (query.context === undefined ? whole : compact));
+    const review = managerOf(client);
+    review.changes('ses_a', 'msg_u1');
+    await flush();
+    const view = review.viewChanges('ses_a', 'msg_u1');
+    const of = (path: string) => view?.files.find((file) => file.path === path);
+    expect(of('ok.ts')?.noBefore).toBeUndefined();
+    expect(of('cut.ts')?.noBefore).toBe(true);
+    expect(of('lossy.ts')?.noBefore).toBe(true);
+    expect(of('new.ts')?.noBefore).toBeUndefined();
+    expect(of('bin.png')).toMatchObject({ binary: true });
+    expect(of('bin.png')?.noBefore).toBeUndefined();
+    const all = await review.wholeChanges('ses_a', 'msg_u1');
+    expect(all?.map((change) => change.path)).toEqual([
+      'ok.ts',
+      'cut.ts',
+      'lossy.ts',
+      'new.ts',
+      'bin.png',
+    ]);
   });
 });
