@@ -49,11 +49,16 @@
 //    Open diff (`change`) and Open all (`turn`, SPEC-CHG-04, #232) go with their actions only: a
 //    change the review manager lists (`hasChange`), a turn of an answer the chat editor shows
 //    (`hasTurn`); any other is dropped (`unknown-change`), nothing opens.
+// 7. Panel: a `changesQuery` (SPEC-CHG-02 per session, #254) is for the chat editor's session, with a
+//    rising number, at most `MAX_QUERY_GROUPS` groups of a turn ID, a flag and a page of 0 to
+//    `MAX_GROUP_PAGE`. The host builds the panel from the turns of its own history only; a turn of
+//    the query it does not list is ignored, never read.
 // The caller logs a dropped message at debug level with its type and reason, never its content.
 // No VS Code API here: the unit tests drive it with plain objects.
 import { isRecord } from '../api/json';
 import { contextItemsOf, isContextSeq, sentContextItems } from './contextItems';
 import {
+  type ChangesGroupQuery,
   type CommandMessage,
   type DiffQueryMessage,
   type ToolDiffCall,
@@ -64,10 +69,12 @@ import {
   MAX_FEEDBACK_LENGTH,
   MAX_FORM_FIELDS,
   MAX_FORM_OPTIONS,
+  MAX_GROUP_PAGE,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
   MAX_MODEL_ID_LENGTH,
   MAX_PROMPT_LENGTH,
+  MAX_QUERY_GROUPS,
   type ModelKey,
   MAX_STEP,
   MAX_TEXT_LENGTH,
@@ -467,6 +474,40 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
       return isSessionID(raw.sessionID) && isMentionSeq(raw.seq)
         ? { type: 'modelsQuery', sessionID: raw.sessionID, seq: raw.seq }
         : undefined;
+    // SPEC-CHG-02 per session (#254): the panel's state; its turns are only looked up by the host.
+    case 'changesQuery': {
+      if (
+        !isSessionID(raw.sessionID) ||
+        !isMentionSeq(raw.seq) ||
+        typeof raw.open !== 'boolean' ||
+        !Array.isArray(raw.groups) ||
+        raw.groups.length > MAX_QUERY_GROUPS
+      ) {
+        return undefined;
+      }
+      const groups: ChangesGroupQuery[] = [];
+      for (const group of raw.groups as unknown[]) {
+        if (
+          !isRecord(group) ||
+          !isId(group.turn) ||
+          typeof group.open !== 'boolean' ||
+          typeof group.page !== 'number' ||
+          !Number.isSafeInteger(group.page) ||
+          group.page < 0 ||
+          group.page > MAX_GROUP_PAGE
+        ) {
+          return undefined;
+        }
+        groups.push({ turn: group.turn, open: group.open, page: group.page });
+      }
+      return {
+        type: 'changesQuery',
+        sessionID: raw.sessionID,
+        seq: raw.seq,
+        open: raw.open,
+        groups,
+      };
+    }
     // SPEC-CHG-03: a change's diff, by the turn and the path the host listed.
     case 'diffQuery': {
       // Any turn and path up to `MAX_DIFF_QUERY_FIELD`: one the host cannot have listed is
@@ -647,6 +688,7 @@ export function checkWebviewMessage(raw: unknown, sender: SenderContext): Checke
     case 'mentionQuery':
     case 'mentionPick':
     case 'modelsQuery':
+    case 'changesQuery':
       if (message.sessionID !== sender.sessionID) return { ok: false, reason: 'wrong-session' };
       return sender.exists(message.sessionID)
         ? { ok: true, message }

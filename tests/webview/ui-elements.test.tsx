@@ -8,12 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
   DiffMessage,
   DiffQueryMessage,
+  ChangesQueryMessage,
   HostMessage,
   InitMessage,
   ViewMessage,
   ViewPending,
   ViewSession,
   ViewChange,
+  ViewChangesGroup,
   ViewTool,
 } from '../../src/chat/protocol';
 import { MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -450,6 +452,64 @@ const answerDiff = (extra: Partial<DiffMessage>) => () => {
     }),
   );
 };
+/** The host answers the newest query of the changes panel (SPEC-CHG-02 per session, issue 254). */
+const answerChanges = (groups: ViewChangesGroup[], loadingOlder: boolean) => () => {
+  const query = uiPosted.findLast(
+    (message): message is ChangesQueryMessage =>
+      (message as { type?: string }).type === 'changesQuery',
+  );
+  if (!query) throw new Error('no changesQuery');
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data: {
+        type: 'sessionChanges',
+        protocol: PROTOCOL,
+        seq: query.seq,
+        groups,
+        history: { older: true, loadingOlder },
+      },
+    }),
+  );
+};
+/** The groups of the panel: a turn of 2,001 files on its second page, one whose rows are on their
+ * way, a reverted one and a running one. */
+const PANEL_GROUPS: ViewChangesGroup[] = [
+  {
+    turn: 'msg_ch1',
+    messageID: 'msg_ch1',
+    title: 'Change it.',
+    at: AT,
+    files: 2001,
+    reviewed: 1,
+    rows: {
+      page: 1,
+      changes: {
+        turn: 'msg_ch1',
+        state: 'ready',
+        files: [change('src/p1000.ts'), change('src/p1001.ts', { state: 'accepted' })],
+        moreChanges: 999,
+      },
+    },
+  },
+  { turn: 'msg_ch3', messageID: 'msg_ch3', title: 'Again.', at: AT, files: 3, reviewed: 0 },
+  {
+    turn: 'msg_ch9',
+    messageID: 'msg_ch9',
+    title: 'Again.',
+    files: 1,
+    reviewed: 0,
+    reverted: true,
+    rows: { page: 0, changes: { turn: 'msg_ch9', state: 'ready', files: [change('d.ts')] } },
+  },
+  {
+    turn: 'msg_ch11',
+    messageID: 'msg_ch11',
+    title: 'Again.',
+    files: 1,
+    reviewed: 0,
+    running: true,
+  },
+];
 const DIFF_PATCH = [
   'Index: src/a.ts',
   '===================================================================',
@@ -777,6 +837,17 @@ const FIXTURES: (HostMessage | (() => void))[] = [
     ],
     session: session({ busy: true }),
   }),
+  // The session's changes panel (SPEC-CHG-02 per session, issue 254): "Changes (n)" opens it, it
+  // reads; then its groups, paging, Load earlier; then none and the older page on its way.
+  init({
+    messages: CHANGES_TURN,
+    session: session({ changes: 2001 }),
+    history: { older: true, loadingOlder: false },
+  }),
+  { type: 'run', protocol: PROTOCOL, action: 'showChanges' },
+  answerChanges(PANEL_GROUPS, false),
+  { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block: 'changes-panel/group/msg_ch3' },
+  answerChanges([], true),
   // The diffs in the rows of tool calls (#234): an expanded patch call lists its files, one of them
   // open on its diff; a write row links to the answer's list.
   init({ messages: TOOL_DIFFS }),

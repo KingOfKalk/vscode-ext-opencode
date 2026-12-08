@@ -18,13 +18,15 @@ import {
   type ViewPending,
   type ViewRetry,
   type ViewTool,
+  type ViewTurnChanges,
   WEBVIEW_ACTIONS,
   type WebviewAction,
 } from '../chat/protocol';
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
-import { blockKey } from './blocks';
+import { blockKey, panelTarget } from './blocks';
 import { CHANGE_OF, discardBlock, openDiffBlock, TURN_OF } from './changes';
+import { CHANGES_PANEL_ID, ChangesPanel } from './changesPanel';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
@@ -81,6 +83,43 @@ interface Props {
   slots: SlotsFactory;
 }
 
+/**
+ * "Changes (n)" of the header (SPEC-CHG-02 per session, issue 254): opens or closes the session's changes
+ * panel (`opencode.review.showChanges`); n counts the distinct files of the loaded turns. None at 0.
+ * At 480 px and less only its icon shows; its text stays its name.
+ */
+function ChangesButton({ state, api }: Pick<Props, 'state' | 'api'>) {
+  const button = useRef<HTMLButtonElement>(null);
+  const focus = state.changesButtonFocus.value;
+  useEffect(() => {
+    if (focus > 0) button.current?.focus();
+  }, [focus]);
+  const session = state.session.value;
+  const strings = state.strings.value?.changes?.panel;
+  const count = session?.changes ?? 0;
+  if (!session || !strings || !Number.isSafeInteger(count) || count <= 0) return null;
+  const open = state.changesOpen.value;
+  const label = format(strings.button, count.toLocaleString(state.language.value));
+  return (
+    <button
+      ref={button}
+      {...elementProps('chat.changes-button', open ? 'expanded' : undefined)}
+      class="oc-icon-button oc-diff-toggle oc-changes-button"
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-expanded={open ? 'true' : 'false'}
+      aria-controls={open ? CHANGES_PANEL_ID : undefined}
+      onClick={() => postCommand(api, session.id, WEBVIEW_ACTIONS.showChanges)}
+    >
+      <Codicon id="chat.changes-button-icon" name="diff-multiple" />
+      <span {...elementProps('chat.changes-button-text')} class="oc-changes-button-text">
+        {label}
+      </span>
+    </button>
+  );
+}
+
 function Header({ state, api }: Props) {
   const session = state.session.value;
   const connection = state.connection.value;
@@ -100,6 +139,7 @@ function Header({ state, api }: Props) {
         <UnattendedBadge session={session} strings={strings} />
         {/* SPEC-CHAT-02, SPEC-CFG-07: "model · agent", buttons that open the pickers. */}
         <HeaderMeta state={state} session={session} strings={strings} api={api} />
+        <ChangesButton state={state} api={api} />
         {/* SPEC-SES-02, decision 7.1: Rename, Compact, Saved approvals and Delete; the host shows the menu. */}
         {session.presence === 'known' && strings.sessionActions !== undefined && (
           <button
@@ -897,10 +937,16 @@ export function App(props: Props) {
     document.documentElement.lang = state.language.value;
     if (state.theme.value) document.body.dataset.theme = state.theme.value;
   });
+  // SPEC-CHG-02 per session (issue 254): the panel asks the host for what it shows, and says when it closed.
+  useSignalEffect(() => {
+    const query = state.changesQuery();
+    if (query) api.postMessage(query);
+  });
   if (!session || !strings || !context) return null;
   return (
     <div {...elementProps('chat.app')} class="oc-chat">
       <Header {...props} />
+      {session.presence === 'known' && <ChangesPanel state={state} context={context} />}
       {session.presence === 'deleted' ? (
         <Deleted {...props} />
       ) : session.presence === 'loading' && state.messages.value.length === 0 ? (
@@ -1016,6 +1062,26 @@ function focusedOf<T>(map: WeakMap<Element, T>): T | undefined {
   return undefined;
 }
 
+/**
+ * A change as the page shows it: in the list of an answer, else in a group of the changes panel
+ * (issue 254), whose page may hold a file past the answer's first 1,000.
+ */
+function shownChange(
+  state: ChatState,
+  change: { turn: string; path: string },
+): { turn: ViewTurnChanges; file: ViewTurnChanges['files'][number] } | undefined {
+  const turns = [
+    ...state.messages.peek().map((message) => message.changes),
+    ...(state.sessionChanges.peek()?.groups ?? []).map((group) => group.rows?.changes),
+  ];
+  for (const turn of turns) {
+    if (turn?.turn !== change.turn) continue;
+    const file = turn.files.find((one) => one.path === change.path);
+    if (file) return { turn, file };
+  }
+  return undefined;
+}
+
 /** The block a command without one acts on: the one that has the focus. */
 function focusedBlock(): string | undefined {
   const active = document.activeElement;
@@ -1036,6 +1102,15 @@ function run(
 ): void {
   const block = typeof message.block === 'string' ? message.block : focusedBlock();
   switch (message.action) {
+    // SPEC-CHG-02 per session (issue 254): the panel opens or closes; with a block (never the focused
+    // one) it opens at that turn's group and page.
+    case 'showChanges': {
+      const target = panelTarget(message.block);
+      if (target) state.showChangesAt(target.turn, target.page);
+      else if (state.changesOpen.peek()) state.closeChanges();
+      else state.changesOpen.value = true;
+      return;
+    }
     case 'toggleBlock': {
       if (block === undefined) return;
       const toggle = [
@@ -1134,10 +1209,7 @@ function run(
       const change = focusedOf(CHANGE_OF);
       const sessionID = state.sessionID.peek();
       if (change === undefined || sessionID === undefined) return;
-      const shown = state.messages
-        .peek()
-        .find((message) => message.changes?.turn === change.turn)
-        ?.changes?.files.find((file) => file.path === change.path);
+      const shown = shownChange(state, change)?.file;
       if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
       postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, { change });
       return;
@@ -1150,10 +1222,7 @@ function run(
       const change = focusedOf(CHANGE_OF);
       const sessionID = state.sessionID.peek();
       if (change === undefined || sessionID === undefined) return;
-      const turn = state.messages
-        .peek()
-        .find((message) => message.changes?.turn === change.turn)?.changes;
-      const shown = turn?.files.find((file) => file.path === change.path);
+      const { turn, file: shown } = shownChange(state, change) ?? {};
       if (!turn || !shown || turn.running === true) return;
       const blocked =
         message.action === 'accept'

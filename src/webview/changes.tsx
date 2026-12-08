@@ -23,7 +23,7 @@ import {
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
 } from '../chat/protocol';
-import { blockKey, domId } from './blocks';
+import { blockKey, domId, panelBlock } from './blocks';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
 import * as fmt from './format';
@@ -220,7 +220,8 @@ function rowPieces(change: ViewChange, strings: ChangesStrings, language: string
   };
 }
 
-function ChangeRow({
+/** One changed file: the row of an answer's list and of the session's changes panel (issue 254). */
+export function ChangeRow({
   change,
   turn,
   messageID,
@@ -474,6 +475,24 @@ export function ChangesBlock({
             changes.moreChanges,
             language,
             fmt.exact(changes.moreChanges, language),
+          )}
+          {strings.panel !== undefined && (
+            // issue 254: the files past the first 1,000 are on the next page of the turn's group.
+            <>
+              {' '}
+              <button
+                {...elementProps('chat.changes-panel-link')}
+                class="oc-link-button"
+                type="button"
+                onClick={() =>
+                  context.command(WEBVIEW_ACTIONS.showChanges, {
+                    block: panelBlock(changes.turn, 1),
+                  })
+                }
+              >
+                {strings.panel.showInPanel}
+              </button>
+            </>
           )}
         </p>
       )}

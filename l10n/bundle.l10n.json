@@ -739,5 +739,19 @@
   "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.": "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.",
   "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.": "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.",
   "{0} was written, but its permission bits could not be set.": "{0} was written, but its permission bits could not be set.",
-  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes."
+  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.",
+  "Changes ({0})": "Changes ({0})",
+  "Changes": "Changes",
+  "{0} file": "{0} file",
+  "{0} files": "{0} files",
+  "{0} of {1} reviewed": "{0} of {1} reviewed",
+  "No changes in the loaded messages.": "No changes in the loaded messages.",
+  "Reading the changes...": "Reading the changes...",
+  "Load earlier messages": "Load earlier messages",
+  "Loading earlier messages...": "Loading earlier messages...",
+  "Show {0} more file": "Show {0} more file",
+  "Show the next {0} files": "Show the next {0} files",
+  "Show the previous {0} files": "Show the previous {0} files",
+  "Files {0} to {1} of {2}": "Files {0} to {1} of {2}",
+  "Show in Changes": "Show in Changes"
 }

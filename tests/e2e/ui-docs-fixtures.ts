@@ -20,7 +20,10 @@ import {
   CLIENT_SLASH_COMMANDS,
   CHANGED_FILES,
   changedFile,
+  changesGroup,
   changesTurn,
+  PANEL_GROUPS,
+  sessionChanges,
   toggleBlockOf,
   toolDiff,
   toolTurn,
@@ -1811,3 +1814,55 @@ export const TOOL_DIFFS_MANY: Step[] = [
 export const TOOL_DIFFS_MANY_ONLY =
   leaveOut('call_edit', 'call_patch', 'call_write') +
   ' [data-oc-id="chat.tool-diffs-list"] > li:nth-child(n + 5) { display: none; }';
+
+/**
+ * The session's changes panel (SPEC-CHG-02 per session, #254): "Changes (7)" in the header, three
+ * groups (the answer's turn, a reverted one, a running one with a long title), "Load earlier
+ * messages".
+ */
+export const CHANGES_PANEL: Step[] = [
+  send(
+    'a session whose loaded turns changed 7 files',
+    init({ messages: changesTurn(CHANGED_FILES), session: session({ changes: 7 }) }),
+  ),
+  send('the panel opened', { type: 'run', protocol: PROTOCOL, action: 'showChanges' }),
+  send('three groups', sessionChanges(0, PANEL_GROUPS, true)),
+];
+
+/** A group of 2,345 files on its second page, older messages loading (#254). */
+export const CHANGES_PANEL_PAGES: Step[] = [
+  send(
+    'a session whose loaded turns changed 2,345 files',
+    init({ messages: changesTurn(CHANGED_FILES), session: session({ changes: 2345 }) }),
+  ),
+  send('the panel opened', { type: 'run', protocol: PROTOCOL, action: 'showChanges' }),
+  send(
+    'the second page of a group of 2,345 files',
+    sessionChanges(
+      0,
+      [
+        {
+          ...changesGroup('msg_c1', 'msg_c2', 'Generate the API clients.', []),
+          files: 2345,
+          rows: {
+            page: 1,
+            changes: {
+              turn: 'msg_c1',
+              state: 'ready',
+              files: Array.from({ length: 1000 }, (_, index) =>
+                changedFile(`generated/clients/client-${String(1000 + index)}.ts`),
+              ),
+              moreChanges: 345,
+            },
+          },
+        },
+      ],
+      true,
+      true,
+    ),
+  ),
+];
+
+/** Rows 4 to 1,000 of the page are left out of the picture: the page buttons fit in it. */
+export const FEW_PANEL_ROWS =
+  '[data-oc-id="chat.changes-group-rows"] [data-oc-id="chat.changes-list"] > li:nth-child(n + 4) { display: none; }';

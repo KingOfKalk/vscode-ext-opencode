@@ -142,6 +142,13 @@ const PLACES: Place[] = [
   { id: 'chat.change-line', left: { box: 'text' }, right: { box: 'text' } },
   { id: 'chat.change-toggle', left: { content: 'text' } },
   { id: 'chat.change-discard', right: { box: 'text' } },
+  // The session's changes panel (#254): a region of its own as wide as the window; its heading,
+  // groups and notes on the text column, the groups' rows as the rows under the answers.
+  { id: 'chat.changes-panel-heading', left: { box: 'text' } },
+  { id: 'chat.changes-panel-note', left: { content: 'text' } },
+  { id: 'chat.changes-groups', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.changes-group-bar', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.changes-group-toggle', left: { content: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -372,7 +379,13 @@ function measureGrid(spec: {
    * wide as the window, without the scroll bars of the lists that scroll between. The history is
    * none: its columns are the window's, its scroll bar is inside the page margin (issue #150).
    */
-  const FRAMES = ['chat.header', 'chat.input-area', 'chat.history-area', 'chat.app'];
+  const FRAMES = [
+    'chat.header',
+    'chat.changes-panel',
+    'chat.input-area',
+    'chat.history-area',
+    'chat.app',
+  ];
   const frameOf = (element: HTMLElement) => {
     let bars = 0;
     for (let at = element.parentElement; at; at = at.parentElement) {
@@ -502,6 +515,10 @@ function measureGrid(spec: {
   const textButtons = new Set([
     'chat.tool-show-all',
     'chat.changes-show-all',
+    // The links of the changes panel (#254): Show in Changes, the pages, Load earlier messages.
+    'chat.changes-panel-link',
+    'chat.changes-group-page',
+    'chat.changes-load-earlier',
     'chat.permission-manage-saved',
     'chat.permission-save-confirm-manage',
     // The model and the agent of the header: buttons that look like text, as the others.
@@ -660,6 +677,13 @@ const CASES: Case[] = [
     'chat.change-discard',
     'chat.diff',
   ]),
+  fixture('changes-panel', [
+    'chat.changes-panel-heading',
+    'chat.changes-groups',
+    'chat.changes-group-toggle',
+    'chat.change-line',
+    'chat.changes-panel-note',
+  ]),
   {
     name: 'n: 1000 messages, scrolled up: Jump to latest',
     checks: ['chat.jump-to-latest'],
@@ -801,6 +825,8 @@ const WIDE = [
   'the model-list fixture',
   // The lists of the pickers lie in a window of 320 px at every font size (#204).
   'the approval fixture',
+  // The changes panel and its header button, icon only at 320 px (#254).
+  'the changes-panel fixture',
 ];
 const WIDTHS = [320, 1600];
 

@@ -16,10 +16,12 @@ import {
   MAX_FEEDBACK_LENGTH,
   MAX_FORM_FIELDS,
   MAX_FORM_OPTIONS,
+  MAX_GROUP_PAGE,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_QUERY_LENGTH,
   MAX_MODEL_ID_LENGTH,
   MAX_PROMPT_LENGTH,
+  MAX_QUERY_GROUPS,
   MAX_STEP,
   MAX_TEXT_LENGTH,
   PROTOCOL,
@@ -947,6 +949,64 @@ describe('untrusted sender (overview §3.4)', () => {
     expect(
       checkWebviewMessage(
         { type: 'modelsQuery', sessionID: 'ses_z', seq: 0 },
+        { sessionID: 'ses_z', exists: () => false },
+      ),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+
+  it("changesQuery (SPEC-CHG-02 per session, #254): its own session, in the store, the groups' turns as IDs and their pages in range", () => {
+    const query = (extra: Record<string, unknown> = {}) =>
+      check({ type: 'changesQuery', sessionID: 'ses_a', seq: 0, open: true, groups: [], ...extra });
+    const group = (extra: Record<string, unknown> = {}) => ({
+      turn: 'msg_1',
+      open: true,
+      page: 0,
+      ...extra,
+    });
+    // 0, 1, n and the most groups; extra fields are left out.
+    for (const count of [0, 1, 30, MAX_QUERY_GROUPS]) {
+      const groups = Array.from({ length: count }, (_, index) =>
+        group({ turn: `msg_${String(index)}`, extra: 1 }),
+      );
+      const result = query({ groups, extra: 1 });
+      expect(result.ok, String(count)).toBe(true);
+      expect(result.ok && result.message).toEqual({
+        type: 'changesQuery',
+        sessionID: 'ses_a',
+        seq: 0,
+        open: true,
+        groups: groups.map(({ turn, open, page }) => ({ turn, open, page })),
+      });
+    }
+    expect(query({ open: false })).toMatchObject({ ok: true });
+    expect(query({ groups: [group({ page: MAX_GROUP_PAGE, open: false })] })).toMatchObject({
+      ok: true,
+    });
+    const shape = { ok: false, reason: 'shape' };
+    expect(query({ groups: Array.from({ length: MAX_QUERY_GROUPS + 1 }, () => group()) })).toEqual(
+      shape,
+    );
+    for (const open of [undefined, 'true', 1, null]) {
+      expect(query({ open }), String(open)).toEqual(shape);
+      expect(query({ groups: [group({ open })] }), String(open)).toEqual(shape);
+    }
+    for (const groups of [undefined, null, {}, 'msg_1', [null], ['msg_1']]) {
+      expect(query({ groups }), JSON.stringify(groups)).toEqual(shape);
+    }
+    // A turn is only looked up among the history's turns: any ID, but no other value.
+    for (const turn of [undefined, '', 'x'.repeat(257), 1, null]) {
+      expect(query({ groups: [group({ turn })] }), String(turn)).toEqual(shape);
+    }
+    for (const page of [-1, 1.5, '1', MAX_GROUP_PAGE + 1, Number.NaN, Infinity, null]) {
+      expect(query({ groups: [group({ page })] }), String(page)).toEqual(shape);
+    }
+    for (const seq of [-1, 1.5, '1', null]) {
+      expect(query({ seq }), String(seq)).toEqual(shape);
+    }
+    expect(query({ sessionID: 'ses_b' })).toEqual({ ok: false, reason: 'wrong-session' });
+    expect(
+      checkWebviewMessage(
+        { type: 'changesQuery', sessionID: 'ses_z', seq: 0, open: true, groups: [] },
         { sessionID: 'ses_z', exists: () => false },
       ),
     ).toEqual({ ok: false, reason: 'unknown-session' });

@@ -105,7 +105,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CTX-05 | Must | SPEC-CHAT-05, SPEC-CHAT-09 | specified |
 | FR-CTX-06 | Could | - | extension point (chat-editor) |
 | FR-CTX-07 | Must | SPEC-CHAT-09 | specified |
-| FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified; the review manager (changes per turn, review states, revert state) built in v0.5.0 (#227), the lists under the answers (#228; `tests/unit/chat-changes.test.ts`, `tests/webview/changes.test.tsx`); the session panel follows with #229 |
+| FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified; the review manager (changes per turn, review states, revert state) built in v0.5.0 (#227), the lists under the answers (#228; `tests/unit/chat-changes.test.ts`, `tests/webview/changes.test.tsx`); the session's changes panel in the chat editor (#254; `tests/unit/chat-changes.test.ts`, `tests/webview/changes-panel.test.tsx`) |
 | FR-CHG-02 | Must | SPEC-CHG-04 | specified; Open diff built in v0.5.0 (#232; `tests/unit/review-documents.test.ts`, `tests/unit/review-files.test.ts`, `tests/webview/changes.test.tsx`, the Smoke and Integration checks of SPEC-CHG-04) |
 | FR-CHG-03 | Must | SPEC-CHG-05 | specified; Accept and Discard per file built in v0.5.0 (#233; `tests/unit/review-discard.test.ts`, `tests/webview/changes.test.tsx`, the `changes` E2E fixture); Discard all and the result summary follow with #235 |
 | FR-CHG-04 | Must | SPEC-CHG-07 | specified; Revert to before this message built in v0.5.0 (#230) |

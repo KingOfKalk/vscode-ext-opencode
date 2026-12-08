@@ -72,6 +72,7 @@ const ALWAYS_PLURAL: Record<string, string> = {
   'OpenCode changed {0} files with unsaved changes.':
     'the branch for two or more; one has its own text',
   'Show all {0} files': 'the block lists 50 first',
+  'Show the previous {0} files': 'a page of the changes panel holds 1,000 files',
   'Use OpenCode’s version of {0} files? Your unsaved changes to them will be discarded.':
     'the branch for two or more; one has its own text',
   'Show all {0} lines': 'the output is cut after 200 lines',

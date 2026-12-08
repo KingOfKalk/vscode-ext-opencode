@@ -34,7 +34,17 @@ import {
   savedDraft,
   savedSessionID,
 } from './checks';
-import { ChangeSizes, shownChanges, type TurnEnd, turnEnds } from './changes';
+import {
+  ChangeSizes,
+  changeCount,
+  type PanelSource,
+  type PanelTurn,
+  panelGroups,
+  panelTurns,
+  shownChanges,
+  type TurnEnd,
+  turnEnds,
+} from './changes';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
@@ -46,6 +56,7 @@ import { viewModels } from './pickerCommands';
 import {
   type AddContextMessage,
   type AddDraftMessage,
+  type ChangesGroupQuery,
   type ContextItem,
   type DiffMessage,
   type DiffQueryMessage,
@@ -356,7 +367,7 @@ export interface DiffOpening {
 
 /** What the chat editors need of the review manager (`ReviewManager` has all of it; #228). */
 export interface ChangesSource {
-  viewChanges(sessionID: string, turn: string): ViewTurnChanges | undefined;
+  viewChanges(sessionID: string, turn: string, page?: number): ViewTurnChanges | undefined;
   hasChange(sessionID: string, turn: string, path: string): boolean;
   diff(
     sessionID: string,
@@ -365,6 +376,13 @@ export interface ChangesSource {
     view: DiffView,
   ): Promise<Omit<DiffMessage, 'type' | 'protocol' | 'seq'> | undefined>;
   onDidChange(listener: (sessionID: string, turn: string) => void): { dispose(): void };
+  /**
+   * The session's changes panel (SPEC-CHG-02 per session, #254; `PanelSource` of changes.ts).
+   * Without them no "Changes" button and no panel.
+   */
+  cachedPaths?: PanelSource['cachedPaths'];
+  reviewedOf?: PanelSource['reviewedOf'];
+  running?: PanelSource['running'];
 }
 
 /** What the chat editors need of the @-mentions (SPEC-CHAT-09, #169). */
@@ -413,6 +431,7 @@ const TYPES = new Set([
   'mentionPick',
   'modelsQuery',
   'diffQuery',
+  'changesQuery',
 ]);
 
 function themeKind(kind: vscode.ColorThemeKind): ThemeKind {
@@ -508,6 +527,16 @@ class ChatPanel {
    * a turn (`turnEndIDs`), pruned at every patch: at most one per turn of the history.
    */
   readonly changesAll = new Set<string>();
+  /**
+   * The session's changes panel (SPEC-CHG-02 per session, #254): the turns it lists and the
+   * header's count, made again only when `changesKey` changes (a turn, a read, a review state).
+   */
+  panelTurns: readonly PanelTurn[] = [];
+  changeCount = 0;
+  changesKey = '';
+  /** The page's panel is open: its newest query (`changesQuery`), and what was sent for it last. */
+  panelQuery: { seq: number; groups: readonly ChangesGroupQuery[] } | undefined;
+  panelKey = '';
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -673,6 +702,17 @@ export class ChatEditors implements vscode.Disposable {
         COMMANDS.reviewDiscard,
         (sessionID?: unknown, args?: unknown) => this.review('discard', sessionID, args),
       ),
+      // SPEC-CHG-02 per session (#254): the chat editor opens or closes its changes panel, at the
+      // group and page `{block}` names. The page asks for what it shows (`changesQuery`).
+      vscode.commands.registerCommand(
+        COMMANDS.reviewShowChanges,
+        (sessionID?: unknown, args?: unknown) => this.run('showChanges', sessionID, args),
+      ),
+      // SPEC-API-10: the next older page of the history ("Load earlier messages" of the panel).
+      vscode.commands.registerCommand(COMMANDS.chatLoadOlder, (sessionID?: unknown) => {
+        const chat = this.target(sessionID);
+        if (chat) this.loadOlder(chat);
+      }),
       vscode.commands.registerCommand(COMMANDS.chatJumpToLatest, (sessionID?: unknown) =>
         this.run('jumpToLatest', sessionID, undefined),
       ),
@@ -1279,6 +1319,67 @@ export class ChatEditors implements vscode.Disposable {
   /** Where the review index says turns start: two live turns without `idle` stay two (turnsOf). */
   private turnStarts(chat: ChatPanel): Set<string> {
     return new Set(this.deps.store.reviewTurns(chat.sessionID).map((turn) => turn.id));
+  }
+
+  /** The review manager with what the session's changes panel needs (#254), if it has that. */
+  private panelSource(): PanelSource | undefined {
+    const review = this.deps.review;
+    if (!review?.cachedPaths || !review.reviewedOf || !review.running) return undefined;
+    const { cachedPaths, reviewedOf, running } = review;
+    return {
+      cachedPaths: (id, turn) => cachedPaths.call(review, id, turn),
+      reviewedOf: (id, turn, paths) => reviewedOf.call(review, id, turn, paths),
+      running: (id, turn) => running.call(review, id, turn),
+      viewChanges: (id, turn, page) => review.viewChanges(id, turn, page),
+    };
+  }
+
+  /**
+   * The turns of the session's changes panel and the header's count (SPEC-CHG-02 per session,
+   * #254), made again only when what they depend on changed: the turns of the history and their
+   * ends, how often each turn's changes changed (a read, a review state, a size), the session's
+   * status. Reads nothing.
+   */
+  private refreshChanges(
+    chat: ChatPanel,
+    messages: readonly Message[],
+    ends: ReadonlyMap<string, TurnEnd>,
+  ): void {
+    const source = this.panelSource();
+    if (!source) return;
+    const parts: string[] = [String(messages.length), this.deps.store.serverStatus(chat.sessionID)];
+    for (const [id, end] of ends) {
+      const flags = `${end.files ? 1 : 0}${end.reverted ? 1 : 0}`;
+      parts.push(`${id}:${end.turn}:${flags}:${String(chat.changesRevision.get(end.turn) ?? 0)}`);
+    }
+    const key = parts.join('|');
+    if (key === chat.changesKey) return;
+    chat.changesKey = key;
+    chat.panelTurns = panelTurns(chat.sessionID, messages, ends, this.turnStarts(chat), source);
+    chat.changeCount = changeCount(chat.panelTurns);
+  }
+
+  /**
+   * The answer to the panel's query (`sessionChanges`, #254), while the page's panel is open: sent
+   * again only when the panel's turns, the query or the history's paging changed. Only the open
+   * groups are read (`panelGroups`).
+   */
+  private postPanel(chat: ChatPanel): void {
+    const source = this.panelSource();
+    const query = chat.panelQuery;
+    if (!source || !query || !chat.ready) return;
+    const history = viewHistory(
+      this.deps.store.olderCursor(chat.sessionID) !== undefined,
+      chat.loadingOlder,
+    );
+    const key = `${String(query.seq)}#${chat.changesKey}#${JSON.stringify(history)}`;
+    if (key === chat.panelKey) return;
+    chat.panelKey = key;
+    const { sessionID } = chat;
+    const groups = panelGroups(sessionID, chat.panelTurns, query.groups, source, (turn, path) =>
+      this.sizes.get(sessionID, turn, path),
+    );
+    chat.post({ type: 'sessionChanges', protocol: PROTOCOL, seq: query.seq, groups, history });
   }
 
   /** The message as the webview shows it, with its turn's changes if it ends one (SPEC-CHG-02). */
@@ -2381,6 +2482,10 @@ export class ChatEditors implements vscode.Disposable {
         ? { grants: (id: string) => this.deps.grants?.count(id).patterns ?? 0 }
         : {}),
     });
+    // SPEC-CHG-02 per session (#254): "Changes (n)" in the header; 0 or no panel: no button.
+    if (chat.changeCount > 0 && session.presence === 'known' && this.panelSource()) {
+      session.changes = chat.changeCount;
+    }
     return {
       session,
       connection: viewConnection(connection.status, t, this.deps.providers?.state === 'none'),
@@ -2445,12 +2550,15 @@ export class ChatEditors implements vscode.Disposable {
       ? turnEnds(messages, this.revertBoundary(chat), this.turnStarts(chat))
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
+    this.refreshChanges(chat, messages, ends);
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages,
       version: (id) => this.versionOf(chat, ends, id),
       view: (message) => this.viewWithChanges(chat, ends, message),
     });
     if (patch) chat.post(patch);
+    // The session's changes panel, while the page shows it (#254).
+    this.postPanel(chat);
     // The lists or the current model changed (a catalog read late, a login, a switch elsewhere):
     // the open model list shows them too (SPEC-CFG-07, #204).
     this.postModels(chat);
@@ -2734,6 +2842,19 @@ export class ChatEditors implements vscode.Disposable {
         }
         return;
       }
+      case 'changesQuery':
+        // SPEC-CHG-02 per session (#254): the panel opened, closed, or a group opened, closed or
+        // paged. Open: answered now and again whenever what it shows changes; closed: nothing more.
+        // Its turns are only those of the history (`panelTurns`); any other the query names is
+        // ignored, so it cannot make the manager read a turn the chat editor does not show.
+        if (!message.open) {
+          chat.panelQuery = undefined;
+          chat.panelKey = '';
+          return;
+        }
+        chat.panelQuery = { seq: message.seq, groups: message.groups };
+        this.postPanel(chat);
+        return;
       case 'diffQuery': {
         // SPEC-CHG-03 (#228): the patch of a change the review manager lists (checked above, and
         // again by `diff`, which answers only for what the turn's read lists), cut to
@@ -2795,6 +2916,11 @@ export class ChatEditors implements vscode.Disposable {
         )
       : new Map<string, TurnEnd>();
     this.setTurns(chat, ends);
+    // A page that (re)loaded has its panel closed (#254); the count is made anew.
+    chat.panelQuery = undefined;
+    chat.panelKey = '';
+    chat.changesKey = '';
+    this.refreshChanges(chat, this.deps.store.messages(chat.sessionID), ends);
     const state = this.viewState(chat, ends);
     chat.tracker.reset(state, (id) => this.versionOf(chat, ends, id));
     chat.ready = true;
@@ -2813,6 +2939,12 @@ export class ChatEditors implements vscode.Disposable {
       delete changes.discard;
       delete changes.useRevert;
       delete changes.stopToDiscard;
+      rest.changes = changes;
+    }
+    // Without what the panel needs, no "Changes" button and no link to it (#254).
+    if (!this.panelSource() && rest.changes?.panel) {
+      const changes = { ...rest.changes };
+      delete changes.panel;
       rest.changes = changes;
     }
     // Without the revert the webview shows no revert button and no banner (SPEC-CHG-07).

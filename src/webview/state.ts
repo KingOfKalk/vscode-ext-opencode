@@ -3,6 +3,8 @@
 // user expanded or collapsed (SPEC-CHAT-04).
 import { batch, signal } from '@preact/signals';
 import {
+  type ChangesGroupQuery,
+  type ChangesQueryMessage,
   type ChatStrings,
   type ContextItem,
   type ContextStrings,
@@ -15,9 +17,11 @@ import {
   MAX_CONTEXT_ITEMS,
   MAX_DIFF_CHARS,
   MAX_FEEDBACK_LENGTH,
+  MAX_GROUP_PAGE,
   MAX_MENTION_DESCRIPTION_LENGTH,
   MAX_MENTION_KEY_LENGTH,
   MAX_MENTION_RESULTS,
+  MAX_QUERY_GROUPS,
   PROTOCOL,
   type ResolvePathsMessage,
   type SavedState,
@@ -25,6 +29,7 @@ import {
   type ThemeKind,
   type ToolDiffCall,
   type ViewAgentList,
+  type ViewChangesGroup,
   type ViewConnection,
   type ViewHistory,
   type ViewMention,
@@ -33,6 +38,7 @@ import {
   type ViewSlashCommand,
 } from '../chat/protocol';
 import { splitSlash } from '../chat/slashText';
+import { blockKey } from './blocks';
 import { plural } from '../plural';
 import { type FormDraft, restoredDraft } from './formModel';
 import {
@@ -97,6 +103,16 @@ export function diffOf(
   if (typeof reason === 'string' && DIFF_REASONS.has(reason)) answer.reason = reason as DiffReason;
   return { seq, turn, path, answer };
 }
+
+/** The answer of the host the session's changes panel shows (`sessionChanges`, issue 254). */
+export interface SessionChanges {
+  groups: readonly ViewChangesGroup[];
+  history: ViewHistory;
+}
+
+/** The key of a group of the changes panel (`toggleBlock`): unique in the session (issue 254). */
+export const changesGroupKey = (turn: string): string => blockKey('changes-panel', 'group', turn);
+export const CHANGES_GROUP_PREFIX = changesGroupKey('');
 
 /** `acquireVsCodeApi()`, as far as the app uses it. */
 export interface WebviewApi {
@@ -406,6 +422,21 @@ export class ChatState {
   diffSeq = 0;
   /** The change rows that show the whole file in place of the compact diff (`toggleWhole`). */
   readonly whole = signal<ReadonlySet<string>>(new Set());
+  /** The session's changes panel is open (SPEC-CHG-02 per session, issue 254). */
+  readonly changesOpen = signal(false);
+  /** The host's newest answer to the panel's query (`sessionChanges`); none while it is on its way. */
+  readonly sessionChanges = signal<SessionChanges | undefined>(undefined);
+  /** The page each group shows, by turn, where it is not the first (`<turn>/page/<n>`). */
+  readonly changesPages = signal<ReadonlyMap<string, number>>(new Map());
+  /** The group to show and focus once it is drawn: a link of an answer's note, a page button. */
+  readonly changesTarget = signal<string | undefined>(undefined);
+  /** Counts up when the header's Changes button takes the focus back (Escape closed the panel). */
+  readonly changesButtonFocus = signal(0);
+  /** Counts up on every `init`: the host forgot the panel's query, so the page asks again. */
+  private readonly changesEpoch = signal(0);
+  /** The number of the next panel query, and what the newest one asked (`changesQuery`). */
+  changesSeq = 0;
+  private changesAsked = '';
 
   constructor(saved: Partial<KeptState> = {}) {
     this.draft.value = saved.draft ?? '';
@@ -584,6 +615,68 @@ export class ChatState {
     this.whole.value = whole;
   }
 
+  /**
+   * Opens the session's changes panel at a turn's group and page (issue 254): the group opens, shows that
+   * page, and takes the focus once it is drawn.
+   */
+  showChangesAt(turn: string, page: number): void {
+    batch(() => {
+      this.changesOpen.value = true;
+      this.setExpanded(changesGroupKey(turn), true);
+      const pages = new Map(this.changesPages.peek());
+      if (page > 0) pages.set(turn, Math.min(page, MAX_GROUP_PAGE));
+      else pages.delete(turn);
+      this.changesPages.value = pages;
+      this.changesTarget.value = turn;
+    });
+  }
+
+  /** Closes the session's changes panel; its answer goes, a panel that opens again asks anew. */
+  closeChanges(): void {
+    batch(() => {
+      this.changesOpen.value = false;
+      this.sessionChanges.value = undefined;
+      this.changesTarget.value = undefined;
+    });
+  }
+
+  /**
+   * The `changesQuery` to post (SPEC-CHG-02 per session, issue 254): the panel opened or closed, or a
+   * group of it was opened, closed or paged; undefined if the newest query asked that already.
+   * Nothing while the panel was never open. Reads the signals it depends on, so an effect that
+   * calls it runs again when one changes.
+   */
+  changesQuery(): ChangesQueryMessage | undefined {
+    const sessionID = this.sessionID.value;
+    const open = this.changesOpen.value;
+    const expanded = this.expanded.value;
+    const pages = this.changesPages.value;
+    const epoch = this.changesEpoch.value;
+    if (sessionID === undefined) return undefined;
+    const groups: ChangesGroupQuery[] = [];
+    if (open) {
+      for (const [key, isOpen] of expanded) {
+        if (!key.startsWith(CHANGES_GROUP_PREFIX)) continue;
+        const turn = key.slice(CHANGES_GROUP_PREFIX.length);
+        if (turn === '' || turn.length > 256) continue;
+        groups.push({ turn, open: isOpen, page: pages.get(turn) ?? 0 });
+      }
+    }
+    const asked = JSON.stringify([sessionID, epoch, open, groups.slice(-MAX_QUERY_GROUPS)]);
+    if (asked === this.changesAsked) return undefined;
+    const first = this.changesAsked === '';
+    this.changesAsked = asked;
+    // A panel that was never open has nothing to close.
+    if (!open && first) return undefined;
+    return {
+      type: 'changesQuery',
+      sessionID,
+      seq: this.changesSeq++,
+      open,
+      groups: groups.slice(-MAX_QUERY_GROUPS),
+    };
+  }
+
   /** Shows the whole output of a tool block. */
   showAllOf(block: string): void {
     if (this.showAll.value.has(block)) return;
@@ -619,7 +712,13 @@ export class ChatState {
             this.queueCardBusy.value = undefined;
             this.queueAsked.clear();
             this.slashPick = undefined;
+            this.changesOpen.value = false;
+            this.changesPages.value = new Map();
           }
+          // The host forgot the panel's query (issue 254): an open panel asks again, its answer comes anew.
+          this.sessionChanges.value = undefined;
+          this.changesTarget.value = undefined;
+          this.changesEpoch.value++;
           this.sessionID.value = typed.sessionID;
           this.language.value = typed.language;
           this.strings.value = typed.strings;
@@ -821,6 +920,16 @@ export class ChatState {
           return true;
         }
         // An answer to an older query, or to a row that closed since: not shown.
+        return true;
+      }
+      case 'sessionChanges': {
+        // SPEC-CHG-02 per session (issue 254): only the answer to the newest query, while the panel is open.
+        if (typeof typed.seq !== 'number' || !Array.isArray(typed.groups)) return false;
+        if (typed.seq !== this.changesSeq - 1 || !this.changesOpen.peek()) return true;
+        this.sessionChanges.value = {
+          groups: typed.groups,
+          history: isRecord(typed.history) ? typed.history : { older: false, loadingOlder: false },
+        };
         return true;
       }
       case 'models': {

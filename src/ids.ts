@@ -115,6 +115,17 @@ export const COMMANDS = {
    * them, the change row that has the focus in the active chat editor.
    */
   reviewDiscard: 'opencode.review.discard',
+  /**
+   * SPEC-CHG-02 (per session), FR-CHG-01: opens or closes the session's changes panel of a chat
+   * editor (argument: the session ID, else the active chat editor); with `{block}`
+   * (`<turn>/page/<n>`) it opens at that turn's group and page.
+   */
+  reviewShowChanges: 'opencode.review.showChanges',
+  /**
+   * SPEC-API-10: loads the next older page of the history of a chat editor (argument: the session
+   * ID, else the active chat editor), as scrolling the history to its top does.
+   */
+  chatLoadOlder: 'opencode.chat.loadOlder',
   /** FR-CHAT-22, SPEC-SES-06: pins the history of a chat editor to the newest content again. */
   chatJumpToLatest: 'opencode.chat.jumpToLatest',
   /**

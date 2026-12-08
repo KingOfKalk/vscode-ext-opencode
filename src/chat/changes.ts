@@ -2,10 +2,21 @@
 // which message of the history ends a turn, so that it carries the turn's changes
 // (`ViewMessage.changes`), what of the review manager's list goes to the webview, and the sizes of
 // binary files, read with `workspace.fs.stat` for paths inside a workspace folder only.
+// The session's changes panel (SPEC-CHG-02 per session, #254): its turns, newest first, the header's
+// count of distinct paths, and its groups, of which only the open ones are read.
 //
 // The paths come from OpenCode's turn diff (the review manager), never from the webview. No VS Code
 // API here: the caller passes the stat; the unit tests drive it with plain objects.
-import { SHOWN_CHANGES, type ViewTurnChanges } from './protocol';
+import {
+  type ChangesGroupQuery,
+  MAX_GROUP_TITLE,
+  MAX_OPEN_GROUPS,
+  MAX_VIEW_CHANGES,
+  OPEN_GROUPS,
+  SHOWN_CHANGES,
+  type ViewChangesGroup,
+  type ViewTurnChanges,
+} from './protocol';
 import { type Message, turnsOf } from '../store/model';
 import { isBefore } from '../store/state';
 
@@ -206,4 +217,130 @@ export class ChangeSizes {
         });
     }
   }
+}
+
+/** What the session's changes panel needs of the review manager (`ReviewManager` has all of it). */
+export interface PanelSource {
+  /** The paths of a turn's list where the cache holds it; reads nothing. */
+  cachedPaths(sessionID: string, turn: string): readonly string[] | undefined;
+  /** How many of the paths are reviewed; reads nothing. */
+  reviewedOf(sessionID: string, turn: string, paths: Iterable<string>): number;
+  /** Whether the turn still runs. */
+  running(sessionID: string, turn: string): boolean;
+  /** A page of the turn's rows: reads the turn if its list is not in the cache. */
+  viewChanges(sessionID: string, turn: string, page?: number): ViewTurnChanges | undefined;
+}
+
+/** A turn of the history with changed files, as the session's changes panel lists it (#254). */
+export interface PanelTurn {
+  turn: string;
+  /** The last message of its answer (`turnEnds`). */
+  messageID: string;
+  end: TurnEnd;
+  title: string;
+  at?: number;
+  /** Its paths: its list where the cache holds it, else its steps' files. */
+  paths: readonly string[];
+}
+
+/** The first line of a user message, without the space round it, cut to `MAX_GROUP_TITLE`. */
+export function groupTitle(text: string): string {
+  const line = /^\s*([^\r\n]*)/u.exec(text)?.[1] ?? '';
+  const trimmed = line.trim();
+  return trimmed.length > MAX_GROUP_TITLE ? `${trimmed.slice(0, MAX_GROUP_TITLE - 1)}…` : trimmed;
+}
+
+/**
+ * The turns of a history that the session's changes panel lists (SPEC-CHG-02 per session, #254),
+ * newest first: each turn that ends in an answer (`ends`) and names at least one changed file, by
+ * its list where the cache holds it, else by its steps' files (`HistoryTurn.files`). Reads nothing.
+ */
+export function panelTurns(
+  sessionID: string,
+  messages: readonly Message[],
+  ends: ReadonlyMap<string, TurnEnd>,
+  starts: ReadonlySet<string>,
+  source: Pick<PanelSource, 'cachedPaths'>,
+): PanelTurn[] {
+  const endOf = new Map([...ends].map(([messageID, end]) => [end.turn, { messageID, end }]));
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const turns: PanelTurn[] = [];
+  for (const turn of turnsOf(messages, starts)) {
+    const found = endOf.get(turn.id);
+    if (!found) continue;
+    const paths = source.cachedPaths(sessionID, turn.id) ?? turn.files;
+    if (paths.length === 0) continue;
+    const user = byId.get(turn.id);
+    const listed: PanelTurn = {
+      turn: turn.id,
+      messageID: found.messageID,
+      end: found.end,
+      title: user?.kind === 'user' ? groupTitle(user.text) : '',
+      paths,
+    };
+    if (turn.at > 0) listed.at = turn.at;
+    turns.push(listed);
+  }
+  return turns.reverse();
+}
+
+/** The header's "Changes (n)": the distinct paths of the turns, a path of 5 turns once (#254). */
+export function changeCount(turns: readonly PanelTurn[]): number {
+  const paths = new Set<string>();
+  for (const turn of turns) for (const path of turn.paths) paths.add(path);
+  return paths.size;
+}
+
+/** A group's page asked for, cut to the pages the turn has (a page past the end: the last one). */
+const pageOf = (asked: number, files: number): number =>
+  Math.max(0, Math.min(asked, Math.ceil(files / MAX_VIEW_CHANGES) - 1));
+
+/**
+ * The groups of the panel (#254): one per turn of `panelTurns`, with its counts and review states;
+ * the open ones (among the first `OPEN_GROUPS` unless the query closed them, or opened by the query)
+ * with the rows of their page, at most `MAX_OPEN_GROUPS` of them. Only an open group is read; the
+ * query names turns, and one the history does not list is ignored. `size` gives a binary file's
+ * size where it is known (`ChangeSizes`).
+ */
+export function panelGroups(
+  sessionID: string,
+  turns: readonly PanelTurn[],
+  query: readonly ChangesGroupQuery[],
+  source: PanelSource,
+  size: (turn: string, path: string) => number | undefined,
+): ViewChangesGroup[] {
+  const asked = new Map(query.map((group) => [group.turn, group]));
+  let opened = 0;
+  return turns.map((turn, index) => {
+    const choice = asked.get(turn.turn);
+    const group: ViewChangesGroup = {
+      turn: turn.turn,
+      messageID: turn.messageID,
+      title: turn.title,
+      files: turn.paths.length,
+      reviewed: source.reviewedOf(sessionID, turn.turn, turn.paths),
+    };
+    if (turn.at !== undefined) group.at = turn.at;
+    if (turn.end.reverted) group.reverted = true;
+    if (source.running(sessionID, turn.turn)) group.running = true;
+    const open = choice?.open ?? index < OPEN_GROUPS;
+    if (!open || opened >= MAX_OPEN_GROUPS) return group;
+    opened++;
+    const page = pageOf(choice?.page ?? 0, turn.paths.length);
+    const changes = shownChanges(
+      source.viewChanges(sessionID, turn.turn, page),
+      turn.end,
+      (path) => size(turn.turn, path),
+      true,
+    );
+    if (changes) {
+      group.rows = { page, changes };
+      // The read may know more files than the steps named.
+      group.files = Math.max(
+        group.files,
+        page * MAX_VIEW_CHANGES + changes.files.length + (changes.moreChanges ?? 0),
+      );
+    }
+    return group;
+  });
 }

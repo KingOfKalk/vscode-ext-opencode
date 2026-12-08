@@ -416,6 +416,26 @@ export function chatStrings(t: Translate): ChatStrings {
       discard: t('Discard'),
       useRevert: t('Use Revert to before this message'),
       stopToDiscard: t('Stop the agent first to discard.'),
+      // The session's changes panel (SPEC-CHG-02 per session, #254).
+      panel: {
+        button: t('Changes ({0})', '{0}'),
+        heading: t('Changes'),
+        files: { one: t('{0} file', '{0}'), other: t('{0} files', '{0}') },
+        reviewed: t('{0} of {1} reviewed', '{0}', '{1}'),
+        reverted: t('Reverted'),
+        running: t('Running'),
+        empty: t('No changes in the loaded messages.'),
+        loading: t('Reading the changes...'),
+        loadEarlier: t('Load earlier messages'),
+        loadingEarlier: t('Loading earlier messages...'),
+        next: {
+          one: t('Show {0} more file', '{0}'),
+          other: t('Show the next {0} files', '{0}'),
+        },
+        previous: t('Show the previous {0} files', '{0}'),
+        range: t('Files {0} to {1} of {2}', '{0}', '{1}', '{2}'),
+        showInPanel: t('Show in Changes'),
+      },
     },
     // The @-mentions (SPEC-CHAT-09, #169).
     mentions: {

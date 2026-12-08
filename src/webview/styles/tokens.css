@@ -155,6 +155,13 @@
   /* The model list (#204): its filter and its entries, at most this share of the window high. */
   --oc-model-list-max-share: 50vh;
 
+  /*
+   * The session's changes panel (issue 254): at most this share of the window high, then it scrolls;
+   * whether the header's "Changes (n)" shows its text (the narrow layout shows its icon only).
+   */
+  --oc-changes-panel-max-share: 50vh;
+  --oc-changes-button-label-display: inline;
+
   /* The narrowest a note beside its buttons gets before they wrap below it. */
   --oc-note-min-width: 16em;
 
@@ -191,7 +198,8 @@
  * - 720px and less: Send, Queue and Stop show their icon only (their text is their accessible name and
  *   tooltip), as German "Einreihen" and "Wird gestoppt..." do not fit beside the pickers.
  * - 480px and less: the pickers show their icon only too (the whole text stays their name and
- *   tooltip), the controls stand closer, and the usage keeps the context fill only.
+ *   tooltip), the controls stand closer, and the usage keeps the context fill only. The header's
+ *   "Changes (n)" shows its icon only (issue 254).
  */
 @media (width <= 720px) {
   :root {
@@ -202,6 +210,7 @@
 
 @media (width <= 480px) {
   :root {
+    --oc-changes-button-label-display: none;
     --oc-usage-extra-display: none;
     --oc-toolbar-label-display: none;
     --oc-toolbar-control-min: calc(var(--oc-icon-size) + 2 * var(--oc-row-reach));

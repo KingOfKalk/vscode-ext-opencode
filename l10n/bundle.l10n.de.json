@@ -739,5 +739,19 @@
   "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later message.": "Beim Wiederherstellen wird die ganze Datei so geschrieben, wie sie vor dieser Änderung war. Damit werden auch die Änderungen daran aus {0} späteren Nachricht verworfen.",
   "Restoring writes the whole file as it was before this change. That also discards the changes to it from {0} later messages.": "Beim Wiederherstellen wird die ganze Datei so geschrieben, wie sie vor dieser Änderung war. Damit werden auch die Änderungen daran aus {0} späteren Nachrichten verworfen.",
   "{0} was written, but its permission bits could not be set.": "{0} wurde geschrieben, aber die Zugriffsrechte konnten nicht gesetzt werden.",
-  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} wurde im Editor geändert, während es geschrieben wurde, und daher nicht gespeichert. Prüfen Sie die ungespeicherten Änderungen."
+  "{0} changed in its editor while it was written, so it was not saved. Check its unsaved changes.": "{0} wurde im Editor geändert, während es geschrieben wurde, und daher nicht gespeichert. Prüfen Sie die ungespeicherten Änderungen.",
+  "Changes ({0})": "Änderungen ({0})",
+  "Changes": "Änderungen",
+  "{0} file": "{0} Datei",
+  "{0} files": "{0} Dateien",
+  "{0} of {1} reviewed": "{0} von {1} geprüft",
+  "No changes in the loaded messages.": "Keine Änderungen in den geladenen Nachrichten.",
+  "Reading the changes...": "Die Änderungen werden gelesen...",
+  "Load earlier messages": "Frühere Nachrichten laden",
+  "Loading earlier messages...": "Frühere Nachrichten werden geladen...",
+  "Show {0} more file": "{0} weitere Datei anzeigen",
+  "Show the next {0} files": "Die nächsten {0} Dateien anzeigen",
+  "Show the previous {0} files": "Die vorherigen {0} Dateien anzeigen",
+  "Files {0} to {1} of {2}": "Dateien {0} bis {1} von {2}",
+  "Show in Changes": "In Änderungen anzeigen"
 }
