@@ -25,7 +25,9 @@
 //   patches, the least recently used go first (their reads are aborted) and are read again when
 //   asked for, also by a diff query or review states. The list of a turn is built once per read.
 //   At most `MAX_CONCURRENT_READS` reads run at once; a turn being read stays until its read ends,
-//   which evicts again.
+//   which evicts again. The turn whose read ended last stays too, even if it alone is past the
+//   bound: the change its read emits shows it again, which must not read it again (#273); it goes
+//   once the next read ends.
 // - A resync reads again what is not final; a deleted session, a committed revert (the turns from
 //   its boundary on, by ID order for those the index does not have; `probes-review` P7) or the cap
 //   takes its cache along.
@@ -369,6 +371,12 @@ export class ReviewManager {
   private readonly maxTurns: number;
   private readonly maxChars: number;
   private chars = 0;
+  /**
+   * The turn whose read ended last: never evicted, even when it alone is over `maxChars`, so that
+   * the change its read emits does not read it again and again (#273). At most one such turn: it
+   * goes once the next read ends and the bound needs it.
+   */
+  private lastRead: Entry | undefined;
   private disposed = false;
   /** Reads running now (`MAX_CONCURRENT_READS`), and those waiting for one to end. */
   private readers = 0;
@@ -762,9 +770,14 @@ export class ReviewManager {
     return entry;
   }
 
-  /** The most recently used entry goes last. */
+  /**
+   * The most recently used entry goes last. An entry that left the cache (evicted while a caller
+   * waited for its read) stays out: put back, it would hold patches the bound does not count, and
+   * its reads are aborted (#273).
+   */
   private use(entry: Entry): void {
     const key = keyOf(entry.sessionID, entry.turn);
+    if (this.entries.get(key) !== entry) return;
     this.entries.delete(key);
     this.entries.set(key, entry);
   }
@@ -837,14 +850,17 @@ export class ReviewManager {
   }
 
   /**
-   * Drops the least recently used turns past the bounds; never one being read, never `keep`. Turns
-   * whose reads wait for a slot (`MAX_CONCURRENT_READS`) hold no patches yet but count: the cache
-   * may hold more turns until those reads end, each of which evicts again.
+   * Drops the least recently used turns past the bounds; never one being read, never `keep`, never
+   * the turn read last (`lastRead`). Turns whose reads wait for a slot (`MAX_CONCURRENT_READS`) hold
+   * no patches yet but count: the cache may hold more turns until those reads end, each of which
+   * evicts again.
    */
   private evict(keep?: Entry): void {
     for (const [key, entry] of this.entries) {
       if (this.entries.size <= this.maxTurns && this.chars <= this.maxChars) return;
-      if (entry === keep || entry.reading || entry.readingWhole) continue;
+      if (entry === keep || entry === this.lastRead || entry.reading || entry.readingWhole) {
+        continue;
+      }
       this.remove(key, entry);
     }
   }
@@ -858,6 +874,7 @@ export class ReviewManager {
   /** The entry leaves the cache (evicted or dropped); its read, if any, stops. */
   private remove(key: string, entry: Entry): void {
     if (this.entries.get(key) === entry) this.entries.delete(key);
+    if (this.lastRead === entry) this.lastRead = undefined;
     entry.abort.abort();
     this.chars -= entry.chars;
     entry.chars = 0;
@@ -938,6 +955,9 @@ export class ReviewManager {
   private done(entry: Entry): void {
     if (this.disposed || this.entries.get(keyOf(entry.sessionID, entry.turn)) !== entry) return;
     this.setChars(entry);
+    // It stays until the next read ends, also when it alone is over the bound: the change it emits
+    // shows it again, which must not read it again (#273). The turn read before it may go now.
+    this.lastRead = entry;
     this.evict(entry);
     this.emit(entry.sessionID, entry.turn);
   }
