@@ -30,6 +30,7 @@ import {
   externalUrl,
   isId,
   parseAnswer,
+  parseSavedState,
   savedDraft,
   savedSessionID,
 } from './checks';
@@ -423,6 +424,14 @@ class ChatPanel {
   readonly draftsPending: AddDraftMessage[] = [];
   /** Chips of Send to OpenCode (SPEC-CHAT-09), for the webview once it is ready. */
   readonly contextPending: AddContextMessage[] = [];
+  /** The number of the last `addContext` posted to the page, live or after its `init` (#215). */
+  postedSeq = 0;
+  /**
+   * `postedSeq` when the page last said `ready` (#215): a page that loads again (a hidden tab shown)
+   * has applied every add posted before or lost it with its teardown, so its saved states take out
+   * the items of those adds they do not list.
+   */
+  coveredSeq = 0;
   /** The panel was closed: nothing is posted to it any more. */
   disposed = false;
   /** Results that came while the webview was hidden: it gets them after its next `init`. */
@@ -515,6 +524,12 @@ class ChatPanel {
   post(message: HostMessage): void {
     this.tapped('toWebview', message);
     void this.panel.webview.postMessage(message);
+  }
+
+  /** An add of chips (SPEC-CHAT-09), with its number kept as the last one posted (#215). */
+  postContext(message: AddContextMessage): void {
+    this.post(message);
+    this.postedSeq = Math.max(this.postedSeq, message.seq ?? 0);
   }
 
   /** A message that is none of the protocol's, for the dev tools (SPEC-DIST-06). */
@@ -806,6 +821,12 @@ export class ChatEditors implements vscode.Disposable {
         enableFindWidget: true,
       },
     );
+    // SPEC-CHAT-09 (#215, review 1): a fresh page shows no chips. A session without a chat editor
+    // holds only items of before a reload (an add needs an open chat editor, a close takes out
+    // its items), whose tab VS Code has not restored yet (a background tab is revived only when
+    // shown): none of them may go from this page, not even before its first saved state. That
+    // tab, shown later, merges into this one and drops its chips.
+    this.grants.closed(sessionID);
     const chat = this.attach(sessionID, panel);
     this.focusTarget(chat, target);
   }
@@ -854,7 +875,7 @@ export class ChatEditors implements vscode.Disposable {
       ...(text === undefined ? {} : { text }),
       seq,
     };
-    if (chat.ready) chat.post(message);
+    if (chat.ready) chat.postContext(message);
     else chat.contextPending.push(message);
     chat.panel.reveal(undefined, false);
     this.focusInput(chat);
@@ -871,9 +892,9 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
-   * The serializer (SPEC-CHAT-01, SPEC-INST-09): the saved state names the session. Only its ID
-   * is read: with another `protocol` the rest of the view is rebuilt from the store. Restoring
-   * starts the instance.
+   * The serializer (SPEC-CHAT-01, SPEC-INST-09): the saved state names the session. Its ID is read,
+   * and its chips narrow what the tab may send (SPEC-CHAT-09, #215): with another `protocol` the
+   * rest of the view is rebuilt from the store. Restoring starts the instance.
    */
   private restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
     const sessionID = savedSessionID(state);
@@ -886,7 +907,8 @@ export class ChatEditors implements vscode.Disposable {
     if (live) {
       // VS Code revives a background tab only when it is shown, so the session may have opened
       // in a new tab meanwhile. One tab per session stays (SPEC-CHAT-01 AC-1): the open one,
-      // with the draft of the restored one appended, so no typed text is lost.
+      // with the draft of the restored one appended, so no typed text is lost. Its chips are not
+      // (SPEC-CHAT-09): `open` took out the items of before the reload (#215, review 1).
       const draft = savedDraft(state);
       if (draft !== undefined) this.addDraft(live, draft);
       this.deps.logger.info('Merged a restored chat editor into the open one of its session');
@@ -894,6 +916,16 @@ export class ChatEditors implements vscode.Disposable {
       live.panel.reveal(undefined, false);
       this.focusInput(live);
       return Promise.resolve();
+    }
+    // SPEC-CHAT-09 (#215): the chips this tab restores are all it can send. Its saved state goes
+    // through the check of a `stateSaved` now, before its page loads, so an add it lost with the
+    // reload no longer sends meanwhile. A state the check refuses, or of another protocol (the
+    // page restores no chips from it), counts as no chips. It never adds an item.
+    const saved = parseSavedState(state);
+    if (saved?.protocol === PROTOCOL) {
+      this.grants.listed(sessionID, saved.contextItems, saved.contextSeq);
+    } else {
+      this.grants.listed(sessionID, []);
     }
     panel.webview.options = this.webviewOptions();
     this.attach(sessionID, panel);
@@ -2322,6 +2354,12 @@ export class ChatEditors implements vscode.Disposable {
         // A page that (re)loaded has the focus nowhere yet; it reports where it gets it.
         chat.unfocused();
         this.updateFocusContext();
+        // SPEC-CHAT-09 (#215): a page that (re)loaded applied every add posted to it before, or
+        // lost it with its teardown (a hidden tab has no DOM); those `init` posts below come later.
+        // Their items no saved state listed go now (review 1), not with the page's next saved
+        // state: a script in the page decides when that comes.
+        chat.coveredSeq = chat.postedSeq;
+        this.grants.reloaded(chat.sessionID, chat.coveredSeq);
         this.init(chat);
         return;
       case 'send': {
@@ -2474,8 +2512,14 @@ export class ChatEditors implements vscode.Disposable {
       case 'stateSaved':
         // Checked, not kept (VS Code keeps it for the serializer). Its chips only tell which of the
         // items the host added are still in the row, and the number of the last add it applied
-        // (SPEC-CHAT-09): it never adds one.
-        this.grants.listed(chat.sessionID, message.state.contextItems, message.state.contextSeq);
+        // (SPEC-CHAT-09): it never adds one. The adds posted before the page last loaded count as
+        // applied (#215).
+        this.grants.listed(
+          chat.sessionID,
+          message.state.contextItems,
+          message.state.contextSeq,
+          chat.coveredSeq,
+        );
         return;
       case 'resolvePaths':
         // The newest batch of a message goes last, replacing one that waits (SPEC-CHAT-12).
@@ -2594,7 +2638,7 @@ export class ChatEditors implements vscode.Disposable {
       ...state,
     });
     for (const draft of chat.draftsPending.splice(0)) chat.post(draft);
-    for (const context of chat.contextPending.splice(0)) chat.post(context);
+    for (const context of chat.contextPending.splice(0)) chat.postContext(context);
     for (const result of chat.resultsPending.splice(0)) chat.post(result);
     if (chat.focusPending) {
       chat.focusPending = false;
