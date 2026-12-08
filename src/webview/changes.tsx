@@ -10,6 +10,7 @@
 // dimmed like its message ("reverted") and its heading says so.
 import {
   type ChangesStrings,
+  SHOWN_CHANGES,
   type ViewChange,
   type ViewTurnChanges,
   WEBVIEW_ACTIONS,
@@ -23,8 +24,8 @@ import { Visible, visibleText } from './permission';
 import type { PartsContext } from './parts';
 import { format } from './state';
 
-/** The block shows this many rows until "Show all". */
-export const SHOWN_CHANGES = 50;
+/** The block shows this many rows until "Show all" (the host reads sizes for these only, issue 249). */
+export { SHOWN_CHANGES };
 
 /**
  * A row opens into a diff: a text change. Not a binary file, one past the size limit or a deleted

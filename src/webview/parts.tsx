@@ -68,6 +68,8 @@ export interface PartsContext {
    * `print` (its kind and counts) already; without it no row opens a diff.
    */
   askDiff?: (turn: string, path: string, view: DiffView, print: string) => void;
+  /** A diff panel shows a diff: it is not evicted while it does (`ChatState.showDiff`, issue 249). */
+  showDiff?: (turn: string, path: string, view: DiffView) => void;
   /** A diff left the screen: its patch goes (`ChatState.dropDiff`). */
   dropDiff?: (turn: string, path: string, view: DiffView) => void;
   /**
