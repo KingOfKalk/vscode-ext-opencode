@@ -752,7 +752,7 @@ export class MessageView extends Component<MessageViewProps> {
 }
 
 /**
- * "Revert to before this message" (SPEC-CHG-07, FR-CHG-04): an icon button in the empty line below
+ * "Revert to before this message" (SPEC-CHG-07, FR-CHG-04): an icon button in the first line below
  * the message's box, at its left, shown while the pointer is over the message or the focus is in
  * it, as Copy of a code block. Inert (`aria-disabled`, so it keeps the focus) while the session or a
  * subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not
