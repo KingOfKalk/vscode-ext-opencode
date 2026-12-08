@@ -2,14 +2,16 @@
 // chat editor itself; the webview's saved state never adds one. 0, 1, 100 and 200+ items, 50+
 // sessions, a restore from the workspace state.
 import { describe, expect, it, vi } from 'vitest';
+import { parseSavedState } from '../../src/chat/checks';
 import {
   ContextGrants,
   type GrantPersistence,
   MAX_GRANT_SESSIONS,
   MAX_GRANTS,
+  MAX_STORED_SEQ,
   workspacePersistence,
 } from '../../src/chat/contextGrants';
-import { type ContextItem, MAX_CONTEXT_ITEMS } from '../../src/chat/protocol';
+import { type ContextItem, MAX_CONTEXT_ITEMS, PROTOCOL } from '../../src/chat/protocol';
 
 const file = (index: number, extra: Partial<ContextItem> = {}): ContextItem =>
   ({
@@ -498,6 +500,270 @@ describe('ContextGrants: across a reload (SPEC-CHAT-09, #197)', () => {
     expect(old.add('ses_a', [file(2)])).toBe(7001);
     // 0 adds ever: the clock alone.
     expect(new ContextGrants(memory(), clock(10)).add('ses_a', [file(1)])).toBe(10);
+  });
+});
+
+describe('ContextGrants: the gaps after a reload (SPEC-CHAT-09, #215)', () => {
+  const clock = (start = 1000) => {
+    let now = start;
+    return Object.assign(() => now, {
+      set: (value: number) => {
+        now = value;
+      },
+    });
+  };
+  /** A saved state as the webview sends it, through the host's check. */
+  const saved = (contextSeq: number) =>
+    parseSavedState({
+      protocol: PROTOCOL,
+      sessionID: 'ses_a',
+      draft: '',
+      contextItems: [],
+      contextSeq,
+    });
+
+  describe('the floor of a page that loaded again (a hidden tab shown)', () => {
+    it('covers the adds up to it, listed or not, and none after it', () => {
+      const grants = new ContextGrants(undefined, clock());
+      const applied = grants.add('ses_a', [file(0)]);
+      grants.listed('ses_a', [file(0)], applied);
+      // Posted, then the tab was hidden before the page applied it.
+      const lost = grants.add('ses_a', [file(1)]);
+      // Queued while hidden, posted after the `init` of the page that loaded again.
+      grants.add('ses_a', [file(2)]);
+      // The `init`-time saved state of that page: what the page kept, and its number.
+      grants.listed('ses_a', [file(0)], applied, lost);
+      expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+      expect(grants.check('ses_a', [file(0), file(2)]).ok).toBe(true);
+    });
+
+    it('a floor of 0 (no add posted before the load) changes nothing', () => {
+      const grants = new ContextGrants(undefined, clock());
+      grants.add('ses_a', files(3));
+      grants.listed('ses_a', [], undefined, 0);
+      expect(grants.size('ses_a')).toBe(3);
+    });
+
+    it('a floor never adds: an item it lists that the host never added stays refused', () => {
+      const grants = new ContextGrants(undefined, clock());
+      const seq = grants.add('ses_a', [file(0)]);
+      grants.listed('ses_a', [file(0), file(9)], seq, seq);
+      expect(grants.check('ses_a', [file(9)]).ok).toBe(false);
+      expect(grants.check('ses_a', [file(0)]).ok).toBe(true);
+    });
+  });
+
+  describe(`the counter, at most ${String(MAX_STORED_SEQ)} kept (2^52)`, () => {
+    for (const [name, stored] of [
+      ['2^53 − 1', Number.MAX_SAFE_INTEGER],
+      ['2^52 + 1', MAX_STORED_SEQ + 1],
+    ] as const) {
+      it(`a stored counter of ${name} is ignored: the next adds get distinct numbers a saved state can echo`, () => {
+        const grants = new ContextGrants(memory({ seq: stored, sessions: [] }), clock());
+        const first = grants.add('ses_a', [file(1)]);
+        const second = grants.add('ses_a', [file(2)]);
+        expect(second).toBeGreaterThan(first);
+        expect(second).toBeLessThanOrEqual(MAX_STORED_SEQ);
+        // The webview applied the first add and removed its chip: the echo passes the check and
+        // takes it out; the second is on its way and stays.
+        const state = saved(first);
+        expect(state?.contextSeq).toBe(first);
+        grants.listed('ses_a', state?.contextItems ?? [], state?.contextSeq);
+        expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+        expect(grants.check('ses_a', [file(2)]).ok).toBe(true);
+        // 30 more: all distinct, all within the cap.
+        const more = Array.from({ length: 30 }, (_, index) =>
+          grants.add('ses_a', [file(10 + index)]),
+        );
+        expect(new Set([first, second, ...more]).size).toBe(32);
+        expect(Math.max(...more)).toBeLessThanOrEqual(MAX_STORED_SEQ);
+      });
+
+      it(`an item kept with the number ${name} counts as 0: the next echo covers it`, () => {
+        const grants = new ContextGrants(
+          memory({
+            seq: 5,
+            sessions: [
+              { sessionID: 'ses_a', items: [{ item: file(1), listed: false, seq: stored }] },
+            ],
+          }),
+          clock(),
+        );
+        expect(grants.check('ses_a', [file(1)]).ok).toBe(true);
+        // The counter did not take the item's number either.
+        const seq = grants.add('ses_a', [file(2)]);
+        expect(seq).toBe(1000);
+        grants.listed('ses_a', [], 0);
+        expect(grants.check('ses_a', [file(1)]).ok).toBe(false);
+        expect(grants.check('ses_a', [file(2)]).ok).toBe(true);
+      });
+    }
+
+    it('2^52 exactly is kept, as counter and as an item’s number', () => {
+      const counter = new ContextGrants(memory({ seq: MAX_STORED_SEQ, sessions: [] }), clock());
+      expect(counter.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
+      // The item's number raises the counter, as any kept number does.
+      const item = new ContextGrants(
+        memory({
+          seq: 5,
+          sessions: [
+            { sessionID: 'ses_a', items: [{ item: file(1), listed: false, seq: MAX_STORED_SEQ }] },
+          ],
+        }),
+        clock(),
+      );
+      expect(item.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
+      expect(item.check('ses_a', [file(1), file(2)]).ok).toBe(true);
+    });
+
+    it('a clock past the cap counts as the cap; one that is no safe integer counts as none', () => {
+      const far = new ContextGrants(undefined, () => Number.MAX_SAFE_INTEGER);
+      const first = far.add('ses_a', [file(1)]);
+      expect(first).toBe(MAX_STORED_SEQ);
+      expect(far.add('ses_a', [file(2)])).toBe(MAX_STORED_SEQ + 1);
+      expect(saved(first + 1)?.contextSeq).toBe(first + 1);
+      expect(new ContextGrants(undefined, () => 2 ** 60).add('ses_a', [file(1)])).toBe(1);
+    });
+  });
+
+  describe('the workspace state rewritten at load when it held more than is kept', () => {
+    const entry = (
+      index: number,
+      items: unknown[] = [{ item: file(index), listed: true, seq: 7 }],
+    ) => ({
+      sessionID: `ses_${String(index)}`,
+      items,
+    });
+    const sessionsOf = (value: unknown) =>
+      (value as { sessions: { sessionID: string; items: unknown[] }[] }).sessions;
+
+    it('an empty state: no write', () => {
+      const state = memory();
+      new ContextGrants(state, clock());
+      expect(state.saves).toBe(0);
+      expect(state.value).toBeUndefined();
+    });
+
+    it('a clean state, as this build wrote it (0, 1 and 50 sessions; keys in any order): no write', () => {
+      for (const count of [0, 1, MAX_GRANT_SESSIONS]) {
+        const state = memory({
+          seq: 7,
+          sessions: Array.from({ length: count }, (_, index) => entry(index)),
+        });
+        new ContextGrants(state, clock());
+        expect(state.saves, String(count)).toBe(0);
+      }
+      // The same item with its fields in another order: still what this build writes.
+      const state = memory({
+        sessions: [
+          {
+            items: [
+              {
+                seq: 7,
+                listed: false,
+                item: { label: 'f1.ts', uri: 'file:///work/f1.ts', kind: 'file' },
+              },
+            ],
+            sessionID: 'ses_a',
+          },
+        ],
+        seq: 7,
+      });
+      new ContextGrants(state, clock());
+      expect(state.saves).toBe(0);
+    });
+
+    for (const count of [MAX_GRANT_SESSIONS + 1, 1000]) {
+      it(`${String(count)} sessions: the newest ${String(MAX_GRANT_SESSIONS)} are written at load, once`, () => {
+        const state = memory({
+          seq: 7,
+          sessions: Array.from({ length: count }, (_, index) => entry(index)),
+        });
+        new ContextGrants(state, clock());
+        expect(state.saves).toBe(1);
+        const sessions = sessionsOf(state.value);
+        expect(sessions).toHaveLength(MAX_GRANT_SESSIONS);
+        expect(sessions[0]?.sessionID).toBe(`ses_${String(count - MAX_GRANT_SESSIONS)}`);
+        // The paths of the dropped sessions are gone from the workspace state.
+        expect(JSON.stringify(state.value)).not.toContain('/work/f0.ts"');
+        // A second load finds it clean.
+        new ContextGrants(state, clock());
+        expect(state.saves).toBe(1);
+      });
+    }
+
+    it('the array kept before #197: migrated at load', () => {
+      const state = memory([{ sessionID: 'ses_a', items: [{ item: file(1), listed: true }] }]);
+      new ContextGrants(state, clock());
+      expect(state.saves).toBe(1);
+      expect(state.value).toEqual({
+        seq: 0,
+        sessions: [{ sessionID: 'ses_a', items: [{ item: file(1), listed: true, seq: 0 }] }],
+      });
+    });
+
+    it('invalid sessions or items, items past the cap, broken numbers, a counter below an item: written at load', () => {
+      for (const value of [
+        { seq: 7, sessions: [entry(1), { sessionID: '', items: [] }] },
+        { seq: 7, sessions: [entry(1), 'x'] },
+        {
+          seq: 7,
+          sessions: [
+            { sessionID: 'x'.repeat(300), items: [{ item: file(9), listed: true, seq: 7 }] },
+          ],
+        },
+        { seq: 7, sessions: [entry(1, [{ item: file(1), listed: true, seq: 7 }, 'x'])] },
+        { seq: 7, sessions: [entry(1, [{ item: agent, listed: true, seq: 7 }])] },
+        {
+          seq: 7,
+          sessions: [entry(1, [{ item: { ...file(1), extra: 1 }, listed: true, seq: 7 }])],
+        },
+        { seq: 7, sessions: [entry(1, [{ item: file(1), listed: 'yes', seq: 7 }])] },
+        { seq: 7, sessions: [entry(1, [{ item: file(1), listed: true, seq: -1 }])] },
+        {
+          seq: 7,
+          sessions: [entry(1, [{ item: file(1), listed: true, seq: MAX_STORED_SEQ + 1 }])],
+        },
+        { seq: 'x', sessions: [entry(1)] },
+        { seq: MAX_STORED_SEQ + 1, sessions: [] },
+        { seq: 3, sessions: [entry(1)] },
+        {
+          seq: 7,
+          sessions: [
+            entry(
+              1,
+              Array.from({ length: MAX_GRANTS + 1 }, (_, index) => ({
+                item: file(index),
+                listed: false,
+                seq: 7,
+              })),
+            ),
+          ],
+        },
+        { seq: 7, sessions: [entry(1), entry(1)] },
+        null,
+        'x',
+      ]) {
+        const state = memory(value);
+        new ContextGrants(state, clock());
+        const name = JSON.stringify(value).slice(0, 80);
+        expect(state.saves, name).toBe(1);
+        // What was written is clean: the next load writes nothing.
+        new ContextGrants(state, clock());
+        expect(state.saves, name).toBe(1);
+      }
+    });
+
+    it('a workspace state that cannot be read: no write', () => {
+      const save = vi.fn();
+      new ContextGrants({
+        load: () => {
+          throw new Error('broken');
+        },
+        save,
+      });
+      expect(save).not.toHaveBeenCalled();
+    });
   });
 });
 
