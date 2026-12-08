@@ -316,7 +316,12 @@ describe('metrics, clock times and the usage indicator', () => {
         const articles = byID('chat.user-message');
         expect(articles).toHaveLength(2);
         for (const article of articles) {
-          expect(order(article)).toEqual(['chat.message-heading', 'chat.user-text', 'chat.time']);
+          expect(order(article)).toEqual([
+            'chat.message-heading',
+            'chat.user-text',
+            'chat.revert',
+            'chat.time',
+          ]);
         }
         expect(byID('chat.time-text').map((node) => node.textContent)).toEqual([
           '09:41 AM',

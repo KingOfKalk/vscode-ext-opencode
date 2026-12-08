@@ -317,6 +317,28 @@ export const IMAGES: Shot[] = [
     scope: 'chat.input-area',
   },
   {
+    name: 'revert',
+    state: 'a staged revert: the reverted messages dimmed, the banner with Undo revert',
+    steps: states.REVERT,
+    scope: 'chat.app',
+    height: 560,
+    only: [
+      'chat.app',
+      'chat.history',
+      'chat.user-message',
+      'chat.user-text',
+      'chat.assistant-message',
+      'chat.revert',
+      'chat.revert-icon',
+      'chat.input-area',
+      'chat.revert-notice',
+      'chat.revert-text',
+      'chat.undo-revert',
+    ],
+    // Revert shows while the pointer is over its message: shown on each for the picture.
+    css: '[data-oc-id="chat.revert"] { opacity: 1; }',
+  },
+  {
     name: 'approval',
     // Wide enough for the approval mode, the review mode and the session grants to show their text
     // (they show their icon only in a narrower toolbar, SPEC-CHAT-02).

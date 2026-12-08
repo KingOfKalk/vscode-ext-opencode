@@ -230,3 +230,43 @@
     flex: 1 1 var(--oc-note-min-width);
   }
 }
+
+/*
+ * Revert to before this message (SPEC-CHG-07): an icon button in the empty line below the box, at
+ * its left on the edge column, its bottom on the bottom of that line (the line of the time, issue
+ * 221): taller than the line, it reaches into the box above, never into the row below. Shown while
+ * the pointer is over the message or the focus is in it, as Copy of a code block: hidden by opacity
+ * only, so Tab still reaches it and the focus shows it. Inert (the agent works): half drawn.
+ */
+.oc-message-user > .oc-revert {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+}
+
+.oc-message-user:hover > .oc-revert,
+.oc-message-user:focus-within > .oc-revert {
+  opacity: 1;
+
+  &[aria-disabled='true'] {
+    opacity: 0.5;
+  }
+}
+
+/*
+ * A reverted message (SPEC-CHG-07): dimmed while the revert is staged. Its text takes the
+ * description colour, which keeps the contrast of text (WCAG 1.4.3), and the box and the timeline
+ * are dashed; the heading says "reverted" to a screen reader.
+ */
+.oc-message[data-oc-state='reverted'] {
+  color: var(--vscode-descriptionForeground);
+}
+
+.oc-message-user[data-oc-state='reverted'] > .oc-text {
+  border-style: dashed;
+}
+
+.oc-message-assistant[data-oc-state='reverted'] {
+  border-left-style: dashed;
+}

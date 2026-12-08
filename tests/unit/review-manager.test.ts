@@ -212,6 +212,27 @@ describe('ReviewManager: which turns it reads, and when (SPEC-CHG-01)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('an earlier turn without changes, sent since the history was read, is not running while the next runs', async () => {
+    const { client, calls } = fakeClient(() => []);
+    const review = managerOf(client);
+    store.registerOpenSessions(() => ['ses_a']);
+    startTurn('ses_a', 'msg_u1');
+    step('ses_a', undefined);
+    endTurn('ses_a');
+    startTurn('ses_a', 'msg_u2');
+    step('ses_a', undefined);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4);
+    expect(calls).toEqual([]);
+    // Ended and empty: nothing to read, also while the next turn runs.
+    expect(review.changes('ses_a', 'msg_u1')).toMatchObject({
+      state: 'ready',
+      changes: [],
+      final: true,
+    });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(calls).toEqual([]);
+  });
+
   it('reads a running turn once per burst: 50 steps with files are at most 2 reads; the end reads once more and the whole files once', async () => {
     let release: (() => void) | undefined;
     const { client, calls } = fakeClient((_id, query) =>

@@ -20,6 +20,9 @@ import { ReviewModes } from './permissions/reviewModes';
 import { UnattendedResponder } from './permissions/unattended';
 import { Notifier } from './notify/notifier';
 import { maxTextBytes, ReviewManager } from './review/manager';
+import { RevertPlanner } from './review/revert';
+import { RevertActions, workspaceFiles } from './review/revertCommands';
+import { SaveRecorder } from './review/saves';
 import { OpenEditorGuard } from './review/openEditors';
 import { vscodeOpenEditorsHost } from './review/openEditorsHost';
 import { ReviewStates } from './review/states';
@@ -86,6 +89,34 @@ export function activate(context: vscode.ExtensionContext): void {
       maxTextBytes(vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB)),
     states: new ReviewStates(metadataWriter),
   });
+  // Revert to before a message, Undo revert, `/undo` and `/redo` (SPEC-CHG-07): the pre-checks
+  // compare the files of the turns at stake with the turn diffs (FR-CHG-19); logs name session IDs
+  // and counts, never a path.
+  const revertFiles = workspaceFiles();
+  // The files the user saves while a turn runs: a step's snapshot takes them in as the agent's
+  // (C1b), so the pre-check names them from this record.
+  const saves = new SaveRecorder({
+    store: instance.store,
+    root: (directory) => revertFiles.root(directory),
+    inWorkspace: (path) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path)) !== undefined,
+    log: instance.logger,
+  });
+  const onSave = (uri: vscode.Uri) => {
+    if (uri.scheme === 'file') void saves.saved(uri.fsPath);
+  };
+  context.subscriptions.push(
+    vscode.workspace.onDidSaveTextDocument((document) => onSave(document.uri)),
+    vscode.workspace.onDidSaveNotebookDocument((notebook) => onSave(notebook.uri)),
+  );
+  const revert = new RevertActions(
+    new RevertPlanner({
+      store: instance.store,
+      client: connectedClient,
+      files: revertFiles,
+      log: instance.logger,
+    }),
+    instance.logger,
+  );
   // Files the agent changes while they have unsaved changes in an editor (SPEC-CHG-08): a warning
   // with Compare, Keep my version and Use agent's version; logs name counts, never a path.
   const editorsHost = vscodeOpenEditorsHost();
@@ -247,6 +278,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (outcome.ok) instance.logger.info('Renamed a session');
       return outcome;
     },
+    revert,
     mentions: {
       search: (query, signal) => mentions.search(query, signal),
       // A picked file or folder goes through the checks of the `+` into this chat editor.

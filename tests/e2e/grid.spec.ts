@@ -133,6 +133,8 @@ const PLACES: Place[] = [
   { id: 'chat.answer-status', left: { box: 'text' }, right: { box: 'text' } },
   // The time of a user message (issue 221): below its box, on the same right text column.
   { id: 'chat.time', parent: 'chat.user-message', right: { box: 'text' } },
+  // Revert of a user message (SPEC-CHG-07): on the same line, at the left on the edge column.
+  { id: 'chat.revert', parent: 'chat.user-message', left: { box: 'edge' } },
   { id: 'chat.row-meta', parent: 'chat.answer-status', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-toggle', right: { box: 'text' } },
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
@@ -168,6 +170,7 @@ const PLACES: Place[] = [
     (id): Place => ({ id, left: { content: 'text' } }),
   ),
   { id: 'chat.interrupted-notice', left: { content: 'text' } },
+  { id: 'chat.revert-notice', left: { content: 'text' } },
   { id: 'chat.pending-area', left: { box: 'edge' }, right: { box: 'edge' } },
   ...['chat.pending-count', 'chat.retrying'].map((id): Place => ({
     id,
@@ -712,6 +715,11 @@ const CASES: Case[] = [
   fixture('pending', ['chat.permission-card', 'chat.permission-deny-step']),
   fixture('error', ['chat.error-block', 'chat.error-block (stack)']),
   fixture('interrupted', ['chat.assistant-message', 'chat.interrupted-notice']),
+  fixture('revert', [
+    'chat.assistant-message',
+    'chat.revert-notice',
+    'chat.revert in chat.user-message',
+  ]),
   fixture('connection', ['chat.header (stack)']),
   fixture('forms', ['chat.form-card', 'chat.form-fields (stack)', 'chat.question-list']),
   fixture('many-pending', ['chat.permission-card', 'chat.pending-count', 'chat.permission-target']),

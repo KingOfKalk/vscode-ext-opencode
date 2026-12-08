@@ -12,10 +12,18 @@ import { MAX_LISTED_COMMAND_NAME, type ViewSlashCommand } from './protocol';
 import { splitSlash } from './slashText';
 
 /**
- * The extension's own commands (FR-CHAT-07.2): OpenCode does not run them. `/undo` and `/redo` come
- * with the revert of v0.5.0 (#170 decision 5.1).
+ * The extension's own commands (FR-CHAT-07.2): OpenCode does not run them. `/undo` and `/redo` step
+ * a revert back and forth (SPEC-CHG-07, decision 3 of #16).
  */
-export const CLIENT_COMMANDS = ['new', 'compact', 'models', 'agents', 'rename'] as const;
+export const CLIENT_COMMANDS = [
+  'new',
+  'compact',
+  'models',
+  'agents',
+  'rename',
+  'undo',
+  'redo',
+] as const;
 
 export type ClientCommand = (typeof CLIENT_COMMANDS)[number];
 
@@ -59,6 +67,8 @@ export function viewCommands(catalog: readonly CatalogCommand[], t: Translate): 
     models: t('Select the model of this session'),
     agents: t('Select the agent of this session'),
     rename: t('Rename this session'),
+    undo: t('Revert to before the last message, one more each time'),
+    redo: t('Restore the next reverted message, at the end the whole revert'),
   };
   const list: ViewSlashCommand[] = CLIENT_COMMANDS.map((name) => ({
     name,

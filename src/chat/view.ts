@@ -84,6 +84,8 @@ export interface ViewSource {
         parentID?: string;
         tokens?: Tokens;
         cost?: number;
+        /** The staged revert (SPEC-CHG-07). */
+        revert?: { messageID: string };
       }
     | undefined;
   /** The context window of a model (`SessionStore.modelLimit`, SPEC-CHAT-14). */
@@ -649,6 +651,8 @@ export function viewSession(source: ViewSource, input: SessionInput): ViewSessio
     if (pending.length > 0) view.pending = pending;
     // SPEC-CHAT-05, -07: the queued and held messages.
     Object.assign(view, viewQueue(source, sessionID, input.stopping === true));
+    // SPEC-CHG-07: a staged revert, also one of another client or from before a reload.
+    if (record.revert) view.revert = { messageID: record.revert.messageID };
     // SPEC-PERM-01, -04: the picker, and the badge while unattended.
     if (input.approval) view.approval = input.approval(sessionID);
     // SPEC-CHG-11: the review mode picker.

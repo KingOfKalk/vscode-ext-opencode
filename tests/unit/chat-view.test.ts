@@ -91,6 +91,20 @@ describe('tabTitle (SPEC-CHAT-01)', () => {
 });
 
 describe('viewSession and viewConnection (SPEC-CHAT-02)', () => {
+  it('SPEC-CHG-07: shows a staged revert by its boundary, and none once it is cleared', () => {
+    const store = storeWith('Fix the build');
+    const input = { sessionID: 'ses_a', deleted: false, folder: undefined, t: format };
+    expect(viewSession(store, input)).not.toHaveProperty('revert');
+    store.applyEvent(
+      ev('session.revert.staged', {
+        sessionID: 'ses_a',
+        revert: { messageID: 'msg_3', snapshot: 'abc', files: [{ file: 'a.ts', patch: '' }] },
+      }),
+    );
+    expect(viewSession(store, input).revert).toEqual({ messageID: 'msg_3' });
+    store.applyEvent(ev('session.revert.cleared', { sessionID: 'ses_a' }));
+    expect(viewSession(store, input)).not.toHaveProperty('revert');
+  });
   it('shows the title, the status in words with its icon, and the folder only when given', () => {
     const store = storeWith('Fix the build');
     expect(
@@ -2056,6 +2070,29 @@ describe('the queue of a chat editor (SPEC-CHAT-05, -07)', () => {
   const working = (store: SessionStore) =>
     store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
 
+  it('SPEC-CHG-07, decision 13 of #16: a held synthetic item (resume: false) is no row, also under a staged revert', () => {
+    const store = storeWith();
+    working(store);
+    enqueue(store, 'msg_q1', user('next'));
+    enqueue(store, 'msg_s1', {
+      type: 'synthetic',
+      payload: { text: 'subagent result', resume: false },
+      delivery: 'steer',
+    });
+    store.applyEvent(ev('session.execution.interrupted', { sessionID: 'ses_a', reason: 'user' }));
+    store.applyEvent(
+      ev('session.revert.staged', {
+        sessionID: 'ses_a',
+        revert: { messageID: 'msg_1', files: [] },
+      }),
+    );
+    expect(view(store)).toMatchObject({
+      queue: [{ id: 'msg_q1', text: 'next' }],
+      held: true,
+      revert: { messageID: 'msg_1' },
+    });
+    expect(view(store).queue).toHaveLength(1);
+  });
   it('0: no queue', () => {
     const store = storeWith();
     working(store);

@@ -627,7 +627,10 @@ export class ReviewManager {
   ): { at?: number; synthetic: boolean; empty?: boolean; running: boolean; known: boolean } {
     const { store } = this.deps;
     const indexed = store.reviewTurn(sessionID, turn);
-    const history: HistoryTurn | undefined = turnsOf(store.messages(sessionID)).find(
+    // Messages reduced from events have no `idle` record: the index says where turns start, so an
+    // earlier turn sent since the history was read does not run on into the next one.
+    const starts = new Set(store.reviewTurns(sessionID).map((indexedTurn) => indexedTurn.id));
+    const history: HistoryTurn | undefined = turnsOf(store.messages(sessionID), starts).find(
       (candidate) => candidate.id === turn,
     );
     const working = store.serverStatus(sessionID) !== 'idle';

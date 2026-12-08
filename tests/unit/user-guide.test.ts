@@ -131,7 +131,7 @@ describe('docs/user-guide.md: slash commands (SPEC-CHAT-08, #170)', () => {
       'without the permission card',
       '**Run** is remembered',
       'is no command are sent as a message',
-      '`/undo` and `/redo` come in a later version',
+      '`/undo` reverts to before your last message',
       `**OpenCode: ${nls['command.slashCommands.resetAllowed.title'] ?? ''}**`,
       '**Do Not Run**',
       '**Open File**',
@@ -208,5 +208,21 @@ describe('README.md', () => {
     expect(readme).toContain(`OpenCode ${versions.minimum} or newer`);
     expect(readme).toContain(`\`${versions.range}\``);
     expect(readme).toContain('(docs/user-guide.md)');
+  });
+});
+
+describe('docs/user-guide.md: revert and undo revert (SPEC-CHG-07)', () => {
+  it('names the commands, the buttons of the dialogs and when the revert becomes final', () => {
+    for (const phrase of [
+      `**OpenCode: ${nls['command.session.revert.title'] ?? ''}**`,
+      `**OpenCode: ${nls['command.session.undoRevert.title'] ?? ''}**`,
+      '**Revert anyway**',
+      '**Undo anyway**',
+      '**Undo revert**',
+      'until you send your next message (or send held messages, or compact the session)',
+      'Stop the agent first to revert.',
+    ]) {
+      expect(guide, phrase).toContain(phrase);
+    }
   });
 });

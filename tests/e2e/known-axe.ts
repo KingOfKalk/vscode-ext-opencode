@@ -157,10 +157,12 @@ export interface KnownFocusRing {
  * on its error background (#5a1d1d): VS Code's own input box has the same ring on the same
  * background when it has the focus. Another colour would part from VS Code's focus colour: the
  * owner's decision (issue #99). So is the ring of Copy hovered and focused at once (issue #108): it
- * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. The
- * approval mode picker of the input toolbar (#81) and the `+` of the context chips next to it
- * (issue 168), and the `/` of the slash commands (issue 170), take the first decision over: their
- * ring lies outside the button, also on its toolbar hover background while it is hovered or
+ * lies on the button's toolbar hover background (#3a3b3b), as on VS Code's own toolbar buttons. So
+ * is Revert of a user message hovered and focused (#230, owner sign-off 2026-12-07), on the toolbar
+ * hover background over the history (#323233), as the "..." of the session actions over the
+ * header. The approval mode picker of the input toolbar (#81) and the `+` of the context chips next
+ * to it (issue 168), and the `/` of the slash commands (issue 170), take the first decision over:
+ * their ring lies outside the button, also on its toolbar hover background while it is hovered or
  * focused, next to Send on the input background (owner decision, issue 202); so does Queue (issue
  * 193). The other three themes reach 3:1 everywhere.
  */
@@ -207,6 +209,16 @@ export const KNOWN_FOCUS_RINGS: KnownFocusRing[] = [
       'focusBorder on toolbar.hoverBackground over the header (the "..." button of the session ' +
       "actions hovered and focused), 2.82:1, as on VS Code's toolbar buttons (as Copy and the " +
       'approval mode picker)',
+  },
+  {
+    theme: 'dark-modern',
+    ids: ['chat.revert'],
+    ring: '#0078d4',
+    against: '#323233',
+    reason:
+      'focusBorder on toolbar.hoverBackground over the history (Revert of a user message hovered ' +
+      "and focused), 2.82:1, as on VS Code's toolbar buttons (as Copy and the session actions; " +
+      'owner sign-off 2026-12-07)',
   },
 ];
 
@@ -309,6 +321,8 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.tool-status-icon',
   ],
   connection: ['chat.session-actions-icon', 'chat.status-icon'],
+  // A staged revert (SPEC-CHG-07): the reverted messages dimmed, the banner.
+  revert: ['chat.session-actions-icon', 'chat.status-icon', 'chat.tool-icon'],
   history: ['chat.jump-icon', 'chat.session-actions-icon', 'chat.status-icon'],
   quotes: ['chat.session-actions-icon', 'chat.status-icon'],
   // The changed files under an answer (#228): the chevrons of the rows.
@@ -403,6 +417,7 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.copy-icon',
     'chat.disclosure-icon',
     'chat.jump-icon',
+    'chat.revert-icon',
     'chat.session-actions-icon',
     'chat.stop-icon',
     'chat.tool-icon',

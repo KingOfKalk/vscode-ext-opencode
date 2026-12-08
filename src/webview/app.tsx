@@ -151,6 +151,12 @@ const RETRY_ACTIONS: ReadonlySet<WebviewAction> = new Set([
   WEBVIEW_ACTIONS.compactAndRetry,
 ]);
 
+/** The buttons of the revert (SPEC-CHG-07): one at a time, until the host's `revert` result. */
+const REVERT_ACTIONS: ReadonlySet<WebviewAction> = new Set([
+  WEBVIEW_ACTIONS.revert,
+  WEBVIEW_ACTIONS.undoRevert,
+]);
+
 /** Statuses during which an answer is under way (SPEC-API-06). */
 const ANSWERING: readonly DisplayStatus[] = [
   'working',
@@ -614,6 +620,45 @@ function Interrupted({ state, api }: Props) {
   );
 }
 
+/**
+ * SPEC-CHG-07: the banner of a staged revert, above the input box: what happened, that the next
+ * message makes it final (decision 12 of #16: held messages too, which the host commits it for),
+ * and "Undo revert" (FR-CHG-05). From the session's revert, so also after a reload and for a revert
+ * another client made. "Undo revert" is inert while the session or a subagent works (FR-CHG-20),
+ * while not connected and while a revert is on its way.
+ */
+function RevertNotice({ state, api }: Props) {
+  const revert = state.strings.value?.revert;
+  const session = state.session.value;
+  if (!revert || session?.presence !== 'known' || !session.revert) return null;
+  const busy = session.busy === true || (session.subagents ?? 0) > 0;
+  const stuck = busy || state.connection.value?.state !== 'connected';
+  const inert = stuck || state.reverting.value;
+  const held = session.held === true && (session.queue?.length ?? 0) > 0;
+  return (
+    <div {...elementProps('chat.revert-notice')} class="oc-hint" role="status">
+      <span {...elementProps('chat.revert-text')}>
+        {`${revert.banner} ${held ? revert.heldFinal : revert.final}`}
+      </span>
+      <button
+        {...elementProps('chat.undo-revert')}
+        class="oc-button"
+        type="button"
+        title={busy ? revert.busy : undefined}
+        aria-disabled={inert ? 'true' : undefined}
+        onClick={() => {
+          // The current wait, not the one of the last render: its result may have come since.
+          if (stuck || state.reverting.peek()) return;
+          state.reverting.value = true;
+          postCommand(api, session.id, WEBVIEW_ACTIONS.undoRevert);
+        }}
+      >
+        {revert.undo}
+      </button>
+    </div>
+  );
+}
+
 /** The tool call of the last turn that runs now, if any: what the activity row names. */
 function runningTool(messages: readonly ViewMessage[]): ViewTool | undefined {
   for (const message of lastTurn(messages).reverse()) {
@@ -684,6 +729,7 @@ function InputArea(props: Props) {
       <Activity state={state} />
       <PendingArea {...props} />
       <Interrupted {...props} />
+      <RevertNotice {...props} />
       <ProviderHint {...props} />
       {!connected && (
         <p {...elementProps('chat.send-blocked')} class="oc-hint" role="status">
@@ -755,6 +801,12 @@ export function App(props: Props) {
   const treeBusy = busy || (session?.subagents ?? 0) > 0;
   const retrying = state.retrying.value;
   const turnsEnded = state.turnsEnded.value;
+  // SPEC-CHG-07: the revert buttons, and the boundary from which on the messages are dimmed.
+  const revertStrings = strings?.revert;
+  const boundary = session?.revert?.messageID;
+  const reverting = state.reverting.value;
+  // Not connected: nothing reverts, the buttons are inert as while the agent works.
+  const offline = state.connection.value?.state !== 'connected';
   const diffs = state.diffs.value;
   const whole = state.whole.value;
   // One object while nothing in it changes: the messages render again only when it does.
@@ -789,6 +841,11 @@ export function App(props: Props) {
                 if (state.retrying.peek()) return;
                 state.retrying.value = true;
               }
+              // One revert at a time: the buttons wait for the result (SPEC-CHG-07).
+              if (REVERT_ACTIONS.has(action)) {
+                if (state.reverting.peek()) return;
+                state.reverting.value = true;
+              }
               postCommand(api, sessionID, action, args);
             },
             // SPEC-CHAT-12: which candidates of a message on screen are files.
@@ -805,6 +862,9 @@ export function App(props: Props) {
               if (query) api.postMessage(query);
             },
             dropDiff: (turn, path, view) => state.dropDiff(turn, path, view),
+            ...(revertStrings
+              ? { revert: { strings: revertStrings, boundary, reverting, offline } }
+              : {}),
           }
         : undefined,
     [
@@ -819,6 +879,10 @@ export function App(props: Props) {
       treeBusy,
       retrying,
       turnsEnded,
+      revertStrings,
+      boundary,
+      reverting,
+      offline,
       sessionID,
       api,
       state,

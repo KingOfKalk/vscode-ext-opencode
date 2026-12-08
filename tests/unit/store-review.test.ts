@@ -108,6 +108,18 @@ describe('the staged revert (SPEC-CHG-07)', () => {
     expect(store.session('ses_a')?.revert).toBeUndefined();
   });
 
+  it('takes the revert of a stage answer at once; an answer without a boundary changes nothing', () => {
+    store.applyStagedRevert('ses_a', REVERT);
+    expect(store.session('ses_a')?.revert).toEqual(REVERT);
+    expect(changes.at(-1)?.sessionIDs.has('ses_a')).toBe(true);
+    expect(changes.at(-1)?.kinds.has('sessions')).toBe(true);
+    store.applyStagedRevert('ses_a', { files: [] });
+    store.applyStagedRevert('ses_a', undefined);
+    store.applyStagedRevert('ses_unknown', REVERT);
+    expect(store.session('ses_a')?.revert).toEqual(REVERT);
+    expect(store.session('ses_unknown')).toBeUndefined();
+  });
+
   it('a revert of 1,000 files keeps them all', () => {
     const files = Array.from({ length: 1000 }, (_, i) => ({
       file: `f${String(i)}.txt`,

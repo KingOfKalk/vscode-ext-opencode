@@ -245,6 +245,17 @@
         "category": "OpenCode"
       },
       {
+        "command": "opencode.session.revert",
+        "title": "%command.session.revert.title%",
+        "category": "OpenCode",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "opencode.session.undoRevert",
+        "title": "%command.session.undoRevert.title%",
+        "category": "OpenCode"
+      },
+      {
         "command": "opencode.approvals.show",
         "title": "%command.approvals.show.title%",
         "category": "OpenCode"
@@ -624,6 +635,14 @@
         },
         {
           "command": "opencode.session.actions",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.revert",
+          "when": "activeWebviewPanelId == 'opencode.chat'"
+        },
+        {
+          "command": "opencode.session.undoRevert",
           "when": "activeWebviewPanelId == 'opencode.chat'"
         },
         {

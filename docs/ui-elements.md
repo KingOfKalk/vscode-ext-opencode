@@ -88,11 +88,13 @@ The messages. An empty session shows a notice; the history scrolls.
 | `chat.history-older` | Older messages notice | top of the history | "Loading older messages..." while an older page loads (SPEC-API-10) | – |
 | `chat.history-empty` | Empty history | history | "No messages yet." | – |
 | `chat.history-spacer-before` | Spacer above | history, before the rendered messages | stands in for the messages above that are not rendered (virtualizer) | – |
-| `chat.user-message` | User message | history | one message of the user (`article`), its text in a box, its time (`chat.time`) in the empty line below the box, right-aligned on the right text column | – |
-| `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline on the edge column, their text on the text column, one line (2u) apart, tool calls in a row one unit (u) apart (SPEC-CHAT-04, the layout grid of SPEC-CHAT-17) | `streaming`, `complete`, `incomplete` |
-| `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode" (level 2 heading); visually hidden and not copied (`user-select: none`) | – |
+| `chat.user-message` | User message | history | one message of the user (`article`), its text in a box, its time (`chat.time`) in the empty line below the box, right-aligned on the right text column | `reverted`: from the boundary of a staged revert on, dimmed with a dashed box (SPEC-CHG-07) |
+| `chat.assistant-message` | Assistant message | history | one step of the agent (`article`): its parts, notes and error block as steps on a timeline on the edge column, their text on the text column, one line (2u) apart, tool calls in a row one unit (u) apart (SPEC-CHAT-04, the layout grid of SPEC-CHAT-17) | `streaming`, `complete`, `incomplete`, `reverted` |
+| `chat.message-heading` | Message heading | top of a message, for screen readers only | "You" or "OpenCode", with ", reverted" after it in a reverted message (level 2 heading); visually hidden and not copied (`user-select: none`) | – |
 | `chat.step-dot` | Step dot | first in each step of an assistant message: text, reasoning, tool call, unknown part, notes, error block | the state of the step on the timeline, by colour and shape; hidden from screen readers where the step says it in words, "Being written" (an image label) on an answer text that streams. An answer text with nothing to show yet is hidden with its dot. `thinking`: reasoning (a ring); `done`: a tool call that ended (a `subagent` row: its child); `running`: a tool call or text that runs or streams, a subagent that works or waits for you (it pulses); `error`: a failed tool call or step (a diamond); `interrupted`: cut off, cancelled or stopped (a ring); none: an answer text that ended, an unknown part | `thinking`, `done`, `running`, `error`, `interrupted` |
 | `chat.user-text` | User text | user message | the text the user sent | – |
+| `chat.revert` | Revert to before this message | user message, in the empty line below the box, at its left | an icon button named "Revert to before this message": runs `opencode.session.revert` with the message (SPEC-CHG-07, FR-CHG-04). Shown while the pointer is over the message or the focus is in it; hidden by opacity only, so Tab reaches it. Inert while the session or a subagent works, with the tooltip "Stop the agent first to revert." (FR-CHG-20), while not connected, and while a revert is on its way | – |
+| `chat.revert-icon` | Revert icon | Revert to before this message | the codicon `discard` | – |
 
 ### Answer text
 
@@ -566,6 +568,18 @@ The session worked when OpenCode stopped (SPEC-INST-07): the notice above the in
 | `chat.interrupted-text` | Interrupted text | interrupted notice | the notice in words | – |
 | `chat.continue` | Continue | interrupted notice of a main session | sends "Continue where you left off.": runs `opencode.chat.continueInterrupted`; inert while not connected and while a Continue, a Retry or a message is on its way | – |
 
+### Revert
+
+A staged revert (SPEC-CHG-07): the files are back as they were before the chosen message, the messages from it on are dimmed and stay until the next message makes the revert final. The banner above the input box says so and offers "Undo revert", which restores the files and the messages. `/undo` and `/redo` step one message back and forth.
+
+![A staged revert: the reverted messages dimmed, the banner with Undo revert above the input box](ui/revert.png)
+
+| ID | Name | Where | What for | States |
+| --- | --- | --- | --- | --- |
+| `chat.revert-notice` | Revert notice | input area, while a revert of the session is staged | "Reverted to before a message. The later messages are dimmed." and that the next message makes it final ("Sending the held messages makes the revert final." while messages are held), with Undo revert; also after a reload and for a revert another client made | – |
+| `chat.revert-text` | Revert text | revert notice | the notice in words | – |
+| `chat.undo-revert` | Undo revert | revert notice | restores the files and the messages: runs `opencode.session.undoRevert`, which asks first when files changed since the revert (FR-CHG-05); inert while the session or a subagent works, while not connected and while a revert is on its way | – |
+
 ### Input box
 
 The draft, the approval mode picker, the key hint and Send.
@@ -860,6 +874,8 @@ Rendered by VS Code: Command Palette, menus and buttons (SPEC-SES-06).
 | `command.opencode.session.rename` | OpenCode: Rename Session | Command Palette, Sessions view row menu, F2 in the Sessions view, the `...` menu of a chat editor, `/rename` alone in a chat editor (`/rename <title>` renames without the input box) | an input box with the title (cleaned: one line, no control or bidi characters; empty and over 200 characters refused as typed); from the Command Palette the active chat editor's session, else a Quick Pick of the sessions (SPEC-SES-02) | – |
 | `command.opencode.session.delete` | OpenCode: Delete Session | Command Palette, Sessions view row menu, Delete in the Sessions view, the `...` menu of a chat editor | a modal that names the title and the number of child sessions; "Stop and Delete" while the session works; closes the chat editors of the session and its children (SPEC-SES-02, FR-SES-11) | – |
 | `command.opencode.session.compact` | OpenCode: Compact Session | Command Palette, Sessions view row menu, the `...` menu of a chat editor | compacts the session; refused while it works; "Compacting..." in the chat editor and a progress Notification until it ended (SPEC-SES-02, FR-SES-06) | – |
+| `command.opencode.session.revert` | OpenCode: Revert Session to Before a Message... | Command Palette in a chat editor, Revert to before this message of a user message, `/undo` and `/redo` in a chat editor | a Quick Pick of the user messages, newest first; reverts the session to before the chosen one, files included, after a check whether files changed that the agent did not change (a modal "Revert anyway") (SPEC-CHG-07, FR-CHG-04); refused while the session or a subagent works | – |
+| `command.opencode.session.undoRevert` | OpenCode: Undo Revert | Command Palette in a chat editor, Undo revert of the revert notice | restores what the staged revert undid, after a check whether files changed since the revert (a modal "Undo anyway") (FR-CHG-05); refused while the session or a subagent works | – |
 | `command.opencode.session.actions` | OpenCode: Show Session Actions | Command Palette in a chat editor, the `...` button of the header | a Quick Pick of Rename, Compact, Saved approvals... and Delete for the session of a chat editor (SPEC-SES-02, SPEC-PERM-09) | – |
 | `command.opencode.session.setApprovalMode` | OpenCode: Set Approval Mode | Command Palette in a chat editor, the approval mode picker | sets the approval mode of the session and its subagents: "As configured" or "Unattended" (SPEC-PERM-04); from the Command Palette a Quick Pick of the modes; asks first when unattended would approve pending requests ("Approve N pending requests now?") | – |
 | `command.opencode.session.setReviewMode` | OpenCode: Set Review Mode | Command Palette in a chat editor, the review mode picker | sets the review mode of the session and its subagents: "Per task" or "No review" (SPEC-CHG-11, FR-CHG-12); from the Command Palette a Quick Pick of the modes; an argument that is no review mode of this version is refused | – |
