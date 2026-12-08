@@ -3,15 +3,27 @@
 // does, through commands, and observes only logs, `window.tabGroups`, commands and the turn log of
 // the mock (decision 7 of #14): the .vsix has no test API. One check calls a module of the
 // extension's source directly, bundled into the suite: the revert of open editors (SPEC-CHG-08),
-// whose safety depends on the real VS Code. The driver runs it; run.mjs bundles
+// whose safety depends on the real VS Code; so does one of Open diff and Open all (SPEC-CHG-04),
+// whose "before" side the installed extension serves. The driver runs it; run.mjs bundles
 // both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
 // profile: the chat editors come back, the session that worked is interrupted (SPEC-INST-07, -09).
 // Each phase ends by quitting VS Code.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEW_TYPES, VIEWS } from '../../src/ids';
+import { BEFORE_SCHEME, DiffOpener } from '../../src/review/documents';
+import { workspaceFiles } from '../../src/review/files';
+import type { Change } from '../../src/review/manager';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
 import {
@@ -426,6 +438,115 @@ async function revertHitsOnlyItsDocument(): Promise<void> {
   assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
 }
 
+/**
+ * SPEC-CHG-04, FR-CHG-02, -11 (issue 232): Open diff and Open all on the real VS Code (documents.ts
+ * and files.ts, called directly, with a stand-in review manager that lists 4 files and a link out
+ * of the workspace). Open diff shows a file of the workspace against its "before" side; the
+ * installed extension serves that side and does not list this change, so it reads its note, never a
+ * file. A link out of the workspace opens nothing. Open all shows the 4 files in one multi-file diff
+ * editor.
+ */
+async function nativeDiffEditor(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  assert.ok(folder, 'no workspace folder');
+  const focused = vscode.window.tabGroups.activeTabGroup.viewColumn;
+  const names = ['diff-a.ts', 'diff-b.ts', 'diff-c.ts', 'diff-d.ts'];
+  for (const name of names) writeFileSync(join(folder.fsPath, name), 'export const value = 1;\n');
+  const secret = join(DIR, 'outside-secret.ts');
+  writeFileSync(secret, 'export const secret = 1;\n');
+  symlinkSync(secret, join(folder.fsPath, 'diff-link.ts'));
+  const changeOf = (path: string): Change => ({
+    path,
+    kind: 'modified',
+    added: 1,
+    removed: 1,
+    binary: false,
+    truncated: false,
+  });
+  const listed = [...names, 'diff-link.ts'];
+  const files = workspaceFiles();
+  const opener = new DiffOpener({
+    source: {
+      patches: (_sessionID, _turn, path) =>
+        Promise.resolve(
+          listed.includes(path)
+            ? {
+                change: changeOf(path),
+                whole: {
+                  file: path,
+                  status: 'modified',
+                  additions: 1,
+                  deletions: 1,
+                  patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-export const value = 0;\n+export const value = 1;\n`,
+                },
+                final: true,
+              }
+            : undefined,
+        ),
+      wholeChanges: () => Promise.resolve(names.map(changeOf)),
+    },
+    directory: () => folder.fsPath,
+    files: {
+      root: () => Promise.resolve(folder.fsPath),
+      resolver: (root) => files.resolver(root),
+    },
+    log: { debug: () => undefined },
+  });
+  const tabs = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+  const diffTabs = () =>
+    tabs().filter(
+      (tab) =>
+        tab.input instanceof vscode.TabInputTextDiff && tab.input.original.scheme === BEFORE_SCHEME,
+    );
+  const title = 'diff-a.ts (before agent change) ↔ current';
+  try {
+    await within(30, 'Open diff', opener.openDiff('ses_int', 'msg_int', 'diff-a.ts'));
+    await until(`the diff editor of diff-a.ts is open: ${describeTabs()}`, () =>
+      diffTabs().some((tab) => tab.label === title),
+    );
+    const input = diffTabs()[0]?.input as vscode.TabInputTextDiff;
+    assert.equal(input.modified.fsPath, join(folder.fsPath, 'diff-a.ts'), 'not the file');
+    const before = await within(
+      30,
+      'the "before" side',
+      vscode.workspace.openTextDocument(input.original),
+    );
+    assert.equal(
+      before.getText(),
+      'This change is no longer available.',
+      'the extension served a change its review manager does not list',
+    );
+    // A link out of the workspace: refused before anything opens.
+    await within(30, 'Open diff of a link', opener.openDiff('ses_int', 'msg_int', 'diff-link.ts'));
+    await sleep(1000);
+    assert.equal(diffTabs().length, 1, 'a diff of a link out of the workspace opened');
+    await within(30, 'Open all', opener.openAll('ses_int', 'msg_int'));
+    // VS Code adds the count to the title of the tab: "Changes by the agent (4 files)".
+    await until('the multi-file diff editor is open', () =>
+      tabs().some((tab) => tab.label.startsWith('Changes by the agent')),
+    );
+  } finally {
+    await within(
+      30,
+      'closing the diff editors',
+      vscode.window.tabGroups.close(
+        tabs().filter(
+          (tab) => diffTabs().includes(tab) || tab.label.startsWith('Changes by the agent'),
+        ),
+      ),
+    );
+    for (const name of [...names, 'diff-link.ts'])
+      rmSync(join(folder.fsPath, name), { force: true });
+    rmSync(secret, { force: true });
+  }
+  await execute(
+    focused === vscode.ViewColumn.One
+      ? 'workbench.action.focusFirstEditorGroup'
+      : 'workbench.action.focusSecondEditorGroup',
+  );
+  assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
+}
+
 /** The chat editors per group, in the order of the groups: `[2, 1]` is 2, then 1. */
 const perGroup = () => {
   const counts = new Map<vscode.ViewColumn, number>();
@@ -519,6 +640,10 @@ const CHECKS: Record<string, Check[]> = {
     [
       'Use agent’s version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
       revertHitsOnlyItsDocument,
+    ],
+    [
+      'Open diff shows a workspace file against its "before" side, refuses a link out, Open all opens 4 files (SPEC-CHG-04)',
+      nativeDiffEditor,
     ],
     ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
     [

@@ -140,13 +140,16 @@ const PLACES: Place[] = [
   { id: 'chat.row-meta', parent: 'chat.reasoning-row', right: { box: 'text' } },
   { id: 'chat.metrics-details', left: { box: 'text' }, right: { box: 'text' } },
   // The changed files under an answer (#228): the block and its diffs boxes on the text column, a
-  // row's content on it as a tool row's.
+  // row's content on it as a tool row's; Open diff (issue 232) at the end of the row, as a tool
+  // row's file link.
   ...['chat.changes', 'chat.diff'].map((id): Place => ({
     id,
     left: { box: 'text' },
     right: { box: 'text' },
   })),
-  { id: 'chat.change-toggle', left: { content: 'text' }, right: { content: 'text' } },
+  { id: 'chat.change-line', left: { box: 'text' }, right: { box: 'text' } },
+  { id: 'chat.change-toggle', left: { content: 'text' } },
+  { id: 'chat.change-open-diff', right: { box: 'text' } },
   // Markdown: its boxes on the grid, nested in quotes and lists too; their content one unit in.
   { id: 'chat.md-blockquote', left: { box: 'grid', content: 'grid' }, right: { box: 'grid' } },
   { id: 'chat.code-block', left: { box: 'grid' }, right: { box: 'grid' } },
@@ -673,7 +676,13 @@ const CASES: Case[] = [
   ]),
   fixture('steps', ['chat.assistant-message (stack)', 'chat.tool-part', 'chat.error-block'], 9000),
   fixture('history', ['chat.assistant-message', 'chat.error-block']),
-  fixture('changes', ['chat.changes', 'chat.change-toggle', 'chat.diff']),
+  fixture('changes', [
+    'chat.changes',
+    'chat.change-line',
+    'chat.change-toggle',
+    'chat.change-open-diff',
+    'chat.diff',
+  ]),
   {
     name: 'n: 1000 messages, scrolled up: Jump to latest',
     checks: ['chat.jump-to-latest'],

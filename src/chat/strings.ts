@@ -408,6 +408,10 @@ export function chatStrings(t: Translate): ChatStrings {
       removedLine: t('removed line {0}', '{0}'),
       contextLine: t('line {0}', '{0}'),
       noNewline: t('No newline at end of file'),
+      openDiff: t('Open diff'),
+      openAll: t('Open all'),
+      binaryNoDiff: t('Binary file: no diff.'),
+      noBefore: t('The content before this change is not available.'),
     },
     // The @-mentions (SPEC-CHAT-09, #169).
     mentions: {

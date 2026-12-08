@@ -201,7 +201,12 @@
   margin: 0 calc(var(--oc-box-padding-in-border) - var(--oc-line));
 }
 
+/*
+ * Positioned (issue 270): the hidden name of each option is `position: absolute`; with the popup as
+ * its containing block it stayed where its option was before the list scrolled.
+ */
 .oc-model-list {
+  position: relative;
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;

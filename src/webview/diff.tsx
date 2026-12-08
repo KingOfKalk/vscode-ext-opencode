@@ -2,9 +2,13 @@
 // the host sent (`diff`, cut at 5,000 lines or 1 MiB), as lines with the numbers of both sides, a
 // +/− glyph and the change's colours of VS Code's diff editor. A screen reader hears "added line
 // 12" and the text. The bar above it holds a toolbar button, an icon and its text, that switches
-// between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264). The patch is the file's content: untrusted text, its
-// hidden characters shown as escapes (issue 138), never markup.
-import { useEffect, useMemo } from 'preact/hooks';
+// between the compact diff and the whole file (`opencode.review.toggleWhole`, FR-UI-01; issue 264),
+// and Open diff (issue 232), the change in VS Code's diff editor. A diff in the row of an `edit` or
+// `patch` call (issue 234) is the same box without the bar: it has no whole-file view, and it is no
+// change of the review list that Open diff could open. The patch is the file's content: untrusted
+// text, its hidden characters shown as escapes (issue 138), never markup.
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import {
   type ChangesStrings,
   type DiffView,
@@ -17,7 +21,7 @@ import { type ElementState, elementProps } from './elements';
 import * as fmt from './format';
 import { Visible, visibleText } from './permission';
 import type { PartsContext } from './parts';
-import { diffKey, format } from './state';
+import { type DiffAnswer, diffKey, format } from './state';
 
 /** A line of a patch as the diff shows it. */
 export interface DiffLine {
@@ -83,6 +87,9 @@ export function diffLines(patch: string): DiffLine[] {
   }
   return lines;
 }
+
+/** The whole file shows this many lines above its first change (issue 270). */
+const CONTEXT_ABOVE = 3;
 
 const GLYPHS: Record<'added' | 'removed' | 'context', string> = {
   added: '+',
@@ -155,6 +162,7 @@ export function DiffPanel({
   context,
   call,
   shown,
+  actions,
 }: {
   turn: string;
   path: string;
@@ -170,6 +178,8 @@ export function DiffPanel({
   call?: ToolDiffCall;
   /** The path as the box names it for a screen reader, if it is not `path`. */
   shown?: string;
+  /** More buttons of the bar after Whole file: Open diff (issue 232). */
+  actions?: ComponentChildren;
 }) {
   const strings = context.strings.changes;
   const whole = call === undefined && context.whole?.has(block) === true;
@@ -182,18 +192,40 @@ export function DiffPanel({
   }, [turn, path, view]);
   // Asked once per change and view; not again when only the context changed (that would loop).
   useEffect(() => askDiff?.(turn, path, view, print, call), [turn, path, view, print]);
-  const answer = context.diffs?.get(diffKey(turn, path, view))?.answer;
+  const fresh = context.diffs?.get(diffKey(turn, path, view))?.answer;
+  // The lines of the other view stay until this view's answer comes (issue 270): no "Loading" step
+  // in between, so the box does not collapse and grow again under the button just pressed.
+  const kept = useRef<DiffAnswer | undefined>(undefined);
+  if (fresh !== undefined) kept.current = fresh;
+  const answer = fresh ?? kept.current;
   const lines = useMemo(
     () => (answer?.patch === undefined ? [] : diffLines(answer.patch)),
     [answer?.patch],
   );
+  const box = useRef<HTMLDivElement>(null);
+  // The whole file comes with its first change in view (issue 270), else the box starts at its top.
+  // Only the box scrolls (`scrollTop`, never `scrollIntoView`, which moves the history as well).
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const first =
+      answer?.view === 'whole'
+        ? lines.findIndex((line) => line.kind === 'added' || line.kind === 'removed')
+        : -1;
+    // Three lines above the first change; a change in the first lines leaves the box at its top.
+    const above = element.children[first - CONTEXT_ABOVE];
+    element.scrollTop =
+      first - CONTEXT_ABOVE > 0 && above instanceof HTMLElement
+        ? above.offsetTop - parseFloat(getComputedStyle(element).paddingTop)
+        : 0;
+  }, [lines, answer?.view]);
   if (!strings) return null;
   const state: ElementState<'chat.diff'> =
-    answer === undefined
+    fresh === undefined
       ? 'reading'
-      : answer.reason === 'tooLarge'
+      : fresh.reason === 'tooLarge'
         ? 'too-large'
-        : (answer.reason ?? answer.view);
+        : (fresh.reason ?? fresh.view);
   const name = format(strings.diff, visibleText(shown ?? path));
   return (
     <div {...elementProps('chat.diff', state)} class="oc-diff" id={domId(block)}>
@@ -209,6 +241,7 @@ export function DiffPanel({
             <Codicon id="chat.diff-toggle-icon" name={whole ? 'fold' : 'unfold'} />
             {whole ? strings.compact : strings.wholeFile}
           </button>
+          {actions}
         </div>
       )}
       {answer === undefined ? (
@@ -226,6 +259,7 @@ export function DiffPanel({
             // Scrolls on its own, so it takes the focus for the arrow keys (axe: scrollable region).
             <div
               {...elementProps('chat.diff-lines')}
+              ref={box}
               class="oc-diff-lines"
               tabIndex={0}
               role="group"

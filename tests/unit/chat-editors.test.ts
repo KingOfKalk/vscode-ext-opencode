@@ -42,6 +42,7 @@ import {
   type ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
+import { MAX_PATH_LENGTH } from '../../src/chat/paths';
 import { PermissionBroker } from '../../src/permissions/broker';
 import { FormBroker } from '../../src/permissions/forms';
 import { SessionOpeners } from '../../src/sessions/actions';
@@ -5146,7 +5147,7 @@ describe('ChatEditors', () => {
       files,
       ...extra,
     });
-    const make = () => {
+    const make = (diffOpener?: ConstructorParameters<typeof ChatEditors>[0]['diffs']) => {
       editors.dispose();
       editors = new ChatEditors({
         extensionUri: new Uri(EXT) as never,
@@ -5155,6 +5156,7 @@ describe('ChatEditors', () => {
         logger: { debug, info: () => undefined, warn: () => undefined },
         openers,
         start,
+        ...(diffOpener ? { diffs: diffOpener } : {}),
         review: {
           viewChanges: (sessionID, turn) => lists.get(`${sessionID} ${turn}`),
           hasChange: (sessionID, turn, path) =>
@@ -5570,6 +5572,78 @@ describe('ChatEditors', () => {
       expect(diffs().map(({ seq, view, reason }) => ({ seq, view, reason }))).toEqual([
         { seq: 1, view: 'whole', reason: 'gone' },
         { seq: 2, view: 'whole', reason: 'failed' },
+      ]);
+    });
+
+    it('Open diff and Open all (SPEC-CHG-04, #232): a listed change and a shown turn from the webview run their command, which opens beside the chat editor; any other runs nothing', async () => {
+      const opener = {
+        openDiff: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        openAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+      };
+      make(opener);
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      const command = (extra: Record<string, unknown>) =>
+        chat.receive({ type: 'command', sessionID: 'ses_a', ...extra });
+      const ran = () =>
+        mock.executed.filter(
+          ([id]) => id === COMMANDS.reviewOpenDiff || id === COMMANDS.reviewOpenAll,
+        );
+      command({ command: COMMANDS.reviewOpenDiff, change: { turn: 'msg_1', path: 'src/a.ts' } });
+      command({ command: COMMANDS.reviewOpenAll, turn: 'msg_1' });
+      await settle();
+      expect(ran()).toEqual([
+        [COMMANDS.reviewOpenDiff, 'ses_a', { turn: 'msg_1', path: 'src/a.ts' }],
+        [COMMANDS.reviewOpenAll, 'ses_a', { turn: 'msg_1' }],
+      ]);
+      // The command, as VS Code runs it: beside the chat editor.
+      for (const [id, ...args] of ran()) await mock.commands.get(id as string)?.(...args);
+      expect(opener.openDiff).toHaveBeenCalledWith('ses_a', 'msg_1', 'src/a.ts', ViewColumn.Beside);
+      expect(opener.openAll).toHaveBeenCalledWith('ses_a', 'msg_1');
+      // Not listed, not shown, a made-up path: dropped before the command runs.
+      command({
+        command: COMMANDS.reviewOpenDiff,
+        change: { turn: 'msg_1', path: '../../etc/passwd' },
+      });
+      command({ command: COMMANDS.reviewOpenDiff, change: { turn: 'msg_9', path: 'src/a.ts' } });
+      command({ command: COMMANDS.reviewOpenAll, turn: 'msg_9' });
+      command({ command: COMMANDS.reviewOpenAll, change: { turn: 'msg_1', path: 'src/a.ts' } });
+      await settle();
+      expect(ran()).toHaveLength(2);
+    });
+
+    it('the Open diff and Open all commands: with a change or turn they open it (no chat editor needed), without one the chat editor runs them on the focused block, malformed ones do nothing', async () => {
+      const opener = {
+        openDiff: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+        openAll: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+      };
+      make(opener);
+      await mock.commands.get(COMMANDS.reviewOpenDiff)?.('ses_z', { turn: 'msg_1', path: 'a.ts' });
+      await mock.commands.get(COMMANDS.reviewOpenAll)?.('ses_z', { turn: 'msg_1' });
+      expect(opener.openDiff).toHaveBeenCalledWith('ses_z', 'msg_1', 'a.ts', undefined);
+      expect(opener.openAll).toHaveBeenCalledWith('ses_z', 'msg_1');
+      for (const args of [
+        { turn: '', path: 'a.ts' },
+        { turn: 'msg_1', path: '' },
+        { turn: 'msg_1', path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+        { turn: 'msg_1', path: 7 },
+        { turn: 'x'.repeat(257), path: 'a.ts' },
+      ]) {
+        await mock.commands.get(COMMANDS.reviewOpenDiff)?.('ses_a', args);
+      }
+      await mock.commands.get(COMMANDS.reviewOpenDiff)?.(7, { turn: 'msg_1', path: 'a.ts' });
+      await mock.commands.get(COMMANDS.reviewOpenAll)?.('ses_a', { turn: '' });
+      expect(opener.openDiff).toHaveBeenCalledTimes(1);
+      expect(opener.openAll).toHaveBeenCalledTimes(1);
+      await openers.open('ses_a');
+      const chat = mock.panels.at(-1) as FakeWebviewPanel;
+      chat.receive({ type: 'ready' });
+      await mock.commands.get(COMMANDS.reviewOpenDiff)?.();
+      await mock.commands.get(COMMANDS.reviewOpenAll)?.('ses_a');
+      expect(posted(chat).filter((message) => message.type === 'run')).toEqual([
+        { type: 'run', protocol: PROTOCOL, action: 'openDiff' },
+        { type: 'run', protocol: PROTOCOL, action: 'openAll' },
       ]);
     });
 

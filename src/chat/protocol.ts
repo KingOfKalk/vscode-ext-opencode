@@ -171,6 +171,12 @@ export type ViewConnectionState = ConnectionState | 'restricted';
  * so an older host shows neither, and an older webview ignores the fields (its rows stay as they
  * were). A `diffQuery` with a `call` goes out only for a row whose host sent `ViewTool.files`. The
  * saved state is unchanged.
+ * Still 4 with Open diff and Open all (#232, unreleased 4): `CommandMessage.change` (`{turn, path}`)
+ * and `CommandMessage.turn`, the arguments `change` and `turn` of the actions `openDiff` and
+ * `openAll` and their run actions, `ViewChange.noBefore`, and the strings `openDiff`, `openAll`,
+ * `binaryNoDiff` and `noBefore` of `ChangesStrings`. The host checks a change and a turn as it
+ * checks a `diffQuery` (`hasChange`, and a turn of an answer the chat editor shows). Saved state is
+ * unchanged.
  */
 export const PROTOCOL = 4;
 
@@ -701,6 +707,14 @@ export interface ChangesStrings {
   contextLine: string;
   /** "No newline at end of file". */
   noNewline: string;
+  /** "Open diff": the change in VS Code's diff editor (`opencode.review.openDiff`, SPEC-CHG-04). */
+  openDiff: string;
+  /** "Open all": the turn's changes in VS Code's multi-file diff editor (`opencode.review.openAll`). */
+  openAll: string;
+  /** "Binary file: no diff.": the tooltip of a disabled Open diff of a binary change. */
+  binaryNoDiff: string;
+  /** "The content before this change is not available.": the tooltip of a disabled Open diff (`noBefore`). */
+  noBefore: string;
 }
 
 /** The texts of the revert (SPEC-CHG-07, FR-CHG-04, -05, -20). */
@@ -1664,6 +1678,11 @@ export interface ViewChange {
   size?: number;
   /** Larger than `opencode.diff.maxTextSizeKB`: no text diff (FR-CHG-18). */
   tooLarge?: true;
+  /**
+   * The content before the change cannot be rebuilt (truncated, not UTF-8; SPEC-CHG-04): Open diff
+   * is disabled. Known once the host read the whole files.
+   */
+  noBefore?: true;
   state: ViewReviewState;
 }
 
@@ -1817,6 +1836,8 @@ export interface AddDraftMessage {
  * changed files. From the webview the command posts the call's block to the host, which maps the
  * path of the call to the list's path and runs this action again with the key of the change's row
  * (`<message>/change/<path>`): the webview opens that row and takes the focus to it (#234).
+ * `openDiff`, `openAll`: the change row or the changed-files block that has the focus posts its
+ * command with its change or its turn (SPEC-CHG-04, #232); nothing has the focus, nothing opens.
  */
 export type WebviewRunAction =
   | 'copyCode'
@@ -1839,7 +1860,9 @@ export type WebviewRunAction =
   | 'agentList'
   | 'modelList'
   | 'toggleWhole'
-  | 'revealChange';
+  | 'revealChange'
+  | 'openDiff'
+  | 'openAll';
 
 /**
  * A command of the webview ran (`opencode.chat.*`, `opencode.pending.*`, from a button, the
@@ -2160,6 +2183,13 @@ export interface CommandMessage {
    * chat editor's session.
    */
   item?: string;
+  /**
+   * Open diff (SPEC-CHG-04): the change by its turn and its path; the review manager must list it
+   * for the chat editor's session, in a turn of an answer the chat editor shows (as a `diffQuery`).
+   */
+  change?: { turn: string; path: string };
+  /** Open all (SPEC-CHG-04): the turn of an answer the chat editor shows. */
+  turn?: string;
 }
 
 /**
@@ -2358,7 +2388,7 @@ export interface WebviewAction {
    * of several; `denial`: one `request` with the feedback and the confirmed step), or the approval
    * mode chosen (`mode`), or the review mode chosen (`reviewMode`), or a form (`answer`: the `form` and its `answer`; `dismissal`: the `form`
    * and an optional `reason`), or the file link to open (`path`), or a queued message (`item`), or
-   * the model chosen (`model`).
+   * the model chosen (`model`), or a turn's changed file (`change`) or the turn (`turn`).
    */
   arg?:
     | 'text'
@@ -2373,7 +2403,9 @@ export interface WebviewAction {
     | 'answer'
     | 'dismissal'
     | 'path'
-    | 'item';
+    | 'item'
+    | 'change'
+    | 'turn';
   /**
    * The arguments the host runs the command with instead of the session ID, for commands that are
    * not about a chat editor (the user guide section, the login).
@@ -2441,6 +2473,29 @@ export const WEBVIEW_ACTIONS = {
     needsSession: false,
     arg: 'block',
     run: 'revealChange',
+  },
+  /**
+   * Open diff of a change row and of an open diff's bar (SPEC-CHG-04, FR-CHG-02): the change goes
+   * along; the host opens only a change its review manager lists. From the Command Palette: the
+   * focused row.
+   */
+  openDiff: {
+    command: COMMANDS.reviewOpenDiff,
+    elements: ['chat.change-open-diff', 'chat.diff-open-diff'],
+    needsSession: true,
+    arg: 'change',
+    run: 'openDiff',
+  },
+  /**
+   * Open all of a changed-files block (SPEC-CHG-04, FR-CHG-11): the turn goes along. From the
+   * Command Palette: the focused block.
+   */
+  openAll: {
+    command: COMMANDS.reviewOpenAll,
+    elements: ['chat.changes-open-all'],
+    needsSession: true,
+    arg: 'turn',
+    run: 'openAll',
   },
   /** Pins the history to the newest content again (FR-CHAT-22). */
   jumpToLatest: {

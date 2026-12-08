@@ -1418,6 +1418,122 @@ describe('diffQuery (SPEC-CHG-03, the rule of #16 for every webview message; #22
   });
 });
 
+describe('Open diff and Open all (SPEC-CHG-04, #232): a change the manager lists, a turn the chat editor shows', () => {
+  const listed = {
+    ...sender,
+    hasChange: (sessionID: string, turn: string, path: string) =>
+      sessionID === 'ses_a' && turn === 'msg_u1' && path === 'src/a.ts',
+    hasTurn: (sessionID: string, turn: string) => sessionID === 'ses_a' && turn === 'msg_u1',
+  };
+  const openDiff = (change: unknown, extra: Record<string, unknown> = {}) =>
+    checkWebviewMessage(
+      { type: 'command', sessionID: 'ses_a', command: COMMANDS.reviewOpenDiff, change, ...extra },
+      listed,
+    );
+  const openAll = (turn: unknown, extra: Record<string, unknown> = {}) =>
+    checkWebviewMessage(
+      { type: 'command', sessionID: 'ses_a', command: COMMANDS.reviewOpenAll, turn, ...extra },
+      listed,
+    );
+
+  it('takes a listed change with Open diff and a shown turn with Open all, copying only their fields', () => {
+    expect(openDiff({ turn: 'msg_u1', path: 'src/a.ts', extra: 'dropped' })).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.reviewOpenDiff,
+        change: { turn: 'msg_u1', path: 'src/a.ts' },
+      },
+    });
+    expect(openAll('msg_u1')).toEqual({
+      ok: true,
+      message: {
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.reviewOpenAll,
+        turn: 'msg_u1',
+      },
+    });
+  });
+
+  it('refuses a malformed change or turn: not a record, an empty or huge turn or path, not a string', () => {
+    for (const change of [
+      'src/a.ts',
+      null,
+      [],
+      { turn: 'msg_u1' },
+      { path: 'src/a.ts' },
+      { turn: '', path: 'src/a.ts' },
+      { turn: 'x'.repeat(257), path: 'src/a.ts' },
+      { turn: 'msg_u1', path: '' },
+      { turn: 'msg_u1', path: 'a'.repeat(MAX_PATH_LENGTH + 1) },
+      { turn: 'msg_u1', path: 7 },
+    ]) {
+      expect(openDiff(change), JSON.stringify(change).slice(0, 80)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+    for (const turn of ['', 'x'.repeat(257), 7, { turn: 'msg_u1' }]) {
+      expect(openAll(turn), JSON.stringify(turn).slice(0, 80)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
+  it('a change goes with Open diff only, a turn with Open all only, never both', () => {
+    const change = { turn: 'msg_u1', path: 'src/a.ts' };
+    for (const message of [
+      { command: COMMANDS.reviewOpenAll, change },
+      { command: COMMANDS.reviewOpenDiff, turn: 'msg_u1' },
+      { command: COMMANDS.reviewOpenDiff, change, turn: 'msg_u1' },
+      { command: COMMANDS.reviewOpenDiff, change, path: 'src/a.ts' },
+      { command: COMMANDS.reviewOpenAll, turn: 'msg_u1', text: 'x' },
+      { command: COMMANDS.chatCopyCode, change },
+      { command: COMMANDS.chatCopyCode, turn: 'msg_u1' },
+    ]) {
+      expect(
+        checkWebviewMessage({ type: 'command', sessionID: 'ses_a', ...message }, listed),
+        JSON.stringify(message),
+      ).toEqual({ ok: false, reason: 'argument-not-allowed' });
+    }
+  });
+
+  it('refuses a change the manager does not list, a turn not shown, another session, and a host without a review manager', () => {
+    for (const change of [
+      { turn: 'msg_u1', path: '../../etc/passwd' },
+      { turn: 'msg_u1', path: '/etc/passwd' },
+      { turn: 'msg_u1', path: 'src/b.ts' },
+      { turn: 'msg_u2', path: 'src/a.ts' },
+    ]) {
+      expect(openDiff(change), change.path).toEqual({ ok: false, reason: 'unknown-change' });
+    }
+    expect(openAll('msg_u2')).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(openDiff({ turn: 'msg_u1', path: 'src/a.ts' }, { sessionID: 'ses_b' })).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.reviewOpenDiff,
+        change: { turn: 'msg_u1', path: 'src/a.ts' },
+      }),
+    ).toEqual({ ok: false, reason: 'unknown-change' });
+    expect(
+      check({
+        type: 'command',
+        sessionID: 'ses_a',
+        command: COMMANDS.reviewOpenAll,
+        turn: 'msg_u1',
+      }),
+    ).toEqual({ ok: false, reason: 'unknown-change' });
+  });
+});
+
 describe('diffQuery of a tool call (decision 8 of #16, #234)', () => {
   const query = (call: unknown, extra: Record<string, unknown> = {}) => ({
     type: 'diffQuery',

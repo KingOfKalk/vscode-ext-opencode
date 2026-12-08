@@ -24,6 +24,7 @@ import {
 import type { DisplayStatus } from '../store/status';
 import { UnattendedBadge } from './approval';
 import { blockKey } from './blocks';
+import { CHANGE_OF, openDiffBlock, TURN_OF } from './changes';
 import { postCommand } from './commands';
 import { elementProps } from './elements';
 import { type HistoryControls, History } from './history';
@@ -1003,6 +1004,18 @@ function revealChange(block: string, state: ChatState, root: HTMLElement): void 
   requestAnimationFrame(look);
 }
 
+/**
+ * The nearest value of `map` from the element that has the focus up: the change row or the block
+ * of changed files that Open diff or Open all of the Command Palette acts on (issue 232).
+ */
+function focusedOf<T>(map: WeakMap<Element, T>): T | undefined {
+  for (let at: Element | null = document.activeElement; at; at = at.parentElement) {
+    const found = map.get(at);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** The block a command without one acts on: the one that has the focus. */
 function focusedBlock(): string | undefined {
   const active = document.activeElement;
@@ -1035,8 +1048,12 @@ function run(
       if (block !== undefined) state.showAllOf(block);
       return;
     // SPEC-CHG-03 (issue 228): the diff of the change row named or focused.
+    // Issue 270: its button stays where it is on the screen while the box changes size.
     case 'toggleWhole':
-      if (block?.includes('/change/') === true) state.toggleWhole(block);
+      if (block?.includes('/change/') === true) {
+        controls.hold(block);
+        state.toggleWhole(block);
+      }
       return;
     // SPEC-CHAT-04, decision 8 of issue 16 (issue 234): a tool call's file in the answer's list. The
     // button and the Command Palette name the call's block: the host maps its path and sends the
@@ -1111,6 +1128,28 @@ function run(
       if (send) api.postMessage(send);
       return;
     }
+    // SPEC-CHG-04 (issue 232): from the Command Palette, the change row or the block of changed files
+    // that has the focus posts its command, as its button would; a disabled Open diff posts nothing.
+    case 'openDiff': {
+      const change = focusedOf(CHANGE_OF);
+      const sessionID = state.sessionID.peek();
+      if (change === undefined || sessionID === undefined) return;
+      const shown = state.messages
+        .peek()
+        .find((message) => message.changes?.turn === change.turn)
+        ?.changes?.files.find((file) => file.path === change.path);
+      if (shown !== undefined && openDiffBlock(shown) !== undefined) return;
+      postCommand(api, sessionID, WEBVIEW_ACTIONS.openDiff, { change });
+      return;
+    }
+    case 'openAll': {
+      const turn = focusedOf(TURN_OF);
+      const sessionID = state.sessionID.peek();
+      if (turn !== undefined && sessionID !== undefined) {
+        postCommand(api, sessionID, WEBVIEW_ACTIONS.openAll, { turn });
+      }
+      return;
+    }
     case 'openFile': {
       // SPEC-CHAT-12: from the Command Palette or a keybinding, the file link that has the focus.
       const active = document.activeElement;
@@ -1172,7 +1211,7 @@ export function start(
   const state = new ChatState(restoredState(api.getState()));
   const sources = (options.sources ?? completionSources)(state, api);
   const controls: Props['controls'] = {
-    current: { jump: () => undefined, anchor: () => undefined },
+    current: { jump: () => undefined, anchor: () => undefined, hold: () => undefined },
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** `setState` at once: a reload right after a keystroke still finds the draft (SPEC-CHAT-06). */
