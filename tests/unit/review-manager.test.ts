@@ -1570,3 +1570,210 @@ describe('verification 3 of the review manager (X1–X3 of #228)', () => {
     expect(review.hasChange('ses_a', '\u0000anything', 'a.ts')).toBe(false);
   });
 });
+
+describe('follow-ups of the changed-files block (#249)', () => {
+  const resyncWorking = () =>
+    store.applySnapshot({
+      sessions: [{ id: 'ses_a', time: { created: 1 } }],
+      active: { ses_a: { type: 'running' } },
+      permissions: [],
+      forms: [],
+      messages: new Map(),
+      inbox: new Map(),
+    });
+  const user = (id: string, created: number) => ({
+    id,
+    type: 'user',
+    text: 'go',
+    time: { created },
+  });
+  const assistant = (id: string, created: number) => ({
+    id,
+    type: 'assistant',
+    time: { created },
+    content: [],
+  });
+  const reads = (calls: { query: DiffQuery }[], from: string) =>
+    calls.filter((call) => call.query.from === from).map((call) => call.query);
+
+  it.each(['unnamed', 'set apart'])(
+    'a committed revert whose holder is an %s turn reads the last cached turn before it again',
+    async (kind) => {
+      const { client, calls } = fakeClient(() => [diff('a.ts')]);
+      const review = managerOf(client);
+      startTurn('ses_a', 'msg_u1');
+      step('ses_a', ['a.ts']);
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      expect(review.changes('ses_a', 'msg_u1')?.final).toBe(true);
+      // Connected in the middle of the next turn: its steps go to an unnamed turn.
+      apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+      step('ses_a', ['b.ts']);
+      const boundary = `msg_a${String(steps)}`;
+      await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      if (kind === 'set apart') {
+        resyncWorking();
+        step('ses_a', ['c.ts']);
+        await vi.advanceTimersByTimeAsync(COALESCE_MS);
+      }
+      const holder = store.unnamedTurns('ses_a').find((turn) => turn.steps.has(boundary));
+      expect(holder?.id.length === 0, 'the holder is UNKNOWN_TURN').toBe(kind === 'unnamed');
+      const before = reads(calls, 'msg_u1').length;
+      apply(ev('session.revert.committed', { sessionID: 'ses_a', to: boundary }));
+      expect(review.changes('ses_a', 'msg_u1')?.final).toBe(false);
+      await flush();
+      expect(reads(calls, 'msg_u1').slice(before)[0]).toEqual({ from: 'msg_u1', context: 3 });
+    },
+  );
+
+  it.each([1, 30])(
+    'X1: %i turns whose whole read failed are read again at idle once RETRY_AFTER_MS is up, without another event',
+    async (count) => {
+      let failing = true;
+      const { client, calls } = fakeClient((_id, query) => {
+        if (failing && query.context === undefined && (query.from ?? '').startsWith('msg_h')) {
+          throw new OpenCodeError(500, 'ServerError', 'boom', {});
+        }
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      const ids = Array.from({ length: count }, (_, i) => `msg_h${String(1000 + i)}`);
+      for (const id of ids) review.changes('ses_a', id);
+      await vi.advanceTimersByTimeAsync(100);
+      const asked = () => calls.filter((call) => (call.query.from ?? '').startsWith('msg_h'));
+      expect(asked()).toHaveLength(2 * count);
+      // Idle within RETRY_AFTER_MS: none is read (X1).
+      startTurn('ses_a', 'msg_z1');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(asked()).toHaveLength(2 * count);
+      // Once the time is up they are read, compact and whole, with no event in between.
+      failing = false;
+      await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+      expect(asked()).toHaveLength(4 * count);
+      for (const id of ids) expect(review.changes('ses_a', id)?.final).toBe(true);
+      // And not again.
+      await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+      expect(asked()).toHaveLength(4 * count);
+    },
+  );
+
+  it.each([2, 30])(
+    'X1 (review 1): %i turns whose whole reads failed at different times, one idle before the first is due: all are read once the last is due',
+    async (count) => {
+      let failing = true;
+      const { client, calls } = fakeClient((_id, query) => {
+        if (failing && query.context === undefined && (query.from ?? '').startsWith('msg_h')) {
+          throw new OpenCodeError(500, 'ServerError', 'boom', {});
+        }
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      const ids = Array.from({ length: count }, (_, i) => `msg_h${String(1000 + i)}`);
+      const gap = Math.floor(3_000 / count);
+      for (const id of ids) {
+        review.changes('ses_a', id);
+        await vi.advanceTimersByTimeAsync(gap);
+      }
+      const asked = () => calls.filter((call) => (call.query.from ?? '').startsWith('msg_h'));
+      expect(asked()).toHaveLength(2 * count);
+      startTurn('ses_a', 'msg_z1');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(100);
+      failing = false;
+      await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+      expect(asked()).toHaveLength(4 * count);
+      for (const id of ids) expect(review.changes('ses_a', id)?.final).toBe(true);
+    },
+  );
+
+  it.each([1, 30])(
+    'X1 (review 1): an idle whose timer is pending, then %i more turns fail and another idle comes: the timer waits for the latest, none is lost',
+    async (count) => {
+      let failing = true;
+      const { client, calls } = fakeClient((_id, query) => {
+        if (failing && query.context === undefined && (query.from ?? '').startsWith('msg_h')) {
+          throw new OpenCodeError(500, 'ServerError', 'boom', {});
+        }
+        return [diff('a.ts')];
+      });
+      const review = managerOf(client);
+      review.changes('ses_a', 'msg_h0999');
+      await vi.advanceTimersByTimeAsync(100);
+      startTurn('ses_a', 'msg_z1');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(2_900);
+      const later = Array.from({ length: count }, (_, i) => `msg_h${String(1000 + i)}`);
+      for (const id of later) review.changes('ses_a', id);
+      await vi.advanceTimersByTimeAsync(100);
+      startTurn('ses_a', 'msg_z2');
+      endTurn('ses_a');
+      await vi.advanceTimersByTimeAsync(100);
+      failing = false;
+      await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+      const asked = (id: string) => calls.filter((call) => call.query.from === id).length;
+      expect(asked('msg_h0999')).toBe(4);
+      for (const id of later) expect(asked(id)).toBe(4);
+    },
+  );
+
+  it('X1: 0 turns whose whole read failed: idle arms nothing and reads nothing', async () => {
+    const { client, calls } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    startTurn('ses_a', 'msg_z1');
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(10 * RETRY_AFTER_MS);
+    expect(calls).toEqual([]);
+  });
+
+  it('N4: a turn set apart whose naming failed is named once more at idle, by its step on the page', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    // Turn A is long: its user message and its step are not on the latest page.
+    messages.mockResolvedValue([]);
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    const stepA = `msg_a${String(steps)}`;
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    resyncWorking();
+    await flush();
+    // The next step is B's: the page names B (msg_u9) by it; A stays set apart.
+    step('ses_a', ['b.ts']);
+    const stepB = `msg_a${String(steps)}`;
+    messages.mockResolvedValue([assistant(stepB, 910), user('msg_u9', 900)]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS + COALESCE_MS);
+    expect(store.reviewTurn('ses_a', 'msg_u9')?.paths).toEqual(new Set(['b.ts']));
+    expect(store.unnamedTurns('ses_a').map((turn) => [...turn.paths])).toEqual([['a.ts']]);
+    // B ends; the page now shows A's step: at idle A is named once more.
+    messages.mockResolvedValue([
+      assistant(stepB, 910),
+      user('msg_u9', 900),
+      assistant(stepA, 20),
+      user('msg_u1', 10),
+    ]);
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS + COALESCE_MS);
+    expect(store.unnamedTurns('ses_a')).toEqual([]);
+    expect(store.reviewTurn('ses_a', 'msg_u1')?.paths).toEqual(new Set(['a.ts']));
+  });
+
+  it('N4: a turn set apart that no page names is tried once at idle, not in a loop', async () => {
+    const { client, messages } = fakeClient(() => [diff('a.ts')]);
+    managerOf(client);
+    messages.mockResolvedValue([]);
+    apply(ev('session.execution.started', { sessionID: 'ses_a' }));
+    step('ses_a', ['a.ts']);
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    resyncWorking();
+    await flush();
+    step('ses_a', ['b.ts']);
+    const stepB = `msg_a${String(steps)}`;
+    messages.mockResolvedValue([assistant(stepB, 910), user('msg_u9', 900)]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS + COALESCE_MS);
+    const before = messages.mock.calls.length;
+    endTurn('ses_a');
+    await vi.advanceTimersByTimeAsync(20 * RETRY_AFTER_MS);
+    expect(messages.mock.calls.length - before).toBe(1);
+    expect(store.unnamedTurns('ses_a')).toHaveLength(1);
+  });
+});

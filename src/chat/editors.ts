@@ -2,6 +2,7 @@
 // editor tab, the serializer that brings them back after a reload (SPEC-INST-09), and the host
 // side of the protocol. The decisions live in the modules next to this one: checks.ts (untrusted
 // sender), html.ts (content security policy), view.ts (what the webview shows), strings.ts.
+import { lstat } from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import * as vscode from 'vscode';
 import type { Connection } from '../api/connection';
@@ -37,6 +38,7 @@ import { ChangeSizes, shownChanges, type TurnEnd, turnEnds } from './changes';
 import { ContextGrants, type GrantPersistence } from './contextGrants';
 import { MentionSession, type MentionTarget } from './mentions';
 import { FileResolver, type FileRoots, resolvedCandidates } from './files';
+import { findGitRoot } from '../review/openEditors';
 import { chatPage, newNonce, WEBVIEW_DIR, WEBVIEW_SCRIPT, WEBVIEW_STYLE } from './html';
 import { MAX_PATH_LENGTH } from './paths';
 import { viewModels } from './pickerCommands';
@@ -45,6 +47,7 @@ import {
   type AddDraftMessage,
   type ContextItem,
   type DiffMessage,
+  type DiffQueryMessage,
   type DiffView,
   type FormValue,
   type HeldChoice,
@@ -230,6 +233,20 @@ export const MAX_WIDENED_NOTICES = 3;
  * of an older message is dropped, so it stays plain text until it asks again (after the next turn).
  */
 export const MAX_PENDING_BATCHES = 50;
+
+/**
+ * Diff queries of one chat editor answered at once (SPEC-CHG-03, #249): each may read a turn, so a
+ * page that asks for many (or a script in it) costs at most this many reads at a time.
+ */
+export const MAX_DIFF_QUERIES_RUNNING = 4;
+/**
+ * Diff queries of one chat editor that wait, one per row (`turn`, `path`: the newest query of a
+ * row replaces the one waiting). Past it the oldest is answered `failed` without a read.
+ */
+export const MAX_DIFF_QUERIES_WAITING = 1_000;
+
+/** The end of the key of a turn's changed-files block (`blockKey(message, 'changes', 0)`). */
+const CHANGES_BLOCK = '/changes/0';
 
 /** An answer of a permission card: a decision, or "Allow for this session" (`session`, #86). */
 type CardDecision = Decision | 'session';
@@ -437,6 +454,25 @@ class ChatPanel {
    * version of the message that ends the turn, so that a patch sends it again.
    */
   readonly changesRevision = new Map<string, number>();
+  /**
+   * The turns whose changes the chat editor shows (the turns of its history that end in an answer):
+   * a diff query names one of them, or none (#249).
+   */
+  turns: ReadonlySet<string> = new Set();
+  /**
+   * The messages that end a turn of its history (the keys of `turnEnds`): "Show all" names one of
+   * them, or none; `changesAll` keeps only these (#249).
+   */
+  turnEndIDs: ReadonlySet<string> = new Set();
+  /** Diff queries waiting, the newest per row (`MAX_DIFF_QUERIES_WAITING`), and the rows running. */
+  readonly diffsWaiting = new Map<string, DiffQueryMessage>();
+  readonly diffsRunning = new Set<string>();
+  /**
+   * The answers (by message ID) whose changed-files block "Show all" opened: their binary files'
+   * sizes are read for every row, not only the first `SHOWN_CHANGES` (#249). Only messages that end
+   * a turn (`turnEndIDs`), pruned at every patch: at most one per turn of the history.
+   */
+  readonly changesAll = new Set<string>();
   readonly tracker = new PatchTracker();
   readonly throttle: Throttle;
   readonly disposables: vscode.Disposable[] = [];
@@ -536,7 +572,7 @@ export class ChatEditors implements vscode.Disposable {
   constructor(private readonly deps: ChatEditorDeps) {
     this.grants = new ContextGrants(deps.contextGrants);
     this.sizes = new ChangeSizes(
-      (sessionID, path) => this.changeSize(sessionID, path),
+      (sessionID, paths) => this.changeSizes(sessionID, paths),
       (sessionID, turn) => this.changesChanged(sessionID, turn),
     );
     this.disposables.push(this.sizes);
@@ -884,6 +920,8 @@ export class ChatEditors implements vscode.Disposable {
         // focus (issue 202): no blur of its page may come.
         if (!panel.visible) {
           chat.ready = false;
+          // Its queries that wait are the page's that was hidden: not read (#249).
+          chat.diffsWaiting.clear();
           chat.unfocused();
         }
         this.activeChanged();
@@ -891,6 +929,8 @@ export class ChatEditors implements vscode.Disposable {
       panel.onDidDispose(() => {
         // A result that comes after the close is posted nowhere.
         chat.ready = false;
+        // The queries that wait are not read for a page that is gone (#249).
+        chat.diffsWaiting.clear();
         chat.disposed = true;
         chat.unfocused();
         if (this.panels.get(sessionID) === chat) {
@@ -1029,23 +1069,93 @@ export class ChatEditors implements vscode.Disposable {
   }
 
   /**
-   * The size of a changed binary file (FR-CHG-18, #228): `workspace.fs.stat` of the file its path
-   * (relative to the session's folder, as OpenCode's diff names it) leads to, only if the file
-   * resolver finds it in a workspace folder (SPEC-CHAT-12 rules 1 to 4); undefined for none.
+   * The sizes of changed binary files of a session (FR-CHG-18, #228), one batch: `workspace.fs.stat`
+   * of the file each path leads to, only if the file resolver finds it in a workspace folder
+   * (SPEC-CHAT-12 rules 1 to 4); undefined for none. OpenCode's paths are relative to the Git root
+   * of the session's folder (`probes-review` P1, P5), which is looked up once per batch, as is the
+   * resolver made once (#249); without a Git root, the session's folder and the workspace folders
+   * are tried.
    */
-  private async changeSize(sessionID: string, path: string): Promise<number | undefined> {
+  private async changeSizes(
+    sessionID: string,
+    paths: readonly string[],
+  ): Promise<(number | undefined)[]> {
     const roots = this.fileRoots(sessionID);
     const resolver = new FileResolver(roots);
-    const bases = nodePath.isAbsolute(path)
-      ? [path]
-      : [roots.session, ...roots.folders]
-          .filter((base): base is string => base !== undefined && nodePath.isAbsolute(base))
-          .map((base) => nodePath.resolve(base, path));
-    for (const candidate of new Set(bases)) {
-      const file = await resolver.check(candidate, 'file');
-      if (file !== undefined) return (await vscode.workspace.fs.stat(vscode.Uri.file(file))).size;
+    const gitRoot =
+      roots.session !== undefined && nodePath.isAbsolute(roots.session)
+        ? await findGitRoot(
+            roots.session,
+            (path) =>
+              lstat(path).then(
+                () => true,
+                () => false,
+              ),
+            nodePath.dirname,
+          ).catch(() => undefined)
+        : undefined;
+    const bases = gitRoot !== undefined ? [gitRoot] : [roots.session, ...roots.folders];
+    const sizes: (number | undefined)[] = [];
+    for (const path of paths) {
+      const candidates = nodePath.isAbsolute(path)
+        ? [path]
+        : bases
+            .filter((base): base is string => base !== undefined && nodePath.isAbsolute(base))
+            .map((base) => nodePath.resolve(base, path));
+      let size: number | undefined;
+      for (const candidate of new Set(candidates)) {
+        const file = await resolver.check(candidate, 'file').catch(() => undefined);
+        if (file === undefined) continue;
+        size = await vscode.workspace.fs.stat(vscode.Uri.file(file)).then(
+          (stat) => stat.size,
+          () => undefined,
+        );
+        break;
+      }
+      sizes.push(size);
     }
-    return undefined;
+    return sizes;
+  }
+
+  /**
+   * Starts the diff queries that wait, up to `MAX_DIFF_QUERIES_RUNNING` at once, the oldest first,
+   * one at a time per row (#249).
+   */
+  private nextDiffs(chat: ChatPanel): void {
+    const review = this.deps.review;
+    // A closed or hidden chat editor reads nothing more: its page is gone (#249).
+    while (
+      review &&
+      chat.ready &&
+      !chat.disposed &&
+      chat.diffsRunning.size < MAX_DIFF_QUERIES_RUNNING
+    ) {
+      let next: [string, DiffQueryMessage] | undefined;
+      for (const entry of chat.diffsWaiting) {
+        if (chat.diffsRunning.has(entry[0])) continue;
+        next = entry;
+        break;
+      }
+      if (!next) return;
+      const [row, query] = next;
+      chat.diffsWaiting.delete(row);
+      chat.diffsRunning.add(row);
+      const { turn, path, view, seq } = query;
+      void review
+        .diff(chat.sessionID, turn, path, view)
+        .then(
+          (answer) => answer ?? { turn, path, view, reason: 'gone' as const },
+          () => ({ turn, path, view, reason: 'failed' as const }),
+        )
+        .then((answer) => {
+          chat.diffsRunning.delete(row);
+          // A newer query of the row waits: only its answer counts.
+          if (chat.ready && !chat.diffsWaiting.has(row)) {
+            chat.post({ type: 'diff', protocol: PROTOCOL, seq, ...answer });
+          }
+          this.nextDiffs(chat);
+        });
+    }
   }
 
   /** A turn's changes changed (a read, a review state, a size): its answer shows them anew. */
@@ -1068,7 +1178,8 @@ export class ChatEditors implements vscode.Disposable {
     const version = this.deps.store.messageVersion(chat.sessionID, id);
     const end = this.deps.review ? ends.get(id) : undefined;
     if (!end) return version;
-    const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}${end.reverted ? 1 : 0}`;
+    const all = chat.changesAll.has(id) ? 1 : 0;
+    const flags = `${end.files ? 1 : 0}${end.tools ? 1 : 0}${end.reverted ? 1 : 0}${all}`;
     return `${version}:${end.turn}:${flags}:${chat.changesRevision.get(end.turn) ?? 0}`;
   }
 
@@ -1093,8 +1204,11 @@ export class ChatEditors implements vscode.Disposable {
     const review = this.deps.review;
     if (!view || !end || !review) return view;
     const { sessionID } = chat;
-    const changes = shownChanges(review.viewChanges(sessionID, end.turn), end, (path) =>
-      this.sizes.get(sessionID, end.turn, path),
+    const changes = shownChanges(
+      review.viewChanges(sessionID, end.turn),
+      end,
+      (path) => this.sizes.get(sessionID, end.turn, path),
+      chat.changesAll.has(message.id),
     );
     if (changes) view.changes = changes;
     return view;
@@ -1200,6 +1314,14 @@ export class ChatEditors implements vscode.Disposable {
     const chat = this.target(sessionID);
     if (!chat?.ready) return;
     const block = isRecord(args) && typeof args.block === 'string' ? args.block : undefined;
+    // "Show all" of a turn's changed files (`<message>/changes/0`): the sizes of all its rows are
+    // read from now on, not only those of the first `SHOWN_CHANGES` (#249).
+    const all =
+      block?.endsWith(CHANGES_BLOCK) === true ? block.slice(0, -CHANGES_BLOCK.length) : '';
+    if (action === 'showAll' && chat.turnEndIDs.has(all) && !chat.changesAll.has(all)) {
+      chat.changesAll.add(all);
+      chat.throttle.trigger();
+    }
     chat.post(
       block === undefined
         ? { type: 'run', protocol: PROTOCOL, action }
@@ -2057,6 +2179,16 @@ export class ChatEditors implements vscode.Disposable {
     return { ...this.viewHead(chat), messages };
   }
 
+  /**
+   * The turns of the history the chat editor shows and the messages that end them (#249): what a
+   * diff query or "Show all" may name. A "Show all" of a message that ends no turn any more goes.
+   */
+  private setTurns(chat: ChatPanel, ends: ReadonlyMap<string, TurnEnd>): void {
+    chat.turns = new Set([...ends.values()].map((end) => end.turn));
+    chat.turnEndIDs = new Set(ends.keys());
+    for (const id of chat.changesAll) if (!ends.has(id)) chat.changesAll.delete(id);
+  }
+
   /** The patch: the head anew, and of the messages only those that changed (SPEC-API-10). */
   private flush(chat: ChatPanel): void {
     if (!chat.ready) return;
@@ -2064,6 +2196,7 @@ export class ChatEditors implements vscode.Disposable {
     const ends = this.deps.review
       ? turnEnds(messages, this.revertBoundary(chat), this.turnStarts(chat))
       : new Map<string, TurnEnd>();
+    this.setTurns(chat, ends);
     const patch = chat.tracker.patch(this.viewHead(chat), {
       messages,
       version: (id) => this.versionOf(chat, ends, id),
@@ -2111,8 +2244,10 @@ export class ChatEditors implements vscode.Disposable {
       hasForm: (id, formID) => this.deps.forms?.pendingIn(id, formID) !== undefined,
       hasQueued: (id, inboxID) =>
         queuedItems(this.deps.store.inbox(id)).some((item) => item.id === inboxID),
-      // SPEC-CHG-03 (#228): only a change the review manager lists.
-      hasChange: (id, turn, path) => this.deps.review?.hasChange(id, turn, path) ?? false,
+      // SPEC-CHG-03 (#228): only a change the review manager lists, of a turn the chat editor
+      // shows (#249: a page cannot make the manager read any turn it knows).
+      hasChange: (id, turn, path) =>
+        chat.turns.has(turn) && (this.deps.review?.hasChange(id, turn, path) ?? false),
     });
     if (!checked.ok) {
       const type =
@@ -2121,6 +2256,13 @@ export class ChatEditors implements vscode.Disposable {
       // A send always gets an answer, or the webview would wait for it for good.
       if (type === 'send') {
         this.postResult(chat, 'send', { ok: false, error: t('The message could not be sent.') });
+      }
+      // So does a diff query of the chat editor's session (#249): its row would read "Loading the
+      // diff..." for good. Nothing is read for it.
+      const { query } = checked;
+      if (query && this.deps.review && chat.ready) {
+        const { turn, path, view, seq } = query;
+        chat.post({ type: 'diff', protocol: PROTOCOL, seq, turn, path, view, reason: 'gone' });
       }
       return;
     }
@@ -2336,21 +2478,29 @@ export class ChatEditors implements vscode.Disposable {
         // again by `diff`, which answers only for what the turn's read lists), cut to
         // `MAX_DIFF_LINES` lines and `MAX_DIFF_CHARS` characters. A change it no longer has is
         // `gone`; a read that throws is `failed`. The webview takes only its newest query's answer.
-        const { review } = this.deps;
-        if (!review) return;
-        const { turn, path, view, seq } = message;
-        let answer: Omit<DiffMessage, 'type' | 'protocol' | 'seq'>;
-        try {
-          answer = (await review.diff(chat.sessionID, turn, path, view)) ?? {
-            turn,
-            path,
-            view,
-            reason: 'gone',
-          };
-        } catch {
-          answer = { turn, path, view, reason: 'failed' };
+        // At most `MAX_DIFF_QUERIES_RUNNING` run at once; the others wait, the newest per row
+        // (#249).
+        if (!this.deps.review) return;
+        const row = JSON.stringify([message.turn, message.path]);
+        chat.diffsWaiting.delete(row);
+        chat.diffsWaiting.set(row, message);
+        for (const [oldest, query] of chat.diffsWaiting) {
+          if (chat.diffsWaiting.size <= MAX_DIFF_QUERIES_WAITING) break;
+          chat.diffsWaiting.delete(oldest);
+          const { turn, path, view, seq } = query;
+          if (chat.ready) {
+            chat.post({
+              type: 'diff',
+              protocol: PROTOCOL,
+              seq,
+              turn,
+              path,
+              view,
+              reason: 'failed',
+            });
+          }
         }
-        if (chat.ready) chat.post({ type: 'diff', protocol: PROTOCOL, seq, ...answer });
+        this.nextDiffs(chat);
         return;
       }
       case 'modelsQuery': {
@@ -2377,6 +2527,7 @@ export class ChatEditors implements vscode.Disposable {
           this.turnStarts(chat),
         )
       : new Map<string, TurnEnd>();
+    this.setTurns(chat, ends);
     const state = this.viewState(chat, ends);
     chat.tracker.reset(state, (id) => this.versionOf(chat, ends, id));
     chat.ready = true;
@@ -2385,6 +2536,8 @@ export class ChatEditors implements vscode.Disposable {
     chat.mentions.reset();
     chat.modelsSeq = -1;
     chat.modelsSent = undefined;
+    // The queries of the page before wait no more (#249): its rows are gone.
+    chat.diffsWaiting.clear();
     const { mentions, revert, ...rest } = chatStrings(t);
     // Without the revert the webview shows no revert button and no banner (SPEC-CHG-07).
     const strings = this.deps.revert && revert ? { ...rest, revert } : rest;

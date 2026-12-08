@@ -861,6 +861,7 @@ export function App(props: Props) {
               const query = state.diffQuery(turn, path, view, print);
               if (query) api.postMessage(query);
             },
+            showDiff: (turn, path, view) => state.showDiff(turn, path, view),
             dropDiff: (turn, path, view) => state.dropDiff(turn, path, view),
             ...(revertStrings
               ? { revert: { strings: revertStrings, boundary, reverting, offline } }
