@@ -107,7 +107,7 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CTX-07 | Must | SPEC-CHAT-09 | specified |
 | FR-CHG-01 | Must | SPEC-CHG-01, SPEC-CHG-02 | specified; the review manager (changes per turn, review states, revert state) built in v0.5.0 (#227), the lists under the answers (#228; `tests/unit/chat-changes.test.ts`, `tests/webview/changes.test.tsx`); the session panel follows with #229 |
 | FR-CHG-02 | Must | SPEC-CHG-04 | specified; Open diff built in v0.5.0 (#232; `tests/unit/review-documents.test.ts`, `tests/unit/review-files.test.ts`, `tests/webview/changes.test.tsx`, the Smoke and Integration checks of SPEC-CHG-04) |
-| FR-CHG-03 | Must | SPEC-CHG-05 | specified |
+| FR-CHG-03 | Must | SPEC-CHG-05 | specified; Accept and Discard per file built in v0.5.0 (#233; `tests/unit/review-discard.test.ts`, `tests/webview/changes.test.tsx`, the `changes` E2E fixture); Discard all and the result summary follow with #235 |
 | FR-CHG-04 | Must | SPEC-CHG-07 | specified; Revert to before this message built in v0.5.0 (#230) |
 | FR-CHG-05 | Must | SPEC-CHG-07 | specified; Undo revert built in v0.5.0 (#230) |
 | FR-CHG-06 | Must | SPEC-CHG-08 | specified; built in v0.5.0 (#231): VS Code reloads documents without unsaved changes, the guard leaves them alone |
@@ -120,10 +120,10 @@ Status: "specified" = covered by spec items with acceptance criteria; "extension
 | FR-CHG-21 | Must | SPEC-CHG-09, SPEC-PERM-06 | specified |
 | FR-CHG-13 | Should | - | extension point (changes-review) |
 | FR-CHG-14 | Should | - | extension point (changes-review) |
-| FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified |
+| FR-CHG-15 | Must | SPEC-CHG-05 (FR-CHG-15.2), SPEC-CHG-09 (FR-CHG-15.1) | specified; FR-CHG-15.2 built in v0.5.0 (#233): the file restored, one synthetic note per burst (`tests/unit/review-discard.test.ts`, the Integration check of Ctrl+Z and Undo, the Contract check of the note in the next request); FR-CHG-15.1 follows with "per change" in v0.7.0 |
 | FR-CHG-16 | Must | SPEC-CHG-06 | specified |
 | FR-CHG-17 | Must | SPEC-CHG-11 (FR-CHG-17.1), SPEC-CHG-11 (FR-CHG-17.2), SPEC-CHG-11 (FR-CHG-17.3) | specified; the review mode in v0.5.0 (#229) |
-| FR-CHG-18 | Must | SPEC-CHG-02 | specified; kinds, sizes and `opencode.diff.maxTextSizeKB` in the review manager built in v0.5.0 (#227), the rows and the sizes of binary files (`workspace.fs.stat`) in the lists (#228) |
+| FR-CHG-18 | Must | SPEC-CHG-02 | specified; kinds, sizes and `opencode.diff.maxTextSizeKB` in the review manager built in v0.5.0 (#227), the rows and the sizes of binary files (`workspace.fs.stat`) in the lists (#228); Discard where the patch holds the "before" content, else "Use Revert to before this message" (decision 10 of #16, #233) |
 | FR-CHG-19 | Must | SPEC-CHG-07 | specified; the pre-checks of Revert and Undo revert built in v0.5.0 (#230) |
 | FR-CHG-20 | Must | SPEC-CHG-07 | specified; revert actions inert while the session or a subagent works, built in v0.5.0 (#230) |
 | FR-PERM-01 | Must | SPEC-PERM-02 (FR-PERM-01.1), SPEC-PERM-02 (FR-PERM-01.2) | specified |

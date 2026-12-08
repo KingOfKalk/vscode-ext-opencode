@@ -4,7 +4,8 @@
 // the mock (decision 7 of #14): the .vsix has no test API. One check calls a module of the
 // extension's source directly, bundled into the suite: the revert of open editors (SPEC-CHG-08),
 // whose safety depends on the real VS Code; so does one of Open diff and Open all (SPEC-CHG-04),
-// whose "before" side the installed extension serves. The driver runs it; run.mjs bundles
+// whose "before" side the installed extension serves; and one of Discard and its undo (SPEC-CHG-05),
+// which writes and deletes files through the real VS Code. The driver runs it; run.mjs bundles
 // both into the run directory. Phase 1 is a session; phase 2 starts VS Code again on the same
 // profile: the chat editors come back, the session that worked is interrupted (SPEC-INST-07, -09).
 // Each phase ends by quitting VS Code.
@@ -22,8 +23,11 @@ import { dirname, join, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { COMMANDS, EXTENSION_ID, VIEW_TYPES, VIEWS } from '../../src/ids';
 import { BEFORE_SCHEME, DiffOpener } from '../../src/review/documents';
+import { ReviewActions } from '../../src/review/discard';
+import { discardFiles } from '../../src/review/discardHost';
 import { workspaceFiles } from '../../src/review/files';
 import type { Change } from '../../src/review/manager';
+import type { FileDiff } from '../../src/store/model';
 import { vscodeOpenEditorsHost } from '../../src/review/openEditorsHost';
 import type { CheckResult } from '../smoke/results.mjs';
 import {
@@ -338,9 +342,9 @@ async function filesUnderEditors(): Promise<void> {
   // AC-2: the warning for one file; the user's text stays, the disk has the agent's.
   await until('the warning came', () => ownLog().includes(warned(1)), 60);
   assert.equal(warnings(), before + 1, 'more than one warning');
-  assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the user’s text was not kept');
+  assert.equal(dirtyDoc.getText(), `${mine}${dirty.before}`, 'the userâs text was not kept');
   assert.ok(dirtyDoc.isDirty, `${dirty.name} lost its unsaved changes`);
-  assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agent’s text');
+  assert.equal(disk(dirty.name), dirty.after, 'the disk does not have the agentâs text');
   // Tidy up: the user's text goes (in the group that shows it), the editors close, the chat
   // editors stay as they were.
   await vscode.window.showTextDocument(dirtyDoc, { viewColumn: groupOf(dirtyDoc) });
@@ -498,7 +502,7 @@ async function nativeDiffEditor(): Promise<void> {
       (tab) =>
         tab.input instanceof vscode.TabInputTextDiff && tab.input.original.scheme === BEFORE_SCHEME,
     );
-  const title = 'diff-a.ts (before agent change) ↔ current';
+  const title = 'diff-a.ts (before agent change) â current';
   try {
     await within(30, 'Open diff', opener.openDiff('ses_int', 'msg_int', 'diff-a.ts'));
     await until(`the diff editor of diff-a.ts is open: ${describeTabs()}`, () =>
@@ -546,6 +550,195 @@ async function nativeDiffEditor(): Promise<void> {
   );
   assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
 }
+
+/**
+ * SPEC-CHG-05, FR-CHG-15.2 (issue 233): Discard on the real VS Code (discard.ts and discardHost.ts,
+ * called directly, with a stand-in review manager that lists 3 files). A modified file open in an
+ * editor gets its "before" side back on disk and in the editor; Ctrl+Z in it brings the agent's
+ * version back (AC-2). An added and a deleted file in one burst: the added one is deleted, the
+ * deleted one created again, one note names both; Undo of the message puts both back.
+ */
+async function discardAndUndo(): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  assert.ok(folder, 'no workspace folder');
+  const focused = vscode.window.tabGroups.activeTabGroup.viewColumn;
+  const path = (name: string) => join(folder.fsPath, name);
+  const disk = (name: string) => (existsSync(path(name)) ? readFileSync(path(name), 'utf8') : null);
+  const mod = {
+    name: 'discard-mod.ts',
+    before: 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n',
+    after: 'export const a = 1;\nexport const b = 20;\nexport const c = 3;\n',
+  };
+  const added = { name: 'discard-add.ts', after: 'export const added = 1;\n' };
+  const deleted = { name: 'discard-del.ts', before: 'export const deleted = 1;\n' };
+  const head = (name: string, lines: string[]) =>
+    `${[`diff --git a/${name} b/${name}`, ...lines].join('\n')}\n`;
+  const patches: Record<string, { change: Change; whole: FileDiff }> = {
+    [mod.name]: {
+      change: change(mod.name, 'modified', 1, 1),
+      whole: {
+        file: mod.name,
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: head(mod.name, [
+          `--- a/${mod.name}`,
+          `+++ b/${mod.name}`,
+          '@@ -1,3 +1,3 @@',
+          ' export const a = 1;',
+          '-export const b = 2;',
+          '+export const b = 20;',
+          ' export const c = 3;',
+        ]),
+      },
+    },
+    [added.name]: {
+      change: change(added.name, 'added', 1, 0),
+      whole: {
+        file: added.name,
+        status: 'added',
+        additions: 1,
+        deletions: 0,
+        patch: head(added.name, [
+          'new file mode 100644',
+          '--- /dev/null',
+          `+++ b/${added.name}`,
+          '@@ -0,0 +1 @@',
+          '+export const added = 1;',
+        ]),
+      },
+    },
+    [deleted.name]: {
+      change: change(deleted.name, 'deleted', 0, 1),
+      whole: {
+        file: deleted.name,
+        status: 'deleted',
+        additions: 0,
+        deletions: 1,
+        patch: head(deleted.name, [
+          'deleted file mode 100644',
+          `--- a/${deleted.name}`,
+          '+++ /dev/null',
+          '@@ -1 +0,0 @@',
+          '-export const deleted = 1;',
+        ]),
+      },
+    },
+  };
+  writeFileSync(path(mod.name), mod.after);
+  writeFileSync(path(added.name), added.after);
+  rmSync(path(deleted.name), { force: true });
+  const notes: string[] = [];
+  const warned: string[] = [];
+  const messages: { text: string; answer: (chosen: string | undefined) => void }[] = [];
+  const files = workspaceFiles();
+  const actions = new ReviewActions({
+    source: {
+      patches: (_sessionID, _turn, name) => {
+        const listed = patches[name];
+        return Promise.resolve(listed ? { ...listed, final: true } : undefined);
+      },
+      setStates: () => Promise.resolve(),
+      stateOf: () => 'unreviewed',
+      running: () => false,
+    },
+    store: { session: () => ({ directory: folder.fsPath }), treeBusy: () => false },
+    client: () => ({
+      synthetic: (_sessionID, body) => {
+        notes.push(body.text);
+        return Promise.resolve();
+      },
+    }),
+    files: discardFiles({
+      root: () => Promise.resolve(folder.fsPath),
+      resolver: (root) => files.resolver(root),
+    }),
+    ui: {
+      confirm: () => Promise.resolve(false),
+      info: (text) =>
+        new Promise<string | undefined>((answer) => {
+          messages.push({ text, answer });
+        }),
+      warn: (text) => {
+        warned.push(text);
+      },
+    },
+    log: { info: () => undefined, debug: () => undefined, warn: () => undefined },
+    t: (text, ...args) =>
+      text.replace(/\{(\d+)\}/g, (_all, index: string) => String(args[Number(index)])),
+  });
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path(mod.name)));
+  try {
+    // A modified file, open in an editor: the "before" side back, then Ctrl+Z (AC-2).
+    await vscode.window.showTextDocument(document, { preview: false });
+    await within(30, 'Discard', actions.discard('ses_int', [{ turn: 'msg_int', path: mod.name }]));
+    assert.deepEqual(warned, [], 'Discard warned');
+    assert.equal(disk(mod.name), mod.before, 'the disk does not have the content before the change');
+    await until(
+      'the editor shows the content before the change',
+      () => document.getText() === mod.before,
+    );
+    assert.ok(!document.isDirty, 'Discard left unsaved changes');
+    assert.equal(notes.length, 1, 'not one note');
+    assert.equal(
+      messages[0]?.text,
+      `Discarded the changes to ${mod.name}. Undo, or Ctrl+Z in its editor, puts them back.`,
+    );
+    await vscode.window.showTextDocument(document, { preview: false });
+    await execute('undo');
+    await until('Ctrl+Z brought the agentâs version back', () => document.getText() === mod.after);
+    // An added and a deleted file in one burst, then Undo of its message.
+    await within(
+      30,
+      'Discard of 2 files',
+      actions.discard('ses_int', [
+        { turn: 'msg_int', path: added.name },
+        { turn: 'msg_int', path: deleted.name },
+      ]),
+    );
+    assert.deepEqual(warned, [], 'Discard of 2 files warned');
+    assert.equal(disk(added.name), null, 'the added file is still there');
+    assert.equal(disk(deleted.name), deleted.before, 'the deleted file was not created again');
+    assert.equal(notes.length, 2, 'not one note for the burst');
+    const note = notes[1] ?? '';
+    assert.ok(
+      note.includes(JSON.stringify(added.name)) && note.includes(JSON.stringify(deleted.name)),
+      `the note does not name both files: ${note}`,
+    );
+    assert.equal(messages[1]?.text, 'Discarded the changes to 2 files. Undo puts them back.');
+    messages[1]?.answer('Undo');
+    await until(
+      'Undo put both files back',
+      () => disk(added.name) === added.after && disk(deleted.name) === null,
+    );
+    assert.deepEqual(warned, [], 'Undo warned');
+    assert.equal(notes.length, 2, 'Undo sent a note');
+  } finally {
+    for (const message of messages) message.answer(undefined);
+    await vscode.window.showTextDocument(document, { viewColumn: groupOf(document) });
+    await execute('workbench.action.files.revert');
+    await until(`${mod.name} is reverted`, () => !document.isDirty);
+    await within(30, 'closing the text editors', vscode.window.tabGroups.close(textTabs()));
+    for (const name of [mod.name, added.name, deleted.name]) rmSync(path(name), { force: true });
+  }
+  await until(`no text editor is open: ${describeTabs()}`, () => textTabs().length === 0);
+  await execute(
+    focused === vscode.ViewColumn.One
+      ? 'workbench.action.focusFirstEditorGroup'
+      : 'workbench.action.focusSecondEditorGroup',
+  );
+  assert.equal(chatTabs().length, 2, `the chat editors changed: ${describeTabs()}`);
+}
+
+/** A change of the stand-in review manager of Discard. */
+const change = (path: string, kind: Change['kind'], added: number, removed: number): Change => ({
+  path,
+  kind,
+  added,
+  removed,
+  binary: false,
+  truncated: false,
+});
 
 /** The chat editors per group, in the order of the groups: `[2, 1]` is 2, then 1. */
 const perGroup = () => {
@@ -638,12 +831,16 @@ const CHECKS: Record<string, Check[]> = {
       filesUnderEditors,
     ],
     [
-      'Use agent’s version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
+      'Use agentâs version reverts its document only, not the active one of another group (SPEC-CHG-08, review 1 of #246)',
       revertHitsOnlyItsDocument,
     ],
     [
       'Open diff shows a workspace file against its "before" side, refuses a link out, Open all opens 4 files (SPEC-CHG-04)',
       nativeDiffEditor,
+    ],
+    [
+      'Discard restores a modified file and Ctrl+Z brings the agent’s version back; an added and a deleted file in one burst, then Undo (SPEC-CHG-05 AC-2)',
+      discardAndUndo,
     ],
     ['no terminal is created (SPEC-CHAT-01 AC-3)', noTerminal],
     [
