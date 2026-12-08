@@ -221,6 +221,33 @@ export const IMAGES: Shot[] = [
     ],
   },
   {
+    name: 'tool-diffs',
+    state:
+      'an edit open on its diff and a write with its link; the other calls, the list of changed files and the input panels left out of the picture',
+    steps: states.TOOL_DIFFS,
+    scope: 'chat.assistant-message',
+    height: 1200,
+    css: states.TOOL_DIFFS_ONLY,
+  },
+  {
+    name: 'tool-diffs-files',
+    state:
+      'a patch of three files open, its second row open on its diff; the other calls, the list of changed files and the input panels left out of the picture',
+    steps: states.TOOL_DIFFS_FILES,
+    scope: 'chat.assistant-message',
+    height: 1200,
+    css: states.TOOL_DIFFS_FILES_ONLY,
+  },
+  {
+    name: 'tool-diffs-many',
+    state:
+      'a patch of 55 files open: the first 4 rows, Show all and the note of the 4 files not listed; rows 5 to 50 and the other calls left out of the picture',
+    steps: states.TOOL_DIFFS_MANY,
+    scope: 'chat.assistant-message',
+    height: 800,
+    css: states.TOOL_DIFFS_MANY_ONLY,
+  },
+  {
     name: 'changes-notes',
     state:
       'a block reading, one whose read failed, the note without snapshots, a block a staged revert took back',

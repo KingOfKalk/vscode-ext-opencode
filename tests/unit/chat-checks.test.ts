@@ -1533,3 +1533,68 @@ describe('Open diff and Open all (SPEC-CHG-04, #232): a change the manager lists
     ).toEqual({ ok: false, reason: 'unknown-change' });
   });
 });
+
+describe('diffQuery of a tool call (decision 8 of #16, #234)', () => {
+  const query = (call: unknown, extra: Record<string, unknown> = {}) => ({
+    type: 'diffQuery',
+    sessionID: 'ses_a',
+    turn: 'msg_1',
+    path: 'call_1/0',
+    view: 'compact',
+    seq: 4,
+    call,
+    ...extra,
+  });
+  const call = { messageID: 'msg_1', callID: 'call_1', index: 0 };
+
+  it('takes a call without asking the review manager, and copies only its three fields', () => {
+    for (const index of [0, 1, 999, 1_000_000]) {
+      expect(
+        checkWebviewMessage(query({ ...call, index, extra: 'dropped' }), sender),
+        String(index),
+      ).toEqual({
+        ok: true,
+        message: {
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_1',
+          path: 'call_1/0',
+          view: 'compact',
+          seq: 4,
+          call: { messageID: 'msg_1', callID: 'call_1', index },
+        },
+      });
+    }
+  });
+
+  it('refuses a call of the wrong shape: no IDs, huge IDs, an index that is no count', () => {
+    for (const bad of [
+      null,
+      'call_1',
+      [],
+      {},
+      { ...call, messageID: '' },
+      { ...call, callID: 7 },
+      { ...call, callID: 'x'.repeat(257) },
+      { ...call, index: -1 },
+      { ...call, index: 1.5 },
+      { ...call, index: '0' },
+      { ...call, index: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(checkWebviewMessage(query(bad), sender), JSON.stringify(bad)).toEqual({
+        ok: false,
+        reason: 'shape',
+      });
+    }
+  });
+
+  it('refuses another session and an unknown one', () => {
+    expect(checkWebviewMessage(query(call, { sessionID: 'ses_b' }), sender)).toEqual({
+      ok: false,
+      reason: 'wrong-session',
+    });
+    expect(
+      checkWebviewMessage(query(call, { sessionID: 'ses_z' }), { ...sender, sessionID: 'ses_z' }),
+    ).toEqual({ ok: false, reason: 'unknown-session' });
+  });
+});

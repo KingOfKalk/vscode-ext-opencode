@@ -13,6 +13,7 @@ import {
   type ChatStrings,
   type DiffView,
   type RevertStrings,
+  type ToolDiffCall,
   type ViewMessage,
   type ViewPart,
   type ViewSubagentStatus,
@@ -30,6 +31,7 @@ import { FILE_OF, Gap, Markdown, type MarkdownContext } from './markdown';
 import { type AnswerStatus, AnswerFooter, RowMeta, Stamp, stampDate, stampText } from './metrics';
 import * as fmt from './format';
 import { type DiffEntry, format } from './state';
+import { lineCounts, ToolDiffs } from './toolDiffs';
 
 /** SPEC-CHAT-04: the output of a tool call is cut after this many lines, with "Show all". */
 export const OUTPUT_LINES = 200;
@@ -75,7 +77,13 @@ export interface PartsContext {
    * Asks the host for the diff of a change on screen, if the newest query of it is not for this
    * `print` (its kind and counts) already; without it no row opens a diff.
    */
-  askDiff?: (turn: string, path: string, view: DiffView, print: string) => void;
+  askDiff?: (
+    turn: string,
+    path: string,
+    view: DiffView,
+    print: string,
+    call?: ToolDiffCall,
+  ) => void;
   /** A diff panel shows a diff: it is not evicted while it does (`ChatState.showDiff`, issue 249). */
   showDiff?: (turn: string, path: string, view: DiffView) => void;
   /** A diff left the screen: its patch goes (`ChatState.dropDiff`). */
@@ -291,10 +299,19 @@ function ToolBlock({
   const status =
     subagent === undefined ? strings.toolStatus[part.status] : strings.subagentStatus[subagent];
   const stamp = stampText(part.at, context.language, strings);
+  // SPEC-CHAT-04, decision 8 of issue 16 (issue 234): the lines an `edit` or `patch` call changed ("+3 -1"),
+  // and the link of a call without a diff of its own to the answer's list of changed files.
+  const changes = context.strings.changes;
+  const counts =
+    part.changed !== undefined && changes !== undefined
+      ? lineCounts(part.changed.added, part.changed.removed, changes, context.language)
+      : undefined;
+  const reveal = part.reveal === true && changes !== undefined;
   // "read src/a.ts, Done, 0.1 s, 09:41 AM": what the block shows, as one name (SPEC-PLAT-03); the
   // date of a time that is not today follows it.
   const label = [
     part.target === undefined ? part.name : `${part.name} ${part.target}`,
+    counts?.shown.join(' '),
     status,
     duration,
     stamp,
@@ -319,6 +336,12 @@ function ToolBlock({
       )}
       {/* One format at the right end (issue 203): status · duration · time, the time last. */}
       <RowMeta>
+        {counts !== undefined && (
+          <span {...elementProps('chat.tool-lines')} class="oc-tool-lines" aria-hidden="true">
+            <span {...elementProps('chat.tool-added')}>{counts.shown[0]}</span>{' '}
+            <span {...elementProps('chat.tool-removed')}>{counts.shown[1]}</span>
+          </span>
+        )}
         <span
           {...elementProps(
             'chat.tool-status',
@@ -350,23 +373,38 @@ function ToolBlock({
       data-block={block}
     >
       <StepDot state={subagent === undefined ? TOOL_DOTS[part.status] : SUBAGENT_DOTS[subagent]} />
-      {file === undefined ? (
+      {file === undefined && !reveal ? (
         toggle
       ) : (
         <div {...elementProps('chat.tool-row')} class="oc-tool-row">
           {toggle}
-          <a
-            {...elementProps('chat.tool-file-link')}
-            class="oc-icon-button oc-tool-file-link"
-            href="#"
-            aria-label={format(strings.openFile, file)}
-            title={format(strings.openFile, file)}
-            ref={(element) => {
-              if (element) FILE_OF.set(element, file);
-            }}
-          >
-            <Codicon id="chat.tool-file-icon" name="go-to-file" />
-          </a>
+          {reveal && changes !== undefined && (
+            <button
+              {...elementProps('chat.tool-reveal')}
+              class="oc-icon-button oc-tool-file-link"
+              type="button"
+              aria-label={changes.showInChanges}
+              title={changes.showInChanges}
+              data-block={block}
+              onClick={() => context.command(WEBVIEW_ACTIONS.revealChange, { block })}
+            >
+              <Codicon id="chat.tool-reveal-icon" name="list-flat" />
+            </button>
+          )}
+          {file !== undefined && (
+            <a
+              {...elementProps('chat.tool-file-link')}
+              class="oc-icon-button oc-tool-file-link"
+              href="#"
+              aria-label={format(strings.openFile, file)}
+              title={format(strings.openFile, file)}
+              ref={(element) => {
+                if (element) FILE_OF.set(element, file);
+              }}
+            >
+              <Codicon id="chat.tool-file-icon" name="go-to-file" />
+            </a>
+          )}
         </div>
       )}
       {part.permissionNote !== undefined && (
@@ -388,6 +426,7 @@ function ToolBlock({
       {part.questions !== undefined && (
         <QuestionList questions={part.questions} more={part.moreQuestions} strings={strings} />
       )}
+      {open && <ToolDiffs part={part} messageID={messageID} context={context} />}
       {open && (
         <div {...elementProps('chat.tool-details')} class="oc-tool-details" id={domId(block)}>
           <p {...elementProps('chat.tool-input-label')} class="oc-detail-label">

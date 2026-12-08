@@ -23,6 +23,7 @@ import {
   type SavedState,
   type ScrollAnchor,
   type ThemeKind,
+  type ToolDiffCall,
   type ViewAgentList,
   type ViewConnection,
   type ViewHistory,
@@ -518,13 +519,16 @@ export class ChatState {
 
   /**
    * The `diffQuery` to post for a change on screen (SPEC-CHG-03, issue 228), or undefined if its newest
-   * query is for the change as it is (`print`: its kind and counts) already.
+   * query is for the change as it is (`print`: its kind and counts) already. A `call` (issue 234)
+   * asks for the diff of a file of a tool call: `turn` and `path` are then only the key of the
+   * answer, which the host echoes.
    */
   diffQuery(
     turn: string,
     path: string,
     view: DiffView,
     print: string,
+    call?: ToolDiffCall,
   ): DiffQueryMessage | undefined {
     const sessionID = this.sessionID.peek();
     if (sessionID === undefined) return undefined;
@@ -544,7 +548,9 @@ export class ChatState {
       diffs.delete(old);
     }
     this.diffs.value = diffs;
-    return { type: 'diffQuery', sessionID, turn, path, view, seq };
+    return call === undefined
+      ? { type: 'diffQuery', sessionID, turn, path, view, seq }
+      : { type: 'diffQuery', sessionID, turn, path, view, seq, call };
   }
 
   /** A diff panel shows the diff (it mounted, or switched view): its entry stays until it goes. */

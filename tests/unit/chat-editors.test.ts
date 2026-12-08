@@ -38,6 +38,7 @@ import {
   SHOWN_CHANGES,
   type ResultMessage,
   type ViewChange,
+  type ViewTool,
   type ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { COMMANDS } from '../../src/ids';
@@ -5654,6 +5655,237 @@ describe('ChatEditors', () => {
         { type: 'run', protocol: PROTOCOL, action: 'toggleWhole', block: 'msg_3/change/src/a.ts' },
         { type: 'run', protocol: PROTOCOL, action: 'toggleWhole' },
       ]);
+    });
+
+    describe('the diffs in tool rows (decision 8 of #16, #234)', () => {
+      const patch = (file: string) =>
+        `Index: ${file}\n${'='.repeat(67)}\n--- ${file}\n+++ ${file}\n@@ -1,1 +1,1 @@\n-a\n+b\n`;
+      /** msg_3 answers msg_1 with an edit of 2 files (patch), a write, and an edit without a diff. */
+      const tools = (): Json[] => [
+        {
+          type: 'tool',
+          id: 'call_p',
+          name: 'patch',
+          state: {
+            status: 'completed',
+            input: { patchText: '*** Begin Patch' },
+            metadata: {
+              truncated: false,
+              files: [
+                {
+                  file: 'src/a.ts',
+                  status: 'modified',
+                  additions: 1,
+                  deletions: 1,
+                  patch: patch('/work/src/a.ts'),
+                },
+                {
+                  file: 'src/b.ts',
+                  status: 'added',
+                  additions: 1,
+                  deletions: 0,
+                  patch: patch('/work/src/b.ts'),
+                },
+              ],
+            },
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_w',
+          name: 'write',
+          state: {
+            status: 'completed',
+            input: { path: 'src/a.ts' },
+            metadata: { truncated: false },
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_x',
+          name: 'edit',
+          state: { status: 'completed', input: { path: '/work/other.ts' } },
+        },
+      ];
+      beforeEach(() => {
+        store.applyHistory(
+          'ses_a',
+          [
+            { id: 'msg_7', type: 'idle', time: { created: 9 } },
+            {
+              id: 'msg_3',
+              type: 'assistant',
+              content: tools(),
+              time: { created: 4, completed: 5 },
+            },
+            { id: 'msg_1', type: 'user', text: 'go', time: { created: 1 } },
+          ],
+          [],
+        );
+        panel().receive({ type: 'ready' });
+      });
+      const query = (call: object | undefined, seq: number, extra: object = {}) =>
+        panel().receive({
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_3',
+          path: 'call_p/0',
+          view: 'compact',
+          seq,
+          ...(call === undefined ? {} : { call }),
+          ...extra,
+        });
+
+      it('shows the files of the patch call in its view, relative to the session folder, and the links of the others', () => {
+        const parts = viewed('msg_3')?.parts as ViewTool[];
+        expect(parts[0]?.files).toEqual([
+          { path: 'src/a.ts', kind: 'modified', added: 1, removed: 1 },
+          { path: 'src/b.ts', kind: 'added', added: 1, removed: 0 },
+        ]);
+        expect(parts[0]?.changed).toEqual({ added: 2, removed: 1 });
+        expect(parts[1]?.reveal).toBe(true);
+        expect(parts[2]?.reveal).toBe(true);
+      });
+
+      it('answers a query of a call from the store, under its seq, and reads no review manager', async () => {
+        query({ messageID: 'msg_3', callID: 'call_p', index: 1 }, 5);
+        await settle();
+        expect(diff).not.toHaveBeenCalled();
+        expect(diffs()).toEqual([
+          {
+            type: 'diff',
+            protocol: PROTOCOL,
+            seq: 5,
+            turn: 'msg_3',
+            path: 'call_p/0',
+            view: 'compact',
+            patch: patch('/work/src/b.ts'),
+          },
+        ]);
+      });
+
+      it('answers an unknown message, call or index gone, and a path the webview names is never read', async () => {
+        query({ messageID: 'msg_3', callID: 'call_p', index: 2 }, 1);
+        query({ messageID: 'msg_3', callID: 'call_nope', index: 0 }, 2);
+        query({ messageID: 'msg_9', callID: 'call_p', index: 0 }, 3);
+        // A call without a diff of its own, a user message's ID, and a path as the call ID.
+        query({ messageID: 'msg_3', callID: 'call_w', index: 0 }, 4);
+        query({ messageID: 'msg_1', callID: 'call_p', index: 0 }, 5);
+        query({ messageID: 'msg_3', callID: '/etc/passwd', index: 0 }, 6, { path: '/etc/passwd' });
+        await settle();
+        expect(diff).not.toHaveBeenCalled();
+        expect(diffs().map(({ seq, reason }) => ({ seq, reason }))).toEqual(
+          [1, 2, 3, 4, 5, 6].map((seq) => ({ seq, reason: 'gone' })),
+        );
+      });
+
+      it('answers a query of a call also without the review manager', async () => {
+        editors.dispose();
+        editors = new ChatEditors({
+          extensionUri: new Uri(EXT) as never,
+          store,
+          connection,
+          logger: { debug, info: () => undefined, warn: () => undefined },
+          openers,
+          start,
+        });
+        await openers.open('ses_a');
+        const other = mock.panels.at(-1) as FakeWebviewPanel;
+        other.receive({ type: 'ready' });
+        other.receive({
+          type: 'diffQuery',
+          sessionID: 'ses_a',
+          turn: 'msg_3',
+          path: 'call_p/0',
+          view: 'compact',
+          seq: 1,
+          call: { messageID: 'msg_3', callID: 'call_p', index: 0 },
+        });
+        await settle();
+        expect(posted(other).filter((message) => message.type === 'diff')).toMatchObject([
+          { seq: 1, patch: patch('/work/src/a.ts') },
+        ]);
+      });
+
+      describe('Show in changed files (opencode.chat.revealChange)', () => {
+        const reveal = (block?: string) =>
+          mock.commands.get(COMMANDS.chatRevealChange)?.(
+            'ses_a',
+            block === undefined ? undefined : { block },
+          );
+        const results = () =>
+          posted(panel()).filter(
+            (message): message is ResultMessage =>
+              message.type === 'result' && message.action === 'revealChange',
+          );
+        const runs = () => posted(panel()).filter((message) => message.type === 'run');
+        beforeEach(() => {
+          lists.set('ses_a msg_1', turnOf([row('src/a.ts'), row('other.ts')]));
+          changed?.('ses_a', 'msg_1');
+          vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+        });
+
+        it('maps the call’s path to the row of the answer’s list and has the chat editor open it', async () => {
+          await reveal('msg_3/tool/call_w');
+          await reveal('msg_3/tool/call_x');
+          expect(runs()).toEqual([
+            {
+              type: 'run',
+              protocol: PROTOCOL,
+              action: 'revealChange',
+              block: 'msg_3/change/src/a.ts',
+            },
+            {
+              type: 'run',
+              protocol: PROTOCOL,
+              action: 'revealChange',
+              block: 'msg_3/change/other.ts',
+            },
+          ]);
+          expect(results()).toEqual([]);
+        });
+
+        it('without a block, the chat editor sends the focused tool call', async () => {
+          await reveal();
+          expect(runs()).toEqual([{ type: 'run', protocol: PROTOCOL, action: 'revealChange' }]);
+        });
+
+        it('says so when the list does not name the file, the call is not the store’s, or there is no list', async () => {
+          lists.set('ses_a msg_1', turnOf([row('unrelated.ts')]));
+          await reveal('msg_3/tool/call_w');
+          await reveal('msg_3/tool/call_nope');
+          await reveal('msg_9/tool/call_w');
+          // A block of the webview that is no tool block of the store, or names a path.
+          await reveal('msg_3/change/src/a.ts');
+          await reveal('/etc/passwd');
+          expect(runs()).toEqual([]);
+          expect(results().map(({ ok }) => ok)).toEqual([false, false, false, false, false]);
+          expect(results()[0]?.error).toBe(
+            'This call’s file is not in the changed files of its answer.',
+          );
+        });
+
+        it('a file past the first 50 rows of the list is revealed too', async () => {
+          lists.set(
+            'ses_a msg_1',
+            turnOf([
+              ...Array.from({ length: 60 }, (_, index) => row(`a${String(index)}.ts`)),
+              row('src/a.ts'),
+            ]),
+          );
+          changed?.('ses_a', 'msg_1');
+          vi.advanceTimersByTime(PATCH_INTERVAL_MS);
+          await reveal('msg_3/tool/call_w');
+          expect(runs()).toEqual([
+            {
+              type: 'run',
+              protocol: PROTOCOL,
+              action: 'revealChange',
+              block: 'msg_3/change/src/a.ts',
+            },
+          ]);
+        });
+      });
     });
 
     it('without the review manager no message has changes and a diffQuery is dropped', async () => {

@@ -18,6 +18,7 @@ import type {
   ViewSession,
   ViewSlashCommand,
   ViewTool,
+  ViewToolFile,
   ViewTurnChanges,
 } from '../../src/chat/protocol';
 import { MAX_CONTEXT_ITEMS, MAX_PROMPT_LENGTH, PROTOCOL } from '../../src/chat/protocol';
@@ -3656,6 +3657,178 @@ const changes: Fixture = {
     },
   ],
 };
+
+/** A file of an `edit` or `patch` call (decision 8 of #16, #234). */
+const toolFile = (path: string, extra: Partial<ViewToolFile> = {}): ViewToolFile => ({
+  path,
+  kind: 'modified',
+  added: 3,
+  removed: 1,
+  ...extra,
+});
+
+/**
+ * A turn with an edit of one file, a patch of three, a patch of `many` files and a write (#234):
+ * each call is msg_t2's, answered by `toolDiff(seq, call, index)`.
+ */
+export const toolTurn = (many = 0, more = 0): ViewMessage[] => [
+  user('msg_t1', 'Edit the build.'),
+  {
+    id: 'msg_t2',
+    role: 'assistant',
+    parts: [
+      tool({
+        id: 'call_edit',
+        name: 'edit',
+        status: 'completed',
+        icon: 'edit',
+        target: 'src/build/config.ts',
+        files: [toolFile('src/build/config.ts')],
+        changed: { added: 3, removed: 1 },
+        duration: 15,
+      }),
+      tool({
+        id: 'call_patch',
+        name: 'patch',
+        status: 'completed',
+        icon: 'diff',
+        target: 'src/build/config.ts and 2 more',
+        files: [
+          toolFile('src/build/config.ts'),
+          toolFile('src/build/new-step.ts', { kind: 'added', added: 24, removed: 0 }),
+          toolFile('src/old.ts', { kind: 'deleted', added: 0, removed: 40 }),
+        ],
+        changed: { added: 27, removed: 41 },
+        duration: 22,
+      }),
+      ...(many > 0
+        ? [
+            tool({
+              id: 'call_many',
+              name: 'patch',
+              status: 'completed',
+              icon: 'diff',
+              target: `packages/a/file-0.ts and ${String(many - 1)} more`,
+              files: Array.from({ length: many }, (_, index) =>
+                toolFile(
+                  `${'packages/very-long-package-name/src/'.repeat(4)}file-${String(index)}.ts`,
+                ),
+              ),
+              changed: { added: 3 * many, removed: many },
+              ...(more > 0 ? { moreFiles: more } : {}),
+            }),
+          ]
+        : []),
+      tool({
+        id: 'call_write',
+        name: 'write',
+        status: 'completed',
+        icon: 'new-file',
+        target: 'src/build/new-step.ts',
+        reveal: true,
+        duration: 9,
+      }),
+    ],
+    changes: {
+      turn: 'msg_t1',
+      state: 'ready',
+      files: [
+        changedFile('src/build/config.ts'),
+        changedFile('src/build/new-step.ts', { kind: 'added' }),
+      ],
+    },
+  },
+];
+
+/** The answer of the host to the diff query `seq` of file `index` of the call `callID`. */
+export const toolDiff = (
+  seq: number,
+  callID: string,
+  index: number,
+  patch = CONFIG_DIFF,
+): HostMessage => ({
+  type: 'diff',
+  protocol: PROTOCOL,
+  seq,
+  turn: 'msg_t2',
+  path: `${callID}/${String(index)}`,
+  view: 'compact',
+  patch,
+});
+
+/** Opens or closes a block by its key: what a click does through the host (`opencode.chat.toggleBlock`). */
+export async function toggleBlockOf(page: Page, block: string): Promise<void> {
+  await hostSends(page, { type: 'run', protocol: PROTOCOL, action: 'toggleBlock', block });
+}
+
+/**
+ * The diffs in the rows of edit and patch calls and the link of a write (decision 8 of #16, #234):
+ * the counts in the row, an edit's diff open at once, a patch's rows closed until opened, 1,000
+ * files with Show all and the link of "Show in changed files" that opens the file's row.
+ */
+const toolDiffs: Fixture = {
+  name: 'tool-diffs',
+  steps: [
+    {
+      label: 'an edit, a patch of three files and a write: the lines changed in the rows, the link',
+      message: init({ messages: toolTurn() }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.tool-lines"]')).toHaveCount(2);
+        await expect(page.locator('[data-oc-id="chat.tool-reveal"]')).toHaveCount(1);
+      },
+    },
+    {
+      label: 'the edit opened: its one file open on its diff, on its way',
+      act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_edit'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveAttribute(
+          'data-oc-state',
+          'reading',
+        );
+      },
+    },
+    {
+      label: 'the diff of the edit came: the compact diff, no bar',
+      message: toolDiff(0, 'call_edit', 0),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveAttribute(
+          'data-oc-state',
+          'compact',
+        );
+        await expect(page.locator('[data-oc-id="chat.diff-bar"]')).toHaveCount(0);
+      },
+    },
+    {
+      label: 'the patch opened: three closed rows, added and deleted among them',
+      act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_patch'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.tool-diff-file"]')).toHaveCount(4);
+      },
+    },
+    {
+      label: 'a row of the patch opened: its diff on its way, then there',
+      act: (page) => toggleBlockOf(page, 'msg_t2/toolfile/call_patch/1'),
+    },
+    {
+      label: 'its diff came',
+      message: toolDiff(1, 'call_patch', 1),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.diff"]')).toHaveCount(2);
+      },
+    },
+    {
+      label: 'a patch of 1,000 files among the calls',
+      message: init({ messages: toolTurn(1000) }),
+    },
+    {
+      label: 'that patch opened: 50 rows, Show all, the paths cut in their folder',
+      act: (page) => toggleBlockOf(page, 'msg_t2/tool/call_many'),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.tool-diffs-show-all"]')).toBeVisible();
+      },
+    },
+  ],
+};
 export const FIXTURES: Fixture[] = [
   turn,
   filePaths,
@@ -3683,4 +3856,5 @@ export const FIXTURES: Fixture[] = [
   toolbarDe,
   modelList,
   changes,
+  toolDiffs,
 ];

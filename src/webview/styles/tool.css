@@ -188,3 +188,24 @@
   padding: var(--oc-box-padding);
   border-radius: var(--oc-radius);
 }
+
+/*
+ * An `edit` or `patch` call (SPEC-CHAT-04, decision 8 of #16, issue 234): the lines it changed at
+ * the end of its row, and, expanded, its files below the row like the changed files under an answer
+ * (diff.css; a file's diff is the same box). A note or "Show all" under them is one unit lower.
+ */
+.oc-tool-lines {
+  font-size: var(--oc-font-size-small);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.oc-tool > .oc-tool-diffs {
+  min-width: 0;
+  margin-top: var(--oc-inner-gap);
+
+  & > .oc-note,
+  & > .oc-link-button {
+    margin-top: var(--oc-inner-gap);
+  }
+}
