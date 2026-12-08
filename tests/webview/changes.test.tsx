@@ -222,7 +222,7 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
     it('a file past the size limit says so, with its size, and opens no diff', async () => {
       await show(MESSAGES(turn([row('big.json', { size: 900 * 1024, tooLarge: true })])));
       expect(byID('chat.change-spoken')[0]?.textContent).toBe(
-        'big.json, modified, too large for a diff, 900.0 KB, 1 lines added, 1 removed, Not reviewed',
+        'big.json, modified, too large for a diff, 900.0 KB, 1 line added, 1 removed, Not reviewed',
       );
     });
 
@@ -244,7 +244,7 @@ describe('the changed files under an answer (SPEC-CHG-02, #228)', () => {
       expect(name?.textContent).not.toContain('‮');
       expect(
         toggle(
-          'src/\\u{202E}gpj.exe<img src=x onerror=alert(1)>.ts, modified, 1 lines added, 1 removed, Not reviewed',
+          'src/\\u{202E}gpj.exe<img src=x onerror=alert(1)>.ts, modified, 1 line added, 1 removed, Not reviewed',
         ),
       ).toBeDefined();
     });

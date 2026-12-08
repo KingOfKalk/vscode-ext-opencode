@@ -31,6 +31,7 @@ import {
   type ViewSlashCommand,
 } from '../chat/protocol';
 import { splitSlash } from '../chat/slashText';
+import { plural } from '../plural';
 import { type FormDraft, restoredDraft } from './formModel';
 import {
   contextItemOf,
@@ -653,7 +654,7 @@ export class ChatState {
           const strings = this.strings.peek()?.context;
           if (dropped > 0 && strings) {
             this.actionError.value = format(
-              strings.tooMany,
+              plural(dropped, strings.tooMany, this.language.peek()),
               MAX_CONTEXT_ITEMS.toLocaleString(this.language.peek()),
               dropped.toLocaleString(this.language.peek()),
             );

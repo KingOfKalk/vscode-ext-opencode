@@ -7,6 +7,7 @@ Guidance for any coding agent working in this repository. [CONTRIBUTING.md](CONT
 - Keep changes minimal and focused. Follow the code that is already there.
 - Never commit secrets or build output (`dist/`, `*.vsix`, `node_modules/`). "No generated files" means build output: the API types in `src/api/schema.d.ts` are generated and committed (see `npm run api-types` below).
 - German texts address the user formally ("Sie"), as VS Code does.
+- A text that names a count (files, lines, messages, ...) has a singular and a plural form, never "1 lines": use `plural()` of `src/plural.ts` in the host and `counted()` of `src/webview/state.ts` for `ChatStrings` pairs (SPEC-PLAT-01). `tests/unit/l10n.test.ts` fails for a new `{0} ...s` text that skips it.
 - UI elements have stable IDs, cataloged in [`docs/ui-elements.md`](docs/ui-elements.md): a new webview element gets a `data-oc-id` through `elementProps` and a catalog row; CSS classes are for styling only (`oc-` prefix), never for state or tests.
 - No AI attribution in commits, pull requests, issues, code or docs. No `Co-Authored-By`.
 - Commits and PR titles are Conventional Commits; the type drives the release version.

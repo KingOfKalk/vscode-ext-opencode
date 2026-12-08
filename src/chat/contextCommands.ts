@@ -26,6 +26,7 @@ import {
   TextTooLargeError,
 } from './context';
 import { FileResolver, ignoreCheckPaths, type IgnoreStatus, isInside } from './files';
+import { plural } from '../plural';
 import { type ContextItem, MAX_CONTEXT_ITEMS } from './protocol';
 
 const t = vscode.l10n.t;
@@ -598,10 +599,21 @@ async function deliver(
   }
   if (cut > 0) {
     void vscode.window.showWarningMessage(
-      t(
-        'At most {0} context items go with one message; {1} were not added.',
-        MAX_CONTEXT_ITEMS.toLocaleString(),
-        cut.toLocaleString(),
+      plural(
+        cut,
+        {
+          one: t(
+            'At most {0} context items go with one message; {1} was not added.',
+            MAX_CONTEXT_ITEMS.toLocaleString(),
+            cut.toLocaleString(),
+          ),
+          other: t(
+            'At most {0} context items go with one message; {1} were not added.',
+            MAX_CONTEXT_ITEMS.toLocaleString(),
+            cut.toLocaleString(),
+          ),
+        },
+        vscode.env.language,
       ),
     );
   }

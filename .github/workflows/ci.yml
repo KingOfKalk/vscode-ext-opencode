@@ -544,11 +544,18 @@ jobs:
   # It also draws the labelled UI screenshots of docs/ui/ again and fails if their manifest differs from
   # the committed one (issue #110; no pixels).
   # Builds the webview itself (a second, fast esbuild run) instead of unpacking the .vsix of Build.
+  # Runs in the Playwright image of the @playwright/test version: Chromium and its system libraries
+  # are already in it, so there is no apt run and no browser download (the install took 5 to 7 minutes
+  # on a slow mirror). The tag must match package-lock.json; the step "Resolve the Playwright version"
+  # fails with a clear message if it does not. Dependabot does not read a workflow `container:`, so a
+  # @playwright/test bump PR fails there until the tag and digest are raised by hand.
   e2e:
     name: E2E
     needs: build
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     permissions:
       contents: read
     steps:
@@ -568,19 +575,21 @@ jobs:
         id: playwright
         run: |
           version="$(node -p "require('@playwright/test/package.json').version")"
+          # The job context does not hold the container image, so read it from this file.
+          image="$(grep -m1 -o 'mcr.microsoft.com/playwright:v[0-9.]*-noble' .github/workflows/ci.yml)"
+          tag="${image#*:v}"
+          tag="${tag%%-*}"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::The E2E container image has Playwright $tag but package-lock.json has $version. Change the image tag and digest of the E2E job in .github/workflows/ci.yml to v$version-noble."
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # This job owns the key: it saves the browsers on a miss. Playwright downloads them for its own
-      # version (the key), so a new version is a new key.
-      - name: Cache Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ steps.playwright.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
-      # Explicit, so `npm ci --ignore-scripts` stays. --with-deps also installs the system libraries
-      # (apt), which the cache does not hold; the download is skipped when the cache has Chromium.
+      # The image holds Chromium for this exact version (PLAYWRIGHT_BROWSERS_PATH), so this finds it
+      # and downloads nothing; the step timeout turns a surprise download into a quick failure.
       - name: Install Chromium
         id: browser
-        run: npx playwright install --with-deps chromium 2>&1 | tee "$RUNNER_TEMP/logs/browser.log"
+        timeout-minutes: 5
+        run: npx playwright install chromium 2>&1 | tee "$RUNNER_TEMP/logs/browser.log"
       # No Chromium sandbox: the runner image restricts unprivileged user namespaces, which it needs
       # (as the Smoke job runs VS Code with --no-sandbox). The page is the harness with fixtures, no
       # untrusted content.

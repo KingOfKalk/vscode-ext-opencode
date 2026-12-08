@@ -43,6 +43,7 @@ import { elementProps } from './elements';
 import { type ListMove, moved } from './input/keys';
 import { Listbox } from './listbox';
 import { filterModels, isCurrent, type ModelEntry, modelKey } from './models';
+import { counted } from './format';
 import { type ChatState, format, type WebviewApi } from './state';
 
 export { agentLabel };
@@ -212,7 +213,7 @@ export function AgentPicker({ state, session, strings, api }: PickerProps) {
             session.moreAgents !== undefined && session.moreAgents > 0
               ? {
                   id: 'chat.agent-more',
-                  children: format(strs.moreAgents, String(session.moreAgents)),
+                  children: counted(strs.moreAgents, session.moreAgents, state.language.value),
                 }
               : undefined
           }
@@ -332,12 +333,30 @@ export function ModelPicker({ state, session, strings, api }: PickerProps) {
     if (answer.models.length === 0) return { state: 'no-models', text: texts.none };
     if (count === 0) return { state: 'no-matches', text: texts.noMatch };
     const parts: string[] = [];
-    if (shown.more > 0) parts.push(format(texts.moreMatch, shown.more.toLocaleString(language)));
+    if (shown.more > 0) {
+      parts.push(
+        counted(texts.moreMatch, shown.more, language, shown.more.toLocaleString(language)),
+      );
+    }
     if (answer.moreModels > 0) {
-      parts.push(format(texts.moreModels, answer.moreModels.toLocaleString(language)));
+      parts.push(
+        counted(
+          texts.moreModels,
+          answer.moreModels,
+          language,
+          answer.moreModels.toLocaleString(language),
+        ),
+      );
     }
     if (answer.moreProviders > 0 && texts.moreProviders !== undefined) {
-      parts.push(format(texts.moreProviders, answer.moreProviders.toLocaleString(language)));
+      parts.push(
+        counted(
+          texts.moreProviders,
+          answer.moreProviders,
+          language,
+          answer.moreProviders.toLocaleString(language),
+        ),
+      );
     }
     return parts.length > 0 ? { state: 'more', text: parts.join(' ') } : undefined;
   })();

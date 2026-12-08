@@ -40,6 +40,7 @@ import {
 import { Codicon } from './codicon';
 import { type ElementId, elementProps } from './elements';
 import { heldKeys } from './held-keys';
+import { counted } from './format';
 import { format, type WebviewApi } from './state';
 
 /** The answers a card's buttons carry, for the commands run without a request (`run`). */
@@ -87,6 +88,8 @@ export const cardKey = (item: ViewPending): string => item.key ?? item.id;
 interface CardProps {
   item: ViewPending;
   strings: ChatStrings;
+  /** The display language, for the plural forms of the texts. */
+  language: string;
   sessionID: string;
   connected: boolean;
   api: WebviewApi;
@@ -321,7 +324,15 @@ function CommandWarning({ id, children }: { id: ElementId; children: ComponentCh
  * The warnings name the host's lists of the whole command, so a part cut off is named too. When
  * the command is not available: that it is not, and what OpenCode asks about.
  */
-function CommandItem({ command, texts }: { command: ViewCommand; texts: PermissionStrings }) {
+function CommandItem({
+  command,
+  texts,
+  language,
+}: {
+  command: ViewCommand;
+  texts: PermissionStrings;
+  language: string;
+}) {
   const { parts } = command;
   const more = (count: number | undefined) =>
     count === undefined ? undefined : format(texts.more, String(count));
@@ -393,7 +404,7 @@ function CommandItem({ command, texts }: { command: ViewCommand; texts: Permissi
       )}
       {command.more !== undefined && (
         <p {...elementProps('chat.permission-command-cut')} class="oc-card-label">
-          {format(texts.commandCut, String(command.more))}
+          {counted(texts.commandCut, command.more, language)}
         </p>
       )}
       <code {...elementProps('chat.permission-command-text')} class="oc-card-code oc-card-command">
@@ -419,11 +430,13 @@ function CommandItem({ command, texts }: { command: ViewCommand; texts: Permissi
 function CommandList({
   commands,
   texts,
+  language,
   labelledBy,
   more,
 }: {
   commands: readonly ViewCommand[];
   texts: PermissionStrings;
+  language: string;
   labelledBy: string;
   more?: string;
 }) {
@@ -431,7 +444,7 @@ function CommandList({
     <ScrollList id="chat.permission-commands" labelledBy={labelledBy} more={more}>
       {commands.map((command, index) => (
         <li key={index} {...elementProps('chat.permission-command')} class="oc-card-command-item">
-          <CommandItem command={command} texts={texts} />
+          <CommandItem command={command} texts={texts} language={language} />
         </li>
       ))}
     </ScrollList>
@@ -496,6 +509,7 @@ function SaveHint({
 export function PermissionCard({
   item,
   strings,
+  language,
   sessionID,
   connected,
   api,
@@ -661,18 +675,19 @@ export function PermissionCard({
   };
   /** "3 commands are not shown.", "3 requests are not shown.", of one request "3 targets …". */
   const unlistedText = (count: number) =>
-    !several
-      ? format(count === 1 ? texts.unlistedTargetsOne : texts.unlistedTargets, String(count))
-      : item.commands === undefined
-        ? format(count === 1 ? texts.unlistedRequestsOne : texts.unlistedRequests, String(count))
-        : format(count === 1 ? texts.unlistedCommandsOne : texts.unlistedCommands, String(count));
+    counted(
+      !several
+        ? texts.unlistedTargets
+        : item.commands === undefined
+          ? texts.unlistedRequests
+          : texts.unlistedCommands,
+      count,
+      language,
+    );
   const confirmation = confirm ?? shown;
   const confirmText = [
     step === 'save' && confirmation.patterns > 0
-      ? format(
-          confirmation.patterns === 1 ? texts.unlistedPatternsOne : texts.unlistedPatterns,
-          String(confirmation.patterns),
-        )
+      ? counted(texts.unlistedPatterns, confirmation.patterns, language)
       : '',
     confirmation.unlisted > 0 ? unlistedText(confirmation.unlisted) : '',
     step === 'save' ? texts.saveAnyway : several ? texts.allowAnyway : texts.allowOneAnyway,
@@ -799,6 +814,7 @@ export function PermissionCard({
             <CommandList
               commands={commands}
               texts={texts}
+              language={language}
               labelledBy={commandsID}
               more={moreText(item.moreCommands)}
             />

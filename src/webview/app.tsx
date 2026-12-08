@@ -56,6 +56,7 @@ import {
   revealFocus,
 } from './permission';
 import { QueueCard, queueCount } from './queue';
+import { counted } from './format';
 import { ChatState, format, restoredState, type WebviewApi } from './state';
 
 /** SPEC-CHAT-06: the host hears of a changed view state this long after the last change. */
@@ -171,12 +172,10 @@ function lastTurn(messages: readonly ViewMessage[]): ViewMessage[] {
 }
 
 /** "Answer finished", with the number of files the turn changed. */
-function finished(strings: ChatStrings, turn: readonly ViewMessage[]): string {
+function finished(strings: ChatStrings, turn: readonly ViewMessage[], language: string): string {
   const files = new Set(turn.flatMap((message) => message.files ?? []));
   if (files.size === 0) return strings.answerFinished;
-  return files.size === 1
-    ? strings.answerFinishedFile
-    : format(strings.answerFinishedFiles, String(files.size));
+  return counted(strings.answerFinishedFiles, files.size, language);
 }
 
 /**
@@ -227,7 +226,7 @@ function Announcer({ state }: { state: ChatState }) {
       else if (session.status === 'cancelled' || session.status === 'interrupted')
         text = strings.answerStopped;
       else {
-        text = finished(strings, turn);
+        text = finished(strings, turn, state.language.peek());
         if (document.body.classList.contains('vscode-using-screen-reader')) {
           const answer = turn
             .flatMap((message) => message.parts ?? [])
@@ -431,6 +430,7 @@ function PendingArea({ state, api, changed }: Props) {
                 key={item.key ?? item.id}
                 item={item}
                 strings={strings}
+                language={state.language.value}
                 sessionID={session.id}
                 connected={connected}
                 api={api}
@@ -687,10 +687,7 @@ function Activity({ state }: { state: ChatState }) {
   if (session.compacting && strings.compacting !== undefined) {
     text = strings.compacting;
   } else if (!session.busy) {
-    text =
-      subagents === 1
-        ? strings.subagentWorking
-        : format(strings.subagentsWorking, String(subagents));
+    text = counted(strings.subagentsWorking, subagents, state.language.value);
   } else if (session.status === 'working') {
     const tool = runningTool(messages);
     if (tool) {

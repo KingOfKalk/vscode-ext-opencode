@@ -6,6 +6,7 @@ import type { ApiClient } from '../api/client';
 import { OpenCodeError } from '../api/errors';
 import { isRecord, type Json } from '../api/json';
 import type { Translate } from '../instance/messages';
+import { plural } from '../plural';
 import type { InboxItem, Message, ServerStatus, TurnOutcome, UserMessage } from '../store/model';
 import type { Descendant, StoreChange } from '../store/store';
 import { notifyText, safeType } from '../ui/safeText';
@@ -117,6 +118,8 @@ export interface ActionDeps {
   client(): ActionClient | undefined;
   log: { debug(message: string): void; warn(message: string): void };
   t: Translate;
+  /** The display language (`env.language`), for the plural forms; English if not given. */
+  language?: string;
   /** {@link EDIT_WAIT_MS}, shorter in the tests. */
   editWaitMs?: number;
   /** The check of context items; without it a message with items is refused. */
@@ -172,6 +175,11 @@ export class ChatActionRunner {
   private readonly removingAll = new Set<string>();
   /** Ends the waits of "Compact and retry" and of Edit on dispose. */
   private readonly waits = new Set<() => void>();
+
+  /** The display language, for the plural forms. */
+  private get language(): string {
+    return this.deps.language ?? 'en';
+  }
 
   constructor(private readonly deps: ActionDeps) {
     this.cascade = new CancelCascade({
@@ -328,10 +336,21 @@ export class ChatActionRunner {
         if (failed > 0) {
           return {
             ok: false,
-            error: t(
-              '{0} of {1} held messages were not removed, so the message was not sent.',
-              failed,
+            error: plural(
               waiting.length,
+              {
+                one: t(
+                  '{0} of {1} held message was not removed, so the message was not sent.',
+                  failed,
+                  waiting.length,
+                ),
+                other: t(
+                  '{0} of {1} held messages were not removed, so the message was not sent.',
+                  failed,
+                  waiting.length,
+                ),
+              },
+              this.language,
             ),
           };
         }
@@ -541,7 +560,14 @@ export class ChatActionRunner {
       if (failed === 0) return OK;
       return {
         ok: false,
-        error: t('{0} of {1} queued messages were not removed.', failed, ids.length),
+        error: plural(
+          ids.length,
+          {
+            one: t('{0} of {1} queued message was not removed.', failed, ids.length),
+            other: t('{0} of {1} queued messages were not removed.', failed, ids.length),
+          },
+          this.language,
+        ),
       };
     } finally {
       this.removingAll.delete(sessionID);

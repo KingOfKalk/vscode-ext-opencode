@@ -189,8 +189,12 @@ export function AnswerFooter({
   const text = strings.metrics;
   if (!text) return null;
   const rows = detailRows(metrics, text, strings.seconds, language);
-  const steps =
-    metrics.steps === 1 ? text.stepsOne : format(text.steps, fmt.exact(metrics.steps, language));
+  const steps = fmt.counted(
+    text.steps,
+    metrics.steps,
+    language,
+    fmt.exact(metrics.steps, language),
+  );
   const stamp = stampText(metrics.endedAt, language, strings) !== undefined;
   return (
     <div {...elementProps('chat.metrics')} class="oc-metrics">
@@ -273,7 +277,7 @@ export function UsageIndicator({
       ? fmt.percent(usage.context.used, limit, text, language)
       : undefined;
   const extra = 'oc-usage-extra';
-  const tokensText = format(text.tokens, fmt.tokens(total, language));
+  const tokensText = fmt.counted(text.tokens, total, language, fmt.tokens(total, language));
   const costText = fmt.cost(usage.cost, language);
   // The words of "context {0}" go with the narrow layout; the figure stays.
   const frame = around(text.context);
@@ -290,7 +294,7 @@ export function UsageIndicator({
     const used = fmt.exact(usage.context.used, language);
     detail.push(
       limit === undefined
-        ? `${text.contextUnknown} (${format(text.tokens, used)})`
+        ? `${text.contextUnknown} (${fmt.counted(text.tokens, usage.context.used, language, used)})`
         : format(text.context, format(text.contextOf, used, fmt.exact(limit, language))),
     );
   }

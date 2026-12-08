@@ -69,6 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
       instance.connection.status.state === 'connected' ? instance.connection.client : undefined,
     log: instance.logger,
     t: vscode.l10n.t,
+    language: vscode.env.language,
     // The chips of a message, checked again before it is sent (SPEC-CHAT-09, #168).
     context: prepareSend,
   });
@@ -126,6 +127,7 @@ export function activate(context: vscode.ExtensionContext): void {
     host: editorsHost,
     log: instance.logger,
     t,
+    language: vscode.env.language,
   });
   // Rename and Delete (SPEC-SES-02); a title is never logged.
   const sessionManager = new SessionManager({
@@ -163,6 +165,7 @@ export function activate(context: vscode.ExtensionContext): void {
     client: connectedClient,
     log: instance.logger,
     t: vscode.l10n.t,
+    language: vscode.env.language,
     grants,
   });
   // Answers and dismisses forms and questions from the chat editors (SPEC-PERM-05); never logs an

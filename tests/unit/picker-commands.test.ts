@@ -384,7 +384,7 @@ describe('the model and agent commands (SPEC-CFG-07)', () => {
       state = { ...state, models: { ...state.models, moreModels: 1, moreProviders: 1 } };
       await run(COMMANDS.sessionSelectModel);
       expect((mock.quickPicks[3]?.options as { title?: string }).title).toBe(
-        '1 more models are not listed. 1 more providers that are not set up are not listed.',
+        '1 more model is not listed. 1 more provider that is not set up is not listed.',
       );
     });
 

@@ -178,7 +178,7 @@ describe('context chips (SPEC-CHAT-09, #168)', () => {
     expect(labels()).toEqual(['f1.ts']);
     await host(addContext(files(MAX_CONTEXT_ITEMS, 1000)));
     expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);
-    expect(error()).toBe('At most 100 context items go with one message; 1 were not added.');
+    expect(error()).toBe('At most 100 context items go with one message; 1 was not added.');
     // Not a list: nothing.
     await host({ type: 'addContext', protocol: PROTOCOL, items: 'x' } as unknown as HostMessage);
     expect(chips()).toHaveLength(MAX_CONTEXT_ITEMS);

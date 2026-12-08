@@ -7,20 +7,26 @@
 import { type ChatStrings, type ViewSession, WEBVIEW_ACTIONS } from '../chat/protocol';
 import { Codicon } from './codicon';
 import { elementProps } from './elements';
-import { format, type WebviewApi } from './state';
+import { counted } from './format';
+import type { WebviewApi } from './state';
 
 /** Over this many the button says "999+": the label stays short. */
 export const MAX_GRANTS_SHOWN = 999;
 
 /** The text of the button: "1 session grant", "7 session grants", "999+ session grants"; none at 0. */
-export function grantsText(count: number | undefined, strings: ChatStrings): string | undefined {
+export function grantsText(
+  count: number | undefined,
+  strings: ChatStrings,
+  language: string,
+): string | undefined {
   const texts = strings.grants;
   if (texts === undefined || count === undefined || !Number.isInteger(count) || count < 1) {
     return undefined;
   }
-  if (count === 1) return texts.one;
-  return format(
-    texts.many,
+  return counted(
+    texts.count,
+    count,
+    language,
     count > MAX_GRANTS_SHOWN ? `${String(MAX_GRANTS_SHOWN)}+` : String(count),
   );
 }
@@ -28,12 +34,13 @@ export function grantsText(count: number | undefined, strings: ChatStrings): str
 interface Props {
   session: ViewSession;
   strings: ChatStrings;
+  language: string;
   api: WebviewApi;
 }
 
 /** The button; nothing at 0 grants. */
-export function GrantsButton({ session, strings, api }: Props) {
-  const text = grantsText(session.grants, strings);
+export function GrantsButton({ session, strings, language, api }: Props) {
+  const text = grantsText(session.grants, strings, language);
   if (text === undefined || strings.grants === undefined) return null;
   return (
     <div {...elementProps('chat.grants')} class="oc-picker oc-picker-fixed oc-picker-grants">

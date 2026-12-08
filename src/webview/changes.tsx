@@ -85,8 +85,10 @@ function ChangeRow({
   const counts =
     pieces.counts === undefined
       ? undefined
-      : format(
+      : fmt.counted(
           strings.lines,
+          pieces.counts.added,
+          language,
           fmt.exact(pieces.counts.added, language),
           fmt.exact(pieces.counts.removed, language),
         );
@@ -277,7 +279,12 @@ export function ChangesBlock({
       )}
       {changes.moreChanges !== undefined && changes.moreChanges > 0 && (
         <p {...elementProps('chat.changes-note', 'more')} class="oc-note">
-          {format(strings.more, fmt.exact(changes.moreChanges, language))}
+          {fmt.counted(
+            strings.more,
+            changes.moreChanges,
+            language,
+            fmt.exact(changes.moreChanges, language),
+          )}
         </p>
       )}
     </section>

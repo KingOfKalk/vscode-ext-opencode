@@ -22,6 +22,7 @@
 import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { COMMANDS, WORKSPACE_STATE } from '../ids';
+import { plural } from '../plural';
 import { notifyText } from '../ui/safeText';
 import { type CommandSource, commandSource, fileReader, shownPath } from './commandSource';
 import type { SlashCommands } from './editors';
@@ -166,10 +167,18 @@ function modalDetail(
   const winner = source.files.find((file) => file.defines);
   if (winner) {
     const where = notifyText(shownPath(run.folder, winner.path), 300);
+    const more = source.files.length - 1;
     lines.push(
-      source.files.length === 1
+      more === 0
         ? t('Defined in {0}.', where)
-        : t('Defined in {0} and {1} more files.', where, source.files.length - 1),
+        : plural(
+            more,
+            {
+              one: t('Defined in {0} and {1} more file.', where, more),
+              other: t('Defined in {0} and {1} more files.', where, more),
+            },
+            vscode.env.language,
+          ),
     );
   } else if (source.notFound && source.failed !== undefined) {
     // The project's OpenCode files can define it in ways the lookup does not see: never "OpenCode's".
@@ -333,9 +342,14 @@ export async function resetAllowedCommands(allowed: AllowedCommands): Promise<vo
   }
   const reset = t('Reset');
   const answer = await vscode.window.showWarningMessage(
-    count === 1
-      ? t('Reset the allowed slash command of this workspace?')
-      : t('Reset the {0} allowed slash commands of this workspace?', count),
+    plural(
+      count,
+      {
+        one: t('Reset the allowed slash command of this workspace?'),
+        other: t('Reset the {0} allowed slash commands of this workspace?', count),
+      },
+      vscode.env.language,
+    ),
     { modal: true, detail: t('Each command of OpenCode asks again before it runs.') },
     reset,
   );

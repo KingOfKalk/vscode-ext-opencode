@@ -25,6 +25,7 @@ import {
   type PickModels,
 } from '../api/pickers';
 import { COMMANDS } from '../ids';
+import { plural } from '../plural';
 import type { ModelRef } from '../store/model';
 import { notifyText } from '../ui/safeText';
 import type { ActionOutcome } from './actions';
@@ -184,11 +185,32 @@ export function modelItems(
  * is left out, models and providers counted apart. A separator at the end is never drawn, and the
  * filter does not reach what is not in the items, so this says only what is missing.
  */
-export function leftOut(picks: PickModels): string | undefined {
+export function leftOut(picks: PickModels, language = 'en'): string | undefined {
   const parts: string[] = [];
-  if (picks.moreModels > 0) parts.push(t('{0} more models are not listed.', picks.moreModels));
-  if (picks.moreProviders > 0) {
-    parts.push(t('{0} more providers that are not set up are not listed.', picks.moreProviders));
+  const { moreModels, moreProviders } = picks;
+  if (moreModels > 0) {
+    parts.push(
+      plural(
+        moreModels,
+        {
+          one: t('{0} more model is not listed.', moreModels),
+          other: t('{0} more models are not listed.', moreModels),
+        },
+        language,
+      ),
+    );
+  }
+  if (moreProviders > 0) {
+    parts.push(
+      plural(
+        moreProviders,
+        {
+          one: t('{0} more provider that is not set up is not listed.', moreProviders),
+          other: t('{0} more providers that are not set up are not listed.', moreProviders),
+        },
+        language,
+      ),
+    );
   }
   return parts.length > 0 ? parts.join(' ') : undefined;
 }
@@ -373,7 +395,7 @@ export class ModelAgentCommands implements vscode.Disposable {
       const items = modelItems(picks, current, this.deps.language());
       const picked = await vscode.window.showQuickPick(items, {
         placeHolder: t('Select a model. It applies from the next model step.'),
-        title: leftOut(picks),
+        title: leftOut(picks, this.deps.language()),
         matchOnDescription: true,
         matchOnDetail: true,
       });
@@ -486,7 +508,17 @@ export class ModelAgentCommands implements vscode.Disposable {
       });
       const picked = await vscode.window.showQuickPick(items, {
         placeHolder: t('Select an agent. It applies from the next model step.'),
-        title: moreAgents > 0 ? t('{0} more agents are not listed.', moreAgents) : undefined,
+        title:
+          moreAgents > 0
+            ? plural(
+                moreAgents,
+                {
+                  one: t('{0} more agent is not listed.', moreAgents),
+                  other: t('{0} more agents are not listed.', moreAgents),
+                },
+                this.deps.language(),
+              )
+            : undefined,
         matchOnDetail: true,
       });
       if (picked) await this.switchAgent(sessionID, picked.agent);
