@@ -449,6 +449,5 @@ export const EXPECTED_ICONS: Record<string, string[]> = {
     'chat.session-actions-icon',
     'chat.stop-icon',
     'chat.tool-icon',
-    'chat.tool-status-icon',
   ],
 };
