@@ -174,12 +174,13 @@ describe('chat editor webview', () => {
     const focusable = [
       ...root.querySelectorAll<HTMLElement>('button, textarea, a[href], [tabindex]'),
     ].filter((element) => element.tabIndex >= 0);
-    // The `...` button of the header (SPEC-SES-02), Retry, the history, the Thinking and the tool
-    // block in it, the input box, the `+` (#168), Send.
+    // The `...` button of the header (SPEC-SES-02), Retry, the history, Revert of the user message
+    // (SPEC-CHG-07), the Thinking and the tool block in it, the input box, the `+` (#168), Send.
     expect(focusable.map((element) => element.getAttribute('role') ?? element.tagName)).toEqual([
       'BUTTON',
       'BUTTON',
       'log',
+      'BUTTON',
       'BUTTON',
       'BUTTON',
       'TEXTAREA',
@@ -322,6 +323,12 @@ describe('chat editor webview', () => {
           data: { type: 'result', protocol: PROTOCOL, action: 'retry', ok: true },
         }),
       );
+      // So does a revert (SPEC-CHG-07).
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'result', protocol: PROTOCOL, action: 'revert', ok: true },
+        }),
+      );
       // An Edit or Remove waits for its result too, which names its message; "Send queue now" and
       // "Remove all" wait for one that names none (SPEC-CHAT-05).
       // In act: the announcement a removal makes must not leave a signal effect queued for a timer
@@ -373,6 +380,15 @@ describe('chat editor webview', () => {
         verify(button);
       }
     };
+    // A staged revert (SPEC-CHG-07): Revert of a user message, Undo revert of the banner. First,
+    // before the history is scrolled.
+    await host(
+      init({
+        session: { ...init().session, revert: { messageID: 'msg_2' } },
+        messages: MESSAGES.slice(0, 2),
+      }),
+    );
+    check();
     await host(
       init({
         connection: { state: 'disconnected', text: 'x', retry: true, noProvider: true },
@@ -880,6 +896,164 @@ describe('chat editor webview', () => {
       session: { ...init().session, status: 'interrupted', continuable: true, presence: 'deleted' },
     });
     expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+  });
+
+  describe('the revert (SPEC-CHG-07)', () => {
+    const idle = { ...init().session, status: 'idle' as const, statusText: 'Idle' };
+    /** User and answer messages, `n` turns: msg_u<i> and msg_a<i>, IDs in order. */
+    const turns = (n: number): ViewMessage[] =>
+      Array.from({ length: n }, (_, index): ViewMessage[] => {
+        const at = String(index).padStart(4, '0');
+        return [
+          { id: `msg_${at}u`, role: 'user', text: `Question ${String(index + 1)}` },
+          {
+            id: `msg_${at}v`,
+            role: 'assistant',
+            parts: [{ kind: 'text', text: `Answer ${String(index + 1)}`, state: 'done' }],
+          },
+        ];
+      }).flat();
+    const reverts = () =>
+      screen.queryAllByRole('button', { name: 'Revert to before this message' });
+
+    it('has no revert button without messages (0), one per user message (1, n)', async () => {
+      await run(init({ session: idle, messages: [] }));
+      expect(reverts()).toHaveLength(0);
+      await host(init({ session: idle, messages: turns(1) }));
+      expect(reverts()).toHaveLength(1);
+      await host(init({ session: idle, messages: turns(3) }));
+      expect(reverts()).toHaveLength(3);
+    });
+
+    it('sends its message, one revert at a time until the result', async () => {
+      await run(init({ session: idle, messages: turns(2) }));
+      const [, second] = reverts();
+      if (!second) throw new Error('no button');
+      posted = [];
+      fireEvent.click(second);
+      fireEvent.click(second);
+      expect(posted).toEqual([
+        {
+          type: 'command',
+          command: WEBVIEW_ACTIONS.revert.command,
+          sessionID: 'ses_a',
+          message: 'msg_0001u',
+        },
+      ]);
+      expect(second.getAttribute('aria-disabled')).toBe('true');
+      await host({ type: 'result', protocol: PROTOCOL, action: 'revert', ok: true });
+      expect(second.getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('is inert while the session or a subagent works, and says why (FR-CHG-20)', async () => {
+      await run(init({ session: { ...idle, busy: true }, messages: turns(1) }));
+      const [button] = reverts();
+      expect(button?.getAttribute('aria-disabled')).toBe('true');
+      expect(button?.getAttribute('title')).toBe('Stop the agent first to revert.');
+      posted = [];
+      if (button) fireEvent.click(button);
+      expect(posted).toEqual([]);
+      await host(init({ session: { ...idle, subagents: 1 }, messages: turns(1) }));
+      expect(reverts()[0]?.getAttribute('aria-disabled')).toBe('true');
+    });
+
+    it('is inert while not connected, and sends nothing', async () => {
+      await run(
+        init({
+          session: idle,
+          connection: { state: 'connecting', text: 'x', retry: false },
+          messages: turns(2),
+        }),
+      );
+      posted = [];
+      for (const button of reverts()) {
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(button);
+      }
+      expect(posted).toEqual([]);
+      await host(init({ session: idle, messages: turns(2) }));
+      expect(reverts()[0]?.getAttribute('aria-disabled')).toBeNull();
+    });
+
+    it('dims the messages from the boundary on, says so to screen readers, and shows the banner', async () => {
+      await run(
+        init({ session: { ...idle, revert: { messageID: 'msg_0001u' } }, messages: turns(3) }),
+      );
+      const states = [...root.querySelectorAll('article')].map((article) =>
+        article.getAttribute('data-oc-state'),
+      );
+      expect(states).toEqual([null, 'complete', 'reverted', 'reverted', 'reverted', 'reverted']);
+      expect(screen.getAllByRole('heading', { level: 2, name: 'You, reverted' })).toHaveLength(2);
+      expect(screen.getAllByRole('heading', { level: 2, name: 'OpenCode, reverted' })).toHaveLength(
+        2,
+      );
+      const banner = root.querySelector<HTMLElement>('[data-oc-id="chat.revert-notice"]');
+      expect(banner?.getAttribute('role')).toBe('status');
+      expect(banner?.textContent).toContain(
+        'Reverted to before a message. The later messages are dimmed. Sending a message makes the revert final.',
+      );
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Undo revert' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Undo revert' }));
+      expect(posted).toEqual([
+        { type: 'command', command: WEBVIEW_ACTIONS.undoRevert.command, sessionID: 'ses_a' },
+      ]);
+    });
+
+    it('says that held messages make it final; Undo revert is inert while a subagent works or not connected', async () => {
+      const staged = { ...idle, revert: { messageID: 'msg_0000u' } };
+      await run(
+        init({
+          session: { ...staged, held: true, queue: [{ id: 'msg_q1', text: 'next' }] },
+          messages: turns(1),
+        }),
+      );
+      expect(root.querySelector('[data-oc-id="chat.revert-text"]')?.textContent).toBe(
+        'Reverted to before a message. The later messages are dimmed. Sending the held messages makes the revert final.',
+      );
+      await host(init({ session: { ...staged, subagents: 1 }, messages: turns(1) }));
+      const undo = screen.getByRole('button', { name: 'Undo revert' });
+      expect(undo.getAttribute('aria-disabled')).toBe('true');
+      expect(undo.getAttribute('title')).toBe('Stop the agent first to revert.');
+      await host(
+        init({
+          session: staged,
+          connection: { state: 'connecting', text: 'x', retry: false },
+          messages: turns(1),
+        }),
+      );
+      posted = [];
+      fireEvent.click(screen.getByRole('button', { name: 'Undo revert' }));
+      expect(posted).toEqual([]);
+    });
+
+    it('dims the messages from the boundary on in 1000 messages (very large)', async () => {
+      await run(
+        init({ session: { ...idle, revert: { messageID: 'msg_0250u' } }, messages: turns(500) }),
+      );
+      // The history renders a window of it: each message in it is dimmed from the boundary on.
+      const articles = [...root.querySelectorAll('article')];
+      expect(articles.length).toBeGreaterThan(0);
+      for (const article of articles) {
+        const id = article.querySelector('h2')?.id.replace('oc-heading-', '') ?? '';
+        expect(article.getAttribute('data-oc-state') === 'reverted', id).toBe(id >= 'msg_0250u');
+      }
+    });
+
+    it('shows no banner and no buttons for a host without revert strings', async () => {
+      const old = strings(undefined);
+      delete old.revert;
+      await run(
+        init({
+          strings: old,
+          session: { ...idle, revert: { messageID: 'msg_0000u' } },
+          messages: turns(1),
+        }),
+      );
+      expect(reverts()).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'Undo revert' })).toBeNull();
+      expect(root.querySelector('[data-oc-state="reverted"]')).toBeNull();
+    });
   });
 
   it('shows restricted mode in its own state, apart from a failure, and still blocks Send (SPEC-INST-10)', async () => {

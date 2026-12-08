@@ -106,6 +106,24 @@ body.vscode-high-contrast-light .oc-stop-button {
   &:hover {
     background: var(--vscode-toolbar-hoverBackground);
   }
+
+  /* Inert but focusable (Revert while the agent works, SPEC-CHG-07): no hover. */
+  &[aria-disabled='true'] {
+    cursor: default;
+
+    &:hover {
+      background: none;
+    }
+  }
+}
+
+/*
+ * Inert icon buttons in high contrast keep a solid border to be recognised by (issue #108): the
+ * dashed hover line is for buttons that do something.
+ */
+:is(body.vscode-high-contrast, body.vscode-high-contrast-light)
+  .oc-icon-button[aria-disabled='true'] {
+  border-color: var(--vscode-contrastBorder);
 }
 
 /*

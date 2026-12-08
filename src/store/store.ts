@@ -23,6 +23,7 @@ import {
   parseInboxItem,
   parseMessage,
   parsePermission,
+  parseRevert,
   type PermissionNote,
   type PermissionRequest,
   type RetryInfo,
@@ -355,6 +356,19 @@ export class SessionStore {
     return this.state.review.get(sessionID)?.turns.get(turnID);
   }
 
+  /** The turns that run now, with their sessions (SPEC-CHG-07: the user's saves meanwhile). */
+  runningTurns(): { sessionID: string; turn?: IndexedTurn }[] {
+    return this.state.runningTurns();
+  }
+
+  /**
+   * The user saved a file (its path relative to the Git root) while `turn` ran (SPEC-CHG-07): a
+   * revert's pre-check names it. Nothing the views show changes.
+   */
+  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void {
+    this.state.recordSave(sessionID, turn, path);
+  }
+
   /** The turn of the session that runs now, if any (SPEC-CHG-01). */
   runningTurn(sessionID: string): IndexedTurn | undefined {
     return this.state.review.get(sessionID)?.current;
@@ -548,6 +562,20 @@ export class SessionStore {
       }
     });
     return marked;
+  }
+
+  /**
+   * The answer of `revert/stage` (the `Session.Revert`, SPEC-CHG-07): the revert at once, so a
+   * second `/undo` right after starts from the new boundary before `session.revert.staged`
+   * arrives (the event sets the same). An answer without a `messageID` changes nothing.
+   */
+  applyStagedRevert(sessionID: string, staged: Json | undefined): void {
+    const session = this.state.sessions.get(sessionID);
+    const revert = parseRevert(staged);
+    if (!session || !revert) return;
+    session.revert = revert;
+    this.state.touch('sessions', sessionID);
+    this.flush();
   }
 
   /** The chat editor of the session is the active editor: its finished turns are not "done". */

@@ -81,6 +81,25 @@ describe('turnEnds: the message under which a turn shows its changes', () => {
     ).toBe(0);
   });
 
+  it('two turns sent since the history was read (no idle between them) stay two with the review index', () => {
+    const live = messages(
+      user('msg_1'),
+      assistant('msg_2', withFiles('a.ts')),
+      user('msg_3'),
+      assistant('msg_4'),
+    );
+    // Without the index the second user message reads as steered into the first turn.
+    expect([...turnEnds(live).keys()]).toEqual(['msg_4']);
+    expect([...turnEnds(live, undefined, new Set(['msg_1', 'msg_3']))]).toEqual([
+      ['msg_2', { turn: 'msg_1', files: true, tools: false, reverted: false }],
+      ['msg_4', { turn: 'msg_3', files: false, tools: false, reverted: false }],
+    ]);
+    // The dimming agrees with the messages': from the boundary on.
+    const reverted = turnEnds(live, 'msg_3', new Set(['msg_1', 'msg_3']));
+    expect(reverted.get('msg_2')?.reverted).toBe(false);
+    expect(reverted.get('msg_4')?.reverted).toBe(true);
+  });
+
   it('a running turn ends at its newest answer, which moves on with each new one', () => {
     const one = turnEnds(messages(user('msg_1'), assistant('msg_2')));
     const two = turnEnds(messages(user('msg_1'), assistant('msg_2'), assistant('msg_3')));

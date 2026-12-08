@@ -1045,6 +1045,112 @@ const interrupted: Fixture = {
   ],
 };
 
+/**
+ * A staged revert (SPEC-CHG-07): the messages from the boundary on dimmed (text in the description
+ * colour, a dashed box and timeline), the banner with Undo revert; then held messages, which the
+ * banner says make the revert final; then a subagent works, so Revert and Undo revert are inert;
+ * then, not connected, they are inert, and so are Edit and Remove of the held message; then, the
+ * revert undone and connected again, the session itself works: Revert of each message is inert.
+ */
+const REVERTED_HISTORY: ViewMessage[] = [
+  user('msg_1', 'Add a cache to the store'),
+  {
+    id: 'msg_2',
+    role: 'assistant',
+    parts: [
+      tool({
+        id: 'call_cache',
+        name: 'edit',
+        status: 'completed',
+        icon: 'edit',
+        target: 'src/cache.ts',
+      }),
+      { kind: 'text', text: 'I added the cache.', state: 'done' },
+    ],
+  },
+  user('msg_3', 'Now use it in the API client'),
+  {
+    id: 'msg_4',
+    role: 'assistant',
+    parts: [
+      tool({
+        id: 'call_client',
+        name: 'edit',
+        status: 'completed',
+        icon: 'edit',
+        target: 'src/client.ts',
+      }),
+      { kind: 'text', text: 'The client reads through the cache now.', state: 'done' },
+    ],
+  },
+];
+
+const revert: Fixture = {
+  name: 'revert',
+  steps: [
+    {
+      label: 'a staged revert, the banner',
+      message: init({
+        session: session({ revert: { messageID: 'msg_3' } }),
+        messages: REVERTED_HISTORY,
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.revert-notice"]')).toBeVisible();
+        await expect(
+          page.locator('[data-oc-id="chat.user-message"][data-oc-state="reverted"]'),
+        ).toHaveCount(1);
+      },
+    },
+    {
+      label: 'held messages make it final',
+      message: patch({
+        session: session({
+          revert: { messageID: 'msg_3' },
+          held: true,
+          queue: [{ id: 'msg_q1', text: 'Use a map instead' }],
+        }),
+      }),
+    },
+    {
+      label: 'a subagent works: Revert and Undo revert inert',
+      message: patch({
+        session: session({ revert: { messageID: 'msg_3' }, subagents: 1 }),
+      }),
+    },
+    {
+      label: 'not connected: Revert, Undo revert and the held message inert',
+      message: patch({
+        session: session({
+          revert: { messageID: 'msg_3' },
+          held: true,
+          queue: [{ id: 'msg_q1', text: 'Use a map instead' }],
+        }),
+        connection: { state: 'connecting', text: 'Connecting to OpenCode', retry: false },
+      }),
+      shows: async (page) => {
+        await expect(
+          page.locator('[data-oc-id="chat.queue-edit"][aria-disabled="true"]'),
+        ).toHaveCount(1);
+        await expect(
+          page.locator('[data-oc-id="chat.revert"][aria-disabled="true"]').first(),
+        ).toBeAttached();
+      },
+    },
+    {
+      label: 'the session works: Revert inert',
+      message: patch({
+        session: session({ ...WORKING }),
+        connection: { state: 'connected', text: '', retry: false },
+      }),
+      shows: async (page) => {
+        await expect(page.locator('[data-oc-id="chat.revert-notice"]')).toHaveCount(0);
+        await expect(
+          page.locator('[data-oc-id="chat.revert"][aria-disabled="true"]').first(),
+        ).toBeAttached();
+      },
+    },
+  ],
+};
 const connection: Fixture = {
   name: 'connection',
   steps: [
@@ -3489,6 +3595,7 @@ export const FIXTURES: Fixture[] = [
   shellPending1000,
   error,
   interrupted,
+  revert,
   connection,
   history,
   quotes,

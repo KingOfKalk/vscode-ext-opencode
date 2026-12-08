@@ -331,6 +331,11 @@ export class ChatState {
   readonly retrying = signal(false);
   /** A Continue of an interrupted session is on its way (SPEC-INST-07); its `result` ends it. */
   readonly continuing = signal(false);
+  /**
+   * A revert or its undo is on its way (SPEC-CHG-07): the host asks first (the pre-check's modal),
+   * and its `revert` result ends it. The revert buttons and "Undo revert" wait.
+   */
+  readonly reverting = signal(false);
   /** The input box has the focus, as last told to the host (`inputFocus`). */
   inputFocused = false;
   /** The recall of earlier messages with the arrow keys (SPEC-CHAT-18); not part of the saved view state. */
@@ -751,6 +756,7 @@ export class ChatState {
           if (typed.action === 'queue') this.queueResult(typed);
           if (typed.action === 'retry') this.retrying.value = false;
           if (typed.action === 'continue') this.continuing.value = false;
+          if (typed.action === 'revert') this.reverting.value = false;
           // SPEC-PERM-05: OpenCode refused the answer to a field; the card shows it there.
           if (
             typed.action === 'form' &&

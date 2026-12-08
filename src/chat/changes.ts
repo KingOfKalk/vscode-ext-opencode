@@ -28,11 +28,18 @@ export interface TurnEnd {
  * The last assistant message of every turn of a history that a diff can name (not a synthetic
  * turn, P4), by its ID: the block of changed files goes under it, by the answer's footer. `boundary`:
  * the message a staged revert goes back to (`SessionRecord.revert.messageID`), if any.
+ * `starts`: the user messages the review index says start a turn (`SessionStore.reviewTurns`):
+ * messages reduced from events have no `idle` record, so two turns sent since the history was
+ * read would otherwise read as one (as the revert's pre-check and the review manager split them).
  */
-export function turnEnds(messages: readonly Message[], boundary?: string): Map<string, TurnEnd> {
+export function turnEnds(
+  messages: readonly Message[],
+  boundary?: string,
+  starts: ReadonlySet<string> = new Set(),
+): Map<string, TurnEnd> {
   const ends = new Map<string, TurnEnd>();
   const byId = new Map(messages.map((message) => [message.id, message]));
-  for (const turn of turnsOf(messages)) {
+  for (const turn of turnsOf(messages, starts)) {
     if (turn.synthetic) continue;
     let last: string | undefined;
     let tools = false;

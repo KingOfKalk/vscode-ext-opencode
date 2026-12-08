@@ -745,9 +745,14 @@ export interface HistoryTurn {
 
 /**
  * The turns of a history, oldest first (messages oldest first). Messages before the first turn
- * belong to none.
+ * belong to none. `starts`: the messages known to start a turn (the review index, `reviewTurns`):
+ * the messages reduced from events have no `idle` record, so without them two turns sent since
+ * the history was read would be one.
  */
-export function turnsOf(messages: readonly Message[]): HistoryTurn[] {
+export function turnsOf(
+  messages: readonly Message[],
+  starts: ReadonlySet<string> = new Set(),
+): HistoryTurn[] {
   const turns: HistoryTurn[] = [];
   const seen = new Map<HistoryTurn, Set<string>>();
   let current: HistoryTurn | undefined;
@@ -766,7 +771,8 @@ export function turnsOf(messages: readonly Message[]): HistoryTurn[] {
   };
   for (const message of messages) {
     if (message.kind === 'user') {
-      if (!current || current.synthetic) current = start(message, false);
+      if (current && !current.synthetic && starts.has(message.id)) current.ended = true;
+      if (!current || current.synthetic || starts.has(message.id)) current = start(message, false);
       current.messages.push(message.id);
     } else if (message.kind === 'assistant') {
       if (!current) continue;
@@ -778,7 +784,8 @@ export function turnsOf(messages: readonly Message[]): HistoryTurn[] {
         current.files.push(file);
       }
     } else if (message.type === 'synthetic') {
-      current ??= start(message, true);
+      if (current && starts.has(message.id)) current.ended = true;
+      if (!current || starts.has(message.id)) current = start(message, true);
     } else if (message.type === 'idle' && current) {
       current.ended = true;
       current = undefined;

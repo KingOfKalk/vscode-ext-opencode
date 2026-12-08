@@ -424,6 +424,9 @@ const DIFF_PATCH = [
 const CHANGE = (path: string) => `msg_ch2/change/${path}`;
 
 const FIXTURES: (HostMessage | (() => void))[] = [
+  // A staged revert (SPEC-CHG-07): every message reverted, the banner with Undo revert.
+  // The boundary sorts before both messages' IDs: both are reverted.
+  init({ messages: MESSAGES.slice(0, 2), session: session({ revert: { messageID: 'msg_a' } }) }),
   init({ session: session({ folder: 'api', model: 'model-x', agent: 'build' }) }),
   // The host named the files of the answer (SPEC-CHAT-12): a file link and a tool row's link.
   { type: 'paths', protocol: PROTOCOL, messageID: 'msg_c', paths: ['a.ts', 'src/a.ts:3'] },
