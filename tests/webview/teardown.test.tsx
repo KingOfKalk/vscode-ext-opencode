@@ -22,7 +22,7 @@ const SESSION: ViewSession = {
   approval: 'asConfigured',
   review: 'perTask',
   agent: 'build',
-  agents: [{ name: 'build' }, { name: 'plan' }],
+  agentPicker: true,
   model: 'claude-sonnet-5-5',
   modelLabel: 'Claude Sonnet 5.5',
 };
@@ -35,6 +35,7 @@ const INIT: InitMessage = {
   strings: chatStrings(identity),
   theme: 'dark',
   session: SESSION,
+  agents: { list: [{ name: 'build' }, { name: 'plan' }] },
   connection: { state: 'connected', text: '', retry: false },
   history: { older: false, loadingOlder: false },
   messages: [],
