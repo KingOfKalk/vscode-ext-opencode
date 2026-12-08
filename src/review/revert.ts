@@ -38,7 +38,7 @@ import {
   turnsOf,
 } from '../store/model';
 import { isUnnamed } from '../store/state';
-import { parsePatch, sides } from './patch';
+import { limitsForTextSize, type PatchLimits, parsePatch, sides } from './patch';
 
 /** A modal names at most this many files per list, then "and N more" (SPEC-CHG-07). */
 export const MAX_LISTED_FILES = 20;
@@ -84,6 +84,11 @@ export interface RevertStore {
     sessionID: string,
   ): readonly { id: string; saved?: ReadonlySet<string>; savedMore?: number }[];
   /**
+   * The files the user saved before a resync while the session worked (`saves.ts`, W7 of verify 3
+   * of #247): the turn they ran in is not known, so every pre-check counts them.
+   */
+  resyncSaves(sessionID: string): { saved?: ReadonlySet<string>; savedMore?: number } | undefined;
+  /**
    * The answer of `revert/stage` (the `Session.Revert`): the revert at once, so a second `/undo`
    * right after sees the new boundary before `session.revert.staged` arrives.
    */
@@ -103,6 +108,12 @@ export interface RevertDeps {
   client: () => RevertClient | undefined;
   files: RevertFiles;
   log: { debug(message: string): void; warn(message: string): void };
+  /**
+   * `opencode.diff.maxTextSizeKB`, read on every pre-check: a turn diff's patch past its bounds
+   * (`limitsForTextSize`) is not parsed, and its file is named as one that could not be compared.
+   * Unset: the default of the setting.
+   */
+  maxTextSizeKB?: () => number | undefined;
 }
 
 /** A user message a revert can go to (the Quick Pick, `/undo`). */
@@ -170,9 +181,10 @@ const lossy = (text: string) => text.includes('\uFFFD');
 /**
  * The sides of a file from a whole-file patch (SPEC-CHG-01): not known for a binary file (an empty
  * patch with 0/0 counts), one past OpenCode's 10 MB cap (no hunk, but counts), a patch that does
- * not parse to one whole file, or a side that is not UTF-8.
+ * not parse to one whole file, a patch past `limits` (`limitsForTextSize` of
+ * `opencode.diff.maxTextSizeKB`: it is not parsed), or a side that is not UTF-8.
  */
-export function fileSides(diff: FileDiff): TurnFile {
+export function fileSides(diff: FileDiff, limits?: PatchLimits): TurnFile {
   const absent: Side = { known: true, text: null };
   if (diff.patch === '' && diff.additions === 0 && diff.deletions === 0) {
     return { before: UNKNOWN, after: UNKNOWN };
@@ -185,7 +197,7 @@ export function fileSides(diff: FileDiff): TurnFile {
     if (diff.status === 'deleted') return { before: empty, after: absent };
     return { before: UNKNOWN, after: UNKNOWN };
   }
-  const parsed = parsePatch(diff.patch);
+  const parsed = parsePatch(diff.patch, limits ?? limitsForTextSize());
   const file = parsed.ok && parsed.value.length === 1 ? parsed.value[0] : undefined;
   const both = file ? sides(file, { fullContext: true }) : undefined;
   if (!both?.ok) return { before: UNKNOWN, after: UNKNOWN };
@@ -424,20 +436,25 @@ export class RevertPlanner {
   /**
    * The files the user saved in VS Code while one of `turns` ran (the review index, `saves.ts`),
    * and whether a turn had more than it kept. A turn the extension saw only in the middle and has
-   * not named yet counts too: it is a recent one.
+   * not named yet counts too: it is a recent one. So do the saves a resync handed to the session
+   * (W7): the turn they ran in is not known.
    */
   private saves(
     sessionID: string,
     turns: readonly HistoryTurn[],
   ): { paths: Set<string>; more: boolean } {
+    const { store } = this.deps;
     const ids = new Set(turns.map((turn) => turn.id));
     const paths = new Set<string>();
     let more = false;
-    for (const indexed of this.deps.store.reviewTurns(sessionID)) {
-      if (!ids.has(indexed.id) && !isUnnamed(indexed.id)) continue;
-      for (const path of indexed.saved ?? []) paths.add(path);
-      if ((indexed.savedMore ?? 0) > 0) more = true;
+    const add = (saves: { saved?: ReadonlySet<string>; savedMore?: number } | undefined) => {
+      for (const path of saves?.saved ?? []) paths.add(path);
+      if ((saves?.savedMore ?? 0) > 0) more = true;
+    };
+    for (const indexed of store.reviewTurns(sessionID)) {
+      if (ids.has(indexed.id) || isUnnamed(indexed.id)) add(indexed);
     }
+    add(store.resyncSaves(sessionID));
     return { paths, more };
   }
 
@@ -490,7 +507,9 @@ export class RevertPlanner {
     } catch {
       root = undefined;
     }
-    // The digests of both sides of every file of every turn at stake, oldest turn first.
+    // The digests of both sides of every file of every turn at stake, oldest turn first; a patch
+    // past the bounds of `opencode.diff.maxTextSizeKB` is not parsed (its sides are not known).
+    const limits = limitsForTextSize(this.deps.maxTextSizeKB?.());
     const read = await pooled(turns, DIFF_READS, async (turn) => {
       if (turn.synthetic || signal?.aborted) return undefined;
       const client = this.deps.client();
@@ -500,7 +519,7 @@ export class RevertPlanner {
         return raw
           .map(parseFileDiff)
           .filter((diff): diff is FileDiff => diff !== undefined)
-          .map((diff) => ({ path: diff.file, sides: digestsOf(fileSides(diff)) }));
+          .map((diff) => ({ path: diff.file, sides: digestsOf(fileSides(diff, limits)) }));
       } catch (error) {
         log.debug(
           `A turn diff of session ${sessionID} could not be read for a pre-check: ${

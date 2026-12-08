@@ -114,6 +114,10 @@ export function activate(context: vscode.ExtensionContext): void {
       client: connectedClient,
       files: revertFiles,
       log: instance.logger,
+      maxTextSizeKB: () => {
+        const kb = vscode.workspace.getConfiguration().get<unknown>(SETTINGS.diffMaxTextSizeKB);
+        return typeof kb === 'number' ? kb : undefined;
+      },
     }),
     instance.logger,
   );

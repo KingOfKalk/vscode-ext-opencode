@@ -138,15 +138,50 @@ export interface IndexedTurn {
 /** Files the user saved, as a turn keeps them (`IndexedTurn.saved`, `.savedMore`). */
 export type SavedFiles = Pick<IndexedTurn, 'saved' | 'savedMore'>;
 
+/**
+ * Files the user saved while the session worked but no turn of it was open (`ReviewIndex`
+ * `.pendingSaves`). `into`: the turn that opened and took them (`takePending`); a save whose Git
+ * root was looked up meanwhile goes there too (W6 of verify 3 of #247).
+ */
+export interface PendingSaves extends SavedFiles {
+  into?: IndexedTurn;
+}
+
+/**
+ * Where a save the user makes now goes (`runningTurns`, `recordSave`): a running turn, or, for a
+ * session that works with no turn open, its pending saves. Taken when the save is made, before its
+ * Git root is looked up.
+ */
+export interface RunningTurn {
+  sessionID: string;
+  turn?: IndexedTurn;
+  /** Without a turn: the session's pending saves (`ReviewIndex.pendingSaves`). */
+  pending?: PendingSaves;
+  /** The store's count of resyncs then (`StoreState.resyncs`): a resync meanwhile moves the save. */
+  resyncs: number;
+}
+
 /** The review index of one session: its turns, oldest first. */
 export interface ReviewIndex {
   turns: Map<string, IndexedTurn>;
   /**
    * Files the user saved while the session worked but no turn of it was open (after a resync, an
    * activation or an execution that started again without a delivered message, verify 2): the
-   * next turn that opens takes them; the end of the execution drops them.
+   * next turn that opens takes them; the end of the execution drops them, a resync moves them to
+   * `resyncSaves`.
    */
-  pendingSaves?: SavedFiles;
+  pendingSaves?: PendingSaves;
+  /**
+   * Files the user saved before a resync while the session worked (W7 of verify 3 of #247): while
+   * the stream was down, the turn the index had open may have ended and others begun and ended,
+   * so a save kept with it may be a later turn's. The resync moves the saves of the turn it closes
+   * and the pending saves here, and every revert pre-check counts them, as it counts the saves of
+   * unnamed turns: a file the user saved in an earlier turn may be named too, but none is missed.
+   * So do the saves of an unnamed turn the next one replaces, and a save whose Git root lookup
+   * outlasts its turn's place in the index (`moveSaves`, review 1 of #263).
+   * At most `MAX_SAVED_PATHS`; kept until the session goes.
+   */
+  resyncSaves?: SavedFiles;
   /** The turn that runs or ran last, until the session's execution ends. */
   current?: IndexedTurn;
   /** Whether the last step that ended had a snapshot (F4); never set means no step ended yet. */
@@ -198,10 +233,26 @@ function mergeSaved(to: SavedFiles, from: SavedFiles): void {
   if (from.savedMore) to.savedMore = (to.savedMore ?? 0) + from.savedMore;
 }
 
-/** A turn that opens takes the saves made while no turn was open (`pendingSaves`). */
+/**
+ * Moves files the user saved to the session's `resyncSaves`, which every revert pre-check counts:
+ * those of a turn that leaves the index unnamed (no pre-check would name them), or of a turn the
+ * index no longer holds when a save's Git root lookup ends (review 1 of #263).
+ */
+function moveSaves(index: ReviewIndex, from: SavedFiles): void {
+  if ((from.saved?.size ?? 0) === 0 && (from.savedMore ?? 0) === 0) return;
+  index.resyncSaves ??= {};
+  mergeSaved(index.resyncSaves, from);
+}
+
+/**
+ * A turn that opens takes the saves made while no turn was open (`pendingSaves`), and a save of
+ * them whose Git root is still looked up follows them (`PendingSaves.into`, W6).
+ */
 function takePending(index: ReviewIndex, turn: IndexedTurn): void {
-  if (!index.pendingSaves) return;
-  mergeSaved(turn, index.pendingSaves);
+  const pending = index.pendingSaves;
+  if (!pending) return;
+  mergeSaved(turn, pending);
+  pending.into = turn;
   delete index.pendingSaves;
 }
 
@@ -389,6 +440,11 @@ export class StoreState {
   readonly review = new Map<string, ReviewIndex>();
   /** How many unnamed turns were set apart: the number in the next one's ID (`SET_APART`). */
   private setApartCount = 0;
+  /**
+   * How many resyncs began (`beginResync`): a save whose Git root lookup outlasts one goes to the
+   * session's `resyncSaves`, as the turn it was taken for may no longer be the one that ran (W7).
+   */
+  resyncs = 0;
   private filesystem: FilesystemChange[] = [];
   private committed: CommittedRevert[] = [];
   private stepped: SteppedFiles[] = [];
@@ -626,13 +682,42 @@ export class StoreState {
    * the turn its steps belong to.
    */
   resyncWorking(sessionID: string): void {
-    const index = this.review.get(sessionID);
-    const current = index?.current;
-    // The session still works: saves no turn took yet stay for the next one.
-    const pending = index?.pendingSaves;
+    const current = this.review.get(sessionID)?.current;
     this.endTurn(sessionID);
-    if (index && pending) index.pendingSaves = pending;
     if (current?.id === UNKNOWN_TURN) current.resynced = true;
+  }
+
+  /** A resync begins (SPEC-API-05 step 4): a save whose Git root is looked up now goes to `resyncSaves`. */
+  beginResync(): void {
+    this.resyncs++;
+  }
+
+  /**
+   * A resync found the session idle (`working` false: its turn ends, `endTurn`) or working
+   * (`resyncWorking`). While the stream was down, the turn the index had open may have ended and
+   * others begun (W7 of verify 3 of #247): a save kept with it, or pending, may be a later turn's,
+   * so they move to the session's `resyncSaves`, which every revert pre-check counts. Call
+   * `beginResync` once before the sessions of a resync.
+   */
+  resyncSession(sessionID: string, working: boolean): void {
+    const index = this.review.get(sessionID);
+    if (index) {
+      const moved: SavedFiles = {};
+      const current = index.current;
+      if (current) {
+        mergeSaved(moved, current);
+        delete current.saved;
+        delete current.savedMore;
+      }
+      if (index.pendingSaves) mergeSaved(moved, index.pendingSaves);
+      delete index.pendingSaves;
+      if ((moved.saved?.size ?? 0) > 0 || (moved.savedMore ?? 0) > 0) {
+        index.resyncSaves ??= {};
+        mergeSaved(index.resyncSaves, moved);
+      }
+    }
+    if (working) this.resyncWorking(sessionID);
+    else this.endTurn(sessionID);
   }
 
   /**
@@ -667,6 +752,9 @@ export class StoreState {
         turn = undefined;
       }
       if (!turn?.open) {
+        // The saves of a replaced turn go to the session, which every revert pre-check counts:
+        // the files are in that turn's snapshots (review 1 of #263).
+        if (turn) moveSaves(index, turn);
         index.turns.delete(UNKNOWN_TURN);
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
@@ -703,40 +791,73 @@ export class StoreState {
 
   /**
    * The turns that run now, one per session at most (the sessions' `current` turns still open),
-   * and the sessions that work with no turn open (no `turn`).
+   * and the sessions that work with no turn open, with their pending saves (created here, so that
+   * a save made now follows them into the turn that takes them, W6 of verify 3 of #247).
    */
-  runningTurns(): { sessionID: string; turn?: IndexedTurn }[] {
-    const running: { sessionID: string; turn?: IndexedTurn }[] = [];
+  runningTurns(): RunningTurn[] {
+    const running: RunningTurn[] = [];
+    const { resyncs } = this;
     const ids = new Set([...this.review.keys(), ...this.status.keys()]);
     for (const sessionID of ids) {
       const current = this.review.get(sessionID)?.current;
-      if (current?.open) running.push({ sessionID, turn: current });
-      // It works, but no turn is open (a resync, an activation in the middle of one).
-      else if ((this.status.get(sessionID) ?? 'idle') !== 'idle') running.push({ sessionID });
+      if (current?.open) {
+        running.push({ sessionID, turn: current, resyncs });
+      } else if (
+        // It works, but no turn is open (a resync, an activation in the middle of one).
+        (this.status.get(sessionID) ?? 'idle') !== 'idle' &&
+        this.sessions.has(sessionID)
+      ) {
+        const index = this.reviewIndex(sessionID);
+        index.pendingSaves ??= {};
+        running.push({ sessionID, pending: index.pendingSaves, resyncs });
+      }
     }
     return running;
   }
 
   /**
-   * The user saved a file while `turn` ran (SPEC-CHG-07): it is kept with the turn, also when the
-   * turn ended since the save (the save's Git root is looked up first), or with the turn naming
-   * merged it into meanwhile (`mergedInto`). Without a turn (the session worked, none was open),
-   * it goes to the turn open now, else, while the session still works, to `pendingSaves`; an idle
-   * session keeps nothing.
+   * The user saved a file while `at` ran (SPEC-CHG-07; `at` is from `runningTurns` when the save
+   * was made, before its Git root was looked up):
+   * - after a resync since (W7): to the session's `resyncSaves`, as the turn may have ended and
+   *   another begun while the stream was down;
+   * - a turn: kept with it, also when it ended since, or with the turn naming merged it into
+   *   meanwhile (`mergedInto`); a turn the index dropped since: to the session's `resyncSaves`;
+   * - pending saves: with them while no turn took them, else with the turn that took them (W6),
+   *   also when that turn ended since (or, dropped since, to `resyncSaves`);
+   * - pending saves the end of the execution dropped (no turn took them, so no step changed a file
+   *   since the save), or neither: the turn open now, else, while the session works, its pending
+   *   saves; an idle session keeps nothing. At most a file is named that a revert would not lose.
    */
-  recordSave(sessionID: string, turn: IndexedTurn | undefined, path: string): void {
-    if (turn) {
-      let into = turn;
-      while (into.mergedInto) into = into.mergedInto;
-      addSaved(into, path);
+  recordSave(at: RunningTurn, path: string): void {
+    const { sessionID } = at;
+    if (!this.sessions.has(sessionID)) return;
+    if (at.resyncs !== this.resyncs) {
+      const index = this.reviewIndex(sessionID);
+      index.resyncSaves ??= {};
+      addSaved(index.resyncSaves, path);
       return;
     }
-    const current = this.review.get(sessionID)?.current;
+    let into = at.turn ?? at.pending?.into;
+    if (into) {
+      while (into.mergedInto) into = into.mergedInto;
+      const index = this.reviewIndex(sessionID);
+      // The index dropped the turn meanwhile (the next execution replaced it unnamed, the cap, a
+      // revert): the session keeps the save, so that no pre-check misses it (review 1 of #263).
+      if (index.turns.get(into.id) === into) addSaved(into, path);
+      else moveSaves(index, { saved: new Set([path]) });
+      return;
+    }
+    const index = this.review.get(sessionID);
+    if (at.pending && index?.pendingSaves === at.pending) {
+      addSaved(at.pending, path);
+      return;
+    }
+    const current = index?.current;
     if (current?.open) addSaved(current, path);
     else if ((this.status.get(sessionID) ?? 'idle') !== 'idle') {
-      const index = this.reviewIndex(sessionID);
-      index.pendingSaves ??= {};
-      addSaved(index.pendingSaves, path);
+      const working = this.reviewIndex(sessionID);
+      working.pendingSaves ??= {};
+      addSaved(working.pendingSaves, path);
     }
   }
 

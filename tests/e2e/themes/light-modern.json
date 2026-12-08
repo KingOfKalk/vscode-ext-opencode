@@ -18,6 +18,7 @@
     "--vscode-descriptionForeground": "#3B3B3B",
     "--vscode-diffEditor-insertedTextBackground": "#9ccc2c40",
     "--vscode-diffEditor-removedTextBackground": "#ff000033",
+    "--vscode-diffEditor-unchangedRegionBackground": "#F8F8F8",
     "--vscode-dropdown-background": "#FFFFFF",
     "--vscode-dropdown-border": "#CECECE",
     "--vscode-dropdown-foreground": "#3B3B3B",

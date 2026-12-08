@@ -17,6 +17,7 @@
     "--vscode-debugTokenExpression-number": "#098658",
     "--vscode-debugTokenExpression-string": "#a31515",
     "--vscode-descriptionForeground": "rgba(41, 41, 41, 0.7)",
+    "--vscode-diffEditor-unchangedRegionBackground": "#FFFFFF",
     "--vscode-dropdown-background": "#FFFFFF",
     "--vscode-dropdown-border": "#0F4A85",
     "--vscode-dropdown-foreground": "#292929",
