@@ -9,6 +9,7 @@
 // `modelsQuery`, `diffQuery`.
 // The host treats every webview message as untrusted (chat/checks.ts).
 import { COMMANDS, GUIDE_SECTIONS } from '../ids';
+import type { Plural } from '../plural';
 import type { DisplayStatus } from '../store/status';
 
 /** `ConnectionState` of api/connection.ts, which the webview cannot import (it uses Node). */
@@ -161,24 +162,18 @@ export type HeldChoice = 'send' | 'remove';
 
 /** The texts of the queue in the pending area (SPEC-CHAT-05, -07). */
 export interface QueueStrings {
-  /** "1 queued message": the queue's heading and accessible name while the session works. */
-  one: string;
-  /** "{0} queued messages". */
-  count: string;
-  /** "1 held message": the heading and accessible name while the message is held (SPEC-CHAT-07). */
-  heldOne: string;
-  /** "{0} held messages". */
-  heldCount: string;
+  /** "{0} queued message" and "{0} queued messages": the queue's heading and accessible name while the session works. */
+  count: Plural;
+  /** "{0} held message" and "{0} held messages": the heading and accessible name while the message is held (SPEC-CHAT-07). */
+  heldCount: Plural;
   /** What happens to queued messages: one turn each after the current answer, oldest first. */
   queuedHint: string;
   /** What happens to held messages: they wait until the user sends or removes them. */
   heldHint: string;
   /** Held while a subagent of the session works: its result sends them (probe P2). */
   heldBySubagent: string;
-  /** "1 attachment": a message with one file or subagent. */
-  attachment: string;
-  /** "{0} attachments". */
-  attachments: string;
+  /** "{0} attachment" and "{0} attachments": a message with files or subagents. */
+  attachments: Plural;
   /**
    * "Edit": the message goes back to the input box. Only for a message without files and
    * subagents; a message with any can only be removed.
@@ -192,10 +187,8 @@ export interface QueueStrings {
   removeAll: string;
   /** "and {0} more": the queue lists the first messages only. */
   more: string;
-  /** "1 held message will be sent first.": a send while messages are held asks first. */
-  questionOne: string;
-  /** "{0} held messages will be sent first." */
-  question: string;
+  /** "{0} held message will be sent first." and "{0} held messages will be sent first.": a send while messages are held asks first. */
+  question: Plural;
   /** "Send all": the held messages, then the new one. */
   sendAll: string;
   /** "Remove held and send". */
@@ -309,8 +302,11 @@ export interface ContextStrings {
    */
   added: string;
   addedCount: string;
-  /** "At most {0} context items go with one message; {1} were not added." */
-  tooMany: string;
+  /**
+   * "At most {0} context items go with one message; {1} was not added." and "... {1} were not
+   * added.": the form follows {1}, the number not added.
+   */
+  tooMany: Plural;
 }
 
 /**
@@ -351,8 +347,8 @@ export interface PickerStrings {
   appliesLater: string;
   /** "No agents available.": the open list has none. */
   noAgents: string;
-  /** "{0} more agents are not listed.": the list is cut. */
-  moreAgents: string;
+  /** "{0} more agent is not listed." and "{0} more agents are not listed.": the list is cut. */
+  moreAgents: Plural;
   /**
    * The model list in the page (SPEC-CFG-07, #204). Optional: a host that sends none runs its Quick
    * Pick from the model button, as before.
@@ -380,23 +376,21 @@ export interface ModelListStrings {
   none: string;
   /** "No model matches the filter.". */
   noMatch: string;
-  /** "{0} more models match. Type to narrow the list.": the list shows `MAX_SHOWN_MODELS`. */
-  moreMatch: string;
-  /** "{0} more models are not listed.": the host cut its list (`moreModels`). */
-  moreModels: string;
+  /** "{0} more model matches. Type to narrow the list.": the list shows `MAX_SHOWN_MODELS`. */
+  moreMatch: Plural;
+  /** "{0} more model is not listed.": the host cut its list (`moreModels`). */
+  moreModels: Plural;
   /**
-   * "{0} more providers that are not set up are not listed.": the host cut that list
+   * "{0} more provider that is not set up is not listed.": the host cut that list
    * (`moreProviders`). Absent from an older host.
    */
-  moreProviders?: string;
+  moreProviders?: Plural;
 }
 
 /** The texts of the session grants button in the toolbar (SPEC-PERM-09, #177). */
 export interface GrantsStrings {
-  /** "1 session grant": the button's text for one grant. */
-  one: string;
-  /** "{0} session grants": the same for {0} grants; {0} is a number, or "999+" over 999. */
-  many: string;
+  /** "{0} session grant" and "{0} session grants": the button's text; {0} is a number, or "999+" over 999. */
+  count: Plural;
   /** What the button does: its tooltip and accessible description. */
   hint: string;
 }
@@ -409,10 +403,8 @@ export interface CompletionStrings {
   empty: string;
   /** "{0} more. Type on to narrow the list.": the popup shows the first entries only. */
   more: string;
-  /** "1 suggestion": the polite announcement of a popup with one entry. */
-  one: string;
-  /** "{0} suggestions": the polite announcement of a popup with {0} entries shown (not those cut). */
-  count: string;
+  /** "{0} suggestion" and "{0} suggestions": the polite announcement of a popup with {0} entries shown (not those cut). */
+  count: Plural;
 }
 
 /** The @-mentions of the input box (SPEC-CHAT-09, #169). */
@@ -480,10 +472,8 @@ export interface ChatStrings {
   /** The announcements of SPEC-PLAT-03. */
   answering: string;
   answerFinished: string;
-  /** "Answer finished, 1 file changed". */
-  answerFinishedFile: string;
-  /** "Answer finished, {0} files changed". */
-  answerFinishedFiles: string;
+  /** "Answer finished, {0} file changed" and "Answer finished, {0} files changed". */
+  answerFinishedFiles: Plural;
   answerFailed: string;
   answerStopped: string;
   /** Accessible name of the input box while it does not queue: the text of `placeholder` (#202). */
@@ -525,9 +515,8 @@ export interface ChatStrings {
    * the button shows only when the host sends it, so an older host never gets the command.
    */
   sessionActions?: string;
-  /** "1 subagent is working" and "{0} subagents are working": the activity row while only they work. */
-  subagentWorking: string;
-  subagentsWorking: string;
+  /** "{0} subagent is working" and "{0} subagents are working": the activity row while only they work. */
+  subagentsWorking: Plural;
   /** Send is blocked while not connected; the draft is kept (SPEC-CHAT-05). */
   sendBlocked: string;
   /** "The message is too long: {0} characters at most." */
@@ -641,8 +630,8 @@ export interface ChangesStrings {
   /** "+{0}" and "−{0}": the lines added and removed, as the row shows them. */
   added: string;
   removed: string;
-  /** "{0} lines added, {1} removed": the counts for a screen reader. */
-  lines: string;
+  /** "{0} line added, {1} removed" and "{0} lines added, {1} removed": the counts for a screen reader; the form follows {0}. */
+  lines: Plural;
   /** "binary": a binary change (FR-CHG-18). */
   binary: string;
   /** "too large for a diff": a change past `opencode.diff.maxTextSizeKB` (FR-CHG-18). */
@@ -654,8 +643,8 @@ export interface ChangesStrings {
   gigabytes: string;
   /** "Show all {0} files": the block shows 50 rows first. */
   showAll: string;
-  /** "{0} more files are not listed here." The turn changed more files than a message holds. */
-  more: string;
+  /** "{0} more file is not listed here." and "{0} more files are not listed here." The turn changed more files than a message holds. */
+  more: Plural;
   /** "Reading the changed files...": the first read of the turn's changes is on its way. */
   loading: string;
   /** "The changed files could not be read.": the read failed (it is tried again). */
@@ -671,8 +660,8 @@ export interface ChangesStrings {
   diffLoading: string;
   /** Why a diff has no patch (`DiffReason`). */
   reasons: Record<DiffReason, string>;
-  /** "{0} more lines are not shown.": the diff was cut at 5,000 lines or 1 MiB. */
-  moreLines: string;
+  /** "{0} more line is not shown." and "{0} more lines are not shown.": the diff was cut at 5,000 lines or 1 MiB. */
+  moreLines: Plural;
   /** "The last line is cut.": a line longer than 1 MiB. */
   cutLine: string;
   /** "added line {0}", "removed line {0}", "line {0}": each line of a diff for a screen reader. */
@@ -723,8 +712,8 @@ export interface MetricsStrings {
   hoursMinutes: string;
   /** "{0} %": a share of the context window. */
   percent: string;
-  /** "{0} tokens": the tokens of the session, {0} the count ("12.6k"). */
-  tokens: string;
+  /** "{0} token" and "{0} tokens": the tokens of the session, {0} the count ("12.6k"). */
+  tokens: Plural;
   /** "context {0}": the context fill ("context 34 %"), and "context n/a" while the limit is unknown. */
   context: string;
   contextUnknown: string;
@@ -752,9 +741,8 @@ export interface MetricsStrings {
   /** "Time to first output" and "Total response time". */
   firstOutput: string;
   totalTime: string;
-  /** "{0} answer steps": how many steps the answer took, "1 answer step". */
-  steps: string;
-  stepsOne: string;
+  /** "{0} answer step" and "{0} answer steps": how many steps the answer took. */
+  steps: Plural;
 }
 
 /** The texts of a permission card (SPEC-PERM-02, -08). `{0}` is filled in by the webview. */
@@ -779,8 +767,8 @@ export interface PermissionStrings {
    * request's resources.
    */
   commandMissing: string;
-  /** "Long command: {0} more characters are not shown.": a command cut after 4000. */
-  commandCut: string;
+  /** "Long command: {0} more character is not shown." and "... {0} more characters are not shown.": a command cut after 4000. */
+  commandCut: Plural;
   /** "In folder: {0}": the working directory a shell call names. */
   workdir: string;
   /** "runs more than OpenCode asks about": added to the name of such a shell card. */
@@ -871,14 +859,10 @@ export interface PermissionStrings {
    * shown.", each with its form for one; then "Allow all anyway?" ("Allow anyway?" on a card of one
    * request) or "Save anyway?". Whole sentences, joined with a space.
    */
-  unlistedCommands: string;
-  unlistedCommandsOne: string;
-  unlistedRequests: string;
-  unlistedRequestsOne: string;
-  unlistedPatterns: string;
-  unlistedPatternsOne: string;
-  unlistedTargets: string;
-  unlistedTargetsOne: string;
+  unlistedCommands: Plural;
+  unlistedRequests: Plural;
+  unlistedPatterns: Plural;
+  unlistedTargets: Plural;
   allowAnyway: string;
   allowOneAnyway: string;
   saveAnyway: string;
@@ -950,9 +934,9 @@ export interface FormStrings {
   /** "At least {0}." and "At most {0}.": outside the field's range. */
   minimumError: string;
   maximumError: string;
-  /** "At least {0} characters." and "At most {0} characters.". */
-  minLengthError: string;
-  maxLengthError: string;
+  /** "At least {0} character." / "At least {0} characters." and "At most {0} character." / "At most {0} characters.". */
+  minLengthError: Plural;
+  maxLengthError: Plural;
   /** "Choose at least {0}." and "Choose at most {0}.". */
   minItemsError: string;
   maxItemsError: string;

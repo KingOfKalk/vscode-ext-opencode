@@ -6,6 +6,7 @@ import { isRecord } from '../api/json';
 import type { ActionOutcome } from '../chat/actions';
 import { COMMANDS } from '../ids';
 import type { Logger } from '../log/logger';
+import { plural } from '../plural';
 import type { SessionRow } from '../ui/sessionRows';
 import { notifyText } from '../ui/safeText';
 import { escapeCodicons } from './commands';
@@ -163,12 +164,20 @@ function deleteDetail(plan: SessionPlan): string {
   const detail =
     plan.children === 0
       ? t('Its messages are deleted too. Files are not changed.')
-      : plan.children === 1
-        ? t('Its messages and its 1 child session are deleted too. Files are not changed.')
-        : t(
-            'Its messages and its {0} child sessions are deleted too. Files are not changed.',
-            plan.children,
-          );
+      : plural(
+          plan.children,
+          {
+            one: t(
+              'Its messages and its {0} child session are deleted too. Files are not changed.',
+              plan.children,
+            ),
+            other: t(
+              'Its messages and its {0} child sessions are deleted too. Files are not changed.',
+              plan.children,
+            ),
+          },
+          vscode.env.language,
+        );
   return plan.busy ? `${detail}\n\n${t('The session is working. It is stopped first.')}` : detail;
 }
 

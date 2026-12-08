@@ -216,7 +216,12 @@ export function DiffPanel({
           )}
           {answer.moreLines !== undefined && (
             <p {...elementProps('chat.diff-note')} class="oc-diff-note">
-              {format(strings.moreLines, fmt.exact(answer.moreLines, context.language))}
+              {fmt.counted(
+                strings.moreLines,
+                answer.moreLines,
+                context.language,
+                fmt.exact(answer.moreLines, context.language),
+              )}
             </p>
           )}
           {answer.cutLine === true && (

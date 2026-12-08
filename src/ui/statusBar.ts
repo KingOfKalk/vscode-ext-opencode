@@ -59,6 +59,7 @@ export class StatusBar implements vscode.Disposable {
       connection.status,
       t,
       statusSummary(store, this.deps.rootFolder(), t),
+      vscode.env.language,
     );
     this.item.text = view.text;
     const tooltip = new vscode.MarkdownString(view.tooltip);

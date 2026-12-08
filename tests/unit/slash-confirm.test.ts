@@ -321,7 +321,7 @@ describe('the allowance (S3, N5): per command, and for a project command per fol
     click('Open File');
     const { confirm } = confirmer();
     await confirm(run('review'));
-    expect(detail()).toContain('Defined in opencode.json and 1 more files.');
+    expect(detail()).toContain('Defined in opencode.json and 1 more file.');
     expect(mock.shownDocuments).toEqual([
       expect.objectContaining({ fsPath: '/work/prompts/review.md' }),
     ]);
