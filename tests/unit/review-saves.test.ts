@@ -168,6 +168,22 @@ describe('the files the user saves while a turn runs (SPEC-CHG-07, C1b)', () => 
     expect(log.debug).not.toHaveBeenCalled();
   });
 
+  it('does not look at the running turns for a save outside the workspace (no index, no pending set)', async () => {
+    created('ses_b', '/work');
+    const { recorder } = recorderOf(fake());
+    start('ses_a');
+    start('ses_b');
+    deliver('ses_b', 'msg_b1');
+    const running = vi.spyOn(store, 'runningTurns');
+    for (const path of ['/elsewhere/a.txt', '/elsewhere/b.txt']) await recorder.saved(path);
+    // `runningTurns` creates the review index and an empty pending set of a session that works
+    // with no turn open: a save the recorder drops anyway leaves neither behind.
+    expect(running).not.toHaveBeenCalled();
+    expect(store.reviewTurns('ses_a')).toEqual([]);
+    await recorder.saved('/work/in.txt');
+    expect(running).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a save with its turn when the turn ends while the Git root is looked up', async () => {
     const world = fake();
     let release = () => {};
@@ -582,6 +598,77 @@ describe('a no-turn save while the step and the execution end (W6 of verify 3 of
     // At most a file named that the revert would not lose: never one missed.
     expect(savedOf('ses_a', 'msg_u2').saved).toEqual(['notes.txt']);
   });
+
+  /** Every save a revert pre-check counts: those of the index's turns and the session's. */
+  const counted = () => {
+    const paths = new Set<string>();
+    let more = 0;
+    for (const turn of store.reviewTurns('ses_a')) {
+      for (const path of turn.saved ?? []) paths.add(path);
+      more += turn.savedMore ?? 0;
+    }
+    const session = store.resyncSaves('ses_a');
+    for (const path of session?.saved ?? []) paths.add(path);
+    more += session?.savedMore ?? 0;
+    return { paths, more };
+  };
+
+  // Review 1 of #263: an execution without a delivered message replaces an unnamed turn that
+  // ended (`indexStep`); a save whose lookup outlasts that went into the dropped turn.
+  it.each([
+    ['taken by the pending saves', 1],
+    ['taken by the pending saves', 3],
+    ['taken by the pending saves', 1_001],
+    ['made while the turn ran', 1],
+  ] as const)(
+    'keeps a late save (%s, %i) whose unnamed turn the next execution replaced, for the session',
+    async (when, count) => {
+      const { recorder, release } = gated();
+      start('ses_a');
+      if (when === 'made while the turn ran') step('ses_a', ['a.ts']);
+      const saving = Promise.all(
+        Array.from({ length: count }, (_, i) => recorder.saved(`/work/n${String(i)}.txt`)),
+      );
+      // The step opens unnamed turn T, which takes the pending saves; T is never named.
+      step('ses_a', ['notes.txt']);
+      end('ses_a');
+      // The next execution has no delivered message either: its step replaces T.
+      start('ses_a');
+      step('ses_a', ['b.ts']);
+      release();
+      await saving;
+      const kept = counted();
+      const capped = Math.min(count, MAX_SAVED_PATHS);
+      for (let i = 0; i < capped; i++) expect(kept.paths).toContain(`n${String(i)}.txt`);
+      expect(kept.more).toBe(count - capped);
+      // The session keeps them: also once the new turn is named, every pre-check counts them.
+      store.nameTurn('ses_a', 'msg_u3');
+      expect(store.resyncSaves('ses_a')?.saved?.size).toBe(capped);
+      expect(store.resyncSaves('ses_a')?.savedMore ?? 0).toBe(count - capped);
+    },
+  );
+
+  it.each([0, 1, 3, 1_001])(
+    'hands the saves of an unnamed turn the next execution replaces to the session (%i)',
+    async (count) => {
+      const { recorder } = recorderOf(fake());
+      start('ses_a');
+      step('ses_a', ['a.ts']);
+      for (let i = 0; i < count; i++) await recorder.saved(`/work/n${String(i)}.txt`);
+      end('ses_a');
+      start('ses_a');
+      step('ses_a', ['b.ts']);
+      const capped = Math.min(count, MAX_SAVED_PATHS);
+      // The new unnamed turn starts empty; the replaced one's saves stay counted.
+      expect(savedOf('ses_a', UNKNOWN_TURN)).toEqual({ saved: [], more: 0 });
+      if (count === 0) expect(store.resyncSaves('ses_a')).toBeUndefined();
+      else {
+        expect(store.resyncSaves('ses_a')?.saved?.size).toBe(capped);
+        expect(store.resyncSaves('ses_a')?.savedMore ?? 0).toBe(count - capped);
+      }
+      expect(counted().paths.size).toBe(capped);
+    },
+  );
 });
 
 describe('pending saves as verify 3 of #247 confirmed them', () => {

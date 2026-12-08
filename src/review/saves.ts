@@ -8,7 +8,8 @@
 // activation in the middle of a turn, the next turn that opens takes them). A resync moves the
 // saves of the turn it closes to the session (W7 of verify 3 of #247: while the stream was down,
 // that turn may have ended and a later one taken the save into its snapshot), and every pre-check
-// names those. The record lives in memory: a reload loses it.
+// names those; so do an unnamed turn the next one replaces and a save whose turn left the index
+// before its Git root was found. The record lives in memory: a reload loses it.
 // Only saves in VS Code are seen; a file outside the workspace folders or the session's Git root
 // is not kept. No VS Code API here: the host passes the saved file's path. Logs name counts only.
 import * as nodePath from 'node:path';
@@ -45,8 +46,11 @@ export class SaveRecorder {
    */
   async saved(path: string): Promise<void> {
     const { store, log } = this.deps;
+    // The workspace check first: `runningTurns` sets up the pending saves of a session that works
+    // with no turn open, which a save kept nowhere does not need.
+    if (!this.deps.inWorkspace(path)) return;
     const running = store.runningTurns();
-    if (running.length === 0 || !this.deps.inWorkspace(path)) return;
+    if (running.length === 0) return;
     let kept = 0;
     for (const at of running) {
       const directory = store.session(at.sessionID)?.directory;

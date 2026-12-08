@@ -177,6 +177,8 @@ export interface ReviewIndex {
    * so a save kept with it may be a later turn's. The resync moves the saves of the turn it closes
    * and the pending saves here, and every revert pre-check counts them, as it counts the saves of
    * unnamed turns: a file the user saved in an earlier turn may be named too, but none is missed.
+   * So do the saves of an unnamed turn the next one replaces, and a save whose Git root lookup
+   * outlasts its turn's place in the index (`moveSaves`, review 1 of #263).
    * At most `MAX_SAVED_PATHS`; kept until the session goes.
    */
   resyncSaves?: SavedFiles;
@@ -229,6 +231,17 @@ function addSaved(turn: SavedFiles, path: string): void {
 function mergeSaved(to: SavedFiles, from: SavedFiles): void {
   for (const path of from.saved ?? []) addSaved(to, path);
   if (from.savedMore) to.savedMore = (to.savedMore ?? 0) + from.savedMore;
+}
+
+/**
+ * Moves files the user saved to the session's `resyncSaves`, which every revert pre-check counts:
+ * those of a turn that leaves the index unnamed (no pre-check would name them), or of a turn the
+ * index no longer holds when a save's Git root lookup ends (review 1 of #263).
+ */
+function moveSaves(index: ReviewIndex, from: SavedFiles): void {
+  if ((from.saved?.size ?? 0) === 0 && (from.savedMore ?? 0) === 0) return;
+  index.resyncSaves ??= {};
+  mergeSaved(index.resyncSaves, from);
 }
 
 /**
@@ -739,6 +752,9 @@ export class StoreState {
         turn = undefined;
       }
       if (!turn?.open) {
+        // The saves of a replaced turn go to the session, which every revert pre-check counts:
+        // the files are in that turn's snapshots (review 1 of #263).
+        if (turn) moveSaves(index, turn);
         index.turns.delete(UNKNOWN_TURN);
         turn = { id: UNKNOWN_TURN, at, open: true, paths: new Set(), more: 0, steps: new Set() };
         index.turns.set(UNKNOWN_TURN, turn);
@@ -805,9 +821,9 @@ export class StoreState {
    * - after a resync since (W7): to the session's `resyncSaves`, as the turn may have ended and
    *   another begun while the stream was down;
    * - a turn: kept with it, also when it ended since, or with the turn naming merged it into
-   *   meanwhile (`mergedInto`);
+   *   meanwhile (`mergedInto`); a turn the index dropped since: to the session's `resyncSaves`;
    * - pending saves: with them while no turn took them, else with the turn that took them (W6),
-   *   also when that turn ended since;
+   *   also when that turn ended since (or, dropped since, to `resyncSaves`);
    * - pending saves the end of the execution dropped (no turn took them, so no step changed a file
    *   since the save), or neither: the turn open now, else, while the session works, its pending
    *   saves; an idle session keeps nothing. At most a file is named that a revert would not lose.
@@ -824,7 +840,11 @@ export class StoreState {
     let into = at.turn ?? at.pending?.into;
     if (into) {
       while (into.mergedInto) into = into.mergedInto;
-      addSaved(into, path);
+      const index = this.reviewIndex(sessionID);
+      // The index dropped the turn meanwhile (the next execution replaced it unnamed, the cap, a
+      // revert): the session keeps the save, so that no pre-check misses it (review 1 of #263).
+      if (index.turns.get(into.id) === into) addSaved(into, path);
+      else moveSaves(index, { saved: new Set([path]) });
       return;
     }
     const index = this.review.get(sessionID);
