@@ -274,7 +274,7 @@ test('the labelled screenshots of docs/ui', async ({ browser }) => {
     const seen = await collect(page, {
       scope: shot.scope,
       only: shot.only,
-      skipped: [...SKIPPED],
+      skipped: [...SKIPPED, ...(shot.skip ?? [])],
     });
     // The picture ends here; the boxes below it are counted in the labels, not drawn.
     if (shot.crop !== undefined) seen.clip.h = Math.min(seen.clip.h, shot.crop);

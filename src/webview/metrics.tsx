@@ -98,11 +98,22 @@ export function stampDate(
  * text, not written as text: axe cannot decide the contrast of a one-character text, a screen
  * reader would read it, and copying the row copies the words only.
  */
-export function RowMeta({ children }: { children: ComponentChildren }) {
+export function RowMeta({
+  children,
+  hidden = false,
+}: {
+  children: ComponentChildren;
+  /** Not read by a screen reader: the name of the button beside it says it already (issue 275). */
+  hidden?: boolean;
+}) {
   const pieces = toChildArray(children);
   if (pieces.length === 0) return null;
   return (
-    <span {...elementProps('chat.row-meta')} class="oc-row-meta">
+    <span
+      {...elementProps('chat.row-meta')}
+      class="oc-row-meta"
+      aria-hidden={hidden ? 'true' : undefined}
+    >
       {pieces.map((piece, index) => (
         <Fragment key={index}>
           {index > 0 && ' '}
