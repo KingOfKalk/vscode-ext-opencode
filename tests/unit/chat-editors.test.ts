@@ -3749,6 +3749,226 @@ describe('ChatEditors', () => {
     });
   });
 
+  describe('the agent list: once per chat editor, not in every ViewSession (SPEC-CFG-07, #188)', () => {
+    const agent = (index: number) => ({
+      name: `agent-${String(index)}`.padEnd(256, 'n'),
+      description: 'd'.repeat(300),
+    });
+    const catalog = (count: number, more = 0, models = ['a']): PickerState => ({
+      agents: Array.from({ length: count }, (_, index) => agent(index)),
+      moreAgents: more,
+      models: {
+        models: models.map((id) => ({ providerID: 'acme', id, name: id, providerName: 'Acme' })),
+        notSetUp: [],
+        moreModels: 0,
+        moreProviders: 0,
+      },
+      loaded: true,
+    });
+    let state: PickerState;
+    let changed: (() => void) | undefined;
+
+    const make = (withPickers = true) => {
+      editors.dispose();
+      editors = new ChatEditors({
+        extensionUri: new Uri(EXT) as never,
+        store,
+        connection,
+        logger: { debug, info: () => undefined, warn: () => undefined },
+        openers,
+        start,
+        ...(withPickers
+          ? {
+              pickers: {
+                get state() {
+                  return state;
+                },
+                onDidChange: (listener: () => void) => {
+                  changed = listener;
+                  return { dispose: () => (changed = undefined) };
+                },
+                refresh: () => Promise.resolve(),
+              },
+            }
+          : {}),
+      });
+    };
+    const later = () => vi.advanceTimersByTimeAsync(PATCH_INTERVAL_MS * 2);
+    const open = async (id = 'ses_a', index = 0) => {
+      await openers.open(id);
+      panel(index).receive({ type: 'ready' });
+      await settle();
+    };
+    /** Every `agents` the patches of a chat editor carried. */
+    const lists = (target: FakeWebviewPanel) =>
+      patches(target).flatMap((patch) => (patch.agents ? [patch.agents] : []));
+    const touch = async (title: string) => {
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_a', title }));
+      await later();
+    };
+
+    beforeEach(() => {
+      state = catalog(2);
+      make();
+    });
+
+    it.each([
+      ['0 agents: an empty picker, not none', 0, 0],
+      ['1 agent', 1, 0],
+      ['n agents', 5, 0],
+      [
+        'very large: 200 agents of 256-character names, 300-character descriptions, 1000 more',
+        200,
+        1000,
+      ],
+    ])(
+      'init carries the list once and the session only says the picker is there: %s',
+      async (_, count, more) => {
+        state = catalog(count, more);
+        await open();
+        const init = inits(panel())[0];
+        expect(init?.session.agentPicker).toBe(true);
+        expect(init?.session).not.toHaveProperty('agents');
+        expect(init?.session).not.toHaveProperty('moreAgents');
+        expect(init?.agents?.list).toEqual(state.agents);
+        expect(init?.agents?.more).toBe(more > 0 ? more : undefined);
+        expect(JSON.stringify(init?.session).length).toBeLessThan(2048);
+      },
+    );
+
+    it('a busy session with 100 status and usage patches and 200 agents: no patch carries the list, each stays under 2 KB', async () => {
+      state = catalog(200, 1000);
+      await open();
+      store.applyEvent(ev('session.execution.started', { sessionID: 'ses_a' }));
+      await later();
+      for (let index = 1; index <= 100; index++) {
+        store.applyEvent(
+          ev('session.usage.updated', {
+            sessionID: 'ses_a',
+            cost: index / 100,
+            tokens: { input: index, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        );
+        await later();
+      }
+      const sent = patches(panel());
+      expect(sent.length).toBeGreaterThanOrEqual(100);
+      for (const patch of sent) {
+        expect(patch).not.toHaveProperty('agents');
+        expect(patch.session).not.toHaveProperty('agents');
+        expect(JSON.stringify(patch).length).toBeLessThan(2048);
+      }
+    });
+
+    it('an agent catalog change sends one patch with the whole list; a models-only change sends none', async () => {
+      await open();
+      const before = posted(panel()).length;
+      // Models only: the lists of the models change, the agents do not.
+      state = catalog(2, 0, ['a', 'b']);
+      changed?.();
+      await later();
+      expect(lists(panel())).toEqual([]);
+      expect(posted(panel()).filter((message) => message.type === 'patch')).toHaveLength(0);
+      expect(posted(panel()).length).toBe(before);
+      // The same agents in a new catalog object (a read that found nothing new): none.
+      state = catalog(2, 0, ['a', 'b', 'c']);
+      changed?.();
+      await later();
+      expect(lists(panel())).toEqual([]);
+      // Agents: one patch with the list, whole.
+      state = catalog(3, 4, ['a', 'b', 'c']);
+      changed?.();
+      await later();
+      expect(lists(panel())).toHaveLength(1);
+      expect(lists(panel())[0]).toEqual({ list: state.agents, more: 4 });
+      // Other changes of the session do not send it again.
+      await touch('Another title');
+      expect(lists(panel())).toHaveLength(1);
+      // 1 agent, then 0: each is a patch; 0 is an empty list, not none.
+      state = catalog(1);
+      changed?.();
+      await later();
+      state = catalog(0);
+      changed?.();
+      await later();
+      expect(lists(panel()).map((list) => list.list.length)).toEqual([3, 1, 0]);
+    });
+
+    it('hidden, then shown (a new init): the list comes again, and only once', async () => {
+      await open();
+      panel().setState({ visible: false, active: false });
+      state = catalog(4);
+      changed?.();
+      await later();
+      expect(lists(panel())).toEqual([]);
+      panel().setState({ visible: true, active: true });
+      panel().receive({ type: 'ready' });
+      await settle();
+      expect(inits(panel())).toHaveLength(2);
+      expect(inits(panel())[1]?.agents?.list).toEqual(state.agents);
+      await touch('After');
+      expect(lists(panel())).toEqual([]);
+    });
+
+    it("a subagent's chat editor gets no agentPicker, no list and none after a change", async () => {
+      store.applyEvent(ev('session.created', { sessionID: 'ses_c', parentID: 'ses_a' }));
+      await open('ses_c');
+      const init = inits(panel())[0];
+      expect(init?.session.presence).toBe('known');
+      expect(init?.session).not.toHaveProperty('agentPicker');
+      expect(init).not.toHaveProperty('agents');
+      state = catalog(5);
+      changed?.();
+      await later();
+      store.applyEvent(ev('session.renamed', { sessionID: 'ses_c', title: 'Child' }));
+      await later();
+      expect(lists(panel())).toEqual([]);
+      expect(patches(panel()).every((patch) => !patch.session?.agentPicker)).toBe(true);
+    });
+
+    it('loading -> known: the picker and the list come with the patch; known -> deleted: the picker goes', async () => {
+      await open('ses_new');
+      const init = inits(panel())[0];
+      expect(init?.session.presence).toBe('loading');
+      expect(init?.session).not.toHaveProperty('agentPicker');
+      expect(init).not.toHaveProperty('agents');
+      store.applyEvent(ev('session.created', { sessionID: 'ses_new', title: 'New' }));
+      await later();
+      const known = patches(panel()).at(-1);
+      expect(known?.session).toMatchObject({ presence: 'known', agentPicker: true });
+      expect(known?.agents?.list).toEqual(state.agents);
+      store.applyEvent(ev('session.deleted', { sessionID: 'ses_new' }));
+      await later();
+      const gone = patches(panel()).at(-1);
+      expect(gone?.session?.presence).toBe('deleted');
+      expect(gone?.session).not.toHaveProperty('agentPicker');
+      expect(gone).not.toHaveProperty('agents');
+    });
+
+    it('a host without pickers: no agentPicker, no list', async () => {
+      make(false);
+      await open();
+      const init = inits(panel())[0];
+      expect(init?.session).not.toHaveProperty('agentPicker');
+      expect(init).not.toHaveProperty('agents');
+      await touch('Plain');
+      expect(patches(panel()).length).toBeGreaterThan(0);
+      expect(lists(panel())).toEqual([]);
+    });
+
+    it('two chat editors of two sessions each get the list, and a change reaches both once', async () => {
+      await open('ses_a');
+      await open('ses_b', 1);
+      expect(inits(panel(0))[0]?.agents).toBeDefined();
+      expect(inits(panel(1))[0]?.agents).toBeDefined();
+      state = catalog(6);
+      changed?.();
+      await later();
+      expect(lists(panel(0))).toHaveLength(1);
+      expect(lists(panel(1))).toHaveLength(1);
+    });
+  });
+
   describe('slash commands (SPEC-CHAT-08, #170)', () => {
     let send: Mock<ChatActions['send']>;
     let command: Mock<NonNullable<ChatActions['command']>>;

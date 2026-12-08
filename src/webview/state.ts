@@ -23,6 +23,7 @@ import {
   type SavedState,
   type ScrollAnchor,
   type ThemeKind,
+  type ViewAgentList,
   type ViewConnection,
   type ViewHistory,
   type ViewMention,
@@ -284,6 +285,11 @@ export class ChatState {
    * input box offers no command.
    */
   readonly commands = signal<readonly ViewSlashCommand[] | undefined>(undefined);
+  /**
+   * The agents of the agent picker (SPEC-CFG-07, issue 188): set by `init` (absent: none) and by a
+   * patch that carries them. The picker needs this and `ViewSession.agentPicker`.
+   */
+  readonly agents = signal<ViewAgentList | undefined>(undefined);
   /** The `/` button or the Command Palette (`run` `slashCommands`) asks for the list (SPEC-CHAT-08). */
   readonly slashRequest = signal(0);
   /** The last `slashRequest` carried out: each one opens the list once, not on a remount. */
@@ -613,6 +619,8 @@ export class ChatState {
           this.messages.value = typed.messages;
           // SPEC-CHAT-08: a host without slash commands sends none, and the list is gone.
           this.commands.value = slashCommandsOf(typed.commands);
+          // issue 188: the agent list comes with `init` (absent: none), then in a patch when it changes.
+          this.agents.value = agentListOf(typed.agents);
           this.pruneFormDrafts();
           this.pruneQueue();
         });
@@ -627,6 +635,9 @@ export class ChatState {
           if (typed.connection) this.connection.value = typed.connection;
           if (typed.history) this.history.value = typed.history;
           if (typed.commands !== undefined) this.commands.value = slashCommandsOf(typed.commands);
+          // issue 188: the agents of the picker, whole, when they changed; a patch without them keeps
+          // the list the webview has.
+          if (typed.agents !== undefined) this.agents.value = agentListOf(typed.agents);
           if (typed.messages || typed.order) {
             const byId = new Map(this.messages.value.map((item) => [item.id, item]));
             // Without an order the host added nothing; a new message goes last all the same.
@@ -1038,4 +1049,24 @@ export function withoutSent(draft: string, sent: string): string {
   if (draft === sent) return '';
   if (draft.startsWith(sent)) return draft.slice(sent.length).trimStart();
   return draft;
+}
+
+/**
+ * The agent list of a host message (SPEC-CFG-07, issue 188): the entries that have a name, and `more`
+ * only as a whole number from 1; undefined if it sent none. An empty list stays a list (the empty
+ * picker).
+ */
+export function agentListOf(value: unknown): ViewAgentList | undefined {
+  if (!isRecord(value) || !Array.isArray(value.list)) return undefined;
+  const list: ViewAgentList['list'] = [];
+  for (const raw of value.list as unknown[]) {
+    if (!isRecord(raw) || typeof raw.name !== 'string' || raw.name === '') continue;
+    list.push(
+      typeof raw.description === 'string'
+        ? { name: raw.name, description: raw.description }
+        : { name: raw.name },
+    );
+  }
+  const more = value.more;
+  return typeof more === 'number' && Number.isInteger(more) && more > 0 ? { list, more } : { list };
 }
