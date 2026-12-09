@@ -24,10 +24,33 @@ export const SENSITIVE_NAMES = {
   ],
   /** The name ends with one of these: `server.pem`, ... */
   extensions: ['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.kdbx'],
-  /** The name starts with one of these and has more (`.env.local`, `id_rsa`, `secrets.json`). */
-  prefixes: ['.env.', 'id_', 'secrets.'],
-  /** A name of a prefix that ends with one of these is a template or a public key, not a secret. */
-  harmless: ['.example', '.sample', '.template', '.dist', '.pub'],
+  /** `.env.local`, `.env.production`: the name starts with this and has more. */
+  envPrefix: '.env.',
+  /** `.env.example` and the like are templates, not secrets. */
+  envHarmless: ['.example', '.sample', '.template', '.dist'],
+  /**
+   * SSH private keys (`id_rsa`, `id_ed25519_sk`, `id_github`): the name starts with this, has more
+   * and no `.` at all. `id_rsa.pub` (a public key) and source files (`id_utils.ts`) have one.
+   */
+  keyPrefix: 'id_',
+  /**
+   * `secrets.json`, `secrets.yaml`: the name starts with this and ends with a data or config
+   * extension. Not code (`secrets.ts`, `secrets.test.ts`, `secrets.py`).
+   */
+  secretsPrefix: 'secrets.',
+  secretsExtensions: [
+    '.json',
+    '.yaml',
+    '.yml',
+    '.toml',
+    '.ini',
+    '.env',
+    '.txt',
+    '.properties',
+    '.xml',
+    '.conf',
+    '.cfg',
+  ],
 } as const;
 
 /** A folder with one of these names is sensitive, and so is everything in it. */
@@ -45,14 +68,20 @@ const normalised = (segment: string) => segment.replace(/[. ]+$/, '').toLowerCas
 /** Whether `name` (one segment, normalised) is a sensitive file or folder name. */
 function sensitiveName(name: string): boolean {
   if (name === '') return false;
-  const { exact, extensions, prefixes, harmless } = SENSITIVE_NAMES;
+  const { exact, extensions, envPrefix, envHarmless, keyPrefix, secretsPrefix, secretsExtensions } =
+    SENSITIVE_NAMES;
   if ((exact as readonly string[]).includes(name)) return true;
   if (extensions.some((extension) => name.endsWith(extension))) return true;
-  // A name of a prefix that is longer than the prefix (`secrets.`, `.env.`, `id_`: more must follow).
-  if (!prefixes.some((prefix) => name.startsWith(prefix) && name.length > prefix.length)) {
-    return false;
+  // More must follow each prefix: `.env.`, `id_` and `secrets.` alone are no secrets.
+  if (name.startsWith(envPrefix) && name.length > envPrefix.length) {
+    return !envHarmless.some((ending) => name.endsWith(ending));
   }
-  return !harmless.some((ending) => name.endsWith(ending));
+  if (name.startsWith(keyPrefix) && name.length > keyPrefix.length) return !name.includes('.');
+  return (
+    name.startsWith(secretsPrefix) &&
+    name.length > secretsPrefix.length &&
+    secretsExtensions.some((extension) => name.endsWith(extension))
+  );
 }
 
 /**

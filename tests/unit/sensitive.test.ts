@@ -26,6 +26,12 @@ describe('isSensitivePath (the name list)', () => {
       'id_ecdsa',
       'id_ed25519',
       'id_work',
+      'id_github',
+      'id_ed25519_sk',
+      'secrets.yml',
+      'secrets.toml',
+      'secrets.env',
+      'secrets.properties',
       '.npmrc',
       '.pypirc',
       '.netrc',
@@ -71,6 +77,13 @@ describe('isSensitivePath (the name list)', () => {
       'monkey.tsx',
       'id_rsa.pub',
       'id_ed25519.pub',
+      'id_utils.ts',
+      'id_map.py',
+      'secrets.ts',
+      'secrets.test.ts',
+      'Secrets.Py',
+      'secrets.js',
+      'secrets.go',
       'id.ts',
       'identity.ts',
       '.env.example',
@@ -104,11 +117,16 @@ describe('isSensitivePath (the name list)', () => {
       '.Env.Local',
       '.SSH/Config',
       'Secrets.JSON',
+      'SECRETS.JSON',
+      'ID_GITHUB',
+      'ID_ED25519_SK',
     ]) {
       expect(isSensitivePath(path), path).toBe(true);
     }
     expect(isSensitivePath('.ENV.EXAMPLE')).toBe(false);
     expect(isSensitivePath('ID_RSA.PUB')).toBe(false);
+    expect(isSensitivePath('Secrets.Py')).toBe(false);
+    expect(isSensitivePath('ID_UTILS.TS')).toBe(false);
   });
 
   it('reads both separators', () => {
